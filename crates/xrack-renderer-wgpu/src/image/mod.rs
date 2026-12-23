@@ -1854,10 +1854,15 @@ impl Images {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
     ) -> Option<wgpu::CommandBuffer> {
+        self.prepare_coverage()
+            .map(|draw| draw.encode(device, queue))
+    }
+
+    pub(crate) fn prepare_coverage(&mut self) -> Option<image_coverage::CoverageDraw> {
         let source = self.batch_atlas.as_ref()?;
         self.coverage_atlas
             .as_mut()?
-            .encode(device, queue, &source.texture, &source.key)
+            .prepare(&source.texture, &source.key)
     }
 
     pub(crate) fn canvas_bitmap_texture(

@@ -50,7 +50,7 @@ pub(crate) struct ColumnSizing {
     total: f32,
     geometry: ColumnGeometryCache,
     prepared_nodes: Option<PreparedTableNodes>,
-    prepared_rows: Option<PreparedTableRows>,
+    prepared_rows: Option<PreparedRows>,
     pub(crate) used: bool,
 }
 
@@ -61,7 +61,7 @@ struct PreparedTableNodes {
     used: bool,
 }
 
-pub(crate) struct PreparedTableRows {
+pub(crate) struct PreparedRows {
     order: TableColumnOrder,
     scope: u64,
     headers: bool,
@@ -78,7 +78,46 @@ struct PreparedRow {
     node: Node,
 }
 
-impl PreparedTableRows {
+impl PreparedRows {
+    pub(crate) fn prepare<'a>(
+        cache: &'a mut Option<Self>,
+        order: &TableColumnOrder,
+        scope: u64,
+        headers: bool,
+        first: usize,
+    ) -> &'a mut Self {
+        let rows = cache.get_or_insert_with(|| PreparedRows {
+            order: order.clone(),
+            scope,
+            headers,
+            first,
+            previous_first: first,
+            current: Vec::new(),
+            previous: Vec::new(),
+            used: false,
+        });
+        if &rows.order != order || rows.scope != scope || rows.headers != headers {
+            rows.previous.clear();
+            rows.order = order.clone();
+            rows.scope = scope;
+            rows.headers = headers;
+        }
+        rows.first = first;
+        rows.current.clear();
+        rows.used = true;
+        rows
+    }
+
+    pub(crate) fn finish(&mut self) -> bool {
+        if !std::mem::take(&mut self.used) {
+            return false;
+        }
+        std::mem::swap(&mut self.previous, &mut self.current);
+        self.previous_first = self.first;
+        self.current.clear();
+        true
+    }
+
     pub(crate) fn take(
         &mut self,
         position: usize,
@@ -129,11 +168,7 @@ impl ColumnSizing {
             self.prepared_nodes = None;
         }
         if let Some(rows) = &mut self.prepared_rows {
-            if rows.used {
-                std::mem::swap(&mut rows.previous, &mut rows.current);
-                rows.previous_first = rows.first;
-                rows.current.clear();
-            } else {
+            if !rows.finish() {
                 self.prepared_rows = None;
             }
         }
@@ -185,27 +220,8 @@ impl ColumnSizing {
         scope: u64,
         headers: bool,
         first: usize,
-    ) -> &mut PreparedTableRows {
-        let rows = self.prepared_rows.get_or_insert_with(|| PreparedTableRows {
-            order: order.clone(),
-            scope,
-            headers,
-            first,
-            previous_first: first,
-            current: Vec::new(),
-            previous: Vec::new(),
-            used: false,
-        });
-        if &rows.order != order || rows.scope != scope || rows.headers != headers {
-            rows.previous.clear();
-            rows.order = order.clone();
-            rows.scope = scope;
-            rows.headers = headers;
-        }
-        rows.first = first;
-        rows.current.clear();
-        rows.used = true;
-        rows
+    ) -> &mut PreparedRows {
+        PreparedRows::prepare(&mut self.prepared_rows, order, scope, headers, first)
     }
 
     fn resolve(&mut self, header: &TableHeader, width: f32) {

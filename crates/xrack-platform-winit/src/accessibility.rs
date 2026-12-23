@@ -4028,13 +4028,9 @@ mod tests {
 
     #[test]
     fn native_items_project_their_registered_accessibility_role() {
-        use xrack_runtime::{
-            CustomItem, CustomItemContext, CustomItemData, CustomItemDrawing, CustomItemRole,
-            register_custom_item,
-        };
+        use xrack_runtime::{CustomItem, CustomItemData, CustomItemRole, register_custom_item};
         struct Native(CustomItemRole);
         impl CustomItem for Native {
-            fn paint(&self, _: CustomItemContext<'_>, _: &mut Vec<CustomItemDrawing>) {}
             fn role(&self, _: CustomItemData<'_>) -> CustomItemRole {
                 self.0
             }

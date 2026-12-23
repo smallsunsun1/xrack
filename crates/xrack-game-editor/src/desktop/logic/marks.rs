@@ -106,6 +106,7 @@ impl Editor {
                         return Err(invalid("Fill tick, Local name or watched component.Field"));
                     }
                     if source.contains('.')
+                        && !source.starts_with("signal.")
                         && !marks
                             .watches
                             .iter()

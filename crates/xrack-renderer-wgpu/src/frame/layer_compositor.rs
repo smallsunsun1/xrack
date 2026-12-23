@@ -312,7 +312,8 @@ struct InstanceBinding {
     offset: u64,
 }
 
-struct ImageDraw {
+#[derive(Clone)]
+pub(crate) struct ImageDraw {
     pipeline: wgpu::RenderPipeline,
     binding: wgpu::BindGroup,
     instances: InstanceBinding,
@@ -323,7 +324,7 @@ struct ImageDraw {
 }
 
 impl ImageDraw {
-    fn draw(&self, pass: &mut wgpu::RenderPass<'_>, target: &wgpu::Texture) {
+    pub(crate) fn draw(&self, pass: &mut wgpu::RenderPass<'_>, target: &wgpu::Texture) {
         pass.set_pipeline(&self.pipeline);
         let [width, height] = [target.width(), target.height()];
         if let Some(motion) = self.motion {
@@ -910,6 +911,7 @@ impl Renderer {
         background: Color,
         images: &WindowImageBatch,
     ) -> Result<bool, String> {
+        let detach = self.detach_composition();
         let compositor = self
             .layer_compositor
             .get_or_insert_with(|| LayerCompositor::new(&self.device));
@@ -924,8 +926,14 @@ impl Renderer {
         else {
             return Ok(false);
         };
-        let view = target.create_view(&Default::default());
-        {
+        if detach {
+            self.window_passes.push(super::composition::Pass::Images(
+                target.clone(),
+                background,
+                image.clone(),
+            ));
+        } else {
+            let view = target.create_view(&Default::default());
             let mut pass =
                 begin_composition(encoder, &view, background, "XRack composite window images");
             image.draw(&mut pass, target);
@@ -976,6 +984,7 @@ impl Renderer {
             }
             start = end;
         }
+        let detach = self.detach_composition();
         let compositor = self
             .layer_compositor
             .get_or_insert_with(|| LayerCompositor::new(&self.device));
@@ -1064,7 +1073,7 @@ impl Renderer {
             scrolling.push((index, draw));
         }
         let mut pass =
-            begin_composition(encoder, &view, background, "XRack composite cached layers");
+            super::composition::Recorder::new(detach, encoder, target, &view, background);
         let mut index = 0;
         let mut pending_stats = instances.as_ref().map_or(0, |(_, written)| *written);
         let mut start = 0;
@@ -1078,7 +1087,7 @@ impl Renderer {
             if !layers.is_empty()
                 && let Some((instances, _)) = &instances
             {
-                pass.set_vertex_buffer(0, instances.buffer.slice(instances.offset..));
+                pass.vertices(&instances.buffer, instances.offset);
             }
             let mut current_shader = None;
             for run in layers.chunk_by(same_material) {
@@ -1086,7 +1095,7 @@ impl Renderer {
                 // A mixed solid batch keeps its blending pipeline and draw count.
                 let flavor = LayerShader::for_batch(run);
                 if current_shader != Some(flavor) {
-                    pass.set_pipeline(compositor.pipeline(&self.device, format, flavor));
+                    pass.pipeline(compositor.pipeline(&self.device, format, flavor));
                     current_shader = Some(flavor);
                 }
                 let end = index + run.len() as u32;
@@ -1096,7 +1105,7 @@ impl Renderer {
                     let bind_group = image
                         .binding
                         .get_or_init(|| compositor.bind_source(&self.device, &image.texture));
-                    pass.set_bind_group(0, bind_group, &[]);
+                    pass.bind(0, bind_group);
                 }
                 if let Some(clip) = &layer.mask {
                     let masks = [
@@ -1118,26 +1127,29 @@ impl Renderer {
                                 }],
                             })
                         });
-                        pass.set_bind_group(index as u32 + 1, binding, &[]);
+                        pass.bind(index as u32 + 1, binding);
                     }
                 }
-                pass.draw(0..4, index..end);
+                pass.draw(index..end);
                 xrack_runtime::update_profile::quad_batch_upload(std::mem::take(
                     &mut pending_stats,
                 ));
                 index = end;
             }
             if let Some(draw) = draw {
-                draw.draw(&mut pass, target);
+                pass.image(draw, target);
                 self.display_batch_stats.image_batches += 1;
                 self.display_batch_stats.images += draw.image_count;
             }
+        }
+        if let Some(commands) = pass.finish() {
+            self.window_passes.push(commands);
         }
         Ok(true)
     }
 }
 
-fn begin_composition<'a>(
+pub(crate) fn begin_composition<'a>(
     encoder: &'a mut wgpu::CommandEncoder,
     target: &wgpu::TextureView,
     background: Color,

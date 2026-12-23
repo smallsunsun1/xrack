@@ -1,7 +1,31 @@
 //! Frame-local timestamp hook for painter passes. The owner of the
 //! submission supplies query slots and handles asynchronous readback.
-use std::{cell::RefCell, rc::Rc};
+use std::cell::RefCell;
+#[cfg(target_family = "wasm")]
+use std::rc::Rc;
+#[cfg(target_family = "wasm")]
 type Provider = Rc<dyn Fn(&str) -> Option<(wgpu::QuerySet, u32)>>;
+#[cfg(not(target_family = "wasm"))]
+type Provider = std::sync::Arc<dyn Fn(&str) -> Option<(wgpu::QuerySet, u32)> + Send + Sync>;
+
+/// Preserve the active timestamp collector across an owned canvas handoff.
+#[derive(Clone)]
+pub struct Snapshot(Option<Provider>);
+impl std::fmt::Debug for Snapshot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Snapshot").finish_non_exhaustive()
+    }
+}
+/// Capture the provider, never a borrow of the caller's thread-local state.
+pub fn snapshot() -> Snapshot {
+    Snapshot(CURRENT.with(|s| s.borrow().clone()))
+}
+impl Snapshot {
+    /// Install the same collector for the duration of worker encoding.
+    pub fn enter(self) -> Scope {
+        scope(self.0)
+    }
+}
 thread_local! { static CURRENT: RefCell<Option<Provider>> = const {RefCell::new(None)}; }
 
 #[must_use]

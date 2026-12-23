@@ -168,7 +168,7 @@ pub fn trace_actor_with_extension(
                     let row = serde_json::json!({"schema":1,"scene":name,"actor":id,"tick":sample.tick,
                         "event":sample.trace.entry.as_deref().unwrap_or("tick"),"arguments":sample.args,
                         "watched":sample.watches,"accesses":sample.trace.fields,"stops":sample.trace.steps,
-                        "output":sample.trace.output,"hit_step":sample.hit});
+                        "signals":sample.trace.emissions,"omitted_signals":sample.trace.omitted,"output":sample.trace.output,"hit_step":sample.hit});
                     serde_json::to_writer(&mut writer, &row)?;
                     writeln!(writer)?;
                     if extension.is_some() {

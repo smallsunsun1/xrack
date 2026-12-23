@@ -166,17 +166,25 @@ impl TransientTextures {
     }
 
     pub(crate) fn finish_frame(&mut self, queue: &wgpu::Queue) {
+        if let Some(done) = self.take_retirement() {
+            queue.on_submitted_work_done(move || done.store(true, Ordering::Release));
+        }
+    }
+
+    /// Transfer the retirement signal with the batch. A previously submitted
+    /// frame must never recycle attachments still waiting for encoding.
+    pub(crate) fn take_retirement(&mut self) -> Option<Arc<AtomicBool>> {
         if self.active.is_empty() && self.active_uncached == 0 {
-            return;
+            return None;
         }
         let finished = Arc::new(AtomicBool::new(false));
         let signal = finished.clone();
-        queue.on_submitted_work_done(move || signal.store(true, Ordering::Release));
         self.submitted.push_back(Submitted {
             textures: std::mem::take(&mut self.active),
             uncached: std::mem::take(&mut self.active_uncached),
             finished,
         });
+        Some(signal)
     }
 }
 

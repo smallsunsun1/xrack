@@ -1,3 +1,70 @@
-fn main() -> std::io::Result<()> {
-    xrack_build::compile("ui/orbit.xr")
+use std::{
+    collections::BTreeSet,
+    env, fs, io,
+    path::{Component, Path, PathBuf},
+};
+
+fn invalid() -> io::Error {
+    io::Error::other("Invalid game content manifest")
+}
+fn main() -> io::Result<()> {
+    xrack_build::compile("ui/orbit.xr")?;
+    let root = Path::new("world").canonicalize()?;
+    let read = |file: &str| -> io::Result<serde_json::Value> {
+        let path = root.join(file);
+        if !path.symlink_metadata()?.is_file() {
+            return Err(invalid());
+        }
+        Ok(serde_json::from_slice(&fs::read(path)?)?)
+    };
+    let manifest = read("game.json")?;
+    let mut files = BTreeSet::new();
+    for level in manifest["levels"].as_array().ok_or_else(invalid)? {
+        let id = level.as_str().ok_or_else(invalid)?;
+        if id.is_empty()
+            || !id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        {
+            return Err(invalid());
+        }
+        files.insert(format!("{id}.tmj"));
+    }
+    if root.join("assets.json").try_exists()? {
+        files.insert("assets.json".into());
+        for src in read("assets.json")?["assets"]
+            .as_object()
+            .ok_or_else(invalid)?
+            .values()
+        {
+            for input in src["inputs"].as_array().ok_or_else(invalid)? {
+                let name = input.as_str().ok_or_else(invalid)?;
+                if !name.starts_with("assets/")
+                    || name.contains(['\\', ':', '\n', '\r'])
+                    || !Path::new(name)
+                        .components()
+                        .all(|s| matches!(s, Component::Normal(_)))
+                {
+                    return Err(invalid());
+                }
+                files.insert(name.to_owned());
+            }
+        }
+    }
+    println!("cargo:rerun-if-changed=world/game.json");
+    println!("cargo:rerun-if-changed=world/assets.json");
+    let mut table = String::from("&[\n");
+    for name in files {
+        let file = root.join(&name).canonicalize()?;
+        if !file.starts_with(&root) || !file.is_file() {
+            return Err(invalid());
+        }
+        println!("cargo:rerun-if-changed=world/{name}");
+        table.push_str(&format!("({name:?}, include_bytes!({file:?}) as &[u8]),\n"));
+    }
+    table.push(']');
+    fs::write(
+        PathBuf::from(env::var_os("OUT_DIR").ok_or_else(invalid)?).join("game_files.rs"),
+        table,
+    )
 }

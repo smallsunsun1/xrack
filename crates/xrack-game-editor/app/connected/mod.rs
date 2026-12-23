@@ -4,10 +4,13 @@ use xrack_game_editor as studio;
 #[cfg(test)]
 mod checks;
 mod client;
+pub(crate) mod lab;
 mod objects;
 mod pair;
 mod presenter;
+mod project;
 mod recording;
+mod review;
 mod scene;
 mod tools;
 use client::Client;
@@ -32,6 +35,7 @@ pub enum Transport {
     #[default]
     Auto,
     Metal,
+    Staged,
     Png,
 }
 
@@ -135,6 +139,26 @@ impl HostWatch {
         true
     }
 }
+fn component_types(info: Option<&wire::ModuleInfo>, index: i64) -> Vec<String> {
+    use xrack_game::ComponentDomain::*;
+    let Some(catalog) = info else {
+        return Vec::new();
+    };
+    let domain = match index {
+        1 => Some(Animation),
+        2 => Some(Physics),
+        3 => Some(Input),
+        _ => None,
+    };
+    let mut keys: Vec<_> = catalog
+        .components
+        .keys()
+        .filter(|key| domain.is_none_or(|d| catalog.domains.get(*key) == Some(&d)))
+        .cloned()
+        .collect();
+    keys.sort_by_key(|key| catalog.domains.contains_key(key));
+    keys
+}
 struct Workspace {
     capture: Option<Rc<RefCell<recording::Capture>>>,
     trial_world: Option<u64>,
@@ -149,6 +173,10 @@ struct Workspace {
     watch: Option<HostWatch>,
     transfer: Option<Transfer>,
     cargo: Option<crate::cargo_project::Watch>,
+    review: Option<review::Review>,
+    rebase: Option<xrack_game::map::MapFile>,
+    book: Option<project::Book>,
+    changing: Option<(Document, std::sync::mpsc::Receiver<LinkResult>)>,
     document: Document,
     exe: PathBuf,
     transport: Transport,
@@ -182,6 +210,10 @@ impl Workspace {
             watch: None,
             transfer: None,
             cargo: None,
+            review: None,
+            rebase: None,
+            book: None,
+            changing: None,
             document,
             exe: exe.to_owned(),
             transport,
@@ -213,6 +245,23 @@ impl Workspace {
         state: Reply,
     ) -> io::Result<()> {
         ui.set_locale_context(self.locale.clone());
+        if let Some(bytes) = client.revision.take() {
+            self.outliner.record(&bytes, None)?;
+            self.document.bytes = bytes;
+        }
+        ui.set_cargo_project(self.book.is_some() && client.catalog.is_some());
+        ui.set_group_index(0);
+        ui.set_types(component_types(client.catalog.as_ref(), 0));
+        ui.set_type_index(0);
+        if let Some(book) = &self.book {
+            ui.set_levels(book.levels.clone());
+            ui.set_level_index(
+                book.levels
+                    .iter()
+                    .position(|v| v == &self.document.level)
+                    .unwrap_or(0) as i64,
+            );
+        }
         ui.set_game(self.document.game.clone());
         ui.set_level(self.document.level.clone());
         ui.set_player_build(client.build.clone());
@@ -256,12 +305,14 @@ impl Workspace {
         Ok(())
     }
     fn wire(ui: &mut ConnectedPlayer, session: wire::Session) {
-        ui.set_shared(session.metal);
+        ui.set_shared(session.shared());
         ui.set_wire(format!(
             "IPC {}   /   {}",
             wire::VERSION,
             if session.metal {
                 "Metal · RGBA8"
+            } else if session.staged {
+                "Shared · RGBA8"
             } else {
                 "PNG"
             }
@@ -282,6 +333,7 @@ impl Workspace {
         self.report = None;
         ui.set_trial(false);
         self.transfer = None;
+        self.changing = None;
         self.client = None;
         self.staged = None;
         self.hide_tools(ui);
@@ -300,9 +352,11 @@ impl Workspace {
         let bundle = self.outliner.bundle_path().zip(projection);
         match self.document.save_copy(scene, bundle) {
             Ok(path) => {
-                self.outliner.saved(ui);
+                if self.book.is_none() {
+                    self.outliner.saved(ui);
+                    ui.set_dirty(false);
+                }
                 ui.set_saved(path.display().to_string());
-                ui.set_dirty(false);
                 ui.set_notice(String::new());
                 ui.set_failed(false);
             }
@@ -595,11 +649,11 @@ impl Workspace {
                 self.sample_tick =
                     (client.session.present && client.session.metal && !ui.get_paused())
                         .then_some(view.tick);
-                validate_frame(client.session.metal, lease.raster, &body)?;
+                validate_frame(client.session.shared(), lease.raster, &body)?;
                 let [width, height] = lease.raster.dimensions();
                 ui.set_raster_width(i64::from(width));
                 ui.set_raster_height(i64::from(height));
-                if client.session.metal {
+                if client.session.shared() {
                     self.display.borrow_mut().show(&client.frames, lease);
                 } else {
                     ui.set_frame(png(body, lease.raster));
@@ -742,6 +796,7 @@ impl Workspace {
                     }
                     Request::Portable if body.is_empty() => {
                         client.session.metal = false;
+                        client.session.staged = false;
                         client.session.present = false;
                         self.sample_tick = None;
                         *self.display.borrow_mut() = Presenter::default();
@@ -1014,7 +1069,19 @@ impl Workspace {
             {
                 return Err(invalid("Incompatible or superseded host build"));
             }
-            if self.client.as_ref().is_some_and(|c| c.handoff) {
+            if let Some(current) = self.client.as_ref().and_then(|c| c.catalog.as_ref())
+                && candidate
+                    .catalog
+                    .as_ref()
+                    .is_none_or(|next| !next.compatible_with(current))
+            {
+                return Err(invalid(
+                    "Reopen the project to change the simulation clock or incompatible module schemas",
+                ));
+            }
+            if self.client.as_ref().is_some_and(|c| c.handoff)
+                && !(candidate.revision.is_some() && ui.get_tick() == 0)
+            {
                 let Reply::Opened { view } = reply else {
                     return Err(invalid("Missing candidate world"));
                 };
@@ -1074,6 +1141,17 @@ impl Workspace {
         Ok(())
     }
     fn pump(&mut self, ui: &mut ConnectedPlayer) -> io::Result<()> {
+        if self.review.is_some() {
+            return Ok(());
+        }
+        self.autosave(ui);
+        if self.changing.is_some() {
+            if let Err(e) = self.finish_switch(ui) {
+                self.rebase = None;
+                self.project_error(ui, e);
+            }
+            return Ok(());
+        }
         if let Some(rx) = &self.reconnecting {
             let result = match rx.try_recv() {
                 Ok(result) => result,
@@ -1125,7 +1203,7 @@ impl Workspace {
         }
         let failure = self.display.borrow_mut().problem.take();
         if let Some(message) = failure {
-            if self.transport == Transport::Metal {
+            if matches!(self.transport, Transport::Metal | Transport::Staged) {
                 return Err(invalid(message));
             }
             self.commands.push_front(Request::Portable);
@@ -1145,8 +1223,10 @@ impl Workspace {
         let steps = if ui.get_paused() {
             self.single.min(1)
         } else {
-            (elapsed.as_millis() / 50).min(4) as u32
+            (elapsed.as_nanos() / client.step.as_nanos()).min(u128::from(wire::MAX_STEPS).min(16))
+                as u32
         };
+        let fixed = client.step;
         let active = !ui.get_paused() && client.session.present && client.session.metal;
         let phase = active.then(|| (elapsed.as_micros() % u128::from(wire::TICK_MICROS)) as u16);
         if steps == 0 && !self.refresh && self.events.is_empty() {
@@ -1173,7 +1253,7 @@ impl Workspace {
             if elapsed.as_millis() > 250 {
                 self.deadline = now;
             } else {
-                self.deadline += Duration::from_millis(u64::from(steps) * 50);
+                self.deadline += fixed * steps;
             }
             self.refresh = false;
         }
@@ -1193,7 +1273,13 @@ impl Workspace {
             }
             return Ok(());
         }
-        if self.transfer.is_some() {
+        if self.transfer.is_some() || self.changing.is_some() {
+            return Ok(());
+        }
+        if self.review.is_some() || matches!(cmd, "review-scene" | "review-instance") {
+            if let Err(e) = self.review_action(ui, cmd) {
+                self.project_error(ui, e);
+            }
             return Ok(());
         }
         if cmd == "reconnect" && self.client.is_none() && self.reconnecting.is_none() {
@@ -1288,6 +1374,28 @@ impl Workspace {
                 self.single = 0;
                 self.commands.push_back(Request::Restart);
             }
+            "save" | "save-all" if ui.get_cargo_project() && ui.get_writable() => {
+                if let Err(e) = self.save_levels(ui, cmd == "save-all") {
+                    self.project_error(ui, e);
+                }
+            }
+            "add-component" | "remove-component" if self.panel_ready() && !ui.get_trial() => {
+                use wire::scene::Action;
+                let available = component_types(
+                    self.client.as_ref().and_then(|c| c.catalog.as_ref()),
+                    ui.get_group_index(),
+                );
+                if let Some(component) = available.get(ui.get_type_index() as usize).cloned() {
+                    let action = if cmd == "add-component" {
+                        Action::Attach { component }
+                    } else {
+                        Action::Detach { component }
+                    };
+                    if let Some(request) = self.outliner.author(ui, action) {
+                        self.commands.push_back(request);
+                    }
+                }
+            }
             "export" if ui.get_writable() => {
                 if self.outliner.bundle_path().is_some() {
                     if ui.get_tools_enabled() {
@@ -1333,7 +1441,19 @@ impl Workspace {
         self.enqueue(ui, req);
     }
     fn choose(&mut self, ui: &mut ConnectedPlayer, group: &str, item: String) {
-        if matches!(group, "moment" | "trial-actor") && self.panel_ready() && ui.get_trial() {
+        if group == "domain" && ui.get_cargo_project() {
+            let keys = component_types(
+                self.client.as_ref().and_then(|c| c.catalog.as_ref()),
+                ui.get_group_index(),
+            );
+            ui.set_types(keys);
+            ui.set_type_index(0);
+        } else if group == "level" && ui.get_cargo_project() {
+            if let Err(e) = self.switch_level(ui, &item) {
+                self.project_error(ui, e);
+            }
+        } else if matches!(group, "moment" | "trial-actor") && self.panel_ready() && ui.get_trial()
+        {
             self.trial_control(ui, group, Some(&item));
         } else if group == "filter" {
             ui.set_query(item);
@@ -1345,7 +1465,9 @@ impl Workspace {
         }
     }
     fn panel_ready(&self) -> bool {
-        self.client.is_some()
+        self.review.is_none()
+            && self.changing.is_none()
+            && self.client.is_some()
             && self.commands.is_empty()
             && !matches!(self.pending, Some(Pending::Command(_)))
     }
@@ -1366,6 +1488,9 @@ impl Workspace {
         }
     }
     fn event(&mut self, input: Input) {
+        if self.review.is_some() || self.changing.is_some() {
+            return;
+        }
         if !input.valid() || self.client.as_ref().is_none_or(|c| !c.session.input) {
             return;
         }
@@ -1577,6 +1702,7 @@ pub(super) fn cargo_probe(
         return Err(invalid("Game did not open"));
     };
     let info = current.modules()?;
+    validate_content(doc, &info)?;
     if info.game != doc.game {
         return Err(invalid("Module catalog belongs to a different game"));
     }
@@ -1621,10 +1747,34 @@ pub(super) fn cargo_probe(
     Ok(info)
 }
 
+fn validate_content(doc: &Document, info: &wire::ModuleInfo) -> io::Result<()> {
+    if doc.workspace.is_some() {
+        return Ok(());
+    }
+    let root = doc
+        .path
+        .parent()
+        .ok_or_else(|| invalid("Missing scene directory"))?;
+    let library = studio::game_content::Library::open(root)?;
+    library.validate()?;
+    for key in &info.assets {
+        if library.db.source(key).is_none() {
+            return Err(invalid(format!(
+                "Scene {} references a missing asset: {key}",
+                doc.level
+            )));
+        }
+    }
+    Ok(())
+}
+
 pub fn validate_game(doc: &Document, exe: &Path) -> io::Result<()> {
     let (mut client, reply) = Client::connect(doc, exe, Transport::Png)?;
     if !matches!(reply,Reply::Opened{view} if view.can_export) {
         return Err(invalid("Game host refused scene export"));
+    }
+    if let Some(catalog) = &client.catalog {
+        validate_content(doc, catalog)?;
     }
     client.close()
 }
@@ -1636,7 +1786,7 @@ pub fn run(
     transport: Transport,
     launch: Launch,
 ) -> io::Result<()> {
-    run_cargo(root, level, exe, transport, launch, None)
+    run_inner(root, level, exe, transport, launch, None, None)
 }
 pub(crate) fn run_cargo(
     root: &Path,
@@ -1645,6 +1795,18 @@ pub(crate) fn run_cargo(
     transport: Transport,
     launch: Launch,
     cargo: Option<crate::cargo_project::Watch>,
+    recover: bool,
+) -> io::Result<()> {
+    run_inner(root, level, exe, transport, launch, cargo, Some(recover))
+}
+fn run_inner(
+    root: &Path,
+    level: Option<&str>,
+    exe: &Path,
+    transport: Transport,
+    launch: Launch,
+    cargo: Option<crate::cargo_project::Watch>,
+    project: Option<bool>,
 ) -> io::Result<()> {
     let Launch {
         surface,
@@ -1668,6 +1830,12 @@ pub(crate) fn run_cargo(
     }
     let mut ui = ConnectedPlayer::new();
     state.cargo = cargo;
+    if let Some(recover) = project {
+        state.book = Some(project::Book::open(root, &state.document)?);
+        if recover {
+            state.recover_draft()?;
+        }
+    }
     if check.is_none()
         && let Ok(Some(language)) = studio::desktop_language()
     {

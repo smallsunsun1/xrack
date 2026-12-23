@@ -257,6 +257,18 @@ impl<C: Component> HostedWindow for Application<C> {
         Ok(id)
     }
     fn suspend(&mut self) {
+        #[cfg(not(any(target_os = "android", target_os = "ios", target_family = "wasm")))]
+        if let Some(state) = &mut self.state {
+            match state.pipeline.drain() {
+                Ok(Some(timing)) => {
+                    if let Some(profiler) = &mut self.frame_profiler {
+                        profiler.pipeline_complete(timing);
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => self.fail(error),
+            }
+        }
         #[cfg(any(target_os = "android", target_os = "ios"))]
         if let Some(monitor) = &mut self.submission_monitor {
             monitor.reset();

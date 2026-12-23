@@ -204,7 +204,10 @@ pub(crate) struct CoverageAtlas {
     vertices: wgpu::Buffer,
     pipeline: wgpu::RenderPipeline,
     sampler: wgpu::Sampler,
-    source: Option<(wgpu::Texture, wgpu::BindGroup)>,
+    source: Option<(
+        wgpu::Texture,
+        std::sync::Arc<std::sync::OnceLock<wgpu::BindGroup>>,
+    )>,
     idle_frames: u8,
 }
 
@@ -334,13 +337,11 @@ impl CoverageAtlas {
         })
     }
 
-    pub(crate) fn encode(
+    pub(crate) fn prepare(
         &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
         source: &wgpu::Texture,
         source_key: &Rc<()>,
-    ) -> Option<wgpu::CommandBuffer> {
+    ) -> Option<CoverageDraw> {
         if self.bytes.is_empty() {
             return None;
         }
@@ -378,27 +379,61 @@ impl CoverageAtlas {
                 instances = &self.changed;
             }
         }
-        let bind_group = match &mut self.source {
-            Some((texture, bind_group)) if texture == source => bind_group,
-            slot => {
-                let view = source.create_view(&Default::default());
-                let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("XRack image atlas source"),
-                    layout: &self.pipeline.get_bind_group_layout(0),
-                    entries: &[
-                        wgpu::BindGroupEntry {
-                            binding: 0,
-                            resource: wgpu::BindingResource::TextureView(&view),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 1,
-                            resource: wgpu::BindingResource::Sampler(&self.sampler),
-                        },
-                    ],
-                });
-                &slot.insert((source.clone(), group)).1
-            }
+        let binding = match &mut self.source {
+            Some((texture, group)) if texture == source => group.clone(),
+            slot => slot.insert((source.clone(), Default::default())).1.clone(),
         };
+        let draw = CoverageDraw {
+            source: source.clone(),
+            binding,
+            load,
+            instances: instances.into(),
+            pipeline: self.pipeline.clone(),
+            sampler: self.sampler.clone(),
+            view: self.view.clone(),
+            vertices: self.vertices.clone(),
+        };
+        self.rasterized.clear();
+        self.rasterized.extend_from_slice(&self.bytes);
+        self.rasterized_source = Some(source_key.clone());
+        Some(draw)
+    }
+}
+
+/// The atlas layout belongs to the scene. Bindings, instance uploads and pass
+/// recording can run later, before the first command sampling the atlas.
+pub(crate) struct CoverageDraw {
+    source: wgpu::Texture,
+    binding: std::sync::Arc<std::sync::OnceLock<wgpu::BindGroup>>,
+    load: wgpu::LoadOp<wgpu::Color>,
+    instances: Box<[u8]>,
+    vertices: wgpu::Buffer,
+    view: wgpu::TextureView,
+    pipeline: wgpu::RenderPipeline,
+    sampler: wgpu::Sampler,
+}
+impl CoverageDraw {
+    pub(crate) fn encode(self, device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::CommandBuffer {
+        let instances = &self.instances;
+        let load = self.load;
+        let source = &self.source;
+        let bind_group = self.binding.get_or_init(|| {
+            let view = source.create_view(&Default::default());
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("XRack image atlas source"),
+                layout: &self.pipeline.get_bind_group_layout(0),
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(&view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::Sampler(&self.sampler),
+                    },
+                ],
+            })
+        });
         queue.write_buffer(&self.vertices, 0, instances);
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("XRack rasterize antialiased image tiles"),
@@ -425,10 +460,7 @@ impl CoverageAtlas {
             pass.set_vertex_buffer(0, self.vertices.slice(..));
             pass.draw(0..4, 0..(instances.len() as u64 / INSTANCE_BYTES) as u32);
         }
-        self.rasterized.clear();
-        self.rasterized.extend_from_slice(&self.bytes);
-        self.rasterized_source = Some(source_key.clone());
-        Some(encoder.finish())
+        encoder.finish()
     }
 }
 

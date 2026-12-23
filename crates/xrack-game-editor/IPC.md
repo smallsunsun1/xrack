@@ -20,6 +20,12 @@ program or set its command line. A child process can still access resources
 available to the current user. Process isolation limits ordinary crashes and
 ABI coupling. It does not sandbox malicious code or isolate a GPU reset.
 
+## Cargo scene sessions
+
+When both peers advertise `cargo-scenes-v1`, `OpenLevel` carries a manifest level ID and the draft bytes. The player reconciles registered Rust generators and returns the revised authored bytes only when they changed. `DescribeModules` reports the fixed step in nanoseconds, component versions, migrators and typed asset keys. The editor submits authored component changes and prefab operations against the current world handle. The host validates the complete proposed map before replacing the world.
+
+The [shared frame producer](../xrack/src/engine/frames/mod.rs) is part of the optional Studio integration for native games. The editor owns process launch and the inherited frame store. The renderer draws the game's embedded view, copies it on the same GPU queue and acknowledges the slot after completion. The generic host leaves pose interpolation disabled. PNG sessions can defer GPU initialization until their first rendered frame.
+
 ## IPC 2 contract
 
 The editor and game host must both speak IPC 2. Their build IDs are

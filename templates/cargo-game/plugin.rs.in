@@ -15,6 +15,26 @@ pub struct OrbitModule;
 impl GameModule for OrbitModule {
     const ID: &'static str = "example.orbit";
 
+    fn generate(
+        scene: &str,
+        _: &Registry,
+    ) -> std::io::Result<Option<Vec<xrack_game::map::GeneratedObject>>> {
+        if scene != "reverse" {
+            return Ok(None);
+        }
+        let mut body = xrack_game::map::GeneratedObject::new("orbit.center", "orbiter", [640, 360]);
+        body.label = "Reverse orbit".into();
+        body.components.insert(
+            "Orbit".into(),
+            [
+                ("angle".into(), "180".into()),
+                ("speed".into(), "-3".into()),
+            ]
+            .into(),
+        );
+        Ok(Some(vec![body]))
+    }
+
     fn register(registry: &mut Registry) -> Result<(), EditError> {
         registry.register::<Orbit>("Orbit")
     }

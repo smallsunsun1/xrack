@@ -13,6 +13,8 @@ use std::{
     collections::BTreeMap,
     time::{Duration, Instant},
 };
+#[cfg(feature = "studio")]
+pub mod frames;
 mod launch;
 pub use launch::{GameScreen, run_game};
 mod content;

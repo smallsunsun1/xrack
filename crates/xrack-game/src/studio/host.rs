@@ -20,12 +20,17 @@ pub type Writer = Box<dyn io::Write + Send>;
 /// The normal transport is stdin/stdout. On Apple silicon the standard input
 /// descriptor can carry a private frame store and stdout a duplex socket.
 pub fn child_io() -> io::Result<(Reader, Writer, Option<File>)> {
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[cfg(unix)]
     if std::env::var_os("XRACK_FRAME_FD").as_deref() == Some(std::ffi::OsStr::new("stdin-v1")) {
         use std::os::{fd::AsFd, unix::net::UnixStream};
         let socket = UnixStream::from(std::io::stdout().as_fd().try_clone_to_owned()?);
         let file = File::from(std::io::stdin().as_fd().try_clone_to_owned()?);
         return Ok((Box::new(socket.try_clone()?), Box::new(socket), Some(file)));
+    }
+    #[cfg(windows)]
+    if let Some(path) = std::env::var_os("XRACK_STAGE_PATH") {
+        let file = File::options().write(true).open(path)?;
+        return Ok((Box::new(io::stdin()), Box::new(io::stdout()), Some(file)));
     }
     Ok((Box::new(io::stdin()), Box::new(io::stdout()), None))
 }
@@ -33,8 +38,14 @@ pub fn child_io() -> io::Result<(Reader, Writer, Option<File>)> {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModuleInfo {
     pub game: String,
+    #[serde(default)]
+    pub step_nanos: u64,
+    #[serde(default)]
+    pub assets: std::collections::BTreeSet<String>,
     pub modules: Vec<ModuleRequirement>,
     pub components: BTreeMap<String, usize>,
+    #[serde(default)]
+    pub domains: BTreeMap<String, crate::ComponentDomain>,
     pub resources: BTreeMap<String, u32>,
     #[serde(default)]
     pub migrating: Vec<String>,
@@ -46,7 +57,10 @@ impl ModuleInfo {
         let reg = game.modules().registry();
         Self {
             game: game.id().to_owned(),
+            assets: Default::default(),
+            step_nanos: game.fixed_step().as_nanos() as u64,
             modules: game.modules().requirements().to_vec(),
+            domains: game.domains().clone(),
             components: reg
                 .names()
                 .filter_map(|name| Some((name.to_owned(), reg.version(name)?)))
@@ -74,6 +88,7 @@ impl ModuleInfo {
     }
     pub fn compatible_with(&self, old: &Self) -> bool {
         self.game == old.game
+            && self.step_nanos == old.step_nanos
             && self.modules == old.modules
             && old.components.iter().all(|(name, version)| {
                 self.components.get(name).is_some_and(|next| {
@@ -103,10 +118,6 @@ impl<'a> Host<'a> {
         Self::mount(game, session, game.start(WorldMap::from_tiled(bytes)?)?)
     }
     fn mount(game: &'a Game, session: Session, live: RunningGame) -> io::Result<Self> {
-        if live.app.time().delta != std::time::Duration::from_micros(u64::from(super::TICK_MICROS))
-        {
-            return Err(invalid("The connected player requires a 50 ms fixed step"));
-        }
         let mut objects = Server::new(game.modules().registry().clone(), session.edit);
         objects.enable_history();
         for p in &live.map.objects {
@@ -237,7 +248,19 @@ impl<'a> Host<'a> {
                 ));
             }
             Request::Outliner { world } if world == current => {
-                let mut tree = super::author::tree(&self.live.map, &self.objects, &["actor"])?;
+                let mut tree = super::author::tree(
+                    &self.live.map,
+                    &self.objects,
+                    &self.game.palette().collect::<Vec<_>>(),
+                )?;
+                tree.prefabs = self
+                    .live
+                    .map
+                    .scene
+                    .prefabs()
+                    .iter()
+                    .map(|v| (v.name.clone(), v.is_spatial()))
+                    .collect();
                 tree.live = self.objects.live_nodes(&self.live.app.world);
                 return Ok((Reply::Tree { world }, tree.encode()?));
             }
@@ -254,8 +277,110 @@ impl<'a> Host<'a> {
                 Reply::Unsubscribed
             }
             Request::Author { world, ids, action } if world == current && self.session.edit => {
-                let (draft, selected) =
-                    super::author::edit(&self.live.map, &ids, &action, &["actor"])?;
+                use super::scene::Action;
+                if ids.len() > super::scene::MAX_SELECTION {
+                    return Err(invalid("Too many selected objects"));
+                }
+                match &action {
+                    Action::ResolveOverride {
+                        member,
+                        index,
+                        promote,
+                    } => {
+                        if !ids.contains(member) {
+                            return Err(invalid("Select an instance to inspect overrides"));
+                        }
+                        let row = self
+                            .live
+                            .map
+                            .prefab_overrides(*member)?
+                            .into_iter()
+                            .nth(*index)
+                            .ok_or_else(|| invalid("Missing override"))?;
+                        let mut draft = self.live.map.clone();
+                        draft.resolve_override(&row, *promote, self.game.modules().registry())?;
+                        return self.replace(draft, Some(ids));
+                    }
+                    Action::CapturePrefab { name } => {
+                        let mut draft = self.live.map.clone();
+                        if name.trim().is_empty()
+                            || name.len() > 128
+                            || draft.scene.prefabs().iter().any(|p| p.name == *name)
+                        {
+                            return Err(invalid("Choose a unique prefab name"));
+                        }
+                        draft.capture_prefab(name.clone(), &ids)?;
+                        return self.replace(draft, Some(ids));
+                    }
+                    Action::PlacePrefab { index, .. }
+                    | Action::PlaceSpatialPrefab { index, .. } => {
+                        let mut draft = self.live.map.clone();
+                        let prefab = draft
+                            .scene
+                            .prefabs()
+                            .get(*index)
+                            .ok_or_else(|| invalid("Missing prefab"))?;
+                        let placed = match action {
+                            Action::PlacePrefab { index, at } if !prefab.is_spatial() => {
+                                draft.instantiate(index, at)?
+                            }
+                            Action::PlaceSpatialPrefab { index, position }
+                                if prefab.is_spatial()
+                                    && position.iter().all(|v| v.is_finite()) =>
+                            {
+                                draft.instantiate_3d(index, position)?
+                            }
+                            _ => return Err(invalid("Invalid prefab coordinates")),
+                        };
+                        let root = placed
+                            .first()
+                            .copied()
+                            .ok_or_else(|| invalid("Empty instance"))?;
+                        return self.replace(draft, Some(vec![root]));
+                    }
+                    _ => {}
+                }
+                if let Action::Attach { component } | Action::Detach { component } = &action {
+                    let reg = self.game.modules().registry();
+                    let mut draft = self.live.map.clone();
+                    let mut seen = std::collections::BTreeSet::new();
+                    if ids.is_empty() || ids.len() > super::scene::MAX_SELECTION {
+                        return Err(invalid("Select objects first"));
+                    }
+                    for &id in &ids {
+                        if !seen.insert(id) || !draft.objects.iter().any(|p| p.id == id) {
+                            return Err(invalid("Missing or duplicate object"));
+                        }
+                        let mut data = draft.scene.components(id).cloned().unwrap_or_default();
+                        if matches!(action, Action::Attach { .. }) {
+                            reg.attach_data(&mut data, component)
+                                .map_err(io::Error::other)?;
+                        } else if !reg
+                            .detach_data(&mut data, component)
+                            .map_err(io::Error::other)?
+                        {
+                            return Err(invalid("Component is absent from the selection"));
+                        }
+                        draft.set_components(id, data)?;
+                    }
+                    return self.replace(draft, Some(ids));
+                }
+                let (mut draft, selected) = super::author::edit(
+                    &self.live.map,
+                    &ids,
+                    &action,
+                    &self.game.palette().collect::<Vec<_>>(),
+                )?;
+                if let Action::Create { kind, .. } | Action::CreateSpatial { kind, .. } = &action {
+                    let id = selected[0];
+                    let mut data = self.game.defaults(kind)?;
+                    if let Some(existing) = draft.scene.components(id) {
+                        data.extend(existing.clone())
+                    }
+                    if !data.is_empty() {
+                        draft.set_components(id, data)?;
+                    }
+                }
                 return self.replace(draft, Some(selected));
             }
             Request::Patch {
@@ -337,10 +462,15 @@ impl<'a> Host<'a> {
                 Reply::Opened { view: self.view() }
             }
             Request::DescribeModules => {
-                return Ok((
-                    Reply::ModuleCatalog,
-                    serde_json::to_vec(&ModuleInfo::from_game(self.game))?,
-                ));
+                let mut info = ModuleInfo::from_game(self.game);
+                self.live
+                    .map
+                    .validate_assets(self.game.modules().registry(), |key| {
+                        info.assets
+                            .insert(key.strip_prefix("asset://").unwrap_or(key).to_owned());
+                        true
+                    })?;
+                return Ok((Reply::ModuleCatalog, serde_json::to_vec(&info)?));
             }
             Request::Checkpoint { world } if world == current => {
                 let save = self.game.checkpoint(&self.live)?.encode()?;
@@ -383,17 +513,66 @@ pub fn serve(
     build: &str,
     mut render: impl FnMut(&RunningGame, FrameSize) -> io::Result<Vec<u8>>,
 ) -> io::Result<()> {
-    let (mut reader, mut writer, _frames) = child_io()?;
+    run_viewport(game, build, false, |_, _| {
+        Ok((
+            false,
+            move |live: &RunningGame, raster, _: Option<usize>| render(live, raster),
+        ))
+    })
+}
+
+/// Allocate shared textures only when both peers have offered them. A frame
+/// with a slot must be complete on the GPU before its acknowledgement.
+pub fn serve_viewport<F>(
+    game: &Game,
+    build: &str,
+    init: impl FnOnce(Option<File>, bool) -> io::Result<(bool, F)>,
+) -> io::Result<()>
+where
+    F: FnMut(&RunningGame, FrameSize, Option<usize>) -> io::Result<Vec<u8>>,
+{
+    run_viewport(game, build, true, init)
+}
+fn run_viewport<F>(
+    game: &Game,
+    build: &str,
+    allow_staging: bool,
+    init: impl FnOnce(Option<File>, bool) -> io::Result<(bool, F)>,
+) -> io::Result<()>
+where
+    F: FnMut(&RunningGame, FrameSize, Option<usize>) -> io::Result<Vec<u8>>,
+{
+    let (mut reader, mut writer, mut frames) = child_io()?;
     let (Request::Hello { offer }, body) = super::read(&mut reader)? else {
         return Err(invalid("Expected Studio handshake"));
     };
     if !body.is_empty() {
         return Err(invalid("Unexpected handshake payload"));
     }
-    let mut host = Hello::new(game.id(), build, false);
+    let staging = if allow_staging
+        && offer.capabilities.iter().any(|v| v == super::STAGED)
+        && frames
+            .as_ref()
+            .and_then(|f| f.metadata().ok())
+            .is_some_and(|m| m.is_file() && m.len() == super::staging::CAPACITY)
+    {
+        frames.take()
+    } else {
+        None
+    };
+    let frames = frames.filter(|_| offer.capabilities.iter().any(|v| v == super::METAL));
+    let (metal, mut render) = init(
+        frames,
+        offer.capabilities.iter().any(|v| v == super::NATIVE_FRAMES),
+    )?;
+    let mut host = Hello::new(game.id(), build, metal);
     host.capabilities
-        .retain(|c| !matches!(c.as_str(), super::PAIR | super::WORKBENCH));
+        .retain(|c| !matches!(c.as_str(), super::PAIR | super::WORKBENCH | super::PRESENT));
     host.capabilities.push(super::HANDOFF.into());
+    host.capabilities.push(super::PROJECT.into());
+    if staging.is_some() {
+        host.capabilities.push(super::STAGED.into());
+    }
     let selected = host.negotiate(&offer)?;
     super::write(
         &mut writer,
@@ -403,10 +582,28 @@ pub fn serve(
         },
         &[],
     )?;
-    let (Request::Open { schema: 1 }, doc) = super::read(&mut reader)? else {
-        return Err(invalid("Expected a v1 WorldMap"));
-    };
-    let mut state = match Host::open(game, selected, &doc) {
+    let (open, doc) = super::read::<Request>(&mut reader)?;
+    let mut changed = Vec::new();
+    let mut state = match (|| match open {
+        Request::Open { schema: 1 } => Host::open(game, selected, &doc),
+        Request::OpenLevel { schema: 1, level }
+            if offer.capabilities.iter().any(|v| v == super::PROJECT) =>
+        {
+            if doc.len() > super::MAX_SCENE {
+                return Err(invalid("Scene is too large"));
+            }
+            let map = WorldMap::from_tiled(&doc)?;
+            let next = game.reconcile_scene(&level, map.clone())?;
+            if next != map {
+                changed = next.to_tiled()?;
+                if changed.len() > super::MAX_SCENE {
+                    return Err(invalid("Generated scene is too large"));
+                }
+            }
+            Host::mount(game, selected, game.start(next)?)
+        }
+        _ => Err(invalid("Expected a v1 WorldMap")),
+    })() {
         Ok(s) => s,
         Err(e) => {
             return super::write(
@@ -418,15 +615,41 @@ pub fn serve(
             );
         }
     };
-    super::write(&mut writer, &Reply::Opened { view: state.view() }, &[])?;
+    super::write(&mut writer, &Reply::Opened { view: state.view() }, &changed)?;
     loop {
         let (request, body) = super::read::<Request>(&mut reader)?;
         if matches!(request, Request::Close) {
             return super::write(&mut writer, &Reply::Closed, &[]);
         }
+        if matches!(request, Request::Portable)
+            && body.is_empty()
+            && state.session.shared()
+            && offer.capabilities.iter().any(|s| s == super::PNG)
+            && !offer
+                .requires
+                .iter()
+                .any(|s| s == super::METAL || s == super::STAGED)
+        {
+            state.session.metal = false;
+            state.session.staged = false;
+            super::write(&mut writer, &Reply::Opened { view: state.view() }, &[])?;
+            continue;
+        }
+        let slot = match &request {
+            Request::Step { slot, .. } if state.session.shared() => Some(*slot),
+            _ => None,
+        };
         let raster = request.raster();
+        let staged = state.session.staged;
         let (reply, data) = state
-            .handle(request, &body, &mut render)
+            .handle(request, &body, &mut |live, raster| {
+                let bytes = render(live, raster, slot)?;
+                if staged && let (Some(file), Some(slot)) = (&staging, slot) {
+                    super::staging::publish(file, slot, raster, &bytes)?;
+                    return Ok(Vec::new());
+                }
+                Ok(bytes)
+            })
             .unwrap_or_else(|e| {
                 (
                     Reply::Error {

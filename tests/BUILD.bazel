@@ -1,4 +1,5 @@
 load(":ci_suites.bzl", "xrack_test_suites")
+load("@rules_cc//cc:objc_library.bzl", "objc_library")
 load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
 load("//bazel:xrack.bzl", "xr_ui_groups", "xr_ui_library", "xr_ui_test")
 
@@ -226,11 +227,35 @@ xr_ui_library(
     sources = ["//crates/xrack:ui/canvas.xr"],
 )
 
+objc_library(
+    name = "paint_input",
+    testonly = True,
+    srcs = ["paint_nodes/input.mm"],
+    sdk_frameworks = ["AppKit"],
+    target_compatible_with = ["@platforms//os:macos"],
+)
+
+rust_binary(
+    name = "paint_window",
+    testonly = True,
+    srcs = ["paint_window.rs"],
+    edition = "2024",
+    tags = ["manual", "requires-gpu"],
+    deps = [
+        ":window_damage_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ] + select({
+        "@platforms//os:macos": [":paint_input"],
+        "//conditions:default": [],
+    }),
+)
+
 rust_test(
     name = "window_damage_test",
     size = "small",
     srcs = [
         "gpu_readback.rs",
+        "paint_nodes.rs",
         "window_damage_test.rs",
     ],
     crate_root = "window_damage_test.rs",
@@ -245,6 +270,7 @@ rust_test(
         "//crates/xrack-layout:xrack_layout",
         "//crates/xrack-renderer-wgpu:xrack_renderer_wgpu",
         "//crates/xrack-runtime:xrack_runtime",
+        "//crates/xrack-testing:xrack_testing",
         "@crates//:pollster",
         "@crates//:wgpu",
     ],

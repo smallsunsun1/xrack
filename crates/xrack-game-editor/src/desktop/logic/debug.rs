@@ -381,6 +381,12 @@ impl Canvas {
         for (depth, frame) in stop.frames.iter().enumerate() {
             lines.push(format!("  #{depth}   {frame}"));
         }
+        for (index, (name, args)) in trace.emissions.iter().enumerate() {
+            lines.push(format!("{}   →   {}({})", index + 1, name, args.join(", ")));
+        }
+        if trace.omitted > 0 {
+            lines.push(format!("… +{}", trace.omitted));
+        }
         if !trace.fields.is_empty() {
             lines.push("Current call".into());
             lines.extend(trace.fields.iter().cloned());

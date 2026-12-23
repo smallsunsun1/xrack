@@ -1,4 +1,5 @@
 mod gpu_readback;
+mod paint_nodes;
 
 use std::rc::Rc;
 use window_damage_ui::{
@@ -1885,5 +1886,96 @@ fn canvas_damage_includes_path_ink_outside_its_transformed_frame() -> TestResult
         assert_small(work, [320, 200]);
         assert_eq!(&after[point..point + 4], &[0, 255, 0, 255]);
     }
+    Ok(())
+}
+
+#[test]
+fn custom_items_replay_local_damage_and_expire_with_the_registration() -> TestResult {
+    use xrack_runtime::{
+        Color, CustomItem, CustomItemRect, GeometryHandle, PaintNode, PaintNodeContext,
+        register_custom_item,
+    };
+    struct Badge(Color);
+    impl CustomItem for Badge {
+        fn update_paint_node(&self, ctx: PaintNodeContext<'_>, node: &mut PaintNode) {
+            node.clear();
+            // Deliberately extend beyond every edge. Parent and item clips must still win.
+            node.fill(
+                CustomItemRect::new(-8., -8., ctx.bounds.width + 16., ctx.bounds.height + 16.),
+                if ctx.data == "hot" {
+                    Color(0xff4455ff)
+                } else {
+                    self.0
+                },
+            );
+        }
+    }
+    let registration = register_custom_item("damage-badge", Badge(Color(0x44dd77ff)))?;
+    let gpu = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut harness = Harness {
+        incremental: Renderer::with_device(gpu.clone())?,
+        reference: Renderer::with_device(gpu)?,
+        scale: 1.,
+        width: 320,
+        height: 200,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        sample: Default::default(),
+    };
+    harness.incremental.set_window_damage_forced(true);
+    let mut scene = Node::new(ItemKind::Window, None);
+    scene
+        .properties
+        .insert("background", Color(0x112233ff).into());
+    let handles = [GeometryHandle::default(), GeometryHandle::default()];
+    for (x, handle) in [20., 200.].into_iter().zip(&handles) {
+        let mut badge = Node::new(ItemKind::CustomItem, None);
+        badge.set_geometry_handle(handle);
+        badge
+            .properties
+            .insert("implementation", "damage-badge".to_owned().into());
+        for (key, n) in [("x", x), ("y", 20.), ("width", 40.), ("height", 32.)] {
+            badge.properties.insert(key, Length(n).into());
+        }
+        scene.children.push(badge);
+    }
+    let input = Interaction::default();
+    let prepared = Rc::new(harness.incremental.layout_with_input(
+        &scene,
+        Size::new(320., 200.),
+        &input,
+    ));
+    let (_, initial) = harness.compare_prepared(&scene, &prepared, &input, true)?;
+    let pixel = |image: &[u8], x: usize| image[(30 * 320 + x) * 4..(30 * 320 + x) * 4 + 4].to_vec();
+    assert_eq!(pixel(&initial, 19), [0x11, 0x22, 0x33, 255]);
+    assert_eq!(pixel(&initial, 20), [0x44, 0xdd, 0x77, 255]);
+    let (work, _) = harness.compare_prepared(&scene, &prepared, &input, true)?;
+    assert_eq!(work, WindowDamage::Unchanged);
+    let before = harness.incremental.paint_node_stats();
+    scene.children[0]
+        .properties
+        .insert("data", "hot".to_owned().into());
+    let (work, hot) = harness.compare_prepared(&scene, &prepared, &input, true)?;
+    assert_small(work, [320, 200]);
+    assert_eq!(harness.sample.window_geometry_builds, 0);
+    assert_eq!(pixel(&hot, 20), [255, 0x44, 0x55, 255]);
+    let after = harness.incremental.paint_node_stats();
+    assert_eq!(after.updates - before.updates, 1);
+    assert_eq!(after.reuses, before.reuses, "the distant badge was culled");
+    scene.children[0].properties.insert("x", Length(28.).into());
+    let (work, moved) = harness.compare(&scene, &input, true)?;
+    assert_small(work, [320, 200]);
+    assert_eq!(pixel(&moved, 20), [0x11, 0x22, 0x33, 255]);
+    assert_eq!(pixel(&moved, 28), [255, 0x44, 0x55, 255]);
+    assert_eq!(
+        harness.incremental.paint_node_stats().updates,
+        after.updates
+    );
+    drop(registration);
+    let _next = register_custom_item("damage-badge", Badge(Color(0x3366eeff)))?;
+    let (_, replaced) = harness.compare(&scene, &input, true)?;
+    assert_eq!(pixel(&replaced, 200), [0x33, 0x66, 0xee, 255]);
     Ok(())
 }

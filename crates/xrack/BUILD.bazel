@@ -69,7 +69,11 @@ rust_library(
     deps = _RUNTIME_DEPS + [
         "//crates/xrack-ecs:xrack_ecs",
         "//crates/xrack-game:xrack_game",
-    ],
+        "@crates//:tempfile",
+    ] + select({
+        "@platforms//os:macos": ["@crates//:objc2-0.6.5", "@crates//:block2-0.6.2"],
+        "//conditions:default": [],
+    }),
 )
 
 rust_test(

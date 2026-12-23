@@ -451,6 +451,8 @@ def main() -> None:
                     ".render.csv",
                     ".passes.csv",
                     ".gpu.csv",
+                    ".ui-gpu.csv",
+                    ".pipeline.csv",
                 )
             )
         ]

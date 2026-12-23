@@ -133,10 +133,21 @@ impl Systems {
 /// Application declaration used by standalone, headless and connected games.
 #[derive(Clone)]
 pub struct Game {
+    domains: std::collections::BTreeMap<String, ComponentDomain>,
     id: String,
     step: Duration,
     systems: Systems,
     modules: GameModules,
+    palette: std::collections::BTreeMap<String, Vec<String>>,
+}
+/// Explicit authoring metadata. A module can expose its own components in
+/// the same inspector families without depending on an editor crate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ComponentDomain {
+    Animation,
+    Physics,
+    Input,
 }
 pub struct RunningGame {
     pub app: GameApp,
@@ -153,7 +164,9 @@ impl Game {
             id,
             step: Duration::from_micros(50_000),
             systems: Systems::Minimal,
+            domains: Default::default(),
             modules: GameModules::new(Registry::default()),
+            palette: [("actor".into(), vec![])].into(),
         })
     }
     pub fn id(&self) -> &str {
@@ -164,6 +177,124 @@ impl Game {
     }
     pub fn registry_mut(&mut self) -> &mut Registry {
         self.modules.registry_mut()
+    }
+    pub fn domains(&self) -> &std::collections::BTreeMap<String, ComponentDomain> {
+        &self.domains
+    }
+    pub fn component_domain(
+        mut self,
+        domain: ComponentDomain,
+        components: &[&str],
+    ) -> io::Result<Self> {
+        for &name in components {
+            if self.modules.registry().version(name).is_none()
+                || self.domains.insert(name.into(), domain).is_some()
+            {
+                return Err(io::Error::other(format!(
+                    "Unknown or duplicate component domain: {name}"
+                )));
+            }
+        }
+        Ok(self)
+    }
+    /// Opt into the built-in authoring set. The application chooses its
+    /// scheduler preset independently of the types it wants to serialize.
+    pub fn standard_components(mut self) -> io::Result<Self> {
+        use crate::{
+            activity::InputActions,
+            animation::{AnimationLayers, Animator, BlendSpace},
+            physics::{Area2D, RayCast2D},
+        };
+        let registry = self.registry_mut();
+        registry
+            .register::<Animator>("Animator")
+            .map_err(io::Error::other)?;
+        registry
+            .register::<AnimationLayers>("AnimationLayers")
+            .map_err(io::Error::other)?;
+        registry
+            .register::<BlendSpace>("BlendSpace")
+            .map_err(io::Error::other)?;
+        registry
+            .register::<Area2D>("Area2D")
+            .map_err(io::Error::other)?;
+        registry
+            .register::<RayCast2D>("RayCast2D")
+            .map_err(io::Error::other)?;
+        registry
+            .register::<InputActions>("InputActions")
+            .map_err(io::Error::other)?;
+        for key in ["AnimationLayers", "BlendSpace"] {
+            registry
+                .require(key, "Animator")
+                .map_err(io::Error::other)?;
+        }
+        self.component_domain(
+            ComponentDomain::Animation,
+            &["Animator", "AnimationLayers", "BlendSpace"],
+        )?
+        .component_domain(ComponentDomain::Physics, &["Area2D", "RayCast2D"])?
+        .component_domain(ComponentDomain::Input, &["InputActions"])
+    }
+    pub fn fixed_step(&self) -> Duration {
+        self.step
+    }
+    /// Define a creation tool in Rust. Component dependencies are expanded
+    /// by the same registry used to edit existing objects.
+    pub fn archetype(mut self, kind: &str, components: &[&str]) -> io::Result<Self> {
+        if !crate::project::valid_id(kind)
+            || self.palette.contains_key(kind)
+            || self.palette.len() >= 256
+        {
+            return Err(io::Error::other("Invalid or duplicate object kind"));
+        }
+        let mut data = xrack_ecs::ComponentData::new();
+        for key in components {
+            self.modules
+                .registry()
+                .attach_data(&mut data, key)
+                .map_err(io::Error::other)?;
+        }
+        self.palette.insert(
+            kind.into(),
+            components.iter().map(|k| k.to_string()).collect(),
+        );
+        Ok(self)
+    }
+    pub fn palette(&self) -> impl Iterator<Item = &str> {
+        self.palette.keys().map(String::as_str)
+    }
+    pub fn defaults(&self, kind: &str) -> io::Result<xrack_ecs::ComponentData> {
+        let mut data = xrack_ecs::ComponentData::new();
+        for key in self
+            .palette
+            .get(kind)
+            .ok_or_else(|| io::Error::other("Unknown object kind"))?
+        {
+            self.modules
+                .registry()
+                .attach_data(&mut data, key)
+                .map_err(io::Error::other)?;
+        }
+        Ok(data)
+    }
+    /// Reconcile generator-owned objects by stable key. Incompatible edits
+    /// leave the input untouched. Callers can explicitly resolve conflicts
+    /// through WorldMap::regenerate before retrying.
+    pub fn reconcile_scene(&self, level: &str, map: WorldMap) -> io::Result<WorldMap> {
+        if !crate::project::valid_id(level) {
+            return Err(io::Error::other("Invalid scene ID"));
+        }
+        let Some(objects) = self.modules.declarations(level)? else {
+            return Ok(map);
+        };
+        let revision = map.regenerate(objects, self.modules.registry(), |c| {
+            Err(io::Error::other(format!(
+                "Generator conflict on object {} at {}: scene {}, Rust {}",
+                c.actor, c.path, c.local, c.remote
+            )))
+        })?;
+        Ok(revision.preview().clone())
     }
     pub fn with_step(mut self, step: Duration) -> io::Result<Self> {
         if step.is_zero() || step.as_nanos() > u128::from(u64::MAX) {
@@ -207,6 +338,9 @@ impl Game {
         mut app: GameApp,
         saved: Option<&xrack_ecs::ComponentData>,
     ) -> io::Result<RunningGame> {
+        for (_, actions) in app.world.query::<crate::activity::InputActions>() {
+            actions.validate().map_err(io::Error::other)?;
+        }
         self.systems.install(&mut app)?;
         self.modules.install(&mut app)?;
         if let Some(records) = saved {

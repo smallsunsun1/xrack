@@ -11,6 +11,7 @@ pub(crate) mod canvas_tiles;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod canvas_worker;
 pub(crate) mod controls;
+pub(crate) mod custom_item;
 pub(crate) mod entry;
 pub(crate) mod primitive;
 pub(crate) mod range;
@@ -19,3 +20,4 @@ pub(crate) mod shader_effect;
 pub(crate) mod shadow;
 pub(crate) mod vector;
 pub(crate) mod vector_masks;
+mod visual;

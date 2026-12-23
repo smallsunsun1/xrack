@@ -1,0 +1,146 @@
+"""Alternate the Metal probes. Record real display receipts separately from offscreen completion."""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import statistics
+import subprocess
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from typing import Any
+
+import compare
+import pipeline
+
+CASES = {"sparse":"auto","clip":"clip-auto","list":"list","text":"text"}
+Timings = dict[str, float]
+
+
+def percentiles(values: list[float]) -> Timings:
+    if not values:
+        raise ValueError("No presentation feedback. Keep the probe window visible.")
+    values.sort()
+    return {f"p{p}":values[(p*len(values)+99)//100-1] for p in (50,95)}
+
+
+def native(args: argparse.Namespace, directory: Path, qt: bool, clicks: bool) -> dict[str, Any]:
+    flags = ["--input"] if clicks else []
+    directory.mkdir(parents=True)
+    samples: list[tuple[float,float,float]] = []
+    if qt:
+        data=json.loads(subprocess.check_output([args.qt_dir/"qt_scroll_window", *flags],env=qt_env(args),timeout=24))
+        (directory/"qt.json").write_text(json.dumps(data,indent=2))
+        if not data["threaded"] or data["swaps"] != (64 if clicks else 160):
+            raise ValueError(f"Unexpected Qt frame count or threaded mode in {directory}")
+        samples=[(a*1000,b*1000,c*1000) for a,b,c in data["frames"]]
+        extent=[data["width"],data["height"]]
+    else:
+        env=dict(os.environ,XRACK_FRAME_PROFILE_DIR=str(directory.resolve()),XRACK_GPU_PASS_INTERVAL="1")
+        env.pop("XRACK_RENDER_THREAD",None)
+        subprocess.run([args.window.resolve(), *flags],env=env,timeout=24,check=True)
+        renders=pipeline.read(directory,"render")
+        receipts={r["frame"]:int(r["start_us"])/1000 for r in pipeline.read(directory,"timeline") if r["kind"]=="presented"}
+        if not clicks:
+            pipeline.summarize(directory,True,False)
+        extent=[int(renders[0][key]) for key in ("width","height")]
+        for r in renders:
+            if clicks and not r["input_to_submit_us"]:
+                continue
+            submit=int(r["at_us"])/1000
+            samples.append((submit-int(r["input_to_submit_us"] or 0)/1000,submit,receipts.get(r["frame"],0)))
+        if clicks and len(samples)<50:
+            raise ValueError(f"Insufficient click frames in {directory}")
+    steady=samples[8:64] if clicks else samples[24:145]
+    observed=[c-(a if clicks else b) for a,b,c in steady if c>0]
+    if len(observed)<len(steady)*0.9 or any(t<0 for t in observed):
+        raise ValueError(f"Check Metal display receipts in {directory}")
+    result: dict[str,Any]=dict(extent=extent,scheduled=len(samples),receipts=len(observed),missing=len(steady)-len(observed))
+    if clicks:
+        result["input_to_display"]=percentiles(observed)
+    else:
+        result["swap_to_display"]=percentiles(observed)
+        result["interval"]=percentiles([t[2]-s[2] for s,t in zip(steady,steady[1:]) if s[2]>0 and t[2]>0])
+    return result
+
+
+def qt_env(args: argparse.Namespace) -> dict[str,str]:
+    env=dict(os.environ)
+    if args.qt_lib:
+        env["DYLD_LIBRARY_PATH"]=str(args.qt_lib)
+    return env
+
+
+def offscreen(args: argparse.Namespace, index: int) -> dict[str,Any]:
+    bins={"xrack":args.xrack}
+    if args.baseline:
+        bins["before"]=args.baseline
+    modes=[*bins,"qt"]
+    if len(modes)==3:
+        shift=index%3
+        modes=modes[shift:]+modes[:shift]
+    if index%2:
+        modes.reverse()
+    results:dict[str,Any]={}
+    with TemporaryDirectory() as folder:
+        root=Path(folder)
+        for mode in modes:
+            if mode=="qt":
+                results[mode]={}
+                for case in CASES:
+                    sample=json.loads(subprocess.check_output([args.qt_dir/"native_items",case,root/(case+".rgba")],env=qt_env(args),timeout=30))
+                    results[mode][case]=sample["total"]
+                    results["version"]=sample["qt"]
+            else:
+                metrics=compare.sample(bins[mode],root/mode,args.worker)
+                results[mode]={k:{p:metrics[name]["complete_"+p] for p in ("p50","p95")} for k,name in CASES.items()}
+                results[mode+"_detail"]=metrics
+        results["order"]=modes
+        results["different_pixels"]={}
+        for case,name in CASES.items():
+            q=(root/(case+".rgba")).read_bytes()
+            x=(root/"xrack"/(name+".rgba")).read_bytes()
+            if len(q)!=512*288*4 or len(x)!=len(q) or (case!="text" and q!=x):
+                raise ValueError(f"Different Qt pixels for {case}")
+            results["different_pixels"][case]=0 if q==x else sum(q[i:i+4]!=x[i:i+4] for i in range(0,len(q),4))
+        if args.baseline:
+            for name in compare.CASES:
+                if (root/"xrack"/(name+".rgba")).read_bytes()!=(root/"before"/(name+".rgba")).read_bytes():
+                    raise ValueError(f"XRack pixel regression for {name}")
+    return results
+
+
+def main() -> None:
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--qt-dir",required=True,type=Path)
+    parser.add_argument("--qt-lib",type=Path)
+    parser.add_argument("--output",required=True,type=Path)
+    parser.add_argument("--window",type=Path,default=Path("bazel-bin/tests/paint_window"))
+    parser.add_argument("--xrack",type=Path,default=Path("bazel-bin/tests/window_damage_test"))
+    parser.add_argument("--baseline",type=Path)
+    parser.add_argument("--rounds",type=int,default=12)
+    parser.add_argument("--pairs",type=int,default=4)
+    parser.add_argument("--worker",action="store_true",help="Force worker for synchronous XRack offscreen draws")
+    args=parser.parse_args()
+    if min(args.pairs,args.rounds)<0 or args.pairs+args.rounds==0:
+        parser.error("choose at least one native pair or offscreen round")
+    args.output.mkdir(parents=True,exist_ok=False)
+    for test,count in (("animation",args.pairs),("click",args.pairs),("offscreen",args.rounds)):
+        runs:list[dict[str,Any]]=[]
+        for i in range(count):
+            if test=="offscreen":
+                runs.append(offscreen(args,i))
+                sides=runs[-1]["order"]
+                cases=list(CASES)
+            else:
+                sides=["qt","xrack"] if i%2 else ["xrack","qt"]
+                runs.append({s:native(args,args.output/f"{test}-{i}-{s}",s=="qt",test=="click") for s in sides})
+                if runs[-1]["qt"]["extent"]!=runs[-1]["xrack"]["extent"]:
+                    raise ValueError("Mismatched native drawable dimensions")
+                cases=["input_to_display"] if test=="click" else ["interval","swap_to_display"]
+            medians={k:{s:{p:statistics.median(r[s][k][p] for r in runs) for p in ("p50","p95")} for s in sides} for k in cases}
+            (args.output/(test+".json")).write_text(json.dumps(dict(units="ms",worker=args.worker if test=="offscreen" else True,summary=medians,runs=runs),indent=2)+"\n")
+            print(test,i+1,medians,flush=True)
+
+if __name__=="__main__":
+    main()

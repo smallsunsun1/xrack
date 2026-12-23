@@ -120,6 +120,14 @@ fn gap(height: f32, spacing: f32) -> f32 {
 pub(super) struct Page;
 
 impl Item for Page {
+    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+        cx.plain()
+    }
+
+    fn paint_role(&self, _: &xrack_runtime::Node) -> super::ItemPaint {
+        super::ItemPaint::Default
+    }
+
     fn layout(&self) -> super::ItemLayout {
         super::ItemLayout::Page
     }

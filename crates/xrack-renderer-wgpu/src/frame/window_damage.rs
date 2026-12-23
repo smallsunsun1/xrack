@@ -562,7 +562,7 @@ impl Scene {
                 && previous.geometry.index.viewport.width == target.width() as f32
                 && previous.geometry.index.viewport.height == target.height() as f32
                 && (previous.root.shares_storage_with(scene)
-                    || collect_background_changes(
+                    || collect_local_paint_changes(
                         &previous.root,
                         scene,
                         layout,
@@ -833,7 +833,7 @@ fn same_canvas_path_geometry(before: &Node, after: &Node) -> bool {
             .eq(after.properties.iter().filter(geometry))
 }
 
-fn collect_background_changes(
+fn collect_local_paint_changes(
     before: &Node,
     after: &Node,
     layout: &LayoutNode,
@@ -849,7 +849,7 @@ fn collect_background_changes(
         return false;
     }
     if !before.same_own_paint_inputs(after) {
-        if same_canvas_path_geometry(before, after) {
+        if before.same_custom_paint_geometry(after) || same_canvas_path_geometry(before, after) {
             let extent = paint_extent(after, layout, frame);
             return damage.insert(
                 device_extent(after, layout, extent, frame.scale, None).intersect(viewport),
@@ -901,7 +901,7 @@ fn collect_background_changes(
         .zip(&layout.children)
         .all(|((before, after), layout)| {
             before.shares_storage_with(after)
-                || collect_background_changes(before, after, layout, frame, viewport, damage)
+                || collect_local_paint_changes(before, after, layout, frame, viewport, damage)
         })
 }
 
@@ -916,6 +916,9 @@ struct CachedDamage {
 }
 
 struct Geometry {
+    // Native nodes draw within their own bounds. Their Rust registration and
+    // mount can disappear even when the caller reuses an identical scene.
+    custom_items: Vec<xrack_runtime::CustomPaintLifetime>,
     items: Vec<Item>,
     batches: Vec<Rect>,
     paths: BTreeMap<Vec<usize>, usize>,
@@ -1038,6 +1041,7 @@ impl Geometry {
             }],
         });
         Self {
+            custom_items: Vec::new(),
             items: Vec::new(),
             batches: Vec::new(),
             paths: BTreeMap::new(),
@@ -1139,6 +1143,58 @@ impl Geometry {
         }
         fills.sort_unstable_by_key(|&(index, _)| index);
         Some(PatchKey { region, fills })
+    }
+
+    /// The retained index is in paint order. Only accept a topmost, fully
+    /// covering native leaf with undecorated rectangular ancestors. A failed
+    /// proof uses the ordinary damage replay, including for any overlap.
+    fn native_patch(
+        &self,
+        renderer: &mut Renderer,
+        scene: &Node,
+        layout: &LayoutNode,
+        region: DamageRect,
+    ) -> Option<SolidUpdate> {
+        let area = region.as_rect();
+        let item = self
+            .items
+            .iter()
+            .rev()
+            .find(|item| overlap(item.extent, area))?;
+        if item.node.kind != ItemKind::CustomItem || item.path.is_empty() {
+            return None;
+        }
+        let (mut node, mut placed) = (scene, layout);
+        for &index in &item.path {
+            if node.kind != ItemKind::Window
+                && (node.kind != ItemKind::Rectangle
+                    || !Renderer::is_unpainted_group(node, placed)
+                    || placed.child_clip_shape().is_some()
+                    || placed.allows_overflow()
+                    || !crate::pixel_aligned(placed.bounds, self.scale))
+            {
+                return None;
+            }
+            node = node.child_at(index)?;
+            placed = placed.child_at(index)?;
+        }
+        if node.kind != ItemKind::CustomItem
+            || !Renderer::plain_native_leaf(node, placed, self.scale)
+            || !placed.world_transform().is_identity()
+        {
+            return None;
+        }
+        let clip = placed.bounds.intersect(placed.clip);
+        if !crate::pixel_aligned(clip, self.scale)
+            || area.intersect(clip.scaled(self.scale)) != area
+        {
+            return None;
+        }
+        let color = renderer.native_solid(node, placed, self.scale)?;
+        Some(SolidUpdate {
+            region,
+            pixels: SolidPixels::Single(color),
+        })
     }
 
     fn solid_update(
@@ -1421,10 +1477,14 @@ impl Geometry {
                 None => Rc::new(static_viewport_work(node, layout)?),
             })
         } else {
-            if !basic_painter(paint)
-                || layout.scroll.is_some()
-                || layout.table_pane_clip().is_some()
-            {
+            if layout.scroll.is_some() || layout.table_pane_clip().is_some() {
+                return None;
+            }
+            if matches!(paint, ItemPaint::CustomItem) {
+                // Keep arbitrary GPU callbacks and autonomous viewport content
+                // on the full redraw path. Only mounted local drawings qualify.
+                self.custom_items.push(node.custom_paint_lifetime()?);
+            } else if !basic_painter(paint) {
                 return None;
             }
             None
@@ -1473,7 +1533,7 @@ impl Geometry {
         let index = self.items.len();
         self.items.push(Item {
             node: node.clone(),
-            path: if viewport || tracks_input {
+            path: if viewport || tracks_input || matches!(paint, ItemPaint::CustomItem) {
                 path.clone()
             } else {
                 Vec::new()
@@ -1698,6 +1758,7 @@ fn basic_painter(paint: ItemPaint) -> bool {
         paint,
         ItemPaint::Window
             | ItemPaint::Rectangle
+            | ItemPaint::LocalDrawing
             | ItemPaint::Text
             | ItemPaint::Label
             | ItemPaint::StyledText
@@ -2299,6 +2360,7 @@ fn device_extent(
         || matches!(
             paint,
             ItemPaint::Pane
+                | ItemPaint::CustomItem
                 | ItemPaint::Button(ButtonStyle::Push | ButtonStyle::Tool | ButtonStyle::Round)
                 | ItemPaint::SplitHandle
         )
@@ -2452,11 +2514,36 @@ struct WindowBacking {
     texture: wgpu::Texture,
     scale: f32,
     valid: bool,
+    transfer: std::sync::Arc<std::sync::Mutex<TransferResources>>,
+    patches: std::collections::VecDeque<PatchEntry>,
+}
+
+struct TransferResources {
+    texture: wgpu::Texture,
+    blitter: Option<WindowBlitter>,
+    fill: Option<WindowSolidFill>,
     transfer_source: Option<wgpu::BindGroup>,
     upload: Vec<u8>,
     staging: Option<wgpu::util::StagingBelt>,
     solid_fill_target: Option<wgpu::BindGroup>,
-    patches: std::collections::VecDeque<PatchEntry>,
+}
+
+#[cfg(not(target_family = "wasm"))]
+pub(crate) struct WindowTransfer {
+    resources: std::sync::Arc<std::sync::Mutex<TransferResources>>,
+    target: wgpu::Texture,
+    patches: Vec<PatchCopy>,
+    updates: Vec<SolidUpdate>,
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl WindowTransfer {
+    pub(crate) fn encode(self, device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::CommandBuffer {
+        self.resources
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .encode_transfer(device, queue, &self.target, &self.patches, &self.updates)
+    }
 }
 
 struct WindowSolidFill {
@@ -2680,7 +2767,7 @@ impl WindowBlitter {
     }
 }
 
-impl WindowBacking {
+impl TransferResources {
     fn upload_solid_updates(&mut self, queue: &wgpu::Queue, updates: &[SolidUpdate]) {
         let bgra = self.texture.format() == wgpu::TextureFormat::Bgra8Unorm;
         for update in updates {
@@ -2705,7 +2792,8 @@ impl WindowBacking {
 
     fn compute_solid_updates(
         &mut self,
-        renderer: &Renderer,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         fill_pipeline: &mut Option<WindowSolidFill>,
         updates: &[SolidUpdate],
@@ -2754,11 +2842,10 @@ impl WindowBacking {
         {
             *fill_pipeline = None;
         }
-        let fill =
-            fill_pipeline.get_or_insert_with(|| WindowSolidFill::new(&renderer.device, format));
+        let fill = fill_pipeline.get_or_insert_with(|| WindowSolidFill::new(device, format));
         let bytes = self.upload.len() as u64;
         if bytes > fill.updates.size() {
-            let limits = renderer.device.limits();
+            let limits = device.limits();
             let limit = limits
                 .max_buffer_size
                 .min(limits.max_storage_buffer_binding_size)
@@ -2769,17 +2856,15 @@ impl WindowBacking {
             if bytes > limit {
                 return false;
             }
-            fill.updates = WindowSolidFill::new_updates(
-                &renderer.device,
-                bytes.next_power_of_two().min(limit),
-            );
+            fill.updates =
+                WindowSolidFill::new_updates(device, bytes.next_power_of_two().min(limit));
             self.solid_fill_target = None;
         }
         let target = self
             .solid_fill_target
-            .get_or_insert_with(|| fill.bind_target(&renderer.device, &self.texture));
+            .get_or_insert_with(|| fill.bind_target(device, &self.texture));
         let data = &self.upload;
-        renderer.queue.write_buffer(&fill.updates, 0, data);
+        queue.write_buffer(&fill.updates, 0, data);
         xrack_runtime::update_profile::geometry_upload(data.len());
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("XRack solid window damage"),
@@ -2856,7 +2941,8 @@ impl WindowBacking {
         staging.finish_and_recall_on_submit(encoder);
         encoded
     }
-
+}
+impl WindowBacking {
     fn new(renderer: &Renderer, target: &wgpu::Texture, scale: f32) -> Option<Self> {
         let format = target.format();
         let allowed = renderer
@@ -2908,13 +2994,18 @@ impl WindowBacking {
             view_formats: &[],
         });
         Some(Self {
+            transfer: std::sync::Arc::new(std::sync::Mutex::new(TransferResources {
+                texture: texture.clone(),
+                blitter: None,
+                fill: None,
+                transfer_source: None,
+                upload: Vec::new(),
+                staging: None,
+                solid_fill_target: None,
+            })),
             texture,
             scale,
             valid: false,
-            transfer_source: None,
-            upload: Vec::new(),
-            staging: None,
-            solid_fill_target: None,
             patches: Default::default(),
         })
     }
@@ -2964,30 +3055,33 @@ impl WindowBacking {
             restore,
         })
     }
-
+}
+impl TransferResources {
     fn encode_transfer(
         &mut self,
-        renderer: &Renderer,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
         target: &wgpu::Texture,
-        transfer_pipeline: &mut Option<WindowBlitter>,
-        fill_pipeline: &mut Option<WindowSolidFill>,
         patches: &[PatchCopy],
         solid_updates: &[SolidUpdate],
     ) -> wgpu::CommandBuffer {
-        let mut encoder = renderer
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("XRack transfer window image"),
-            });
-        let filled = solid_updates.len() >= 12
-            && self.compute_solid_updates(renderer, &mut encoder, fill_pipeline, solid_updates);
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("XRack transfer window image"),
+        });
+        let filled = solid_updates.len() >= 12 && {
+            let mut fill = self.fill.take();
+            let applied =
+                self.compute_solid_updates(device, queue, &mut encoder, &mut fill, solid_updates);
+            self.fill = fill;
+            applied
+        };
         // Small batches take the existing texture copy paths.
         if !filled
             && !solid_updates.is_empty()
             && (solid_updates.len() < 8
-                || !self.stage_solid_updates(&renderer.device, &mut encoder, solid_updates))
+                || !self.stage_solid_updates(device, &mut encoder, solid_updates))
         {
-            self.upload_solid_updates(&renderer.queue, solid_updates);
+            self.upload_solid_updates(queue, solid_updates);
         }
         for patch in patches {
             let region = patch.region;
@@ -3015,17 +3109,18 @@ impl WindowBacking {
             );
         } else {
             let format = target.format();
+            let transfer_pipeline = &mut self.blitter;
             if transfer_pipeline
                 .as_ref()
                 .is_some_and(|blitter| blitter.format != format)
             {
                 *transfer_pipeline = None;
             }
-            let blitter = transfer_pipeline
-                .get_or_insert_with(|| WindowBlitter::new(&renderer.device, format));
+            let blitter =
+                transfer_pipeline.get_or_insert_with(|| WindowBlitter::new(device, format));
             let source = self
                 .transfer_source
-                .get_or_insert_with(|| blitter.bind_source(&renderer.device, &self.texture));
+                .get_or_insert_with(|| blitter.bind_source(device, &self.texture));
             blitter.copy(&mut encoder, source, target);
         }
         encoder.finish()
@@ -3044,10 +3139,6 @@ const MIN_SKIPPED_WORK: u64 = 64;
 pub(crate) struct WindowDamageState {
     forced: bool,
     backing: Option<WindowBacking>,
-    // The pipeline depends on the target format. A resize only needs a new
-    // backing texture and source binding.
-    transfer_pipeline: Option<WindowBlitter>,
-    fill_pipeline: Option<WindowSolidFill>,
     solid_updates: Vec<SolidUpdate>,
     canvas_fills: Vec<crate::rectangle::Solid>,
     work_seen: Vec<u64>,
@@ -3061,6 +3152,7 @@ pub(crate) struct WindowDamageState {
 
 #[derive(Default)]
 struct DirectPaintCost {
+    many_opaque_leaves: bool,
     recent: [Option<Duration>; 2],
     typical: Duration,
     work: Option<u64>,
@@ -3284,6 +3376,14 @@ impl WindowDamageState {
             return self.direct_paint(renderer, scene, layout, target, frame);
         }
         let analysis_start = Instant::now();
+        if self
+            .previous
+            .as_ref()
+            .is_some_and(|old| old.geometry.custom_items.iter().any(|token| !token.alive()))
+        {
+            // Losing the baseline alone would still leave the old pixels valid.
+            self.invalidate_scene_sources();
+        }
         renderer.text.set_window(scene);
         let window = Rect::new(
             0.0,
@@ -3345,6 +3445,13 @@ impl WindowDamageState {
         let damage = planned.regions();
         let estimated_damage = estimated.regions();
         let valid = self.backing.as_ref().is_some_and(|backing| backing.valid);
+        let native_candidate = !current.geometry.custom_items.is_empty()
+            && current.geometry.items.len() <= 2048
+            && damage.as_ref().is_some_and(|regions| regions.len == 1)
+            && matches!(
+                target.format(),
+                wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Bgra8Unorm
+            );
         let can_update_pixels = !refresh_captures
             && valid
             && damage.is_some()
@@ -3359,7 +3466,7 @@ impl WindowDamageState {
             && !renderer.inspect_scene
             && current.input.is_empty()
             && current.geometry.islands.is_empty()
-            && current.geometry.replay_index.is_some()
+            && (current.geometry.replay_index.is_some() || native_candidate)
             && renderer.scene_item_textures.is_idle();
         // The cost query already walks the same painters needed for each fill.
         let mut top_painters = (can_update_pixels && !self.forced).then_some([None; MAX_REGIONS]);
@@ -3427,6 +3534,15 @@ impl WindowDamageState {
             }
             for (index, &region) in regions.rectangles().iter().enumerate() {
                 let pixels = u64::from(region.width) * u64::from(region.height);
+                if native_candidate
+                    && pixels <= upload_pixels
+                    && let Some(update) = current
+                        .geometry
+                        .native_patch(renderer, scene, layout, region)
+                {
+                    solid_updates.push(update);
+                    continue;
+                }
                 if pixels <= upload_pixels
                     && let Some(update) = current.geometry.solid_update(
                         scene,
@@ -3458,6 +3574,10 @@ impl WindowDamageState {
                 remaining.insert_at(remaining.len, region);
             }
             remaining_damage = Some(remaining);
+        }
+        if valid && damage.is_some() && (!native_candidate || solid_updates.is_empty()) {
+            // A changed scene or non-solid update must qualify again.
+            self.direct.many_opaque_leaves = false;
         }
         let repaint = remaining_damage.as_ref().or(damage.as_ref());
         let solid_fills = &mut self.canvas_fills;
@@ -3494,18 +3614,44 @@ impl WindowDamageState {
                 solid_fills.clear();
             }
         }
-        let transfer = backing.encode_transfer(
-            renderer,
-            target,
-            &mut self.transfer_pipeline,
-            &mut self.fill_pipeline,
-            &patches,
-            if solid_fills.is_empty() {
-                solid_updates
-            } else {
-                &[]
-            },
-        );
+        #[cfg(not(target_family = "wasm"))]
+        let defer = renderer.window_handoff;
+        #[cfg(target_family = "wasm")]
+        let defer = false;
+        let transfer = if defer {
+            #[cfg(not(target_family = "wasm"))]
+            {
+                renderer.window_transfer = Some(WindowTransfer {
+                    resources: backing.transfer.clone(),
+                    target: target.clone(),
+                    patches,
+                    updates: if solid_fills.is_empty() {
+                        std::mem::take(solid_updates)
+                    } else {
+                        Vec::new()
+                    },
+                });
+            }
+            None
+        } else {
+            Some(
+                backing
+                    .transfer
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .encode_transfer(
+                        &renderer.device,
+                        &renderer.queue,
+                        target,
+                        &patches,
+                        if solid_fills.is_empty() {
+                            solid_updates
+                        } else {
+                            &[]
+                        },
+                    ),
+            )
+        };
         solid_updates.clear();
         if refresh_captures && valid {
             let mut capture_damage = WindowCaptureDamage {
@@ -3517,7 +3663,7 @@ impl WindowDamageState {
                 layout,
                 &backing.texture,
                 frame,
-                Some(transfer),
+                transfer,
                 Some(&mut capture_damage),
             )?;
             work = capture_damage.work;
@@ -3530,11 +3676,13 @@ impl WindowDamageState {
             }
             xrack_runtime::update_profile::submit_gpu();
             xrack_runtime::update_profile::transfer_window_image();
-            crate::render_graph::Submission::one(
-                &renderer.queue,
-                crate::render_graph::Stage::Transfer,
-                Some(transfer),
-            );
+            if transfer.is_some() {
+                crate::render_graph::Submission::one(
+                    &renderer.queue,
+                    crate::render_graph::Stage::Transfer,
+                    transfer,
+                );
+            }
         } else {
             let damage = repaint.filter(|_| valid);
             let replay = damage.and_then(|regions| current.geometry.damaged_children(regions));
@@ -3550,7 +3698,7 @@ impl WindowDamageState {
                     }),
                     ..frame
                 },
-                Some(transfer),
+                transfer,
                 None,
             )?;
         }
@@ -3590,7 +3738,20 @@ impl Renderer {
         // Require a conservative savings margin for each window size.
         // CPU savings are the signal so the UI thread never waits for GPU timing.
         let pixels = u64::from(target.width()) * u64::from(target.height());
-        let transfer_budget = Duration::from_micros(150 + pixels.div_ceil(32_000));
+        // Many native fills can join one batch, making a full frame cheap
+        // enough to hide the even cheaper single-patch path. On Metal a
+        // measured patch needs only a queue write and a direct texture copy.
+        // Keep the usual margin for shader blits, other adapters and scenes.
+        let patch_copy = self.window_damage.direct.many_opaque_leaves
+            && self.backend == wgpu::Backend::Metal
+            && frame.prepared_layout.is_some()
+            && target.usage().contains(wgpu::TextureUsages::COPY_DST)
+            && matches!(
+                target.format(),
+                wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Bgra8Unorm
+            );
+        let fixed_us = if patch_copy { 45 } else { 150 };
+        let transfer_budget = Duration::from_micros(fixed_us + pixels.div_ceil(32_000));
         if !self.window_damage.can_analyze(transfer_budget) {
             let state = &mut self.window_damage;
             state.previous = None;
@@ -3599,7 +3760,10 @@ impl Renderer {
                 state.backing = None;
             }
             let start = state.direct.start_sample();
+            let before = self.paint_node_stats.opaque_leaves;
             self.paint_frame(scene, layout, target, frame)?;
+            self.window_damage.direct.many_opaque_leaves =
+                self.paint_node_stats.opaque_leaves.saturating_sub(before) >= MIN_SKIPPED_WORK;
             if let Some(start) = start {
                 self.window_damage.direct.observe(start.elapsed());
             }

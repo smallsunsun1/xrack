@@ -328,6 +328,13 @@ pub(super) struct Tabs {
 }
 
 impl Item for Tabs {
+    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+        use super::visual::Content;
+        cx.content(Content::Tabs {
+            standalone: self.standalone,
+        })
+    }
+
     fn layout(&self) -> super::ItemLayout {
         if self.standalone {
             super::ItemLayout::TabBar
@@ -336,7 +343,7 @@ impl Item for Tabs {
         }
     }
 
-    fn paint(&self, _node: &xrack_runtime::Node) -> ItemPaint {
+    fn paint_role(&self, _node: &xrack_runtime::Node) -> ItemPaint {
         ItemPaint::Tabs {
             standalone: self.standalone,
         }

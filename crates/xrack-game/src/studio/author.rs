@@ -38,6 +38,7 @@ pub fn tree(map: &WorldMap, server: &Server, palette: &[&str]) -> io::Result<Tre
     Ok(Tree {
         world: server.world(),
         catalog: server.catalog_revision(),
+        prefabs: Vec::new(),
         palette: palette.iter().map(|s| s.to_string()).collect(),
         nodes,
         live: Vec::new(),

@@ -42,9 +42,42 @@ studio = ["xrack/studio"]
 content = "world"
 ```
 
-Enable the `game` feature of `xrack` for normal builds. The content directory contains `game.json` and Tiled JSON levels. The manifest selects data only. It cannot select an executable. Use a version 1 WorldMap for the generic host. Game-specific workbenches, paired play and specialized frame sharing require a custom host.
+Enable the `game` feature of `xrack` for normal builds. The content directory contains `game.json` and Tiled JSON levels. The manifest selects data only. It cannot select an executable. Use a version 1 WorldMap for the generic host. Game-specific workbenches and paired play require a custom host.
 
-Implement [GameScreen](../crates/xrack-game/src/modules.rs) on the window. Its `present` method projects the current ECS state. Install a standalone game clock through `on_step`. The connected host advances the same world on Studio commands and renders the same component on the GPU. The generic connection currently uses 50 ms steps and a PNG transport. Connected inputs arrive as ECS events. Wire game-specific controls explicitly. See the [entry point](../templates/cargo-game/lib.rs.in) and [view](../templates/cargo-game/orbit.xr).
+Implement [GameScreen](../crates/xrack-game/src/modules.rs) on the window. Its `present` method projects the current ECS state. Install a standalone game clock through `on_step`. The connected host advances the same world on Studio commands and renders the same component on the GPU. The host reports its fixed step from `Game::with_step` in nanoseconds. The default is 50 ms. On Apple silicon Studio uses shared Metal textures when both peers support them, with PNG as the portable fallback. Connected inputs arrive as ECS events. Wire game-specific controls explicitly. See the [entry point](../templates/cargo-game/lib.rs.in) and [view](../templates/cargo-game/orbit.xr).
+
+## Edit scenes and Rust defaults
+
+The starter has an authored `main` scene and a Rust-generated `reverse` scene. Use the top scene picker while paused. Each open scene retains its own selection, undo history and saved revision. Switching opens a fresh game process for the target and discards the previous simulation after a successful connection. Live edits never change the authored map.
+
+1. Select **Scene** and pause. Choose **Place** and the `orbiter` archetype to create an object with its default components. Use **Add** or **Remove** under the viewport to edit a reflected component on the whole selection. Dependencies are checked before replacing the world.
+2. Enter a unique name in the inspector and click **New prefab**. Use **Place** and select the named prefab to create a linked instance. Apply shared changes, reset overrides or detach from the inspector.
+3. **Save** writes the active scene. **Save all** checks the disk revisions of every dirty scene before writing any. Each file uses atomic replacement. A later filesystem failure can leave earlier scenes saved. **Save a copy** keeps a separate snapshot and leaves the project dirty.
+4. If a source was changed externally, review it first or save a separate copy. After two seconds of idle editing a recovery file is written beside the level. Run `xrack-studio cargo open PATH --trust --level main --recover` to reopen an unsaved draft with an unchanged baseline. Recovery does not overwrite the map.
+
+A `GameModule::generate` declaration supplies stable keys and defaults. `Game::reconcile_scene` merges them with authored overrides on load. An incompatible same-field change reports the conflict before publishing a new world. Saving writes the reconciled data and generation baseline to the map. The Rust source stays under the developer's control. Use `Game::archetype("orbiter", &["Orbit"])` after registration for a reusable palette entry.
+
+## Manage levels and assets
+
+```sh
+"$studio" cargo scene "$game" --trust --from main --name tutorial
+"$studio" cargo open "$game" --trust --level tutorial
+cargo run --manifest-path "$game/Cargo.toml" -- --level reverse --headless
+"$studio" cargo assets "$game" --trust --scan
+```
+
+`cargo scene` copies the authored scene. Add `--entry` to set the new entry level. Rust generators receive the new ID. A generator that handles only the source ID will not generate objects for the copy.
+
+Place files under `world/assets/`. Scanning registers regular files in `world/assets.json` with their relative names as initial keys. For explicit keys and sidecars, register the files before scanning.
+
+```sh
+"$studio" cargo assets "$game" --trust --key tower --file assets/tower.gltf --input assets/tower.bin
+# After moving the physical file, keep the original logical key.
+"$studio" cargo assets "$game" --trust --relink-from assets/tower.gltf --relink-to assets/watchtower.gltf
+"$studio" cargo assets "$game" --trust
+```
+
+The inventory reports declared inputs, revisions and document references. It recognizes tile images, GPU models, foliage and explicit `asset://key` values. `cargo check` also obtains asset fields through the game's registered Rust components. Check both before removing an asset used by code. Studio watches declared input revisions during `--watch`. Relinking updates the catalog, including shared dependencies. Format-specific paths embedded inside a file still belong to the source tool.
 
 ## Register a game module
 
@@ -99,4 +132,9 @@ out="$(mktemp -d)"
 "$studio" cargo export "$game" --trust --platform ios-simulator --output "$out/sim"
 ```
 
-The starter embeds the entry level for Web and mobile. Supply a Rust library target and install the corresponding Rust target for the platform. Web export needs a matching `wasm-bindgen` CLI, `start(canvas)` and a WebGPU-capable browser on localhost or HTTPS. Run [the browser check](../tests/web/cargo_game.cjs) with Playwright available. The Apple silicon simulator export links `Game.app` using Xcode and the native platform sources. Use `xcrun simctl install booted "$out/sim/Game.app"` and `xcrun simctl launch booted org.xrack.local.orbit`. Device iOS export provides the game static library. Android export provides a shared library for a configured Cargo cross-linker. Native mobile libraries require the platform host and deployment configuration. These commands do not sign a store release.
+The starter packages every declared level and all asset inputs for Web and mobile. Call `embedded_level(Some("reverse"))` to start a particular scene or `embedded_asset("tower")` to look up a resource. `None` follows the current manifest entry. Supply a Rust library target and install the corresponding Rust target for the platform. Web export needs a matching `wasm-bindgen` CLI, `start(canvas)` and a WebGPU-capable browser on localhost or HTTPS. Run [the browser check](../tests/web/cargo_game.cjs) with Playwright available. The Apple silicon simulator export links `Game.app` using Xcode and the native platform sources. Use `xcrun simctl install booted "$out/sim/Game.app"` and `xcrun simctl launch booted org.xrack.local.orbit`. Device iOS export provides the game static library. Android export provides a shared library for a configured Cargo cross-linker. Native mobile libraries require the platform host and deployment configuration. These commands do not sign a store release.
+
+
+## Verify a consumer
+
+Build Studio and the matching compiler as above. With a GPU available, run `python3 tools/release/test_cargo_game.py` from the checkout. It creates a temporary external Cargo project, tests a moved asset, validates embedded levels, exercises the connected GPU viewport and checkpoint transfer, then moves the project away and runs the packaged player from another directory.

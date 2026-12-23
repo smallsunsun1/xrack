@@ -19,7 +19,7 @@ serde.workspace = true
 serde_json.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-xrack = { path = "../xrack", features = ["game"] }
+xrack = { path = "../xrack", features = ["studio"] }
 xrack-assets.workspace = true
 xrack-compiler = { path = "../xrack-compiler" }
 xrack-media = { path = "../xrack-media", features = ["ffmpeg"] }
@@ -32,10 +32,6 @@ xrack-scene-import.workspace = true
 tempfile = "=3.27.0"
 tokio = { workspace = true, features = ["rt", "time", "sync"], optional = true }
 wgpu.workspace = true
-
-[target.'cfg(target_os = "macos")'.dependencies]
-block2 = "=0.6.2"
-objc2 = "=0.6.5"
 
 [build-dependencies]
 xrack-build = { path = "../xrack-build", default-features = false, optional = true }

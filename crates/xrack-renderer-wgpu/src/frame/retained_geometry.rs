@@ -177,37 +177,28 @@ impl Renderer {
         let Ok(image) = self.canvas.create_image_from_native_texture(target, info) else {
             return false;
         };
+        let detach = self.detach_composition();
         let vertices = self.geometry_cache.buffer(&self.device, key);
         let pipeline = self
             .geometry_cache
             .pipeline
             .get_or_insert_with(|| pipeline(&self.device, format));
-        let encoder = self.custom_encoder.get_or_insert_with(|| {
-            self.device
-                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                    label: Some("XRack geometry layers"),
-                })
-        });
-        {
-            let mut pass = xrack_painter::renderer::timing::render(
-                encoder,
-                &wgpu::RenderPassDescriptor {
-                    label: Some("XRack retained geometry"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &view,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                            store: wgpu::StoreOp::Store,
-                        },
-                    })],
-                    ..Default::default()
-                },
-            );
-            pass.set_pipeline(pipeline);
-            pass.set_vertex_buffer(0, vertices.slice(..));
-            pass.draw(0..rectangles.len() as u32 * 6, 0..1);
+        let count = rectangles.len() as u32 * 6;
+        if detach {
+            self.window_passes.push(super::composition::Pass::Geometry {
+                pipeline: pipeline.clone(),
+                vertices,
+                view,
+                count,
+            });
+        } else {
+            let encoder = self.custom_encoder.get_or_insert_with(|| {
+                self.device
+                    .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                        label: Some("XRack geometry layers"),
+                    })
+            });
+            draw(encoder, pipeline, &vertices, &view, count);
         }
         let mut path = Path::new();
         path.rect(bounds.x, bounds.y, bounds.width, bounds.height);
@@ -258,4 +249,32 @@ fn pipeline(device: &wgpu::Device, format: wgpu::TextureFormat) -> wgpu::RenderP
         multiview_mask: None,
         cache: None,
     })
+}
+
+pub(crate) fn draw(
+    encoder: &mut wgpu::CommandEncoder,
+    pipeline: &wgpu::RenderPipeline,
+    vertices: &wgpu::Buffer,
+    view: &wgpu::TextureView,
+    count: u32,
+) {
+    let mut pass = xrack_painter::renderer::timing::render(
+        encoder,
+        &wgpu::RenderPassDescriptor {
+            label: Some("XRack retained geometry"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            ..Default::default()
+        },
+    );
+    pass.set_pipeline(pipeline);
+    pass.set_vertex_buffer(0, vertices.slice(..));
+    pass.draw(0..count, 0..1);
 }

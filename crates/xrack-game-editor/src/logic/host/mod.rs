@@ -88,6 +88,9 @@ impl Stop {
 #[derive(Default)]
 #[cfg(not(target_arch = "wasm32"))]
 pub struct Trace {
+    /// In emission order, only collected for an explicitly traced actor.
+    pub emissions: Vec<(String, Vec<String>)>,
+    pub omitted: usize,
     pub entry: Option<String>,
     pub steps: Vec<Stop>,
     pub output: Output,
@@ -115,8 +118,38 @@ impl Binding {
             return Self::cached(&doc.text, reg);
         }
         let script = Script::parse(&doc.text)?;
-        let program = Self::compile(&script, trace)?;
-        Self::bind(&script, reg, &program)
+        let program = Self::compile(&script, trace.clone())?;
+        let mut binding = Self::bind(&script, reg, &program)?;
+        if let Some(log) = trace {
+            for (name, _) in binding.instance.signals() {
+                let key = name.to_owned();
+                let sink = log.clone();
+                let slot = binding
+                    .instance
+                    .connect(name, move |args| {
+                        let mut trace = sink.borrow_mut();
+                        if trace.emissions.len() >= 128 {
+                            trace.omitted += 1;
+                            return;
+                        }
+                        let values = args
+                            .iter()
+                            .take(16)
+                            .map(|value| {
+                                fields::display(value)
+                                    .unwrap_or_else(|| "…".into())
+                                    .chars()
+                                    .take(128)
+                                    .collect()
+                            })
+                            .collect();
+                        trace.emissions.push((key.clone(), values));
+                    })
+                    .map_err(io::Error::other)?;
+                binding._slots.push(slot);
+            }
+        }
+        Ok(binding)
     }
     #[cfg(not(target_arch = "wasm32"))]
     fn cached(source: &str, reg: &Registry) -> io::Result<Self> {

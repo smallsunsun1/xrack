@@ -227,6 +227,22 @@ impl super::ButtonStyle {
 }
 
 impl Item for super::ButtonStyle {
+    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+        use super::visual::{Content, Surface};
+        let content = if cx.node.control_part(ItemKind::ButtonContent).is_some() {
+            Content::Empty
+        } else {
+            Content::Text { button: true }
+        };
+        cx.compose(
+            Surface {
+                button: Some(*self),
+                ..Default::default()
+            },
+            content,
+        )
+    }
+
     fn baseline(&self, node: &Node, size: Size, text: &mut dyn super::LayoutServices) -> f32 {
         let original = Rect::new(0.0, 0.0, size.width, size.height);
         let content = ButtonContent::new(node);
@@ -288,7 +304,7 @@ impl Item for super::ButtonStyle {
         true
     }
 
-    fn paint(&self, _node: &xrack_runtime::Node) -> super::ItemPaint {
+    fn paint_role(&self, _node: &xrack_runtime::Node) -> super::ItemPaint {
         super::ItemPaint::Button(*self)
     }
 

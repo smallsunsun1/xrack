@@ -49,6 +49,19 @@ fn stamp(build: &Build) -> io::Result<Stamp> {
             visit(path, &mut result)?;
         }
     }
+    let catalog = build.content.join("assets.json");
+    if catalog.try_exists()? {
+        let meta = fs::symlink_metadata(&catalog)?;
+        result.insert(catalog, (meta.modified()?, meta.len()));
+        if let Ok(library) = xrack_game_editor::game_content::Library::open(&build.content)
+            && let Ok(files) = library.db.resolve(&build.content)
+        {
+            for path in files.dependents().keys() {
+                let meta = fs::metadata(path)?;
+                result.insert(path.to_path_buf(), (meta.modified()?, meta.len()));
+            }
+        }
+    }
     for name in ["Cargo.toml", "Cargo.lock", ".cargo/config.toml"] {
         let path = build.workspace.join(name);
         if path.try_exists()? {

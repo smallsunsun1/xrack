@@ -234,6 +234,13 @@ pub fn cook_game(
     let mut frozen = BTreeMap::<PathBuf, Vec<u8>>::from([(FILE.into(), raw.clone())]);
     let mut db = AssetDatabase::default();
     let mut workspace = None;
+    let assets = if manifest.workspace.is_none() && root.join("assets.json").try_exists()? {
+        let library = crate::game_content::Library::open(&root)?;
+        library.publish(&mut db, &mut frozen)?;
+        Some(library)
+    } else {
+        None
+    };
     for level in &manifest.levels {
         let scene_error =
             |error: io::Error| io::Error::new(error.kind(), format!("{level}.tmj: {error}"));
@@ -243,6 +250,9 @@ pub fn cook_game(
             return Err(invalid("Only WorldMap scenes can be cooked"));
         }
         let map = WorldMap::from_tiled(&doc.bytes).map_err(scene_error)?;
+        if let Some(assets) = &assets {
+            assets.references(&map).map_err(scene_error)?;
+        }
         if doc.workspace.is_some() {
             for (name, code) in crate::logic::files::groups(&map)? {
                 let path = Path::new("Studio").join(name);

@@ -139,6 +139,14 @@ xr_ui_library(
 )
 
 xr_ui_library(
+    name = "projects_ui",
+    src = "ui/projects.xr",
+    component = "ProjectHub",
+    sources = ["ui/studio/controls.xr"],
+    assets = _TRANSLATIONS,
+)
+
+xr_ui_library(
     name = "cargo_ui",
     src = "ui/cargo.xr",
     component = "CargoDesk",
@@ -151,9 +159,10 @@ rust_test(
     srcs = ["tests/cargo_desk.rs"],
     crate_root = "tests/cargo_desk.rs",
     edition = "2024",
-    data = ["ui/cargo.xr", "ui/studio/controls.xr", ":translations"],
+    data = ["ui/cargo.xr", "ui/projects.xr", "ui/studio/controls.xr", ":translations"],
     deps = [
         ":cargo_ui",
+        ":projects_ui",
         "//crates/xrack-compiler:xrack_compiler",
         "//crates/xrack-interpreter:xrack_interpreter",
         "//crates/xrack-runtime:xrack_runtime",
@@ -203,10 +212,7 @@ _GRAPHICS = [
     "//crates/xrack:xrack_with_game",
     "//crates/xrack-renderer-wgpu:xrack_renderer_wgpu",
     "@crates//:wgpu",
-] + select({
-    "@platforms//os:macos": ["@crates//:objc2-0.6.5", "@crates//:block2-0.6.2"],
-    "//conditions:default": [],
-})
+]
 
 rust_library(
     name = "xrack_game_editor",
@@ -419,6 +425,7 @@ rust_test(
         edition = "2024",
         deps = [
             ":cargo_ui",
+            ":projects_ui",
             ":connected_ui",
             "//crates/xrack-compiler:xrack_compiler",
             "//crates/xrack-interpreter:xrack_interpreter",

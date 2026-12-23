@@ -1,4 +1,4 @@
-use crate::{CheckState, ItemKind, SliderRange};
+use crate::{CheckState, ItemKind, PaintNode, PaintNodeContext, SliderRange};
 use crate::{Color, EventResult, FocusEvent, KeyEvent, KeyPhase, Node, PointerEvent, WheelEvent};
 use std::{
     cell::RefCell,
@@ -125,6 +125,12 @@ impl CustomItemRole {
 
 /// Drawing commands in the same local coordinates passed to contains().
 pub enum CustomItemDrawing {
+    /// A group of filled circles sharing one path and tint. Each entry is
+    /// [center_x, center_y, radius] in local logical pixels.
+    Circles {
+        circles: Vec<[f32; 3]>,
+        color: Color,
+    },
     Fill {
         bounds: CustomItemRect,
         color: Color,
@@ -168,7 +174,9 @@ pub trait CustomItem {
         context.placement.bounds.contains(point)
     }
 
-    fn paint(&self, context: CustomItemContext<'_>, drawings: &mut Vec<CustomItemDrawing>);
+    /// Synchronize the mount's local drawing on first use, changes to paint
+    /// inputs, or an explicit Paint or Layout update. Unchanged commands persist.
+    fn update_paint_node(&self, _context: PaintNodeContext<'_>, _node: &mut PaintNode) {}
 
     fn event(&self, _context: CustomItemContext<'_>, _event: CustomItemEvent<'_>) -> EventResult {
         EventResult::Reject
@@ -245,9 +253,11 @@ impl<T: CustomItem> CustomItem for Instance<T> {
             .is_ok_and(|item| item.contains(context, point))
     }
 
-    fn paint(&self, context: CustomItemContext<'_>, drawings: &mut Vec<CustomItemDrawing>) {
+    fn update_paint_node(&self, context: PaintNodeContext<'_>, node: &mut PaintNode) {
         if let Ok(item) = self.0.try_borrow() {
-            item.paint(context, drawings);
+            item.update_paint_node(context, node);
+        } else {
+            node.retry = true;
         }
     }
 
@@ -369,8 +379,22 @@ struct ResolvedItem {
 
 #[derive(Default)]
 pub(super) struct CustomItemInstances {
+    pub(super) paint: super::paint_node::PaintSlot,
     items: RefCell<Vec<ResolvedItem>>,
     constructing: RefCell<()>,
+}
+
+/// A window backing may outlive a component or a UI-thread registration.
+#[doc(hidden)]
+pub struct CustomPaintLifetime {
+    mount: Weak<()>,
+    registration: Weak<RegisteredItem>,
+}
+
+impl CustomPaintLifetime {
+    pub fn alive(&self) -> bool {
+        self.mount.strong_count() != 0 && self.registration.strong_count() != 0
+    }
 }
 
 impl CustomItemInstances {
@@ -407,6 +431,16 @@ impl CustomItemInstances {
 }
 
 impl Node {
+    #[doc(hidden)]
+    pub fn custom_paint_lifetime(&self) -> Option<CustomPaintLifetime> {
+        let handle = self.geometry_handle()?;
+        let registration = registered_item(self.text("implementation")?)?;
+        Some(CustomPaintLifetime {
+            mount: handle.custom_item_instances().paint.lifetime(),
+            registration: Rc::downgrade(&registration),
+        })
+    }
+
     #[doc(hidden)]
     pub fn custom_item(&self) -> Option<Rc<dyn CustomItem>> {
         if self.kind != ItemKind::CustomItem {

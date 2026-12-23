@@ -15,11 +15,19 @@ use xrack_runtime::{ControlBehavior as B, Node, Orientation, is_multiline_text_i
 struct PreferredSize(Size, ItemPaint);
 
 impl Item for PreferredSize {
+    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+        use super::visual::Content;
+        match self.1 {
+            ItemPaint::Media => cx.content(Content::Video),
+            _ => cx.plain(),
+        }
+    }
+
     fn measure(&self, cx: &mut MeasureContext<'_>) -> crate::linear::Metrics {
         cx.intrinsic(self.0)
     }
 
-    fn paint(&self, _node: &xrack_runtime::Node) -> ItemPaint {
+    fn paint_role(&self, _node: &xrack_runtime::Node) -> ItemPaint {
         self.1
     }
 }
@@ -29,6 +37,13 @@ struct ScrollBar {
 }
 
 impl Item for ScrollBar {
+    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+        let mut plan = cx.plain();
+        plan.overlay.scroll_focus = self.interactive && cx.input.is_focused(cx.path);
+        plan.overlay.indicator = !self.interactive || !cx.node.boolean("interactive", true);
+        plan
+    }
+
     fn focus_bounds(&self, item: super::ItemRef<'_, '_>) -> Option<crate::Rect> {
         let layout = item.layout;
         if !self.interactive
@@ -42,7 +57,7 @@ impl Item for ScrollBar {
         layout.visible.then_some(layout.bounds)
     }
 
-    fn paint(&self, node: &Node) -> ItemPaint {
+    fn paint_role(&self, node: &Node) -> ItemPaint {
         ItemPaint::ScrollBar {
             interactive: self.interactive.then(|| node.boolean("interactive", true)),
         }
@@ -103,6 +118,15 @@ impl Item for ScrollBar {
 struct Text(ItemPaint);
 
 impl Item for Text {
+    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+        use super::visual::Content;
+        cx.content(match self.paint_role(cx.node) {
+            ItemPaint::StyledText => Content::Styled,
+            ItemPaint::Label => Content::Label,
+            _ => Content::Text { button: false },
+        })
+    }
+
     fn baseline(&self, node: &Node, size: Size, text: &mut dyn super::LayoutServices) -> f32 {
         let font_size = text.font_size(node);
         let ascent = text.font_ascent(node, font_size);
@@ -139,7 +163,7 @@ impl Item for Text {
         node.selectable_styled_text()
     }
 
-    fn paint(&self, node: &xrack_runtime::Node) -> ItemPaint {
+    fn paint_role(&self, node: &xrack_runtime::Node) -> ItemPaint {
         if matches!(self.0, ItemPaint::Text) && crate::uses_label_layout(node) {
             ItemPaint::Label
         } else {
@@ -166,6 +190,15 @@ impl Item for Text {
 pub(super) struct TextInput;
 
 impl Item for TextInput {
+    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+        use super::visual::Editor;
+        cx.editor(if is_multiline_text_input(cx.node.kind) {
+            Editor::Area
+        } else {
+            Editor::Line
+        })
+    }
+
     fn baseline(&self, node: &Node, size: Size, text: &mut dyn super::LayoutServices) -> f32 {
         let font_size = text.font_size(node);
         let area = Padding::for_editor(node).inner_rect(crate::Rect::new(
@@ -199,7 +232,7 @@ impl Item for TextInput {
         true
     }
 
-    fn paint(&self, node: &xrack_runtime::Node) -> ItemPaint {
+    fn paint_role(&self, node: &xrack_runtime::Node) -> ItemPaint {
         ItemPaint::Entry {
             multiline: is_multiline_text_input(node.kind),
         }
@@ -228,6 +261,11 @@ struct Toggle {
 }
 
 impl Item for Toggle {
+    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+        use super::visual::Content;
+        cx.focus_ring(Content::Toggle)
+    }
+
     fn size_policy(&self, _node: &xrack_runtime::Node) -> super::SizePolicy {
         super::SizePolicy::INTRINSIC_HEIGHT
     }
@@ -267,7 +305,7 @@ impl Item for Toggle {
         )
     }
 
-    fn paint(&self, _node: &xrack_runtime::Node) -> ItemPaint {
+    fn paint_role(&self, _node: &xrack_runtime::Node) -> ItemPaint {
         ItemPaint::Toggle(self.style)
     }
 
@@ -303,11 +341,16 @@ struct Image {
 struct TileMap;
 
 impl Item for TileMap {
+    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+        use super::visual::Content;
+        cx.content(Content::Tiles)
+    }
+
     fn size_policy(&self, _node: &Node) -> super::SizePolicy {
         super::SizePolicy::INTRINSIC
     }
 
-    fn paint(&self, _node: &Node) -> ItemPaint {
+    fn paint_role(&self, _node: &Node) -> ItemPaint {
         ItemPaint::TileMap
     }
 
@@ -327,6 +370,13 @@ impl Item for TileMap {
 }
 
 impl Item for Image {
+    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+        use super::visual::Content;
+        cx.content(Content::Image {
+            animated: self.animated,
+        })
+    }
+
     fn reuses_placement(&self) -> bool {
         !self.animated
     }
@@ -335,7 +385,7 @@ impl Item for Image {
         super::SizePolicy::INTRINSIC
     }
 
-    fn paint(&self, _node: &xrack_runtime::Node) -> ItemPaint {
+    fn paint_role(&self, _node: &xrack_runtime::Node) -> ItemPaint {
         ItemPaint::Image {
             animated: self.animated,
         }
@@ -365,6 +415,12 @@ impl Item for Image {
 struct SwipeDelegate;
 
 impl Item for SwipeDelegate {
+    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+        let mut plan = cx.plain();
+        plan.overlay.outline = cx.input.is_focused(cx.path);
+        plan
+    }
+
     fn reserves_pointer_drag(&self, _node: &xrack_runtime::Node) -> bool {
         true
     }
@@ -377,7 +433,7 @@ impl Item for SwipeDelegate {
         true
     }
 
-    fn paint(&self, _node: &xrack_runtime::Node) -> ItemPaint {
+    fn paint_role(&self, _node: &xrack_runtime::Node) -> ItemPaint {
         ItemPaint::SwipeDelegate
     }
 
@@ -406,6 +462,31 @@ impl Item for SwipeDelegate {
 struct FocusItem(ItemPaint, HitBehavior);
 
 impl Item for FocusItem {
+    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+        use super::visual::{Children, Content, Editor, Surface};
+        match self.0 {
+            ItemPaint::Cell { .. } => {
+                let editing = cx.input.table_cell_editing(cx.path);
+                let invalid = cx.input.table_cell_edit_invalid(cx.node, cx.path);
+                cx.compose(
+                    Surface {
+                        field: editing,
+                        invalid,
+                        focus: true,
+                        ..Default::default()
+                    },
+                    Content::Editor(Editor::Cell { editing }),
+                )
+            }
+            ItemPaint::FocusScope => cx.focus_ring(Content::Empty),
+            ItemPaint::TabButton => super::visual::ItemPaintNode {
+                children: Children::Tab,
+                ..cx.plain()
+            },
+            _ => cx.plain(),
+        }
+    }
+
     fn focus_bounds(&self, item: super::ItemRef<'_, '_>) -> Option<crate::Rect> {
         if self.1 == HitBehavior::TabHeader {
             item.layout.tab_header
@@ -434,7 +515,7 @@ impl Item for FocusItem {
         true
     }
 
-    fn paint(&self, _node: &xrack_runtime::Node) -> ItemPaint {
+    fn paint_role(&self, _node: &xrack_runtime::Node) -> ItemPaint {
         self.0
     }
 }
@@ -442,6 +523,13 @@ impl Item for FocusItem {
 struct Indicator;
 
 impl Item for Indicator {
+    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+        match self.paint_role(cx.node) {
+            ItemPaint::Indicator(state) => cx.progress(state),
+            _ => cx.plain(),
+        }
+    }
+
     fn size_policy(&self, _node: &xrack_runtime::Node) -> super::SizePolicy {
         super::SizePolicy::INTRINSIC_HEIGHT
     }
@@ -450,7 +538,7 @@ impl Item for Indicator {
         cx.intrinsic(Size::new(36.0, 36.0))
     }
 
-    fn paint(&self, node: &xrack_runtime::Node) -> ItemPaint {
+    fn paint_role(&self, node: &xrack_runtime::Node) -> ItemPaint {
         super::parts::indicator_paint(node)
     }
 }
@@ -458,17 +546,44 @@ impl Item for Indicator {
 struct PointerItem(HitBehavior);
 
 impl Item for PointerItem {
+    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+        cx.plain()
+    }
+
+    fn paint_role(&self, _: &xrack_runtime::Node) -> super::ItemPaint {
+        super::ItemPaint::Default
+    }
+
     fn hit_behavior(&self, _node: &Node) -> HitBehavior {
         self.0
     }
 }
 
 struct DefaultItem;
-impl Item for DefaultItem {}
+impl Item for DefaultItem {
+    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+        cx.plain()
+    }
+
+    fn paint_role(&self, _: &xrack_runtime::Node) -> super::ItemPaint {
+        super::ItemPaint::Default
+    }
+}
 
 struct Draw(ItemPaint);
 
 impl Item for Draw {
+    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+        use super::visual::Content;
+        match self.0 {
+            ItemPaint::SceneView3D => cx.content(Content::Scene),
+            ItemPaint::CustomRender => cx.content(Content::External),
+            ItemPaint::Vector => cx.content(Content::Path),
+            ItemPaint::StandardListItem => cx.content(Content::RowLabel),
+            _ => cx.plain(),
+        }
+    }
+
     fn reuses_placement(&self) -> bool {
         matches!(self.0, ItemPaint::Rectangle)
     }
@@ -481,7 +596,7 @@ impl Item for Draw {
         }
     }
 
-    fn paint(&self, _node: &xrack_runtime::Node) -> ItemPaint {
+    fn paint_role(&self, _node: &xrack_runtime::Node) -> ItemPaint {
         self.0
     }
 }
@@ -614,7 +729,7 @@ fn structural_item(kind: ItemKind) -> &'static dyn Item {
         ItemKind::SceneView3D => &Draw(ItemPaint::SceneView3D),
         ItemKind::Path => &Draw(ItemPaint::Vector),
         ItemKind::ColorPlane => &super::slider::ColorPlane,
-        ItemKind::ColorPreview => &Draw(ItemPaint::ColorPreview),
+        ItemKind::ColorPreview => &super::paint_node::ColorPreview,
         ItemKind::GridLayout => &container::Grid,
         ItemKind::LoaderCandidate => &container::Loader(false),
         ItemKind::Pane => &container::Pane(ItemPaint::Pane),

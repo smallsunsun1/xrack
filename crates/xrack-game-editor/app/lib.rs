@@ -316,8 +316,8 @@ struct Options {
     /// Choose a level from the game manifest.
     #[arg(long, requires = "game_host")]
     level: Option<String>,
-    /// Force a portable PNG viewport or require the Metal transport.
-    #[arg(long, requires = "game_host", value_enum)]
+    /// Select PNG, staged RGBA or native Metal transport.
+    #[arg(long, requires = "project", value_enum)]
     transport: Option<connected::Transport>,
     /// Start in the scene editor, Studio workbench, draft simulation or two-player debugger.
     #[arg(long, requires = "game_host", value_enum)]
@@ -456,6 +456,9 @@ fn configure_hub(ui: &mut studio::Studio, scope: &mut xrack_runtime::SceneScope)
     ui.set_can_connect_host(true);
     scope.keep(ui.launch_document().connect_component(ui.as_weak(),|ui,(action,path)|{
         let spawn=||->std::io::Result<std::process::Child>{
+            if action=="cargo-hub" {
+                return std::process::Command::new(std::env::current_exe()?).args(["cargo","hub"]).spawn()
+            }
             let file=PathBuf::from(path);
             if !file.is_absolute(){return Err(std::io::Error::other("Choose an absolute file path"));}
             let mut cmd=std::process::Command::new(std::env::current_exe()?);
@@ -547,8 +550,13 @@ pub fn run(profile: studio::GameProfile, default_template: &str) -> Result<(), S
         && (path.file_name().is_some_and(|p| p == "Cargo.toml")
             || path.join("Cargo.toml").is_file())
     {
-        return cargo_project::open_path(path, options.trust_cargo, options.check)
-            .map_err(|e| e.to_string());
+        return cargo_project::open_path(
+            path,
+            options.trust_cargo,
+            options.check,
+            options.transport.unwrap_or_default(),
+        )
+        .map_err(|e| e.to_string());
     }
     if let Some(mode) = options.ray_tracing.as_deref() {
         xrack_renderer_wgpu::configure_ray_tracing(

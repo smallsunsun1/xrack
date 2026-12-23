@@ -126,6 +126,23 @@ impl Outliner {
         ui.set_writable(view.can_export);
         self.observe(ui, view);
     }
+    pub fn cursor(&self) -> u64 {
+        self.history.cursor()
+    }
+    pub fn dirty(&self) -> bool {
+        self.history.dirty()
+    }
+    pub fn rebase(&mut self, bytes: &[u8], clean: bool) -> io::Result<()> {
+        self.record(bytes, None)?;
+        self.history.invalidate_saved_revision();
+        if clean {
+            self.history.mark_saved();
+        }
+        Ok(())
+    }
+    pub fn mark_saved(&mut self) {
+        self.history.mark_saved();
+    }
     pub fn saved(&mut self, ui: &mut ConnectedPlayer) {
         self.history.mark_saved();
         self.buttons(ui);
@@ -229,7 +246,12 @@ impl Outliner {
         if tree.world != self.world {
             return Err(invalid("Scene world changed"));
         }
-        ui.set_palette_items(tree.palette.clone());
+        let mut options = tree.palette.clone();
+        options.extend(tree.prefabs.iter().map(|(name, _)| format!("◇  {name}")));
+        if ui.get_asset_index() as usize >= options.len() {
+            ui.set_asset_index(0);
+        }
+        ui.set_palette_items(options);
         ui.set_viewport_tools(tree.viewport.is_some());
         ui.set_brushes(
             tree.viewport
@@ -526,7 +548,7 @@ impl Outliner {
         self.component = name;
         self.subscribe(ui, panel).map(Some)
     }
-    fn author(&self, ui: &ConnectedPlayer, action: Action) -> Option<Request> {
+    pub(super) fn author(&self, ui: &ConnectedPlayer, action: Action) -> Option<Request> {
         if self.live || !ui.get_writable() || !ui.get_paused() {
             return None;
         }
@@ -566,6 +588,27 @@ impl Outliner {
                 .filter(|v| v.is_finite())
                 .ok_or_else(|| invalid("Expected a finite world coordinate"))
         };
+        if op == 2
+            && let Some(tree) = &self.tree
+            && let Some(index) = (kind as usize).checked_sub(tree.palette.len())
+        {
+            let (_, spatial) = tree
+                .prefabs
+                .get(index)
+                .ok_or_else(|| invalid("Select a prefab"))?;
+            let action = if *spatial {
+                Action::PlaceSpatialPrefab {
+                    index,
+                    position: [meters(x)?, 0., meters(z)?],
+                }
+            } else {
+                Action::PlacePrefab {
+                    index,
+                    at: [positive(x)?, positive(z)?],
+                }
+            };
+            return Ok(self.author(ui, action));
+        }
         let action = match op {
             0 | 1 if spatial.is_some() => {
                 let delta = [meters(x)?, 0., meters(z)?];
@@ -769,6 +812,14 @@ impl Outliner {
                 return Ok(req);
             }
             "unparent" => return Ok(self.author(ui, Action::Parent { parent: None })),
+            "capture-prefab" if ui.get_cargo_project() => {
+                return Ok(self.author(
+                    ui,
+                    Action::CapturePrefab {
+                        name: ui.get_rename_text().trim().to_owned(),
+                    },
+                ));
+            }
             "rename" => {
                 return Ok(self.author(
                     ui,

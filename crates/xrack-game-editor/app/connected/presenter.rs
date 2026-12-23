@@ -14,6 +14,8 @@ struct Imported {
     format: wgpu::TextureFormat,
     pipeline: wgpu::RenderPipeline,
     groups: Vec<wgpu::BindGroup>,
+    slots: Vec<wgpu::Texture>,
+    uploaded: std::sync::Weak<Lease>,
 }
 impl Imported {
     fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
@@ -67,6 +69,8 @@ impl Imported {
             pipeline,
             sampler,
             groups: Vec::new(),
+            slots: vec![],
+            uploaded: Default::default(),
             raster: None,
         }
     }
@@ -100,6 +104,8 @@ impl Imported {
                 })
             })
             .collect();
+        self.slots = slots;
+        self.uploaded = Default::default();
         self.raster = Some(raster);
         Ok(())
     }
@@ -162,6 +168,21 @@ impl Presenter {
             return Err("No shared textures".into());
         };
         imported.bind_raster(frames, lease.raster)?;
+        if frames.staged()
+            && !imported
+                .uploaded
+                .upgrade()
+                .is_some_and(|old| Arc::ptr_eq(&old, lease))
+        {
+            let texture = imported
+                .slots
+                .get(lease.index)
+                .ok_or("Missing upload slot")?;
+            frames
+                .upload(ctx.device, ctx.encoder, texture, lease)
+                .map_err(|e| e.to_string())?;
+            imported.uploaded = Arc::downgrade(lease);
+        }
         let group = imported
             .groups
             .get(lease.index)

@@ -6146,7 +6146,10 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 name = "xrack"
 version = "0.15.0"
 dependencies = [
+ "block2 0.6.2",
  "js-sys",
+ "objc2 0.6.5",
+ "tempfile",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
@@ -6255,8 +6258,6 @@ dependencies = [
 name = "xrack-game-editor"
 version = "0.15.0"
 dependencies = [
- "block2 0.6.2",
- "objc2 0.6.5",
  "serde",
  "serde_json",
  "tempfile",

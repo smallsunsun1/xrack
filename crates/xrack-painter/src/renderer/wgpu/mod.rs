@@ -22,6 +22,11 @@ use super::Renderer;
 
 pub use wgpu;
 mod layers;
+mod vertices;
+#[cfg(not(target_family = "wasm"))]
+mod worker;
+#[cfg(not(target_family = "wasm"))]
+pub use worker::{CanvasPacket, CanvasWork, RenderBackend};
 
 /// Describes the render surface for the WGPU renderer.
 ///
@@ -142,6 +147,12 @@ struct PendingCopy {
 /// Where a staged upload is copied from.
 #[derive(Debug)]
 enum CopySource {
+    #[cfg(not(target_family = "wasm"))]
+    Pixels {
+        bytes: Box<[u8]>,
+        row: u32,
+        padded: u32,
+    },
     /// Bytes in the staging belt, or in a buffer of the upload's own.
     Buffer {
         buffer: wgpu::Buffer,
@@ -374,13 +385,13 @@ impl<'a> From<&'a OwnedBindingResource> for wgpu::BindingResource<'a> {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 enum Texture {
     Internal(wgpu::Texture),
     External(wgpu::ExternalTexture),
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Image {
     texture: Texture,
     info: ImageInfo,
@@ -448,9 +459,32 @@ fn evict_least_recently_used<K: Clone + Eq + std::hash::Hash, V>(
     }
 }
 
+/// Device handles allocated once for a canvas. The UI switches the exclusive
+/// encoder owner between frames. Commands carry their own ordered uploads,
+/// and only the active owner may grow buffers or mutate draw caches.
+struct CanvasResources {
+    shader: wgpu::ShaderModule,
+    empty: wgpu::TextureView,
+    uniform_buffer: wgpu::Buffer,
+    uniform_stride: u64,
+    vertex_buffer: wgpu::Buffer,
+    fan_index_buffer: wgpu::Buffer,
+    viewport_layout: wgpu::BindGroupLayout,
+    draw_layouts: [DrawLayout; 2],
+}
+
 /// WGPU renderer.
 #[derive(Debug)]
 pub struct WGPURenderer {
+    #[cfg(not(target_family = "wasm"))]
+    worker: Option<worker::Worker>,
+    #[cfg(not(target_family = "wasm"))]
+    window_flush: bool,
+    #[cfg(not(target_family = "wasm"))]
+    window_packet: Option<CanvasPacket>,
+    #[cfg(not(target_family = "wasm"))]
+    expired: Vec<(ImageId, Image)>,
+    retained_vertices: vertices::Cache,
     device: wgpu::Device,
     queue: wgpu::Queue,
 
@@ -625,13 +659,20 @@ impl WGPURenderer {
     pub fn prepare_overlay_pipelines(
         &mut self,
         format: wgpu::TextureFormat,
-    ) -> Option<impl FnOnce() + Send + 'static + use<>> {
+    ) -> Option<Box<dyn FnOnce() + Send + 'static>> {
         if self
             .overlay_warmup
             .as_ref()
             .is_some_and(|p| p.format == format)
         {
             return None;
+        }
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(worker) = &self.worker {
+            // Warm the worker's own layouts and shader, not a second set
+            // created by the GUI-side resource front end.
+            self.overlay_warmup = Some(OverlayWarmup { format, rx: None });
+            return Some(worker.prepare_overlay(format));
         }
         let mut keys = Vec::new();
         for stencil in [true, false] {
@@ -705,7 +746,7 @@ impl WGPURenderer {
         let device = self.device.clone();
         let shader = self.shader_module.as_ref().clone();
         let layout = self.draw_layouts[0].pipeline.clone();
-        Some(move || {
+        Some(Box::new(move || {
             let trace = std::env::var_os("XRACK_PIPELINE_TRACE").is_some();
             for key in keys {
                 let start = trace.then(std::time::Instant::now);
@@ -723,7 +764,7 @@ impl WGPURenderer {
                     break;
                 }
             }
-        })
+        }))
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -769,7 +810,7 @@ impl WGPURenderer {
                 .into(),
             ),
         };
-        let shader_module = Rc::new(device.cached_shader_module(module));
+        let shader_module = device.cached_shader_module(module);
 
         let texture_descriptor = wgpu::TextureDescriptor {
             size: wgpu::Extent3d::default(),
@@ -840,17 +881,69 @@ impl WGPURenderer {
             mapped_at_creation: false,
         });
 
+        Self::from_resources(
+            device,
+            queue,
+            CanvasResources {
+                shader: shader_module,
+                empty: empty_texture.create_view(&Default::default()),
+                uniform_buffer,
+                uniform_stride,
+                vertex_buffer,
+                fan_index_buffer,
+                viewport_layout: viewport_bind_group_layout,
+                draw_layouts,
+            },
+        )
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn resources(&self) -> CanvasResources {
+        CanvasResources {
+            shader: self.shader_module.as_ref().clone(),
+            empty: self.empty_texture_view.clone(),
+            uniform_buffer: self.uniform_buffer.clone(),
+            uniform_stride: self.uniform_stride,
+            vertex_buffer: self.vertex_buffer.clone(),
+            fan_index_buffer: self.fan_index_buffer.clone(),
+            viewport_layout: self.viewport_bind_groups.layout.clone(),
+            draw_layouts: self.draw_layouts.clone(),
+        }
+    }
+
+    fn from_resources(
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        resources: CanvasResources,
+    ) -> Self {
+        let CanvasResources {
+            shader,
+            empty,
+            uniform_buffer,
+            uniform_stride,
+            vertex_buffer,
+            fan_index_buffer,
+            viewport_layout,
+            draw_layouts,
+        } = resources;
         Self {
+            #[cfg(not(target_family = "wasm"))]
+            worker: None,
+            #[cfg(not(target_family = "wasm"))]
+            window_flush: false,
+            #[cfg(not(target_family = "wasm"))]
+            window_packet: None,
+            #[cfg(not(target_family = "wasm"))]
+            expired: Vec::new(),
+            retained_vertices: Default::default(),
             staging_belt: wgpu::util::StagingBelt::new(device.clone(), STAGING_CHUNK_BYTES),
             pending_copies: Vec::new(),
             device,
             queue,
 
-            shader_module,
-
+            shader_module: Rc::new(shader),
             screen_view: [0.0, 0.0],
-
-            empty_texture_view: empty_texture.create_view(&Default::default()),
+            empty_texture_view: empty,
             sampler_cache: Rc::new(RefCell::new(HashMap::new())),
             uniform_buffer,
             uniform_stride,
@@ -859,7 +952,7 @@ impl WGPURenderer {
             fan_index_buffer,
             screen_stencil: TargetStencil::default(),
             stencil_buffer_for_textures: HashMap::new(),
-            viewport_bind_groups: ViewportBindGroups::new(viewport_bind_group_layout),
+            viewport_bind_groups: ViewportBindGroups::new(viewport_layout),
             draw_bindings: Default::default(),
             draw_layouts,
             pipeline_cache: Default::default(),
@@ -930,6 +1023,43 @@ impl WGPURenderer {
                 depth_or_array_layers: 1,
             };
             match &copy.source {
+                #[cfg(not(target_family = "wasm"))]
+                CopySource::Pixels { bytes, row, padded } => {
+                    let Some(n) =
+                        wgpu::BufferSize::new(u64::from(*padded) * u64::from(size.height))
+                    else {
+                        continue;
+                    };
+                    let align =
+                        wgpu::BufferSize::new(u64::from(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT))
+                            .unwrap_or(std::num::NonZeroU64::MIN);
+                    let slice = self.staging_belt.allocate(n, align);
+                    {
+                        let Ok(mut view) = slice.get_mapped_range_mut() else {
+                            panic!("painter upload belt must be mapped")
+                        };
+                        for (line, data) in bytes
+                            .chunks_exact(*row as usize)
+                            .take(size.height as usize)
+                            .enumerate()
+                        {
+                            let start = line * (*padded as usize);
+                            view.slice(start..start + data.len()).copy_from_slice(data);
+                        }
+                    }
+                    encoder.copy_buffer_to_texture(
+                        wgpu::TexelCopyBufferInfo {
+                            buffer: slice.buffer(),
+                            layout: wgpu::TexelCopyBufferLayout {
+                                offset: slice.offset(),
+                                bytes_per_row: Some(*padded),
+                                rows_per_image: None,
+                            },
+                        },
+                        destination,
+                        size,
+                    );
+                }
                 CopySource::Buffer {
                     buffer,
                     offset,
@@ -1259,6 +1389,113 @@ impl RenderTargetReader {
     }
 }
 
+impl WGPURenderer {
+    /// Use a dedicated native thread for pass encoding. Switch between frames.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn set_render_thread(&mut self, enabled: bool) -> std::io::Result<()> {
+        if !enabled {
+            if !self.pending_copies.is_empty() {
+                self.submit_pending_copies();
+            }
+            self.expired.clear();
+            self.worker = None;
+        } else if self.worker.is_none() {
+            if !self.pending_copies.is_empty() {
+                self.submit_pending_copies();
+            }
+            self.worker = Some(worker::Worker::new(
+                self.device.clone(),
+                self.queue.clone(),
+                self.resources(),
+            )?);
+        }
+        Ok(())
+    }
+
+    /// Share the scheduling queue, keeping the two canvases' device caches independent.
+    #[cfg(not(target_family = "wasm"))]
+    #[doc(hidden)]
+    pub fn share_render_thread(&mut self, parent: &Self) {
+        match (&self.worker, &parent.worker) {
+            (None, None) => return,
+            (Some(a), Some(b)) if a.shares_queue(b) => return,
+            _ => {}
+        }
+        if !self.pending_copies.is_empty() {
+            self.submit_pending_copies();
+        }
+        self.expired.clear();
+        self.worker = parent
+            .worker
+            .as_ref()
+            .map(|worker| worker.fork(self.resources()));
+    }
+
+    /// Transfer the next unsliced flush into the enclosing frame submission.
+    #[cfg(not(target_family = "wasm"))]
+    #[doc(hidden)]
+    pub fn arm_window_flush(&mut self) {
+        self.window_flush = self.worker.is_some() && self.slicing.is_none();
+    }
+
+    /// Return owned painter commands without waiting for a pipeline or pass.
+    #[cfg(not(target_family = "wasm"))]
+    #[doc(hidden)]
+    pub fn take_window_packet(&mut self) -> Option<CanvasPacket> {
+        self.window_packet.take()
+    }
+
+    /// Run a complete dependency-ordered submission on this canvas's worker.
+    #[cfg(not(target_family = "wasm"))]
+    #[doc(hidden)]
+    pub fn enqueue_window(&self, job: impl FnOnce(&mut RenderBackend) + Send + 'static) {
+        if let Some(worker) = &self.worker {
+            worker.enqueue(job)
+        } else {
+            job(&mut RenderBackend::new(
+                self.device.clone(),
+                self.queue.clone(),
+            ))
+        }
+    }
+
+    /// True if a dedicated encoder is available.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn has_render_thread(&self) -> bool {
+        self.worker.is_some()
+    }
+
+    /// Number of passes dispatched to the active render thread.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn threaded_passes(&self) -> u64 {
+        self.worker.as_ref().map_or(0, worker::Worker::passes)
+    }
+
+    /// Count of atlas quads expanded on the worker.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn threaded_quads(&self) -> u64 {
+        self.worker.as_ref().map_or(0, worker::Worker::quads)
+    }
+
+    /// Release immutable text buffers when the window trims its render caches.
+    pub fn trim_text_vertices(&mut self) {
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(worker) = &self.worker {
+            worker.trim();
+        }
+        self.retained_vertices = Default::default();
+    }
+
+    /// Immutable glyph vertex buffer hits and bytes spared on upload.
+    pub fn retained_text_vertices(&self) -> (u64, u64) {
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(worker) = &self.worker {
+            return worker.stats();
+        }
+        self.retained_vertices.stats()
+    }
+}
+
 impl Renderer for WGPURenderer {
     type Image = Image;
     type NativeTexture = wgpu::Texture;
@@ -1268,402 +1505,71 @@ impl Renderer for WGPURenderer {
 
     fn set_size(&mut self, _width: u32, _height: u32, _dpi: f32) {}
 
-    #[expect(
-        clippy::expect_used,
-        reason = "Commands retain referenced images until submission and admission validates each filter pass."
-    )]
     fn render(
         &mut self,
         output: impl Into<Self::RenderOutput>,
-        images: &mut crate::image::ImageStore<Self::Image>,
+        images: &mut ImageStore<Image>,
         verts: &[super::Vertex],
-        commands: Vec<super::Command>,
+        mut commands: Vec<super::Command>,
     ) -> Self::CommandBuffer {
-        if commands.is_empty() {
-            return None;
+        #[cfg(not(target_family = "wasm"))]
+        if self.worker.is_some() {
+            return self.render_frame(output, images, &mut verts.to_vec(), &mut commands);
         }
-        self.flush_count += 1;
+        self.encode_canvas(output.into(), images, verts, &mut commands)
+    }
 
-        // The bind groups recorded below hold this buffer, so it cannot grow mid-frame.
-        let needed_slots = commands.len() as u64 * UNIFORM_SLOTS_PER_COMMAND;
-        if self.uniform_buffer.size() < needed_slots * self.uniform_stride {
-            self.draw_bindings.clear();
-        }
-        grow_buffer(
-            &self.device,
-            &mut self.uniform_buffer,
-            needed_slots * self.uniform_stride,
-            UNIFORM_BUFFER_LABEL,
-            UNIFORM_BUFFER_USAGE,
-        );
-
-        let output = output.into();
-        let commands = if self.slicing.is_none()
-            && u64::from(output.width) * u64::from(output.height) >= 1024 * 1024
+    fn accepts_quads(&self) -> bool {
+        #[cfg(not(target_family = "wasm"))]
         {
-            layers::schedule(commands, images, output.view.texture())
-        } else {
-            commands
-        };
-
-        #[cfg(not(target_arch = "wasm32"))]
-        self.publish_overlay_pipelines();
-
-        self.screen_view[0] = output.width as f32;
-        self.screen_view[1] = output.height as f32;
-
-        let texture_view = output.view.clone();
-
-        let vertex_bytes: &[u8] = bytemuck::cast_slice(verts);
-        let vertex_needed = (vertex_bytes.len() as u64).div_ceil(wgpu::COPY_BUFFER_ALIGNMENT)
-            * wgpu::COPY_BUFFER_ALIGNMENT;
-        grow_buffer(
-            &self.device,
-            &mut self.vertex_buffer,
-            vertex_needed,
-            VERTEX_BUFFER_LABEL,
-            VERTEX_BUFFER_USAGE,
-        );
-        // Unsliced, the copies come first in the frame's own command buffer, so a frame flushed before the one
-        // before it is submitted cannot overwrite what that one draws with. Sliced, the frame is submitted during
-        // the flush and uploads through the queue, ahead of its first slice (see `SubmissionSlicing`).
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-        self.encode_pending_copies(&mut encoder);
-        if self.slicing.is_some() {
-            if !vertex_bytes.is_empty() {
-                self.queue
-                    .write_buffer(&self.vertex_buffer, 0, vertex_bytes);
-            }
-        } else if let Some(size) = wgpu::BufferSize::new(vertex_bytes.len() as u64) {
-            self.staging_belt
-                .write_buffer(&mut encoder, &self.vertex_buffer, 0, size)
-                .copy_from_slice(vertex_bytes);
+            self.worker.is_some()
         }
-        let vertex_buffer = self.vertex_buffer.clone();
-        self.fan_indices.build(&commands);
-        let fan_index_bytes: &[u8] = bytemuck::cast_slice(self.fan_indices.indices());
-        grow_buffer(
-            &self.device,
-            &mut self.fan_index_buffer,
-            fan_index_bytes.len() as u64,
-            FAN_INDEX_LABEL,
-            FAN_INDEX_USAGE,
-        );
-        if self.slicing.is_some() {
-            if !fan_index_bytes.is_empty() {
-                self.queue
-                    .write_buffer(&self.fan_index_buffer, 0, fan_index_bytes);
-            }
-        } else if let Some(size) = wgpu::BufferSize::new(fan_index_bytes.len() as u64) {
-            self.staging_belt
-                .write_buffer(&mut encoder, &self.fan_index_buffer, 0, size)
-                .copy_from_slice(fan_index_bytes);
-        }
-
-        // A screen of another size starts over: its clip plane went with the old stencil.
-        if self.screen_stencil.texture.as_ref().is_some_and(|stencil| {
-            stencil.width() != output.width || stencil.height() != output.height
-        }) {
-            self.screen_stencil = TargetStencil::default();
-        }
-        let stencil_uses = commands.iter().map(StencilUse::of).collect();
-
-        // Unsliced, the frame's one command buffer copies the uniform slots first, written as the commands are
-        // recorded; the slots past the last one used are copied too, and never read. Sliced, each slice's slots
-        // are written on the queue ahead of its submit.
-        let uniforms = match self.slicing {
-            None => FrameUniforms::Mapped {
-                slots: self.staging_belt.write_buffer(
-                    &mut encoder,
-                    &self.uniform_buffer,
-                    0,
-                    wgpu::BufferSize::new(needed_slots * self.uniform_stride)
-                        .expect("a frame has commands"),
-                ),
-                bytes: 0,
-            },
-            Some(_) => FrameUniforms::Staged {
-                staging: Vec::new(),
-                written: 0,
-            },
-        };
-        let frame = FrameEncoder {
-            device: self.device.clone(),
-            queue: self.queue.clone(),
-            encoder,
-            staging_belt: &mut self.staging_belt,
-            uniform_buffer: self.uniform_buffer.clone(),
-            uniform_stride: self.uniform_stride,
-            uniforms,
-            slicing: self.slicing,
-            slices: Vec::new(),
-            passes: 0,
-        };
-        let mut render_pass_builder = RenderPassBuilder::new(
-            self.device.clone(),
-            frame,
-            output.format,
-            self.screen_view,
-            &mut self.viewport_bind_groups,
-            self.flush_count,
-            &mut self.screen_stencil,
-            &mut self.stencil_buffer_for_textures,
-            stencil_uses,
-            texture_view,
-            vertex_buffer,
-            self.fan_index_buffer.clone(),
-        );
-        // The screen is the target until a command sets another.
-        render_pass_builder.set_render_target_screen();
-
-        let mut pipeline_and_bindgroup_mapper = CommandToPipelineAndBindGroupMapper::new(
-            self.device.clone(),
-            self.empty_texture_view.clone(),
-            self.sampler_cache.clone(),
-            self.uniform_buffer.clone(),
-            self.shader_module.clone(),
-            self.draw_layouts.clone(),
-            self.pipeline_cache.clone(),
-            self.flush_count,
-        );
-
-        pipeline_and_bindgroup_mapper.bind_groups = std::mem::take(&mut self.draw_bindings);
-        let mut current_render_target = RenderTarget::Screen;
-        // Whether the last `StartBlur` drew.
-        let mut sampled = false;
-        for (index, (command, &fans)) in commands
-            .into_iter()
-            .zip(&self.fan_indices.firsts)
-            .enumerate()
+        #[cfg(target_family = "wasm")]
         {
-            render_pass_builder.command_index = index;
-            render_pass_builder.set_clip_bounds(&command);
-            match command.cmd_type {
-                super::CommandType::SetRenderTarget(render_target) => {
-                    current_render_target = render_target;
-                    match render_target {
-                        RenderTarget::Screen => {
-                            render_pass_builder.set_render_target_screen();
-                        }
-                        RenderTarget::Image(image_id) => {
-                            render_pass_builder.set_render_target_image(
-                                images,
-                                image_id,
-                                wgpu::LoadOp::Load,
-                            );
-                        }
-                    }
-                }
-                super::CommandType::ClearRect { color, keep_clip } => {
-                    clear_rect(
-                        images,
-                        color,
-                        &command,
-                        keep_clip,
-                        verts,
-                        &mut pipeline_and_bindgroup_mapper,
-                        &mut render_pass_builder,
-                    );
-                }
-                super::CommandType::ConvexFill { ref params } => {
-                    convex_fill(
-                        &command,
-                        fans,
-                        &mut pipeline_and_bindgroup_mapper,
-                        &mut render_pass_builder,
-                        params,
-                        images,
-                    );
-                }
-                super::CommandType::ConcaveFill {
-                    ref stencil_params,
-                    ref fill_params,
-                } => {
-                    concave_fill(
-                        &command,
-                        fans,
-                        &mut pipeline_and_bindgroup_mapper,
-                        &mut render_pass_builder,
-                        stencil_params,
-                        images,
-                        fill_params,
-                    );
-                }
-                super::CommandType::Stroke { params } => {
-                    stroke(
-                        &command,
-                        &mut pipeline_and_bindgroup_mapper,
-                        &mut render_pass_builder,
-                        params,
-                        images,
-                    );
-                }
-                super::CommandType::StencilStroke { params1, params2 } => {
-                    stencil_stroke(
-                        &command,
-                        &mut pipeline_and_bindgroup_mapper,
-                        &mut render_pass_builder,
-                        params2,
-                        images,
-                        params1,
-                    );
-                }
-                super::CommandType::Triangles { ref params } => {
-                    triangles(
-                        &command,
-                        &mut pipeline_and_bindgroup_mapper,
-                        &mut render_pass_builder,
-                        params,
-                        images,
-                    );
-                }
-                super::CommandType::ClipFill => {
-                    clip_fill(
-                        &command,
-                        &mut pipeline_and_bindgroup_mapper,
-                        &mut render_pass_builder,
-                        images,
-                    );
-                }
-                super::CommandType::ClipReset { visible } => {
-                    clip_reset(
-                        &command,
-                        &mut pipeline_and_bindgroup_mapper,
-                        &mut render_pass_builder,
-                        images,
-                        visible,
-                    );
-                }
-                super::CommandType::RenderFilteredImage {
-                    target_image,
-                    filter,
-                } => match filter {
-                    crate::ImageFilter::GaussianBlur { sigma_x, sigma_y } => {
-                        let mut pass = FilterPass {
-                            images,
-                            current_render_target: &mut current_render_target,
-                            render_pass_builder: &mut render_pass_builder,
-                            pipeline_and_bindgroup_mapper: &mut pipeline_and_bindgroup_mapper,
-                        };
-                        gaussian_blur_filter(&mut pass, command, [sigma_x, sigma_y], target_image);
-                    }
-                    crate::ImageFilter::Morphology {
-                        radius_x,
-                        radius_y,
-                        operator,
-                    } => {
-                        let mut pass = FilterPass {
-                            images,
-                            current_render_target: &mut current_render_target,
-                            render_pass_builder: &mut render_pass_builder,
-                            pipeline_and_bindgroup_mapper: &mut pipeline_and_bindgroup_mapper,
-                        };
-                        morphology_filter(
-                            &mut pass,
-                            command,
-                            [radius_x, radius_y],
-                            operator,
-                            target_image,
-                        );
-                    }
-                    single_pass => {
-                        let target_info = images.get(target_image).expect("Commands retain referenced images until submission and admission validates each filter pass.").info;
-                        let (shader_type, slots) = single_pass
-                            .single_pass(target_info.width() as f32, target_info.height() as f32)
-                            .expect("every filter but the Gaussian blur and the morphology runs as one pass");
-                        let mut pass = FilterPass {
-                            images,
-                            current_render_target: &mut current_render_target,
-                            render_pass_builder: &mut render_pass_builder,
-                            pipeline_and_bindgroup_mapper: &mut pipeline_and_bindgroup_mapper,
-                        };
-                        single_pass_filter(&mut pass, command, shader_type, slots, target_image);
-                    }
+            false
+        }
+    }
+
+    fn render_frame(
+        &mut self,
+        output: impl Into<Self::RenderOutput>,
+        images: &mut ImageStore<Image>,
+        verts: &mut Vec<super::Vertex>,
+        commands: &mut Vec<super::Command>,
+    ) -> Self::CommandBuffer {
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(worker) = &self.worker {
+            let defer = std::mem::take(&mut self.window_flush);
+            if commands.is_empty() {
+                return None;
+            }
+            let packet = worker::CanvasPacket {
+                slot: worker.slot,
+                stats: worker.stats.clone(),
+                output: output.into(),
+                images: images.snapshot(),
+                vertices: if defer {
+                    worker.exchange_vertices(verts)
+                } else {
+                    std::mem::take(verts)
                 },
-                super::CommandType::StartBlur {
-                    target_image,
-                    src,
-                    sigma,
-                    sample_transform,
-                } => {
-                    let mut pass = FilterPass {
-                        images,
-                        current_render_target: &mut current_render_target,
-                        render_pass_builder: &mut render_pass_builder,
-                        pipeline_and_bindgroup_mapper: &mut pipeline_and_bindgroup_mapper,
-                    };
-                    sampled = start_blur(
-                        &mut pass,
-                        &command,
-                        &mut self.render_target_reader,
-                        target_image,
-                        src,
-                        sigma,
-                        sample_transform,
-                    );
-                }
-                super::CommandType::FinishBlur { stencil_params, .. } => {
-                    // Its source is the first draw's image, or that image run
-                    // down a pyramid: without that draw it would write back
-                    // whatever the image held before.
-                    if !sampled {
-                        continue;
-                    }
-                    // The fills take their blend from the command.
-                    let mut command = command;
-                    for (composite_operation, params) in command.finish_blur_draws() {
-                        command.composite_operation = composite_operation;
-                        match &stencil_params {
-                            Some(stencil_params) => concave_fill(
-                                &command,
-                                fans,
-                                &mut pipeline_and_bindgroup_mapper,
-                                &mut render_pass_builder,
-                                stencil_params,
-                                images,
-                                &params,
-                            ),
-                            None => convex_fill(
-                                &command,
-                                fans,
-                                &mut pipeline_and_bindgroup_mapper,
-                                &mut render_pass_builder,
-                                &params,
-                                images,
-                            ),
-                        }
-                    }
-                }
+                commands: std::mem::take(commands),
+                uploads: std::mem::take(&mut self.pending_copies),
+                expired: std::mem::take(&mut self.expired),
+                slicing: self.slicing,
+                timing: super::timing::snapshot(),
+            };
+            if defer {
+                self.window_packet = Some(packet);
+                return None;
             }
+            let reply = worker.render(packet);
+            self.last_frame_slices = reply.slices;
+            *verts = reply.vertices;
+            *commands = reply.commands;
+            return reply.buffer;
         }
-
-        let (command_buffer, slices) = render_pass_builder.finish();
-        self.last_frame_slices = slices;
-
-        let mapper = pipeline_and_bindgroup_mapper;
-        super::programs::PipelineActivity::ui_groups(mapper.reused, mapper.created);
-        static CACHE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        if *CACHE.get_or_init(|| std::env::var_os("XRACK_UI_BIND_CACHE").is_none_or(|v| v != "0")) {
-            // Carry just the hot set. Drop transient filter views, stale
-            // images and oversized maps at the flush boundary.
-            let mut live = mapper.bind_groups;
-            if live.len() <= 256 {
-                live.retain(|_, v| v.last == self.flush_count && v.resources.is_some());
-                self.draw_bindings = live;
-            }
-        }
-        self.viewport_bind_groups.evict(self.flush_count);
-        evict_least_recently_used(
-            &mut self.pipeline_cache.borrow_mut(),
-            self.flush_count,
-            PIPELINE_CACHE_CAPACITY,
-            PIPELINE_RECENT_FLUSHES,
-            |cached_pipeline| cached_pipeline.last_used,
-        );
-
-        Some(command_buffer)
+        self.encode_canvas(output.into(), images, verts, commands)
     }
 
     fn alloc_image(&mut self, info: crate::ImageInfo) -> Result<Self::Image, crate::ErrorKind> {
@@ -1795,6 +1701,20 @@ impl Renderer for WGPURenderer {
                 let Some(bytes_needed) = wgpu::BufferSize::new(total) else {
                     return Ok(());
                 };
+                #[cfg(not(target_family = "wasm"))]
+                if self.worker.is_some() {
+                    self.pending_copies.push(PendingCopy {
+                        source: CopySource::Pixels {
+                            bytes: bytes.into(),
+                            row: row as u32,
+                            padded: padded as u32,
+                        },
+                        texture: texture.clone(),
+                        origin: [x as u32, y as u32],
+                        size: [size.width as u32, size.height as u32],
+                    });
+                    return Ok(());
+                }
                 let write = |mut view: wgpu::BufferViewMut| {
                     let (row, padded) = (row as usize, padded as usize);
                     for (line, source) in bytes.chunks_exact(row).take(size.height).enumerate() {
@@ -1869,6 +1789,10 @@ impl Renderer for WGPURenderer {
     }
 
     fn delete_image(&mut self, image: Self::Image, id: crate::ImageId) {
+        #[cfg(not(target_family = "wasm"))]
+        if self.worker.is_some() {
+            self.expired.push((id, image.clone()));
+        }
         self.draw_bindings
             .retain(|state, _| !state.ids().contains(&Some(id)));
         if let Texture::Internal(texture) = &image.texture {
@@ -2020,7 +1944,7 @@ impl FrameEncoder<'_> {
 
     /// Finishes the frame's last command buffer, and lists the passes of
     /// every command buffer, that one last.
-    fn finish(mut self) -> (wgpu::CommandBuffer, Vec<u32>) {
+    fn seal(mut self) -> (wgpu::CommandEncoder, Vec<u32>) {
         self.write_uniforms();
         // The view goes before the belt unmaps its chunk, which comes back for
         // reuse once the command buffer has been submitted and run.
@@ -2030,12 +1954,12 @@ impl FrameEncoder<'_> {
         };
         self.staging_belt.finish_and_recall_on_submit(&self.encoder);
         self.slices.push(self.passes);
-        (self.encoder.finish(), self.slices)
+        (self.encoder, self.slices)
     }
 }
 
 struct FilterPass<'a, 'b> {
-    images: &'a mut ImageStore<Image>,
+    images: &'a ImageStore<Image>,
     current_render_target: &'a mut RenderTarget,
     render_pass_builder: &'a mut RenderPassBuilder<'b>,
     pipeline_and_bindgroup_mapper: &'a mut CommandToPipelineAndBindGroupMapper,
@@ -2081,7 +2005,7 @@ fn separable_filter(
         render_pass_builder,
         pipeline_and_bindgroup_mapper,
     } = pass;
-    let images: &mut ImageStore<Image> = images;
+    let images: &ImageStore<Image> = images;
     let current_render_target: &mut RenderTarget = current_render_target;
     let render_pass_builder: &mut RenderPassBuilder<'_> = render_pass_builder;
     let pipeline_and_bindgroup_mapper: &mut CommandToPipelineAndBindGroupMapper =
@@ -2336,7 +2260,7 @@ fn single_pass_filter(
         render_pass_builder,
         pipeline_and_bindgroup_mapper,
     } = pass;
-    let images: &mut ImageStore<Image> = images;
+    let images: &ImageStore<Image> = images;
     let current_render_target: &mut RenderTarget = current_render_target;
     let render_pass_builder: &mut RenderPassBuilder<'_> = render_pass_builder;
     let pipeline_and_bindgroup_mapper: &mut CommandToPipelineAndBindGroupMapper =
@@ -2588,7 +2512,7 @@ fn triangles(
     pipeline_and_bindgroup_mapper: &mut CommandToPipelineAndBindGroupMapper,
     render_pass_builder: &mut RenderPassBuilder<'_>,
     params: &Params,
-    images: &mut ImageStore<Image>,
+    images: &ImageStore<Image>,
 ) {
     let Some((start, count)) = command.triangles_verts else {
         return;
@@ -2620,7 +2544,7 @@ fn stencil_stroke(
     pipeline_and_bindgroup_mapper: &mut CommandToPipelineAndBindGroupMapper,
     render_pass_builder: &mut RenderPassBuilder<'_>,
     params2: Params,
-    images: &mut ImageStore<Image>,
+    images: &ImageStore<Image>,
     params1: Params,
 ) {
     if !command
@@ -2756,7 +2680,7 @@ fn stroke(
     pipeline_and_bindgroup_mapper: &mut CommandToPipelineAndBindGroupMapper,
     render_pass_builder: &mut RenderPassBuilder<'_>,
     params: Params,
-    images: &mut ImageStore<Image>,
+    images: &ImageStore<Image>,
 ) {
     for drawable in &command.drawables {
         let Some((start, count)) = drawable.stroke_verts else {
@@ -2887,7 +2811,7 @@ fn concave_fill(
     pipeline_and_bindgroup_mapper: &mut CommandToPipelineAndBindGroupMapper,
     render_pass_builder: &mut RenderPassBuilder<'_>,
     stencil_params: &Params,
-    images: &mut ImageStore<Image>,
+    images: &ImageStore<Image>,
     fill_params: &Params,
 ) {
     if command
@@ -2964,7 +2888,7 @@ fn clip_fill(
     command: &super::Command,
     pipeline_and_bindgroup_mapper: &mut CommandToPipelineAndBindGroupMapper,
     render_pass_builder: &mut RenderPassBuilder<'_>,
-    images: &mut ImageStore<Image>,
+    images: &ImageStore<Image>,
 ) {
     let stencil_params = Params::stencil();
 
@@ -3083,7 +3007,7 @@ fn clip_reset(
     command: &super::Command,
     pipeline_and_bindgroup_mapper: &mut CommandToPipelineAndBindGroupMapper,
     render_pass_builder: &mut RenderPassBuilder<'_>,
-    images: &mut ImageStore<Image>,
+    images: &ImageStore<Image>,
     visible: bool,
 ) {
     let stencil_params = Params::stencil();
@@ -3127,7 +3051,7 @@ fn convex_fill(
     pipeline_and_bindgroup_mapper: &mut CommandToPipelineAndBindGroupMapper,
     render_pass_builder: &mut RenderPassBuilder<'_>,
     params: &Params,
-    images: &mut ImageStore<Image>,
+    images: &ImageStore<Image>,
 ) {
     let blend_state = blend_state(command).into();
 
@@ -3166,7 +3090,7 @@ fn convex_fill(
 }
 
 fn clear_rect(
-    images: &mut ImageStore<Image>,
+    images: &ImageStore<Image>,
     color: crate::Color,
     command: &super::Command,
     keep_clip: bool,
@@ -3983,6 +3907,7 @@ struct RenderPassBuilder<'a> {
     /// that begins looks ahead to its end.
     stencil_uses: Vec<StencilUse>,
     command_index: usize,
+    scroll: Option<vertices::ScrollDraws>,
     viewport_bind_group: wgpu::BindGroup,
     current_pipeline_state: Option<PipelineState>,
     current_stencil_reference: Option<u32>,
@@ -4032,6 +3957,7 @@ impl<'a> RenderPassBuilder<'a> {
             stencil_buffer_for_textures,
             stencil_uses,
             command_index: 0,
+            scroll: None,
             viewport_bind_group,
             current_pipeline_state: None,
             current_stencil_reference: None,
@@ -4041,10 +3967,9 @@ impl<'a> RenderPassBuilder<'a> {
         }
     }
 
-    /// Finishes the frame's last command buffer; see `FrameEncoder::finish`.
-    fn finish(mut self) -> (wgpu::CommandBuffer, Vec<u32>) {
+    fn finish(mut self) -> (wgpu::CommandEncoder, Vec<u32>) {
         self.end_pass();
-        self.frame.finish()
+        self.frame.seal()
     }
 
     /// Ends the current target's pass. One that no draw began is begun here
@@ -4187,7 +4112,7 @@ impl<'a> RenderPassBuilder<'a> {
     )]
     fn set_render_target_image(
         &mut self,
-        images: &mut ImageStore<Image>,
+        images: &ImageStore<Image>,
         image_id: ImageId,
         load: wgpu::LoadOp<wgpu::Color>,
     ) {
@@ -4316,7 +4241,11 @@ impl<'a> RenderPassBuilder<'a> {
                 multiview_mask: None,
             },
         );
-        rpass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
+        if let Some(scroll)=&self.scroll && self.command_index>=scroll.first {
+            rpass.set_vertex_buffer(0,scroll.buffer.slice(..));
+        }else{
+            rpass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
+        }
         rpass.set_index_buffer(self.fan_indices.slice(..), wgpu::IndexFormat::Uint32);
         rpass.set_viewport(0., 0., self.viewport[0], self.viewport[1], 0., 0.);
         rpass.set_bind_group(0, &self.viewport_bind_group, &[]);
@@ -4382,10 +4311,16 @@ impl<'a> RenderPassBuilder<'a> {
     )]
     fn draw(&mut self, vertices: std::ops::Range<u32>) {
         self.ensure_pass();
-        self.rpass
-            .as_mut()
-            .expect("A draw is recorded after the GPU render pass has begun.")
-            .draw(vertices, 0..1);
+        let pass=self.rpass.as_mut().expect("A draw is recorded after the GPU render pass has begun.");
+        if let Some(scroll)=&self.scroll && self.command_index>=scroll.first {
+            if self.command_index==scroll.first {
+                pass.set_vertex_buffer(0,scroll.buffer.slice(..));
+            }
+            let (first,offset)=scroll.draws[self.command_index-scroll.first];
+            pass.draw(first..first+vertices.len() as u32,offset..offset+1);
+        }else{
+            pass.draw(vertices, 0..1);
+        }
     }
 
     #[expect(
@@ -4608,7 +4543,7 @@ impl CommandToPipelineAndBindGroupMapper {
         // The current command's slot is the last one staged.
         let offset = render_pass_builder.frame.current_uniform_offset();
         if bind_group_changed || render_pass_builder.current_bound_offset != Some(offset) {
-            render_pass.set_bind_group(1, self.current_bind_group.as_ref().expect("Pass setup starts a pass and populates its first uniform binding before reuse."), &[offset]);
+            render_pass.set_bind_group(1,self.current_bind_group.as_ref().expect("Pass setup starts a pass and populates its first uniform binding before reuse."), &[offset]);
             render_pass_builder.current_bound_offset = Some(offset);
         }
 
@@ -4718,5 +4653,417 @@ fn blend_factor(factor: BlendFactor) -> wgpu::BlendFactor {
         BlendFactor::DstAlpha => wgpu::BlendFactor::DstAlpha,
         BlendFactor::OneMinusDstAlpha => wgpu::BlendFactor::OneMinusDstAlpha,
         BlendFactor::SrcAlphaSaturate => wgpu::BlendFactor::SrcAlphaSaturated,
+    }
+}
+
+impl WGPURenderer {
+    #[expect(
+        clippy::expect_used,
+        reason = "Commands retain referenced images until submission and admission validates each filter pass."
+    )]
+    fn encode_canvas(
+        &mut self,
+        output: WGPURenderOutput,
+        images: &ImageStore<Image>,
+        verts: &[super::Vertex],
+        commands: &mut Vec<super::Command>,
+    ) -> Option<wgpu::CommandBuffer> {
+        if commands.is_empty() {
+            return None;
+        }
+        self.flush_count += 1;
+
+        // The bind groups recorded below hold this buffer, so it cannot grow mid-frame.
+        let needed_slots = commands.len() as u64 * UNIFORM_SLOTS_PER_COMMAND;
+        if self.uniform_buffer.size() < needed_slots * self.uniform_stride {
+            self.draw_bindings.clear();
+        }
+        grow_buffer(
+            &self.device,
+            &mut self.uniform_buffer,
+            needed_slots * self.uniform_stride,
+            UNIFORM_BUFFER_LABEL,
+            UNIFORM_BUFFER_USAGE,
+        );
+
+        if self.slicing.is_none()
+            && u64::from(output.width) * u64::from(output.height) >= 1024 * 1024
+        {
+            *commands = layers::schedule(std::mem::take(commands), images, output.view.texture());
+        }
+
+        #[cfg(not(target_arch = "wasm32"))]
+        self.publish_overlay_pipelines();
+
+        self.screen_view[0] = output.width as f32;
+        self.screen_view[1] = output.height as f32;
+
+        let texture_view = output.view.clone();
+
+        let scroll = if cfg!(target_family="wasm") || self.slicing.is_some() {
+            None
+        }else{
+            self.retained_vertices.scroll(&self.device,&self.queue,commands,verts)
+        };
+        let vertex_bytes: &[u8] = bytemuck::cast_slice(&verts[..scroll.as_ref().map_or(verts.len(),|s|s.prefix)]);
+        let vertex_needed = (vertex_bytes.len() as u64).div_ceil(wgpu::COPY_BUFFER_ALIGNMENT)
+            * wgpu::COPY_BUFFER_ALIGNMENT;
+        grow_buffer(
+            &self.device,
+            &mut self.vertex_buffer,
+            vertex_needed,
+            VERTEX_BUFFER_LABEL,
+            VERTEX_BUFFER_USAGE,
+        );
+        // Unsliced, the copies come first in the frame's own command buffer, so a frame flushed before the one
+        // before it is submitted cannot overwrite what that one draws with. Sliced, the frame is submitted during
+        // the flush and uploads through the queue, ahead of its first slice (see `SubmissionSlicing`).
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        self.encode_pending_copies(&mut encoder);
+        let retained =
+            self.retained_vertices
+                .resolve(&self.device, commands, vertex_bytes, self.flush_count);
+        if retained.is_some() {
+            // Dedicated immutable storage. No dependency on the submission order
+            // of previously flushed frames.
+        } else if self.slicing.is_some() {
+            if !vertex_bytes.is_empty() {
+                self.queue
+                    .write_buffer(&self.vertex_buffer, 0, vertex_bytes);
+            }
+        } else if let Some(size) = wgpu::BufferSize::new(vertex_bytes.len() as u64) {
+            self.staging_belt
+                .write_buffer(&mut encoder, &self.vertex_buffer, 0, size)
+                .copy_from_slice(vertex_bytes);
+        }
+        let vertex_buffer = retained.unwrap_or_else(|| self.vertex_buffer.clone());
+        self.fan_indices.build(commands);
+        let fan_index_bytes: &[u8] = bytemuck::cast_slice(self.fan_indices.indices());
+        grow_buffer(
+            &self.device,
+            &mut self.fan_index_buffer,
+            fan_index_bytes.len() as u64,
+            FAN_INDEX_LABEL,
+            FAN_INDEX_USAGE,
+        );
+        if self.slicing.is_some() {
+            if !fan_index_bytes.is_empty() {
+                self.queue
+                    .write_buffer(&self.fan_index_buffer, 0, fan_index_bytes);
+            }
+        } else if let Some(size) = wgpu::BufferSize::new(fan_index_bytes.len() as u64) {
+            self.staging_belt
+                .write_buffer(&mut encoder, &self.fan_index_buffer, 0, size)
+                .copy_from_slice(fan_index_bytes);
+        }
+
+        // A screen of another size starts over: its clip plane went with the old stencil.
+        if self.screen_stencil.texture.as_ref().is_some_and(|stencil| {
+            stencil.width() != output.width || stencil.height() != output.height
+        }) {
+            self.screen_stencil = TargetStencil::default();
+        }
+        let stencil_uses = commands.iter().map(StencilUse::of).collect();
+
+        // Unsliced, the frame's one command buffer copies the uniform slots first, written as the commands are
+        // recorded; the slots past the last one used are copied too, and never read. Sliced, each slice's slots
+        // are written on the queue ahead of its submit.
+        let uniforms = match self.slicing {
+            None => FrameUniforms::Mapped {
+                slots: self.staging_belt.write_buffer(
+                    &mut encoder,
+                    &self.uniform_buffer,
+                    0,
+                    wgpu::BufferSize::new(needed_slots * self.uniform_stride)
+                        .expect("a frame has commands"),
+                ),
+                bytes: 0,
+            },
+            Some(_) => FrameUniforms::Staged {
+                staging: Vec::new(),
+                written: 0,
+            },
+        };
+        let frame = FrameEncoder {
+            device: self.device.clone(),
+            queue: self.queue.clone(),
+            encoder,
+            staging_belt: &mut self.staging_belt,
+            uniform_buffer: self.uniform_buffer.clone(),
+            uniform_stride: self.uniform_stride,
+            uniforms,
+            slicing: self.slicing,
+            slices: Vec::new(),
+            passes: 0,
+        };
+        let mut render_pass_builder = RenderPassBuilder::new(
+            self.device.clone(),
+            frame,
+            output.format,
+            self.screen_view,
+            &mut self.viewport_bind_groups,
+            self.flush_count,
+            &mut self.screen_stencil,
+            &mut self.stencil_buffer_for_textures,
+            stencil_uses,
+            texture_view,
+            vertex_buffer,
+            self.fan_index_buffer.clone(),
+        );
+        // The screen is the target until a command sets another.
+        render_pass_builder.scroll=scroll;
+        render_pass_builder.set_render_target_screen();
+
+        let mut pipeline_and_bindgroup_mapper = CommandToPipelineAndBindGroupMapper::new(
+            self.device.clone(),
+            self.empty_texture_view.clone(),
+            self.sampler_cache.clone(),
+            self.uniform_buffer.clone(),
+            self.shader_module.clone(),
+            self.draw_layouts.clone(),
+            self.pipeline_cache.clone(),
+            self.flush_count,
+        );
+
+        pipeline_and_bindgroup_mapper.bind_groups = std::mem::take(&mut self.draw_bindings);
+        let mut current_render_target = RenderTarget::Screen;
+        // Whether the last `StartBlur` drew.
+        let mut sampled = false;
+        for (index, (command, &fans)) in
+            commands.drain(..).zip(&self.fan_indices.firsts).enumerate()
+        {
+            render_pass_builder.command_index = index;
+            render_pass_builder.set_clip_bounds(&command);
+            match command.cmd_type {
+                super::CommandType::SetRenderTarget(render_target) => {
+                    current_render_target = render_target;
+                    match render_target {
+                        RenderTarget::Screen => {
+                            render_pass_builder.set_render_target_screen();
+                        }
+                        RenderTarget::Image(image_id) => {
+                            render_pass_builder.set_render_target_image(
+                                images,
+                                image_id,
+                                wgpu::LoadOp::Load,
+                            );
+                        }
+                    }
+                }
+                super::CommandType::ClearRect { color, keep_clip } => {
+                    clear_rect(
+                        images,
+                        color,
+                        &command,
+                        keep_clip,
+                        verts,
+                        &mut pipeline_and_bindgroup_mapper,
+                        &mut render_pass_builder,
+                    );
+                }
+                super::CommandType::ConvexFill { ref params } => {
+                    convex_fill(
+                        &command,
+                        fans,
+                        &mut pipeline_and_bindgroup_mapper,
+                        &mut render_pass_builder,
+                        params,
+                        images,
+                    );
+                }
+                super::CommandType::ConcaveFill {
+                    ref stencil_params,
+                    ref fill_params,
+                } => {
+                    concave_fill(
+                        &command,
+                        fans,
+                        &mut pipeline_and_bindgroup_mapper,
+                        &mut render_pass_builder,
+                        stencil_params,
+                        images,
+                        fill_params,
+                    );
+                }
+                super::CommandType::Stroke { params } => {
+                    stroke(
+                        &command,
+                        &mut pipeline_and_bindgroup_mapper,
+                        &mut render_pass_builder,
+                        params,
+                        images,
+                    );
+                }
+                super::CommandType::StencilStroke { params1, params2 } => {
+                    stencil_stroke(
+                        &command,
+                        &mut pipeline_and_bindgroup_mapper,
+                        &mut render_pass_builder,
+                        params2,
+                        images,
+                        params1,
+                    );
+                }
+                super::CommandType::Triangles { ref params } => {
+                    triangles(
+                        &command,
+                        &mut pipeline_and_bindgroup_mapper,
+                        &mut render_pass_builder,
+                        params,
+                        images,
+                    );
+                }
+                super::CommandType::ClipFill => {
+                    clip_fill(
+                        &command,
+                        &mut pipeline_and_bindgroup_mapper,
+                        &mut render_pass_builder,
+                        images,
+                    );
+                }
+                super::CommandType::ClipReset { visible } => {
+                    clip_reset(
+                        &command,
+                        &mut pipeline_and_bindgroup_mapper,
+                        &mut render_pass_builder,
+                        images,
+                        visible,
+                    );
+                }
+                super::CommandType::RenderFilteredImage {
+                    target_image,
+                    filter,
+                } => match filter {
+                    crate::ImageFilter::GaussianBlur { sigma_x, sigma_y } => {
+                        let mut pass = FilterPass {
+                            images,
+                            current_render_target: &mut current_render_target,
+                            render_pass_builder: &mut render_pass_builder,
+                            pipeline_and_bindgroup_mapper: &mut pipeline_and_bindgroup_mapper,
+                        };
+                        gaussian_blur_filter(&mut pass, command, [sigma_x, sigma_y], target_image);
+                    }
+                    crate::ImageFilter::Morphology {
+                        radius_x,
+                        radius_y,
+                        operator,
+                    } => {
+                        let mut pass = FilterPass {
+                            images,
+                            current_render_target: &mut current_render_target,
+                            render_pass_builder: &mut render_pass_builder,
+                            pipeline_and_bindgroup_mapper: &mut pipeline_and_bindgroup_mapper,
+                        };
+                        morphology_filter(
+                            &mut pass,
+                            command,
+                            [radius_x, radius_y],
+                            operator,
+                            target_image,
+                        );
+                    }
+                    single_pass => {
+                        let target_info = images.get(target_image).expect("Commands retain referenced images until submission and admission validates each filter pass.").info;
+                        let (shader_type, slots) = single_pass
+                            .single_pass(target_info.width() as f32, target_info.height() as f32)
+                            .expect("every filter but the Gaussian blur and the morphology runs as one pass");
+                        let mut pass = FilterPass {
+                            images,
+                            current_render_target: &mut current_render_target,
+                            render_pass_builder: &mut render_pass_builder,
+                            pipeline_and_bindgroup_mapper: &mut pipeline_and_bindgroup_mapper,
+                        };
+                        single_pass_filter(&mut pass, command, shader_type, slots, target_image);
+                    }
+                },
+                super::CommandType::StartBlur {
+                    target_image,
+                    src,
+                    sigma,
+                    sample_transform,
+                } => {
+                    let mut pass = FilterPass {
+                        images,
+                        current_render_target: &mut current_render_target,
+                        render_pass_builder: &mut render_pass_builder,
+                        pipeline_and_bindgroup_mapper: &mut pipeline_and_bindgroup_mapper,
+                    };
+                    sampled = start_blur(
+                        &mut pass,
+                        &command,
+                        &mut self.render_target_reader,
+                        target_image,
+                        src,
+                        sigma,
+                        sample_transform,
+                    );
+                }
+                super::CommandType::FinishBlur { stencil_params, .. } => {
+                    // Its source is the first draw's image, or that image run
+                    // down a pyramid: without that draw it would write back
+                    // whatever the image held before.
+                    if !sampled {
+                        continue;
+                    }
+                    // The fills take their blend from the command.
+                    let mut command = command;
+                    for (composite_operation, params) in command.finish_blur_draws() {
+                        command.composite_operation = composite_operation;
+                        match &stencil_params {
+                            Some(stencil_params) => concave_fill(
+                                &command,
+                                fans,
+                                &mut pipeline_and_bindgroup_mapper,
+                                &mut render_pass_builder,
+                                stencil_params,
+                                images,
+                                &params,
+                            ),
+                            None => convex_fill(
+                                &command,
+                                fans,
+                                &mut pipeline_and_bindgroup_mapper,
+                                &mut render_pass_builder,
+                                &params,
+                                images,
+                            ),
+                        }
+                    }
+                }
+            }
+        }
+
+        // Reuse the arena for regular frames without retaining a one-off
+        // scene's command capacity indefinitely.
+        if commands.capacity() * std::mem::size_of::<super::Command>() > 2 * 1024 * 1024 {
+            *commands = Vec::new();
+        }
+        let (encoder, slices) = render_pass_builder.finish();
+        self.last_frame_slices = slices;
+
+        let mapper = pipeline_and_bindgroup_mapper;
+        super::programs::PipelineActivity::ui_groups(mapper.reused, mapper.created);
+        static CACHE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if *CACHE.get_or_init(|| std::env::var_os("XRACK_UI_BIND_CACHE").is_none_or(|v| v != "0")) {
+            // Carry just the hot set. Drop transient filter views, stale
+            // images and oversized maps at the flush boundary.
+            let mut live = mapper.bind_groups;
+            if live.len() <= 256 {
+                live.retain(|_, v| v.last == self.flush_count && v.resources.is_some());
+                self.draw_bindings = live;
+            }
+        }
+        self.viewport_bind_groups.evict(self.flush_count);
+        evict_least_recently_used(
+            &mut self.pipeline_cache.borrow_mut(),
+            self.flush_count,
+            PIPELINE_CACHE_CAPACITY,
+            PIPELINE_RECENT_FLUSHES,
+            |cached_pipeline| cached_pipeline.last_used,
+        );
+
+        Some(encoder.finish())
     }
 }

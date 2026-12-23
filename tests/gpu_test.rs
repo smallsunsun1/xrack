@@ -24636,8 +24636,7 @@ fn reserved_scroll_view_gutters_clip_contents_and_mirror_in_rtl() {
 fn native_custom_item_paints_identically_in_both_backends() {
     use layout_ui::NativeControlDemo;
     use xrack_runtime::{
-        Color, CustomItem, CustomItemContext, CustomItemData, CustomItemDrawing,
-        register_custom_item,
+        Color, CustomItem, CustomItemData, PaintNode, PaintNodeContext, register_custom_item,
     };
 
     struct Meter;
@@ -24646,11 +24645,9 @@ fn native_custom_item_paints_identically_in_both_backends() {
             [80.0, 40.0]
         }
 
-        fn paint(&self, context: CustomItemContext<'_>, drawings: &mut Vec<CustomItemDrawing>) {
-            drawings.push(CustomItemDrawing::Fill {
-                bounds: context.placement.bounds,
-                color: Color(0x33cc77ff),
-            });
+        fn update_paint_node(&self, context: PaintNodeContext<'_>, node: &mut PaintNode) {
+            node.clear();
+            node.fill(context.bounds, Color(0x33cc77ff));
         }
     }
 
@@ -24807,4 +24804,93 @@ fn offscreen_viewport_frames_keep_their_color_until_readers_release_them()
     assert_eq!(translucent.texture(), &fallback);
     assert_eq!(renderer.scene_draw_stats().viewport_frame_aliases, 2);
     Ok(())
+}
+
+#[test]
+fn retained_custom_item_updates_and_reuses_paths_in_both_backends() {
+    use xrack_runtime::{
+        Color, CustomItem, CustomItemData, CustomItemDrawing, PaintNode, PaintNodeContext,
+        register_custom_item_factory,
+    };
+    struct Meter;
+    impl CustomItem for Meter {
+        fn measure(&self, _: CustomItemData<'_>, _: [f32; 2]) -> [f32; 2] {
+            [80., 40.]
+        }
+        fn update_paint_node(&self, ctx: PaintNodeContext<'_>, node: &mut PaintNode) {
+            if node.is_empty() {
+                node.fill(ctx.bounds, Color(0x223344ff));
+                node.push(CustomItemDrawing::Polygon {
+                    points: vec![[4., 4.], [40., 4.], [4., 35.]],
+                    color: Color(0x33cc77ff),
+                });
+                node.push(CustomItemDrawing::Polyline {
+                    points: vec![[3., 22.], [55., 22.], [60., 36.]],
+                    width: 2.,
+                    color: Color(0xffffffff),
+                });
+                node.push(CustomItemDrawing::Text {
+                    origin: [45., 12.],
+                    text: "OK".into(),
+                    size: 9.,
+                    color: Color(0xffffffff),
+                });
+            }
+            match ctx.data {
+                "tint" => assert!(node.set_color(1, Color(0xdd5533ff))),
+                "resize" => {
+                    let Some(CustomItemDrawing::Polygon { points, .. }) = node.get_mut(1) else {
+                        panic!("missing old polygon")
+                    };
+                    points[1][0] = 68.;
+                }
+                "empty" => node.clear(),
+                _ => {}
+            }
+        }
+    }
+    let _registration = register_custom_item_factory("level-meter", || Meter).unwrap();
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))
+    .unwrap();
+    let mut aot = layout_ui::NativeControlDemo::new();
+    let live = interpret_example("examples/layout/layout.xr")
+        .create("NativeControlDemo")
+        .unwrap();
+    let input = Interaction::default();
+    let mut previous = None;
+    for (data, updates, reuses, paths) in [
+        ("sample", 2, 0, 4),
+        ("sample", 2, 2, 4),
+        ("tint", 4, 2, 4),
+        ("resize", 6, 2, 6),
+        ("empty", 8, 2, 6),
+        ("empty", 8, 4, 6),
+    ] {
+        aot.set_meter_data(data.to_owned());
+        live.set("meter-data", data.to_owned().into()).unwrap();
+        let expected = renderer
+            .snapshot(&aot.render(), 280, 170, 1., &input)
+            .unwrap();
+        let actual = renderer
+            .snapshot(&live.render(), 280, 170, 1., &input)
+            .unwrap();
+        assert_same_pixels(&expected, &actual);
+        if let Some((prior, pixels)) = previous {
+            assert_eq!(
+                expected.rgba == pixels,
+                prior == data,
+                "paint change for {data}"
+            );
+        }
+        previous = Some((data, expected.rgba));
+        let work = renderer.paint_node_stats();
+        assert_eq!(
+            (work.updates, work.reuses, work.path_builds),
+            (updates, reuses, paths),
+            "{data}"
+        );
+    }
 }

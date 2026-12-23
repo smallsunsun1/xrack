@@ -30,7 +30,8 @@ const SERVICES: &[(&str, &str)] = &[
     ),
 ];
 
-pub(super) fn simulator(
+pub(super) fn application(
+    simulator: bool,
     root: &Path,
     staging: &Path,
     library: &Path,
@@ -62,10 +63,18 @@ pub(super) fn simulator(
     command
         .args([
             "--sdk",
-            "iphonesimulator",
+            if simulator {
+                "iphonesimulator"
+            } else {
+                "iphoneos"
+            },
             "clang",
             "-target",
-            "arm64-apple-ios18.0-simulator",
+            if simulator {
+                "arm64-apple-ios18.0-simulator"
+            } else {
+                "arm64-apple-ios18.0"
+            },
             "-fobjc-arc",
             "-I",
         ])
@@ -128,8 +137,10 @@ pub(super) fn simulator(
 </dict></plist>"#
         ),
     )?;
-    run(Command::new("codesign")
-        .args(["--sign", "-", "--force"])
-        .arg(&app))?;
+    if simulator {
+        run(Command::new("codesign")
+            .args(["--sign", "-", "--force"])
+            .arg(&app))?;
+    }
     Ok(())
 }

@@ -41,3 +41,57 @@ Every public kind and delegate selects a [ControlBehavior](../../crates/xrack-sy
 The [field resolver](../../crates/xrack-resources/src/visual.rs) inspects actual links, models and actions before allocating storage. The [input router](../../crates/xrack-layout/src/input/router.rs) returns typed operations. The host supplies only its platform effects. For a new behavior, update the exhaustive storage and layout matches. Add a test of the declared properties in [builtin_contract.rs](../../crates/xrack-lsp/src/tests/builtin_contract.rs) and a paired interaction test for any new action.
 
 Delegates keep their declared interface. The compiled item uses its base control for interaction. A picker popup stores the selected value on its declaration and renders a dialog. Keep these source and scene roles distinct when resolving input.
+
+## Choose the visual layers
+
+Every built-in [Item](../../crates/xrack-layout/src/item/mod.rs) supplies two
+methods. `paint_role` identifies the family for layout, input, damage and batch
+eligibility. `update_paint_node` chooses the actual layers. A generated delegate
+uses its base control's implementation. Include an explicit role even for a
+structural item so future additions cannot silently omit their drawing.
+
+The [visual node](../../crates/xrack-layout/src/item/visual.rs) describes a
+surface, content, child clipping and overlays. Use `cx.plain()` for a shared
+surface with no extra content, `cx.content(...)` for a typed resource such as an
+image, and `cx.editor(...)` for editable text. Buttons can replace their content
+without losing the background or focus treatment. See [Button](../../crates/xrack-layout/src/item/button.rs)
+and [Slider](../../crates/xrack-layout/src/item/slider.rs) for input-dependent decisions.
+
+Every family participates in [retention](../../crates/xrack-layout/src/item/paint_node.rs).
+Equal typed layers share an immutable descriptor. Item-local paths have a
+separate cache keyed by mount and drawing inputs. Position, text and actual
+resource handles are read from the current prepared scene. A later update
+cannot change the drawing held by a previous frame.
+
+The [backend](../../crates/xrack-renderer-wgpu/src/items/visual/mod.rs)
+replays the same node for every damage band. It owns glyph shaping, clipping,
+texture lifetimes and device resources. Compatible plain primitives may go
+straight into the display list. Use the existing resource caches for text,
+images, video and 3D rather than storing live layout, editor or device state
+in a local drawing.
+
+### Retain local drawing commands
+
+Start with `ItemPaintNode::default()` to supply the whole surface, as
+[ToolSeparator](../../crates/xrack-layout/src/item/container.rs) does. Choose
+`cx.plain()` to draw over the standard surface like
+[ColorPreview](../../crates/xrack-layout/src/item/paint_node.rs).
+Pass that node to `cx.retain(plan, inputs, |paint| { ... })`. Include every
+value affecting the drawing in the key, including resolved theme colors and
+interaction state. XRack checks kind and local size automatically. A virtual
+row may reuse a path and a cache entry can be evicted. The closure must
+handle an empty node.
+
+Run `bazel test //crates/xrack-layout:layout_test --test_arg=all_language_items`
+to check coverage, and `bazel test //tests:window_damage_test --test_arg=paint_nodes`
+to check pixels and frame ownership. See the
+[offscreen comparison](../../tests/paint_nodes/README.md) for performance workloads.
+
+### Interactive drawing
+
+[PageIndicator](../../crates/xrack-layout/src/item/page_indicator.rs) uses
+the same local geometry as picking. Its key includes selection, the hovered
+marker and resolved colors. [SplitHandle](../../crates/xrack-layout/src/item/parts.rs)
+retains the divider until orientation, enabled or highlighted style, size or
+content changes. When the user supplies child content it clears the default
+drawing. Keep focus outlines and children in their usual scene order.

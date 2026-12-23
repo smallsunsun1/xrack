@@ -566,7 +566,7 @@ impl Editor {
 
 // User preferences follow the editor across project and map switches. They
 // must never be saved to the authored scene or bundled into the player.
-fn settings_directory() -> Option<std::path::PathBuf> {
+pub fn settings_directory() -> Option<std::path::PathBuf> {
     let root = |key| {
         std::env::var_os(key)
             .map(std::path::PathBuf::from)

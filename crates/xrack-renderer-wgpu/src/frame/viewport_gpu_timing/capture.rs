@@ -70,6 +70,26 @@ pub(super) fn scene_span(rows: &[Interval]) -> Option<u64> {
     last.checked_sub(first)
         .filter(|ns| (1..=1_000_000_000).contains(ns))
 }
+fn ui_times(rows: &[Interval]) -> Option<(usize, u64, u64)> {
+    let mut ranges: Vec<_> = rows
+        .iter()
+        .filter(|r| r.view == super::UI)
+        .map(|r| (r.start, r.end))
+        .collect();
+    ranges.sort_unstable();
+    let first = ranges.first()?.0;
+    let mut end = first;
+    let mut busy = 0;
+    for &(a, b) in &ranges {
+        if b < a {
+            return None;
+        }
+        busy += b.saturating_sub(a.max(end));
+        end = end.max(b);
+    }
+    (busy > 0).then_some((ranges.len(), busy, end - first))
+}
+
 struct Sample {
     timeline: Vec<Interval>,
     id: u64,
@@ -124,6 +144,21 @@ impl GpuPassCapture {
             frame,
             history: Rc::downgrade(&self.history),
         });
+    }
+
+    /// One row per complete UI sample. Merge overlapping GPU intervals and
+    /// keep queue gaps out of busy time. Missing passes never become zeroes.
+    pub fn write_ui_csv(&self, mut out: impl Write) -> std::io::Result<()> {
+        writeln!(out, "frame,renderer_frame,pass_count,ui_busy_ns,ui_span_ns")?;
+        let history = self.history.borrow();
+        let mut rows: Vec<_> = history.iter().filter(|s| !s.gpu.truncated).collect();
+        rows.sort_by_key(|s| s.id);
+        for s in rows {
+            if let Some((count, busy, span)) = ui_times(&s.timeline) {
+                writeln!(out, "{},{},{count},{busy},{span}", s.id, s.gpu.frame)?;
+            }
+        }
+        out.flush()
     }
 
     /// Raw measured pass intervals, relative to the first GPU timestamp
@@ -198,6 +233,28 @@ impl GpuPassCapture {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn ui_busy_time_ignores_gaps_and_never_double_counts() {
+        let raw: Vec<_> = [20u64, 30, 10, 22, 40, 45, 1, 55]
+            .into_iter()
+            .flat_map(u64::to_ne_bytes)
+            .collect();
+        let mut rows = timeline(
+            &[
+                (super::super::UI, String::new()),
+                (super::super::UI, String::new()),
+                (super::super::UI, String::new()),
+                (0, String::new()),
+            ],
+            &raw,
+            1.,
+        );
+        assert_eq!(ui_times(&rows), Some((3, 25, 35)));
+        rows[0].end = 0;
+        assert_eq!(ui_times(&rows), None);
+        assert_eq!(ui_times(&rows[3..]), None);
+    }
+
     #[test]
     fn ui_may_overlap_views_without_extending_the_scene_budget() {
         let origin = 1u64 << 55;

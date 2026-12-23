@@ -816,11 +816,11 @@ where
     /// Call this at the end of each frame.
     pub fn flush_to_output(&mut self, output: impl Into<T::RenderOutput>) -> T::CommandBuffer {
         self.upload_fill_masks();
-        let command_buffer = self.renderer.render(
+        let command_buffer = self.renderer.render_frame(
             output,
             &mut self.images,
-            &self.verts,
-            std::mem::take(&mut self.commands),
+            &mut self.verts,
+            &mut self.commands,
         );
         self.verts.clear();
         for image in self.clip_masks.end_frame() {
@@ -2470,26 +2470,57 @@ where
         paint_flavor.mul_alpha(self.state().alpha);
 
         for cmd in draw_commands.alpha_glyphs {
-            let verts = Self::quad_vertices(&cmd.quads, &[], transform);
-
-            self.render_triangles(
-                &verts,
-                &transform,
+            self.draw_atlas_quads(
+                cmd.quads,
+                transform,
                 &paint_flavor,
                 GlyphTexture::AlphaMask(cmd.image_id),
             );
         }
-
         for cmd in draw_commands.color_glyphs {
-            let verts = Self::quad_vertices(&cmd.quads, &[], transform);
-
-            self.render_triangles(
-                &verts,
-                &transform,
+            self.draw_atlas_quads(
+                cmd.quads,
+                transform,
                 &paint_flavor,
                 GlyphTexture::ColorTexture(cmd.image_id),
             );
         }
+    }
+
+    fn draw_atlas_quads(
+        &mut self,
+        quads: Vec<Quad>,
+        transform: Transform2D,
+        paint: &PaintFlavor,
+        texture: GlyphTexture,
+    ) {
+        if self.renderer.accepts_quads() {
+            self.record_quads(
+                QuadBatch {
+                    quads,
+                    swapped: Vec::new(),
+                    transform,
+                },
+                paint,
+                texture,
+            );
+        } else {
+            let vertices = Self::quad_vertices(&quads, &[], transform);
+            self.render_triangles(&vertices, &transform, paint, texture);
+        }
+    }
+
+    fn record_quads(&mut self, batch: QuadBatch, paint: &PaintFlavor, texture: GlyphTexture) {
+        if batch.quads.is_empty() {
+            return;
+        }
+        self.reconcile_current_clip_plane();
+        // Keep clip generation and mask allocation on the recording side.
+        // Most glyph runs do not need device-space bounds at all.
+        let clip = self.draw_clip(|| batch.bounds(), None);
+        let mut cmd = self.triangle_command(&batch.transform, paint, texture, &clip);
+        cmd.quads = Some(Box::new(batch));
+        self.append_cmd(cmd);
     }
 
     /// Draw image quads sharing one texture. A swapped quad samples its horizontal
@@ -2497,9 +2528,20 @@ where
     /// entries in `swapped` use the ordinary texture axes.
     pub fn draw_image_quads(&mut self, image: ImageId, quads: &[text::Quad], swapped: &[bool]) {
         let transform = self.state().transform;
-        let verts = Self::quad_vertices(quads, swapped, transform);
         let mut paint = Paint::color(Color::white()).flavor;
         paint.mul_alpha(self.state().alpha);
+        if self.renderer.accepts_quads() {
+            return self.record_quads(
+                QuadBatch {
+                    quads: quads.to_vec(),
+                    swapped: swapped.to_vec(),
+                    transform,
+                },
+                &paint,
+                GlyphTexture::ColorTexture(image),
+            );
+        }
+        let verts = Self::quad_vertices(quads, swapped, transform);
         self.render_triangles(
             &verts,
             &transform,
@@ -2514,25 +2556,7 @@ where
         transform: Transform2D,
     ) -> Vec<Vertex> {
         let mut verts = Vec::with_capacity(quads.len() * 6);
-        for (quad, swap) in quads
-            .iter()
-            .zip(swapped.iter().copied().chain(std::iter::repeat(false)))
-        {
-            let (tl_x, tl_y) = transform.transform_point(quad.x0, quad.y0);
-            let (tr_x, tr_y) = transform.transform_point(quad.x1, quad.y0);
-            let (br_x, br_y) = transform.transform_point(quad.x1, quad.y1);
-            let (bl_x, bl_y) = transform.transform_point(quad.x0, quad.y1);
-            let (top_right_uv, bottom_left_uv) = if swap {
-                ([quad.s0, quad.t1], [quad.s1, quad.t0])
-            } else {
-                ([quad.s1, quad.t0], [quad.s0, quad.t1])
-            };
-            let tl = Vertex::new(tl_x, tl_y, quad.s0, quad.t0);
-            let tr = Vertex::new(tr_x, tr_y, top_right_uv[0], top_right_uv[1]);
-            let br = Vertex::new(br_x, br_y, quad.s1, quad.t1);
-            let bl = Vertex::new(bl_x, bl_y, bottom_left_uv[0], bottom_left_uv[1]);
-            verts.extend_from_slice(&[tl, br, tr, tl, bl, br]);
-        }
+        QuadBatch::append(&mut verts, quads, swapped, transform);
         verts
     }
 
@@ -3148,6 +3172,20 @@ where
         glyph_texture: GlyphTexture,
         clip: &DrawClip,
     ) {
+        let mut cmd = self.triangle_command(transform, paint_flavor, glyph_texture, clip);
+        cmd.triangles_verts = Some((self.verts.len(), verts.len()));
+        self.append_cmd(cmd);
+
+        self.verts.extend_from_slice(verts);
+    }
+
+    fn triangle_command(
+        &mut self,
+        transform: &Transform2D,
+        paint_flavor: &PaintFlavor,
+        glyph_texture: GlyphTexture,
+        clip: &DrawClip,
+    ) -> Command {
         let params = Params::new(
             &self.images,
             transform,
@@ -3175,10 +3213,7 @@ where
                 .ok();
         }
 
-        cmd.triangles_verts = Some((self.verts.len(), verts.len()));
-        self.append_cmd(cmd);
-
-        self.verts.extend_from_slice(verts);
+        cmd
     }
 
     fn font_scale(&self) -> f32 {
@@ -3268,3 +3303,57 @@ pub struct PositionedGlyph {
 
 pub use imgref;
 pub use rgb;
+
+/// An atlas run in local coordinates. The texture, alpha and clip already
+/// belong to the draw command. Vertex offsets are assigned after handoff.
+#[derive(Debug)]
+pub(crate) struct QuadBatch {
+    quads: Vec<Quad>,
+    swapped: Vec<bool>,
+    transform: Transform2D,
+}
+impl QuadBatch {
+    fn bounds(&self) -> Bounds {
+        Bounds::from_points(
+            self.quads
+                .iter()
+                .flat_map(|q| [(q.x0, q.y0), (q.x1, q.y0), (q.x1, q.y1), (q.x0, q.y1)])
+                .map(|(x, y)| self.transform.transform_point(x, y)),
+        )
+    }
+    fn append(verts: &mut Vec<Vertex>, quads: &[Quad], swapped: &[bool], transform: Transform2D) {
+        for (quad, swap) in quads
+            .iter()
+            .zip(swapped.iter().copied().chain(std::iter::repeat(false)))
+        {
+            let (tl_x, tl_y) = transform.transform_point(quad.x0, quad.y0);
+            let (tr_x, tr_y) = transform.transform_point(quad.x1, quad.y0);
+            let (br_x, br_y) = transform.transform_point(quad.x1, quad.y1);
+            let (bl_x, bl_y) = transform.transform_point(quad.x0, quad.y1);
+            let (top_right_uv, bottom_left_uv) = if swap {
+                ([quad.s0, quad.t1], [quad.s1, quad.t0])
+            } else {
+                ([quad.s1, quad.t0], [quad.s0, quad.t1])
+            };
+            let tl = Vertex::new(tl_x, tl_y, quad.s0, quad.t0);
+            let tr = Vertex::new(tr_x, tr_y, top_right_uv[0], top_right_uv[1]);
+            let br = Vertex::new(br_x, br_y, quad.s1, quad.t1);
+            let bl = Vertex::new(bl_x, bl_y, bottom_left_uv[0], bottom_left_uv[1]);
+            verts.extend_from_slice(&[tl, br, tr, tl, bl, br]);
+        }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn expand(commands: &mut [Command], verts: &mut Vec<Vertex>) -> usize {
+        let initial = verts.len();
+        for cmd in commands {
+            if let Some(batch) = cmd.quads.take() {
+                let first = verts.len();
+                verts.reserve(batch.quads.len() * 6);
+                Self::append(verts, &batch.quads, &batch.swapped, batch.transform);
+                cmd.triangles_verts = Some((first, verts.len() - first));
+            }
+        }
+        (verts.len() - initial) / 6
+    }
+}

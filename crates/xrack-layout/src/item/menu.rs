@@ -62,6 +62,18 @@ pub(crate) fn label(row: &Node) -> &str {
 pub(super) struct Menu;
 
 impl Item for Menu {
+    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+        use super::visual::{Children, Content};
+        let active = cx.input.menu_header_open(cx.path)
+            || cx.input.is_hovered(cx.path)
+            || cx.input.is_focused(cx.path);
+        super::visual::ItemPaintNode {
+            children: Children::Hidden,
+            content: Content::Menu { active },
+            ..Default::default()
+        }
+    }
+
     fn size_policy(&self, _node: &xrack_runtime::Node) -> super::SizePolicy {
         super::SizePolicy {
             preferred_minimum: true,
@@ -81,7 +93,7 @@ impl Item for Menu {
         true
     }
 
-    fn paint(&self, _node: &xrack_runtime::Node) -> ItemPaint {
+    fn paint_role(&self, _node: &xrack_runtime::Node) -> ItemPaint {
         ItemPaint::Menu
     }
 
@@ -135,6 +147,14 @@ impl MenuItem for Menu {
 pub(super) struct MenuEntry(pub(super) MenuRole);
 
 impl Item for MenuEntry {
+    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+        cx.plain()
+    }
+
+    fn paint_role(&self, _: &xrack_runtime::Node) -> super::ItemPaint {
+        super::ItemPaint::Default
+    }
+
     fn menu(&self) -> Option<&dyn MenuItem> {
         Some(self)
     }

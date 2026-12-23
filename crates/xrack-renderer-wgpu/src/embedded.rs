@@ -553,6 +553,11 @@ impl EmbeddedView {
         Ok(Some(EmbeddedPresent::Presented))
     }
 
+    /// Allocate compatible render targets and order subsequent copies on this view's queue.
+    pub fn gpu(&self) -> (&wgpu::Device, &wgpu::Queue) {
+        (&self.renderer.device, &self.renderer.queue)
+    }
+
     /// Draw into a texture created on the renderer's device, at the current pixel size.
     pub fn draw(&mut self, target: &wgpu::Texture) -> Result<(), String> {
         self.draw_surface_frame(target, true)

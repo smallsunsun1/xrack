@@ -25,6 +25,8 @@ mod file_drop;
 mod frame;
 mod frame_profiler;
 mod game_pacing;
+#[cfg(not(any(target_os = "android", target_os = "ios", target_family = "wasm")))]
+mod window_pipeline;
 pub use game_pacing::GameWindowOptions;
 pub use xrack_renderer_wgpu::RenderQuality;
 #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -400,6 +402,9 @@ enum CaretFollow {
 }
 
 struct WindowState {
+    // Drain before the surface, renderer and native window are released.
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_family = "wasm")))]
+    pipeline: window_pipeline::WindowPipeline,
     game_pacer: Option<game_pacing::Pacer>,
     #[cfg(any(target_os = "android", target_os = "ios"))]
     animation_rate: mobile_frame_rate::MobileFrameRate,
@@ -707,6 +712,25 @@ impl WindowState {
             .create_surface(window.clone())
             .map_err(|e| e.to_string())?;
         let renderer = graphics.renderer(&surface, initial_scene)?;
+        // Desktop windows own their presentation fence. Offscreen consumers,
+        // mobile hosts and paced games keep their explicit scheduling policy.
+        #[cfg(not(any(target_os = "android", target_os = "ios", target_family = "wasm")))]
+        let renderer = {
+            let mut renderer = renderer;
+            if game_window.is_none()
+                && std::env::var_os("XRACK_RENDER_THREAD").is_none()
+                && matches!(
+                    renderer.adapter.get_info().backend,
+                    wgpu::Backend::Metal | wgpu::Backend::Vulkan | wgpu::Backend::Dx12
+                )
+                && let Err(error) = renderer.set_render_thread(true)
+            {
+                eprintln!(
+                    "XRack could not start its render thread. Using inline rendering. {error}"
+                );
+            }
+            renderer
+        };
         #[cfg(target_os = "macos")]
         if presentation != PresentationProfile::Disabled {
             let adapter = renderer.adapter.get_info();
@@ -755,6 +779,8 @@ impl WindowState {
         surface.configure(&renderer.device, &config);
         let owner = WindowOwner::new(&window, owner)?;
         Ok(Self {
+            #[cfg(not(any(target_os = "android", target_os = "ios", target_family = "wasm")))]
+            pipeline: Default::default(),
             game_pacer: game_window.map(game_pacing::Pacer::new),
             surface: Arc::new(surface),
             renderer,
@@ -955,6 +981,8 @@ impl WindowState {
         {
             return Err("window is larger than the supported render extent".into());
         }
+        #[cfg(not(any(target_os = "android", target_os = "ios", target_family = "wasm")))]
+        self.pipeline.drain()?;
         self.config.width = size.width;
         self.config.height = size.height;
         self.surface.configure(&self.renderer.device, &self.config);

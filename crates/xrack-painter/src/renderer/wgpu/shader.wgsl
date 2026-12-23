@@ -84,9 +84,13 @@ struct VertexOutput {
 
 @vertex
 fn vs_main(
-    @location(0) vertex: vec2<f32>,
+    @location(0) local: vec2<f32>,
     @location(1) tcoord: vec2<f32>,
+    @builtin(instance_index) instance: u32,
 ) -> VertexOutput {
+    // Ordinary draws start at zero. Retained runs encode a signed vertical
+    // pixel offset without a per-line dynamic uniform or a new pipeline.
+    let vertex = local + vec2<f32>(0.0, f32(i32(instance << 16u) >> 16u));
     var result: VertexOutput;
     result.ftcoord = tcoord;
     result.fpos = vertex;
@@ -96,9 +100,13 @@ fn vs_main(
 
 @vertex
 fn vs_main_texture(
-    @location(0) vertex: vec2<f32>,
+    @location(0) local: vec2<f32>,
     @location(1) tcoord: vec2<f32>,
+    @builtin(instance_index) instance: u32,
 ) -> VertexOutput {
+    // Ordinary draws start at zero. Retained runs encode a signed vertical
+    // pixel offset without a per-line dynamic uniform or a new pipeline.
+    let vertex = local + vec2<f32>(0.0, f32(i32(instance << 16u) >> 16u));
     var result: VertexOutput;
     result.ftcoord = tcoord;
     result.fpos = vertex;

@@ -330,6 +330,19 @@ impl Solid {
         tint
     }
 
+    /// Opaque or translucent square geometry with already verified device
+    /// alignment and a rectangular clip baked into its bounds.
+    pub(super) fn aligned_fill(bounds: Rect, tint: xrack_runtime::Color) -> Self {
+        Self {
+            bounds,
+            shape: bounds,
+            radii: [0.; 4],
+            color: color(tint),
+            opacity: 1.,
+            fractional: false,
+        }
+    }
+
     pub(crate) fn from_rect(
         bounds: Rect,
         clip: Rect,
@@ -1204,6 +1217,29 @@ impl RectangleBatches {
 
     pub(crate) fn rounded_tile_rasterizations(&self) -> usize {
         self.rounded.as_ref().map_or(0, |atlas| atlas.new_tiles)
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn sync_worker(&mut self, main: &WGPURenderer) {
+        if let Some(atlas) = self.rounded.as_mut() {
+            atlas.producer.renderer_mut().share_render_thread(main);
+        }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn take_rounded_packet(
+        &mut self,
+        main: &WGPURenderer,
+    ) -> Option<xrack_painter::renderer::CanvasPacket> {
+        self.sync_worker(main);
+        let atlas = self.rounded.as_mut()?;
+        if atlas.pending_scale.is_none() {
+            return None;
+        }
+        atlas.producer.renderer_mut().arm_window_flush();
+        let inline = atlas.take_commands();
+        debug_assert!(inline.is_none());
+        atlas.producer.renderer_mut().take_window_packet()
     }
 
     pub(crate) fn take_rounded_commands(&mut self) -> Option<wgpu::CommandBuffer> {

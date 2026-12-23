@@ -121,10 +121,22 @@ pub(crate) struct Frame {
 }
 
 // A retained CAMetalDrawable and its device texture may move between
-// threads, just as in wgpu-hal's Metal SurfaceTexture. Only the acquisition
-// worker constructs this private envelope. It never contains a view, window,
+// threads, just as in wgpu-hal's Metal SurfaceTexture. The acquisition
+// worker and window presenter use this envelope. It never contains a view, window,
 // layer or UI callback, and only one thread owns the drawable at a time.
-struct Acquired(Frame);
+pub(crate) struct Acquired(Frame);
+
+impl Acquired {
+    pub(crate) fn take(self) -> Frame {
+        self.0
+    }
+}
+
+impl Frame {
+    pub(crate) fn transfer(self) -> Acquired {
+        Acquired(self)
+    }
+}
 // SAFETY: Frame.drawable comes exclusively from CAMetalLayer.nextDrawable.
 // Retain/release and transfer to the submitting thread are thread safe.
 unsafe impl Send for Acquired {}

@@ -746,6 +746,12 @@ fn actor_trace_uses_source_breakpoints_and_never_publishes_invalid_watches()
         .collect::<Result<Vec<_>, _>>()?;
     assert_eq!(samples.len(), report.samples);
     assert!(samples.iter().any(|s| {
+        s["signals"][0][0] == "pose"
+            && s["signals"][0][1]
+                .as_array()
+                .is_some_and(|args| args.len() == 2)
+    }));
+    assert!(samples.iter().any(|s| {
         s["event"] == "tick"
             && s["watched"][0]
                 .as_str()

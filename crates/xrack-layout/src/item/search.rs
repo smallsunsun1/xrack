@@ -50,6 +50,11 @@ impl SearchGeometry {
 pub(super) struct SearchField;
 
 impl Item for SearchField {
+    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+        use super::visual::Editor;
+        cx.editor(Editor::Search)
+    }
+
     fn reserves_pointer_drag(&self, _node: &xrack_runtime::Node) -> bool {
         true
     }
@@ -58,7 +63,7 @@ impl Item for SearchField {
         true
     }
 
-    fn paint(&self, _node: &xrack_runtime::Node) -> super::ItemPaint {
+    fn paint_role(&self, _node: &xrack_runtime::Node) -> super::ItemPaint {
         super::ItemPaint::SearchEntry
     }
 

@@ -1739,7 +1739,7 @@ Bars3D {
 
 ### CustomItem
 
-Register an instance factory with `register_custom_item_factory` and keep the registration alive on the UI thread. The corresponding `CustomItem` is then declared in `.xr`. Rust AOT and the interpreter create an independent Rust object by element, and the scene and layout update will follow the object. No status realization can also register a shared object by `register_custom_item`.
+Register a factory on the UI thread and keep the registration alive. Rust AOT and the interpreter create a separate instance for each mounted element. For stateless items, use `register_custom_item` to share the implementation. Each mount still has its own drawing.
 
 ```xr
 meter := CustomItem {
@@ -1752,8 +1752,9 @@ meter := CustomItem {
 
 ```rust
 use xrack::{
-    Color, CustomItem, CustomItemContext, CustomItemData, CustomItemDrawing,
-    CustomItemRect, register_custom_item_factory,
+    Color, CustomItem, CustomItemData, CustomItemRect, CustomItemUpdate, PaintNode,
+    PaintNodeContext,
+    register_custom_item_factory,
 };
 
 struct LevelMeter;
@@ -1763,24 +1764,33 @@ impl CustomItem for LevelMeter {
         [150.0, 28.0]
     }
 
-    fn paint(&self, ctx: CustomItemContext<'_>, out: &mut Vec<CustomItemDrawing>) {
-        let bounds = ctx.placement.bounds;
-        out.push(CustomItemDrawing::Fill { bounds, color: Color(0x202a35ff) });
-        let level = ctx.state.data.parse::<f32>().unwrap_or(0.0).clamp(0.0, 1.0);
-        out.push(CustomItemDrawing::Fill {
-            bounds: CustomItemRect::new(0.0, 0.0, bounds.width * level, bounds.height),
-            color: Color(0x33cc77ff),
-        });
+    fn update_effects(&self, _: CustomItemData<'_>, _: CustomItemData<'_>) -> CustomItemUpdate {
+        // The meter's preferred size is independent of the value.
+        CustomItemUpdate::Paint
+    }
+
+    fn update_paint_node(&self, ctx: PaintNodeContext<'_>, node: &mut PaintNode) {
+        let level = ctx.data.parse::<f32>().unwrap_or(0.0).clamp(0.0, 1.0);
+        let bounds = ctx.bounds;
+        node.clear();
+        node.fill(bounds, Color(0x202a35ff));
+        node.fill(
+            CustomItemRect::new(0.0, 0.0, bounds.width * level, bounds.height),
+            Color(0x33cc77ff),
+        );
     }
 }
 
 let _meter = register_custom_item_factory("level-meter", || LevelMeter)?;
 ```
 
-- `measure` provides the preferred dimensions, `baseline` provides the text baseline, `arrange` can adjust the local position of the sub-item, and the anchor of the sub-section is subsequently applied. `contains` Defines a local hit shape, which is shared by `inside` between the time of the capture.
-- Draws commands that use rectangles, circuits, polygons, images and text. The context of the example provides a partial visible range, a set of boundaries and an example ID. In `changed` observed mount, location or visible range changes and unmounting. Lists use named components as delegate to create examples of their own controls for each line.
-- Rust `event_mut` handles pointer, keyboard, wheel, focus and activated event on a stand-alone instance, `changed_mut` updates Rust field in a life cycle callback. Share objects continue `event` and `changed`. Components can be used `pointer-event`, `key-pressed`, `scroll-event` and `clicked` to bind themselves. Focused button roles also support keyboard and accessibility activation. `role` Can declare images or group roles.
-- Data and `revision` can be updated by binding `.xr`. `update_effects` Declare whether this change in attribute needs a layout and default a new layout. When Rust states change, use `ctx.request_update(CustomItemUpdate::Paint)` to request only repainting, and use `Layout` to request remeasurement and placement. You can keep `ctx.updater()` schedule updates later from the same UI thread.
+`update_paint_node` gets an empty node on first paint and the previous commands on subsequent updates. Coordinates are logical pixels relative to the top left of the item. XRack applies transforms, opacity and clipping on replay. Moving an item can reuse the drawing. Unmounting it releases the node.
+
+- Rebuild with `clear` and `fill`, or use `push` with `CustomItemDrawing` for polylines, polygons, images and text. Use `set_color(index, tint)` to retain prepared paths. Editing geometry with `get_mut(index)` invalidates that command's path. Clear the node to remove all previous content.
+- The default `update_effects` requests layout on data changes. Return `CustomItemUpdate::Paint` only when the new data cannot change measurement or arrangement.
+- XRack checks local size, enabled state, display scale, `data`, `revision` and explicit updates. When Rust state changes, request `ctx.request_update(CustomItemUpdate::Paint)` for drawing or `CustomItemUpdate::Layout` for measurement and placement. A weak `ctx.updater()` can schedule later updates on the UI thread. An unrelated redraw may skip your callback.
+- Use `measure`, `baseline`, `arrange` and `contains` for geometry and hit testing. Observe placement and visibility in `changed_mut`. Handle input through `event_mut` for factory instances or `event` for shared implementations. See the [interactive meter](../examples/layout/native_item.rs).
+- The Rust API replaces the old `paint` hook. The `.xr` declaration stays the same. Use `CustomRender` when you need a native GPU pass.
 
 For a custom toggle, return `CustomItemRole::Switch(checked)` or
 `CustomItemRole::CheckBox(state)` and handle `CustomItemEvent::Activate`.

@@ -2567,9 +2567,18 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
             xrack_runtime::update_profile::rows(node.element_id(), delegates.len());
             let missing_list_rows = expects_rows && delegates.is_empty();
             let grid = selection.filter(|view| view.target() != SelectionTarget::Rows);
-            // The wrapper for a table row carries its routing key, optional
-            // header, and row selection. Cell selection edits the delegate.
-            let mut prepared_rows = if node.kind == ItemKind::TableView
+            // Only reuse wrappers whose delegate snapshot and selection still match.
+            // A recycled viewport slot alone does not establish row identity.
+            let plain_list = node.kind == ItemKind::ListView
+                && grid.is_none()
+                && tree.is_none()
+                && tree_selection.is_none()
+                && !row_headers;
+            let mut prepared_rows = if plain_list {
+                self.row_layouts
+                    .as_deref_mut()
+                    .and_then(|cache| cache.prepared_list_rows(&self.path, scope, list.first_row))
+            } else if node.kind == ItemKind::TableView
                 && grid.is_none()
                 && tree.is_none()
                 && tree_selection.is_none()
@@ -2617,7 +2626,7 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
                             || selection.is_some() && grid.is_none());
                     let flags = [is_selected, mark_current];
                     let source = if let Some(cache) = &mut prepared_rows
-                        && delegate.kind == ItemKind::TableRow
+                        && (plain_list != (delegate.kind == ItemKind::TableRow))
                         && delegate.row_key.is_some()
                     {
                         if let Some(row) = cache.take(index, &delegate, flags) {
@@ -3142,6 +3151,11 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
         let mut layout =
             self.place_without_ancestor_clip(node, local, local, inputs.visible, inputs.enabled);
         let path = &self.path[..path_len];
+        // Keep a single immutable local subtree for a row as its viewport
+        // slot changes. Fractional clips and input still use projected bounds.
+        if slot.column.is_none() {
+            row_layout::prepare_local_translation(&mut layout);
+        }
         if let Some(cache) = self.row_layouts.as_deref_mut() {
             cache.insert(path, slot, node, inputs, &layout);
         }

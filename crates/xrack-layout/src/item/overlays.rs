@@ -7,6 +7,11 @@ use xrack_runtime::Node;
 pub(super) struct Overlay(pub(super) OverlayLayout);
 
 impl Item for Overlay {
+    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+        use super::visual::Content;
+        cx.framed(true, Content::Empty)
+    }
+
     fn layout(&self) -> ItemLayout {
         ItemLayout::Overlay(self.0)
     }
@@ -19,7 +24,7 @@ impl Item for Overlay {
         HitBehavior::ChildrenOnly
     }
 
-    fn paint(&self, _node: &xrack_runtime::Node) -> ItemPaint {
+    fn paint_role(&self, _node: &xrack_runtime::Node) -> ItemPaint {
         ItemPaint::Boxed
     }
 
@@ -32,7 +37,11 @@ impl Item for Overlay {
 pub(super) struct Deferred(pub(super) DeferredLayout);
 
 impl Item for Deferred {
-    fn paint(&self, _node: &Node) -> ItemPaint {
+    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+        cx.plain()
+    }
+
+    fn paint_role(&self, _node: &Node) -> ItemPaint {
         if self.0 == DeferredLayout::Shortcut {
             ItemPaint::Shortcut
         } else {
@@ -48,11 +57,15 @@ impl Item for Deferred {
 pub(super) struct Window;
 
 impl Item for Window {
+    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+        cx.plain()
+    }
+
     fn reuses_placement(&self) -> bool {
         true
     }
 
-    fn paint(&self, _node: &Node) -> ItemPaint {
+    fn paint_role(&self, _node: &Node) -> ItemPaint {
         ItemPaint::Window
     }
 

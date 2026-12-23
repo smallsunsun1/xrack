@@ -1,0 +1,110 @@
+//! Immutable handoff for a window. All painter targets are captured before
+//! the next GUI tick. The worker schedules and encodes their passes, then
+//! submits producers, consumers, transfers and timestamp readback together.
+use super::viewport_gpu_timing::Resolve;
+use crate::{
+    Renderer,
+    image::image_coverage::CoverageDraw,
+    render_graph::{Stage, Submission},
+};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+use xrack_painter::renderer::{CanvasPacket, RenderBackend, timing};
+
+pub(crate) struct WindowJob {
+    timing: timing::Snapshot,
+    rounded: Option<CanvasPacket>,
+    source: Option<CoverageDraw>,
+    opacity: Option<CanvasPacket>,
+    scene: Option<wgpu::CommandEncoder>,
+    passes: Vec<super::composition::Pass>,
+    coverage: Option<CoverageDraw>,
+    canvas: Option<CanvasPacket>,
+    transfer: Option<wgpu::CommandBuffer>,
+    resolve: Option<Resolve>,
+    pub(crate) retire: Option<Arc<AtomicBool>>,
+}
+
+impl Renderer {
+    pub(crate) fn capture_window_job(
+        &mut self,
+        target: &wgpu::Texture,
+        transfer: Option<wgpu::CommandBuffer>,
+    ) {
+        xrack_runtime::update_profile::submit_gpu();
+        if transfer.is_some() || self.window_transfer.is_some() {
+            xrack_runtime::update_profile::transfer_window_image();
+        }
+        let rounded = self
+            .rectangle_batches
+            .take_rounded_packet(self.canvas.renderer());
+        let (source, opacity) = self.take_opacity_packet();
+        let scene = self.custom_encoder.take();
+        if let Some(encoder) = scene.as_ref() {
+            self.scene3d.finish_uploads(encoder);
+        }
+        let coverage = self.images.prepare_coverage();
+        self.canvas.renderer_mut().arm_window_flush();
+        let inline = self.canvas.flush_to_output(target);
+        debug_assert!(inline.is_none());
+        let canvas = self.canvas.renderer_mut().take_window_packet();
+        self.window_commands = Some(Box::new(WindowJob {
+            timing: timing::snapshot(),
+            rounded,
+            source,
+            opacity,
+            scene,
+            passes: std::mem::take(&mut self.window_passes),
+            coverage,
+            canvas,
+            transfer,
+            resolve: self.viewport_gpu_timing.take_ui_resolve(),
+            retire: None,
+        }));
+    }
+}
+
+impl WindowJob {
+    pub(crate) fn submit(
+        self,
+        backend: &mut RenderBackend,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        transfer: Option<super::window_damage::WindowTransfer>,
+    ) {
+        let _scope = self.timing.enter();
+        let rounded = self.rounded.and_then(|p| backend.encode(p));
+        let source = self.source.map(|p| p.encode(device, queue));
+        let opacity = self.opacity.and_then(|p| backend.encode(p));
+        let mut scene = self.scene;
+        for pass in self.passes {
+            pass.encode(
+                device,
+                scene.get_or_insert_with(|| device.create_command_encoder(&Default::default())),
+            );
+        }
+        let scene = scene.map(wgpu::CommandEncoder::finish);
+        let coverage = self.coverage.map(|p| p.encode(device, queue));
+        let canvas = self.canvas.and_then(|p| backend.encode(p));
+        let transfer = transfer.map(|t| t.encode(device, queue)).or(self.transfer);
+        let mut resolve = None;
+        if let Some(queries) = self.resolve {
+            queries.encode(device, &mut resolve);
+        }
+        Submission::default()
+            .set(Stage::Rounded, rounded)
+            .set(Stage::OpacitySource, source)
+            .set(Stage::Opacity, opacity)
+            .set(Stage::Scene, scene)
+            .set(Stage::Coverage, coverage)
+            .set(Stage::Canvas, canvas)
+            .set(Stage::Transfer, transfer)
+            .set(Stage::Readback, resolve.map(wgpu::CommandEncoder::finish))
+            .submit(queue);
+        if let Some(done) = self.retire {
+            queue.on_submitted_work_done(move || done.store(true, Ordering::Release));
+        }
+    }
+}

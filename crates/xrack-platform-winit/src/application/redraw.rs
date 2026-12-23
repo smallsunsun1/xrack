@@ -341,12 +341,26 @@ impl<C: Component> Application<C> {
         };
         #[cfg(not(target_os = "android"))]
         let _ = display_tick;
+        // The window worker consumes an immutable batch. Tick once per
+        // redraw, after handoff, so layout for the next frame can overlap it.
+        // A paced game already owns the animation clock and its GPU gate.
+        #[cfg(not(any(target_os = "android", target_os = "ios", target_family = "wasm")))]
+        let pipeline = self.game_window.is_none()
+            && self
+                .state
+                .as_ref()
+                .is_some_and(|state| state.renderer.supports_window_handoff());
+        #[cfg(any(target_os = "android", target_os = "ios", target_family = "wasm"))]
+        let pipeline = false;
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
-        let early_callbacks = if self.game_window.is_some()
+        let early_callbacks = if pipeline {
+            Some(false)
+        } else if self.game_window.is_some()
             && self.state.as_ref().is_some_and(|s| {
                 let size = drawable_size(&s.window);
                 size.width > 0 && size.height > 0
-            }) {
+            })
+        {
             // The previous GPU submission may still own the drawable. Run
             // the frame work in that interval, after draining input events.
             Some(resumed.unwrap_or_else(|| self.run_frame_animations().0))
@@ -404,6 +418,12 @@ impl<C: Component> Application<C> {
         if size.width == 0 || size.height == 0 {
             self.session.timers.reset_frame_baselines();
             return Ok(());
+        }
+        #[cfg(not(any(target_os = "android", target_os = "ios", target_family = "wasm")))]
+        if let Some(timing) = state.pipeline.drain()?
+            && let Some(profiler) = &mut self.frame_profiler
+        {
+            profiler.pipeline_complete(timing);
         }
         // Drain and release a prefetched texture before resizing its layer.
         if (state.config.width, state.config.height) != (size.width, size.height) {
@@ -583,6 +603,10 @@ impl<C: Component> Application<C> {
         if let Some(quality) = self.render_quality {
             state.renderer.set_render_quality(quality);
         }
+        #[cfg(not(any(target_os = "android", target_os = "ios", target_family = "wasm")))]
+        if pipeline {
+            state.renderer.arm_window_handoff();
+        }
         let mut draw = || {
             state
                 .renderer
@@ -634,6 +658,21 @@ impl<C: Component> Application<C> {
         #[cfg(not(target_os = "android"))]
         state.window.pre_present_notify();
         let feedback = profile.map(|inspector| inspector.presentation_feedback());
+        #[cfg(not(any(target_os = "android", target_os = "ios", target_family = "wasm")))]
+        let frame_number = self.frame_profiler.as_ref().map_or(0, |p| p.next_frame().1);
+        #[cfg(not(any(target_os = "android", target_os = "ios", target_family = "wasm")))]
+        let frame = if pipeline && let Some(drawable) = frame {
+            let queue = state.renderer.queue.clone();
+            state
+                .pipeline
+                .dispatch(&mut state.renderer, frame_number, move || {
+                    queue.present(drawable);
+                    Ok(())
+                });
+            None
+        } else {
+            frame
+        };
         if let Some(frame) = frame {
             state.renderer.queue.present(frame);
             if let Some(budget) = self.game_budget {
@@ -689,27 +728,47 @@ impl<C: Component> Application<C> {
         #[cfg(target_os = "macos")]
         if let Some(frame) = metal_frame {
             let cadence = state.renderer.presentation_cadence_feedback();
-            frame.present(
-                &state.renderer.device,
-                &state.renderer.queue,
-                (feedback, cadence),
-                self.frame_profiler
-                    .as_ref()
-                    .map(|profiler| profiler.presentation()),
-                self.profile_input_at,
-                self.timer_presentation.stamp(&self.base_scene),
+            let timeline = self.frame_profiler.as_ref().map(|p| p.presentation());
+            let input_at = self.profile_input_at;
+            let timer = self.timer_presentation.stamp(&self.base_scene);
+            if pipeline {
+                let acquired = frame.transfer();
+                let device = state.renderer.device.clone();
+                let queue = state.renderer.queue.clone();
                 state
-                    .game_pacer
-                    .as_ref()
-                    .zip(self.events.as_ref())
-                    .map(|(p, e)| {
-                        (
-                            p.gate.submit(),
-                            e.clone(),
-                            self.game_window.map_or(0, |o| o.frame_rate_limit),
+                    .pipeline
+                    .dispatch(&mut state.renderer, frame_number, move || {
+                        acquired.take().present(
+                            &device,
+                            &queue,
+                            (feedback, cadence),
+                            timeline,
+                            input_at,
+                            timer,
+                            None,
                         )
-                    }),
-            )?;
+                    });
+            } else {
+                frame.present(
+                    &state.renderer.device,
+                    &state.renderer.queue,
+                    (feedback, cadence),
+                    timeline,
+                    input_at,
+                    timer,
+                    state
+                        .game_pacer
+                        .as_ref()
+                        .zip(self.events.as_ref())
+                        .map(|(p, e)| {
+                            (
+                                p.gate.submit(),
+                                e.clone(),
+                                self.game_window.map_or(0, |o| o.frame_rate_limit),
+                            )
+                        }),
+                )?;
+            }
             if profile.is_none() && self.frame_profiler.is_none() {
                 self.profile_input_at = None;
             }
@@ -803,6 +862,19 @@ impl<C: Component> Application<C> {
                 == Some(&scroll.target)
         {
             scroll.announce(self.frame.scene(), layout);
+        }
+        #[cfg(not(any(target_os = "android", target_os = "ios", target_family = "wasm")))]
+        if pipeline && self.session.timers.has_frame_animations() {
+            let start = Instant::now();
+            let (ran, changed) = self.run_frame_animations();
+            if let Some(state) = &mut self.state {
+                if ran {
+                    state.pipeline.prepared(start, Instant::now());
+                }
+                if changed {
+                    state.window.request_redraw();
+                }
+            }
         }
         Ok(())
     }

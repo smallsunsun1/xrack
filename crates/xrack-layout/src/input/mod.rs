@@ -2088,7 +2088,7 @@ pub(crate) fn focus_targets_with_reveal(
         };
         let before_children = out.len();
         let control = item(node.kind);
-        let paint = control.paint(node);
+        let paint = control.paint_role(node);
         let control_layout = control.layout();
         let tabs = matches!(paint, ItemPaint::Tabs { .. });
         if tabs || matches!(paint, ItemPaint::RadioGroup) {

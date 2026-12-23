@@ -20,6 +20,14 @@ use xrack_runtime::{
 pub(super) struct Rows(pub(super) RowLayout);
 
 impl Item for Rows {
+    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+        use super::visual::Content;
+        let row = self.0 == RowLayout::Row;
+        let mut plan = cx.framed(!row, Content::Empty);
+        plan.overlay.list_row = row;
+        plan
+    }
+
     fn hit_behavior(&self, _node: &Node) -> super::HitBehavior {
         if self.0 == RowLayout::Row {
             super::HitBehavior::ProxyTarget
@@ -46,7 +54,7 @@ impl Item for Rows {
         cx.intrinsic(size)
     }
 
-    fn paint(&self, _node: &xrack_runtime::Node) -> ItemPaint {
+    fn paint_role(&self, _node: &xrack_runtime::Node) -> ItemPaint {
         match self.0 {
             RowLayout::Row => ItemPaint::ListRow,
             RowLayout::Table => ItemPaint::TableView,
@@ -95,6 +103,15 @@ impl Item for Rows {
 pub(super) struct PageView(pub(super) PageLayout);
 
 impl Item for PageView {
+    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+        use super::visual::Content;
+        if self.0 == PageLayout::Swipe {
+            cx.focus_ring(Content::Empty)
+        } else {
+            cx.plain()
+        }
+    }
+
     fn layout(&self) -> ItemLayout {
         ItemLayout::Pages(self.0)
     }
@@ -103,7 +120,7 @@ impl Item for PageView {
         true
     }
 
-    fn paint(&self, _node: &xrack_runtime::Node) -> ItemPaint {
+    fn paint_role(&self, _node: &xrack_runtime::Node) -> ItemPaint {
         if self.0 == PageLayout::Swipe {
             ItemPaint::SwipeView
         } else {
@@ -132,6 +149,10 @@ impl Item for PageView {
 pub(super) struct SplitView;
 
 impl Item for SplitView {
+    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+        cx.plain()
+    }
+
     fn reading_order(&self, node: &Node, _count: usize) -> Option<Vec<usize>> {
         let count = node.split_pane_count();
         Some(
@@ -142,7 +163,7 @@ impl Item for SplitView {
         )
     }
 
-    fn paint(&self, _node: &Node) -> ItemPaint {
+    fn paint_role(&self, _node: &Node) -> ItemPaint {
         ItemPaint::Container(ContainerPaint::Split)
     }
 
@@ -158,7 +179,11 @@ impl Item for SplitView {
 pub(super) struct TableRow;
 
 impl Item for TableRow {
-    fn paint(&self, _node: &Node) -> ItemPaint {
+    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+        cx.plain()
+    }
+
+    fn paint_role(&self, _node: &Node) -> ItemPaint {
         ItemPaint::TableRow
     }
 

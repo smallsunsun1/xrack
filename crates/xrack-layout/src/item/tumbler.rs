@@ -559,6 +559,16 @@ pub(crate) fn scroll(
 pub(super) struct TumblerItem(pub(super) bool);
 
 impl Item for TumblerItem {
+    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+        use super::visual::Content;
+        cx.framed(
+            !self.0,
+            Content::Wheel {
+                background: !self.0 || cx.node.combo_option_renderer().is_none(),
+            },
+        )
+    }
+
     fn focus_bounds(&self, item: super::ItemRef<'_, '_>) -> Option<crate::Rect> {
         let layout = item.layout;
         if self.0
@@ -580,7 +590,7 @@ impl Item for TumblerItem {
         super::ItemLayout::Wheel { path: self.0 }
     }
 
-    fn paint(&self, _node: &xrack_runtime::Node) -> super::ItemPaint {
+    fn paint_role(&self, _node: &xrack_runtime::Node) -> super::ItemPaint {
         super::ItemPaint::Wheel { framed: !self.0 }
     }
 

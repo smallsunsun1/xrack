@@ -16,6 +16,7 @@ impl GameScreen for OrbitView {
             .query::<Orbit>()
             .next()
             .map_or(0, |(_, o)| o.angle);
+        self.set_step_rate((1.0 / game.app.time().delta.as_secs_f64()).round().max(1.) as i64);
         self.set_angle(angle.into());
         self.set_frame(game.app.time().tick as i64);
     }
@@ -27,7 +28,11 @@ impl GameScreen for OrbitView {
 }
 
 fn game() -> std::io::Result<Game> {
-    Game::new("@NAME@")?.module::<OrbitModule>()
+    Game::new("@NAME@")?
+        .systems(xrack::game::Systems::Planar)
+        .standard_components()?
+        .module::<OrbitModule>()?
+        .archetype("orbiter", &["Orbit"])
 }
 
 #[cfg(not(any(target_family = "wasm", target_os = "android", target_os = "ios")))]
@@ -38,8 +43,43 @@ pub fn desktop() -> std::io::Result<()> {
 
 #[cfg(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))]
 fn embedded() -> std::io::Result<OrbitView> {
-    let map = xrack::game::map::WorldMap::from_tiled(include_bytes!("../world/main.tmj"))?;
-    Ok(game()?.start(map)?.bind_screen(OrbitView::new()))
+    Ok(embedded_level(None)?.bind_screen(OrbitView::new()))
+}
+
+pub const GAME_FILES: &[(&str, &[u8])] = include!(concat!(env!("OUT_DIR"), "/game_files.rs"));
+pub fn embedded_level(level: Option<&str>) -> std::io::Result<RunningGame> {
+    let game = game()?;
+    let map = game.load_embedded(include_bytes!("../world/game.json"), GAME_FILES, level)?;
+    game.start(map)
+}
+pub fn embedded_asset(key: &str) -> std::io::Result<&'static [u8]> {
+    let find = |name: &str| {
+        GAME_FILES
+            .iter()
+            .find(|(k, _)| *k == name)
+            .map(|(_, bytes)| *bytes)
+            .ok_or_else(|| std::io::Error::other("Missing packaged file"))
+    };
+    let db = xrack::assets::AssetDatabase::from_manifest(find("assets.json")?)?;
+    let file = db
+        .source(key)
+        .and_then(|source| source.file.to_str())
+        .ok_or_else(|| std::io::Error::other("Unknown asset"))?;
+    find(file)
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn all_levels_start() -> std::io::Result<()> {
+        let manifest =
+            xrack::game::project::Manifest::decode(include_bytes!("../world/game.json"))?;
+        for id in &manifest.levels {
+            let mut game = super::embedded_level(Some(id))?;
+            game.app.step().map_err(std::io::Error::other)?;
+        }
+        assert!(super::embedded_level(Some("../missing")).is_err());
+        Ok(())
+    }
 }
 
 #[cfg(any(target_os = "android", target_os = "ios"))]

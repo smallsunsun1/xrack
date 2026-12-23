@@ -1,5 +1,5 @@
 {
-  "checksum": "3eb78f21e1817a0868d95f85f7463b544979baf73261dd7e40ac8a943aa3f835",
+  "checksum": "ed1f6cd6a4e5274aeab1d96457f2355b9a2632f9a7af404eef724b8dfa1d0853",
   "conditions": {
     "aarch64-apple-darwin": [
       "aarch64-apple-darwin"
@@ -31055,18 +31055,119 @@
     "xrack 0.15.0": {
       "build_script_attrs": {},
       "common_attrs": {
-        "crate_features": [
-          "default",
-          "ecs",
-          "game",
-          "web-3d",
-          "web-formats",
-          "web-shaders",
-          "webgl"
-        ],
+        "crate_features": {
+          "common": [
+            "default",
+            "web-3d",
+            "web-formats",
+            "web-shaders",
+            "webgl"
+          ],
+          "selects": {
+            "aarch64-apple-darwin": [
+              "ecs",
+              "game",
+              "studio"
+            ],
+            "aarch64-apple-ios": [
+              "ecs",
+              "game",
+              "studio"
+            ],
+            "aarch64-apple-ios-sim": [
+              "ecs",
+              "game",
+              "studio"
+            ],
+            "aarch64-linux-android": [
+              "ecs",
+              "game",
+              "studio"
+            ],
+            "aarch64-pc-windows-msvc": [
+              "ecs",
+              "game",
+              "studio"
+            ],
+            "aarch64-unknown-linux-gnu": [
+              "ecs",
+              "game",
+              "studio"
+            ],
+            "x86_64-apple-darwin": [
+              "ecs",
+              "game",
+              "studio"
+            ],
+            "x86_64-linux-android": [
+              "ecs",
+              "game",
+              "studio"
+            ],
+            "x86_64-pc-windows-msvc": [
+              "ecs",
+              "game",
+              "studio"
+            ],
+            "x86_64-unknown-linux-gnu": [
+              "ecs",
+              "game",
+              "studio"
+            ],
+            "x86_64-unknown-nixos-gnu": [
+              "ecs",
+              "game",
+              "studio"
+            ]
+          }
+        },
         "deps": {
           "common": [],
           "selects": {
+            "aarch64-apple-darwin": [
+              {
+                "id": "block2 0.6.2",
+                "target": "block2"
+              },
+              {
+                "id": "objc2 0.6.5",
+                "target": "objc2"
+              },
+              {
+                "id": "tempfile 3.27.0",
+                "target": "tempfile"
+              }
+            ],
+            "aarch64-apple-ios": [
+              {
+                "id": "tempfile 3.27.0",
+                "target": "tempfile"
+              }
+            ],
+            "aarch64-apple-ios-sim": [
+              {
+                "id": "tempfile 3.27.0",
+                "target": "tempfile"
+              }
+            ],
+            "aarch64-linux-android": [
+              {
+                "id": "tempfile 3.27.0",
+                "target": "tempfile"
+              }
+            ],
+            "aarch64-pc-windows-msvc": [
+              {
+                "id": "tempfile 3.27.0",
+                "target": "tempfile"
+              }
+            ],
+            "aarch64-unknown-linux-gnu": [
+              {
+                "id": "tempfile 3.27.0",
+                "target": "tempfile"
+              }
+            ],
             "cfg(all(target_arch = \"wasm32\", target_os = \"unknown\"))": [
               {
                 "id": "js-sys 0.3.107",
@@ -31091,6 +31192,36 @@
               {
                 "id": "wgpu 30.0.0",
                 "target": "wgpu"
+              }
+            ],
+            "x86_64-apple-darwin": [
+              {
+                "id": "tempfile 3.27.0",
+                "target": "tempfile"
+              }
+            ],
+            "x86_64-linux-android": [
+              {
+                "id": "tempfile 3.27.0",
+                "target": "tempfile"
+              }
+            ],
+            "x86_64-pc-windows-msvc": [
+              {
+                "id": "tempfile 3.27.0",
+                "target": "tempfile"
+              }
+            ],
+            "x86_64-unknown-linux-gnu": [
+              {
+                "id": "tempfile 3.27.0",
+                "target": "tempfile"
+              }
+            ],
+            "x86_64-unknown-nixos-gnu": [
+              {
+                "id": "tempfile 3.27.0",
+                "target": "tempfile"
               }
             ]
           }
@@ -31357,6 +31488,9 @@
     },
     "xrack-game 0.15.0": {
       "common_attrs": {
+        "crate_features": [
+          "studio"
+        ],
         "deps": {
           "common": [
             {
@@ -31418,25 +31552,17 @@
             {
               "id": "serde_json 1.0.154",
               "target": "serde_json"
-            },
-            {
-              "id": "tempfile 3.27.0",
-              "target": "tempfile"
-            },
-            {
-              "id": "wgpu 30.0.0",
-              "target": "wgpu"
             }
           ],
           "selects": {
-            "cfg(target_os = \"macos\")": [
+            "cfg(not(target_arch = \"wasm32\"))": [
               {
-                "id": "block2 0.6.2",
-                "target": "block2"
+                "id": "tempfile 3.27.0",
+                "target": "tempfile"
               },
               {
-                "id": "objc2 0.6.5",
-                "target": "objc2"
+                "id": "wgpu 30.0.0",
+                "target": "wgpu"
               }
             ]
           }
@@ -31655,32 +31781,254 @@
     },
     "xrack-media 0.15.0": {
       "common_attrs": {
-        "crate_features": [
-          "default",
-          "ffmpeg"
-        ],
-        "deps": [
-          {
-            "id": "libloading 0.8.9",
-            "target": "libloading"
-          },
-          {
-            "id": "lzma-rust2 0.25.0",
-            "target": "lzma_rust2"
-          },
-          {
-            "id": "sha2 0.11.1",
-            "target": "sha2"
-          },
-          {
-            "id": "tempfile 3.27.0",
-            "target": "tempfile"
-          },
-          {
-            "id": "tokio 1.54.1",
-            "target": "tokio"
+        "crate_features": {
+          "common": [
+            "default"
+          ],
+          "selects": {
+            "aarch64-apple-darwin": [
+              "ffmpeg"
+            ],
+            "aarch64-apple-ios": [
+              "ffmpeg"
+            ],
+            "aarch64-apple-ios-sim": [
+              "ffmpeg"
+            ],
+            "aarch64-linux-android": [
+              "ffmpeg"
+            ],
+            "aarch64-pc-windows-msvc": [
+              "ffmpeg"
+            ],
+            "aarch64-unknown-linux-gnu": [
+              "ffmpeg"
+            ],
+            "x86_64-apple-darwin": [
+              "ffmpeg"
+            ],
+            "x86_64-linux-android": [
+              "ffmpeg"
+            ],
+            "x86_64-pc-windows-msvc": [
+              "ffmpeg"
+            ],
+            "x86_64-unknown-linux-gnu": [
+              "ffmpeg"
+            ],
+            "x86_64-unknown-nixos-gnu": [
+              "ffmpeg"
+            ]
           }
-        ],
+        },
+        "deps": {
+          "common": [
+            {
+              "id": "libloading 0.8.9",
+              "target": "libloading"
+            }
+          ],
+          "selects": {
+            "aarch64-apple-darwin": [
+              {
+                "id": "lzma-rust2 0.25.0",
+                "target": "lzma_rust2"
+              },
+              {
+                "id": "sha2 0.11.1",
+                "target": "sha2"
+              },
+              {
+                "id": "tempfile 3.27.0",
+                "target": "tempfile"
+              },
+              {
+                "id": "tokio 1.54.1",
+                "target": "tokio"
+              }
+            ],
+            "aarch64-apple-ios": [
+              {
+                "id": "lzma-rust2 0.25.0",
+                "target": "lzma_rust2"
+              },
+              {
+                "id": "sha2 0.11.1",
+                "target": "sha2"
+              },
+              {
+                "id": "tempfile 3.27.0",
+                "target": "tempfile"
+              },
+              {
+                "id": "tokio 1.54.1",
+                "target": "tokio"
+              }
+            ],
+            "aarch64-apple-ios-sim": [
+              {
+                "id": "lzma-rust2 0.25.0",
+                "target": "lzma_rust2"
+              },
+              {
+                "id": "sha2 0.11.1",
+                "target": "sha2"
+              },
+              {
+                "id": "tempfile 3.27.0",
+                "target": "tempfile"
+              },
+              {
+                "id": "tokio 1.54.1",
+                "target": "tokio"
+              }
+            ],
+            "aarch64-linux-android": [
+              {
+                "id": "lzma-rust2 0.25.0",
+                "target": "lzma_rust2"
+              },
+              {
+                "id": "sha2 0.11.1",
+                "target": "sha2"
+              },
+              {
+                "id": "tempfile 3.27.0",
+                "target": "tempfile"
+              },
+              {
+                "id": "tokio 1.54.1",
+                "target": "tokio"
+              }
+            ],
+            "aarch64-pc-windows-msvc": [
+              {
+                "id": "lzma-rust2 0.25.0",
+                "target": "lzma_rust2"
+              },
+              {
+                "id": "sha2 0.11.1",
+                "target": "sha2"
+              },
+              {
+                "id": "tempfile 3.27.0",
+                "target": "tempfile"
+              },
+              {
+                "id": "tokio 1.54.1",
+                "target": "tokio"
+              }
+            ],
+            "aarch64-unknown-linux-gnu": [
+              {
+                "id": "lzma-rust2 0.25.0",
+                "target": "lzma_rust2"
+              },
+              {
+                "id": "sha2 0.11.1",
+                "target": "sha2"
+              },
+              {
+                "id": "tempfile 3.27.0",
+                "target": "tempfile"
+              },
+              {
+                "id": "tokio 1.54.1",
+                "target": "tokio"
+              }
+            ],
+            "x86_64-apple-darwin": [
+              {
+                "id": "lzma-rust2 0.25.0",
+                "target": "lzma_rust2"
+              },
+              {
+                "id": "sha2 0.11.1",
+                "target": "sha2"
+              },
+              {
+                "id": "tempfile 3.27.0",
+                "target": "tempfile"
+              },
+              {
+                "id": "tokio 1.54.1",
+                "target": "tokio"
+              }
+            ],
+            "x86_64-linux-android": [
+              {
+                "id": "lzma-rust2 0.25.0",
+                "target": "lzma_rust2"
+              },
+              {
+                "id": "sha2 0.11.1",
+                "target": "sha2"
+              },
+              {
+                "id": "tempfile 3.27.0",
+                "target": "tempfile"
+              },
+              {
+                "id": "tokio 1.54.1",
+                "target": "tokio"
+              }
+            ],
+            "x86_64-pc-windows-msvc": [
+              {
+                "id": "lzma-rust2 0.25.0",
+                "target": "lzma_rust2"
+              },
+              {
+                "id": "sha2 0.11.1",
+                "target": "sha2"
+              },
+              {
+                "id": "tempfile 3.27.0",
+                "target": "tempfile"
+              },
+              {
+                "id": "tokio 1.54.1",
+                "target": "tokio"
+              }
+            ],
+            "x86_64-unknown-linux-gnu": [
+              {
+                "id": "lzma-rust2 0.25.0",
+                "target": "lzma_rust2"
+              },
+              {
+                "id": "sha2 0.11.1",
+                "target": "sha2"
+              },
+              {
+                "id": "tempfile 3.27.0",
+                "target": "tempfile"
+              },
+              {
+                "id": "tokio 1.54.1",
+                "target": "tokio"
+              }
+            ],
+            "x86_64-unknown-nixos-gnu": [
+              {
+                "id": "lzma-rust2 0.25.0",
+                "target": "lzma_rust2"
+              },
+              {
+                "id": "sha2 0.11.1",
+                "target": "sha2"
+              },
+              {
+                "id": "tempfile 3.27.0",
+                "target": "tempfile"
+              },
+              {
+                "id": "tokio 1.54.1",
+                "target": "tokio"
+              }
+            ]
+          }
+        },
         "edition": "2024"
       },
       "library_target_name": "xrack_media",

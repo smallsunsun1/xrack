@@ -8,7 +8,7 @@ pub use xrack_layout::{
 };
 use xrack_layout::{
     ChoiceKey, EditSource, FocusObservers, Interaction, LayoutNode, MenuKey, MenuPanel,
-    MenuShortcut, PreparedFrame, ScrollBarUpdate, WindowSession, prepare_scene_with_input,
+    MenuShortcut, PreparedFrame, ScrollBarUpdate, WindowSession, RowLayoutCache, prepare_scene_with_row_cache,
 };
 use xrack_runtime::ItemKind;
 pub use xrack_runtime::{ApplicationState, RowKey, WindowGeometry};
@@ -30,6 +30,13 @@ pub use scenario::{Failure, Key, Report, Scenario, Step, value_json};
 pub struct FixedText;
 
 impl TextMeasurer for FixedText {
+    fn typography_revision(&self) -> Option<std::rc::Rc<()>> {
+        // FixedText has no mutable metrics. All drivers on this thread
+        // can identify the same immutable typography.
+        thread_local! { static METRICS: std::rc::Rc<()> = std::rc::Rc::new(()); }
+        Some(METRICS.with(std::rc::Rc::clone))
+    }
+
     fn measure(&mut self, text: &str, font_size: f32, max_width: f32) -> Size {
         let width = text.chars().count() as f32 * font_size * 0.55;
         Size::new(width.min(max_width), font_size)
@@ -55,6 +62,7 @@ pub struct UiDriver<C, T = FixedText> {
     input: Interaction,
     frame: PreparedFrame,
     session: WindowSession,
+    rows: RowLayoutCache,
     scroll_requests: ScrollRequests,
     focus_requests: xrack_runtime::FocusRequests,
     focus_observers: FocusObservers,
@@ -94,13 +102,14 @@ impl<C: Component, T: TextMeasurer> UiDriver<C, T> {
         session.publish_geometry(&component, geometry);
         let mut input = Interaction::default();
         input.set_floating_keyboard(floating);
+        let mut rows = RowLayoutCache::default();
         let frame = session.prepare_component(
             &component,
             component.render_shared(),
             &input,
             text.typography_revision(),
             |scene, viewport, _| {
-                prepare_scene_with_input(&component, scene, viewport, &mut text, &input)
+                prepare_scene_with_row_cache(&component, scene, viewport, &mut text, &input, &mut rows)
             },
         );
         input.reconcile_frame(&frame, None);
@@ -112,6 +121,7 @@ impl<C: Component, T: TextMeasurer> UiDriver<C, T> {
             input,
             frame,
             session,
+            rows,
             scroll_requests: ScrollRequests::default(),
             focus_requests: xrack_runtime::FocusRequests::default(),
             focus_observers: FocusObservers::default(),
@@ -160,20 +170,24 @@ impl<C: Component, T: TextMeasurer> UiDriver<C, T> {
         self.settle_lifecycle();
     }
 
+    /// Cumulative row measurements and reuse across preparations.
+    pub fn row_layout_stats(&self) -> xrack_layout::RowLayoutStats {
+        self.rows.stats()
+    }
+
     fn layout_frame(&mut self) -> PreparedFrame {
         self.session.prepare_component(
             &self.component,
             self.component.render_shared(),
             &self.input,
             self.text.typography_revision(),
-            |scene, viewport, _| {
-                prepare_scene_with_input(
-                    &self.component,
-                    scene,
-                    viewport,
-                    &mut self.text,
-                    &self.input,
-                )
+            |scene, viewport, previous| {
+                self.rows.use_recycled_layout(previous);
+                let frame = prepare_scene_with_row_cache(
+                    &self.component, scene, viewport, &mut self.text, &self.input, &mut self.rows,
+                );
+                self.rows.use_recycled_layout(None);
+                frame
             },
         )
     }

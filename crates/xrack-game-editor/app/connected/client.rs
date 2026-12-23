@@ -25,7 +25,10 @@ struct Pipe {
 }
 impl Pipe {
     fn start(exe: &Path, frames: Option<&Frames>) -> io::Result<Self> {
-        let (child, mut input, mut output) = xrack_game_editor::ipc::frames::spawn(exe, frames)?;
+        let (child, input, output) = xrack_game_editor::ipc::frames::spawn(exe, frames)?;
+        Self::own(child, input, output)
+    }
+    fn own(child: Child, mut input: wire::Reader, mut output: wire::Writer) -> io::Result<Self> {
         let (tx, requests) = mpsc::sync_channel::<Job>(1);
         let (responses, rx) = mpsc::sync_channel(1);
         let pipe = Self {
@@ -138,12 +141,30 @@ impl Drop for Pipe {
     }
 }
 
+fn valid_remote(host: &str, path: &str) -> bool {
+    let valid = |b: u8| b.is_ascii_alphanumeric() || b"._-".contains(&b);
+    host.as_bytes()
+        .first()
+        .is_some_and(u8::is_ascii_alphanumeric)
+        && host.len() <= 253
+        && host.bytes().all(valid)
+        && path.starts_with('/')
+        && path.len() <= 1024
+        && path
+            .split('/')
+            .skip(1)
+            .all(|s| !matches!(s, "" | "." | "..") && s.bytes().all(valid))
+}
+
 pub struct Client {
     pipe: Pipe,
     pub session: Session,
     pub frames: Arc<Frames>,
     pub build: String,
     pub(super) handoff: bool,
+    pub(super) revision: Option<Vec<u8>>,
+    pub(super) catalog: Option<wire::ModuleInfo>,
+    pub(super) step: Duration,
 }
 impl Client {
     pub fn wake_on_reply(&mut self, ui: Wake) {
@@ -155,15 +176,76 @@ impl Client {
         if !exe.is_file() {
             return Err(invalid("Choose a trusted game host executable"));
         }
-        let frames = Arc::new(Frames::allocate()?);
-        let metal = transport != Transport::Png && xrack_game_editor::ipc::frames::SUPPORTED;
+        Self::handshake(doc, transport, |frames| Pipe::start(&exe, frames))
+    }
+    pub(super) fn remote(doc: &Document, host: &str, path: &str) -> io::Result<(Self, Reply)> {
+        use std::process::{Command, Stdio};
+        // Only explicit CLI values may select an existing SSH alias or executable.
+        // SSH interprets a remote command through a shell, so reject shell syntax.
+        if !valid_remote(host, path) {
+            return Err(invalid(
+                "Expected a configured SSH alias and absolute player path without shell metacharacters",
+            ));
+        }
+        Self::handshake(doc, Transport::Png, |_| {
+            let mut child = Command::new("ssh")
+                .args([
+                    "-T",
+                    "-o",
+                    "BatchMode=yes",
+                    "-o",
+                    "StrictHostKeyChecking=yes",
+                    "-o",
+                    "ConnectTimeout=10",
+                    "--",
+                    host,
+                    path,
+                    "--studio-ipc",
+                ])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()?;
+            let reader = child
+                .stdout
+                .take()
+                .ok_or_else(|| invalid("Missing remote output"))?;
+            let writer = child
+                .stdin
+                .take()
+                .ok_or_else(|| invalid("Missing remote input"))?;
+            Pipe::own(child, Box::new(reader), Box::new(writer))
+        })
+    }
+    fn handshake(
+        doc: &Document,
+        transport: Transport,
+        start: impl FnOnce(Option<&Frames>) -> io::Result<Pipe>,
+    ) -> io::Result<(Self, Reply)> {
+        let metal = matches!(transport, Transport::Auto | Transport::Metal)
+            && xrack_game_editor::ipc::frames::SUPPORTED;
+        let staged = transport == Transport::Staged
+            || transport == Transport::Auto
+                && cfg!(any(target_os = "windows", target_os = "linux"));
+        let frames = Arc::new(if staged {
+            Frames::allocate_staged()?
+        } else {
+            Frames::allocate()?
+        });
         let mut offer = Hello::new(&doc.game, env!("CARGO_PKG_VERSION"), metal);
-        offer.capabilities.push(wire::HANDOFF.into());
+        offer
+            .capabilities
+            .extend([wire::HANDOFF.into(), wire::PROJECT.into()]);
+        if staged {
+            offer.capabilities.push(wire::STAGED.into());
+        }
+        if transport == Transport::Staged {
+            offer.requires.push(wire::STAGED.into());
+        }
         offer.requires.extend(doc.requires.iter().cloned());
         if transport == Transport::Metal {
             offer.requires.push(wire::METAL.into());
         }
-        let mut pipe = Pipe::start(&exe, metal.then_some(frames.as_ref()))?;
+        let mut pipe = start((metal || staged).then_some(frames.as_ref()))?;
         let (
             Reply::Ready {
                 offer: host,
@@ -182,11 +264,16 @@ impl Client {
         if !body.is_empty() || selected != offer.negotiate(&host)? {
             return Err(invalid("Game selected an unnegotiated protocol"));
         }
-        pipe.transfer(
-            Request::Open { schema: doc.schema },
-            doc.bytes.clone(),
-            doc.workspace.clone(),
-        )?;
+        let project = host.capabilities.iter().any(|s| s == wire::PROJECT);
+        let open = if project {
+            Request::OpenLevel {
+                schema: doc.schema,
+                level: doc.level.clone(),
+            }
+        } else {
+            Request::Open { schema: doc.schema }
+        };
+        pipe.transfer(open, doc.bytes.clone(), doc.workspace.clone())?;
         let (opened, body) = pipe
             .receive(true)?
             .ok_or_else(|| invalid("Missing initial world"))?;
@@ -194,19 +281,31 @@ impl Client {
             Reply::Opened { view } if !view.can_export || selected.edit => {}
             _ => return Err(invalid("Game returned an incompatible level")),
         }
-        if !body.is_empty() {
+        if !body.is_empty() && (!project || !selected.edit || body.len() > wire::MAX_SCENE) {
             return Err(invalid("Unexpected map response body"));
         }
-        Ok((
-            Self {
-                pipe,
-                session: selected,
-                frames,
-                handoff: host.capabilities.iter().any(|s| s == wire::HANDOFF),
-                build: host.build,
-            },
-            opened,
-        ))
+        let mut client = Self {
+            pipe,
+            session: selected,
+            frames,
+            build: host.build,
+            handoff: host.capabilities.iter().any(|s| s == wire::HANDOFF),
+            revision: (!body.is_empty()).then_some(body),
+            catalog: None,
+            step: Duration::from_micros(u64::from(wire::TICK_MICROS)),
+        };
+        if project {
+            let info = client.modules()?;
+            if info.game != doc.game || info.step_nanos == 0 {
+                return Err(invalid("Invalid game catalog or time step"));
+            }
+            client.step = Duration::from_nanos(info.step_nanos);
+            client.catalog = Some(info);
+        }
+        Ok((client, opened))
+    }
+    pub(super) fn diagnostic(&mut self, request: Request) -> Response {
+        self.pipe.call(request, vec![])
     }
     pub(super) fn modules(&mut self) -> io::Result<wire::ModuleInfo> {
         if !self.handoff {
@@ -311,4 +410,14 @@ impl Client {
     pub(super) fn terminate_for_test(&mut self) {
         self.pipe.terminate();
     }
+}
+
+#[cfg(test)]
+#[test]
+fn remote_player_uses_only_explicit_ssh_alias_and_plain_absolute_executable() {
+    assert!(valid_remote("lab-2", "/opt/game/player"));
+    assert!(!valid_remote("-oProxyCommand", "/bin/test"));
+    assert!(!valid_remote("lab 2", "/bin/test"));
+    assert!(!valid_remote("lab-2", "/game/../test"));
+    assert!(!valid_remote("lab-2", "/game/player;anything"));
 }

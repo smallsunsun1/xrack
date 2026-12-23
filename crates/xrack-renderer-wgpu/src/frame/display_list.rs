@@ -20,6 +20,94 @@ const MAX_OCCLUDERS: usize = 4;
 const MIN_OCCLUDER_PIXELS: f32 = 32.0 * 32.0;
 const DEFERRED_LABEL_PASSES: usize = 2;
 
+// A stable row can move without revisiting its descendants. Keep local paint
+// order, not a borrowed scene or a rendered texture. All glyphs still see the
+// current atlas, and a changed row, clip, theme or scale takes the normal path.
+#[derive(Default)]
+pub(crate) struct RowPaintCache {
+    entries: std::collections::HashMap<xrack_runtime::RowKey, RowPaint>,
+    frame: u64,
+}
+
+struct RowPaint {
+    source: xrack_runtime::SharedNodeIdentity,
+    layout: LayoutNode,
+    theme: Palette,
+    scale: f32,
+    frame: u64,
+    items: Vec<RowItem>,
+}
+
+enum RowItem {
+    Fill(Rect, UiColor),
+    Label {
+        path: Vec<usize>,
+        bounds: Rect,
+        clip: Rect,
+        direction: Option<LayoutDirection>,
+        tint: UiColor,
+    },
+}
+
+impl RowPaintCache {
+    pub(crate) fn begin_frame(&mut self) {
+        self.frame = self.frame.wrapping_add(1);
+        self.entries.retain(|_, row| self.frame.wrapping_sub(row.frame) <= 2);
+    }
+}
+
+impl RowItem {
+    fn capture(row: &Node, item: &Primitive<'_>) -> Option<Self> {
+        fn locate(root: &Node, target: &Node, path: &mut Vec<usize>) -> bool {
+            if std::ptr::eq(root, target) { return true; }
+            for (i, child) in root.children.iter().enumerate() {
+                path.push(i);
+                if locate(child, target, path) {return true;}
+                path.pop();
+            }
+            false
+        }
+        match item {
+            Primitive::Rectangle(solid) => {
+                let (bounds, rgba) = solid.opaque_rect()?;
+                Some(Self::Fill(bounds, UiColor(rgba)))
+            }
+            Primitive::Label {node,bounds,direction,clip,tint,rounded_clip:None,capture_slot:None,..} => {
+                let mut path = Vec::new();
+                locate(row,node,&mut path).then_some(Self::Label {path,bounds:*bounds,direction:*direction,clip:*clip,tint:*tint})
+            }
+            _ => None,
+        }
+    }
+}
+
+impl RowPaint {
+    fn replay<'a>(&self, row: &'a Node, placed: &LayoutNode, theme: Palette, display: &mut DisplayList<'a>) -> bool {
+        if self.theme != theme || self.scale != display.scale || !self.source.matches(row)
+            || !self.layout.matches_local_translation(placed) {return false;}
+        let dx=placed.bounds.x-self.layout.bounds.x;
+        let dy=placed.bounds.y-self.layout.bounds.y;
+        if (dx*self.scale).fract()!=0. || (dy*self.scale).fract()!=0. {return false;}
+        let moved=|r:Rect| Rect::new(r.x+dx,r.y+dy,r.width,r.height);
+        display.try_append(|display| {
+            for item in &self.items {
+                display.push(match item {
+                    RowItem::Fill(rect,tint)=>{
+                        let bounds=moved(*rect);
+                        let Some(solid)=Solid::from_rect(bounds,bounds,*tint,self.scale) else {return false;};
+                        Primitive::Rectangle(solid)
+                    },
+                    RowItem::Label{path,bounds,clip,direction,tint}=>{
+                        let Some(node)=path.iter().try_fold(row,|n,&i|n.children.get(i)) else {return false;};
+                        Primitive::Label {node,bounds:moved(*bounds),clip:moved(*clip),direction:*direction,tint:*tint,scale:self.scale,rounded_clip:None,capture_slot:None}
+                    }
+                });
+            }
+            true
+        })
+    }
+}
+
 /// The canvas state is stable while this list is collected and submitted. The
 /// clip is the rectangular extent; any inherited path clip remains on the canvas.
 pub(crate) struct DisplayList<'a> {
@@ -1294,6 +1382,10 @@ impl<'a> DisplayList<'a> {
         }
     }
 
+    pub(crate) fn reserve(&mut self, count: usize) {
+        self.rest.reserve_exact(count.saturating_sub(1));
+    }
+
     pub(crate) fn push(&mut self, item: Primitive<'a>) {
         if self.first.is_none() {
             self.first = Some(item);
@@ -1366,6 +1458,11 @@ impl<'a> DisplayList<'a> {
                 }
                 Primitive::Rectangle(rectangle) if can_batch => {
                     let rounded = rectangle.rounded();
+                    if rectangles.capacity() == 0
+                        && matches!(items.peek(), Some(Primitive::Rectangle(_)))
+                    {
+                        rectangles.reserve_exact(items.size_hint().0.min(256) + 1);
+                    }
                     rectangles.push(rectangle);
                     while let Some(Primitive::Rectangle(next)) = items.peek() {
                         if next.rounded() != rounded {
@@ -2816,6 +2913,49 @@ impl Renderer {
             self.text
                 .prepared_label(node, Size::new(bounds.width, bounds.height), direction);
         let paint = label.paint(color(tint));
+        // A scrolling list can interleave backgrounds and short labels, so
+        // adjacent labels cannot always be merged. Retain the label's shaped
+        // run and place its glyphs at the new row origin on every replay.
+        if !cfg!(any(target_os = "android", target_os = "ios"))
+            && self.display_batching
+            && !self.using_capture_canvas()
+            && !self.retained_layers.vectors.opacity_passthrough
+            && matches!(scale, 1.0 | 2.0 | 4.0)
+            && let Some((offset, line)) = label.only_line()
+            && (4..=64).contains(&line.len())
+            && line.bytes().all(|b| (b' '..=b'~').contains(&b))
+            && paint.text_align() == xrack_painter::Align::Left
+            && paint.text_baseline() == xrack_painter::Baseline::Top
+            && paint.text_decoration().is_none()
+            && paint.letter_spacing() == 0.
+            && paint.font_size() * scale <= 90.
+            && crate::has_device_scale(canvas_transform(&self.canvas), scale)
+        {
+            let origin = Point {
+                x: bounds.x + offset.x,
+                y: bounds.y + offset.y,
+            };
+            let mut font = None;
+            let mut positions = Vec::with_capacity(line.len());
+            let placed =
+                label.visit_glyphs(self.text.context(), origin, scale, |f, glyph_id, x, y| {
+                    if font.is_some_and(|prior| prior != f) {
+                        return false;
+                    }
+                    font = Some(f);
+                    positions.push(PositionedGlyph { x, y, glyph_id });
+                    true
+                });
+            if placed == Some(true)
+                && let Some(font) = font
+            {
+                self.canvas
+                    .fill_glyph_run(font, &[], positions, &paint)
+                    .map_err(|e| format!("text drawing failed: {e}"))?;
+                self.display_batch_stats.placed_labels += 1;
+                return Ok(());
+            }
+        }
         let position = (label.lines().len() >= 16
             && !cfg!(any(target_os = "android", target_os = "ios"))
             && matches!(scale, 1.0 | 2.0 | 4.0)
@@ -2908,6 +3048,82 @@ impl Renderer {
         Ok(())
     }
 
+    /// Flatten only passive, fully visible list wrappers. A partial row needs
+    /// the normal scoped clip and an active row needs its selection chrome.
+    pub(crate) fn collect_list_row<'a>(
+        &mut self,
+        row: &'a Node,
+        placed: &'a LayoutNode,
+        display: &mut DisplayList<'a>,
+        theme: Palette,
+    ) -> bool {
+        let Some(key) = row.routing_row_key().filter(|_| display.collect_surfaces && placed.matches_local_translation(placed)) else {
+            return self.flatten_list_row(row, placed, display, theme);
+        };
+        if let Some(plan)=self.row_paint.entries.get_mut(&key)
+            && plan.replay(row,placed,theme,display) {
+            plan.frame=self.row_paint.frame;
+            self.display_batch_stats.translated_rows+=1;
+            return true;
+        }
+        let before=display.rest.len()+usize::from(display.first.is_some());
+        if !self.flatten_list_row(row,placed,display,theme) { return false; }
+        let added=display.rest.len()+usize::from(display.first.is_some())-before;
+        if (1..=32).contains(&added) && self.row_paint.entries.len()<512
+            && let Some(items)=display.first.iter().chain(&display.rest).skip(before)
+                .map(|primitive|RowItem::capture(row,primitive)).collect::<Option<Vec<_>>>() {
+            self.row_paint.entries.insert(key,RowPaint{source:row.snapshot_identity(),layout:placed.clone(),theme,scale:display.scale,frame:self.row_paint.frame,items});
+        }
+        true
+    }
+
+    fn flatten_list_row<'a>(
+        &self,
+        row: &'a Node,
+        placed: &'a LayoutNode,
+        display: &mut DisplayList<'a>,
+        theme: Palette,
+    ) -> bool {
+        if !matches!(item_paint(row), ItemPaint::ListRow)
+            || row.boolean("selected", false)
+            || row.boolean("current", false)
+            || !row
+                .properties
+                .keys()
+                .all(|&k| matches!(k, "selected" | "current"))
+            || placed.bounds.intersect(placed.clip) != placed.bounds
+            || !placed.local_transform().is_identity()
+            || placed.child_clip_shape().is_some()
+            || placed.table_pane_clip().is_some()
+            || placed.has_ancestor_clip_chain()
+        {
+            return false;
+        }
+        let ([node], [layout]) = (row.children.as_slice(), placed.children.as_slice()) else {
+            return false;
+        };
+        if !layout.visible
+            || layout.enabled != placed.enabled
+            || node.scene_texture_only()
+            || node.is_item_delegate()
+        {
+            return false;
+        }
+        if let Some(rect) = crate::rectangle::Solid::from_node(node, layout, display.scale)
+            && rect.collect_square(display.clip, display.scale)
+        {
+            if rect.visible() {
+                display.push(Primitive::Rectangle(rect));
+            }
+            return true;
+        }
+        if let Some(label) = self.display_label(node, layout, theme, display.scale) {
+            display.push(label);
+            return true;
+        }
+        self.collect_group_primitives(node, layout, display, true, theme, 4)
+    }
+
     pub(crate) fn collect_group_primitives<'a>(
         &self,
         node: &'a Node,
@@ -2942,12 +3158,21 @@ impl Renderer {
                 return false;
             };
             let bounds = layout.bounds;
-            display.push(Primitive::RoundedSurface {
-                bounds,
-                clip: layout.clip.intersect(bounds),
-                radii: xrack_layout::corner_radii(node, bounds),
-                tint: color(tint),
-            });
+            let clip = layout.clip.intersect(bounds);
+            let radii = xrack_layout::corner_radii(node, bounds);
+            if radii == [0.; 4]
+                && tint.0 & 255 == 255
+                && let Some(fill) = Solid::from_rect(bounds, clip, tint, display.scale)
+            {
+                display.push(Primitive::Rectangle(fill));
+            } else {
+                display.push(Primitive::RoundedSurface {
+                    bounds,
+                    clip,
+                    radii,
+                    tint: color(tint),
+                });
+            }
         } else if !Self::is_unpainted_group(node, layout) {
             return false;
         }
@@ -3571,6 +3796,9 @@ impl Renderer {
 /// Batches emitted by the renderer's display lists, accumulated since creation.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct DisplayBatchStats {
+    pub list_rows: u64,
+    pub translated_rows: u64,
+    pub placed_labels: u64,
     pub image_batches: u64,
     pub images: u64,
     pub glyph_batches: u64,

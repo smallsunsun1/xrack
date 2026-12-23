@@ -71,6 +71,23 @@ impl super::menu::MenuItem for LineOrFlow {
 }
 
 impl Item for LineOrFlow {
+    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+        use super::visual::{Content, Surface};
+        match self.paint {
+            ItemPaint::GroupHeader { expander } => cx.compose(
+                Surface {
+                    boxed: true,
+                    group: Some(expander),
+                    ..Default::default()
+                },
+                Content::Empty,
+            ),
+            ItemPaint::RadioGroup => cx.content(Content::Title),
+            ItemPaint::Boxed | ItemPaint::MenuBar => cx.framed(true, Content::Empty),
+            _ => cx.plain(),
+        }
+    }
+
     fn reuses_placement(&self) -> bool {
         matches!(
             self.paint,
@@ -145,7 +162,7 @@ impl Item for LineOrFlow {
         }
     }
 
-    fn paint(&self, _node: &xrack_runtime::Node) -> ItemPaint {
+    fn paint_role(&self, _node: &xrack_runtime::Node) -> ItemPaint {
         self.paint
     }
 }
@@ -153,6 +170,10 @@ impl Item for LineOrFlow {
 pub(super) struct Grid;
 
 impl Item for Grid {
+    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+        cx.plain()
+    }
+
     fn reuses_placement(&self) -> bool {
         true
     }
@@ -161,7 +182,7 @@ impl Item for Grid {
         ItemLayout::Grid
     }
 
-    fn paint(&self, _node: &Node) -> ItemPaint {
+    fn paint_role(&self, _node: &Node) -> ItemPaint {
         ItemPaint::Container(ContainerPaint::Grid)
     }
 
@@ -180,11 +201,15 @@ impl Item for Grid {
 pub(super) struct Row;
 
 impl Item for Row {
+    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+        cx.plain()
+    }
+
     fn layout(&self) -> ItemLayout {
         ItemLayout::Row
     }
 
-    fn paint(&self, _node: &Node) -> ItemPaint {
+    fn paint_role(&self, _node: &Node) -> ItemPaint {
         ItemPaint::Container(ContainerPaint::Row)
     }
 }
@@ -192,6 +217,14 @@ impl Item for Row {
 pub(super) struct Stack;
 
 impl Item for Stack {
+    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+        cx.plain()
+    }
+
+    fn paint_role(&self, _: &xrack_runtime::Node) -> super::ItemPaint {
+        super::ItemPaint::Default
+    }
+
     fn layout(&self) -> ItemLayout {
         ItemLayout::Pages(PageLayout::StackLayout)
     }
@@ -220,6 +253,14 @@ impl Item for Stack {
 pub(super) struct Loader(pub(super) bool);
 
 impl Item for Loader {
+    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+        cx.plain()
+    }
+
+    fn paint_role(&self, _: &xrack_runtime::Node) -> super::ItemPaint {
+        super::ItemPaint::Default
+    }
+
     fn size_policy(&self, _node: &xrack_runtime::Node) -> super::SizePolicy {
         if self.0 {
             super::SizePolicy::PREFERRED
@@ -254,11 +295,20 @@ impl Item for Loader {
 pub(super) struct ScrollView(pub(super) ScrollContainer);
 
 impl Item for ScrollView {
+    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+        use super::visual::Children;
+        let mut plan = cx.plain();
+        if matches!(self.0, ScrollContainer::ScrollView) {
+            plan.children = Children::Viewport;
+        }
+        plan
+    }
+
     fn layout(&self) -> ItemLayout {
         ItemLayout::Scroll(self.0)
     }
 
-    fn paint(&self, _node: &xrack_runtime::Node) -> ItemPaint {
+    fn paint_role(&self, _node: &xrack_runtime::Node) -> ItemPaint {
         match self.0 {
             ScrollContainer::ScrollView => ItemPaint::ScrollView,
             ScrollContainer::Flickable => ItemPaint::Flickable,
@@ -282,6 +332,18 @@ impl Item for ScrollView {
 pub(super) struct Pane(pub(super) ItemPaint);
 
 impl Item for Pane {
+    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+        use super::visual::{Content, Surface};
+        cx.compose(
+            Surface {
+                boxed: true,
+                frame_border: matches!(self.0, ItemPaint::ControlFrame),
+                ..Default::default()
+            },
+            Content::Empty,
+        )
+    }
+
     fn size_policy(&self, _node: &xrack_runtime::Node) -> super::SizePolicy {
         super::SizePolicy::PREFERRED
     }
@@ -294,7 +356,7 @@ impl Item for Pane {
         super::HitBehavior::BlockBehind
     }
 
-    fn paint(&self, _node: &xrack_runtime::Node) -> ItemPaint {
+    fn paint_role(&self, _node: &xrack_runtime::Node) -> ItemPaint {
         self.0
     }
 
@@ -350,8 +412,40 @@ impl Item for ToolSeparator {
         }
     }
 
-    fn paint(&self, _node: &xrack_runtime::Node) -> ItemPaint {
-        ItemPaint::ToolSeparator
+    fn paint_role(&self, _node: &xrack_runtime::Node) -> ItemPaint {
+        ItemPaint::LocalDrawing
+    }
+
+    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+        let style = (cx.style)();
+        use xrack_runtime::CustomItemRect;
+        let bounds = cx.bounds;
+        let padding = cx.node.length("padding").unwrap_or(6.).max(0.);
+        let stroke = cx.node.length("stroke-width").unwrap_or(1.).max(0.);
+        let foreground = cx.node.color("color").unwrap_or(if cx.enabled {
+            style.border
+        } else {
+            style.disabled_text
+        });
+        let orientation = cx.node.orientation();
+        let plan = super::visual::ItemPaintNode::default();
+        cx.retain(plan, (orientation, padding, stroke, foreground), |paint| {
+            let (w, h) = (bounds.width, bounds.height);
+            let line = match orientation {
+                Orientation::Horizontal => {
+                    let stroke = stroke.min(h);
+                    CustomItemRect::new(padding, (h - stroke) * 0.5, w - 2. * padding, stroke)
+                }
+                Orientation::Vertical => {
+                    let stroke = stroke.min(w);
+                    CustomItemRect::new((w - stroke) * 0.5, padding, stroke, h - 2. * padding)
+                }
+            };
+            paint.clear();
+            if line.width > 0. && line.height > 0. {
+                paint.fill(line, foreground);
+            }
+        })
     }
 }
 

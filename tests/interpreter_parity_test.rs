@@ -35002,9 +35002,9 @@ fn native_item_shares_geometry_state_input_and_lifecycle_in_both_backends() {
     };
     use xrack_layout::{ActivationKey, Point, Size};
     use xrack_runtime::{
-        CustomItem, CustomItemChange, CustomItemContext, CustomItemData, CustomItemDrawing,
-        CustomItemEvent, CustomItemUpdate, CustomItemUpdater, EventResult, KeyEvent, KeyPhase,
-        PointerButton, PointerEvent, PointerEventKind, register_custom_item,
+        CustomItem, CustomItemChange, CustomItemContext, CustomItemData, CustomItemEvent,
+        CustomItemUpdate, CustomItemUpdater, EventResult, KeyEvent, KeyPhase, PointerButton,
+        PointerEvent, PointerEventKind, register_custom_item,
     };
 
     #[derive(Default)]
@@ -35026,8 +35026,6 @@ fn native_item_shares_geometry_state_input_and_lifecycle_in_both_backends() {
         fn baseline(&self, _: CustomItemData<'_>, _: [f32; 2]) -> f32 {
             24.0
         }
-
-        fn paint(&self, _: CustomItemContext<'_>, _: &mut Vec<CustomItemDrawing>) {}
 
         fn contains(&self, context: CustomItemContext<'_>, [x, y]: [f32; 2]) -> bool {
             let bounds = context.placement.bounds;
@@ -35248,14 +35246,12 @@ fn native_item_shares_geometry_state_input_and_lifecycle_in_both_backends() {
 #[test]
 fn native_item_range_actions_use_the_live_instance_and_clamp_before_dispatch() {
     use xrack_runtime::{
-        CustomItem, CustomItemContext, CustomItemData, CustomItemDrawing, CustomItemEvent,
-        CustomItemRole, CustomItemUpdate, EventResult, RangeAction, SliderRange,
-        register_custom_item_factory,
+        CustomItem, CustomItemContext, CustomItemData, CustomItemEvent, CustomItemRole,
+        CustomItemUpdate, EventResult, RangeAction, SliderRange, register_custom_item_factory,
     };
 
     struct Volume(f64);
     impl CustomItem for Volume {
-        fn paint(&self, _: CustomItemContext<'_>, _: &mut Vec<CustomItemDrawing>) {}
         fn role(&self, _: CustomItemData<'_>) -> CustomItemRole {
             CustomItemRole::Slider(SliderRange::linear(1.0, 5.0, self.0, 0.5))
         }
@@ -35321,8 +35317,8 @@ fn native_item_factory_keeps_state_with_each_element_in_both_backends() {
     use std::{cell::Cell, rc::Rc};
     use xrack_layout::{ActivationKey, Size};
     use xrack_runtime::{
-        CustomItem, CustomItemChange, CustomItemContext, CustomItemData, CustomItemDrawing,
-        CustomItemEvent, CustomItemUpdate, EventResult, register_custom_item_factory,
+        CustomItem, CustomItemChange, CustomItemContext, CustomItemData, CustomItemEvent,
+        CustomItemUpdate, EventResult, register_custom_item_factory,
     };
 
     struct Meter {
@@ -35335,8 +35331,6 @@ fn native_item_factory_keeps_state_with_each_element_in_both_backends() {
         fn measure(&self, _: CustomItemData<'_>, _: [f32; 2]) -> [f32; 2] {
             [if self.active { 120.0 } else { 80.0 }, 40.0]
         }
-
-        fn paint(&self, _: CustomItemContext<'_>, _: &mut Vec<CustomItemDrawing>) {}
 
         fn event_mut(
             &mut self,

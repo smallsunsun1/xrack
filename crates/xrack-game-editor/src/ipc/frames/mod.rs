@@ -1,202 +1,7 @@
-//! Shared viewport transport for trusted, independently built local players.
-use crate::ipc::{FrameSize, SLOTS, invalid};
-use std::{
-    fs::File,
-    io,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-    time::Duration,
-};
-
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-mod metal;
-
-pub const SUPPORTED: bool = cfg!(all(target_os = "macos", target_arch = "aarch64"));
-fn extent(raster: FrameSize) -> wgpu::Extent3d {
-    let [width, height] = raster.dimensions();
-    wgpu::Extent3d {
-        width,
-        height,
-        depth_or_array_layers: 1,
-    }
-}
-pub struct Frames {
-    file: File,
-    slots: [Arc<AtomicBool>; SLOTS],
-}
-impl Frames {
-    pub fn allocate() -> io::Result<Self> {
-        let file = tempfile::tempfile()?;
-        file.set_len((crate::ipc::FRAME_BYTES * SLOTS) as u64)?;
-        Ok(Self::new(file))
-    }
-    pub fn new(file: File) -> Self {
-        Self {
-            file,
-            slots: std::array::from_fn(|_| Arc::new(AtomicBool::new(false))),
-        }
-    }
-    pub fn file(&self) -> io::Result<File> {
-        self.file.try_clone()
-    }
-    pub fn acquire(&self) -> Option<Arc<Lease>> {
-        self.acquire_at(FrameSize::default())
-    }
-    pub fn acquire_at(&self, raster: FrameSize) -> Option<Arc<Lease>> {
-        self.slots.iter().enumerate().find_map(|(index, flag)| {
-            flag.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-                .ok()?;
-            Some(Arc::new(Lease {
-                index,
-                raster,
-                flag: flag.clone(),
-            }))
-        })
-    }
-    pub fn textures(
-        &self,
-        device: &wgpu::Device,
-        writing: bool,
-        raster: FrameSize,
-    ) -> io::Result<Vec<wgpu::Texture>> {
-        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-        {
-            (0..SLOTS)
-                .map(|n| metal::texture(&self.file, device, n, writing, raster))
-                .collect()
-        }
-        #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
-        {
-            let _ = (device, writing, raster);
-            Err(invalid("Shared Metal frames are unavailable"))
-        }
-    }
-}
-
-pub struct Lease {
-    pub index: usize,
-    pub raster: FrameSize,
-    flag: Arc<AtomicBool>,
-}
-impl Drop for Lease {
-    fn drop(&mut self) {
-        self.flag.store(false, Ordering::Release)
-    }
-}
-
-pub struct Producer {
-    frames: Frames,
-    raster: FrameSize,
-    target: wgpu::Texture,
-    textures: Vec<wgpu::Texture>,
-}
-impl Producer {
-    pub fn new(file: File, device: &wgpu::Device) -> io::Result<Self> {
-        Self::with_density(file, device, false)
-    }
-    pub fn with_density(file: File, device: &wgpu::Device, native: bool) -> io::Result<Self> {
-        // Reserve fixed slot offsets before either peer imports a texture.
-        // Never truncate an existing mapping while it may still be sampled.
-        if native {
-            if file.metadata()?.len() != (crate::ipc::FRAME_BYTES * SLOTS) as u64 {
-                return Err(invalid("Invalid initial frame store size"));
-            }
-            file.set_len((crate::ipc::MAX_FRAME_BYTES * SLOTS) as u64)?;
-        }
-        let frames = Frames::new(file);
-        let raster = FrameSize::default();
-        let textures = frames.textures(device, true, raster)?;
-        Ok(Self {
-            frames,
-            raster,
-            textures,
-            target: Self::target(device, raster),
-        })
-    }
-    fn target(device: &wgpu::Device, raster: FrameSize) -> wgpu::Texture {
-        device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("Studio player output"),
-            size: extent(raster),
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                | wgpu::TextureUsages::COPY_SRC
-                | wgpu::TextureUsages::COPY_DST
-                | wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-        })
-    }
-    pub fn resize(&mut self, device: &wgpu::Device, raster: FrameSize) -> io::Result<()> {
-        if self.raster != raster {
-            let textures = self.frames.textures(device, true, raster)?;
-            self.target = Self::target(device, raster);
-            self.textures = textures;
-            self.raster = raster;
-        }
-        Ok(())
-    }
-    /// A slot cannot be handed back until the final copy completes. The
-    /// caller may assemble a simulation report in parallel with GPU work.
-    pub fn submit(
-        &self,
-        scene: &mut xrack_renderer_wgpu::preview::PreviewScene,
-        renderer: &mut xrack_renderer_wgpu::Renderer,
-        slot: usize,
-    ) -> io::Result<PendingFrame> {
-        let output = self
-            .textures
-            .get(slot)
-            .ok_or_else(|| invalid("Invalid frame slot"))?;
-        scene.advance(renderer);
-        scene
-            .draw_embedded(renderer, &self.target, self.raster.scale())
-            .map_err(io::Error::other)?;
-        let mut commands = renderer.device.create_command_encoder(&Default::default());
-        commands.copy_texture_to_texture(
-            self.target.as_image_copy(),
-            output.as_image_copy(),
-            extent(self.raster),
-        );
-        let submitted = renderer.queue.submit([commands.finish()]);
-        Ok(PendingFrame {
-            device: renderer.device.clone(),
-            submitted,
-        })
-    }
-
-    pub fn draw(
-        &self,
-        scene: &mut xrack_renderer_wgpu::preview::PreviewScene,
-        renderer: &mut xrack_renderer_wgpu::Renderer,
-        slot: usize,
-    ) -> io::Result<()> {
-        self.submit(scene, renderer, slot)?.complete()
-    }
-}
-
-/// A GPU submission for one shared output slot, not a CPU copy of its pixels.
-#[must_use]
-pub struct PendingFrame {
-    device: wgpu::Device,
-    submitted: wgpu::SubmissionIndex,
-}
-impl PendingFrame {
-    pub fn complete(self) -> io::Result<()> {
-        self.device
-            .poll(wgpu::PollType::Wait {
-                submission_index: Some(self.submitted),
-                timeout: Some(Duration::from_secs(8)),
-            })
-            .map_err(io::Error::other)?;
-        Ok(())
-    }
-}
-
-pub use xrack_game::studio::{Reader, Writer, child_io};
+//! The editor owns process launch. Both peers use the same GPU slot layout.
+use crate::ipc::invalid;
+use std::io;
+pub use xrack::engine::frames::*;
 
 pub fn spawn(
     exe: &std::path::Path,
@@ -205,9 +10,14 @@ pub fn spawn(
     use std::process::{Command, Stdio};
     let mut cmd = Command::new(exe);
     cmd.arg("--studio-ipc")
+        .env_remove("XRACK_STAGE_PATH")
         .env_remove("XRACK_FRAME_FD")
         .stderr(Stdio::inherit());
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[cfg(windows)]
+    if let Some(path) = store.and_then(Frames::path) {
+        cmd.env("XRACK_STAGE_PATH", path);
+    }
+    #[cfg(unix)]
     if let Some(store) = store {
         use std::os::{fd::OwnedFd, unix::net::UnixStream};
         let (parent, child) = UnixStream::pair()?;

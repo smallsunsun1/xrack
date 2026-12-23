@@ -323,8 +323,10 @@ pub use scene::camera2d::Camera2DMapping;
 pub use scene::custom_item::{
     CustomItem, CustomItemChange, CustomItemContext, CustomItemData, CustomItemDrawing,
     CustomItemEvent, CustomItemId, CustomItemPlacement, CustomItemRect, CustomItemRegistration,
-    CustomItemRole, CustomItemUpdate, register_custom_item, register_custom_item_factory,
+    CustomItemRole, CustomItemUpdate, CustomPaintLifetime, register_custom_item,
+    register_custom_item_factory,
 };
+pub use scene::paint_node::{PaintNode, PaintNodeContext};
 pub use scene::tiles::{
     DEFAULT_TRAFFIC_BUDGET, TileCells, TileGrid, TileSurfaces, TileTerrain, check_stage_route,
     find_linked_tile_path, find_stage_route, find_tile_path, find_tile_path_with_costs,

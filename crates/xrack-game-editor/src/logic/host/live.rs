@@ -321,7 +321,15 @@ impl Monitor {
                     continue;
                 }
                 if let Some((rule, count, previous)) = track.filters.get_mut(&key) {
-                    let value = if rule.source == "tick" {
+                    let value = if let Some(signal) = rule.source.strip_prefix("signal.") {
+                        let hits = sample
+                            .trace
+                            .emissions
+                            .iter()
+                            .filter(|(name, _)| name == signal)
+                            .count();
+                        (sample.trace.omitted == 0).then_some(hits as f64)
+                    } else if rule.source == "tick" {
                         Some(sample.tick as f64)
                     } else {
                         values

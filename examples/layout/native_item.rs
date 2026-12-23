@@ -1,6 +1,6 @@
 use xrack_runtime::{
-    Color, CustomItem, CustomItemContext, CustomItemData, CustomItemDrawing, CustomItemEvent,
-    CustomItemRect, CustomItemRole, CustomItemUpdate, EventResult, SliderRange,
+    Color, CustomItem, CustomItemContext, CustomItemData, CustomItemEvent, CustomItemRect,
+    CustomItemRole, CustomItemUpdate, EventResult, PaintNode, PaintNodeContext, SliderRange,
 };
 
 pub struct Meter {
@@ -26,16 +26,12 @@ impl CustomItem for Meter {
         size[1] * 0.7
     }
 
-    fn paint(&self, context: CustomItemContext<'_>, out: &mut Vec<CustomItemDrawing>) {
-        let bounds = context.placement.bounds;
-        out.push(CustomItemDrawing::Fill {
-            bounds,
-            color: Color(0x30485fff),
-        });
-        out.push(CustomItemDrawing::Fill {
-            bounds: CustomItemRect::new(0.0, 0.0, bounds.width * self.level, bounds.height),
-            color: Color(0x44cc9aff),
-        });
+    fn update_paint_node(&self, ctx: PaintNodeContext<'_>, node: &mut PaintNode) {
+        let bounds = ctx.bounds;
+        let fill = CustomItemRect::new(0., 0., bounds.width * self.level, bounds.height);
+        node.clear();
+        node.fill(bounds, Color(0x30485fff));
+        node.fill(fill, Color(0x44cc9aff));
     }
 
     fn event_mut(

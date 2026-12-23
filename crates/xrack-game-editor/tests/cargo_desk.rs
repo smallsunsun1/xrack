@@ -77,3 +77,57 @@ fn cargo_actions_are_explicit_localized_and_match_live_ui() -> Result<(), Box<dy
     assert!(live.take_error().is_none());
     Ok(())
 }
+
+#[test]
+fn project_hub_requires_explicit_trust_and_uses_same_actions()
+-> Result<(), Box<dyn std::error::Error>> {
+    let path = "crates/xrack-game-editor/ui/projects.xr";
+    let source = std::fs::read_to_string(path)?;
+    let mut preview = xrack_compiler::prepare_preview(&source, path, Default::default())?;
+    let catalog = preview.take_translation_catalog();
+    let (program, _) = xrack_interpreter::Program::from_module_with_file_resources(
+        &preview.module,
+        path,
+        catalog,
+    )?;
+    let vm = program.create("ProjectHub")?;
+    let mut ui = projects_ui::ProjectHub::new();
+    let calls = Rc::new(RefCell::new(Vec::new()));
+    let left = calls.clone();
+    let _native = ui
+        .request()
+        .connect(move |(verb, _)| left.borrow_mut().push(verb.to_owned()));
+    let right = calls.clone();
+    let _live = vm.connect("request", move |args| {
+        if let [Value::String(verb), _] = args {
+            right.borrow_mut().push(verb.clone());
+        }
+    })?;
+    ui.set_location("sample".into());
+    vm.set("location", Value::String("sample".into()))?;
+    let mut a = UiDriver::headless(ui, Size::new(1120., 694.));
+    let mut b = UiDriver::headless(vm, Size::new(1120., 694.));
+    assert!(!a.can_hit("hub-play") && !b.can_hit("hub-play"));
+    a.click("hub-trust");
+    b.click("hub-trust");
+    assert_eq!(
+        calls.borrow_mut().drain(..).collect::<Vec<_>>(),
+        ["trust", "trust"]
+    );
+    a.update(|u| u.set_trusted(true));
+    b.update(|u| u.set("trusted", Value::Bool(true)).unwrap());
+    for (id, verb) in [
+        ("hub-assets", "assets"),
+        ("hub-scenes", "scenes"),
+        ("hub-play", "open"),
+        ("hub-plugins", "plugins"),
+    ] {
+        a.click(id);
+        b.click(id);
+        assert_eq!(
+            calls.borrow_mut().drain(..).collect::<Vec<_>>(),
+            [verb, verb]
+        );
+    }
+    Ok(())
+}

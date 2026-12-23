@@ -62,6 +62,8 @@ pub(crate) struct WindowProfiler {
     gate_start: Option<Instant>,
     pso_start: Option<xrack_renderer_wgpu::PipelineActivity>,
     pub(crate) encoding: xrack_renderer_wgpu::EncodingSample,
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_family = "wasm")))]
+    pipeline: std::collections::VecDeque<crate::window_pipeline::Timing>,
     overlap: Scheduling,
     pass_capture: Option<(u64, u64, xrack_renderer_wgpu::GpuPassCapture)>,
     draws: u64,
@@ -127,6 +129,8 @@ impl WindowProfiler {
             actions: Recorder::new(window_id, started),
             capture: Capture::new(budget_us),
             rendered: Default::default(),
+            #[cfg(not(any(target_os = "android", target_os = "ios", target_family = "wasm")))]
+            pipeline: Default::default(),
             overlap: Scheduling::default(),
             gate_start: None,
             pso_start: None,
@@ -207,6 +211,31 @@ impl WindowProfiler {
             let due = frame.saturating_sub(1) % *every < *burst;
             capture.sample(renderer, frame, u64::from(due));
         }
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_family = "wasm")))]
+    pub(crate) fn pipeline_complete(&mut self, timing: crate::window_pipeline::Timing) {
+        if let Some(r) = self
+            .rendered
+            .back_mut()
+            .filter(|r| r.frame.number == timing.frame)
+        {
+            let actual =
+                frame_profile::micros(timing.presented.saturating_duration_since(self.started));
+            if let Some(lag) = &mut r.frame.input_to_submit_us {
+                *lag = lag.saturating_add(actual.saturating_sub(r.frame.at_us));
+            }
+            r.frame.at_us = actual;
+            r.pipelines.requests += timing.pipelines.requests;
+            r.pipelines.creations += timing.pipelines.creations;
+            r.pipelines.request_ns += timing.pipelines.request_ns;
+            r.pipelines.creation_ns += timing.pipelines.creation_ns;
+            r.pipelines.ui_group_hits += timing.pipelines.ui_group_hits;
+            r.pipelines.ui_group_builds += timing.pipelines.ui_group_builds;
+        }
+        if self.pipeline.len() == 4096 {
+            self.pipeline.pop_front();
+        }
+        self.pipeline.push_back(timing);
     }
     pub(crate) fn next_frame(&self) -> (u64, u64) {
         (self.window_id, self.capture.next_number())
@@ -353,10 +382,44 @@ impl Drop for WindowProfiler {
                 )?;
             }
             renders.flush()?;
+            #[cfg(not(any(target_os = "android", target_os = "ios", target_family = "wasm")))]
+            if !self.pipeline.is_empty() {
+                let mut stream = BufWriter::new(File::create(path.with_extension("pipeline.csv"))?);
+                writeln!(
+                    stream,
+                    "frame,handoff_us,render_start_us,queue_submit_us,present_submit_us,next_prepare_start_us,next_prepare_end_us,overlap_us,worker_canvases,worker_passes,worker_quads,worker_uploads"
+                )?;
+                let us =
+                    |at: Instant| frame_profile::micros(at.saturating_duration_since(self.started));
+                for t in &self.pipeline {
+                    let (start, end) = t
+                        .next_prepare
+                        .map(|(a, b)| (us(a).to_string(), us(b).to_string()))
+                        .unwrap_or_default();
+                    writeln!(
+                        stream,
+                        "{},{},{},{},{},{start},{end},{},{},{},{},{}",
+                        t.frame,
+                        us(t.handed_off),
+                        us(t.render_start),
+                        us(t.submitted),
+                        us(t.presented),
+                        frame_profile::micros(t.overlap()),
+                        t.work.packets,
+                        t.work.passes,
+                        t.work.quads,
+                        t.work.uploads
+                    )?;
+                }
+                stream.flush()?;
+            }
             let mut timeline = BufWriter::new(File::create(path.with_extension("timeline.csv"))?);
             self.actions.write_timeline_csv(&mut timeline)?;
             timeline.flush()?;
             if let Some((_, _, capture)) = &self.pass_capture {
+                capture.write_ui_csv(BufWriter::new(File::create(
+                    path.with_extension("ui-gpu.csv"),
+                )?))?;
                 capture.write_timeline(BufWriter::new(File::create(
                     path.with_extension("gpu.csv"),
                 )?))?;

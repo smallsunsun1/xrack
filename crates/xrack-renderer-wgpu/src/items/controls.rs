@@ -6,34 +6,16 @@ use crate::{
     theme::{Palette, PaletteRole as Role},
 };
 use xrack_layout::{
-    CalendarGeometry, ChoiceMenu, ColorPlaneGeometry, ComboGeometry, LayoutNode, MenuPanel,
-    PageIndicatorGeometry, Point, Rect, SpinGeometry, TableGeometry, TextMeasurer,
+    CalendarGeometry, ChoiceMenu, ColorPlaneGeometry, ComboGeometry, LayoutNode, MenuPanel, Point,
+    Rect, SpinGeometry, TableGeometry, TextMeasurer,
 };
 use xrack_painter::{Align, Canvas, Paint, Path, renderer::WGPURenderer};
 use xrack_runtime::{
-    Color, ItemKind, LayoutDirection, Node, Orientation, RowKey, TableHeader, combo_editable,
-    combo_text,
+    Color, ItemKind, LayoutDirection, Node, RowKey, TableHeader, combo_editable, combo_text,
 };
 
 fn fill(canvas: &mut Canvas<WGPURenderer>, rect: Rect, radius: f32, tint: Color) {
     rectangle::fill_surface(canvas, rect, [radius; 4], Paint::color(color(tint)));
-}
-
-pub(crate) fn color_preview(canvas: &mut Canvas<WGPURenderer>, bounds: Rect, tint: Color) {
-    fill(canvas, bounds, 0.0, Color(0xe0e4ecff));
-    let tile = Rect::new(0.0, 0.0, bounds.width / 8.0, bounds.height / 2.0);
-    for row in 0..2 {
-        for column in (row..8).step_by(2) {
-            let rect = Rect::new(
-                bounds.x + column as f32 * tile.width,
-                bounds.y + row as f32 * tile.height,
-                tile.width,
-                tile.height,
-            );
-            fill(canvas, rect, 0.0, Color(0x8791a3ff));
-        }
-    }
-    fill(canvas, bounds, 0.0, tint);
 }
 
 pub(crate) fn color_plane(canvas: &mut Canvas<WGPURenderer>, node: &Node, bounds: Rect) {
@@ -245,52 +227,6 @@ pub(crate) fn calendar(
     Ok(())
 }
 
-pub(crate) fn page_indicator(
-    canvas: &mut Canvas<WGPURenderer>,
-    theme: Palette,
-    node: &Node,
-    geometry: &PageIndicatorGeometry,
-    enabled: bool,
-    hovered: impl Fn(usize) -> bool,
-) {
-    let mut ordinary = Path::new();
-    let mut selected = Path::new();
-    let mut highlight = Path::new();
-    for marker in geometry.markers() {
-        let path = if marker.selected {
-            &mut selected
-        } else if enabled && hovered(marker.index) {
-            &mut highlight
-        } else {
-            &mut ordinary
-        };
-        path.circle(marker.center.x, marker.center.y, marker.diameter * 0.5);
-    }
-    for (path, tint) in [
-        (
-            ordinary,
-            if enabled {
-                node.color("color").unwrap_or(theme.role(Role::Border))
-            } else {
-                theme.disabled
-            },
-        ),
-        (
-            selected,
-            if enabled {
-                node.color("current-color").unwrap_or(theme.button)
-            } else {
-                theme.disabled_text
-            },
-        ),
-        (highlight, theme.text),
-    ] {
-        if !path.is_empty() {
-            canvas.fill_path(&path, &Paint::color(color(tint)));
-        }
-    }
-}
-
 pub(crate) fn tumbler_background(
     canvas: &mut Canvas<WGPURenderer>,
     theme: Palette,
@@ -339,50 +275,6 @@ pub(crate) fn tumbler_row(
     );
     let size = picker_label_size(text, node, bounds, &row.label, 0.64);
     draw_picker_label(canvas, text, node, bounds, &row.label, tint, size)
-}
-
-pub(crate) fn split_handle(
-    canvas: &mut Canvas<WGPURenderer>,
-    node: &Node,
-    bounds: Rect,
-    theme: Palette,
-    enabled: bool,
-    highlighted: bool,
-) {
-    fill(
-        canvas,
-        bounds,
-        0.0,
-        if highlighted && enabled {
-            theme.role(Role::HoverSurface)
-        } else {
-            theme.role(Role::InsetSurface)
-        },
-    );
-    let tint = node.color("color").unwrap_or_else(|| {
-        if highlighted && enabled {
-            theme.focus
-        } else {
-            theme.role(Role::Divider)
-        }
-    });
-    let width = bounds.width.min(2.0);
-    let height = bounds.height.min(2.0);
-    let strip = match node.orientation() {
-        Orientation::Horizontal => Rect::new(
-            bounds.x + (bounds.width - width) * 0.5,
-            bounds.y,
-            width,
-            bounds.height,
-        ),
-        Orientation::Vertical => Rect::new(
-            bounds.x,
-            bounds.y + (bounds.height - height) * 0.5,
-            bounds.width,
-            height,
-        ),
-    };
-    fill(canvas, strip, 0.0, tint);
 }
 
 pub(crate) fn menu_header(

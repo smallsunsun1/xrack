@@ -47,6 +47,11 @@ pub fn custom_item_context<'a>(node: &'a Node, layout: &LayoutNode) -> CustomIte
 }
 
 impl Item for Native {
+    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+        use super::visual::Content;
+        cx.content(Content::Native)
+    }
+
     fn size_policy(&self, _node: &Node) -> SizePolicy {
         SizePolicy::INTRINSIC
     }
@@ -157,7 +162,7 @@ impl Item for Native {
         }
     }
 
-    fn paint(&self, _node: &Node) -> ItemPaint {
+    fn paint_role(&self, _node: &Node) -> ItemPaint {
         ItemPaint::CustomItem
     }
 }

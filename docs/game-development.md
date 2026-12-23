@@ -6,6 +6,7 @@ Choose the smallest working game for the behavior you want to build.
 
 | Development task | Runnable starting point | API or workflow |
 | --- | --- | --- |
+| Build an independent Cargo game with Rust plugins | [Orbit](../templates/cargo-game/lib.rs.in) | [Studio, scene editing, resource keys and packaging](cargo-game.md) |
 | Ship a project-owned HUD with local players and saved progress | [Field kit](../templates/field-kit/README.md) | [Game sessions](game-sessions.md), scene travel, inventory, input profiles, script traces and native player kits |
 | Build movement and interactions in Studio | [Automatic gate](../examples/game-editor/samples/gate.xr), [jumping](../examples/game-editor/samples/character.xr), [side view](../examples/game-editor/samples/platform.xr) | [Choose a controller](#choose-a-controller), [detect contact](#collisions-and-sensors), [time a hit](#frame-timing-and-markers) |
 | Build a new grid game with 2D and 3D views | [Switchyard](../templates/switchyard/README.md) | [VS Code project creation](editor.md#start-a-2d3d-game-project), stage grid, markers, checkpoints |

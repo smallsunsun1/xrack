@@ -25,6 +25,8 @@ export component ProjectHub inherits Rectangle {
     in-out property <string> game-folder;
     in-out property <string> history-query;
     private property <length> history-top <- Model.count(root.project-examples)>0 ? 293px : 165px;
+    in property <bool> allow-cargo;
+    signal cargo-projects();
     signal open-project();
     signal open-scene();
     signal create(template:string,source:bool);
@@ -63,6 +65,7 @@ export component ProjectHub inherits Rectangle {
             hub-zh := LanguageChoice {x:106px;y:4px;width:98px;label <- @tr("language-chinese");selected <- root.ui-language=="zh-CN";choose=>{root.locale-picked.emit("zh-CN");}}
         }
         Text {x:283px;y:23px;text <- @tr("hub-title");font-size:23px;color:#edf5ff;font-weight:690;}
+        cargo-hub := Tool {visible <- root.allow-cargo;x:685px;y:23px;width:194px;title <- @tr("cargo-projects");run=>{root.cargo-projects.emit();}}
         hub-close := Tool {x:891px;y:23px;width:38px;title:"×";description <- @tr("close");run=>{root.game-folder="";root.hub=false;}}
         Rectangle {x:283px;y:78px;width:645px;height:63px;border-radius:7px;background <- root.recoverable ? #453726 : #203347;
             Text {x:15px;y:9px;width:380px;max-lines:1;overflow <- elide;font-size:15px;font-weight:640;color:#eff6fc;

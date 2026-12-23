@@ -8,6 +8,25 @@ pub(super) struct Slider {
 }
 
 impl Item for Slider {
+    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+        use super::visual::Content;
+        if self.interval {
+            let preview = cx
+                .enabled
+                .then(|| cx.input.interval_preview(cx.node, cx.path))
+                .flatten();
+            return cx.content(Content::Interval { preview });
+        }
+        let active = cx.input.pressed.as_ref().is_some_and(|t| t.path == cx.path)
+            || cx.input.is_scene_control_pressed(cx.path);
+        let preview = if cx.enabled && !cx.node.boolean("live", true) {
+            cx.input.slider_preview(cx.path)
+        } else {
+            None
+        };
+        cx.focus_ring(Content::Slider { active, preview })
+    }
+
     fn size_policy(&self, _node: &xrack_runtime::Node) -> super::SizePolicy {
         super::SizePolicy::INTRINSIC_HEIGHT
     }
@@ -64,7 +83,7 @@ impl Item for Slider {
         )
     }
 
-    fn paint(&self, _node: &xrack_runtime::Node) -> ItemPaint {
+    fn paint_role(&self, _node: &xrack_runtime::Node) -> ItemPaint {
         if self.interval {
             ItemPaint::RangeSlider
         } else {
@@ -85,6 +104,13 @@ impl Item for Slider {
 pub(super) struct Dial;
 
 impl Item for Dial {
+    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+        use super::visual::Content;
+        cx.content(Content::Dial {
+            active: cx.input.is_focused(cx.path) || cx.input.is_pressed(cx.path),
+        })
+    }
+
     fn size_policy(&self, _node: &xrack_runtime::Node) -> super::SizePolicy {
         super::SizePolicy::INTRINSIC_HEIGHT
     }
@@ -101,7 +127,7 @@ impl Item for Dial {
         cx.intrinsic(Size::new(96.0, 96.0))
     }
 
-    fn paint(&self, _node: &xrack_runtime::Node) -> ItemPaint {
+    fn paint_role(&self, _node: &xrack_runtime::Node) -> ItemPaint {
         ItemPaint::Dial
     }
 
@@ -120,6 +146,11 @@ impl Item for Dial {
 pub(super) struct ColorPlane;
 
 impl Item for ColorPlane {
+    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+        use super::visual::Content;
+        cx.focus_ring(Content::ColorPlane)
+    }
+
     fn reserves_pointer_drag(&self, _node: &xrack_runtime::Node) -> bool {
         true
     }
@@ -128,7 +159,7 @@ impl Item for ColorPlane {
         true
     }
 
-    fn paint(&self, _node: &xrack_runtime::Node) -> ItemPaint {
+    fn paint_role(&self, _node: &xrack_runtime::Node) -> ItemPaint {
         ItemPaint::ColorPlane
     }
 

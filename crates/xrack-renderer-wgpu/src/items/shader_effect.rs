@@ -1,6 +1,6 @@
-use super::primitive::{GpuPaintContext, register_shader_source};
+use super::primitive::register_shader_source;
 use crate::PaintRegistration;
-use std::{borrow::Cow, collections::VecDeque, rc::Rc};
+use std::{borrow::Cow, collections::VecDeque, sync::Arc};
 use wgpu::util::DeviceExt;
 use xrack_assets::shader2d::{self, texture_binding, uniform_binding};
 use xrack_painter::renderer::programs::DevicePrograms as _;
@@ -29,7 +29,7 @@ pub(crate) struct ShaderEffects {
 struct CachedProgram {
     source: String,
     textures: usize,
-    result: Result<Rc<ShaderProgram>, String>,
+    result: Result<Arc<ShaderProgram>, String>,
 }
 
 impl ShaderEffects {
@@ -38,7 +38,7 @@ impl ShaderEffects {
         device: &wgpu::Device,
         source: &str,
         textures: usize,
-    ) -> Result<Rc<ShaderProgram>, String> {
+    ) -> Result<Arc<ShaderProgram>, String> {
         if let Some(index) = self
             .programs
             .iter()
@@ -49,7 +49,7 @@ impl ShaderEffects {
             self.programs.push_back(entry);
             return result;
         }
-        let program = ShaderProgram::new(device, source, textures).map(Rc::new);
+        let program = ShaderProgram::new(device, source, textures).map(Arc::new);
         if source.len() > xrack_assets::shader2d::MAX_SOURCE_BYTES {
             return program;
         }
@@ -211,42 +211,56 @@ impl ShaderProgram {
         })
     }
 
-    pub(super) fn paint(
-        &self,
-        ctx: GpuPaintContext<'_>,
-        inputs: &[Option<wgpu::TextureView>],
+    /// Validate application values before handing off any device work.
+    pub(super) fn prepare(
+        self: &Arc<Self>,
+        target: wgpu::TextureView,
+        params: [f32; 4],
+        inputs: Vec<Option<wgpu::TextureView>>,
         uniforms: Option<&RecordValue>,
-    ) -> Result<(), String> {
-        let params = [
-            ctx.size[0] as f32,
-            ctx.size[1] as f32,
-            ctx.paint.scale,
-            ctx.paint.revision as f32,
-        ]
-        .map(f32::to_ne_bytes);
-        let buffer = ctx
-            .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("XRack shader parameters"),
-                contents: params.as_flattened(),
-                usage: wgpu::BufferUsages::UNIFORM,
-            });
-        let uniform_buffer = if self.uniforms.is_empty() {
+    ) -> Result<ShaderDraw, String> {
+        let words = pack_uniforms(&self.uniforms, uniforms, display_rgba, true)?;
+        Ok(ShaderDraw {
+            program: self.clone(),
+            target,
+            params,
+            inputs,
+            words,
+        })
+    }
+}
+
+pub(crate) struct ShaderDraw {
+    program: Arc<ShaderProgram>,
+    target: wgpu::TextureView,
+    params: [f32; 4],
+    inputs: Vec<Option<wgpu::TextureView>>,
+    words: Vec<[u32; 4]>,
+}
+impl ShaderDraw {
+    pub(crate) fn encode(self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder) {
+        let program = &self.program;
+        let params = self.params.map(f32::to_ne_bytes);
+        let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("XRack shader parameters"),
+            contents: params.as_flattened(),
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
+        let uniform_buffer = if self.words.is_empty() {
             None
         } else {
-            let words = pack_uniforms(&self.uniforms, uniforms, display_rgba, true)?;
-            let bytes: Vec<_> = words
+            let bytes: Vec<_> = self
+                .words
                 .into_iter()
                 .flatten()
                 .flat_map(u32::to_ne_bytes)
                 .collect();
             Some(
-                ctx.device
-                    .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                        label: Some("XRack named effect uniforms"),
-                        contents: &bytes,
-                        usage: wgpu::BufferUsages::UNIFORM,
-                    }),
+                device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("XRack named effect uniforms"),
+                    contents: &bytes,
+                    usage: wgpu::BufferUsages::UNIFORM,
+                }),
             )
         };
         let mut entries = vec![
@@ -256,14 +270,15 @@ impl ShaderProgram {
             },
             wgpu::BindGroupEntry {
                 binding: 2,
-                resource: wgpu::BindingResource::Sampler(&self.sampler),
+                resource: wgpu::BindingResource::Sampler(&program.sampler),
             },
         ];
-        entries.extend((0..self.textures).map(|index| {
-            let view = inputs
+        entries.extend((0..program.textures).map(|index| {
+            let view = self
+                .inputs
                 .get(index)
                 .and_then(Option::as_ref)
-                .unwrap_or(&self.empty);
+                .unwrap_or(&program.empty);
             wgpu::BindGroupEntry {
                 binding: texture_binding(index),
                 resource: wgpu::BindingResource::TextureView(view),
@@ -271,21 +286,21 @@ impl ShaderProgram {
         }));
         if let Some(uniform_buffer) = &uniform_buffer {
             entries.push(wgpu::BindGroupEntry {
-                binding: uniform_binding(self.textures),
+                binding: uniform_binding(program.textures),
                 resource: uniform_buffer.as_entire_binding(),
             });
         }
-        let group = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("XRack shader resources"),
-            layout: &self.layout,
+            layout: &program.layout,
             entries: &entries,
         });
         let mut pass = xrack_painter::renderer::timing::render(
-            ctx.encoder,
+            encoder,
             &wgpu::RenderPassDescriptor {
                 label: Some("XRack 2D shader effect"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: ctx.target,
+                    view: &self.target,
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
@@ -296,10 +311,9 @@ impl ShaderProgram {
                 ..Default::default()
             },
         );
-        pass.set_pipeline(&self.pipeline);
+        pass.set_pipeline(&program.pipeline);
         pass.set_bind_group(0, &group, &[]);
         pass.draw(0..3, 0..1);
-        Ok(())
     }
 }
 

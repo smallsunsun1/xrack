@@ -68,7 +68,7 @@ use xrack_ecs::{FieldEdit, Fields, ListEdit, Registry};
 mod preferences;
 pub use preferences::{
     configure_desktop_language, configure_language, configure_project_history, desktop_language,
-    remember_desktop_language,
+    remember_desktop_language, settings_directory,
 };
 mod balance;
 pub use balance::{apply_balance_sheet, balance_sheet};

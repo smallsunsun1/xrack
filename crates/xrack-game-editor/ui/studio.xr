@@ -3621,6 +3621,8 @@ export component Studio inherits Window {
                 hub-result <-> root.hub-result;
                 game-folder <-> root.game-folder;
                 history-query <-> root.history-query;
+                allow-cargo <- root.can-connect-host;
+                cargo-projects => {root.launch-document.emit("cargo-hub","");}
                 open-project => {open-folder.open();}
                 open-scene => {open-map.open();}
                 create(template,source) => {root.source-template=source;root.template-name=template;create-folder.open();}

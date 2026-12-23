@@ -3,12 +3,13 @@ export component OrbitView inherits Window {
     height: 720px;
     title: "Orbit";
     background: #0b1324;
+    in property <int> step-rate: 20;
     in property <int> angle;
     in property <int> frame;
     in property <bool> playing;
     callback advance();
     clock := GameClock {
-        steps-per-second: 20;
+        steps-per-second <- root.step-rate;
         running <- root.playing;
         step(delta, elapsed, tick) => { root.advance(); }
     }

@@ -645,6 +645,10 @@ impl<T: Clone + PartialEq> History<T> {
     pub fn cursor(&self) -> u64 {
         self.points[self.undo.len()].id
     }
+    /// The authoritative source changed without replacing local undo history.
+    pub fn invalidate_saved_revision(&mut self) {
+        self.saved_id = None;
+    }
     pub fn saved_cursor(&self) -> Option<u64> {
         self.saved_id
     }
@@ -992,6 +996,18 @@ impl WorldMap {
         local: &Self,
         other: &Self,
         registry: &xrack_ecs::Registry,
+        choose: impl FnMut(EditConflict) -> io::Result<EditChoice>,
+    ) -> io::Result<Self> {
+        let merged = self.merge_candidate(local, other, choose)?;
+        merged.instantiate_world(registry)?;
+        Ok(merged)
+    }
+    /// Produce a structurally valid proposal for a remote authoring host.
+    /// The owner of the component registry must instantiate it before use.
+    pub fn merge_candidate(
+        &self,
+        local: &Self,
+        other: &Self,
         mut choose: impl FnMut(EditConflict) -> io::Result<EditChoice>,
     ) -> io::Result<Self> {
         for map in [self, local, other] {
@@ -1297,7 +1313,6 @@ impl WorldMap {
         }
         merged.sync_anchors()?;
         merged.validate()?;
-        merged.instantiate_world(registry)?;
         Ok(merged)
     }
 }

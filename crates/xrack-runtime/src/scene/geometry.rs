@@ -921,6 +921,7 @@ impl GeometryHandle {
         if let Some(state) = self.0.custom_item.get() {
             state.mounted.set(false);
             state.placement.set(Default::default());
+            state.instances.paint.release();
         }
     }
 

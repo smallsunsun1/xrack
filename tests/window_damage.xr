@@ -189,3 +189,62 @@ export component CanvasDamageDemo inherits Window {
 
     drawing := Canvas { canvas-width: 100px; canvas-height: 50px; }
 }
+
+export component PaintListBench inherits Window {
+    in property <bool> labels: false;
+    width <- 512px; height <- 288px; background <- #ffffff;
+    records := ListView {
+        width <- 512px; height <- 288px;
+        row-height <- 24px;
+        vertical-scroll-bar-policy <- always-off;
+        for value[index] in 1000 : Rectangle {
+            background <- index % 2 == 0 ? #263750 : #304565;
+            if root.labels : Text {
+                x <- 8px; y <- 2px;
+                color <- #ffffff; font-size <- 14px;
+                text <- "History " + index;
+            }
+        }
+    }
+}
+
+// The native path includes scheduling, drawable acquisition and presentation.
+export component PaintScrollWindow inherits Window {
+    title <- "XRack · List rendering probe";
+    in property <bool> resize-probe: false;
+    property <bool> expanded: false;
+    width <- root.expanded ? 640px : 512px;
+    height <- 288px; background <- #ffffff;
+    records := ListView {
+        width <- root.expanded ? 640px : 512px; height <- 288px;
+        row-height <- 24px;
+        vertical-scroll-bar-policy <- always-off;
+        for value[index] in 1000 : Rectangle {
+            background <- index % 2 == 0 ? #263750 : #304565;
+            Text {
+                x <- 8px; y <- 2px;
+                color <- #ffffff; font-size <- 14px;
+                text <- "History " + index;
+            }
+        }
+    }
+    in property <bool> input-probe: false;
+    property <int> clicks: 0;
+    if root.input-probe : TouchArea {
+        width <- 512px; height <- 288px;
+        clicked => {
+            root.clicks += 1;
+            records.position-view-at-index(root.clicks, beginning);
+            if root.clicks >= 65 { root.close(); }
+        }
+    }
+    clock := FrameAnimation {
+        running <- !root.input-probe;
+        triggered(delta, seconds, frame) => {
+            if root.resize-probe && frame == 40 { root.expanded = true; }
+            if root.resize-probe && frame == 100 { root.expanded = false; }
+            records.position-view-at-index(frame, beginning);
+            if frame >= 160 { root.close(); }
+        }
+    }
+}

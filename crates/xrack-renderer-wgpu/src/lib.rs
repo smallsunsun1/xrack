@@ -17,6 +17,8 @@ mod game_budget;
 #[cfg(not(target_arch = "wasm32"))]
 pub use game_budget::{GameGpuBudget, GameGpuUsage};
 pub use scene3d::capabilities::{SceneCapabilities, SceneRequirements};
+#[cfg(not(target_family = "wasm"))]
+pub use xrack_painter::renderer::CanvasWork;
 pub use xrack_painter::renderer::programs::PipelineActivity;
 mod image;
 mod items;
@@ -73,6 +75,8 @@ pub use display_list::DisplayBatchStats;
 use display_list::DisplayList;
 #[doc(hidden)]
 pub use entry::{PointerCaret, TouchSelectionDrag, TouchSelectionHandle};
+/// The wgpu version used by Renderer and EmbeddedView texture handles.
+pub use wgpu;
 /// Low-level drawing and text types used by the renderer.
 pub use xrack_painter as painter;
 pub use xrack_painter::renderer::graph as render_graph;
@@ -82,6 +86,7 @@ pub use items::canvas_images::{
     CanvasImageRegistration, CanvasImageRequest, register_canvas_image_provider,
 };
 pub use items::canvas_tiles::CanvasTileStats;
+pub use items::custom_item::PaintNodeStats;
 use primitive::Primitive;
 pub use primitive::{
     Geometry, GpuPaintContext, GpuPassContext, PaintContext, PaintRegistration, register_geometry,
@@ -117,8 +122,8 @@ use xrack_painter::{
 use xrack_runtime::ItemKind;
 use xrack_runtime::{
     Brush, Color as UiColor, ColorScheme, Component, GradientStop, Node, Orientation,
-    StandardButtonKind, Value, button_text, combo_editable, group_index, is_window_overlay,
-    spin_editable, spin_text, text_input_value,
+    StandardButtonKind, Value, button_text, group_index, is_window_overlay, spin_editable,
+    spin_text, text_input_value,
 };
 
 #[derive(Clone, Copy)]
@@ -436,6 +441,15 @@ pub struct Renderer {
     rectangle_batches: rectangle::RectangleBatches,
     surface_paths: rectangle::SurfacePaths,
     geometry_cache: retained_geometry::GeometryCache,
+    paint_node_stats: PaintNodeStats,
+    #[cfg(not(target_family = "wasm"))]
+    window_handoff: bool,
+    #[cfg(not(target_family = "wasm"))]
+    window_commands: Option<Box<frame::window_job::WindowJob>>,
+    window_passes: Vec<frame::composition::Pass>,
+    #[cfg(not(target_family = "wasm"))]
+    window_transfer: Option<window_damage::WindowTransfer>,
+    builtin_nodes: xrack_layout::item::ItemPaintCache,
     glyph_masks: glyph_masks::GlyphMasks,
     label_batch_scratch: label_glyphs::BatchScratch,
     render_scene: xrack_runtime::SceneIndex,
@@ -463,6 +477,7 @@ pub struct Renderer {
     effect_mount: Option<xrack_runtime::RowKey>,
     display_batching: bool,
     display_batch_stats: DisplayBatchStats,
+    row_paint: display_list::RowPaintCache,
     custom_encoder: Option<wgpu::CommandEncoder>,
     shader_effects: shader_effect::ShaderEffects,
     overlap_viewports: bool,
@@ -833,11 +848,19 @@ impl Renderer {
         let overlap_viewports = backend == wgpu::Backend::Metal;
         #[cfg(not(target_arch = "wasm32"))]
         let compilation = compilation::Scheduler::for_device(&device, programs.active());
-        let canvas = Canvas::new_with_text_context(
-            canvas_renderer(&instance, &device, &queue, backend),
-            text.context().clone(),
-        )
-        .map_err(|e| e.to_string())?;
+        let painter = canvas_renderer(&instance, &device, &queue, backend);
+        #[cfg(not(target_family = "wasm"))]
+        let painter = {
+            let mut painter = painter;
+            if std::env::var_os("XRACK_RENDER_THREAD").is_some_and(|s| s == "1") {
+                painter
+                    .set_render_thread(true)
+                    .map_err(|e| format!("render thread: {e}"))?;
+            }
+            painter
+        };
+        let canvas = Canvas::new_with_text_context(painter, text.context().clone())
+            .map_err(|e| e.to_string())?;
         Ok(Self {
             instance,
             adapter,
@@ -875,6 +898,15 @@ impl Renderer {
             cached_layer_compositing: true,
             rectangle_batches: Default::default(),
             surface_paths: Default::default(),
+            paint_node_stats: Default::default(),
+            #[cfg(not(target_family = "wasm"))]
+            window_handoff: false,
+            #[cfg(not(target_family = "wasm"))]
+            window_commands: None,
+            window_passes: Vec::new(),
+            #[cfg(not(target_family = "wasm"))]
+            window_transfer: None,
+            builtin_nodes: Default::default(),
             geometry_cache: retained_geometry::GeometryCache::new(
                 std::env::var_os("XRACK_RETAINED_GEOMETRY").is_some_and(|value| value == "1"),
             ),
@@ -903,6 +935,7 @@ impl Renderer {
             effect_mount: None,
             display_batching: true,
             display_batch_stats: DisplayBatchStats::default(),
+            row_paint: Default::default(),
             custom_encoder: None,
             shader_effects: Default::default(),
             overlap_viewports,
@@ -977,7 +1010,10 @@ impl Renderer {
         Self::trim_shared_image_cache();
         self.glyph_masks.discard_texture(&mut self.canvas);
         self.geometry_cache.trim();
+        self.canvas.renderer_mut().trim_text_vertices();
+        self.builtin_nodes = Default::default();
         self.row_layouts = Default::default();
+        self.row_paint = Default::default();
         self.scene3d.transient_textures = Default::default();
         self.window_damage.trim();
         self.offscreen_alias = None;
@@ -1083,6 +1119,105 @@ impl Renderer {
     #[doc(hidden)]
     pub fn styled_text_reused_fragments(&self) -> u64 {
         self.text.styled_text_reused_fragments()
+    }
+
+    /// Native pass encoding runs on a bounded worker. The caller retains
+    /// ownership of scene state, queue submission and surface presentation.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn set_render_thread(&mut self, enabled: bool) -> std::io::Result<()> {
+        self.canvas.renderer_mut().set_render_thread(enabled)?;
+        self.sync_capture_worker();
+        self.rectangle_batches.sync_worker(self.canvas.renderer());
+        Ok(())
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    pub fn threaded_passes(&self) -> u64 {
+        self.canvas.renderer().threaded_passes()
+    }
+
+    /// Number of glyph, mask and image quads expanded on the render thread.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn threaded_quads(&self) -> u64 {
+        self.canvas.renderer().threaded_quads()
+    }
+
+    /// Immutable GPU vertex buffer hits and bytes of uploads avoided.
+    pub fn retained_text_vertices(&self) -> (u64, u64) {
+        self.canvas.renderer().retained_text_vertices()
+    }
+
+    /// Desktop window hosts hold the drawable until the queued presentation
+    /// finishes. A snapshot or a renderer used directly keeps synchronous submit.
+    #[cfg(not(target_family = "wasm"))]
+    #[doc(hidden)]
+    pub fn supports_window_handoff(&self) -> bool {
+        !cfg!(xrg_experiment)
+            && self.canvas.renderer().has_render_thread()
+            && self.canvas.renderer().submission_slicing().is_none()
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[doc(hidden)]
+    pub fn arm_window_handoff(&mut self) {
+        self.window_handoff = self.supports_window_handoff();
+    }
+
+    /// The UI thread must fence this submission before acquiring the next
+    /// drawable or modifying device resources. Queue writes from this frame
+    /// precede the single ordered batch, including transfers and readbacks.
+    #[cfg(not(target_family = "wasm"))]
+    #[doc(hidden)]
+    pub fn dispatch_window(
+        &mut self,
+        present: impl FnOnce(std::time::Instant, std::time::Instant) + Send + 'static,
+    ) {
+        self.dispatch_profiled_window(move |start, end, _, _| present(start, end));
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[doc(hidden)]
+    pub fn dispatch_profiled_window(
+        &mut self,
+        present: impl FnOnce(std::time::Instant, std::time::Instant, CanvasWork, PipelineActivity)
+        + Send
+        + 'static,
+    ) {
+        self.window_handoff = false;
+        let commands = self.window_commands.take();
+        let transfer = self.window_transfer.take();
+        let queue = self.queue.clone();
+        let device = self.device.clone();
+        self.canvas.renderer().enqueue_window(move |backend| {
+            let started = std::time::Instant::now();
+            let before = PipelineActivity::current();
+            if let Some(job) = commands {
+                job.submit(backend, &device, &queue, transfer);
+            } else if let Some(transfer) = transfer {
+                render_graph::Submission::one(
+                    &queue,
+                    render_graph::Stage::Transfer,
+                    Some(transfer.encode(&device, &queue)),
+                );
+            }
+            present(
+                started,
+                std::time::Instant::now(),
+                backend.take_work(),
+                PipelineActivity::current().since(before),
+            );
+        });
+    }
+
+    fn detach_composition(&self) -> bool {
+        #[cfg(not(target_family = "wasm"))]
+        {
+            self.window_handoff && !self.allow_offscreen_alias && !self.using_capture_canvas()
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            false
+        }
     }
 
     /// Reuse device vertex buffers for compatible opaque rectangle batches.
@@ -1653,6 +1788,13 @@ impl Renderer {
         self.needs_redraw |= self.scene_texture_sizes.finish_frame(result.is_ok());
         self.inline_target = None;
         if result.is_err() {
+            self.window_passes.clear();
+            #[cfg(not(target_family = "wasm"))]
+            {
+                self.window_handoff = false;
+                self.window_transfer = None;
+                self.window_commands = None;
+            }
             self.viewport_gpu_timing.start_frame(None);
             self.custom_encoder = None;
             self.scene3d.discard_recorded_passes();
@@ -1665,6 +1807,13 @@ impl Renderer {
             }
             self.canvas_font_context = Rc::new(());
         }
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(job) = self.window_commands.as_mut() {
+            job.retire = self.scene3d.transient_textures.take_retirement();
+        } else {
+            self.scene3d.transient_textures.finish_frame(&self.queue);
+        }
+        #[cfg(target_family = "wasm")]
         self.scene3d.transient_textures.finish_frame(&self.queue);
         if let Some(t) = &mut self.scene3d.triangle_calibration {
             t.end(result.is_ok());
@@ -1750,10 +1899,12 @@ impl Renderer {
             self.scene_item_textures.clear();
         }
         self.spatial_snapshots.begin_frame(canvas_changed);
+        self.builtin_nodes.begin_frame();
         self.glyph_masks.begin_frame();
         self.vector_paths.begin_frame();
         self.rectangle_batches.begin_frame(canvas_changed);
         self.geometry_cache.begin_frame();
+        self.row_paint.begin_frame();
         if self.geometry_cache.enabled || self.inspect_scene {
             self.scene_changes = self.render_scene.synchronize(scene, self.scene_generation);
         }
@@ -2091,6 +2242,16 @@ impl Renderer {
         self.viewport_gpu_timing
             .finish_scene(&self.device, &mut self.custom_encoder);
         self.scene3d.stats.viewport_frame_aliases += u64::from(self.offscreen_alias.is_some());
+        #[cfg(not(target_family = "wasm"))]
+        if std::mem::take(&mut self.window_handoff)
+            && !self.allow_offscreen_alias
+            && !self.using_capture_canvas()
+        {
+            self.capture_window_job(target, transfer);
+        } else {
+            self.submit_canvas_with_transfer(target, transfer);
+        }
+        #[cfg(target_family = "wasm")]
         self.submit_canvas_with_transfer(target, transfer);
         #[cfg(not(target_arch = "wasm32"))]
         if self.viewport_submitted_early {
@@ -2119,6 +2280,12 @@ impl Renderer {
 
     fn create_auxiliary_canvas(&self) -> Result<Canvas<WGPURenderer>, xrack_painter::ErrorKind> {
         let renderer = canvas_renderer(&self.instance, &self.device, &self.queue, self.backend);
+        #[cfg(not(target_family = "wasm"))]
+        let renderer = {
+            let mut aux = renderer;
+            aux.share_render_thread(self.canvas.renderer());
+            aux
+        };
         Canvas::new_with_text_context(renderer, self.text.context().clone())
     }
 
@@ -2677,1054 +2844,6 @@ impl Renderer {
         self.paint_element_prefix(node, layout, path, frame, in_layout, usize::MAX)
     }
 
-    fn paint_element_prefix(
-        &mut self,
-        node: &Node,
-        layout: &LayoutNode,
-        path: &mut Vec<usize>,
-        frame: PaintFrame<'_>,
-        in_layout: bool,
-        child_limit: usize,
-    ) -> Result<(), String> {
-        let item = ItemRef { node, layout };
-        let paint = item.paint();
-        let content = layout.clip.intersect(layout.bounds);
-        if layout.allows_overflow() {
-            self.paint_group(content, 1.0, |renderer| {
-                renderer.paint_surface(item, paint, path, frame, in_layout)
-            })?;
-        } else if let Some(damage) = frame.damage
-            && window_damage::can_clip_surface(node, layout, frame)
-        {
-            // Large opaque surfaces no longer expand the damage plan.
-            // Keep each fill's original geometry and restrict its writes.
-            for rect in damage.regions.rectangles() {
-                let clip = rect.as_rect().scaled(1.0 / frame.scale).intersect(content);
-                if clip.width <= 0.0 || clip.height <= 0.0 {
-                    continue;
-                }
-                self.canvas.save();
-                self.canvas
-                    .intersect_scissor(clip.x, clip.y, clip.width, clip.height);
-                let result = self.paint_surface(item, paint, path, frame, in_layout);
-                self.canvas.restore();
-                result?;
-            }
-        } else {
-            self.paint_surface(item, paint, path, frame, in_layout)?;
-        }
-        if matches!(paint, ItemPaint::Menu) {
-            return Ok(());
-        }
-        let visible_viewport = layout.scroll_viewport(Orientation::Vertical);
-        let child_clip = layout.child_clip_shape().or_else(|| {
-            // Canvas composition applies its viewport clip to the whole drawing.
-            (node
-                .length(Prop::BORDER_WIDTH)
-                .is_some_and(|width| width > 0.0)
-                && node.boolean(Prop::CLIP, false)
-                && (node.properties.contains_key("canvas-content-w")
-                    || node.boolean("__canvas-content", false)
-                    || xrack_runtime::canvas_drawing_start(node).is_some()))
-            .then(|| xrack_layout::RoundedClip::content_box(node, layout.bounds))
-        });
-        if matches!(paint, ItemPaint::ScrollView) && visible_viewport != layout.bounds {
-            self.paint_group(visible_viewport.intersect(layout.clip), 1.0, |renderer| {
-                renderer.paint_children(node, layout, path, frame, 0..child_limit)
-            })?;
-        } else if let Some(close) = layout.tab_close
-            && matches!(paint, ItemPaint::TabButton)
-        {
-            let content =
-                xrack_layout::tab_content_rect(layout.bounds, close).intersect(layout.clip);
-            self.paint_group(content, 1.0, |renderer| {
-                renderer.paint_children(node, layout, path, frame, 0..child_limit)
-            })?;
-        } else if let Some(clip) = child_clip {
-            if let Some(slot) = node
-                .int("__canvas-replay-child")
-                .and_then(|slot| usize::try_from(slot).ok())
-            {
-                self.paint_canvas_replay_children(item, path, frame, child_limit, clip, slot)?;
-            } else {
-                self.with_child_clip(clip, |renderer| {
-                    renderer.paint_children(node, layout, path, frame, 0..child_limit)
-                })?;
-            }
-        } else {
-            self.paint_children(node, layout, path, frame, 0..child_limit)?;
-        }
-        if frame.theme.button_shapes && matches!(paint, ItemPaint::Button(_)) {
-            let bounds = layout.bounds;
-            let width = 1.5_f32.min(bounds.width.min(bounds.height) * 0.5);
-            let tint = if layout.enabled {
-                frame.theme.text
-            } else {
-                frame.theme.disabled_text
-            };
-            self.canvas.fill_path(
-                &border_path(bounds, corner_radii(node, bounds), width),
-                &Paint::color(color(tint)),
-            );
-        }
-        if frame.theme.differentiate_without_color
-            && let ItemPaint::Tabs { standalone } = paint
-            && let Some(index) = group_index(node)
-            && let Some(tab) = node.children.get(index)
-            && let Some(page) = layout.child_at(index)
-            && let Some(header) = page
-                .tab_header
-                .or_else(|| (standalone && page.visible).then_some(page.bounds))
-        {
-            let clip = header.intersect(content);
-            self.paint_group(clip, tab.opacity(), |renderer| {
-                controls::tab_selection_mark(
-                    &mut renderer.canvas,
-                    header,
-                    frame.theme,
-                    page.enabled,
-                );
-                Ok(())
-            })?;
-        }
-        for header in layout.list_section_headers() {
-            let clip = content.intersect(header.bounds);
-            if clip.width > 0.0 && clip.height > 0.0 {
-                self.paint_group(clip, 1.0, |renderer| {
-                    if let Some((visual, item)) = header.content() {
-                        renderer.paint(
-                            visual,
-                            item,
-                            &mut Vec::new(),
-                            PaintFrame {
-                                input: &Interaction::default(),
-                                transitions: None,
-                                ..frame
-                            },
-                            false,
-                        )
-                    } else {
-                        controls::list_section_header(
-                            &mut renderer.canvas,
-                            &renderer.text,
-                            frame.theme,
-                            node,
-                            header,
-                            layout.layout_direction,
-                        )
-                    }
-                })?;
-            }
-        }
-        if layout
-            .table
-            .as_ref()
-            .is_some_and(|table| table.row_header.width > 0.0)
-        {
-            let hovered = frame
-                .input
-                .hovered
-                .as_ref()
-                .and_then(|target| target.path.strip_prefix(path.as_slice()))
-                .and_then(|rest| match rest {
-                    [slot] => Some(*slot),
-                    _ => None,
-                });
-            let resize = frame.input.table_resize_row(path);
-            let moving = frame.input.table_row_move_source(path, node);
-            controls::table_row_headers(
-                &mut self.canvas,
-                &self.text,
-                frame.theme,
-                node,
-                layout,
-                |slot, key| {
-                    (
-                        hovered == Some(slot) || moving.is_some() && moving == key,
-                        resize.is_some() && resize == key,
-                    )
-                },
-            )?;
-        }
-        if layout.allows_overflow() {
-            self.paint_group(content, 1.0, |renderer| {
-                renderer.paint_chrome(node, layout, paint, path, frame)
-            })
-        } else {
-            self.paint_chrome(node, layout, paint, path, frame)
-        }
-    }
-
-    fn paint_surface(
-        &mut self,
-        item: ItemRef<'_, '_>,
-        item_paint: ItemPaint,
-        path: &mut Vec<usize>,
-        frame: PaintFrame<'_>,
-        in_layout: bool,
-    ) -> Result<(), String> {
-        let PaintFrame {
-            input,
-            scale,
-            indicator_phase,
-            theme,
-            ..
-        } = frame;
-        let ItemRef { node, layout } = item;
-        let bounds = layout.bounds;
-        if matches!(item_paint, ItemPaint::ToolSeparator) {
-            let padding = node.length(Prop::PADDING).unwrap_or(6.0).max(0.0);
-            let stroke = node.length(Prop::STROKE_WIDTH).unwrap_or(1.0).max(0.0);
-            let line = match node.orientation() {
-                Orientation::Horizontal => {
-                    let padding = padding.min(bounds.width * 0.5);
-                    let stroke = stroke.min(bounds.height);
-                    Rect::new(
-                        bounds.x + padding,
-                        bounds.y + (bounds.height - stroke) * 0.5,
-                        bounds.width - 2.0 * padding,
-                        stroke,
-                    )
-                }
-                Orientation::Vertical => {
-                    let padding = padding.min(bounds.height * 0.5);
-                    let stroke = stroke.min(bounds.width);
-                    Rect::new(
-                        bounds.x + (bounds.width - stroke) * 0.5,
-                        bounds.y + padding,
-                        stroke,
-                        bounds.height - 2.0 * padding,
-                    )
-                }
-            };
-            if line.width > 0.0 && line.height > 0.0 {
-                let foreground = node.color(Prop::COLOR).unwrap_or_else(|| {
-                    if layout.enabled {
-                        theme.role(Role::Border)
-                    } else {
-                        theme.disabled_text
-                    }
-                });
-                let mut path = Path::new();
-                path.rect(line.x, line.y, line.width, line.height);
-                self.canvas
-                    .fill_path(&path, &Paint::color(color(foreground)));
-            }
-            return Ok(());
-        }
-        let group_header =
-            matches!(item_paint, ItemPaint::GroupHeader { .. }).then(|| layout.group_header(node));
-        if matches!(item_paint, ItemPaint::SplitHandle) {
-            if node.children.is_empty() {
-                controls::split_handle(
-                    &mut self.canvas,
-                    node,
-                    bounds,
-                    theme,
-                    layout.enabled,
-                    input.is_hovered(path) || input.is_focused(path),
-                );
-            }
-            return Ok(());
-        }
-        if matches!(item_paint, ItemPaint::Menu) {
-            return controls::menu_header(
-                &mut self.canvas,
-                &self.text,
-                theme,
-                node,
-                layout,
-                input.menu_header_open(path) || input.is_hovered(path) || input.is_focused(path),
-            );
-        }
-        let button_style = match item_paint {
-            ItemPaint::Button(style) => Some(style),
-            _ => None,
-        };
-        let is_button = button_style.is_some();
-        let item_delegate = node.is_item_delegate();
-        let is_cell = matches!(item_paint, ItemPaint::Cell { .. });
-        let editable_combo = combo_editable(node);
-        let combo_geometry = matches!(item_paint, ItemPaint::Combo).then(|| {
-            xrack_layout::ComboGeometry::for_control(node, bounds, layout.layout_direction)
-        });
-        let is_input = matches!(item_paint, ItemPaint::Entry { .. } | ItemPaint::SearchEntry)
-            || editable_combo
-            || is_cell && input.table_cell_editing(path);
-        let boxed = is_input
-            || matches!(
-                item_paint,
-                ItemPaint::SpinEntry
-                    | ItemPaint::Combo
-                    | ItemPaint::Boxed
-                    | ItemPaint::Rows
-                    | ItemPaint::TableView
-                    | ItemPaint::Pane
-                    | ItemPaint::MenuBar
-                    | ItemPaint::ControlFrame
-                    | ItemPaint::GroupHeader { .. }
-                    | ItemPaint::Calendar { framed: true }
-                    | ItemPaint::Wheel { framed: true }
-            );
-        let use_row_surface = item_delegate
-            && (!is_button
-                || !node.properties.contains_key("primary")
-                    && !node.properties.contains_key("flat"));
-        let checked = is_button
-            && (((button_style == Some(ButtonStyle::Delay)
-                || node.boolean(Prop::CHECKABLE, false))
-                && node.boolean(Prop::CHECKED, false))
-                || (item_delegate && !use_row_surface && node.boolean("highlighted", false)));
-        let hovered = (is_button || item_delegate) && input.is_hovered(path);
-        let pressed = (is_button || item_delegate)
-            && (input.is_pressed(path)
-                || node
-                    .button_press_handle()
-                    .as_ref()
-                    .is_some_and(xrack_runtime::ButtonPressHandle::is_synthetic_pressed));
-        let field = is_input || matches!(item_paint, ItemPaint::SpinEntry | ItemPaint::Combo);
-        let mut button_text_color = theme.text;
-        let background = if frame
-            .cleared_background
-            .is_some_and(|background| background.covers(node))
-        {
-            None
-        } else if use_row_surface {
-            brush_paint(node, "background", bounds, 0.0).or_else(|| {
-                let role = if node.boolean("highlighted", false) || checked {
-                    Some(Role::RowSelection)
-                } else if layout.enabled && (hovered || pressed) {
-                    Some(Role::RowHover)
-                } else {
-                    None
-                };
-                role.map(|role| Paint::color(color(theme.role(role))))
-            })
-        } else if !is_button {
-            brush_paint(node, "background", bounds, 0.0).or_else(|| {
-                let surface = if field && theme.is_light() {
-                    Role::InsetSurface
-                } else {
-                    Role::Surface
-                };
-                boxed.then(|| Paint::color(color(theme.role(surface))))
-            })
-        } else if !layout.enabled {
-            let shade = if checked { -0.2 } else { 0.0 };
-            (!node.boolean("flat", false) || checked)
-                .then(|| Paint::color(color(tint(theme.disabled, shade))))
-        } else {
-            let shade = if pressed {
-                -0.18
-            } else if hovered {
-                0.12
-            } else {
-                0.0
-            } - if checked { 0.28 } else { 0.0 };
-            brush_paint(node, "background", bounds, shade).or_else(|| {
-                let kind = node.standard_button_kind();
-                let primary = node.boolean("primary", kind.is_none());
-                let (base, foreground) = match kind {
-                    Some(StandardButtonKind::Discard) => (
-                        theme.role(Role::Danger),
-                        if theme.is_light() {
-                            UiColor(0xffffffff)
-                        } else {
-                            theme.text
-                        },
-                    ),
-                    _ if !primary => (theme.role(Role::SecondaryButton), theme.text),
-                    _ => (theme.button, theme.on_accent(theme.text)),
-                };
-                let flat = node.boolean(
-                    "flat",
-                    button_style == Some(ButtonStyle::Tool) && !node.boolean("primary", false),
-                );
-                (!flat || checked || hovered || pressed).then(|| {
-                    button_text_color = foreground;
-                    Paint::color(color(tint(base, shade)))
-                })
-            })
-        };
-        let radii = corner_radii(node, bounds);
-        // A replacement background participates in normal frame preparation
-        // and damage tracking, but paints before the label regardless of z/order.
-        let artwork = ItemKind::ControlBackground
-            .control_part()
-            .filter(|part| part.accepts(node.kind))
-            .and_then(|_| node.control_part_entry(ItemKind::ControlBackground));
-        if let Some((index, child)) = artwork {
-            if let Some(placed) = layout.child_at(index).filter(|placed| placed.visible) {
-                path.push(index);
-                let result = self.paint(child, placed, path, frame, false);
-                path.pop();
-                result?;
-            }
-        } else if let Some(background) = background {
-            if radii == [0.0; 4] {
-                rectangle::fill_surface(&mut self.canvas, bounds, radii, background);
-            } else {
-                let path = self.surface_paths.get(bounds, radii, 0.0);
-                self.canvas.fill_path(path, &background);
-            }
-        }
-        let image_scale = scale * layout.world_transform().max_scale();
-        shadow::draw_inner(&mut self.canvas, node, bounds, radii, image_scale);
-        if button_style == Some(ButtonStyle::Delay) {
-            let (fraction, pending) = input.delay_progress(path).unwrap_or((0.0, false));
-            let fraction = if checked { 1.0 } else { fraction };
-            if fraction > 0.0 && layout.enabled {
-                self.canvas.save();
-                self.canvas.intersect_scissor(
-                    bounds.x,
-                    bounds.y,
-                    bounds.width * fraction,
-                    bounds.height,
-                );
-                let mut path = Path::new();
-                append_rect(&mut path, bounds, radii);
-                let tint = node
-                    .color("progress-color")
-                    .unwrap_or(theme.role(Role::DelayProgress));
-                self.canvas.fill_path(&path, &Paint::color(color(tint)));
-                self.canvas.restore();
-            }
-            self.needs_redraw |= pending && layout.enabled;
-        }
-        if let Some(size) = layout.dialog_title_font_size() {
-            self.canvas.save();
-            self.canvas.intersect_scissor(
-                bounds.x,
-                bounds.y,
-                bounds.width,
-                layout.dialog_title_height(node),
-            );
-            let result = controls::draw_title(
-                &mut self.canvas,
-                &self.text,
-                node,
-                bounds,
-                node.color(Prop::COLOR).unwrap_or(theme.text),
-                size,
-                layout.dialog_title_lines(),
-            );
-            self.canvas.restore();
-            result?;
-        }
-        if let Some(header) =
-            group_header.filter(|header| header.width > 0.0 && header.height > 0.0)
-        {
-            self.canvas.save();
-            self.canvas
-                .intersect_scissor(header.x, header.y, header.width, header.height);
-            let result = if matches!(item_paint, ItemPaint::GroupHeader { expander: true }) {
-                controls::expander_header(&mut self.canvas, &self.text, theme, node, header, layout)
-            } else if node.group_checkable() {
-                entry::toggle(&mut self.canvas, &self.text, theme, node, header, layout)
-            } else {
-                let foreground = if layout.enabled {
-                    node.color(Prop::COLOR).unwrap_or(theme.text)
-                } else {
-                    theme.disabled_text
-                };
-                if let Some((size, lines)) = layout.group_title() {
-                    controls::draw_title(
-                        &mut self.canvas,
-                        &self.text,
-                        node,
-                        header,
-                        foreground,
-                        size,
-                        lines,
-                    )
-                } else {
-                    let size = self.text.font_size(node);
-                    self.text
-                        .fill_text(
-                            &mut self.canvas,
-                            header.x,
-                            header.y + ((header.height - size * 1.4) * 0.5).max(0.0),
-                            node.text(Prop::TITLE).unwrap_or(""),
-                            &self.text.paint_node(node, color(foreground), false),
-                        )
-                        .map(|_| ())
-                        .map_err(|error| format!("group title drawing failed: {error}"))
-                }
-            };
-            self.canvas.restore();
-            result?;
-        }
-        let border = node
-            .length(Prop::BORDER_WIDTH)
-            .unwrap_or(
-                if matches!(item_paint, ItemPaint::ControlFrame)
-                    || group_header.is_some()
-                    || field && theme.outlines_fields()
-                {
-                    1.0
-                } else {
-                    0.0
-                },
-            )
-            .max(0.0)
-            .min(bounds.width.min(bounds.height));
-        if border > 0.0 {
-            let path = self.surface_paths.get(bounds, radii, border);
-            let paint = brush_paint(node, "border-color", bounds, 0.0)
-                .unwrap_or_else(|| Paint::color(color(theme.role(Role::Border))));
-            self.canvas.fill_path(path, &paint);
-        }
-        if (is_button
-            || boxed
-            || is_cell
-            || matches!(
-                item_paint,
-                ItemPaint::Toggle(_)
-                    | ItemPaint::Slider
-                    | ItemPaint::ColorPlane
-                    | ItemPaint::SwipeView
-                    | ItemPaint::PageIndicator
-                    | ItemPaint::FocusScope
-            ))
-            && input.is_focused(path)
-            && layout.enabled
-        {
-            let outline = if is_cell && input.table_cell_edit_invalid(node, path) {
-                theme.role(Role::Danger)
-            } else {
-                theme.focus
-            };
-            let mut paint = Paint::color(color(outline));
-            paint.set_line_width(2.0);
-            let mut path = Path::new();
-            let focus = group_header.unwrap_or(bounds);
-            append_rect(
-                &mut path,
-                focus.inset(2.0),
-                corner_radii(node, focus).map(|r| (r - 2.0).max(0.0)),
-            );
-            self.canvas.stroke_path(&path, &paint);
-        }
-        if matches!(item_paint, ItemPaint::Media) {
-            if let (Some(key), Some(frame)) = (node.media_key(), &node.media_frame) {
-                self.images.draw_video(
-                    &mut self.canvas,
-                    key,
-                    frame,
-                    bounds,
-                    ImagePresentation::for_node(node, frame.size(), in_layout),
-                )?;
-            }
-        } else if let Some(texture) = node
-            .image_texture_input()
-            .and_then(|name| self.scene3d.item_color_texture(name))
-        {
-            let texture = self.viewport_display_texture(texture);
-            let size = [texture.width(), texture.height()];
-            let presentation = ImagePresentation::for_node(node, size, in_layout);
-            if node.boolean("__canvas-image-coverage", false) {
-                image::draw_canvas_image_coverage(&mut self.canvas, bounds, presentation);
-            } else {
-                image::draw_live_texture(
-                    &mut self.canvas,
-                    texture,
-                    bounds,
-                    presentation,
-                    image::Colorize::from_value(node.properties.get(Prop::COLORIZE)),
-                )?;
-            }
-        } else if let ItemPaint::Image { animated } = item_paint
-            && let Some(image) = node.image_asset(Prop::SOURCE)
-        {
-            let image = if animated {
-                image.frame(node.int("current-frame").unwrap_or_default().max(0) as usize)
-            } else {
-                image
-            };
-            let size = image.size();
-            let presentation = ImagePresentation::for_node(node, size, in_layout);
-            let presentation = image.sampling_region().map_or(presentation, |window| {
-                presentation.with_sampling_window(size, window)
-            });
-            if node.boolean("__canvas-image-coverage", false) {
-                image::draw_canvas_image_coverage(&mut self.canvas, bounds, presentation);
-            } else {
-                self.draw_primitive(Primitive::Image {
-                    bounds,
-                    clip: None,
-                    quad: None,
-                    asset: image,
-                    presentation,
-                    colorize: image::Colorize::from_value(node.properties.get(Prop::COLORIZE)),
-                    scale: image_scale,
-                })?;
-            }
-        } else if matches!(item_paint, ItemPaint::TileMap) {
-            self.paint_tile_map(node, layout)?;
-        } else if matches!(item_paint, ItemPaint::Vector) {
-            self.draw_primitive(Primitive::Vector {
-                node,
-                layout,
-                scale,
-            })?;
-        } else if matches!(item_paint, ItemPaint::SceneView3D) {
-            if !SCENE_3D_ENABLED {
-                return Err("SceneView3D requires the web-3d feature".into());
-            }
-            self.paint_scene3d(node, layout, path, frame)?;
-        } else if matches!(item_paint, ItemPaint::CustomRender) {
-            self.paint_custom(node, layout, path, scale)?;
-        } else if matches!(item_paint, ItemPaint::CustomItem) {
-            self.paint_native_item(node, layout, scale)?;
-        } else if matches!(item_paint, ItemPaint::ColorPlane) {
-            controls::color_plane(&mut self.canvas, node, bounds);
-        } else if matches!(item_paint, ItemPaint::ColorPreview) {
-            controls::color_preview(
-                &mut self.canvas,
-                bounds,
-                node.color(Prop::COLOR).unwrap_or_default(),
-            );
-        }
-        if matches!(item_paint, ItemPaint::RadioGroup) {
-            let tint = if layout.enabled {
-                theme.text
-            } else {
-                theme.disabled_text
-            };
-            controls::group_title(
-                &mut self.canvas,
-                &self.text,
-                node,
-                bounds,
-                tint,
-                layout.layout_direction,
-            )?;
-        } else if let ItemPaint::Tabs { standalone } = item_paint {
-            let selected = group_index(node);
-            for (index, tab, page) in layout.children_in_paint_order(node) {
-                let Some(header) = page
-                    .tab_header
-                    .or_else(|| (standalone && page.visible).then_some(page.bounds))
-                else {
-                    continue;
-                };
-                let clip = header.intersect(layout.clip).intersect(bounds);
-                if clip.width <= 0.0 || clip.height <= 0.0 {
-                    continue;
-                }
-                path.push(index);
-                let result = self.paint_group(clip, tab.opacity(), |renderer| {
-                    controls::tab(
-                        &mut renderer.canvas,
-                        &renderer.text,
-                        theme,
-                        header,
-                        tab.text(if standalone { "text" } else { "title" })
-                            .unwrap_or(""),
-                        tab,
-                        controls::TabAppearance {
-                            selected: selected == Some(index),
-                            enabled: page.enabled,
-                            focused: input.is_focused(path),
-                            close: page.tab_close,
-                            close_hovered: input.tab_close_hovered(path),
-                            direction: page.layout_direction,
-                        },
-                    )
-                });
-                path.pop();
-                result?;
-            }
-        }
-        if let (ItemPaint::Wheel { framed }, Some(wheel)) = (item_paint, &layout.tumbler) {
-            if framed || node.combo_option_renderer().is_none() {
-                controls::tumbler_background(&mut self.canvas, theme, wheel, layout.enabled);
-            }
-            let input = Interaction::default();
-            let option_frame = PaintFrame {
-                input: &input,
-                transitions: None,
-                ..frame
-            };
-            for row in &wheel.rows {
-                if let Some((content, row_layout)) = row.content() {
-                    self.paint(content, row_layout, &mut Vec::new(), option_frame, false)?;
-                } else {
-                    controls::tumbler_row(
-                        &mut self.canvas,
-                        &self.text,
-                        theme,
-                        node,
-                        row,
-                        layout.enabled,
-                    )?;
-                }
-            }
-        } else if matches!(item_paint, ItemPaint::Calendar { .. }) {
-            controls::calendar(
-                &mut self.canvas,
-                &self.text,
-                theme,
-                node,
-                &xrack_layout::CalendarGeometry::for_layout(node, layout),
-                layout.enabled,
-            )?;
-        } else if matches!(item_paint, ItemPaint::Slider) {
-            range::slider(
-                &mut self.canvas,
-                theme,
-                node,
-                layout,
-                input
-                    .pressed
-                    .as_ref()
-                    .is_some_and(|target| target.path == *path)
-                    || input.is_scene_control_pressed(path),
-                if layout.enabled && !node.boolean("live", true) {
-                    input.slider_preview(path)
-                } else {
-                    None
-                },
-            );
-        } else if matches!(item_paint, ItemPaint::Dial) {
-            range::dial(
-                &mut self.canvas,
-                theme,
-                node,
-                bounds,
-                layout.enabled,
-                input.is_focused(path) || input.is_pressed(path),
-            );
-        } else if matches!(item_paint, ItemPaint::RangeSlider) {
-            let preview = layout
-                .enabled
-                .then(|| input.interval_preview(node, path))
-                .flatten();
-            let active = Self::range_thumb_activity(path, input);
-            range::interval(&mut self.canvas, theme, node, layout, active, preview);
-        } else if matches!(item_paint, ItemPaint::PageIndicator) {
-            if let Some(geometry) = xrack_layout::PageIndicatorGeometry::with_layout_direction(
-                node,
-                bounds,
-                layout.layout_direction,
-            ) {
-                controls::page_indicator(
-                    &mut self.canvas,
-                    theme,
-                    node,
-                    &geometry,
-                    layout.enabled,
-                    |index| input.page_marker_hovered(path, index),
-                );
-            }
-        } else if let ItemPaint::Indicator(indicator) | ItemPaint::Progress(indicator) = item_paint
-            && !node.has_progress_parts()
-        {
-            let phase =
-                indicator_phase.filter(|_| layout.enabled && node.boolean("animated", true));
-            self.needs_redraw |=
-                range::indicator(&mut self.canvas, theme, node, layout, indicator, phase);
-        } else if matches!(item_paint, ItemPaint::StandardListItem) {
-            controls::row_label(
-                &mut self.canvas,
-                &self.text,
-                node,
-                Rect::new(
-                    bounds.x + 12.0,
-                    bounds.y,
-                    (bounds.width - 24.0).max(0.0),
-                    bounds.height,
-                ),
-                node.text(Prop::TEXT)
-                    .unwrap_or("")
-                    .lines()
-                    .next()
-                    .unwrap_or(""),
-                if layout.enabled {
-                    theme.text
-                } else {
-                    theme.disabled_text
-                },
-                if self.text.text_scale() > 1.0 {
-                    layout.layout_direction
-                } else {
-                    xrack_runtime::LayoutDirection::LeftToRight
-                },
-            )?;
-        } else if matches!(item_paint, ItemPaint::Toggle(_)) {
-            entry::toggle(&mut self.canvas, &self.text, theme, node, bounds, layout)?;
-        } else if !editable_combo && let Some(geometry) = combo_geometry.as_ref() {
-            controls::combo(
-                &mut self.canvas,
-                &self.text,
-                theme,
-                item,
-                geometry,
-                input.choice_is_open_for(path),
-            )?;
-        } else if is_input || is_cell || matches!(item_paint, ItemPaint::SpinEntry) {
-            let (area, value) = if let Some(geometry) = combo_geometry.as_ref() {
-                controls::combo(
-                    &mut self.canvas,
-                    &self.text,
-                    theme,
-                    item,
-                    geometry,
-                    input.choice_is_open_for(path),
-                )?;
-                (
-                    geometry.entry,
-                    std::borrow::Cow::Borrowed(text_input_value(node)),
-                )
-            } else if matches!(item_paint, ItemPaint::SearchEntry) {
-                let geometry = xrack_layout::SearchGeometry::for_layout(layout);
-                controls::search_icons(&mut self.canvas, theme, node, &geometry, layout.enabled);
-                (
-                    geometry.entry,
-                    std::borrow::Cow::Borrowed(text_input_value(node)),
-                )
-            } else if matches!(item_paint, ItemPaint::SpinEntry) {
-                let geometry = SpinGeometry::for_layout(layout, node);
-                controls::spin_buttons(
-                    &mut self.canvas,
-                    &geometry,
-                    node,
-                    theme,
-                    layout.enabled && !node.boolean("read-only", false),
-                );
-                let value = if input.is_focused(path) {
-                    input.editor_value(node)
-                } else {
-                    std::borrow::Cow::Owned(spin_text(node))
-                };
-                (geometry.text, value)
-            } else if is_cell && is_input {
-                (bounds, input.editor_value(node))
-            } else {
-                (
-                    bounds,
-                    std::borrow::Cow::Borrowed(node.text(Prop::TEXT).unwrap_or("")),
-                )
-            };
-            let editor = if is_input || spin_editable(node) {
-                input.displayed_editor(node, path)
-            } else {
-                None
-            };
-            let completion = if editable_combo && layout.enabled {
-                input.combo_completion(node, path)
-            } else {
-                None
-            };
-            let entry = entry::EntryText {
-                value: &value,
-                editor,
-                active: input.editor_active(path),
-                scroll: input.text_scroll(path),
-                direction: layout.layout_direction_override(),
-                completion: completion
-                    .as_ref()
-                    .map(|candidate| (candidate.suffix(), layout.clip)),
-            };
-            // Text editing clips to the entry, which must not clip sibling control parts.
-            self.canvas.save();
-            let drawn = if matches!(item_paint, ItemPaint::Entry { multiline: true }) {
-                entry::draw_area(
-                    &mut self.canvas,
-                    &self.text,
-                    theme,
-                    node,
-                    area,
-                    entry,
-                    layout.enabled,
-                )
-                .map(|()| false)
-            } else {
-                entry::draw(
-                    &mut self.canvas,
-                    &self.text,
-                    theme,
-                    node,
-                    area,
-                    entry,
-                    layout.enabled,
-                )
-            };
-            self.canvas.restore();
-            if drawn? {
-                self.painted_combo_completion = completion;
-            }
-        } else if matches!(item_paint, ItemPaint::StyledText) {
-            let focused = input
-                .focused
-                .as_ref()
-                .filter(|target| target.path == *path)
-                .and_then(xrack_layout::Target::text_link_index);
-            let selection = input.displayed_editor(node, path).map_or(0..0, |editor| {
-                editor.selection(node.text(Prop::TEXT).unwrap_or_default())
-            });
-            styled_text::draw(
-                &mut self.canvas,
-                &self.text,
-                node,
-                layout,
-                frame,
-                focused,
-                selection,
-            )?;
-        } else if matches!(item_paint, ItemPaint::Label) {
-            self.paint_label(
-                node,
-                layout,
-                display_list::label_tint(node, layout, theme),
-                scale,
-            )?;
-        } else if matches!(item_paint, ItemPaint::Text)
-            || is_button && node.control_part(ItemKind::ButtonContent).is_none()
-        {
-            let button = is_button.then(|| ButtonContent::new(node));
-            let text = button
-                .as_ref()
-                .map_or_else(|| button_text(node), |button| button.label);
-            let text_color = if !layout.enabled {
-                theme.disabled_text
-            } else {
-                node.color(Prop::COLOR).unwrap_or(button_text_color)
-            };
-            let mut area = button
-                .as_ref()
-                .map_or(bounds, |button| bounds.inset(button.padding));
-            let mut label_font_size = self.text.font_size(node);
-            let scaled_button = button.as_ref().filter(|_| self.text.text_scale() > 1.0);
-            if let Some(button) = scaled_button {
-                (area, label_font_size) = button.scaled_label_metrics(bounds, label_font_size);
-            }
-            let centered = is_button && !item_delegate;
-            let right_aligned = is_button
-                && !centered
-                && layout.layout_direction == xrack_runtime::LayoutDirection::RightToLeft;
-            let mut paint =
-                self.text
-                    .paint_node_at_size(node, label_font_size, color(text_color), centered);
-            if right_aligned {
-                paint.set_text_align(xrack_painter::Align::Right);
-            }
-            let line_height = label_font_size * 1.4;
-            let label_width = button
-                .as_ref()
-                .map_or(area.width, |button| button.label_width(area, line_height));
-            let lines = self.text.lines(text, &paint, label_width);
-            let visible_lines = scaled_button.map_or(lines.len(), |button| {
-                let height = button.label_height(area, line_height);
-                (((height + 0.01) / line_height) as usize).min(lines.len())
-            });
-            let last = (visible_lines > 0 && visible_lines < lines.len()).then(|| {
-                let last = text[lines[visible_lines - 1].clone()].trim_end();
-                let preview = format!("{last}…");
-                xrack_layout::elide_to_width(&preview, label_width, |line| {
-                    self.text.advance_painted(line, &paint)
-                })
-                .into_owned()
-            });
-            let shown_line = |index: usize| {
-                if index + 1 == visible_lines
-                    && let Some(last) = last.as_deref()
-                {
-                    last
-                } else {
-                    &text[lines[index].clone()]
-                }
-            };
-            let (label, clip) = if let Some(button) = button.as_ref() {
-                let width = if button.icon.is_some() {
-                    (0..visible_lines)
-                        .map(|index| self.text.advance_painted(shown_line(index), &paint))
-                        .fold(0.0_f32, f32::max)
-                } else {
-                    label_width
-                };
-                let size = Size::new(width, line_height * visible_lines as f32);
-                let clip = scaled_button.is_some() || size.height > area.height;
-                let placed =
-                    button.place(area, size, line_height, centered, layout.layout_direction);
-                if let (Some((image, _)), Some(bounds)) = (button.icon.as_ref(), placed.icon) {
-                    let mut display = DisplayList::new(self, layout.clip.intersect(bounds), scale);
-                    display.push(Primitive::Icon {
-                        bounds,
-                        asset: image,
-                        enabled: layout.enabled,
-                        tint: node
-                            .boolean("colorize-icon", false)
-                            .then(|| color(text_color)),
-                        scale,
-                    });
-                    display.submit(self)?;
-                }
-                (placed.label, placed.icon.is_some() || clip)
-            } else {
-                (bounds, false)
-            };
-            if clip {
-                self.canvas.save();
-                self.canvas
-                    .intersect_scissor(label.x, label.y, label.width, label.height);
-            }
-            let x = if centered {
-                label.x + label.width * 0.5
-            } else if right_aligned {
-                label.x + label.width
-            } else {
-                label.x
-            };
-            let result = {
-                let mut display = DisplayList::new(self, layout.clip.intersect(label), scale);
-                for i in 0..visible_lines {
-                    let y = label.y + i as f32 * line_height;
-                    if y >= label.y + label.height {
-                        break;
-                    }
-                    display.push(Primitive::Text {
-                        origin: Point { x, y },
-                        text: shown_line(i),
-                        paint: &paint,
-                        cell_clip: None,
-                        cell_fonts: None,
-                    });
-                }
-                display.submit(self)
-            };
-            if clip {
-                self.canvas.restore();
-            }
-            result?;
-        }
-        let table = layout.table.as_deref();
-        if let (Some(header), Some(table)) = (&node.table_header, table) {
-            let grip = input.table_resize_column(path);
-            self.draw_table_header(frame, header, table, layout, |column| {
-                (
-                    input.table_column_hovered(path, column),
-                    grip == Some(column),
-                    node.table_selection
-                        .as_ref()
-                        .is_some_and(|view| view.columns().contains(&column)),
-                )
-            })?;
-            if let Some(x) = input.table_column_move_marker(path, node, layout) {
-                let marker = Rect::new(x - 1.0, table.header.y, 2.0, table.header.height)
-                    .intersect(table.header)
-                    .intersect(layout.clip);
-                if marker.width > 0.0 && marker.height > 0.0 {
-                    let mut path = Path::new();
-                    path.rect(marker.x, marker.y, marker.width, marker.height);
-                    self.canvas
-                        .fill_path(&path, &Paint::color(color(theme.focus)));
-                }
-            }
-        }
-        Ok(())
-    }
-
     fn range_thumb_activity(path: &mut Vec<usize>, input: &Interaction) -> [bool; 2] {
         [0, 1].map(|index| {
             path.push(index);
@@ -4019,6 +3138,13 @@ impl Renderer {
             && plain_canvas
             && matches!(paint, ItemPaint::TableRow)
             && self.text.text_scale() <= 1.0;
+        let batch_list_rows = batch_groups
+            && square_batch
+            && node.kind == ItemKind::ListView
+            && frame.damage.is_none()
+            && layout.child_clip_shape().is_none()
+            && !layout.has_ancestor_clip_chain()
+            && self.text.text_scale() <= 1.;
         let batch_table_rows = batch_groups
             && plain_canvas
             && !cfg!(any(target_os = "android", target_os = "ios"))
@@ -4040,6 +3166,23 @@ impl Renderer {
         // Keep offscreen cache captures complete during a window repaint.
         let damage = frame.damage.filter(|_| !self.using_capture_canvas());
         let mut display = DisplayList::new(self, batch_clip, scale);
+        if batch_list_rows
+            && let Some(first) = node.children.first().and_then(|row| row.children.first())
+        {
+            // Reserve for the materialized viewport only. Background plus
+            // caption is common and avoids reallocating a large Primitive array.
+            let per_row = if first.children.is_empty() { 1 } else { 2 };
+            display.reserve(node.children.len().min(256) * per_row);
+        } else if square_batch
+            && damage.is_none()
+            && node.children.len() >= 16
+            && node
+                .children
+                .first()
+                .is_some_and(|child| child.kind == ItemKind::CustomItem)
+        {
+            display.reserve(node.children.len().min(512));
+        }
         display.collect_surfaces = damage.is_none()
             && frame
                 .cleared_background
@@ -4133,6 +3276,17 @@ impl Renderer {
                 }
                 continue;
             }
+            if batch_list_rows && layout.enabled == row_enabled {
+                path.extend_from_slice(i.as_slice());
+                let collected = !frame.input.is_hovered(path)
+                    && display
+                        .try_append(|display| self.collect_list_row(node, layout, display, theme));
+                path.truncate(depth);
+                if collected {
+                    self.display_batch_stats.list_rows += 1;
+                    continue;
+                }
+            }
             if batch_table_rows
                 && layout.enabled == row_enabled
                 && (resizing_row.is_none() || resizing_row != node.row_key)
@@ -4145,6 +3299,14 @@ impl Renderer {
                 if collected {
                     continue;
                 }
+            }
+            if square_batch
+                && damage.is_none()
+                && matches!(node.kind, ItemKind::CustomItem | ItemKind::Rectangle)
+                && let Some((leaf, placed)) = Self::clipped_native_leaf(node, layout, scale)
+                && self.collect_native_leaf(leaf, placed, scale, &mut display)?
+            {
+                continue;
             }
             if rounded_batch
                 && let Some(rectangle) =
@@ -4497,280 +3659,6 @@ impl Renderer {
                 && drawn
                 && phase.is_some()
                 && state == xrack_runtime::IndicatorState::Indeterminate;
-        }
-        Ok(())
-    }
-
-    fn paint_chrome(
-        &mut self,
-        node: &Node,
-        layout: &LayoutNode,
-        item_paint: ItemPaint,
-        path: &mut Vec<usize>,
-        frame: PaintFrame<'_>,
-    ) -> Result<(), String> {
-        let PaintFrame { input, theme, .. } = frame;
-        let bounds = layout.bounds;
-        if layout.enabled && node.boolean(Prop::PULL_TO_REFRESH, false) {
-            let refreshing = node.boolean("refreshing", false);
-            let progress = if refreshing {
-                Some(0.27)
-            } else {
-                input.pull_to_refresh_progress(node)
-            };
-            if let Some(progress) = progress.filter(|progress| *progress > 0.0) {
-                let viewport = layout.scroll_viewport(Orientation::Vertical);
-                let phase = frame
-                    .indicator_phase
-                    .filter(|_| refreshing && !input.reduce_motion());
-                self.paint_group(viewport.intersect(layout.clip), 1.0, |renderer| {
-                    range::refresh_indicator(
-                        &mut renderer.canvas,
-                        theme,
-                        viewport,
-                        progress,
-                        phase,
-                    );
-                    Ok(())
-                })?;
-                self.needs_redraw |= phase.is_some();
-            }
-        }
-        if let Some(marker) = input.tab_move_marker(node, layout, path) {
-            let mut line = Path::new();
-            line.rect(marker.x, marker.y, marker.width, marker.height);
-            self.canvas
-                .fill_path(&line, &Paint::color(color(theme.focus)));
-        }
-        if let Some((rect, _)) = layout
-            .swipe_delegate
-            .as_deref()
-            .and_then(xrack_layout::SwipeDelegateGeometry::toggle)
-        {
-            let mut dots = Path::new();
-            let center = (rect.x + rect.width * 0.5, rect.y + rect.height * 0.5);
-            for x in [-5.0, 0.0, 5.0] {
-                dots.circle(center.0 + x, center.1, 1.3);
-            }
-            self.canvas.fill_path(
-                &dots,
-                &Paint::color(color(if layout.enabled {
-                    theme.text
-                } else {
-                    theme.disabled_text
-                })),
-            );
-        }
-        let drag_target =
-            matches!(item_paint, ItemPaint::DropArea) && input.is_drop_target(node, path);
-        let focus_outline = (matches!(item_paint, ItemPaint::SwipeDelegate)
-            || matches!(item_paint, ItemPaint::SplitHandle) && !node.children.is_empty())
-            && input.is_focused(path);
-        if (focus_outline || drag_target) && layout.enabled {
-            let mut outline = Path::new();
-            append_rect(&mut outline, bounds.inset(2.0), [0.0; 4]);
-            let mut paint = Paint::color(color(theme.focus));
-            paint.set_line_width(2.0);
-            self.canvas.stroke_path(&outline, &paint);
-        }
-        if let Some(grip) = xrack_layout::drawer_grip(node, bounds) {
-            let mut path = Path::new();
-            path.rounded_rect(grip.x, grip.y, grip.width, grip.height, 1.5);
-            self.canvas
-                .fill_path(&path, &Paint::color(color(theme.role(Role::Grip))));
-        }
-        if matches!(item_paint, ItemPaint::ListRow) {
-            let item_delegate = node.children.first().is_some_and(Node::is_item_delegate);
-            controls::list_row(
-                &mut self.canvas,
-                theme,
-                bounds,
-                layout.layout_direction,
-                !item_delegate && node.boolean("selected", false),
-                !item_delegate && input.is_hovered(path) && layout.enabled,
-                node.boolean("current", false)
-                    && path
-                        .split_last()
-                        .is_some_and(|(_, table)| input.is_focused(table)),
-            );
-            if let Some((_, table)) = path.split_last()
-                && node
-                    .row_key
-                    .is_some_and(|key| input.table_resize_row(table) == Some(key))
-            {
-                let grip = Rect::new(bounds.x, bounds.y + bounds.height - 2.0, bounds.width, 2.0)
-                    .intersect(layout.clip);
-                if grip.width > 0.0 && grip.height > 0.0 {
-                    let mut path = Path::new();
-                    path.rect(grip.x, grip.y, grip.width, grip.height);
-                    self.canvas
-                        .fill_path(&path, &Paint::color(color(theme.focus)));
-                }
-            }
-            if node.boolean("tree-has-children", false)
-                && node
-                    .children
-                    .first()
-                    .is_none_or(|row| row.control_part(ItemKind::TreeDisclosure).is_none())
-                && let Some(tree) = TreeRowGeometry::for_layout(node, layout)
-            {
-                controls::tree_indicator(
-                    &mut self.canvas,
-                    theme,
-                    tree.indicator,
-                    layout.layout_direction,
-                    node.boolean("tree-expanded", false),
-                    layout.enabled,
-                    self.text.text_scale(),
-                );
-            }
-        }
-        let cell_selected = node.boolean("table-selected", false);
-        let cell_current = node.boolean("table-current", false)
-            && path.len() >= 3
-            && input.is_focused(&path[..path.len() - 3]);
-        if cell_selected || cell_current {
-            controls::list_row(
-                &mut self.canvas,
-                theme,
-                bounds,
-                layout.layout_direction,
-                cell_selected,
-                false,
-                cell_current,
-            );
-        }
-        if let Some(table) = &layout.table
-            && let Some(boundary) = table.frozen_boundary()
-        {
-            let seam = Rect::new(
-                boundary - 1.0,
-                table.header.y,
-                1.0,
-                table.header.height + table.body.height,
-            )
-            .intersect(layout.clip);
-            if seam.width > 0.0 && seam.height > 0.0 {
-                rectangle::fill_surface(
-                    &mut self.canvas,
-                    seam,
-                    [0.0; 4],
-                    Paint::color(color(theme.role(Role::Divider))),
-                );
-            }
-        }
-        if let Some(rect) = input.table_row_move_marker(path, node, layout) {
-            let mut marker = Path::new();
-            marker.rect(rect.x, rect.y, rect.width, rect.height);
-            self.canvas
-                .fill_path(&marker, &Paint::color(color(theme.focus)));
-        }
-        for rect in input.table_drag_preview(path, node, layout) {
-            let mut region = Path::new();
-            append_rect(&mut region, rect, [0.0; 4]);
-            let translucent = UiColor((theme.focus.0 & 0xffff_ff00) | 42);
-            self.canvas
-                .fill_path(&region, &Paint::color(color(translucent)));
-            let mut outline = Path::new();
-            append_rect(&mut outline, rect.inset(0.5), [0.0; 4]);
-            self.canvas
-                .stroke_path(&outline, &Paint::color(color(theme.focus)));
-        }
-        for (index, rect) in input.table_selection_handle_parts(path, node, layout) {
-            if let Some(part) = node.table_selection_part(index) {
-                let item = xrack_layout::layout_choice_option(
-                    part,
-                    rect,
-                    layout.layout_direction,
-                    layout.enabled,
-                    &mut self.text,
-                );
-                self.paint_group(rect, 1.0, |renderer| {
-                    renderer.paint(
-                        part,
-                        &item,
-                        &mut Vec::new(),
-                        PaintFrame {
-                            input: &Interaction::default(),
-                            transitions: None,
-                            ..frame
-                        },
-                        false,
-                    )
-                })?;
-                continue;
-            }
-            let x = rect.x + rect.width * 0.5;
-            let y = rect.y + rect.height * 0.5;
-            let radius = 6.0_f32.min(rect.width * 0.5);
-            let mut border = Path::new();
-            border.circle(x, y, radius);
-            self.canvas
-                .fill_path(&border, &Paint::color(color(theme.role(Role::Surface))));
-            let mut center = Path::new();
-            center.circle(x, y, radius * 0.75);
-            self.canvas
-                .fill_path(&center, &Paint::color(color(theme.focus)));
-        }
-        let custom_parts = node.has_scroll_parts();
-        for bar in layout.scroll_bars(node) {
-            let focused = matches!(
-                item_paint,
-                ItemPaint::ScrollBar {
-                    interactive: Some(_)
-                }
-            ) && input.is_focused(path);
-            let indicator = matches!(
-                item_paint,
-                ItemPaint::ScrollBar {
-                    interactive: None | Some(false)
-                }
-            );
-            for kind in Node::SCROLL_PARTS {
-                let replacement = custom_parts
-                    .then(|| {
-                        layout
-                            .children_in_paint_order(node)
-                            .find(|(_, child, _)| child.kind == kind)
-                    })
-                    .flatten();
-                if let Some((slot, part, item)) = replacement {
-                    path.push(slot);
-                    let slot_bounds = if kind == ItemKind::ScrollThumb {
-                        bar.thumb
-                    } else {
-                        bar.track
-                    };
-                    let painted =
-                        self.paint_group(slot_bounds.intersect(layout.clip), 1.0, |renderer| {
-                            renderer.paint(part, item, path, frame, false)
-                        });
-                    path.pop();
-                    painted?;
-                } else if kind == ItemKind::ScrollThumb {
-                    range::scroll_thumb(
-                        &mut self.canvas,
-                        theme,
-                        bar,
-                        layout.enabled,
-                        input.scroll_bar_highlighted(path, bar.orientation) || focused,
-                    );
-                } else if !indicator {
-                    range::scroll_track(&mut self.canvas, theme, bar.track);
-                }
-            }
-            if focused && layout.enabled && custom_parts {
-                let bounds = bar.track.inset(1.0);
-                let mut outline = Path::new();
-                append_rect(
-                    &mut outline,
-                    bounds,
-                    [bounds.width.min(bounds.height) * 0.5; 4],
-                );
-                let mut paint = Paint::color(color(theme.focus));
-                paint.set_line_width(2.0);
-                self.canvas.stroke_path(&outline, &paint);
-            }
         }
         Ok(())
     }

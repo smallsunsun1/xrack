@@ -3,6 +3,8 @@
 #[cfg(feature = "desktop")]
 pub mod desktop;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod game_content;
+#[cfg(not(target_arch = "wasm32"))]
 mod game_project;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod ipc;

@@ -75,6 +75,11 @@ impl SpinGeometry {
 pub(super) struct SpinBox(pub(super) f32);
 
 impl Item for SpinBox {
+    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+        use super::visual::Editor;
+        cx.editor(Editor::Spin)
+    }
+
     fn size_policy(&self, _node: &xrack_runtime::Node) -> super::SizePolicy {
         super::SizePolicy::INTRINSIC_HEIGHT
     }
@@ -87,7 +92,7 @@ impl Item for SpinBox {
         true
     }
 
-    fn paint(&self, _node: &xrack_runtime::Node) -> super::ItemPaint {
+    fn paint_role(&self, _node: &xrack_runtime::Node) -> super::ItemPaint {
         super::ItemPaint::SpinEntry
     }
 

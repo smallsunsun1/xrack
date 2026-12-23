@@ -36,6 +36,14 @@ impl Build {
         if output.try_exists()? {
             return Err(invalid("Choose a new destination"));
         }
+        super::content::inventory(&self.content)?;
+        // Ask the actual registered game to validate generated object sets
+        // and typed asset keys as well as the raw authored documents.
+        let validator = self.compile(true, false, None)?;
+        for level in super::studio::ProjectDocument::levels(&self.content)? {
+            let doc = super::studio::ProjectDocument::load(&self.content, Some(&level))?;
+            super::connected::validate_game(&doc, &validator)?;
+        }
         let (triple, kind, suffix) = platform.target();
         let mut cmd = self.command("rustc");
         cmd.args([
@@ -59,7 +67,7 @@ impl Build {
         if matches!(platform, Platform::Android | Platform::AndroidX86_64) {
             cmd.args(["--", "-C", "link-arg=-Wl,-z,max-page-size=16384"]);
         }
-        if matches!(platform, Platform::IosSimulator) {
+        if matches!(platform, Platform::IosSimulator | Platform::Ios) {
             cmd.env("IPHONEOS_DEPLOYMENT_TARGET", "18.0");
         }
         let raw = run(&mut cmd)?;
@@ -116,8 +124,14 @@ impl Build {
                 .file_name()
                 .ok_or_else(|| invalid("Invalid library path"))?;
             fs::copy(artifact, staging.join(lib))?;
-            if matches!(platform, Platform::IosSimulator) {
-                super::ios::simulator(temp.path(), &staging, artifact, &self.package)?;
+            if matches!(platform, Platform::IosSimulator | Platform::Ios) {
+                super::ios::application(
+                    matches!(platform, Platform::IosSimulator),
+                    temp.path(),
+                    &staging,
+                    artifact,
+                    &self.package,
+                )?;
             }
             let info = serde_json::json!({"target":triple,"library":lib.to_string_lossy(),"package":self.package,"kind":kind,
                 "entry":if suffix=="so" {"android_main"}else{"xrack_ios_main"}});

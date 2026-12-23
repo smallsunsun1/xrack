@@ -165,6 +165,25 @@ export component ConnectedPlayer inherits Window {
     out property <string> language <- I18n.locale();
     in property <string> game;
     in property <string> level;
+    in property <bool> cargo-project;
+    in property <bool> switching;
+    in property <bool> review-open;
+    in property <bool> review-ready;
+    in property <bool> review-instance;
+    in property <bool> review-back;
+    in property <bool> review-next;
+    in property <int> review-at;
+    in property <string> review-path;
+    in property <string> review-base;
+    in property <string> review-local;
+    in property <string> review-disk;
+    in property <bool> other-dirty;
+    in property <int> written;
+    in property <[string]> levels;
+    in property <int> level-index;
+    in property <[string]> types;
+    in-out property <int> type-index;
+    in-out property <int> group-index;
     in property <string> player-build;
     in property <string> wire;
     in property <bool> shared;
@@ -233,10 +252,10 @@ export component ConnectedPlayer inherits Window {
     in property <bool> viewport-tools;
     private property <string> coord-x:"100";
     private property <string> coord-z:"0";
-    private property <bool> authoring <- root.writable && root.paused && !root.live && !root.disconnected;
+    private property <bool> authoring <- !root.review-open && !root.switching && root.writable && root.paused && !root.live && !root.disconnected;
     private property <bool> can-link <- root.paused && root.writable && !root.disconnected;
     private property <bool> can-change <- root.authoring && root.selection-size>0;
-    private property <length> extra <- !root.trial && !root.live ? (root.linked ? 80px : 40px) : 0px;
+    private property <length> extra <- !root.trial && !root.live ? (root.linked && root.cargo-project ? 121px : root.linked || root.cargo-project ? 80px : 40px) : 0px;
     in-out property <bool> expanded-view: false;
     private property <bool> sidebars <- !root.trial && !root.expanded-view;
     private property <length> pane <- root.sidebars ? 252px : 0px;
@@ -301,7 +320,10 @@ export component ConnectedPlayer inherits Window {
                 commands:"M1 4 H10 L17 13 L13 18 Z M20 4 H30 L20 16 L30 28 H20 L14 20 L18 15 Z M8 20 L12 25 L10 28 H1 Z";}
             Text {x:53px;y:20px;font-size:17px;font-weight:670;color:#d7e3ef;text:"XRack Studio";}
             Rectangle {x:181px;y:18px;width:1px;height:27px;background:#314153;}
-            Text {x:199px;y:21px;width <- root.wide/2 - 462px;max-lines:1;overflow <- elide;font-size:15px;color:#a9c1d6;text <- root.game+"   /   "+root.level;}
+            project-scene := ComboBox {visible <- root.cargo-project;x:199px;y:15px;width <- root.wide/2 - 456px;height:34px;
+                enabled <- root.authoring;model <- root.levels;current-index <- root.level-index;
+                accessible-name <- @tr("scene");selected(value)=>{root.choose("level",value);}}
+            Text {visible <- !root.cargo-project;x:199px;y:21px;width <- root.wide/2 - 462px;max-lines:1;overflow <- elide;font-size:15px;color:#a9c1d6;text <- root.game+"   /   "+root.level;}
             maximize-viewport := LinkedButton {x <- root.wide/2 - 247px;y:15px;width:102px;accent <- root.expanded-view;
                 caption <- root.expanded-view ? @tr("pie-restore") : @tr("pie-max");
                 run=>{root.expanded-view=!root.expanded-view;}}
@@ -314,9 +336,15 @@ export component ConnectedPlayer inherits Window {
                 caption <- @tr("ipc-workbench");run=>{root.action("workbench");}}
             open-pair := LinkedButton {visible <- !root.trial && root.pair-enabled;x <- root.wide/2 + 240px;y:15px;width:98px;
                 caption <- @tr("pie-pair");run=>{root.enlarged=0;root.action("pair");}}
-            switch-locale := LinkedButton {x <- root.wide - 249px;y:15px;width:81px;caption <- I18n.locale()=="zh-CN" ? @tr("language-english") : @tr("language-chinese");
+            merge-scene := LinkedButton {visible <- root.cargo-project;x <- root.wide - 184px;y:15px;width:68px;
+                available <- root.authoring; caption <- @tr("merge");run=>{root.action("review-scene");}}
+            switch-locale := LinkedButton {x <- root.wide - (root.cargo-project ? 263px : 249px);y:15px;width <- root.cargo-project ? 73px : 81px;caption <- I18n.locale()=="zh-CN" ? @tr("language-english") : @tr("language-chinese");
                 run=>{root.action("locale");}}
-            copy-draft := LinkedButton {x <- root.wide - 160px;y:15px;width:144px;visible <- root.writable && !root.trial;
+            save-level := LinkedButton {visible <- root.cargo-project;x <- root.wide/2 + 135px;y:15px;width:89px;
+                available <- root.authoring && root.dirty;caption <- @tr("save");run=>{root.action("save");}}
+            save-levels := LinkedButton {visible <- root.cargo-project;x <- root.wide/2 + 230px;y:15px;width:105px;
+                available <- root.authoring && (root.dirty || root.other-dirty);caption <- @tr("save-all");run=>{root.action("save-all");}}
+            copy-draft := LinkedButton {x <- root.wide - (root.cargo-project ? 110px : 160px);y:15px;width <- root.cargo-project ? 100px : 144px;visible <- root.writable && !root.trial;
                 caption <- @tr("ipc-save");run=>{root.action("export");}}
             Text {x <- root.wide - 130px;y:22px;visible <- !root.writable;text <- @tr("read-only");font-size:13px;color:#e3c089;}
         }
@@ -369,7 +397,16 @@ export component ConnectedPlayer inherits Window {
             Text {visible <- root.viewport-tools && root.paused && root.viewport-mode==2;x:335px;y:66px;color:#aec8dc;font-size:13px;text <- @tr("radius");}
             brush-radius := LineEdit {x:387px;y:58px;width:64px;height:34px;visible <- root.viewport-tools && root.paused && root.viewport-mode==2;
                 accessible-name <- @tr("radius");text <-> root.brush-size;}
-            Text {visible <- !root.viewport-tools || !root.paused || root.viewport-mode!=2;x <- root.paused && root.viewport-tools ? 177px : 13px;
+            tool-family := ComboBox {visible <- root.cargo-project;x:12px;y:58px;width:128px;height:34px;
+                enabled <- root.authoring;model <- [@tr("ipc-component"),@tr("animation"),@tr("physics"),@tr("input")];
+                current-index <-> root.group-index;selected(value)=>{root.choose("domain",value);}}
+            creation-type := ComboBox {visible <- root.cargo-project;x:149px;y:58px;width <- root.space - 510px;height:34px;
+                enabled <- root.can-change;model <- root.types;current-index <-> root.type-index;accessible-name <- @tr("ipc-component");}
+            attach-component := LinkedButton {visible <- root.cargo-project;x <- root.space - 351px;y:58px;width:98px;
+                available <- root.can-change && Model.count(root.types)>0;caption <- @tr("add");run=>{root.action("add-component");}}
+            detach-component := LinkedButton {visible <- root.cargo-project;x <- root.space - 248px;y:58px;width:106px;
+                available <- root.can-change && Model.count(root.types)>0;caption <- @tr("remove");run=>{root.action("remove-component");}}
+            Text {visible <- !root.cargo-project && (!root.viewport-tools || !root.paused || root.viewport-mode!=2);x <- root.paused && root.viewport-tools ? 177px : 13px;
                 y:59px;width <- root.space - 326px;height:42px;wrap:word-wrap;font-size:12px;color:#a2bbcf;
                 text <- !root.paused ? @tr("ipc-pause-help") : root.viewport-mode==1 ? @tr("ipc-drop-help") : root.viewport-mode==3 ? @tr("ipc-raw-help") : @tr("ipc-layout-help");}
             delete-scene := LinkedButton {x <- root.space - 132px;y:58px;width:120px;available <- root.can-change;
@@ -473,13 +510,17 @@ export component ConnectedPlayer inherits Window {
                 next-page := LinkedButton {visible <- root.page-count>1;x:156px;y:65px;width:79px;
                     caption <- @tr("ipc-page",index:root.field-page,count:root.page-count);run=>{root.action("next-page");}}
                 Text {x:2px;y:109px;width:231px;height:43px;wrap:word-wrap;font-size:13px;color:#a5bcd1;
-                    text <- root.live ? @tr("ipc-live-hint") : root.writable ? @tr("ipc-draft-hint") : @tr("ipc-safe");}
+                    text <- root.live ? @tr("ipc-live-hint") : root.cargo-project && root.writable ? @tr("ipc-cargo-hint") : root.writable ? @tr("ipc-draft-hint") : @tr("ipc-safe");}
             }
-            Rectangle {x:14px;y:267px;width:236px;height:82px;background:#00000000;visible <- !root.trial && !root.live;
-                scene-name := LineEdit {x:0px;y:0px;width:153px;height:32px;enabled <- root.can-change && root.selection-size==1;
+            Rectangle {x:14px;y:267px;width:236px;height <- root.extra;background:#00000000;visible <- !root.trial && !root.live;
+                scene-name := LineEdit {x:0px;y:0px;width:153px;height:32px;enabled <- root.can-change && (root.selection-size==1 || root.cargo-project);
                     placeholder-text <- @tr("ipc-label");accessible-name <- @tr("ipc-label");text <-> root.rename-text;}
                 rename-scene := LinkedButton {x:159px;y:0px;width:77px;height:32px;available <- root.can-change && root.selection-size==1;
                     caption <- @tr("ipc-rename");run=>{root.action("rename");}}
+                capture-prefab := LinkedButton {visible <- root.cargo-project && !root.linked;x:0px;y:39px;width:235px;
+                    available <- root.can-change && root.rename-text!="";caption <- @tr("new-prefab");run=>{root.action("capture-prefab");}}
+                review-overrides := LinkedButton {visible <- root.cargo-project && root.linked;x:0px;y:78px;width:235px;
+                    available <- root.can-change;caption <- @tr("prefab-overrides");run=>{root.action("review-instance");}}
                 LinkedButton {visible <- root.linked;x:0px;y:39px;width:74px;available <- root.can-change;caption <- @tr("apply");run=>{root.action("prefab-apply");}}
                 LinkedButton {visible <- root.linked;x:79px;y:39px;width:74px;available <- root.can-change;caption <- @tr("reset");run=>{root.action("prefab-reset");}}
                 LinkedButton {visible <- root.linked;x:158px;y:39px;width:77px;available <- root.can-change;caption <- @tr("detach");run=>{root.action("prefab-detach");}}
@@ -506,7 +547,7 @@ export component ConnectedPlayer inherits Window {
             }
             Text {x:35px;y:12px;font-size:14px;color:#c8d9e9;text <- @tr("ipc-summary",tick:root.tick,units:root.units);}
             Text {x:332px;y:12px;width <- root.wide - 597px;max-lines:1;overflow <- elide;font-size:14px;color <- root.failed ? #ffa185 : #a5c6d6;
-                text <- root.notice!="" ? root.notice : root.observation!="" ? root.observation : root.saved!="" ? @tr("ipc-saved",file:root.saved) : root.dirty ? @tr("ipc-modified") : root.selected;}
+                text <- root.notice!="" ? root.notice : root.observation!="" ? root.observation : root.saved!="" ? @tr("ipc-saved",file:root.saved) : root.dirty || root.other-dirty ? @tr("ipc-modified") : root.written>0 ? @tr("ipc-written",count:root.written) : root.selected;}
         }
     }
     Rectangle {visible <- root.tools-open;width <- root.wide;height <- root.tall;background:#0e151e;transform <- Transform2D.scale(root.fit,root.fit);
@@ -551,5 +592,31 @@ export component ConnectedPlayer inherits Window {
         }
         Text {x:20px;y <- root.tall - 37px;width <- root.wide - 40px;max-lines:1;overflow <- elide;font-size:14px;
             color <- root.failed ? #ffb299 : #b0cadd;text <- root.pair-status!="" ? root.pair-status : @tr("ipc-linking");}
+    }
+    Rectangle {visible <- root.review-open; width:100%;height:100%;background:#060c17cc;
+        review-shield := TouchArea {width:100%;height:100%;clicked=>{}}
+        Rectangle {x <- (root.content-width - 724px)/2;y <- (root.content-height - 370px)/2;
+            width:724px;height:370px;background:#172536;border-radius:12px;
+            Text {x:28px;y:24px;color:#e1edfc;font-size:21px;font-weight:650;text <- root.review-instance ? @tr("prefab-overrides") : @tr("merge");}
+            Text {x:28px;y:65px;width:670px;max-lines:1;overflow:elide;color:#87e6cc;font-size:16px;text <- root.review-path;}
+            Text {visible <- !root.review-ready && !root.review-instance;x:28px;y:93px;width:670px;max-lines:1;overflow:elide;color:#a2bad5;
+                text <- @tr("review-base",value:root.review-base);}
+            Text {visible <- root.review-ready;x:28px;y:115px;width:662px;height:128px;wrap:word-wrap;font-size:17px;color:#c1d7ef;
+                text <- @tr("review-ready",count:root.review-at);}
+            Rectangle {visible <- !root.review-ready;x:28px;y:128px;width:326px;height:152px;border-radius:7px;background:#0f1928;
+                Text {x:14px;y:12px;width:300px;height:76px;wrap:word-wrap;max-lines:4;overflow:elide;color:#cee1fa;text <- root.review-local;}
+                choose-local := LinkedButton {x:14px;y:101px;width:295px;accent:true;
+                    caption <- root.review-instance ? @tr("apply-override") : @tr("keep-local");run=>{root.action("review-local");}}
+            }
+            Rectangle {visible <- !root.review-ready;x:370px;y:128px;width:326px;height:152px;border-radius:7px;background:#0f1928;
+                Text {x:14px;y:12px;width:300px;height:76px;wrap:word-wrap;max-lines:4;overflow:elide;color:#cee1fa;text <- root.review-disk;}
+                choose-disk := LinkedButton {x:14px;y:101px;width:295px;
+                    caption <- root.review-instance ? @tr("review-inherit") : @tr("review-disk");run=>{root.action("review-disk");}}
+            }
+            review-prev := LinkedButton {x:28px;y:307px;width:116px;available <- root.review-back;caption <- @tr("previous");run=>{root.action("review-back");}}
+            review-next-button := LinkedButton {visible <- root.review-instance;x:150px;y:307px;width:118px;available <- root.review-next;caption <- @tr("next");run=>{root.action("review-next");}}
+            review-accept := LinkedButton {visible <- root.review-ready;x:370px;y:307px;width:183px;accent:true;caption <- @tr("review-apply");run=>{root.action("review-merge");}}
+            review-close := LinkedButton {x:562px;y:307px;width:132px;caption <- @tr("cancel");run=>{root.action("review-cancel");}}
+        }
     }
 }

@@ -1,7 +1,7 @@
 //! Apple silicon only. Each frame slot gets a page-aligned mapping of a
 //! private inherited file. Both devices make linear Metal textures over the
 //! same pages. No system-wide surface IDs, paths or borrowed Rust slices.
-use crate::ipc::{FRAME_BYTES, FrameSize, MAX_FRAME_BYTES, SLOTS, invalid};
+use crate::renderer::wgpu;
 use block2::RcBlock;
 use objc2::{
     class, msg_send,
@@ -10,6 +10,7 @@ use objc2::{
 };
 use std::{ffi::c_void, fs::File, io, os::fd::AsRawFd, ptr, sync::Arc};
 use wgpu::hal::{api::Metal, metal};
+use xrack_game::studio::{FRAME_BYTES, FrameSize, MAX_FRAME_BYTES, SLOTS, invalid};
 
 unsafe extern "C" {
     fn mmap(

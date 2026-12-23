@@ -1,8 +1,10 @@
 //! Studio's Cargo adapter. Package metadata describes data, never Rust paths
 //! or executables. Rust factories remain the only source of activated modules.
 mod build;
+mod content;
 mod desk;
 pub(crate) mod export;
+mod hub;
 mod ios;
 mod watch;
 use crate::connected;
@@ -35,6 +37,8 @@ pub(crate) struct Project {
 
 #[derive(clap::Subcommand)]
 pub(crate) enum Action {
+    /// Browse Cargo projects, duplicate levels, import assets and inspect references.
+    Hub(hub::Hub),
     /// Create a normal game, a separate Rust plugin and a shared scene.
     New {
         path: PathBuf,
@@ -64,6 +68,11 @@ pub(crate) enum Action {
         project: Project,
         #[arg(long)]
         watch: bool,
+        #[arg(long, value_enum, default_value = "auto")]
+        transport: connected::Transport,
+        /// Reopen the last unsaved draft if the source file has not changed.
+        #[arg(long)]
+        recover: bool,
         #[arg(long)]
         level: Option<String>,
     },
@@ -75,6 +84,13 @@ pub(crate) enum Action {
         ticks: u32,
         #[arg(long)]
         reload: bool,
+    },
+    /// Replay input on independent local or SSH players and compare checkpoints.
+    Lab {
+        #[command(flatten)]
+        project: Project,
+        #[command(flatten)]
+        lab: connected::lab::Lab,
     },
     /// List direct Cargo plugins and compare them with the actual game registry.
     Plugins {
@@ -109,6 +125,24 @@ pub(crate) enum Action {
         output: PathBuf,
         #[arg(long)]
         release: bool,
+    },
+    /// Inspect scene dependencies, index assets or relink an existing source.
+    Assets {
+        #[command(flatten)]
+        project: Project,
+        #[command(flatten)]
+        options: content::Options,
+    },
+    /// Add a new level from an existing authored scene.
+    Scene {
+        #[command(flatten)]
+        project: Project,
+        #[arg(long)]
+        name: String,
+        #[arg(long)]
+        from: Option<String>,
+        #[arg(long)]
+        entry: bool,
     },
     /// Use Cargo's own registry search.
     Search {
@@ -149,7 +183,13 @@ impl Project {
     fn manifest(&self) -> io::Result<PathBuf> {
         manifest(&self.path)
     }
-    fn open(&self, watch: bool, level: Option<&str>) -> io::Result<()> {
+    fn open(
+        &self,
+        watch: bool,
+        level: Option<&str>,
+        recover: bool,
+        transport: connected::Transport,
+    ) -> io::Result<()> {
         let build = self.resolve()?;
         let exe = build.compile(true, false, None)?;
         let watcher = if watch {
@@ -167,14 +207,16 @@ impl Project {
             &build.content,
             level,
             &exe,
-            connected::Transport::Auto,
+            transport,
             launch,
             watcher,
+            recover,
         )
     }
     fn check(&self, ticks: u32, reload: bool) -> io::Result<()> {
         let build = self.resolve()?;
         let exe = build.compile(true, false, None)?;
+        let inventory = content::inventory(&build.content)?;
         let mut checked = Vec::new();
         for name in studio::ProjectDocument::levels(&build.content)? {
             let doc = studio::ProjectDocument::load(&build.content, Some(&name))?;
@@ -186,7 +228,7 @@ impl Project {
         }
         println!(
             "{}",
-            serde_json::json!({"package":build.package,"binary":build.bin,"levels":checked})
+            serde_json::json!({"package":build.package,"binary":build.bin,"levels":checked,"content":inventory})
         );
         Ok(())
     }
@@ -344,13 +386,22 @@ fn create(path: &Path, name: &str, source: Option<&Path>) -> io::Result<()> {
         version: 1,
         game: name.into(),
         entry: "main".into(),
-        levels: vec!["main".into()],
+        levels: vec!["main".into(), "reverse".into()],
         requires: vec![],
         scene_schema: None,
         workspace: None,
     }
     .write(&world)?;
     fs::write(world.join("main.tmj"), map.to_tiled()?)?;
+    fs::write(
+        world.join("reverse.tmj"),
+        WorldMap::new([80, 45], [16, 16])?.to_tiled()?,
+    )?;
+    fs::create_dir(world.join("assets"))?;
+    fs::write(
+        world.join("assets.json"),
+        xrack_assets::AssetDatabase::default().manifest()?,
+    )?;
     fs::rename(root, path)
 }
 impl Build {
@@ -387,7 +438,15 @@ impl Build {
 impl Action {
     pub(super) fn execute(&self) -> io::Result<()> {
         match self {
+            Self::Hub(hub) => hub.run()?,
             Self::New { path, name, source } => create(path, name, source.as_deref())?,
+            Self::Assets { project, options } => options.execute(&project.resolve()?.content)?,
+            Self::Scene {
+                project,
+                name,
+                from,
+                entry,
+            } => content::create_level(&project.resolve()?.content, name, from.as_deref(), *entry)?,
             Self::Inspect { path } => {
                 println!("{}", serde_json::to_string_pretty(&inspect(path)?)?)
             }
@@ -399,13 +458,23 @@ impl Action {
             Self::Open {
                 project,
                 watch,
+                transport,
+                recover,
                 level,
-            } => project.open(*watch, level.as_deref())?,
+            } => project.open(*watch, level.as_deref(), *recover, *transport)?,
             Self::Check {
                 project,
                 ticks,
                 reload,
             } => project.check(*ticks, *reload)?,
+            Self::Lab { project, lab } => {
+                let build = project.resolve()?;
+                let exe = lab
+                    .needs_local()
+                    .then(|| build.compile(true, false, None))
+                    .transpose()?;
+                lab.run(&build.content, exe.as_deref())?;
+            }
             Self::Plugins { project } => println!(
                 "{}",
                 serde_json::to_string_pretty(&project.resolve()?.plugins()?)?
@@ -458,7 +527,12 @@ fn search(query: &str, limit: u8) -> io::Result<String> {
     String::from_utf8(bytes).map_err(io::Error::other)
 }
 
-pub(super) fn open_path(path: &Path, trust: bool, check: Option<u32>) -> io::Result<()> {
+pub(super) fn open_path(
+    path: &Path,
+    trust: bool,
+    check: Option<u32>,
+    transport: connected::Transport,
+) -> io::Result<()> {
     let project = Project {
         path: path.to_owned(),
         package: None,
@@ -473,20 +547,22 @@ pub(super) fn open_path(path: &Path, trust: bool, check: Option<u32>) -> io::Res
     if let Some(steps) = check {
         let build = project.resolve()?;
         let exe = build.compile(true, false, None)?;
-        connected::run(
+        connected::run_cargo(
             &build.content,
             None,
             &exe,
-            connected::Transport::Auto,
+            transport,
             connected::Launch {
                 surface: connected::Surface::Scene,
                 check: Some(steps),
                 watch: false,
                 record: None,
             },
+            None,
+            false,
         )
     } else {
-        project.open(true, None)
+        project.open(true, None, false, transport)
     }
 }
 
@@ -506,7 +582,7 @@ mod tests {
         assert!(path.join("plugins/orbit/panel.xr").is_file());
         assert_eq!(
             studio::ProjectDocument::levels(&path.join("world"))?,
-            vec!["main"]
+            vec!["main", "reverse"]
         );
         let mut project = Project {
             path: path.clone(),

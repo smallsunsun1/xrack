@@ -216,8 +216,11 @@ impl ImageInfo {
     }
 }
 
-#[derive(Debug)]
-pub struct ImageStore<T>(SlotMap<DefaultKey, (ImageInfo, T)>);
+#[derive(Debug, Clone)]
+pub struct ImageStore<T>(
+    SlotMap<DefaultKey, (ImageInfo, T)>,
+    Option<std::sync::Arc<Self>>,
+);
 
 impl<T> Default for ImageStore<T> {
     fn default() -> Self {
@@ -227,7 +230,19 @@ impl<T> Default for ImageStore<T> {
 
 impl<T> ImageStore<T> {
     pub fn new() -> Self {
-        Self(SlotMap::new())
+        Self(SlotMap::new(), None)
+    }
+
+    // Immutable handle table for an in-flight canvas. Copy only when the
+    // source changes. Snapshots have no back-pointer to the live store.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn snapshot(&mut self) -> std::sync::Arc<Self>
+    where
+        T: Clone,
+    {
+        self.1
+            .get_or_insert_with(|| std::sync::Arc::new(Self(self.0.clone(), None)))
+            .clone()
     }
 
     pub fn alloc<R: Renderer<Image = T>>(
@@ -236,6 +251,7 @@ impl<T> ImageStore<T> {
         info: ImageInfo,
     ) -> Result<ImageId, ErrorKind> {
         let image = renderer.alloc_image(info)?;
+        self.1 = None;
         Ok(ImageId(self.0.insert((info, image))))
     }
 
@@ -246,6 +262,7 @@ impl<T> ImageStore<T> {
         info: ImageInfo,
     ) -> Result<ImageId, ErrorKind> {
         let image = renderer.create_image_from_native_texture(texture, info)?;
+        self.1 = None;
         Ok(ImageId(self.0.insert((info, image))))
     }
 
@@ -256,6 +273,7 @@ impl<T> ImageStore<T> {
         info: ImageInfo,
     ) -> Result<ImageId, ErrorKind> {
         let image = renderer.create_image_from_external_texture(texture, info)?;
+        self.1 = None;
         Ok(ImageId(self.0.insert((info, image))))
     }
 
@@ -266,6 +284,7 @@ impl<T> ImageStore<T> {
         id: ImageId,
         info: ImageInfo,
     ) -> Result<(), ErrorKind> {
+        self.1 = None;
         if let Some(old) = self.0.get_mut(id.0) {
             let new = renderer.alloc_image(info)?;
             let previous = std::mem::replace(&mut old.1, new);
@@ -282,6 +301,7 @@ impl<T> ImageStore<T> {
     }
 
     pub fn get_mut(&mut self, id: ImageId) -> Option<&mut T> {
+        self.1 = None;
         self.0.get_mut(id.0).map(|inner| &mut inner.1)
     }
 
@@ -293,6 +313,7 @@ impl<T> ImageStore<T> {
         x: usize,
         y: usize,
     ) -> Result<(), ErrorKind> {
+        self.1 = None;
         if let Some(image) = self.0.get_mut(id.0) {
             renderer.update_image(&mut image.1, data, x, y)?;
             Ok(())
@@ -306,12 +327,14 @@ impl<T> ImageStore<T> {
     }
 
     pub fn remove<R: Renderer<Image = T>>(&mut self, renderer: &mut R, id: ImageId) {
+        self.1 = None;
         if let Some(image) = self.0.remove(id.0) {
             renderer.delete_image(image.1, id);
         }
     }
 
     pub fn clear<R: Renderer<Image = T>>(&mut self, renderer: &mut R) {
+        self.1 = None;
         for (idx, image) in self.0.drain() {
             renderer.delete_image(image.1, ImageId(idx));
         }

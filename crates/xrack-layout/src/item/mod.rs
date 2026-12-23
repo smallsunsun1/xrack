@@ -2,7 +2,11 @@
 pub(crate) mod custom_item;
 pub use custom_item::custom_item_context;
 mod builtin;
+mod paint_node;
+pub mod visual;
 pub(crate) use builtin::item;
+use paint_node::PaintUpdate;
+pub use paint_node::{ItemPaintCache, ItemPaintStyle};
 pub(crate) mod button;
 pub(crate) mod calendar;
 pub(crate) mod choice;
@@ -94,18 +98,14 @@ impl<'a, 'b> ItemRef<'a, 'b> {
                 .is_some_and(|local| self.contains(local))
     }
 
-    pub fn paint(self) -> ItemPaint {
-        paint(self.node)
-    }
-
     pub(crate) fn event(self, event: ItemEvent) -> Option<ItemAction> {
         item(self.node.kind).event(self, event)
     }
 }
 
-/// The painting behavior selected by the item, including for retained rendering.
+/// Semantic classification used by layout, input and renderer fast paths.
 pub fn paint(node: &Node) -> ItemPaint {
-    item(node.kind).paint(node)
+    item(node.kind).paint_role(node)
 }
 
 pub(crate) fn layout(node: &Node) -> ItemLayout {
@@ -217,8 +217,7 @@ pub enum ItemPaint {
     CustomRender,
     CustomItem,
     ColorPlane,
-    ColorPreview,
-    ToolSeparator,
+    LocalDrawing,
     SplitHandle,
     Menu,
     MenuBar,
@@ -558,9 +557,13 @@ pub(crate) trait Item {
         None
     }
 
-    fn paint(&self, _node: &Node) -> ItemPaint {
-        ItemPaint::Default
-    }
+    /// Every family supplies a node. Use shared surfaces for structural
+    /// items and retain only geometry or resource data that can go stale.
+    fn update_paint_node(&self, cx: PaintUpdate<'_>) -> visual::ItemPaintNode;
+
+    /// Cheap classification for input, layout, damage and batch admission.
+    /// Every family must choose a role, including structural items.
+    fn paint_role(&self, node: &Node) -> ItemPaint;
 
     fn event(&self, _item: ItemRef<'_, '_>, _event: ItemEvent) -> Option<ItemAction> {
         None

@@ -46,7 +46,7 @@ pub mod save;
 pub mod scene;
 pub mod scenes;
 pub mod session;
-pub use modules::{Game, GameModules, GameScreen, RunningGame, Systems};
+pub use modules::{ComponentDomain, Game, GameModules, GameScreen, RunningGame, Systems};
 #[cfg(all(feature = "studio", not(target_arch = "wasm32")))]
 pub mod studio;
 pub use session::GameSession;

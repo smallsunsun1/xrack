@@ -1,0 +1,109 @@
+translations "i18n/catalog.toml";
+import { Tool } from "studio/controls.xr";
+
+export struct ProjectRow { key:int, label:string, detail:string, entry:bool }
+
+component LibraryRow inherits Rectangle {
+    in property <ProjectRow> data;
+    in property <bool> active;
+    signal pick(key:int);
+    width:429px; height:58px; border-radius:6px;
+    background <- root.active ? #223f58 : hot.hovered ? #213043 : #182535;
+    hot := HoverHandler { width:100%;height:100%; }
+    Rectangle { x:0px;y:11px;width:3px;height:36px;border-radius:1px;background <- root.active ? #6cd9bf : #24364c; }
+    Text {x:18px;y:7px;width:338px;font-size:15px;font-weight:600;color:#edf4ff;max-lines:1;overflow:elide;text <- root.data.label;}
+    Text {x:18px;y:31px;width:390px;font-size:12px;color:#96b1c8;max-lines:1;overflow:elide;text <- root.data.detail;}
+    Text {visible <- root.data.entry;x:350px;y:9px;width:62px;horizontal-alignment:right;color:#74dabe;font-size:12px;text <- @tr("hub-entry-level");}
+    select-item := TouchArea {width:100%;height:100%;accessible-name <- root.data.label;clicked=>{root.pick.emit(root.data.key);}}
+}
+
+export component ProjectHub inherits Window {
+    width:1120px;height:694px;background:#0f1824;title <- @tr("projects-window");
+    in property <string> location;
+    in property <string> package-name;
+    in property <string> review;
+    in property <bool> busy;
+    in property <bool> failed;
+    in property <bool> trusted;
+    in property <string> notice;
+    in property <[string]> recent;
+    in property <[ProjectRow]> rows;
+    in property <int> selected;
+    in property <bool> assets;
+    in property <string> heading;
+    in property <string> path;
+    in property <string> inputs;
+    in property <string> uses;
+    in-out property <string> query;
+    in-out property <string> copy-name;
+    in-out property <string> name:"orbit";
+    private property <bool> ready <- root.trusted && !root.busy;
+    private property <length> w <- Math.max(root.content-width,1060px);
+    private property <length> h <- Math.max(root.content-height,630px);
+    signal request(verb:string,value:string);
+    signal dropped(paths:[string]);
+    callback poll();
+    function action(verb:string,value:string){if !root.busy {root.request.emit(verb,value);}}
+    choose-project := FileDialog {mode:select-folder;title <- @tr("open-project");accepted(paths)=>{root.action("browse",self.selected-file);}}
+    create-project := FileDialog {mode:select-folder;title <- @tr("projects-parent");accepted(paths)=>{root.action("create",self.selected-file);}}
+    choose-asset := FileDialog {mode:open-file;title <- @tr("import");accepted(paths)=>{root.dropped.emit(paths);}}
+    Rectangle {width:100%;height:82px;background:#141f2d;
+        Rectangle {x:23px;y:22px;width:4px;height:38px;border-radius:2px;background:#60d4b8;}
+        Text {x:42px;y:16px;font-size:22px;font-weight:680;color:#edf3fc;text <- @tr("projects-window");}
+        Text {x:42px;y:48px;width <- root.w - 586px;font-size:13px;color:#9ab3cd;max-lines:1;overflow:elide;text <- root.location;}
+        hub-language := Tool {x <- root.w - 512px;y:24px;width:80px;quiet:true;title <- @tr("cargo-language");run=>{root.action("locale",I18n.locale()=="zh-CN"?"en-US":"zh-CN");}}
+        hub-plugins := Tool {x <- root.w - 425px;y:24px;width:125px;title <- @tr("cargo-title");available <- root.ready;run=>{root.action("plugins","");}}
+        hub-verify := Tool {x <- root.w - 293px;y:24px;width:86px;title <- @tr("cargo-check");available <- root.ready;run=>{root.action("check","");}}
+        hub-play := Tool {x <- root.w - 200px;y:24px;width:176px;accent:true;title <- @tr("cargo-open");available <- root.ready;run=>{root.action("open","");}}
+    }
+    Rectangle {x:18px;y:100px;width:244px;height <- root.h - 178px;border-radius:9px;background:#141f2d;
+        hub-browse := Tool {x:14px;y:16px;width:216px;title <- @tr("open-project");available <- !root.busy;run=>{choose-project.open();}}
+        Text {x:16px;y:77px;font-size:13px;font-weight:630;color:#b7cde4;text <- @tr("recent-projects");}
+        recent-list := ComboBox {x:14px;y:104px;width:216px;height:34px;enabled <- !root.busy && Model.count(root.recent)>0;
+            accessible-name <- @tr("recent-projects");model <- root.recent;current-index:-1;selected(value)=>{root.action("browse",value);}}
+        Text {x:16px;y:174px;font-size:13px;font-weight:630;color:#b7cde4;text <- @tr("new-project");}
+        project-name := LineEdit {x:14px;y:203px;width:216px;height:34px;enabled <- !root.busy;
+            accessible-name <- @tr("new-project");text <-> root.name;}
+        hub-create := Tool {x:14px;y:250px;width:216px;title <- @tr("projects-create");available <- !root.busy && root.name!="";run=>{create-project.open();}}
+        Text {x:16px;y:303px;width:208px;height:92px;font-size:13px;color:#92aac4;wrap:word-wrap;text <- @tr("projects-create-help");}
+    }
+    Rectangle {visible <- !root.trusted;x:280px;y:100px;width <- root.w - 298px;height <- root.h - 178px;background:#162334;border-radius:9px;
+        Text {x:32px;y:34px;width <- root.w - 376px;color:#eaf3ff;font-weight:660;font-size:24px;text <- root.location=="" ? @tr("projects-start") : root.package-name;}
+        Text {x:32px;y:91px;width <- root.w - 376px;height:114px;wrap:word-wrap;color:#bfd1e7;font-size:16px;text <- @tr("cargo-trust-body");}
+        Text {x:32px;y:205px;width <- root.w - 376px;height:92px;wrap:word-wrap;max-lines:4;overflow:elide;color:#79d7be;font-size:14px;text <- root.review;}
+        hub-trust := Tool {x:32px;y:315px;width:228px;accent:true;available <- !root.busy && root.location!="";title <- @tr("projects-trust");run=>{root.action("trust","");}}
+    }
+    Rectangle {visible <- root.trusted;x:280px;y:100px;width:458px;height <- root.h - 178px;border-radius:9px;background:#141f2d;
+        hub-scenes := Tool {x:14px;y:14px;width:143px;active <- !root.assets;title <- @tr("projects-scenes");available <- root.ready;run=>{root.action("scenes","");}}
+        hub-assets := Tool {x:165px;y:14px;width:138px;active <- root.assets;title <- @tr("projects-assets");available <- root.ready;run=>{root.action("assets","");}}
+        hub-refresh := Tool {x:312px;y:14px;width:132px;title <- @tr("refresh");available <- root.ready;run=>{root.action("refresh","");}}
+        hub-query := LineEdit {x:14px;y:62px;width:316px;height:34px;text <-> root.query;accessible-name <- @tr("projects-filter");placeholder-text <- @tr("projects-filter");}
+        hub-filter := Tool {x:338px;y:62px;width:106px;title <- @tr("projects-filter");available <- root.ready;run=>{root.action("filter",root.query);}}
+        ListView {x:8px;y:110px;width:443px;height <- root.h - 304px;row-height:63px;row-key-field:"key";background:#141f2d;
+            for record in root.rows : LibraryRow {data <- record;active <- record.key==root.selected;pick(key)=>{root.action("pick",""+key);}}
+        }
+        Text {visible <- Model.count(root.rows)==0;x:20px;y:131px;width:398px;wrap:word-wrap;color:#9eb4cc;text <- @tr("projects-empty");}
+    }
+    Rectangle {visible <- root.trusted;x:756px;y:100px;width <- root.w - 774px;height <- root.h - 178px;background:#172536;border-radius:9px;
+        Text {x:18px;y:19px;width <- root.w - 810px;max-lines:1;overflow:elide;font-size:19px;font-weight:650;color:#ecf3fd;text <- root.heading;}
+        Text {x:18px;y:53px;width <- root.w - 810px;max-lines:2;overflow:elide;wrap:word-wrap;font-size:13px;color:#80dac3;text <- root.path;}
+        Text {x:18px;y:101px;font-size:12px;color:#90aaca;text <- root.assets ? @tr("projects-inputs") : @tr("projects-assets");}
+        Text {x:18px;y:123px;width <- root.w - 810px;height:76px;wrap:word-wrap;max-lines:4;overflow:elide;font-size:13px;color:#e1ecf9;text <- root.inputs;}
+        Text {x:18px;y:206px;font-size:12px;color:#90aaca;text <- root.assets ? @tr("projects-users") : @tr("projects-objects");}
+        Text {x:18px;y:230px;width <- root.w - 810px;height:80px;wrap:word-wrap;max-lines:4;overflow:elide;font-size:13px;color:#dce8f9;text <- root.uses;}
+        Rectangle {visible <- !root.assets;x:16px;y <- root.h - 286px;width <- root.w - 806px;height:94px;background:#00000000;
+            new-level := LineEdit {text <-> root.copy-name;x:0px;y:0px;height:34px;width:100%;accessible-name <- @tr("projects-copy");placeholder-text <- @tr("projects-copy");}
+            copy-level := Tool {x:0px;y:44px;width:100%;available <- root.ready && root.selected>0 && root.copy-name!="";title <- @tr("projects-copy");run=>{root.action("copy",root.copy-name);}}
+        }
+        drop-files := DropArea {visible <- root.assets;accept-files <- root.ready && root.assets;x:16px;y <- root.h - 311px;width <- root.w - 806px;height:64px;
+            files-dropped(paths)=>{root.dropped.emit(paths);}
+            Rectangle {width:100%;height:100%;border-radius:6px;background:#193d43;
+                Text {width:100%;y:21px;horizontal-alignment:center;color:#78e4cd;font-size:13px;text <- @tr("projects-drop");}}
+        }
+        hub-import := Tool {visible <- root.assets;x:16px;y <- root.h - 232px;width:116px;available <- root.ready;title <- @tr("import");run=>{choose-asset.open();}}
+        hub-scan := Tool {visible <- root.assets;x:141px;y <- root.h - 232px;width <- root.w - 932px;available <- root.ready;title <- @tr("projects-scan");run=>{root.action("scan","");}}
+    }
+    Text {x:24px;y <- root.h - 55px;width <- root.w - 48px;wrap:word-wrap;height:44px;max-lines:2;overflow:elide;font-size:13px;
+        color <- root.failed ? #ffb39c : #a8bed6;text <- root.busy ? @tr("cargo-working") : root.notice!="" ? root.notice : root.trusted ? @tr("projects-hint") : @tr("cargo-untrusted");}
+    poll-jobs := Timer {interval:120;running <- root.busy;repeat:true;triggered=>{root.poll();}}
+}

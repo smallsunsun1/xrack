@@ -18,6 +18,7 @@ pub struct PageMarker {
 }
 
 /// A bounded window of markers. Painting and pointer selection use the same slots.
+#[derive(Clone, Copy, PartialEq)]
 pub struct PageIndicatorGeometry {
     track: Rect,
     orientation: Orientation,
@@ -211,8 +212,58 @@ impl Item for PageIndicator {
         };
         (current != Some(index)).then_some(ItemAction::Control(ControlAction::Select(index)))
     }
-    fn paint(&self, _node: &xrack_runtime::Node) -> ItemPaint {
+    fn paint_role(&self, _node: &xrack_runtime::Node) -> ItemPaint {
         ItemPaint::PageIndicator
+    }
+
+    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+        let style = (cx.style)();
+        let geometry = PageIndicatorGeometry::with_layout_direction(
+            cx.node,
+            Rect::new(0., 0., cx.bounds.width, cx.bounds.height),
+            cx.direction,
+        );
+        let hovered = geometry.and_then(|g| {
+            (cx.enabled && cx.input.is_hovered(cx.path))
+                .then(|| {
+                    g.markers()
+                        .find(|m| cx.input.page_marker_hovered(cx.path, m.index))
+                        .map(|m| m.index)
+                })
+                .flatten()
+        });
+        let tints = if cx.enabled {
+            [
+                cx.node.color("color").unwrap_or(style.border),
+                cx.node.color("current-color").unwrap_or(style.accent),
+                style.text,
+            ]
+        } else {
+            [style.disabled, style.disabled_text, style.text]
+        };
+        let plan = cx.focus_ring(super::visual::Content::Empty);
+        cx.retain(plan, (geometry, hovered, tints), |paint| {
+            paint.clear();
+            let Some(geometry) = geometry else {
+                return;
+            };
+            let mut groups = [Vec::new(), Vec::new(), Vec::new()];
+            for m in geometry.markers() {
+                let i = if m.selected {
+                    1
+                } else if Some(m.index) == hovered {
+                    2
+                } else {
+                    0
+                };
+                groups[i].push([m.center.x, m.center.y, m.diameter * 0.5]);
+            }
+            for (circles, color) in groups.into_iter().zip(tints) {
+                if !circles.is_empty() {
+                    paint.push(xrack_runtime::CustomItemDrawing::Circles { circles, color });
+                }
+            }
+        })
     }
 
     fn measure(&self, cx: &mut MeasureContext<'_>) -> crate::linear::Metrics {

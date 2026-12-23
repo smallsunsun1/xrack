@@ -590,3 +590,78 @@ fn large_connected_tree_tracks_visible_rows_and_scrolls_to_last_object()
     assert_eq!(chosen.get(), picked.get());
     Ok(())
 }
+
+#[test]
+fn cargo_scene_actions_match_and_freeze_while_switching() -> Result<(), Box<dyn std::error::Error>>
+{
+    let path = "crates/xrack-game-editor/ui/connected.xr";
+    let mut preview = xrack_compiler::prepare_preview(
+        include_str!("../../crates/xrack-game-editor/ui/connected.xr"),
+        path,
+        Default::default(),
+    )?;
+    let catalog = preview.take_translation_catalog();
+    let (program, _) = xrack_interpreter::Program::from_module_with_file_resources(
+        &preview.module,
+        path,
+        catalog,
+    )?;
+    let vm = program.create("ConnectedPlayer")?;
+    let mut ui = ConnectedPlayer::new();
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let left = events.clone();
+    ui.on_action(move |cmd| left.borrow_mut().push(cmd));
+    let right = events.clone();
+    vm.on_mut("action", move |args| {
+        if let [Value::String(cmd)] = args {
+            right.borrow_mut().push(cmd.clone());
+        }
+        Ok(None)
+    })?;
+    ui.set_cargo_project(true);
+    ui.set_dirty(true);
+    ui.set_paused(true);
+    ui.set_writable(true);
+    ui.set_selection_size(1);
+    ui.set_types(vec!["Orbit".into()]);
+    for prop in ["cargo-project", "dirty", "paused", "writable"] {
+        vm.set(prop, Value::Bool(true))?;
+    }
+    vm.set("selection-size", Value::Int(1))?;
+    vm.set("types", Value::StringList(vec!["Orbit".into()]))?;
+    let mut a = UiDriver::headless(ui, Size::new(1456., 860.));
+    let mut b = UiDriver::headless(vm.clone(), Size::new(1456., 860.));
+    for (id, cmd) in [
+        ("save-level", "save"),
+        ("save-levels", "save-all"),
+        ("attach-component", "add-component"),
+        ("detach-component", "remove-component"),
+    ] {
+        a.click(id);
+        b.click(id);
+        assert_eq!(
+            events.borrow_mut().drain(..).collect::<Vec<_>>(),
+            [cmd, cmd]
+        );
+    }
+    a.update(|ui| ui.set_review_open(true));
+    b.update(|v| v.set("review-open", Value::Bool(true)).unwrap());
+    for (id, cmd) in [
+        ("choose-local", "review-local"),
+        ("choose-disk", "review-disk"),
+        ("review-close", "review-cancel"),
+    ] {
+        a.click(id);
+        b.click(id);
+        assert_eq!(
+            events.borrow_mut().drain(..).collect::<Vec<_>>(),
+            [cmd, cmd]
+        );
+    }
+    a.update(|ui| ui.set_review_open(false));
+    b.update(|v| v.set("review-open", Value::Bool(false)).unwrap());
+    a.update(|ui| ui.set_switching(true));
+    b.update(|v| v.set("switching", Value::Bool(true)).unwrap());
+    assert!(!a.can_hit("save-level") && !b.can_hit("save-level"));
+    Ok(())
+}

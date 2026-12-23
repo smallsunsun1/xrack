@@ -193,6 +193,44 @@ The native host also writes a bounded `.render.csv` with up to 4,096 submissions
 
 Game windows add four columns to the render sidecar. `redraw_at_us` marks entry after the GPU gate on the submission clock. `gate_us` includes the time spent waiting for the next redraw after the gate denied a slot. On Metal, `drawable_us` measures the actual layer call and `prefetched` records a worker acquisition. The UI thread sees only the residual wait in `acquire_us`. These measurements can overlap.
 
+Ordinary desktop windows on Metal, Vulkan and Direct3D 12 select a render
+thread automatically. `XRACK_RENDER_THREAD=0` selects inline rendering.
+`XRACK_RENDER_THREAD=1` also enables worker encoding for direct native renderer
+clients. A screenshot or an explicit offscreen flush must return an encoded
+buffer to its caller. It waits for that flush once, even when it contains
+multiple intermediate passes. Paced games keep their own frame gate. Embedded
+views, mobile hosts and WebAssembly retain their existing defaults.
+
+The GUI thread evaluates components, lays out items, resolves interaction
+state, records the painter commands and runs user callbacks. The worker
+receives an immutable handle table and owned commands and vertices. It
+schedules layers, expands atlas quads, stages uploads, builds fan indices,
+resolves pipelines and bindings, opens intermediate render passes, encodes
+the final window composition and damage transfer, and submits the batch.
+Commands for a native custom GPU callback or a 3D viewport can already be
+recorded during synchronization. Their command encoder travels with the
+batch. Producer flushes required before a readback remain ordering barriers.
+The window owns at most one in-flight CPU handoff and drains it before
+acquiring another drawable, reconfiguring the surface or closing.
+
+With `XRACK_FRAME_PROFILE_DIR`, inspect `.pipeline.csv` for completed handoffs.
+`overlap_us` intersects the worker's encode-to-submit interval with the next
+frame's callback and preparation interval. `worker_canvases`, `worker_passes`,
+`worker_quads` and `worker_uploads` count painter snapshots, actual painter
+passes, atlas quads expanded and image copies staged on the worker. Additional
+composition and custom passes have their own GPU intervals. `present_submit_us`
+marks scheduling. Use `.timeline.csv` for Metal display feedback. The
+[native probe](../tests/paint_nodes/README.md) also exercises resizing and the
+standard wgpu surface.
+
+For sampled UI frames, `.ui-gpu.csv` contains the application frame ID,
+renderer frame ID, measured pass count, `ui_busy_ns` and `ui_span_ns`.
+Busy time merges intersecting UI pass intervals. Span includes gaps from the
+first start to the final end. Both exclude uninstrumented commands, 3D work
+outside those intervals and waiting for display. Unsupported timestamps,
+missing or invalid intervals and truncated samples leave gaps. Use
+`.timeline.csv` to measure the compositor separately.
+
 Set `XRACK_GPU_PASS_INTERVAL=1` to collect every eligible viewport frame, or use a larger positive stride to sample. Read `.passes.csv` alongside `.render.csv`. The `frame` column is the submitted frame ID. `renderer_frame` counts internal render frames. Repeated `span_ns` within one frame is a single elapsed time, from the earliest start to the last end across 3D viewport passes. Do not sum pass durations to estimate the frame. GPU work can overlap and the span excludes UI composition and display. Query exhaustion, missing timestamps and samples still pending at shutdown can leave gaps. The presentation tool exports sample counts and discards truncated spans. Profiling does not require enabling draw command inspection.
 
 To observe overlap between successive frames at lower sampling duty, set `XRACK_GPU_PASS_INTERVAL=64 XRACK_GPU_PASS_BURST=3` alongside `XRACK_FRAME_PROFILE_DIR`. The burst defaults to one and is clamped to the interval. This captures frames 1–3, 65–67 and so on when the adapter and available query slots allow it. Compare throughput separately with sampling disabled. The query history retains the latest 4,096 completed samples per capture.

@@ -31,6 +31,8 @@ pub struct Tree {
     pub catalog: u64,
     pub extent: [u32; 2],
     pub palette: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub prefabs: Vec<(String, bool)>,
     pub nodes: Vec<Node>,
     pub live: Vec<Live>,
     pub focus: Option<u64>,
@@ -72,6 +74,28 @@ impl Tree {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum Action {
+    ResolveOverride {
+        member: u32,
+        index: usize,
+        promote: bool,
+    },
+    CapturePrefab {
+        name: String,
+    },
+    PlacePrefab {
+        index: usize,
+        at: [u32; 2],
+    },
+    PlaceSpatialPrefab {
+        index: usize,
+        position: [f64; 3],
+    },
+    Attach {
+        component: String,
+    },
+    Detach {
+        component: String,
+    },
     Rename {
         label: String,
     },

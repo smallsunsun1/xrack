@@ -1232,6 +1232,7 @@ pub struct RowLayoutCache {
     scroll_nodes: usize,
     scroll_slots: usize,
     table_sizes: BTreeMap<Vec<usize>, crate::table::ColumnSizing>,
+    list_rows: BTreeMap<Vec<usize>, Option<crate::table::PreparedRows>>,
     local_subtrees: LocalLayouts,
     local_nodes: usize,
     local_frame: u64,
@@ -1273,6 +1274,7 @@ impl RowLayoutCache {
             self.scroll_nodes = 0;
             self.scroll_slots = 0;
             self.table_sizes.clear();
+            self.list_rows.clear();
         }
         let changed = self
             .scene
@@ -1404,6 +1406,25 @@ impl RowLayoutCache {
         }
     }
 
+    pub(crate) fn prepared_list_rows(
+        &mut self,
+        path: &[usize],
+        scope: u64,
+        first: usize,
+    ) -> Option<&mut crate::table::PreparedRows> {
+        if self.list_rows.len() >= MAX_CACHED_SCROLL_VIEWS && !self.list_rows.contains_key(path) {
+            return None;
+        }
+        let cache = self.list_rows.entry(path.to_vec()).or_default();
+        Some(crate::table::PreparedRows::prepare(
+            cache,
+            &Default::default(),
+            scope,
+            false,
+            first,
+        ))
+    }
+
     pub(crate) fn prepared_table_rows(
         &mut self,
         path: &[usize],
@@ -1411,7 +1432,7 @@ impl RowLayoutCache {
         scope: u64,
         headers: bool,
         first: usize,
-    ) -> Option<&mut crate::table::PreparedTableRows> {
+    ) -> Option<&mut crate::table::PreparedRows> {
         self.table_sizes
             .get_mut(path)
             .map(|entry| entry.prepare_rows(order, scope, headers, first))
@@ -1623,7 +1644,11 @@ impl RowLayoutCache {
         }
         row.used = true;
         self.stats.reused += 1;
-        let reuse = reuse_child_storage(&mut self.recycled_layout, path, row.layout.children.len());
+        let reuse = if row.layout.child_storage.translation_template().is_some() {
+            None
+        } else {
+            reuse_child_storage(&mut self.recycled_layout, path, row.layout.children.len())
+        };
         Some((&row.layout, reuse))
     }
 
@@ -1659,6 +1684,10 @@ impl RowLayoutCache {
 
     pub(crate) fn finish_frame(&mut self) {
         self.absolute_leaves.truncate(self.next_absolute_leaf);
+        self.list_rows.retain(|_, rows| {
+            rows.as_mut()
+                .is_some_and(crate::table::PreparedRows::finish)
+        });
         let scroll_nodes = &mut self.scroll_nodes;
         let scroll_slots = &mut self.scroll_slots;
         self.scroll_views.retain(|_, view| {

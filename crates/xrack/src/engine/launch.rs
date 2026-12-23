@@ -25,8 +25,23 @@ pub fn run_game<C: GameScreen>(
     } else {
         development_root
     };
-    let map = game.load(root, None)?;
-    if arg.as_deref() == Some(std::ffi::OsStr::new("--headless")) {
+    let mut args = std::env::args().skip(1);
+    let mut headless = false;
+    let mut level = None;
+    while let Some(option) = args.next() {
+        match option.as_str() {
+            "--headless" => headless = true,
+            "--level" if level.is_none() => {
+                level = Some(
+                    args.next()
+                        .ok_or_else(|| io::Error::other("Missing level ID"))?,
+                )
+            }
+            _ => return Err(io::Error::other(format!("Unexpected game option {option}"))),
+        }
+    }
+    let map = game.load(root, level.as_deref())?;
+    if headless {
         let live = game.headless(map, 60)?;
         println!("{}: {} ticks", game.id(), live.app.time().tick);
         return Ok(());
@@ -37,32 +52,63 @@ pub fn run_game<C: GameScreen>(
 
 #[cfg(feature = "studio")]
 fn connected<C: GameScreen>(game: &Game, create: impl FnOnce() -> C) -> io::Result<()> {
+    use super::frames::Producer;
+    use crate::game::studio::{self, FrameSize};
     let ui = create();
     let weak = ui.weak();
-    // Defer graphics initialization until the first frame. Inspection and
-    // packaging still work on a headless machine with no graphics adapter.
     let mut initial = Some(ui);
     let mut viewport = None;
-    crate::game::studio::serve(game, env!("CARGO_PKG_VERSION"), move |live, raster| {
-        let size = raster.dimensions();
-        let scale = raster.scale();
-        if let Some(ui) = initial.take() {
-            viewport =
-                Some(crate::platform::offscreen_view(ui, size, scale).map_err(io::Error::other)?);
-        }
-        let view = viewport
-            .as_mut()
-            .ok_or_else(|| io::Error::other("GPU viewport unavailable"))?;
-        let mut ui = weak
-            .upgrade()
-            .ok_or_else(|| io::Error::other("Game window detached"))?;
-        ui.present(live);
-        view.resize(size, scale).map_err(io::Error::other)?;
-        let mut bytes = Vec::new();
-        view.snapshot()
-            .map_err(io::Error::other)?
-            .write_png(&mut bytes)
+    studio::serve_viewport(game, env!("CARGO_PKG_VERSION"), move |file, native| {
+        let mut producer = None;
+        if let Some(file) = file {
+            let raster = FrameSize::default();
+            let view = crate::platform::offscreen_view(
+                initial
+                    .take()
+                    .ok_or_else(|| io::Error::other("Missing view"))?,
+                raster.dimensions(),
+                raster.scale(),
+            )
             .map_err(io::Error::other)?;
-        Ok(bytes)
+            match Producer::with_density(file, view.gpu().0, native) {
+                Ok(p) => producer = Some(p),
+                Err(e) => eprintln!("Shared texture unavailable: {e}"),
+            }
+            viewport = Some(view);
+        }
+        Ok((
+            producer.is_some(),
+            move |live: &crate::game::RunningGame, raster: FrameSize, slot: Option<usize>| {
+                if let Some(ui) = initial.take() {
+                    viewport = Some(
+                        crate::platform::offscreen_view(ui, raster.dimensions(), raster.scale())
+                            .map_err(io::Error::other)?,
+                    );
+                }
+                let view = viewport
+                    .as_mut()
+                    .ok_or_else(|| io::Error::other("GPU viewport unavailable"))?;
+                let mut ui = weak
+                    .upgrade()
+                    .ok_or_else(|| io::Error::other("Game window detached"))?;
+                ui.present(live);
+                view.resize(raster.dimensions(), raster.scale())
+                    .map_err(io::Error::other)?;
+                if let Some(index) = slot {
+                    let Some(writer) = producer.as_mut() else {
+                        return Ok(view.snapshot().map_err(io::Error::other)?.rgba);
+                    };
+                    writer.resize(view.gpu().0, raster)?;
+                    writer.draw_view(view, index)?;
+                    return Ok(Vec::new());
+                }
+                let mut bytes = Vec::new();
+                view.snapshot()
+                    .map_err(io::Error::other)?
+                    .write_png(&mut bytes)
+                    .map_err(io::Error::other)?;
+                Ok(bytes)
+            },
+        ))
     })
 }

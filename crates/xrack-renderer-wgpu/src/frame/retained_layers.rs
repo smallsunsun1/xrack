@@ -2345,13 +2345,7 @@ impl Renderer {
                 |renderer| {
                     renderer.paint_group(bounds, 1.0, |renderer| {
                         let item = xrack_layout::item::ItemRef { node, layout };
-                        renderer.paint_surface(
-                            item,
-                            item.paint(),
-                            &mut path.to_vec(),
-                            frame,
-                            in_layout,
-                        )
+                        renderer.replay_captured_surface(item, &mut path.to_vec(), frame, in_layout)
                     })
                 },
             )
@@ -4357,12 +4351,11 @@ impl Renderer {
                         path.extend_from_slice(group.path.as_slice());
                         let result = renderer.with_paint_context(group.node, |renderer| {
                             renderer.paint_group(raster, 1.0, |renderer| {
-                                renderer.paint_surface(
+                                renderer.replay_captured_surface(
                                     ItemRef {
                                         node: group.node,
                                         layout: group.layout,
                                     },
-                                    ItemPaint::Rectangle,
                                     path,
                                     frame,
                                     group.in_layout,
@@ -4686,6 +4679,43 @@ impl Renderer {
                 .set(Stage::Opacity, mask)
                 .submit(&self.queue);
         }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn sync_capture_worker(&mut self) {
+        if let Some((capture, _)) = &mut self.retained_layers.capture {
+            capture
+                .renderer_mut()
+                .share_render_thread(self.canvas.renderer());
+        }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn take_opacity_packet(
+        &mut self,
+    ) -> (
+        Option<crate::image::image_coverage::CoverageDraw>,
+        Option<xrack_painter::renderer::CanvasPacket>,
+    ) {
+        let Some((atlas, (canvas, images))) = self
+            .retained_layers
+            .opacity_atlas
+            .as_mut()
+            .zip(self.retained_layers.capture.as_mut())
+        else {
+            return (None, None);
+        };
+        if !std::mem::take(&mut atlas.pending) {
+            return (None, None);
+        }
+        let coverage = images.prepare_coverage();
+        canvas.renderer_mut().arm_window_flush();
+        let inline = canvas.flush_to_output(&atlas.texture);
+        debug_assert!(inline.is_none());
+        let packet = canvas.renderer_mut().take_window_packet();
+        images.end_frame(canvas);
+        self.retained_layers.opacity_atlas_stats.submissions += 1;
+        (coverage, packet)
     }
 
     pub(crate) fn take_opacity_atlas_commands(&mut self) -> [Option<wgpu::CommandBuffer>; 2] {

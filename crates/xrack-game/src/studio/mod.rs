@@ -2,7 +2,8 @@
 //! handles travel in the JSON header. Every packet has one bounded binary body.
 pub mod author;
 mod host;
-pub use host::{Host, ModuleInfo, Reader, Writer, child_io, serve};
+pub use host::{Host, ModuleInfo, Reader, Writer, child_io, serve, serve_viewport};
+pub const PROJECT: &str = "cargo-scenes-v1";
 pub const HANDOFF: &str = "checkpoint-handoff-v1";
 pub mod objects;
 pub mod plugin_api;
@@ -73,6 +74,8 @@ pub const MAX_STEPS: u32 = 120;
 const HEADER: usize = 32 * 1024;
 const PAYLOAD: usize = FRAME_BYTES + 64 * 1024;
 
+pub mod staging;
+pub const STAGED: &str = "staged-rgba8-v1";
 pub const PNG: &str = "png";
 pub const METAL: &str = "metal-shared-rgba8";
 pub const INPUT: &str = "input";
@@ -238,18 +241,19 @@ impl Hello {
                 PRESENT => supports(METAL) && supports(PRESENT),
                 NATIVE_FRAMES => supports(NATIVE_FRAMES),
                 SIM | OBJECTS | SCENE | SIMULATION | LIVE | METAL | PNG | INPUT | EDIT
-                | HANDOFF => supports(name),
+                | PROJECT | HANDOFF | STAGED => supports(name),
                 _ => false,
             };
             if !available {
                 return Err(invalid(format!("Unsupported required capability: {name}")));
             }
         }
-        if !supports(METAL) && !supports(PNG) {
+        if !supports(METAL) && !supports(STAGED) && !supports(PNG) {
             return Err(invalid("No common frame transport"));
         }
         Ok(Session {
             metal: supports(METAL),
+            staged: !supports(METAL) && supports(STAGED),
             native_frames: supports(NATIVE_FRAMES),
             present: supports(METAL) && supports(PRESENT),
             input,
@@ -264,6 +268,8 @@ impl Hello {
 pub struct Session {
     pub metal: bool,
     #[serde(default)]
+    pub staged: bool,
+    #[serde(default)]
     pub native_frames: bool,
     #[serde(default)]
     pub present: bool,
@@ -273,8 +279,17 @@ pub struct Session {
     pub pair: bool,
 }
 impl Session {
+    pub fn shared(&self) -> bool {
+        self.metal || self.staged
+    }
     pub fn transport(&self) -> &'static str {
-        if self.metal { METAL } else { PNG }
+        if self.metal {
+            METAL
+        } else if self.staged {
+            STAGED
+        } else {
+            PNG
+        }
     }
 }
 
@@ -320,6 +335,10 @@ impl Input {
 pub enum Request {
     Hello {
         offer: Hello,
+    },
+    OpenLevel {
+        schema: u32,
+        level: String,
     },
     Open {
         schema: u32,

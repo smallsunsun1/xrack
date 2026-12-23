@@ -361,6 +361,11 @@ impl CalendarGeometry {
 }
 
 impl Item for Calendar {
+    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+        use super::visual::Content;
+        cx.framed(is_calendar_control(cx.node.kind), Content::Calendar)
+    }
+
     fn focusable(&self, node: &Node) -> bool {
         is_calendar_control(node.kind)
     }
@@ -410,7 +415,7 @@ impl Item for Calendar {
         )
     }
 
-    fn paint(&self, node: &xrack_runtime::Node) -> ItemPaint {
+    fn paint_role(&self, node: &xrack_runtime::Node) -> ItemPaint {
         ItemPaint::Calendar {
             framed: is_calendar_control(node.kind),
         }

@@ -13,6 +13,8 @@ pub mod programs;
 #[doc(hidden)]
 pub mod timing;
 mod wgpu;
+#[cfg(not(target_family = "wasm"))]
+pub use wgpu::{CanvasPacket, CanvasWork, RenderBackend};
 pub use wgpu::{SubmissionSlicing, WGPURenderOutput, WGPURenderer};
 
 mod void;
@@ -216,6 +218,7 @@ pub struct Command {
     pub(crate) clip_active: bool,
     pub(crate) drawables: Vec<Drawable>,
     pub(crate) triangles_verts: Option<(usize, usize)>,
+    pub(crate) quads: Option<Box<crate::QuadBatch>>,
     pub(crate) image: Option<ImageId>,
     pub(crate) filter_scratch: Option<ImageId>,
     pub(crate) glyph_texture: GlyphTexture,
@@ -238,6 +241,7 @@ impl Command {
             clip_active: false,
             drawables: Vec::new(),
             triangles_verts: None,
+            quads: None,
             image: None,
             filter_scratch: None,
             glyph_texture: GlyphTexture::default(),
@@ -362,6 +366,23 @@ pub trait Renderer {
         verts: &[Vertex],
         commands: Vec<Command>,
     ) -> Self::CommandBuffer;
+
+    /// Accept compact atlas quads for vertex expansion on the encoder thread.
+    fn accepts_quads(&self) -> bool {
+        false
+    }
+
+    /// Render a completed canvas. A backend may swap out the vertex arena
+    /// for an idle one while it encodes the previous scene on another thread.
+    fn render_frame(
+        &mut self,
+        output: impl Into<Self::RenderOutput>,
+        images: &mut ImageStore<Self::Image>,
+        verts: &mut Vec<Vertex>,
+        commands: &mut Vec<Command>,
+    ) -> Self::CommandBuffer {
+        self.render(output, images, verts, std::mem::take(commands))
+    }
 
     /// Allocate a new image with the specified image info.
     fn alloc_image(&mut self, info: ImageInfo) -> Result<Self::Image, ErrorKind>;

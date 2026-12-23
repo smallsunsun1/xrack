@@ -182,3 +182,95 @@ fn portable_host_tracks_draft_revision_and_rejects_stale_edits_and_bad_handoffs(
     assert_eq!(host.handle(Request::Export, &[], &mut no_draw)?.1, bytes);
     Ok(())
 }
+
+#[test]
+fn host_palette_and_atomic_component_changes_use_the_game_registry() -> Test {
+    let game = Game::new("score")?
+        .module::<Counter<false>>()?
+        .archetype("counter", &["Score"])?
+        .with_step(std::time::Duration::from_nanos(16_666_667))?;
+    assert_eq!(ModuleInfo::from_game(&game).step_nanos, 16_666_667);
+    assert!(game.clone().archetype("bad", &["Missing"]).is_err());
+    let mut host = Host::open(&game, session()?, &map()?.to_tiled()?)?;
+    let edit = |host: &mut Host<'_>, ids: Vec<u32>, action: scene::Action| {
+        let world = host.view().world;
+        host.handle(Request::Author { world, ids, action }, &[], &mut |_, _| {
+            Err(invalid("unexpected frame"))
+        })
+    };
+    let (_, bytes) = edit(
+        &mut host,
+        vec![],
+        scene::Action::Create {
+            kind: "counter".into(),
+            at: [5, 7],
+            parent: None,
+        },
+    )?;
+    let doc = WorldMap::from_tiled(&bytes)?;
+    assert!(doc.scene.components(2).unwrap().contains_key("Score"));
+    let world = host.view().world;
+    let detach = scene::Action::Detach {
+        component: "Score".into(),
+    };
+    assert!(edit(&mut host, vec![1, 99], detach.clone()).is_err());
+    assert_eq!(host.view().world, world);
+    let (_, bytes) = edit(&mut host, vec![1, 2], detach)?;
+    assert!(
+        WorldMap::from_tiled(&bytes)?
+            .scene
+            .components(1)
+            .is_none_or(|d| d.is_empty())
+    );
+    let (_, bytes) = edit(
+        &mut host,
+        vec![1, 2],
+        scene::Action::Attach {
+            component: "Score".into(),
+        },
+    )?;
+    assert!(
+        WorldMap::from_tiled(&bytes)?
+            .scene
+            .components(1)
+            .unwrap()
+            .contains_key("Score")
+    );
+    let kernel = scene::Action::CapturePrefab {
+        name: "Counter".into(),
+    };
+    let (_, bytes) = edit(&mut host, vec![1], kernel.clone())?;
+    assert_eq!(WorldMap::from_tiled(&bytes)?.scene.prefabs().len(), 1);
+    assert!(edit(&mut host, vec![2], kernel).is_err());
+    let (_, bytes) = edit(
+        &mut host,
+        vec![],
+        scene::Action::PlacePrefab {
+            index: 0,
+            at: [44, 44],
+        },
+    )?;
+    assert_eq!(WorldMap::from_tiled(&bytes)?.scene.instances().len(), 2);
+    Ok(())
+}
+
+#[test]
+fn standard_component_families_install_and_validate_dependencies() -> Test {
+    let game = Game::new("tools")?
+        .systems(Systems::Planar)
+        .standard_components()?;
+    let mut map = WorldMap::new([20, 20], [16; 2])?;
+    let id = map.place("actor", [20, 30])?;
+    let mut data = Default::default();
+    for key in ["AnimationLayers", "Area2D", "InputActions", "RayCast2D"] {
+        game.modules().registry().attach_data(&mut data, key)?;
+    }
+    assert!(data.contains_key("Animator"));
+    map.set_components(id, data)?;
+    assert_eq!(
+        ModuleInfo::from_game(&game).domains["InputActions"],
+        crate::ComponentDomain::Input
+    );
+    assert_eq!(game.headless(map, 3)?.app.time().tick, 3);
+    Ok(())
+}

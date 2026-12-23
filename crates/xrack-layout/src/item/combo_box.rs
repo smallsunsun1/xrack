@@ -9,6 +9,14 @@ use xrack_runtime::{ControlAction, combo_editable};
 pub(super) struct ComboBox;
 
 impl Item for ComboBox {
+    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+        use super::visual::Editor;
+        cx.editor(Editor::Combo {
+            editable: xrack_runtime::combo_editable(cx.node),
+            open: cx.input.choice_is_open_for(cx.path),
+        })
+    }
+
     fn size_policy(&self, _node: &xrack_runtime::Node) -> super::SizePolicy {
         super::SizePolicy::INTRINSIC_HEIGHT
     }
@@ -47,7 +55,7 @@ impl Item for ComboBox {
         }))
     }
 
-    fn paint(&self, _node: &xrack_runtime::Node) -> ItemPaint {
+    fn paint_role(&self, _node: &xrack_runtime::Node) -> ItemPaint {
         ItemPaint::Combo
     }
 

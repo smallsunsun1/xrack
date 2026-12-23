@@ -1,6 +1,6 @@
 use crate::{
     Canvas, Color, ImagePresentation, LayoutNode, Node, Paint, Path, Point, Rect, Renderer,
-    WGPURenderer, canvas_transform, color, has_pixel_aligned_scale, image_colorize, rectangle,
+    WGPURenderer, canvas_transform, color, image_colorize, rectangle,
 };
 use std::{
     cell::RefCell,
@@ -8,7 +8,7 @@ use std::{
     rc::{Rc, Weak},
 };
 use xrack_painter::{ImageFlags, ImageInfo, PixelFormat};
-use xrack_runtime::{Color as UiColor, ImageAsset, ImageFit};
+use xrack_runtime::{Color as UiColor, ImageAsset};
 use xrack_runtime::{Value, ViewportRenderWork, scene_effect::SceneScissor, scene3d::SceneCamera};
 
 pub(crate) enum SceneOutput<'a> {
@@ -198,6 +198,12 @@ pub(crate) enum Primitive<'a> {
         radii: [f32; 4],
         tint: Color,
     },
+
+    PreparedShape {
+        path: Rc<Option<Path>>,
+        stroke_width: Option<f32>,
+        color: Color,
+    },
     Shape {
         points: &'a [Point],
         stroke_width: Option<f32>,
@@ -306,6 +312,22 @@ impl Renderer {
                 } else if points.len() >= 3 {
                     path.close();
                     self.canvas.fill_path(&path, &paint);
+                }
+            }
+
+            Primitive::PreparedShape {
+                path,
+                stroke_width,
+                color,
+            } => {
+                if let Some(path) = path.as_ref() {
+                    let mut paint = Paint::color(color);
+                    if let Some(width) = stroke_width {
+                        paint.set_line_width(width);
+                        self.canvas.stroke_path(path, &paint);
+                    } else {
+                        self.canvas.fill_path(path, &paint);
+                    }
                 }
             }
             Primitive::Image {
@@ -482,7 +504,11 @@ impl Renderer {
                 let geometry = source(context);
                 self.paint_group(bounds, 1.0, |renderer| {
                     renderer.canvas.translate(bounds.x, bounds.y);
-                    renderer.draw_geometry(&geometry, context)
+                    renderer.draw_local_geometry(
+                        geometry.iter().map(super::custom_item::Drawing::from),
+                        context.bounds,
+                        context.scale,
+                    )
                 })
             }
             Source::Gpu(source) => self.draw_primitive(Primitive::Native {
@@ -537,160 +563,41 @@ impl Renderer {
             Some(Value::Record(values)) => Some(values),
             _ => None,
         };
-        self.draw_native_at_size(
-            bounds,
-            context,
-            wgpu::TextureFormat::Rgba8Unorm,
-            self.native_texture_extent(bounds),
-            false,
-            &|ctx| program.paint(ctx, &inputs, uniforms),
-        )
-    }
-
-    pub(crate) fn paint_native_item(
-        &mut self,
-        node: &Node,
-        layout: &LayoutNode,
-        scale: f32,
-    ) -> Result<(), String> {
-        use xrack_runtime::CustomItemDrawing;
-
-        let bounds = layout.bounds;
-        let Some(definition) = node.custom_item().filter(|_| usable_rect(bounds)) else {
-            return Ok(());
-        };
-        let state = xrack_layout::item::custom_item_context(node, layout);
-        let mut drawings = Vec::new();
-        definition.paint(state, &mut drawings);
-        let point = |[x, y]: [f32; 2]| Point { x, y };
-        let geometry: Vec<_> = drawings
-            .into_iter()
-            .map(|drawing| match drawing {
-                CustomItemDrawing::Fill { bounds, color } => Geometry::Rectangle {
-                    bounds: Rect::new(bounds.x, bounds.y, bounds.width, bounds.height),
-                    color,
-                },
-                CustomItemDrawing::Polyline {
-                    points,
-                    width,
-                    color,
-                } => Geometry::Polyline {
-                    points: points.into_iter().map(point).collect(),
-                    width,
-                    color,
-                },
-                CustomItemDrawing::Polygon { points, color } => Geometry::Polygon {
-                    points: points.into_iter().map(point).collect(),
-                    color,
-                },
-                CustomItemDrawing::Image { bounds, image } => Geometry::Image {
-                    bounds: Rect::new(bounds.x, bounds.y, bounds.width, bounds.height),
-                    image,
-                },
-                CustomItemDrawing::Text {
-                    origin,
-                    text,
-                    size,
-                    color,
-                } => Geometry::Text {
-                    origin: point(origin),
-                    text,
-                    size,
-                    color,
-                },
-            })
-            .collect();
-        let context = PaintContext {
-            bounds: Rect::new(0.0, 0.0, bounds.width, bounds.height),
+        let (size, scale) = self.native_texture_extent(bounds);
+        crate::validate_extent(
+            size[0],
+            size[1],
             scale,
-            data: state.state.data,
-            revision: state.state.revision,
-        };
-        self.paint_group(bounds, 1.0, |renderer| {
-            renderer.canvas.translate(bounds.x, bounds.y);
-            renderer.draw_geometry(&geometry, context)
-        })
-    }
-
-    fn draw_geometry(
-        &mut self,
-        geometry: &[Geometry],
-        context: PaintContext<'_>,
-    ) -> Result<(), String> {
-        let scale = context.scale;
-        let mut display = crate::DisplayList::new(self, context.bounds, scale);
-        let may_batch = !self.rectangle_batches.disabled
-            && !self.retained_layers.vectors.opacity_passthrough
-            && !self.using_capture_canvas()
-            && has_pixel_aligned_scale(canvas_transform(&self.canvas), scale);
-        for geometry in geometry {
-            if let Geometry::Rectangle { bounds, color } = geometry
-                && may_batch
-                && let Some(rectangle) =
-                    rectangle::Solid::from_rect(*bounds, context.bounds, *color, scale)
-            {
-                display.push(Primitive::Rectangle(rectangle));
-                continue;
-            }
-            let primitive = match geometry {
-                Geometry::Rectangle {
-                    bounds,
-                    color: tint,
-                } => Primitive::FillRect(*bounds, color(*tint)),
-                Geometry::Polyline {
-                    points,
-                    width,
-                    color: tint,
-                } => Primitive::Shape {
-                    points,
-                    stroke_width: Some(*width),
-                    color: color(*tint),
-                },
-                Geometry::Polygon {
-                    points,
-                    color: tint,
-                } => Primitive::Shape {
-                    points,
-                    stroke_width: None,
-                    color: color(*tint),
-                },
-                Geometry::Image { bounds, image } if usable_rect(*bounds) => Primitive::Image {
-                    quad: None,
-                    bounds: *bounds,
-                    clip: None,
-                    asset: image.clone(),
-                    presentation: ImagePresentation::whole(image.size(), ImageFit::Fill),
-                    colorize: image_colorize::Colorize::Original,
-                    scale,
-                },
-                Geometry::Image { .. } => continue,
-                Geometry::Text {
-                    origin,
-                    text,
-                    size,
-                    color: tint,
-                } => {
-                    if size.is_finite()
-                        && *size > 0.0
-                        && origin.x.is_finite()
-                        && origin.y.is_finite()
-                    {
-                        let paint = self.text.paint(*size, color(*tint), false);
-                        display.submit(self)?;
-                        self.draw_primitive(Primitive::Text {
-                            origin: *origin,
-                            text,
-                            paint: &paint,
-                            cell_clip: None,
-                            cell_fonts: None,
-                        })?;
-                    }
-                    continue;
-                }
-            };
-            display.push(primitive);
+            self.device.limits().max_texture_dimension_2d,
+        )?;
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let (texture, _) =
+            self.scene3d
+                .transient_textures
+                .acquire_render_view(&self.device, size, format);
+        let view = texture.create_view(&wgpu::TextureViewDescriptor {
+            format: Some(format),
+            ..Default::default()
+        });
+        let draw = program.prepare(
+            view,
+            [
+                size[0] as f32,
+                size[1] as f32,
+                context.scale,
+                context.revision as f32,
+            ],
+            inputs,
+            uniforms,
+        )?;
+        if self.detach_composition() {
+            self.window_passes
+                .push(crate::frame::composition::Pass::Shader(draw));
+        } else {
+            let encoder = native_encoder(&mut self.custom_encoder, &self.device);
+            draw.encode(&self.device, encoder);
         }
-        display.submit(self)
+        self.composite_native_texture(bounds, texture, false)
     }
 
     pub(crate) fn compose_fullscreen_viewport(
@@ -1652,7 +1559,7 @@ fn record_gpu_pass(
     })
 }
 
-fn usable_rect(bounds: Rect) -> bool {
+pub(super) fn usable_rect(bounds: Rect) -> bool {
     bounds.width > 0.0
         && bounds.height > 0.0
         && [bounds.x, bounds.y, bounds.width, bounds.height]
