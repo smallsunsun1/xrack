@@ -8,6 +8,7 @@ use std::{
 };
 use xrack_ecs::{ComponentData, FieldEdit, FieldKind, Registry, World};
 use xrack_game::{
+    activity::InputActions,
     map::ObjectLayer,
     replication::{NetId, StateFrame},
 };
@@ -40,6 +41,10 @@ pub struct NetworkSync {
     #[inspect(label = "Include position")]
     pub position: bool,
     pub fields: Vec<SyncedField>,
+    /// Empty by default. The stick also requires the corresponding
+    /// directional actions to be listed here.
+    #[inspect(label = "Remote action")]
+    pub owner_actions: Vec<String>,
 }
 impl NetworkSync {
     fn visible(&self, viewer: Option<u32>) -> bool {
@@ -54,7 +59,7 @@ impl NetworkSync {
     }
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Component)]
 #[serde(deny_unknown_fields)]
 pub struct ActorReplica {
     pub prototype: Option<u32>,
@@ -75,6 +80,17 @@ pub struct FieldRequest {
     pub value: String,
 }
 
+/// A complete remote input sample. A new sample replaces the previous one.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PeerInput {
+    pub actor: u32,
+    #[serde(default)]
+    pub held: Vec<String>,
+    #[serde(default)]
+    pub stick: [f64; 2],
+}
+
 fn field(
     world: &World,
     reg: &Registry,
@@ -84,7 +100,13 @@ fn field(
     if rule.component.starts_with("studio.")
         || matches!(
             rule.component.as_str(),
-            "NetworkSync" | "ActorInputs" | "XRack" | "TreeSpawner" | "MotionSource"
+            "NetworkSync"
+                | "ActorInputs"
+                | "XRack"
+                | "TreeSpawner"
+                | "MotionSource"
+                | "Groups"
+                | "InputActions"
         )
         || rule.component.len() > 96
         || rule.path.len() > 128
@@ -117,10 +139,25 @@ fn field(
 pub(super) fn validate(world: &World, reg: &Registry, layer: &ObjectLayer) -> io::Result<()> {
     for (entity, sync) in world.query::<NetworkSync>() {
         let mut names = BTreeSet::new();
-        if (sync.audience == Audience::Owner || sync.fields.iter().any(|f| f.owner_write))
+        if (sync.audience == Audience::Owner
+            || !sync.owner_actions.is_empty()
+            || sync.fields.iter().any(|f| f.owner_write))
             && sync.owner.id().is_none()
         {
             return Err(invalid("Select a controlling player for owner-only fields"));
+        }
+        if !sync.owner_actions.is_empty() {
+            let input = world
+                .get::<InputActions>(entity)
+                .ok_or_else(|| invalid("Remote actions require InputActions"))?;
+            let mut unique = BTreeSet::new();
+            if sync
+                .owner_actions
+                .iter()
+                .any(|action| !input.has_action(action) || !unique.insert(action))
+            {
+                return Err(invalid("Unknown or duplicate remote action"));
+            }
         }
         let mut viewers = BTreeSet::new();
         for key in sync
@@ -206,23 +243,8 @@ impl Session {
         let mut seen = BTreeSet::new();
         let mut patch = Vec::new();
         for change in edits {
-            let entity = self
-                .entity(change.actor)
-                .ok_or_else(|| invalid("Unknown actor"))?;
+            let (entity, owner) = self.authorized_actor(viewer, change.actor)?;
             let world = &self.runtime.app.world;
-            let owner = world
-                .get::<NetworkSync>(entity)
-                .filter(|n| n.owner.id() == Some(viewer))
-                .ok_or_else(|| invalid("Owner access required"))?;
-            let mut e = Some(entity);
-            while let Some(id) = e {
-                if let Some(policy) = world.get::<NetworkSync>(id)
-                    && (!policy.visible(Some(viewer)) || world.has::<Spawned>(id) && !policy.spawn)
-                {
-                    return Err(invalid("Hidden network actor"));
-                }
-                e = world.parent(id);
-            }
             let rule = owner
                 .fields
                 .iter()
@@ -245,6 +267,78 @@ impl Session {
             .patch_batch(&mut self.runtime.app.world, patch)
             .map_err(io::Error::other)?;
         Ok(())
+    }
+
+    fn authorized_actor(
+        &self,
+        viewer: u32,
+        actor: u32,
+    ) -> io::Result<(xrack_ecs::Entity, &NetworkSync)> {
+        let entity = self.entity(actor).ok_or_else(|| invalid("Unknown actor"))?;
+        let world = &self.runtime.app.world;
+        let owner = world
+            .get::<NetworkSync>(entity)
+            .filter(|n| n.owner.id() == Some(viewer) && self.entity(viewer).is_some())
+            .ok_or_else(|| invalid("Owner access required"))?;
+        let mut cursor = Some(entity);
+        while let Some(id) = cursor {
+            if let Some(policy) = world.get::<NetworkSync>(id)
+                && (!policy.visible(Some(viewer)) || world.has::<Spawned>(id) && !policy.spawn)
+            {
+                return Err(invalid("Hidden network actor"));
+            }
+            cursor = world.parent(id);
+        }
+        Ok((entity, owner))
+    }
+
+    pub fn apply_peer_input(
+        &mut self,
+        viewer: u32,
+        sample: &PeerInput,
+    ) -> io::Result<xrack_ecs::Entity> {
+        if self.is_replaying() || self.runtime.app.paused() {
+            return Err(invalid(
+                "Remote controls are unavailable during replay or pause",
+            ));
+        }
+        let (id, owner) = self.authorized_actor(viewer, sample.actor)?;
+        let mut input = self
+            .runtime
+            .app
+            .world
+            .get::<InputActions>(id)
+            .cloned()
+            .ok_or_else(|| invalid("Missing input actions"))?;
+        if owner.owner_actions.is_empty()
+            || !input.remote(&owner.owner_actions, &sample.held, sample.stick)
+        {
+            return Err(invalid("Invalid or unauthorized remote input"));
+        }
+        self.runtime
+            .app
+            .world
+            .insert(id, input)
+            .map_err(|_| invalid("Input target detached"))?;
+        Ok(id)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn peer_input_active(
+        &self,
+        viewer: u32,
+        actor: u32,
+        entity: xrack_ecs::Entity,
+    ) -> bool {
+        self.authorized_actor(viewer, actor)
+            .is_ok_and(|(e, sync)| e == entity && !sync.owner_actions.is_empty())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn release_peer_input(&mut self, entity: xrack_ecs::Entity) {
+        if let Some(input) = self.runtime.app.world.get_mut::<InputActions>(entity) {
+            input.release_remote();
+        }
     }
 
     pub fn network_owners(&self) -> Vec<u32> {

@@ -331,3 +331,33 @@ fn indexed_steps_and_a_fork_preserve_exact_axis_bits_and_split_a_remapped_hold()
     assert!(resumed.fork_recording(&data).is_err());
     Ok(())
 }
+
+#[test]
+fn remote_samples_are_atomic_scoped_and_have_independent_release() {
+    let mut input = InputActions::default();
+    let allowed = ["right".to_owned(), "interact".to_owned()];
+    assert!(input.action("interact", true));
+    assert!(input.remote(&allowed, &["interact".to_owned()], [0.8, 0.]));
+    let frame = input.consume();
+    assert!(input.held("interact") && input.held("right"));
+    assert!((frame.movement.x - 0.8).abs() < 1e-9);
+    for (held, stick) in [
+        (vec!["left".into()], [0., 0.]),
+        (vec!["right".into(), "right".into()], [0., 0.]),
+        (vec![], [-0.2, 0.]),
+        (vec![], [0., 1.]),
+        (vec![], [2., 0.]),
+        (vec![], [f64::NAN, 0.]),
+    ] {
+        assert!(!input.remote(&allowed, &held, stick));
+        let current = input.consume();
+        assert_eq!(current.held, frame.held);
+        assert_eq!(current.released, 0);
+    }
+    input.release_remote();
+    input.consume();
+    assert!(input.just_released("right"));
+    assert!(input.held("interact"));
+    input.release_remote();
+    assert_eq!(input.consume().released, 0);
+}

@@ -252,6 +252,16 @@ impl<'a> Generator<'a> {
                 #link fn #write_method(&self, value: #rust_type) { #write }
                 #link fn #reset_method(&self) { #clear }
             });
+            if owner == "root" && property.host_storage() {
+                let capture = format_ident!("__xr_host_capture_{}", rust_name(property_name));
+                let restore = format_ident!("__xr_host_restore_{}", rust_name(property_name));
+                methods.extend(quote! {
+                    #[doc(hidden)]
+                    pub(crate) fn #capture(&self) -> #rust_type { self.#getter() }
+                    #[doc(hidden)]
+                    pub(crate) fn #restore(&self, value:#rust_type) { self.#write_method(value); }
+                });
+            }
             if owner == "root" && visibility != "private" && matches!(value_type, Type::Record(_)) {
                 let get = format_ident!("get_{}", rust_name(property_name));
                 let value = if writable {

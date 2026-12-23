@@ -424,9 +424,8 @@ test('keeps the activated frame interactive when a newer edit fails', { timeout:
     await openPreview();
     try {
         const activating = once(events, 'activating');
-        const script = [...panel.webview.html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/g)]
-            .find(([, body]) => body.includes('acquireVsCodeApi()'))?.[1];
-        assert.ok(script, 'missing the inline preview webview script');
+        assert.match(panel.webview.html, /<script nonce="[a-f0-9]+" src="[^"]*preview-client\.js"><\/script>/);
+        const script = await files.readFile(path.join(__dirname, 'media', 'preview-client.js'), 'utf8');
         const svgAttributes = new Map();
         const polygonAttributes = new Map();
         const svg = {

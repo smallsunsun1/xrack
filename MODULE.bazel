@@ -225,7 +225,12 @@ pip.parse(
     python_version = "3.11",
     requirements_lock = "//bindings/python:wheel_requirements.lock",
 )
-use_repo(pip, "xrack_wheel_tools")
+pip.parse(
+    hub_name = "xrack_source_tools",
+    python_version = "3.11",
+    requirements_lock = "//tools/ci:function_requirements.lock",
+)
+use_repo(pip, "xrack_source_tools", "xrack_wheel_tools")
 
 register_toolchains(
     "@rules_rust_pyo3//toolchains:toolchain",

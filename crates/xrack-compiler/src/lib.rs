@@ -460,6 +460,47 @@ pub fn prepare_runtime_module(
     Ok((module, translations.catalog))
 }
 
+/// Prepare the same optimized module for interpreted and generated hosts
+/// that persist explicitly selected root properties across instances.
+#[doc(hidden)]
+pub fn prepare_host_storage(
+    document: &ast::Document,
+    filename: &str,
+    declared_assets: Option<&[PathBuf]>,
+    component: &str,
+    fields: &[&str],
+) -> Result<(mlir::Module, PreparedSourceResources), CompilerError> {
+    let module = lower_raw(document, filename)?
+        .with_host_storage(component, fields)
+        .map_err(CompilerError::Mlir)?;
+    prepare_module(
+        module,
+        Path::new(filename),
+        declared_assets,
+        &BTreeMap::new(),
+    )
+    .map_err(prepare_error)
+}
+
+#[doc(hidden)]
+pub fn generate_with_host_storage(
+    document: &ast::Document,
+    filename: &str,
+    declared_assets: Option<&[PathBuf]>,
+    component: &str,
+    fields: &[&str],
+) -> Result<TokenStream, CompilerError> {
+    let (module, translations) =
+        prepare_host_storage(document, filename, declared_assets, component, fields)?;
+    emit_with_inputs(
+        &module,
+        filename,
+        declared_assets,
+        translations,
+        &mut BTreeSet::new(),
+    )
+}
+
 /// Export optimized XR dialect text after checking the resources used at runtime.
 pub fn export_mlir(
     document: &ast::Document,

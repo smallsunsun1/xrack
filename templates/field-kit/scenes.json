@@ -6,5 +6,8 @@
     "arena",
     "board",
     "platform"
-  ]
+  ],
+  "groups": {
+    "crew": "Actors that respond to formation and animation cues"
+  }
 }

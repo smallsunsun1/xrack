@@ -134,6 +134,7 @@ fn derive_reflect(mut input: DeriveInput) -> syn::Result<TokenStream> {
             let mut step: i32 = 1;
             let mut min: Option<syn::Expr> = None;
             let mut max: Option<syn::Expr> = None;
+            let mut max_items: Option<u16> = None;
             for attr in field
                 .attrs
                 .iter()
@@ -158,10 +159,16 @@ fn derive_reflect(mut input: DeriveInput) -> syn::Result<TokenStream> {
                         min = Some(meta.value()?.parse()?);
                     } else if meta.path.is_ident("max") {
                         max = Some(meta.value()?.parse()?);
+                    } else if meta.path.is_ident("max_items") {
+                        let size: syn::LitInt = meta.value()?.parse()?;
+                        let limit = size.base10_parse()?;
+                        if limit == 0 || max_items.replace(limit).is_some() {
+                            return Err(meta.error("expected a single positive list limit"));
+                        }
                     } else {
-                        return Err(
-                            meta.error("expected skip, read_only, name, label, step, min or max")
-                        );
+                        return Err(meta.error(
+                            "expected skip, read_only, name, label, step, min, max or max_items",
+                        ));
                     }
                     Ok(())
                 })?;
@@ -204,7 +211,17 @@ fn derive_reflect(mut input: DeriveInput) -> syn::Result<TokenStream> {
                 Some(value) => quote!(::core::option::Option::Some(::core::stringify!(#value))),
                 None => quote!(::core::option::Option::None),
             };
-            let (lower, upper) = (desc(&min), desc(&max));
+            let (lower, mut upper) = (desc(&min), desc(&max));
+            if let Some(size) = max_items {
+                if min.is_some() || max.is_some() {
+                    return Err(syn::Error::new_spanned(
+                        field,
+                        "list length uses max_items, not scalar bounds",
+                    ));
+                }
+                let size = size.to_string();
+                upper = quote!(::core::option::Option::Some(#size));
+            }
             let label = label.map_or_else(|| key.clone(), |v| v.value());
 
             let metadata = quote!(#path::Property{
@@ -227,11 +244,18 @@ fn derive_reflect(mut input: DeriveInput) -> syn::Result<TokenStream> {
                 lists.push(denied);
                 continue;
             }
-            lists.push(quote!(#key=><#ty as #path::Reflect>::edit_list(#binding,tail,edit)));
             adjusts.push(quote!(#key=>{
                 let delta=direction.checked_mul(#step).ok_or(#path::EditError::InvalidValue)?;
                 <#ty as #path::Reflect>::adjusted_field(#binding,tail,delta)
             }));
+            if let Some(limit) = max_items {
+                let limit = usize::from(limit);
+                lists.push(quote!(#key=>#path::value::edit_list(#binding,tail,edit,#limit)));
+                writes
+                    .push(quote!(#key=>#path::value::write_list_field(#binding,tail,text,#limit)));
+                continue;
+            }
+            lists.push(quote!(#key=><#ty as #path::Reflect>::edit_list(#binding,tail,edit)));
             if min.is_none() && max.is_none() {
                 writes.push(quote!(#key=><#ty as #path::Reflect>::write_field(#binding,tail,text)));
             } else {

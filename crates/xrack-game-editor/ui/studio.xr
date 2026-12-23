@@ -10,7 +10,7 @@ import { ReplayTrack } from "studio/replay.xr";
 import { AtlasPanel, AtlasForm } from "studio/atlas.xr";
 import { FrameTimeline, TimingForm, FrameThumb, SpriteSample } from "studio/timing.xr";
 import { PlayerPointer, PlayerView, PlayerBoard, Board2D, AtlasSheet, ActorStamp, ArtLayer, CollisionLines, CollisionOverlay } from "studio/board.xr";
-import { PlaySetup, ShapeView, FrameBar, SceneLamp, DistantBatch, GroundTile, Grove, RegionTile, CellBadge, Branch, PeerCursor, Usage, LogicEntry, MaterialField, GameAsset, Entry, Knot, PickValue, InspectorField, GraphCard, GraphEdge, RuleCard, AxisArrow, SpaceLayer, SpaceMix, JointEdit, Marker, RecentPlace, ContentItem, AxisInput, Dependent, ReviewRow, ColliderPreview, FxBurst, FxLayer, BlendCard, BenchData, ExtensionItem, NetworkBar, LabDot, BoneMarker, FilmLane, XrSample, XrField, XrCard, DockCell, WorkerBar, SampleBar, Projection, WorkspaceProfile } from "studio/records.xr";
+import { PlaySetup, ShapeView, FrameBar, SceneLamp, DistantBatch, GroundTile, Grove, RegionTile, CellBadge, Branch, PeerCursor, Usage, LogicEntry, MaterialField, GameAsset, Entry, Knot, PickValue, InspectorField, GraphCard, GraphEdge, MotionReadout, MotionProbe, RuleCard, AxisArrow, SpaceLayer, SpaceMix, JointEdit, Marker, RecentPlace, ContentItem, AxisInput, Dependent, ReviewRow, ColliderPreview, FxBurst, FxLayer, BlendCard, BenchData, ExtensionItem, NetworkBar, LabDot, BoneMarker, FilmLane, XrSample, XrField, XrCard, DockCell, WorkerBar, SampleBar, Projection, WorkspaceProfile } from "studio/records.xr";
 import { Tool, IconTool } from "studio/controls.xr";
 import { TickBar, LogicRow, DependencyFile, DependentModel, BenchRow } from "studio/rows.xr";
 import { PaletteTile, ContentCard, ShelfCard, AxisEditor, TreeItem, RowItem, FieldRow } from "studio/inspector.xr";
@@ -24,7 +24,7 @@ import { PlayInspector } from "studio/play_inspector.xr";
 import { LayoutMenu } from "studio/layout_menu.xr";
 import { ProjectHub } from "studio/hub.xr";
 import { EditorToolbar } from "studio/toolbar.xr";
-import { PlaySettings, ProjectBrowser, ExtensionManager, MotionRegionWindow } from "studio/project.xr";
+import { PlaySettings, ProjectBrowser, ExtensionManager, MotionRegionWindow, SceneGroups } from "studio/project.xr";
 
 export component Studio inherits Window {
     in property <[FxLayer]> effects;
@@ -427,7 +427,7 @@ export component Studio inherits Window {
         keys.focus();
     }
     in-out property <bool> clean-view;
-    private property <bool> typing <- shelf-search.has-focus || actor-name.has-focus || find-object.has-focus || find-asset.has-focus ||
+    private property <bool> typing <- (root.panel==6 && motion-query-box.has-focus) || root.scene-groups-open || shelf-search.has-focus || actor-name.has-focus || find-object.has-focus || find-asset.has-focus ||
         find-field.has-focus || filter.has-focus || content-find.has-focus || find-reference.has-focus ||
         scalar-focus.focus-within || property-focus.focus-within;
     private property <string> previous-layout;
@@ -603,7 +603,7 @@ export component Studio inherits Window {
         root.object-query=""; root.field-query=""; root.modified-only=false; root.show-quick-add=false; root.asset-query=""; root.filter-text="";
         root.dragging=false; root.box-mode=false; root.picking=-1; root.camera-tools=false;
         root.library-window=false;root.swatch-window=false;root.show-program=false;root.material-menu=false;
-        root.graph-zoom=1; field-list.scroll-to(0px,0px); asset-list.scroll-to(0px,0px);
+        root.graph-zoom=1; root.graph-offset-x=0px;root.graph-offset-y=0px; field-list.scroll-to(0px,0px); asset-list.scroll-to(0px,0px);
         if root.layout-state != "" {docks.restore-state(root.layout-state);}
         else if root.default-layout != "" {docks.restore-state(root.default-layout);}
         keys.focus();
@@ -867,6 +867,25 @@ export component Studio inherits Window {
             issue(verb,key)=>{root.send(verb,key,0,0,0);}
         }
     }
+    in property <bool> scene-groups-open;
+    in property <bool> group-project-available;
+    in property <bool> group-project;
+    in property <bool> group-registered;
+    in property <bool> group-can-undo;
+    in property <bool> group-can-redo;
+    in property <int> group-used-in;
+    in property <[Entry]> group-levels;
+    in-out property <string> group-note;
+    in property <[Entry]> scene-group-rows;
+    in property <[Entry]> scene-group-actors;
+    in property <int> scene-group-count;
+    in property <int> scene-group-targets;
+    in property <int> scene-group-sender;
+    in-out property <bool> scene-group-only;
+    in-out property <bool> scene-group-reverse;
+    in-out property <string> scene-group-value;
+    in-out property <string> scene-group-name;
+    in-out property <string> scene-group-query;
     in-out property <bool> layers-open;
     in property <[Entry]> layer-rows;
     in property <[Entry]> layer-members;
@@ -1120,18 +1139,30 @@ export component Studio inherits Window {
     in property <int> xr-selected-y;
     in property <string> xr-arg-a;
     in property <string> xr-arg-b;
-    in property <string> xr-help;
+    private property <string> xr-help <- !root.xr-statement ? @tr("actor-event-help") : root.xr-field-detail!="" ? @tr("actor-call-help") : @tr("actor-expression-help");
     function xr-category(index:int){
         root.xr-mode=index;root.xr-query="";xr-field-scroll.scroll-to(0px,0px);root.action("xr-search");
     }
     in-out property <string> xr-query;
+    in-out property <string> xr-variable-name;
+    in-out property <string> xr-variable-value;
+    in-out property <int> xr-variable-type;
+    in-out property <int> xr-variable-access;
     in-out property <string> xr-function:"compute1";
     in-out property <string> xr-expression;
     in property <string> xr-exec;
     in property <string> xr-values;
     in property <string> xr-hot;
     in property <string> xr-active-edge;
-    in property <string> xr-info;
+    in property <int> xr-hint;
+    private property <string> xr-info <- root.xr-hint==-2 ? @tr("actor-source-only") :
+        root.xr-hint==-1 ? @tr("actor-link-data") :
+        root.xr-hint==1 ? @tr("actor-insert-after") :
+        root.xr-hint==2 ? @tr("actor-insert-true") :
+        root.xr-hint==3 ? @tr("actor-insert-false") :
+        !root.xr-attached ? @tr("actor-template-help") :
+        root.xr-palette && root.xr-mode==6 ? (root.playing ? @tr("actor-variable-live") : @tr("actor-variable-help")) :
+        @tr("actor-canvas-help");
     in property <string> xr-selection;
     in property <string> xr-result;
     in property <int> xr-result-height:100;
@@ -1177,6 +1208,8 @@ export component Studio inherits Window {
         root.xr-zoom=1; xr-canvas.scroll-to(0px,0px);
     }
     private property <float> graph-zoom: 1;
+    in-out property <length> graph-offset-x;
+    in-out property <length> graph-offset-y;
     in property <string> graph-scope;
     in property <[GraphCard]> graph-nodes;
     in property <[GraphEdge]> graph-edges;
@@ -1218,17 +1251,64 @@ export component Studio inherits Window {
     in property <string> state-clip;
     in property <bool> state-loop;
     in property <bool> edge-selected;
-    in property <string> edge-name;
+    in property <string> edge-path;
+    in property <string> edge-pose;
+    private property <string> edge-name <- !root.edge-selected ? @tr("motion-choose-edge") :
+        root.edge-after>=0 ? @tr("motion-edge-delay",path:root.edge-path,frames:root.edge-after) :
+        root.edge-pose!="" ? @tr("motion-edge-input",path:root.edge-path,pose:root.motion-pose-label(root.edge-pose)) :
+        @tr("motion-edge-match",path:root.edge-path);
     in property <int> edge-blend;
+    in property <int> edge-advance;
+    in property <int> edge-priority: 1;
     in property <int> edge-after;
     in property <bool> probe-active;
-    in property <string> probe-info;
+    in property <MotionProbe> motion-probe;
+    private property <string> probe-match <- @tr("motion-probe-match",pose:root.motion-pose-label(root.motion-probe.input-pose),
+        frame:root.motion-probe.ticks,path:root.motion-probe.path,guard:root.motion-probe.guard,blend:root.motion-probe.blend);
+    out property <string> probe-info <- !root.probe-active ? "" : root.motion-probe.path=="" ?
+        @tr("motion-probe-stay",pose:root.motion-pose-label(root.motion-probe.input-pose),frame:root.motion-probe.ticks,state:root.motion-probe.state) :
+        root.motion-probe.other>0 ? @tr("motion-probe-others",summary:root.probe-match,count:root.motion-probe.other) : root.probe-match;
     private property <int> test-pose:1;
     private property <string> test-dwell:"15";
     in-out property <bool> edge-editor;
-    in property <string> motion-trace;
+    in property <MotionReadout> motion-readout;
+    private property <string> motion-reason <- root.motion-readout.cause=="travel" ? @tr("motion-travel") :
+        root.motion-readout.cause=="start" ? @tr("motion-direct") : @tr("motion-teleport");
+    private property <string> motion-history-label <- root.motion-readout.cause=="waiting" ? @tr("motion-wait") :
+        root.motion-readout.cause=="entry" ? @tr("motion-initial",tick:root.motion-readout.tick,path:root.motion-readout.path,
+            pose:root.motion-pose-label(root.motion-readout.input-pose)) :
+        root.motion-readout.cause=="auto" ? @tr("motion-cross",tick:root.motion-readout.tick,path:root.motion-readout.path,
+            pose:root.motion-pose-label(root.motion-readout.input-pose),guard:root.motion-readout.guard,
+            hold:root.motion-readout.elapsed,blend:root.motion-readout.blend) :
+        @tr("motion-forced",tick:root.motion-readout.tick,path:root.motion-readout.path,
+            cause:root.motion-reason,blend:root.motion-readout.blend);
+    private property <string> motion-live-clip <- root.motion-readout.target=="" ?
+        @tr("motion-live-clip",clip:root.motion-readout.source,frame:root.motion-readout.frame) :
+        @tr("motion-live-fade",source:root.motion-readout.source,target:root.motion-readout.target,weight:root.motion-readout.weight);
+    out property <string> motion-trace <- !root.playing ? @tr("motion-idle-hint",state:root.motion-readout.state) :
+        root.motion-readout.cause=="missing" ? @tr("motion-attach") :
+        root.motion-goal==0 ? @tr("motion-live",history:root.motion-history-label,clip:root.motion-live-clip) :
+        @tr("motion-live-goal",history:root.motion-history-label,clip:root.motion-live-clip,goal:root.motion-goal);
     in property <bool> motion-stop;
     in property <bool> motion-history;
+    in property <bool> motion-following;
+    in-out property <string> motion-query;
+    function reveal-motion-node(node-x:int,node-y:int) {
+        let left = node-x * root.graph-zoom * 1px;
+        let top = node-y * root.graph-zoom * 1px;
+        let right = left + 112px * root.graph-zoom;
+        let bottom = top + 50px * root.graph-zoom;
+        // ScrollView exposes the content origin, so panning right or
+        // down moves it in the negative direction.
+        let x = -root.graph-offset-x;
+        let y = -root.graph-offset-y;
+        let room = root.edge-editor && !root.playing ? 120px : 256px;
+        if x > left || right > x + 681px || y > top || bottom > y + room {
+            root.graph-offset-x = -Math.max(0px, (left + right - 681px) / 2);
+            root.graph-offset-y = -Math.max(0px, (top + bottom - room) / 2);
+        }
+    }
+    in property <int> motion-goal;
     in property <float> motion-progress;
     in property <bool> has-animator;
     in property <bool> has-motion-graph;
@@ -1240,8 +1320,11 @@ export component Studio inherits Window {
     pure function motion-caption(label: string, standard: string, clip: string) -> string {
         clip=="" || clip==standard ? label : @tr("motion-state-clip", state:label, clip:clip)
     }
-    private property <string> pose-caption <- root.pose=="Idle" ? @tr("idle") : root.pose=="Travel" ? @tr("move") :
-        root.pose=="Cast" ? @tr("cast-2") : root.pose=="Hurt" ? @tr("hit") : root.pose=="Fallen" ? @tr("downed") : root.pose;
+    pure function motion-pose-label(key: string) -> string {
+        key=="Idle" ? @tr("idle") : key=="Travel" ? @tr("move") : key=="Cast" ? @tr("cast-2") :
+            key=="Hurt" ? @tr("hit") : key=="Fallen" ? @tr("downed") : key
+    }
+    private property <string> pose-caption <- root.motion-pose-label(root.pose);
     out property <string> animation-status <- !root.has-animator ? @tr("motion-attach") :
         root.pose=="" ? @tr("motion-choose-clip") :
         @tr("motion-playback", state:root.pose-caption, frame:root.animation-step, source:root.animation-source,
@@ -1277,6 +1360,8 @@ export component Studio inherits Window {
         root.command=="panel" ? @tr("view-updated") :
         root.command=="scene-file-open" ? @tr("scene-stable-id") :
         root.command=="scene-file-rename" || root.command=="scene-file-up" || root.command=="scene-file-down" ? @tr("scene-catalog-saved") :
+        root.command=="graph-advance" || root.command=="graph-priority" || root.command=="graph-guard" ||
+            root.command=="graph-blend" || root.command=="graph-after" ? @tr("motion-transition-updated") :
         root.command=="motion-library-export" ? @tr("motion-saved") :
         root.command=="motion-library-import" ? @tr("motion-linked") :
         root.command=="motion-library-detach" ? @tr("motion-detached") :
@@ -1559,7 +1644,7 @@ export component Studio inherits Window {
         if action=="play" || action=="load" || action=="model" || action=="scene-change" || action=="open-scene" || action=="undo" || action=="redo" || action=="history-jump" {root.atlas-open=false;}
         if action=="graph-open" || action=="close-panel" || action=="play" {root.edge-editor=false;root.world-saved=false;root.xr-editing-rule= -1;}
         if action=="graph-material" || action=="graph-open" || action=="properties" {root.reveal-tab(2);}
-        if action=="graph-material" || action=="close-panel" || action=="panel" {root.function-open=false;root.function-a=0;root.function-b=0;root.material-menu=false;root.show-program=false;root.graph-zoom=1;graph-scroll.scroll-to(0px,0px);}
+        if action=="graph-material" || action=="close-panel" || action=="panel" {root.function-open=false;root.function-a=0;root.function-b=0;root.material-menu=false;root.show-program=false;root.graph-zoom=1;root.graph-offset-x=0px;root.graph-offset-y=0px;}
         if root.sequencing && action!="watch" && action!="checkpoint" && action!="import-poll" {
             root.track-running=false;
             if action=="xr-open" || action=="play" || action=="panel" || action=="flat" || action=="load" || action=="open-scene" || action=="scene-change" || action=="plugin" || action=="recover" {
@@ -1594,6 +1679,10 @@ export component Studio inherits Window {
     }
     keys := FocusScope { width: 100%; height: 100%;
         key-pressed(e) => {
+            if root.scene-groups-open {
+                if e.key=="Escape" {root.action("groups-close");keys.focus();return accept;}
+                return reject;
+            }
             if root.tuning-open {return reject;}
             if root.game-live {return reject;}
             if !root.typing && root.panel == 0 && !root.playing && !root.hub && !root.drawer && !root.player && !e.repeat {
@@ -1708,7 +1797,7 @@ export component Studio inherits Window {
                 if e.modifiers.primary && e.key=="Enter" && !e.repeat {root.locate-xr-source();return accept;}
                 return reject;
             }
-            if root.panel==10 && (rule-field.has-focus || rule-limit.has-focus || rule-every.has-focus || xr-search.has-focus || xr-fn-name.has-focus || xr-fn-expression.has-focus || xr-a.has-focus || xr-b.has-focus || xr-test-frame.has-focus || xr-test-hp.has-focus || xr-path.has-focus) && e.key!="Escape" {return reject;}
+            if root.panel==10 && (rule-field.has-focus || rule-limit.has-focus || rule-every.has-focus || xr-search.has-focus || xr-var-name.has-focus || xr-var-value.has-focus || xr-var-type.has-focus || xr-var-access.has-focus || xr-fn-name.has-focus || xr-fn-expression.has-focus || xr-a.has-focus || xr-b.has-focus || xr-test-frame.has-focus || xr-test-hp.has-focus || xr-path.has-focus) && e.key!="Escape" {return reject;}
             if root.flying && !e.modifiers.primary && root.flight-key(e.key,true){return accept;}
             if e.key=="Escape" {root.end-motion();}
             if (e.key=="F11" || e.key=="f11") && !root.player && root.panel==0 && !root.hub && !e.repeat { root.toggle-immersive(); return accept; }
@@ -2318,7 +2407,12 @@ export component Studio inherits Window {
                         issue(verb,a,b,c,d) => { root.send(verb,a,b,c,d); }
                     }
                     Rectangle { visible <- (root.panel >= 5 && root.panel <= 7) || root.panel == 9; x: 0px; y: 58px; width: 720px; height: 422px; background: #101a22;
-                        Text { x: 15px; y: 13px; font-size: 12px; color: #a5c7d5; text <- root.graph-info; }
+                        Text {visible <- root.panel!=6 || !root.graph-attached;x:15px;y:13px;width:266px;font-size:12px;color:#a5c7d5;text <- root.graph-info;}
+                        motion-query-box := LineEdit {visible <- root.panel==6 && root.graph-attached;x:12px;y:5px;width:195px;height:29px;
+                            font-size:13px;text <-> root.motion-query;accessible-name <- @tr("motion-find-title");placeholder-text <- @tr("motion-find",count:Model.count(root.graph-nodes));
+                            accepted=>{root.action("motion-find");}}
+                        motion-find := Tool {visible <- root.panel==6 && root.graph-attached;x:211px;y:5px;width:68px;height:29px;
+                            title <- @tr("locate");description <- @tr("motion-find-title");run=>{root.action("motion-find");}}
                         Text { visible <- root.panel == 7; x: 20px; y: 385px; width: 676px; height: 32px; text <- @tr("graph-legend"); color: #a5c7d5; font-size: 12px; }
                         graph-example := Tool {visible <- root.panel==9 && !root.graph-attached && !root.playing;x:425px;y:5px;width:129px;height:29px;accent:true;title <- @tr("checker-example");run=>{root.action("graph-example");}}
                         enable-graph := Tool { visible <- root.panel != 7 && !root.graph-attached && !root.playing; x: 562px; y: 5px; height: 29px; width: 142px; active: true; title <- @tr("enable-graph"); run => {root.action("graph-enable");} }
@@ -2326,10 +2420,10 @@ export component Studio inherits Window {
                         promote-wire := Tool { visible <- root.graph-attached && !root.playing && !root.linked-material; x: 520px; y: 5px; height: 29px; width: 88px; title <- root.panel==9 ? @tr("move-to-front") : @tr("run-first"); run => {root.action("graph-promote");} }
                         unlink-wire := Tool { visible <- root.graph-attached && !root.playing && !root.linked-material; x: 613px; y: 5px; height: 29px; width: 91px; title <- @tr("disconnect-2"); run => {root.action("graph-unlink");} }
                         graph-minus := Tool { x: 287px; y:5px; width: 36px; height:29px; title:"−"; run => {root.graph-zoom=Math.max(0.25,root.graph-zoom - 0.25);} }
-                        graph-home := Tool { x: 326px; y:5px; width: 54px; height:29px; title <- (root.graph-zoom*100)+"%"; run => {root.graph-zoom=1;graph-scroll.scroll-to(0px,0px);} }
+                        graph-home := Tool { x: 326px; y:5px; width: 54px; height:29px; title <- (root.graph-zoom*100)+"%"; run => {root.graph-zoom=1;root.graph-offset-x=0px;root.graph-offset-y=0px;} }
                         graph-plus := Tool { x: 383px; y:5px; width: 36px; height:29px; title:"+"; run => {root.graph-zoom=Math.min(2,root.graph-zoom+0.25);} }
                         SurfaceView {channel <-> root.swatch-view; visible <- root.panel==9;live <- root.panel==9;x:12px;y:41px;finish <- root.node-solo ? root.node-finish:root.finish;info <- root.node-solo?root.node-stats:root.finish-info;}
-                        graph-scroll := ScrollView { visible <- !root.show-program || root.panel!=9; x <- root.panel==9 ? 223px:12px; y: 41px; width <- root.panel==9 ? 485px:696px; height <- root.panel==6 ? (root.edge-editor && !root.playing && root.graph-attached?174px:271px) : root.panel==9 && root.graph-attached && !root.linked-material ? 292px:334px; content-width <- 4096px * root.graph-zoom; content-height <- 4096px * root.graph-zoom;
+                        graph-scroll := ScrollView { content-x <-> root.graph-offset-x; content-y <-> root.graph-offset-y; visible <- !root.show-program || root.panel!=9; x <- root.panel==9 ? 223px:12px; y: 41px; width <- root.panel==9 ? 485px:696px; height <- root.panel==6 ? (root.edge-editor && !root.playing && root.graph-attached?135px:271px) : root.panel==9 && root.graph-attached && !root.linked-material ? 292px:334px; content-width <- 4096px * root.graph-zoom; content-height <- 4096px * root.graph-zoom;
                         Rectangle { width:4096px; height:4096px; transform <- Transform2D.scale(root.graph-zoom,root.graph-zoom);
                             for i in 30 : Rectangle { x <- i * 24px; width: 1px; height: 334px; background: #7397bc12; }
                             for i in 15 : Rectangle { y <- i * 24px; width: 696px; height: 1px; background: #7397bc12; }
@@ -2344,7 +2438,7 @@ export component Studio inherits Window {
                                 visible <- root.panel != 7 && root.graph-attached && edge.label != ""; active <- edge.chosen;
                                 title <- edge.label; run => {field-list.scroll-to(0px,0px);root.send("graph-edge",edge.index,0,0,0);}
                             }
-                            for row in root.graph-nodes : GraphBox { card <- row; edit <- root.graph-attached && !root.playing && !root.linked-material; linking <- root.link-from == row.key;
+                            for row in root.graph-nodes : GraphBox { card <- row; motion <- root.panel==6; edit <- root.graph-attached && !root.playing && !root.linked-material; linking <- root.link-from == row.key;
                                 connect-wire(from)=>{root.send("graph-connect",from,row.key,0,0);}
                                 change(action,dx,dy) => {field-list.scroll-to(0px,0px);root.send(root.panel == 7 ? "render-node" : action,row.key,0,dx,dy);} }
                         }
@@ -2356,19 +2450,21 @@ export component Studio inherits Window {
                             motion-break := Tool {x:8px;y:30px;width:112px;height:27px;title <- root.motion-stop?@tr("clear-break"):@tr("break-on-entry");danger <- root.motion-stop;run=>{root.action("motion-break");}}
                             Rectangle {visible <- !root.playing && root.graph-attached;x:129px;y:29px;height:30px;width:559px;background:#00000000;
                                 edge-edit := Tool {height:28px;width:92px;title <- @tr("transition");active <- root.edge-editor;run=>{root.edge-editor=!root.edge-editor;}}
-                                probe-pose := Tool {x:99px;height:28px;width:124px;title <- (@tr("input") + "  ")+(root.test-pose==0?"Idle":root.test-pose==1?"Travel":root.test-pose==2?"Cast":root.test-pose==3?"Hurt":"Fallen");run=>{root.test-pose=(root.test-pose+1)%5;}}
-                                Text {x:231px;y:6px;font-size:12px;color:#9dbbdb;text <- @tr("hold-frames");}
-                                probe-ticks := LineEdit {x:280px;width:71px;height:28px;text <-> root.test-dwell;accessible-name <- @tr("test-hold-frames");}
+                                probe-pose := Tool {x:99px;height:28px;width:124px;title <- @tr("motion-test-pose",pose:root.motion-pose-label(root.test-pose==0?"Idle":root.test-pose==1?"Travel":root.test-pose==2?"Cast":root.test-pose==3?"Hurt":"Fallen"));run=>{root.test-pose=(root.test-pose+1)%5;}}
+                                Text {x:231px;y:6px;width:76px;font-size:12px;color:#9dbbdb;text <- @tr("hold-frames");}
+                                probe-ticks := LineEdit {x:304px;width:48px;height:28px;text <-> root.test-dwell;accessible-name <- @tr("test-hold-frames");}
                                 probe-test := Tool {x:358px;height:28px;width:100px;title <- @tr("simulate");accent:true;run=>{root.send("graph-probe",root.test-pose,Strings.to-int(root.test-dwell,-1),0,0);}}
                                 state-edit := Tool {visible <- !root.probe-active;x:465px;height:28px;width:90px;title <- @tr("state-blend");run=>{root.action("wb-state-open");}}
                                 probe-end := Tool {visible <- root.probe-active;x:465px;height:28px;width:90px;title <- @tr("end-test");run=>{root.action("graph-probe-clear");}}
                             }
                             motion-older := Tool {visible <- root.playing;x:127px;y:30px;width:91px;height:27px;title <- @tr("previous-transition");run=>{root.action("motion-older");}}
                             motion-newer := Tool {visible <- root.playing;x:224px;y:30px;width:91px;height:27px;title <- @tr("next-transition");run=>{root.action("motion-newer");}}
-                            motion-follow := Tool {visible <- root.playing;x:321px;y:30px;width:94px;height:27px;title <- @tr("follow-live");active <- !root.motion-history;run=>{root.action("motion-follow");}}
+                            motion-follow := Tool {visible <- root.playing;x:321px;y:30px;width:94px;height:27px;title <- @tr("follow-live");active <- root.motion-following;run=>{root.action("motion-follow");}}
+                            motion-travel := Tool {visible <- root.playing;x:421px;y:30px;width:88px;height:27px;title <- @tr("motion-travel");active <- root.motion-goal > 0;run=>{root.action("motion-travel");}}
+                            motion-release := Tool {visible <- root.playing;x:515px;y:30px;width:78px;height:27px;title <- @tr("motion-auto");active <- root.motion-goal == 0;run=>{root.action("motion-release");}}
                             motion-step := Tool {visible <- root.playing;x:599px;y:30px;width:87px;height:27px;title <- @tr("frame-2");run=>{root.action("step");}}
                         }
-                        Rectangle {visible <- root.edge-editor && root.panel==6 && !root.playing && root.graph-attached;x:12px;y:220px;width:696px;height:89px;background:#202e40;border-radius:6px;border-width:1px;border-color:#48617c;
+                        Rectangle {visible <- root.edge-editor && root.panel==6 && !root.playing && root.graph-attached;x:12px;y:181px;width:696px;height:128px;background:#202e40;border-radius:6px;border-width:1px;border-color:#48617c;
                             TouchArea {width:100%;height:100%;}
                             Text {x:13px;y:14px;width:281px;color:#c7ddee;font-size:13px;font-weight:620;text <- root.edge-name;}
                             edge-next := Tool {x:297px;y:7px;width:99px;height:28px;title <- @tr("next-3");run=>{root.action("graph-wire");}}
@@ -2380,8 +2476,19 @@ export component Studio inherits Window {
                                 edge-delay := Tool {x:135px;width:101px;height:31px;title <- @tr("by-frame");active <- root.edge-after>=0;run=>{root.send("graph-after",Strings.to-int(root.test-dwell,-1),0,0,0);}}
                                 Text {x:248px;y:7px;color:#abbfd9;font-size:12px;text <- @tr("use-test-duration");}
                                 edge-shorter := Tool {x:397px;width:48px;height:31px;title:"−";run=>{root.send("graph-blend",Math.max(0,root.edge-blend - 1),0,0,0);}}
-                                Text {x:454px;y:7px;width:149px;horizontal-alignment:center;font-size:13px;color:#85dec3;text <- (@tr("blend") + "   ")+root.edge-blend+(" " + @tr("frame"));}
+                                Text {x:454px;y:7px;width:149px;horizontal-alignment:center;font-size:13px;color:#85dec3;text <- @tr("motion-transition-blend",frames:root.edge-blend);}
                                 edge-longer := Tool {x:614px;width:50px;height:31px;title:"＋";run=>{root.send("graph-blend",Math.min(500,root.edge-blend+1),0,0,0);}}
+                            }
+                            Rectangle {visible <- root.edge-selected;x:10px;y:84px;width:675px;height:36px;background:#00000000;
+                                edge-mode := Tool {width:163px;height:31px;
+                                    title <- root.edge-advance==0 ? @tr("motion-mode-auto") : root.edge-advance==1 ? @tr("motion-mode-travel") : @tr("motion-mode-disabled");
+                                    active <- root.edge-advance==1; danger <- root.edge-advance==2;
+                                    run=>{root.action("graph-advance");}
+                                }
+                                Text {x:175px;y:7px;width:216px;color:#abbfd9;font-size:12px;text <- @tr("motion-order-hint");}
+                                edge-cost-down := Tool {x:397px;width:48px;height:31px;title:"−";run=>{root.send("graph-priority",Math.max(1,root.edge-priority - 1),0,0,0);}}
+                                Text {x:454px;y:7px;width:149px;horizontal-alignment:center;font-size:13px;color:#85dec3;text <- @tr("motion-priority",value:root.edge-priority);}
+                                edge-cost-up := Tool {x:614px;width:50px;height:31px;title:"＋";run=>{root.send("graph-priority",Math.min(999,root.edge-priority+1),0,0,0);}}
                             }
                         }
                         Rectangle {visible <- root.linked-material; x:12px;y:381px;width:696px;height:38px;background:#1b2636;
@@ -2402,7 +2509,7 @@ export component Studio inherits Window {
                             state-pose-next := Tool {visible <- root.panel==6;x:89px;width:91px;title <- root.state-pose+" ›";run=>{root.action("graph-pose");}}
                             state-clip-next := Tool {visible <- root.panel==6;x:185px;width:106px;title <- root.state-clip+" ›";run=>{root.action("graph-clip");}}
                             state-repeat := Tool {visible <- root.panel==6;x:296px;width:66px;title <- @tr("loop");active <- root.state-loop;run=>{root.action("graph-loop");}}
-                            graph-arrange := Tool { x: 370px; width: 87px; title <- @tr("arrange-2"); run => {root.action("graph-layout");graph-scroll.scroll-to(0px,0px);} }
+                            graph-arrange := Tool { x: 370px; width: 87px; title <- @tr("arrange-2"); run => {root.action("graph-layout");root.graph-offset-x=0px;root.graph-offset-y=0px;} }
                             graph-entry := Tool { x: 461px; width: 112px; title <- root.panel==9 ? @tr("set-output"):@tr("set-entry"); run => {root.action("graph-entry");} }
                             graph-delete := Tool { x: 579px; width: 116px; title <- @tr("delete-node"); run => {root.action("graph-delete");} }
                         }
@@ -2657,8 +2764,10 @@ export component Studio inherits Window {
                             }
                         }
                     }
-                    find-object := LineEdit { text <-> root.object-query; x: 10px; y <- 552px + (root.panel-height(0) - 597px); width: 148px; height: 34px; placeholder-text <- @tr("name-or-id-2"); accessible-name <- @tr("filter-hierarchy"); }
-                    locate := Tool { x: 162px; y <- 552px + (root.panel-height(0) - 597px); width: 40px; title <- @tr("locate"); run => { root.object-query=""; root.reveal(); } }
+                    find-object := LineEdit { text <-> root.object-query; x: 10px; y <- 552px + (root.panel-height(0) - 597px); width <- Math.max(64px, root.panel-width(0) - 138px); height: 34px; placeholder-text <- @tr("name-or-id-2"); accessible-name <- @tr("filter-hierarchy"); }
+                    scene-groups := Tool { visible <- !root.online && !root.player;x <- root.panel-width(0)-78px;y <- 552px + (root.panel-height(0) - 597px);
+                        width:68px;title <- @tr("scene-groups");description <- @tr("scene-groups-title");run=>{root.action("groups-open");} }
+                    locate := Tool { x <- root.panel-width(0)-122px; y <- 552px + (root.panel-height(0) - 597px); width: 40px; title <- @tr("locate"); run => { root.object-query=""; root.reveal(); } }
                     }
             shelf-body := Rectangle { visible <- !root.alone && !(root.game-open && root.game-live) && (root.panel-on(1)); x <- root.panel-x(1);
                 width <- root.panel-width(1); y <- root.panel-y(1); height <- root.panel-height(1);clip:true;background:#18222f;
@@ -2770,6 +2879,8 @@ export component Studio inherits Window {
                     height:100%;row-height <- root.field-height;row-key-field:"index";background:#18222f;accessible-name <- @tr("properties");
                 for f in root.fields : FieldRow {multiple <- root.selected-count>1;spacious <- root.field-space;span <- Math.max(196px,root.panel-width(2) - 31px);
                     visible <- root.properties; entry <- f; running <- root.playing && !root.live;
+                    motion-scope <- root.panel==6 ? root.graph-scope : "";
+                    motion-ref <- root.edge-selected ? root.edge-path : "#"+root.motion-readout.state;
                     browse => {root.lookup="";root.picking=f.index;root.send("picker",f.index,0,0,0);}
                     adjust(amount) => {root.send("adjust",f.index,amount,0,0);}
                     revert-value => {root.send("reset-field",f.index,0,0,0);}
@@ -3018,8 +3129,8 @@ export component Studio inherits Window {
             Rectangle {visible <- root.panel==10 && !root.player; y:66px; width:100%; height <- root.workspace-height - 66px; background:#11151c;
                 shield-xr := TouchArea {width:100%;height:100%;}
                 Rectangle {width:100%;height:52px;background:#1e232c;}
-                Text { x:20px;y:15px;font-size:17px;font-weight:700;color:#ecf3ff;text <- @tr("xrack-blueprint"); }
-                Text { x:133px;y:17px;width:124px;font-size:13px;color:#a6b8d1;text <- root.panel-actor; }
+                Text { x:18px;y:16px;width:136px;font-size:16px;font-weight:700;color:#ecf3ff;text <- @tr("xrack-blueprint"); }
+                Text { x:158px;y:17px;width:104px;font-size:13px;color:#a6b8d1;text <- root.panel-actor; }
                 xr-graph-tab := Tool { x:267px;y:9px;width:86px;title <- @tr("graph");active <- !root.xr-code;run=>{root.xr-code=false;} }
                 xr-text-tab := Tool { x:359px;y:9px;width:94px;title <- root.xr-buffer==root.xr-source ? @tr("source-xr") : @tr("source-xr-2");active <- root.xr-code;run=>{root.xr-code=true;} }
                 xr-new := Tool {visible <- !root.xr-attached && !root.playing;x:472px;y:9px;width:136px;title <- @tr("attach-to-object");accent:true;run=>{root.action("xr-create");} }
@@ -3061,7 +3172,7 @@ export component Studio inherits Window {
                         xr-let := Tool {visible <- !root.playing;x:4px;y:3px;width:46px;title <- "let";run=>{root.action("xr-let");}}
                         xr-mut := Tool {visible <- !root.playing;x:54px;y:3px;width:70px;title <- "let mut";run=>{root.action("xr-mut");}}
                         xr-assign := Tool {visible <- !root.playing;x:128px;y:3px;width:52px;title <- @tr("assign-local");run=>{root.action("xr-assign");}}
-                        xr-if := Tool {visible <- !root.playing;x:184px;y:3px;width:54px;title <- @tr("branch");run=>{root.action("xr-if");}}
+                        xr-if := Tool {visible <- !root.playing;x:184px;y:3px;width:54px;label-size:12px;title <- @tr("actor-branch-title");run=>{root.action("xr-if");}}
                         xr-pose := Tool {visible <- !root.playing;x:242px;y:3px;width:54px;title <- @tr("pose");run=>{root.action("xr-pose");}}
                         xr-tilt := Tool {visible <- !root.playing;x:300px;y:3px;width:54px;title <- @tr("tilt");run=>{root.action("xr-tilt");}}
                         xr-drive := Tool {visible <- !root.playing;x:358px;y:3px;width:61px;title <- @tr("move-2");run=>{root.action("xr-drive");}}
@@ -3172,14 +3283,14 @@ export component Studio inherits Window {
                     Text {x:17px;y:44px;width:250px;color:#94a4bc;font-size:12px;text <- root.xr-field-detail!="" ? root.xr-field-detail : root.xr-inputs==0 ? @tr("inputs-are-the-fixed-frame-and-health") : @tr("expression-xrack-dsl");}
                     xr-a := LineEdit {visible <- root.xr-inputs>0;enabled <- !root.playing;x:16px;y:68px;width:248px;accessible-name <- @tr("first-expression");text <-> root.xr-left;}
                     xr-b := LineEdit {visible <- root.xr-inputs>1;enabled <- !root.playing;x:16px;y:109px;width:248px;accessible-name <- @tr("second-expression");text <-> root.xr-right;}
-                    Text {visible <- root.xr-inputs==0 && root.xr-field-detail=="";x:17px;y:73px;width:248px;color:#76d9c1;font-size:13px;text:"frame    int       Current frame\nhp         int       Health, default 100";}
+                    Text {visible <- root.xr-inputs==0 && root.xr-field-detail=="";x:17px;y:73px;width:248px;color:#76d9c1;font-size:13px;wrap:word-wrap;height:75px;text <- @tr("actor-tick-help");}
                     Text {visible <- root.xr-inputs==0 && root.xr-field-detail!="";x:17px;y:75px;width:248px;height:75px;wrap:word-wrap;color:#76d9c1;font-size:13px;
                         text <- root.xr-help;}
                     xr-set := Tool {visible <- root.xr-inputs>0 && !root.playing;x:16px;y:151px;width:248px;title <- @tr("apply-expressions");accent:true;run=>{root.action("xr-set");}}
                     Rectangle {y:201px;width:100%;height:1px;background:#343c49;}
                     Text {x:17px;y:219px;font-size:14px;font-weight:660;color:#e0e9f5;text <- (@tr("preview-input") + "    ")+root.xr-trigger;}
-                    Text {x:17px;y:248px;color:#a4b4cc;font-size:12px;width:120px;text <- root.xr-arg-a; }
-                    Text {x:146px;y:248px;color:#a4b4cc;font-size:12px;width:120px;text <- root.xr-arg-b; }
+                    Text {x:17px;y:248px;color:#a4b4cc;font-size:12px;width:120px;text <- root.xr-trigger=="tick" ? @tr("actor-tick-frame") : root.xr-arg-a; }
+                    Text {x:146px;y:248px;color:#a4b4cc;font-size:12px;width:120px;text <- root.xr-trigger=="tick" ? @tr("actor-tick-hp") : root.xr-arg-b; }
                     Text {visible <- root.xr-arg-a=="";x:17px;y:266px;font-size:13px;color:#9eafc7;text <- @tr("no-parameters-for-this-event");}
                     xr-test-frame := LineEdit {visible <- root.xr-arg-a!="";x:16px;y:269px;width:118px;text <-> root.xr-frame;accessible-name <- @tr("preview-frame");}
                     xr-test-hp := LineEdit {visible <- root.xr-arg-b!="";x:145px;y:269px;width:119px;text <-> root.xr-hp;accessible-name <- @tr("preview-health");}
@@ -3195,20 +3306,21 @@ export component Studio inherits Window {
                 Rectangle { visible <- root.xr-palette && root.xr-attached && !root.xr-code;
                     x <- root.workspace-width - 281px; y:52px; width:281px; height <- root.workspace-height - 165px; background:#1b212c;
                     field-panel-hit := TouchArea {width:100%;height:100%;}
-                    Text {x:14px;y:14px;font-size:15px;font-weight:690;color:#eef4ff;text <- @tr("component-api-2");}
-                    Text {x:94px;y:16px;font-size:12px;color:#82abdf;text <- root.xr-field-count+("  " + @tr("items"));}
-                    xr-hide-fields := Tool {x:185px;y:5px;width:86px;quiet:true;title <- @tr("details-2");run=>{root.xr-palette=false;}}
-                    xr-fields-tab := Tool {x:10px;y:43px;width:42px;height:31px;active <- root.xr-mode==0;title <- @tr("field");run=>{root.xr-category(0);}}
-                    xr-methods-tab := Tool {x:54px;y:43px;width:42px;height:31px;active <- root.xr-mode==1;title <- @tr("method");run=>{root.xr-category(1);}}
-                    xr-events-tab := Tool {x:98px;y:43px;width:42px;height:31px;active <- root.xr-mode==2;title <- @tr("event");run=>{root.xr-category(2);}}
-                    xr-functions-tab := Tool {x:142px;y:43px;width:42px;height:31px;active <- root.xr-mode==3;title <- @tr("function");run=>{root.xr-category(3);}}
-                    xr-nodes-tab := Tool {x:186px;y:43px;width:42px;height:31px;active <- root.xr-mode==4;title <- @tr("node");run=>{root.xr-category(4);}}
-                    xr-linked-tab := Tool {x:230px;y:43px;width:42px;height:31px;active <- root.xr-mode==5;title <- @tr("linked");run=>{root.xr-category(5);}}
-                    xr-search := LineEdit {x:13px;y:84px;width:255px;height:32px;accessible-name <- @tr("search-component-api");
-                        placeholder-text <- root.xr-mode==4 ? @tr("find-node-expression-or-line") : @tr("search-components-name-or-type");text <-> root.xr-query;
+                    Text {x:13px;y:12px;width:123px;font-size:15px;font-weight:690;color:#eef4ff;text <- @tr("component-api-2");}
+                    Text {x:140px;y:14px;width:44px;font-size:12px;color:#82abdf;text <- ""+root.xr-field-count;}
+                    xr-hide-fields := Tool {x:185px;y:3px;width:86px;quiet:true;title <- @tr("details-2");run=>{root.xr-palette=false;}}
+                    xr-fields-tab := Tool {x:12px;y:39px;width:53px;height:28px;active <- root.xr-mode==0;title <- @tr("field");run=>{root.xr-category(0);}}
+                    xr-variables-tab := Tool {x:69px;y:39px;width:76px;height:28px;active <- root.xr-mode==6;title <- @tr("actor-variables");run=>{root.xr-category(6);}}
+                    xr-methods-tab := Tool {x:149px;y:39px;width:65px;height:28px;active <- root.xr-mode==1;title <- @tr("method");run=>{root.xr-category(1);}}
+                    xr-events-tab := Tool {x:218px;y:39px;width:50px;height:28px;active <- root.xr-mode==2;title <- @tr("event");run=>{root.xr-category(2);}}
+                    xr-functions-tab := Tool {x:12px;y:71px;width:83px;height:28px;active <- root.xr-mode==3;title <- @tr("function");run=>{root.xr-category(3);}}
+                    xr-nodes-tab := Tool {x:99px;y:71px;width:82px;height:28px;active <- root.xr-mode==4;title <- @tr("node");run=>{root.xr-category(4);}}
+                    xr-linked-tab := Tool {x:185px;y:71px;width:83px;height:28px;active <- root.xr-mode==5;title <- @tr("linked");run=>{root.xr-category(5);}}
+                    xr-search := LineEdit {x:12px;y:106px;width:256px;height:32px;accessible-name <- @tr("search-component-api");
+                        placeholder-text <- root.xr-mode==4 ? @tr("find-node-expression-or-line") : @tr("actor-api-search");text <-> root.xr-query;
                         edited=>{xr-field-scroll.scroll-to(0px,0px);root.action("xr-search");}}
-                    Text {visible <- root.xr-field-count==0;x:16px;y:137px;width:248px;height:82px;wrap:word-wrap;color:#a6baca;font-size:13px;
-                        text <- root.xr-query!="" ? @tr("no-matches-2") : root.xr-mode==5 ? @tr("linked-object-help") : root.xr-mode==3 ? @tr("extract-function-help") : @tr("no-matching-interface-on-this-object-check-the-attached-compone");}
+                    Text {visible <- root.xr-field-count==0;x:16px;y:154px;width:248px;height:82px;wrap:word-wrap;color:#a6baca;font-size:13px;
+                        text <- root.xr-query!="" ? @tr("no-matches-2") : root.xr-mode==6 ? @tr("actor-variables-empty") : root.xr-mode==5 ? @tr("linked-object-help") : root.xr-mode==3 ? @tr("extract-function-help") : @tr("no-matching-interface-on-this-object-check-the-attached-compone");}
                     Rectangle {visible <- root.xr-mode==3 && !root.playing; x:12px;y <- root.workspace-height - 371px;width:256px;height:193px;background:#232c38;border-radius:6px;
                         Text {x:10px;y:9px;width:236px;color:#a8c5e2;font-size:12px;text <- (@tr("extract-expression") + "   ")+root.xr-selection;}
                         xr-fn-name := LineEdit {x:10px;y:34px;width:143px;height:33px;text <-> root.xr-function;accessible-name <- @tr("pure-function-name");placeholder-text <- @tr("function-name-2");}
@@ -3217,8 +3329,23 @@ export component Studio inherits Window {
                         xr-fn-expression := LineEdit {x:10px;y:104px;width:236px;height:33px;text <-> root.xr-expression;accessible-name <- @tr("return-expression");placeholder-text <- @tr("return-expression-2");}
                         xr-update-function := Tool {x:10px;y:148px;width:236px;height:32px;title <- @tr("check-and-update-all-calls");active:true;run=>{root.action("xr-update-function");}}
                     }
-                    xr-field-scroll := ScrollView { x:11px;y:126px;width:267px;height <- root.workspace-height - (root.xr-mode==3 && !root.playing ? 505px : 301px);
-                        content-width:258px;content-height <- root.xr-field-count*87px;
+                    Rectangle {visible <- root.xr-mode==6 && !root.playing;x:12px;y <- root.workspace-height - 359px;width:256px;height:182px;background:#232c38;border-radius:6px;
+                        Text {x:10px;y:10px;width:228px;font-size:13px;font-weight:600;color:#c8d6ed;text <- @tr("actor-variable-heading");}
+                        xr-var-name := LineEdit {x:10px;y:34px;width:236px;height:31px;text <-> root.xr-variable-name;
+                            accessible-name <- @tr("actor-variable-name");placeholder-text <- @tr("actor-variable-name");}
+                        xr-var-type := ComboBox {x:10px;y:71px;width:114px;height:31px;model:["int", "float", "bool", "string", "vector3d"];
+                            current-index <-> root.xr-variable-type;accessible-name <- @tr("actor-variable-type");}
+                        xr-var-access := ComboBox {x:130px;y:71px;width:116px;height:31px;model:["private", "in", "in-out", "out"];
+                            current-index <-> root.xr-variable-access;accessible-name <- @tr("actor-variable-access");}
+                        xr-var-value := LineEdit {x:10px;y:108px;width:236px;height:31px;text <-> root.xr-variable-value;
+                            accessible-name <- @tr("actor-variable-value");placeholder-text <- @tr("actor-variable-value");}
+                        xr-var-new := Tool {x:10px;y:145px;width:98px;height:30px;title <- @tr("actor-variable-clear");
+                            run=>{root.xr-variable-name="";root.xr-variable-value="";root.xr-variable-type=0;root.xr-variable-access=0;}}
+                        xr-var-save := Tool {x:114px;y:145px;width:132px;height:30px;title <- @tr("actor-variable-save");accent:true;
+                            available <- root.xr-variable-name!="";run=>{root.action("xr-variable-save");}}
+                    }
+                    xr-field-scroll := ScrollView { x:11px;y:146px;width:267px;height <- root.workspace-height - (root.xr-mode==3 && !root.playing ? 525px : root.xr-mode==6 && !root.playing ? 511px : 321px);
+                        content-width:258px;content-height <- root.xr-field-count*(root.xr-mode==6 ? 76px : 87px);
                         for row in root.xr-fields : XrFieldRow {
                             item <- row; playing <- root.playing;mode <- root.xr-mode;
                             pick(command)=>{
@@ -3512,6 +3639,23 @@ export component Studio inherits Window {
                     Text {x:24px;y:127px;width:502px;height:60px;wrap:word-wrap;color <- root.failed ? #ffb88c : #92dec7;font-size:14px;text <- root.failed ? root.notice : root.game-folder;}
                     host-cancel := Tool {x:24px;y:201px;width:106px;title <- @tr("cancel");run=>{root.game-folder="";}}
                     choose-host := Tool {x:270px;y:201px;width:256px;play-action:true;title <- @tr("hub-host-select");run=>{host-dialog.open();}}
+                }
+            }
+            SceneGroups {visible <- root.scene-groups-open;width:100%;height:100%;workspace-width <- root.workspace-width;workspace-height <- root.workspace-height;
+                names <- root.scene-group-rows;actors <- root.scene-group-actors;
+                can-index <- root.group-project-available;project <- root.group-project;
+                registered <- root.group-registered;levels <- root.group-levels;used-in <- root.group-used-in;
+                can-undo <- root.group-can-undo;can-redo <- root.group-can-redo;note <-> root.group-note;
+                count <- root.scene-group-count;targets <- root.scene-group-targets;sender <- root.scene-group-sender;
+                playing <- root.playing; paused <- root.paused;failed <- root.failed;notice <- root.notice;
+                current <-> root.scene-group-name;query <-> root.scene-group-query;only <-> root.scene-group-only;
+                value <-> root.scene-group-value;reverse <-> root.scene-group-reverse;
+                issue(verb,key)=>{
+                    root.send(verb,key,0,0,0);
+                    if !root.scene-groups-open {
+                        keys.focus();
+                        if verb=="groups-select" || verb=="groups-locate" {root.object-query="";root.reveal();}
+                    }
                 }
             }
             Rectangle { visible <- root.pending-file != ""; width:100%; height:100%; background:#05080dd9;

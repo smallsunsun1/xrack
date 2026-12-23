@@ -44,6 +44,44 @@ fn sequence_limits_apply_before_render_or_publish() -> io::Result<()> {
     );
     assert_eq!(parse(&["--view", "animation", "--actor", "3"]), Some(0));
     assert_eq!(parse(&["--view", "scene-files"]), Some(0));
+    assert_eq!(
+        parse(&["--view", "project-groups", "--actor", "2"]),
+        Some(0)
+    );
+    assert!(parse(&["--view", "project-groups", "--ticks", "2"]).is_none());
+    assert_eq!(
+        parse(&["--view", "groups", "--actor", "2", "--ticks", "8"]),
+        Some(8)
+    );
+    assert_eq!(
+        parse(&["--view", "variables", "--actor", "1", "--ticks", "5"]),
+        Some(5)
+    );
+    assert_eq!(
+        parse(&[
+            "--view",
+            "motion-playback",
+            "--motion-state",
+            "2",
+            "--ticks",
+            "4"
+        ]),
+        Some(4)
+    );
+    assert_eq!(
+        parse(&[
+            "--view",
+            "motion-transition",
+            "--motion-state",
+            "1",
+            "--actor",
+            "2"
+        ]),
+        Some(0)
+    );
+    assert!(parse(&["--view", "motion-transition", "--ticks", "1"]).is_none());
+    assert!(parse(&["--view", "variables", "--motion-state", "4"]).is_none());
+    assert!(parse(&["--view", "variables", "--frames", "2"]).is_none());
     for args in [
         &["--view", "scene-files", "--actor", "1"][..],
         &["--view", "motion-regions", "--frames", "3"],
@@ -102,6 +140,7 @@ fn sequence_uses_real_intervening_ticks_and_failed_replays_publish_nothing()
         view: View::Play,
         scene: None,
         actor: None,
+        motion_state: None,
         collisions: false,
         ticks: None,
         audio: true,

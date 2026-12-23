@@ -2372,6 +2372,18 @@ fn outside_clip(bounds: Rect, clip: Rect) -> bool {
     visible.width <= 0.0 || visible.height <= 0.0
 }
 
+/// Geometry inherited by tab, stack and swipe page containers.
+struct PagePlacement {
+    bounds: Rect,
+    clip: Rect,
+    child_clip: Rect,
+    enabled: bool,
+    font_size: f32,
+    transform: Option<Box<TransformPlacement>>,
+    ancestor_shapes: Option<Rc<ClipChain>>,
+    space: Option<Rc<TransformSpace>>,
+}
+
 struct LayoutContext<'a, T> {
     scroll_scene: Option<&'a Node>,
     defer_styled_text: bool,
@@ -3460,138 +3472,20 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
             clip.intersect(clipping.map_or(viewport, |shape| shape.bounds))
         };
         if visible && let ItemLayout::Pages(mode) = item_layout {
-            let tabs = (mode == PageLayout::Tabs).then(|| {
-                selection::TabGeometry::new(
-                    node,
+            return self.place_pages(
+                node,
+                mode,
+                PagePlacement {
                     bounds,
-                    self.layout_direction.unwrap_or_default(),
-                    self.text,
-                )
-            });
-            let stack_layout = mode == PageLayout::StackLayout;
-            let page_bounds = if stack_layout {
-                linear::Padding::read(node).inner_rect(bounds)
-            } else {
-                tabs.as_ref().map_or(bounds, |geometry| geometry.content)
-            };
-            let selected = if mode == PageLayout::Stack {
-                node.stack_page_index()
-            } else {
-                group_index(node)
-            };
-            let orientation = node.orientation();
-            let direction = self.layout_direction.unwrap_or_default();
-            let headers = tabs.as_ref().map(|geometry| {
-                let requested = self.scroll_request(node, orientation);
-                let reveal = requested.is_none()
-                    || self.input.is_some_and(|input| {
-                        input.scroll_selection_changed(
-                            node,
-                            &self.path,
-                            self.scroll_scene,
-                            1,
-                            direction,
-                            self.text.text_scale(),
-                        )
-                    });
-                selection::tab_bar(node, geometry.bar, self.text, direction, requested, reveal)
-            });
-            let header_scroll = headers.as_ref().map(|(_, scroll)| *scroll);
-            let children: Vec<_> = node
-                .children
-                .iter()
-                .enumerate()
-                .map(|(index, tab)| {
-                    self.path.push(index);
-                    let active = selected == Some(index);
-                    let bounds = if stack_layout && active && tab.is_visible() {
-                        let size = Size::new(page_bounds.width, page_bounds.height);
-                        let metrics = linear::measure(tab, size, self.text);
-                        place_in_direction(
-                            Rect::new(
-                                page_bounds.x,
-                                page_bounds.y,
-                                metrics.x.clamp(size.width),
-                                metrics.y.clamp(size.height),
-                            ),
-                            page_bounds,
-                            direction,
-                        )
-                    } else {
-                        page_bounds
-                    };
-                    let clip = if stack_layout {
-                        child_clip.intersect(page_bounds)
-                    } else {
-                        child_clip
-                    };
-                    let mut page = self.place(tab, bounds, clip, active, enabled, None);
-                    self.path.pop();
-                    if let Some((rects, _)) = &headers
-                        && tab.is_visible()
-                    {
-                        page.tab_header = rects.get(index).copied();
-                        if xrack_runtime::tab_is_closable(node, tab) {
-                            page.tab_close = page.tab_header.and_then(|header| {
-                                selection::tab_close_rect(
-                                    header,
-                                    direction,
-                                    self.text.text_scale() > 1.0,
-                                )
-                            });
-                        }
-                    }
-                    page
-                })
-                .collect();
-            let swipe_preview = node
-                .swipe_preview
-                .as_ref()
-                .and_then(|preview| preview.page.as_ref())
-                .map(|(index, page)| {
-                    self.path.push(*index);
-                    let item = self.place(page, page_bounds, child_clip, true, enabled, None);
-                    self.path.pop();
-                    Box::new(item)
-                });
-            return LayoutNode {
-                bounds,
-                clip,
-                visible,
-                enabled,
-                layout_direction: self.layout_direction.unwrap_or_default(),
-                direction_override: self.layout_direction,
-                details: LayoutDetails {
-                    horizontal_scroll: header_scroll
-                        .filter(|_| orientation == Orientation::Horizontal),
-                    tab_strip: tabs.as_ref().map(|geometry| geometry.bar),
+                    clip,
+                    child_clip,
+                    enabled,
+                    font_size,
                     transform,
-                    ..LayoutDetails::default()
-                }
-                .into_shared(),
-                scroll: header_scroll.filter(|_| orientation == Orientation::Vertical),
-                missing_list_rows: false,
-                missing_descendant_list_rows: false,
-                mouse_drag_pan: false,
-                middle_mouse_pan: tabs.is_some(),
-                pan_axes: [tabs.is_some(); 2],
-                pull_to_refresh: false,
-                table: None,
-                split: None,
-                tab_header: None,
-                tab_close: None,
-                tumbler: None,
-                switch_position: None,
-                swipe_delegate: None,
-                swipe_preview,
-                styled_text: None,
-                font_size,
-                overflow: false,
-                ancestor_shapes,
-                space,
-                table_column_window: node.table_column_window.clone(),
-                child_storage: children.into(),
-            };
+                    ancestor_shapes,
+                    space,
+                },
+            );
         }
         let mut scroll = None;
         let mut horizontal_scroll = None;
@@ -4277,6 +4171,155 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
             },
             font_size,
             overflow: overflow || canvas_replay_overflows,
+            ancestor_shapes,
+            space,
+            table_column_window: node.table_column_window.clone(),
+            child_storage: children.into(),
+        }
+    }
+
+    fn place_pages(
+        &mut self,
+        node: &Node,
+        mode: PageLayout,
+        placement: PagePlacement,
+    ) -> LayoutNode {
+        let PagePlacement {
+            bounds,
+            clip,
+            child_clip,
+            enabled,
+            font_size,
+            transform,
+            ancestor_shapes,
+            space,
+        } = placement;
+        let tabs = (mode == PageLayout::Tabs).then(|| {
+            selection::TabGeometry::new(
+                node,
+                bounds,
+                self.layout_direction.unwrap_or_default(),
+                self.text,
+            )
+        });
+        let stack_layout = mode == PageLayout::StackLayout;
+        let page_bounds = if stack_layout {
+            linear::Padding::read(node).inner_rect(bounds)
+        } else {
+            tabs.as_ref().map_or(bounds, |geometry| geometry.content)
+        };
+        let selected = if mode == PageLayout::Stack {
+            node.stack_page_index()
+        } else {
+            group_index(node)
+        };
+        let orientation = node.orientation();
+        let direction = self.layout_direction.unwrap_or_default();
+        let headers = tabs.as_ref().map(|geometry| {
+            let requested = self.scroll_request(node, orientation);
+            let reveal = requested.is_none()
+                || self.input.is_some_and(|input| {
+                    input.scroll_selection_changed(
+                        node,
+                        &self.path,
+                        self.scroll_scene,
+                        1,
+                        direction,
+                        self.text.text_scale(),
+                    )
+                });
+            selection::tab_bar(node, geometry.bar, self.text, direction, requested, reveal)
+        });
+        let header_scroll = headers.as_ref().map(|(_, scroll)| *scroll);
+        let children: Vec<_> = node
+            .children
+            .iter()
+            .enumerate()
+            .map(|(index, tab)| {
+                self.path.push(index);
+                let active = selected == Some(index);
+                let bounds = if stack_layout && active && tab.is_visible() {
+                    let size = Size::new(page_bounds.width, page_bounds.height);
+                    let metrics = linear::measure(tab, size, self.text);
+                    place_in_direction(
+                        Rect::new(
+                            page_bounds.x,
+                            page_bounds.y,
+                            metrics.x.clamp(size.width),
+                            metrics.y.clamp(size.height),
+                        ),
+                        page_bounds,
+                        direction,
+                    )
+                } else {
+                    page_bounds
+                };
+                let clip = if stack_layout {
+                    child_clip.intersect(page_bounds)
+                } else {
+                    child_clip
+                };
+                let mut page = self.place(tab, bounds, clip, active, enabled, None);
+                self.path.pop();
+                if let Some((rects, _)) = &headers
+                    && tab.is_visible()
+                {
+                    page.tab_header = rects.get(index).copied();
+                    if xrack_runtime::tab_is_closable(node, tab) {
+                        page.tab_close = page.tab_header.and_then(|header| {
+                            selection::tab_close_rect(
+                                header,
+                                direction,
+                                self.text.text_scale() > 1.0,
+                            )
+                        });
+                    }
+                }
+                page
+            })
+            .collect();
+        let swipe_preview = node
+            .swipe_preview
+            .as_ref()
+            .and_then(|preview| preview.page.as_ref())
+            .map(|(index, page)| {
+                self.path.push(*index);
+                let item = self.place(page, page_bounds, child_clip, true, enabled, None);
+                self.path.pop();
+                Box::new(item)
+            });
+        LayoutNode {
+            bounds,
+            clip,
+            visible: true,
+            enabled,
+            layout_direction: self.layout_direction.unwrap_or_default(),
+            direction_override: self.layout_direction,
+            details: LayoutDetails {
+                horizontal_scroll: header_scroll.filter(|_| orientation == Orientation::Horizontal),
+                tab_strip: tabs.as_ref().map(|geometry| geometry.bar),
+                transform,
+                ..LayoutDetails::default()
+            }
+            .into_shared(),
+            scroll: header_scroll.filter(|_| orientation == Orientation::Vertical),
+            missing_list_rows: false,
+            missing_descendant_list_rows: false,
+            mouse_drag_pan: false,
+            middle_mouse_pan: tabs.is_some(),
+            pan_axes: [tabs.is_some(); 2],
+            pull_to_refresh: false,
+            table: None,
+            split: None,
+            tab_header: None,
+            tab_close: None,
+            tumbler: None,
+            switch_position: None,
+            swipe_delegate: None,
+            swipe_preview,
+            styled_text: None,
+            font_size,
+            overflow: false,
             ancestor_shapes,
             space,
             table_column_window: node.table_column_window.clone(),

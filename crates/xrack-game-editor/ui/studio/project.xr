@@ -278,3 +278,146 @@ export component MotionRegionWindow inherits Window {
     Text { x: 21px; y: 466px; width: 726px; height: 37px; font-size: 12px; wrap: word-wrap;
         color <- root.failed ? #ffac90 : #91baa9; text <- root.status; }
 }
+
+component GroupNameRow inherits Rectangle {
+    in property <Entry> item;
+    signal choose(verb:string,key:int);
+    width:226px;height:36px;background <- root.item.chosen ? #224c78 : #152130;
+    Text {x:12px;y:10px;width:160px;font-size:13px;font-weight:600;color:#e2eefb;text <- root.item.label;}
+    Text {x:174px;y:10px;width:35px;horizontal-alignment:right;color:#91c9ff;font-size:13px;text <- "" + root.item.key;}
+    group-choose := TouchArea {width:100%;height:100%;accessible-name <- root.item.label;clicked=>{root.choose.emit("groups-pick",root.item.slot);}}
+}
+
+component GroupMemberRow inherits Rectangle {
+    in property <Entry> item;
+    in property <bool> playing;
+    in property <bool> valid;
+    signal choose(verb:string,key:int);
+    width:511px;height:39px;background <- root.item.chosen ? #183735 : #162130;
+    Rectangle {x:8px;y:10px;width:3px;height:19px;background <- root.item.chosen ? #6bd8b7 : #38475c;border-radius:1px;}
+    Text {x:21px;y:11px;width:277px;font-size:13px;color:#e7effa;text <- root.item.label;}
+    group-locate := Tool {x:305px;y:5px;width:85px;height:29px;quiet:true;title <- @tr("locate");run=>{root.choose.emit("groups-locate",root.item.key);}}
+    group-toggle := Tool {visible <- !root.playing;x:398px;y:5px;width:104px;height:29px;
+        title <- root.item.chosen ? @tr("remove") : @tr("add");available <- root.valid;
+        run=>{root.choose.emit("groups-toggle",root.item.key);}}
+    Text {visible <- root.playing && root.item.chosen;x:394px;y:11px;width:110px;color:#87e4c8;font-size:13px;text <- @tr("scene-group-member");}
+}
+
+component GroupSceneRow inherits Rectangle {
+    in property <Entry> item;
+    signal visit(scene: int);
+    width:511px; height:39px; background <- root.item.chosen ? #203850 : #162130;
+    Text {x:14px;y:11px;width:261px;color:#deebf8;font-size:13px;font-weight:600;text <- root.item.label;}
+    Text {x:282px;y:11px;width:126px;color <- root.item.key>0 ? #76d7bb : #9caec4;font-size:12px;
+        text <- @tr("scene-group-members", count:root.item.key);}
+    group-visit := Tool {x:410px;y:5px;width:91px;height:29px;quiet:true;title <- @tr("group-visit");
+        run=>{root.visit.emit(root.item.slot);}}
+}
+
+export component SceneGroups inherits Rectangle {
+    in property <bool> can-index;
+    in property <bool> project;
+    in property <bool> registered;
+    in property <bool> can-undo;
+    in property <bool> can-redo;
+    in property <int> used-in;
+    in property <[Entry]> levels;
+    in-out property <string> note;
+    in property <length> workspace-width;
+    in property <length> workspace-height;
+    in property <[Entry]> names;
+    in property <[Entry]> actors;
+    in property <int> targets;
+    in property <int> count;
+    in property <int> sender;
+    in property <bool> playing;
+    in property <bool> paused;
+    in property <bool> failed;
+    in property <string> notice;
+    in-out property <string> current;
+    in-out property <string> query;
+    in-out property <bool> only;
+    in-out property <bool> reverse;
+    in-out property <string> value;
+    signal issue(verb: string, key: int);
+    function action(verb: string) { root.issue.emit(verb, 0); }
+    background:#050b14b3;
+    group-shield := TouchArea { width:100%; height:100%; }
+    Rectangle {
+        x <- (root.workspace-width - 812px)/2; y <- (root.workspace-height - 520px)/2;
+        width:812px; height:520px; background:#192332;
+        border-radius:10px; border-width:1px; border-color:#40536c;
+        Text {x:22px;y:19px;width:242px;font-size:18px;font-weight:680;color:#edf4ff;
+            text <- root.project ? @tr("group-directory") : @tr("scene-groups-title");}
+        Text {x:272px;y:22px;width:256px;font-size:13px;color:#9aafc9;
+            text <- root.project ? @tr("group-usage",count:root.used-in,total:root.count) :
+                root.playing ? @tr("scene-groups-live") : @tr("scene-groups-draft");}
+        groups-project := Tool {visible <- root.can-index;x:540px;y:11px;width:158px;active <- root.project;
+            title <- root.project ? @tr("scene-groups-title") : @tr("group-directory");
+            run=>{root.action(root.project ? "groups-local" : "groups-project");}}
+        groups-close := Tool {x:706px;y:11px;width:86px;title <- @tr("close");run=>{root.action("groups-close");}}
+        Rectangle {x:18px;y:57px;width:776px;height:1px;background:#34465c;}
+        Text {x:22px;y:75px;color:#c3d4e8;font-size:13px;font-weight:600;text <- @tr("scene-group-label");}
+        group-name := LineEdit {x:20px;y:99px;width:230px;height:34px;enabled <- !root.playing;
+            placeholder-text <- @tr("scene-group-new");accessible-name <- @tr("scene-group-label");
+            text <-> root.current;edited=>{root.action("groups-name");}}
+        group-list := ListView {x:20px;y:143px;width:230px;height:289px;row-height:37px;
+            row-key-field:"slot";preserve-scroll-anchor:true;background:#111a27;accessible-name <- @tr("scene-groups-title");
+            for row in root.names : GroupNameRow {item <- row;
+                choose(verb,key)=>{root.issue.emit(verb,key);}
+            }
+        }
+        Text {visible <- Model.count(root.names)==0;x:34px;y:163px;width:194px;height:160px;wrap:word-wrap;font-size:13px;color:#94a9c4;
+            text <- root.playing ? @tr("scene-group-none") : @tr("scene-group-intro");}
+        Rectangle {visible <- !root.project; width:100%; height:100%; background:#00000000;
+        Text {x:272px;y:75px;width:470px;color:#c3d4e8;font-size:13px;font-weight:600;text <- @tr("scene-group-members", count:root.count);}
+        group-filter := LineEdit {x:270px;y:99px;width:332px;height:34px;text <-> root.query;
+            accessible-name <- @tr("scene-group-filter");placeholder-text <- @tr("scene-group-filter");edited=>{root.action("groups-refresh");}}
+        group-only := Tool {x:610px;y:99px;width:182px;active <- root.only;title <- @tr("scene-group-only");run=>{root.only=!root.only;root.action("groups-refresh");}}
+        group-objects := ListView {x:270px;y:143px;width:522px;height:289px;row-height:40px;
+            row-key-field:"key";preserve-scroll-anchor:true;background:#111a27;accessible-name <- @tr("objects");
+            for row in root.actors : GroupMemberRow {item <- row;playing <- root.playing; valid <- root.current!="";
+                choose(verb,key)=>{root.issue.emit(verb,key);}
+            }
+        }
+        Text {visible <- Model.count(root.actors)==0;x:282px;y:166px;width:485px;color:#aabbd1;font-size:13px;text <- @tr("no-matches-2");}
+        Rectangle {visible <- !root.playing;x:20px;y:444px;width:772px;height:34px;background:#00000000;
+            groups-select := Tool {width:230px;title <- @tr("scene-group-select");available <- root.count>0;run=>{root.action("groups-select");}}
+            group-undo := Tool {x:250px;width:72px;title <- @tr("undo");run=>{root.action("undo");}}
+            group-redo := Tool {x:328px;width:72px;title <- @tr("redo");run=>{root.action("redo");}}
+            groups-add := Tool {x:410px;width:175px;title <- @tr("scene-group-add",count:root.targets);accent:true;
+                available <- root.current!="" && root.targets>0;run=>{root.action("groups-add");}}
+            groups-remove := Tool {x:592px;width:180px;title <- @tr("scene-group-remove",count:root.targets);
+                available <- root.count>0 && root.targets>0;run=>{root.action("groups-remove");}}
+        }
+        Rectangle {visible <- root.playing;x:20px;y:444px;width:772px;height:34px;background:#00000000;
+            Text {x:2px;y:8px;width:221px;color:#acd2f5;font-size:13px;text <- @tr("scene-group-sender",id:root.sender);}
+            group-value := LineEdit {x:250px;width:94px;height:34px;text <-> root.value;accessible-name <- @tr("scene-group-value");}
+            group-reverse := Tool {x:351px;width:100px;active <- root.reverse;title <- @tr("scene-group-reverse");run=>{root.reverse=!root.reverse;}}
+            group-notify := Tool {x:458px;width:127px;play-action:true;available <- root.count>0;title <- @tr("scene-group-notify");run=>{root.action("groups-notify");}}
+            group-pause := Tool {x:592px;width:84px;title <- root.paused ? @tr("resume") : @tr("pause");run=>{root.action("pause");}}
+            group-step := Tool {x:683px;width:89px;available <- root.paused;title <- @tr("frame-2");run=>{root.action("step");}}
+        }
+        }
+        Rectangle {visible <- root.project; width:100%; height:100%; background:#00000000;
+            Text {x:272px;y:75px;width:504px;color:#c3d4e8;font-size:13px;font-weight:600;
+                text <- root.registered ? @tr("group-declared") : @tr("group-undeclared");}
+            group-description := LineEdit {x:270px;y:99px;width:522px;height:34px;text <-> root.note;
+                accessible-name <- @tr("group-note");placeholder-text <- @tr("group-note");}
+            group-levels := ListView {x:270px;y:143px;width:522px;height:289px;row-height:40px;
+                row-key-field:"slot";preserve-scroll-anchor:true;background:#111a27;accessible-name <- @tr("group-scenes");
+                for row in root.levels : GroupSceneRow {item <- row;
+                    visit(scene)=>{root.issue.emit("open-scene",scene);}
+                }
+            }
+            group-project-undo := Tool {x:20px;y:444px;width:111px;available <- root.can-undo;title <- @tr("undo");run=>{root.action("groups-project-undo");}}
+            group-project-redo := Tool {x:139px;y:444px;width:111px;available <- root.can-redo;title <- @tr("redo");run=>{root.action("groups-project-redo");}}
+            group-forget := Tool {x:414px;y:444px;width:180px;available <- root.registered;title <- @tr("group-forget");run=>{root.action("groups-forget");}}
+            group-define := Tool {x:602px;y:444px;width:190px;accent:true;available <- root.current!="";
+                title <- root.registered ? @tr("group-apply-note") : @tr("group-declare");run=>{root.action("groups-define");}}
+        }
+        Text {x:23px;y:491px;width:756px;color <- root.failed ? #ffb69b : #9aafc7;font-size:12px;
+            text <- root.failed ? root.notice : root.project ? @tr("group-directory-hint") :
+                root.playing ? @tr("scene-group-deferred") : @tr("scene-group-undo");}
+    }
+}

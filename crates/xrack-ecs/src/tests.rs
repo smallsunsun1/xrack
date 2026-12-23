@@ -1511,3 +1511,46 @@ fn read_only_queries_neither_republish_nor_lose_prior_staged_writes() {
     staged.apply(&mut w);
     assert_eq!(w.get::<Gauge>(id).unwrap().count, 9);
 }
+
+#[test]
+fn list_limits_are_local_to_the_declared_field() -> Result<(), EditError> {
+    #[derive(Default, Reflect)]
+    struct Board {
+        #[inspect(max_items = 96)]
+        rows: Vec<Vec<u32>>,
+        #[inspect(max_items = 2)]
+        flags: Vec<bool>,
+        others: Vec<u32>,
+    }
+    let mut board = Board::default();
+    board.write_field("rows.len", "95")?;
+    board.edit_list("rows", ListEdit::Insert(95))?;
+    board.write_field("rows[95].len", "1")?;
+    board.write_field("rows[95][0]", "7")?;
+    board.write_field("flags.len", "2")?;
+    for (name, n) in [("rows", 97), ("rows[95]", 65), ("others", 65), ("flags", 3)] {
+        assert_eq!(
+            board.write_field(&format!("{name}.len"), &n.to_string()),
+            Err(EditError::CollectionLimit)
+        );
+    }
+    for name in ["rows", "flags"] {
+        assert_eq!(
+            board.edit_list(name, ListEdit::Insert(0)),
+            Err(EditError::CollectionLimit)
+        );
+    }
+    let record = Inspection::collect(&board);
+    let maximum = |key| {
+        record
+            .iter()
+            .find(|(path, _, _)| *path == key)
+            .and_then(|(_, p, _)| p.max)
+    };
+    assert_eq!(maximum("rows.len"), Some("96"));
+    assert_eq!(maximum("rows[95].len"), Some("64"));
+    assert_eq!(maximum("flags.len"), Some("2"));
+    assert_eq!(maximum("rows[95][0]"), None);
+    assert_eq!(Board::from_fields(&record.stored)?.rows[95], [7]);
+    Ok(())
+}

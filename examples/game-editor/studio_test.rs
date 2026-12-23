@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use studio_ui::{InspectorField, Studio};
 mod gameplay_test;
 mod projects;
@@ -201,6 +203,411 @@ fn interpreted_and_generated_editor_commands_agree() -> Result<(), Box<dyn std::
         Size::new(1200., 740.),
     );
     let mut b = UiDriver::headless(live.clone(), Size::new(1200., 740.));
+    check_transform_motion_and_project_hub(&mut a, &mut b, &live, &locale)?;
+    check_workbench_commands(&mut a, &mut b, &live)?;
+    check_world_and_motion_tools(&mut a, &mut b, &live)?;
+    check_script_tools(&mut a, &mut b, &live)?;
+    let source = include_str!("samples/events.xr");
+    let arg = source.find("100 + seconds").unwrap() as i64;
+    a.update(|ui| ui.set_xr_buffer(source.into()));
+    b.update(|ui| ui.set("xr-buffer", Value::String(source.into())).unwrap());
+    let generated_offset = std::rc::Rc::new(std::cell::Cell::new(0.));
+    let interpreted_offset = std::rc::Rc::new(std::cell::Cell::new(0.));
+    let x = generated_offset.clone();
+    let _graph_a = a.component().issue().connect(move |(cmd, n, _, _, _)| {
+        if cmd == "xr-locate" {
+            x.set(*n);
+        }
+    });
+    let y = interpreted_offset.clone();
+    let _graph_b = live.connect("issue", move |args| {
+        if let [Value::String(cmd), Value::Float(n), ..] = args
+            && cmd == "xr-locate"
+        {
+            y.set(*n);
+        }
+    })?;
+    for id in ["xr-text-tab", "xr-editor"] {
+        a.click(id);
+        b.click(id);
+    }
+    a.edit_focused(xrack_testing::EditAction::ReplaceRange {
+        start: arg,
+        end: arg + 3,
+        text: "110",
+    });
+    b.edit_focused(xrack_testing::EditAction::ReplaceRange {
+        start: arg,
+        end: arg + 3,
+        text: "110",
+    });
+    a.click("xr-source-locate");
+    b.click("xr-source-locate");
+    assert_eq!(generated_offset.get(), (arg + 3) as f64);
+    assert_eq!(interpreted_offset.get(), generated_offset.get());
+    a.click("xr-text-tab");
+    b.click("xr-text-tab");
+    a.update(|ui| {
+        ui.set_xr_project(true);
+        ui.set_xr_shared(String::new());
+    });
+    b.update(|ui| {
+        ui.set("xr-project", Value::Bool(true)).unwrap();
+        ui.set("xr-shared", Value::String(String::new())).unwrap();
+    });
+    for (button, action) in [
+        ("xr-file-link", "xr-file-link"),
+        ("xr-file-reload", "xr-file-reload"),
+        ("xr-file-write", "xr-file-write"),
+        ("xr-file-unlink", "xr-unique"),
+    ] {
+        a.click(button);
+        b.click(button);
+        assert_eq!(a.component().get_command(), action);
+        assert_eq!(live.get("command")?, Value::String(action.into()));
+        if button == "xr-file-link" {
+            a.update(|ui| ui.set_xr_linked_file("scripts/Hero.xr".into()));
+            b.update(|ui| {
+                ui.set("xr-linked-file", Value::String("scripts/Hero.xr".into()))
+                    .unwrap()
+            });
+        }
+    }
+    check_panels_and_scene_tools(&mut a, &mut b, &live)?;
+    let native = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let observed = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let events = native.clone();
+    let _on_native = a.component().issue().connect(move |(cmd, x, y, hover, _)| {
+        if cmd == "sync-tick" {
+            events.borrow_mut().push([*x, *y, *hover]);
+        }
+    });
+    let events = observed.clone();
+    let _on_live = live.connect("issue", move |args| {
+        if let [
+            Value::String(cmd),
+            Value::Float(x),
+            Value::Float(y),
+            Value::Float(hover),
+            _,
+        ] = args
+            && cmd == "sync-tick"
+        {
+            events.borrow_mut().push([*x, *y, *hover]);
+        }
+    })?;
+    let step = |phase| PointerStep {
+        contact: 1,
+        device: PointerDevice::Mouse,
+        phase,
+        at: [600., 370.],
+        button: ContactButton::Primary,
+    };
+    a.dispatch_pointer_event(step(ContactPhase::Down))?;
+    b.dispatch_pointer_event(step(ContactPhase::Down))?;
+    assert!(a.advance_tick() && b.advance_tick());
+    assert_eq!(*native.borrow(), *observed.borrow());
+    assert_eq!(native.borrow().last(), Some(&[360., 240., 1.]));
+    a.dispatch_pointer_event(step(ContactPhase::Up))?;
+    b.dispatch_pointer_event(step(ContactPhase::Up))?;
+    a.update(|ui| ui.set_online(false));
+    b.update(|ui| ui.set("online", Value::Bool(false)).unwrap());
+    drag(&mut a, [400., 350.], [480., 320.])?;
+    drag(&mut b, [400., 350.], [480., 320.])?;
+    assert_eq!(a.component().get_command(), "canvas");
+    assert_eq!(live.get("command")?, Value::String("canvas".into()));
+    assert_eq!(live.take_error(), None);
+    a.update(|app| app.set_panel(1));
+    b.update(|app| app.set("panel", Value::Int(1)).unwrap());
+    for (id, command) in [
+        ("organize-level", "scene-file-open"),
+        ("scene-up", "scene-file-up"),
+        ("scene-down", "scene-file-down"),
+        ("scene-rename", "scene-file-rename"),
+    ] {
+        if id == "scene-up" {
+            a.update(|ui| ui.set_organizing_scene(true));
+            b.update(|ui| ui.set("organizing-scene", Value::Bool(true)).unwrap());
+        }
+        a.click(id);
+        b.click(id);
+        assert_eq!(a.component().get_command(), command);
+        assert_eq!(live.get("command")?, Value::String(command.into()));
+    }
+    a.click("scene-file-dismiss");
+    b.click("scene-file-dismiss");
+    assert!(!a.component().get_organizing_scene());
+    assert_eq!(live.get("organizing-scene")?, Value::Bool(false));
+    let native_imports = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let live_imports = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let listener = native_imports.clone();
+    let _native_import = a
+        .component()
+        .import_models()
+        .connect(move |paths| listener.borrow_mut().push(Value::StringList(paths.clone())));
+    let listener = live_imports.clone();
+    let _live_import = live.connect("import-models", move |args| {
+        listener.borrow_mut().extend_from_slice(args)
+    })?;
+    let obj = std::env::temp_dir().join(format!("drop-parity-{}.obj", std::process::id()));
+    std::fs::write(&obj, "# parity")?;
+    drop_model(&mut a, &obj)?;
+    drop_model(&mut b, &obj)?;
+    assert_eq!(native_imports.borrow().len(), 1);
+    assert_eq!(*native_imports.borrow(), *live_imports.borrow());
+    std::fs::remove_file(obj)?;
+    for (id, cmd) in [
+        ("new-level", "new-scene"),
+        ("clone-level", "duplicate-scene"),
+        ("start-level", "start-scene"),
+        ("bundle", "bundle"),
+    ] {
+        a.click(id);
+        b.click(id);
+        assert_eq!(a.component().get_command(), cmd);
+        assert_eq!(live.get("command")?, Value::String(cmd.into()));
+    }
+    for (number, ids) in [
+        (
+            2,
+            vec![
+                ("open-graph", "graph-open"),
+                ("chain-edit", "tune"),
+                ("sheet-edit", "tune"),
+            ],
+        ),
+        (5, vec![("enable-graph", "graph-enable")]),
+    ] {
+        a.update(|ui| ui.set_panel(number));
+        b.update(|ui| ui.set("panel", Value::Int(number)).unwrap());
+        for (id, expected) in ids {
+            a.click(id);
+            b.click(id);
+            assert_eq!(a.component().get_command(), expected);
+            assert_eq!(live.get("command")?, Value::String(expected.into()));
+        }
+    }
+    a.update(|ui| {
+        ui.set_graph_attached(true);
+        ui.set_panel(5);
+    });
+    b.update(|ui| {
+        ui.set("graph-attached", Value::Bool(true)).unwrap();
+        ui.set("panel", Value::Int(5)).unwrap();
+    });
+    for (id, expected) in [
+        ("graph-select", "graph-new"),
+        ("graph-action", "graph-new"),
+        ("next-wire", "graph-wire"),
+        ("unlink-wire", "graph-unlink"),
+    ] {
+        a.click(id);
+        b.click(id);
+        assert_eq!(a.component().get_command(), expected);
+        assert_eq!(live.get("command")?, Value::String(expected.into()));
+    }
+    for (mode, id, verb) in [
+        (9, "mat-isolate", "graph-preview-node"),
+        (9, "mat-prune", "graph-prune"),
+        (9, "function-library", "mf-open"),
+        (9, "fn-store", "mf-store"),
+        (9, "fn-history-prev", "mf-previous"),
+        (9, "fn-history-next", "mf-next"),
+        (9, "fn-publish", "mf-publish"),
+        (9, "fn-link-wrap", "mf-link-wrap"),
+        (6, "probe-test", "graph-probe"),
+        (6, "state-repeat", "graph-loop"),
+    ] {
+        a.update(|ui| ui.set_panel(mode));
+        b.update(|ui| ui.set("panel", Value::Int(mode)).unwrap());
+        a.click(id);
+        b.click(id);
+        assert_eq!(a.component().get_command(), verb);
+        assert_eq!(live.get("command")?, Value::String(verb.into()));
+    }
+    a.update(|ui| {
+        ui.set_edge_editor(true);
+        ui.set_edge_selected(true);
+        ui.set_edge_priority(3);
+    });
+    b.update(|ui| {
+        ui.set("edge-editor", Value::Bool(true)).unwrap();
+        ui.set("edge-selected", Value::Bool(true)).unwrap();
+        ui.set("edge-priority", Value::Int(3)).unwrap();
+    });
+    for (button, cmd) in [
+        ("edge-mode", "graph-advance"),
+        ("edge-cost-down", "graph-priority"),
+        ("edge-cost-up", "graph-priority"),
+    ] {
+        a.click(button);
+        b.click(button);
+        assert_eq!(a.component().get_command(), cmd);
+        assert_eq!(live.get("command")?, Value::String(cmd.into()));
+    }
+    assert_eq!(live.take_error(), None);
+    let mut generated = Studio::new();
+    generated.set_properties(true);
+    generated.set_playing(true);
+    generated.set_paused(true);
+    generated.set_can_keep_spawn(true);
+    generated.set_many_scenes(true);
+    generated.set_has_skill(true);
+    generated.set_fields(vec![InspectorField {
+        label: "Speed".into(),
+        object: 1,
+        component_name: "Motion".into(),
+        key: "speed".into(),
+        number: true,
+        value: "0".into(),
+        ..Default::default()
+    }]);
+    let live = program.create("Studio")?;
+    live.set(
+        "fields",
+        Value::RecordList(xrack_runtime::RecordList::new(
+            "InspectorField",
+            vec![xrack_runtime::RecordValue::new(
+                "InspectorField",
+                [
+                    ("label", Value::String("Speed".into())),
+                    ("choice", Value::String(String::new())),
+                    ("modified", Value::Bool(false)),
+                    ("mixed", Value::Bool(false)),
+                    ("inherited", Value::String(String::new())),
+                    ("prefab", Value::String(String::new())),
+                    ("key", Value::String("speed".into())),
+                    ("component-name", Value::String("Motion".into())),
+                    ("value", Value::String("0".into())),
+                    ("number", Value::Bool(true)),
+                    ("toggle", Value::Bool(false)),
+                    ("locked", Value::Bool(false)),
+                    ("slot", Value::Int(0)),
+                    ("index", Value::Int(0)),
+                    ("object", Value::Int(1)),
+                ]
+                .into_iter()
+                .map(|(k, v)| (k.into(), v))
+                .collect(),
+            )],
+        )),
+    )?;
+    for name in [
+        "properties",
+        "playing",
+        "paused",
+        "many-scenes",
+        "has-skill",
+        "can-keep-spawn",
+    ] {
+        live.set(name, Value::Bool(true))?;
+    }
+    let mut a = UiDriver::headless(generated, Size::new(1200., 740.));
+    let mut b = UiDriver::headless(live.clone(), Size::new(1200., 740.));
+    field(&mut a, 0, "field-more");
+    field(&mut b, 0, "field-more");
+    assert_eq!(a.component().get_command(), "adjust");
+    assert_eq!(live.get("command")?, Value::String("adjust".into()));
+    a.update(|ui| ui.set_playing(false));
+    b.update(|ui| ui.set("playing", Value::Bool(false)).unwrap());
+    for expected in [true, false] {
+        a.click("changed-fields");
+        b.click("changed-fields");
+        assert_eq!(a.component().get_modified_only(), expected);
+        assert_eq!(live.get("modified-only")?, Value::Bool(expected));
+        assert_eq!(a.component().get_command(), "filter-fields");
+        assert_eq!(live.get("command")?, Value::String("filter-fields".into()));
+    }
+    for id in ["show-quick-add", "close-quick-add"] {
+        a.click(id);
+        b.click(id);
+        assert_eq!(a.can_hit("find-asset"), id == "show-quick-add");
+        assert_eq!(a.can_hit("find-asset"), b.can_hit("find-asset"));
+    }
+    a.update(|ui| ui.set_playing(true));
+    b.update(|ui| ui.set("playing", Value::Bool(true)).unwrap());
+    for (id, cmd) in [
+        ("prior-component", "component"),
+        ("next-component", "component"),
+        ("play", "pause"),
+        ("step-one", "step"),
+        ("catalog", "catalog"),
+        ("live-edit", "live"),
+        ("reload-logic", "reload-logic"),
+        ("spawn-instance", "spawn"),
+        ("retire-instance", "retire"),
+        ("keep-spawn", "keep-spawn"),
+        ("save-game", "save-game"),
+        ("restore-game", "restore-game"),
+        ("stop", "stop"),
+    ] {
+        a.click(id);
+        b.click(id);
+        assert_eq!(a.component().get_command(), cmd);
+        assert_eq!(live.get("command")?, Value::String(cmd.into()));
+    }
+    for (key, action) in [
+        ("F5", "save-game"),
+        ("F9", "restore-game"),
+        ("F6", "scene-change"),
+        ("q", "cast"),
+    ] {
+        let event = xrack_runtime::KeyEvent {
+            key: key.into(),
+            ..Default::default()
+        };
+        a.dispatch_focus_key(&event, true);
+        b.dispatch_focus_key(&event, true);
+        assert_eq!(a.component().get_command(), action);
+        assert_eq!(live.get("command")?, Value::String(action.into()));
+    }
+    // Verify actual blur delivery from a repeated LineEdit in both backends.
+    let generated_commits = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let interpreted_commits = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let observed = generated_commits.clone();
+    let _native = a
+        .component()
+        .commit_field()
+        .connect(move |(id, component, key, text)| {
+            observed.borrow_mut().push(vec![
+                Value::Int(*id),
+                Value::String(component.clone()),
+                Value::String(key.clone()),
+                Value::String(text.clone()),
+            ]);
+        });
+    let observed = interpreted_commits.clone();
+    let _live = live.connect("commit-field", move |args| {
+        observed.borrow_mut().push(args.to_vec())
+    })?;
+    a.update(|ui| ui.set_playing(false));
+    b.update(|ui| ui.set("playing", Value::Bool(false)).unwrap());
+    field(&mut a, 0, "value-input");
+    field(&mut b, 0, "value-input");
+    a.fill_focused("7");
+    b.fill_focused("7");
+    a.tab();
+    b.tab();
+    assert_eq!(
+        *generated_commits.borrow(),
+        vec![vec![
+            Value::Int(1),
+            Value::String("Motion".into()),
+            Value::String("speed".into()),
+            Value::String("7".into())
+        ]]
+    );
+    assert_eq!(*interpreted_commits.borrow(), *generated_commits.borrow());
+    assert_eq!(live.take_error(), None);
+    Ok(())
+}
+
+fn check_transform_motion_and_project_hub(
+    a: &mut UiDriver<Studio>,
+    b: &mut UiDriver<xrack_interpreter::Instance>,
+    live: &xrack_interpreter::Instance,
+    locale: &xrack_runtime::LocaleContext,
+) -> Result<(), Box<dyn std::error::Error>> {
     {
         use std::{cell::RefCell, rc::Rc};
         let a_edits = Rc::new(RefCell::new(Vec::new()));
@@ -483,6 +890,15 @@ fn interpreted_and_generated_editor_commands_agree() -> Result<(), Box<dyn std::
     b.click("files");
     a.click("hub-close");
     b.click("hub-close");
+
+    Ok(())
+}
+
+fn check_workbench_commands(
+    a: &mut UiDriver<Studio>,
+    b: &mut UiDriver<xrack_interpreter::Instance>,
+    live: &xrack_interpreter::Instance,
+) -> Result<(), Box<dyn std::error::Error>> {
     a.update(|u| u.set_linked_prefab(true));
     b.update(|u| u.set("linked-prefab", Value::Bool(true)).unwrap());
     for (id, cmd) in [
@@ -887,6 +1303,15 @@ fn interpreted_and_generated_editor_commands_agree() -> Result<(), Box<dyn std::
     }
     a.update(|u| u.set_tools_open(false));
     b.update(|u| u.set("tools-open", Value::Bool(false)).unwrap());
+
+    Ok(())
+}
+
+fn check_world_and_motion_tools(
+    a: &mut UiDriver<Studio>,
+    b: &mut UiDriver<xrack_interpreter::Instance>,
+    live: &xrack_interpreter::Instance,
+) -> Result<(), Box<dyn std::error::Error>> {
     a.update(|u| u.set_layers_open(true));
     b.update(|u| u.set("layers-open", Value::Bool(true)).unwrap());
     {
@@ -1090,10 +1515,46 @@ fn interpreted_and_generated_editor_commands_agree() -> Result<(), Box<dyn std::
     b.click("state-edit");
     assert_eq!(a.component().get_command(), "wb-state-open");
     assert_eq!(live.get("command")?, Value::String("wb-state-open".into()));
+    a.click("motion-find");
+    b.click("motion-find");
+    assert_eq!(a.component().get_command(), "motion-find");
+    assert_eq!(live.get("command")?, Value::String("motion-find".into()));
+    for (x, y) in [(3200, 1800), (35, 10)] {
+        a.update(|ui| ui.invoke_reveal_motion_node(x, y));
+        b.update(|ui| {
+            ui.invoke("reveal-motion-node", &[Value::Int(x), Value::Int(y)])
+                .unwrap();
+        });
+        let view = a.component();
+        let (left, top) = (view.get_graph_offset_x(), view.get_graph_offset_y());
+        assert_eq!(live.get("graph-offset-x")?, Value::Length(left));
+        assert_eq!(live.get("graph-offset-y")?, Value::Length(top));
+        assert!(left.0 + x as f64 >= 0. && left.0 + x as f64 + 112. <= 681.);
+        assert!(top.0 + y as f64 >= 0. && top.0 + y as f64 + 50. <= 256.);
+    }
     a.click("motion-break");
     b.click("motion-break");
     assert_eq!(a.component().get_command(), "motion-break");
     assert_eq!(live.get("command")?, Value::String("motion-break".into()));
+    a.update(|ui| ui.set_playing(true));
+    b.update(|ui| ui.set("playing", Value::Bool(true)).unwrap());
+    for action in ["motion-travel", "motion-release"] {
+        a.click(action);
+        b.click(action);
+        assert_eq!(a.component().get_command(), action);
+        assert_eq!(live.get("command")?, Value::String(action.into()));
+    }
+    a.update(|ui| ui.set_playing(false));
+    b.update(|ui| ui.set("playing", Value::Bool(false)).unwrap());
+
+    Ok(())
+}
+
+fn check_script_tools(
+    a: &mut UiDriver<Studio>,
+    b: &mut UiDriver<xrack_interpreter::Instance>,
+    live: &xrack_interpreter::Instance,
+) -> Result<(), Box<dyn std::error::Error>> {
     a.update(|ui| ui.set_panel(10));
     b.update(|ui| ui.set("panel", Value::Int(10)).unwrap());
     a.click("xr-assets");
@@ -1193,12 +1654,13 @@ fn interpreted_and_generated_editor_commands_agree() -> Result<(), Box<dyn std::
         ("xr-read-field", "xr-read"),
         ("xr-write-field", "xr-write"),
     ] {
-        field(&mut a, 0, id);
-        field(&mut b, 0, id);
+        field(a, 0, id);
+        field(b, 0, id);
         assert_eq!(a.component().get_command(), cmd);
         assert_eq!(live.get("command")?, Value::String(cmd.into()));
     }
     for (tab, mode, item, verb) in [
+        ("xr-variables-tab", 6, "xr-var-load", "xr-variable-read"),
         ("xr-methods-tab", 1, "xr-add-call", "xr-call"),
         ("xr-events-tab", 2, "xr-remove-event", "xr-unsubscribe"),
         ("xr-functions-tab", 3, "xr-use-function", "xr-use-function"),
@@ -1209,11 +1671,41 @@ fn interpreted_and_generated_editor_commands_agree() -> Result<(), Box<dyn std::
         b.click(tab);
         assert_eq!(a.component().get_xr_mode(), mode);
         assert_eq!(live.get("xr-mode")?, Value::Int(mode));
-        field(&mut a, 0, item);
-        field(&mut b, 0, item);
+        field(a, 0, item);
+        field(b, 0, item);
         assert_eq!(a.component().get_command(), verb);
         assert_eq!(live.get("command")?, Value::String(verb.into()));
     }
+    a.click("xr-fields-tab");
+    b.click("xr-fields-tab");
+    a.click("xr-variables-tab");
+    b.click("xr-variables-tab");
+    a.update(|ui| ui.set_xr_variable_name("count".into()));
+    b.update(|ui| {
+        ui.set("xr-variable-name", Value::String("count".into()))
+            .unwrap()
+    });
+    a.click("xr-var-save");
+    b.click("xr-var-save");
+    assert_eq!(a.component().get_command(), "xr-variable-save");
+    assert_eq!(
+        live.get("command")?,
+        Value::String("xr-variable-save".into())
+    );
+    for (id, command) in [
+        ("xr-var-edit", "xr-variable-edit"),
+        ("xr-var-store", "xr-variable-write"),
+        ("xr-var-delete", "xr-variable-remove"),
+    ] {
+        field(a, 0, id);
+        field(b, 0, id);
+        assert_eq!(a.component().get_command(), command);
+        assert_eq!(live.get("command")?, Value::String(command.into()));
+    }
+    a.click("xr-var-new");
+    b.click("xr-var-new");
+    assert_eq!(a.component().get_xr_variable_name(), "");
+    assert_eq!(live.get("xr-variable-name")?, Value::String("".into()));
     a.click("xr-hide-fields");
     b.click("xr-hide-fields");
     assert!(!a.component().get_xr_palette());
@@ -1253,72 +1745,15 @@ fn interpreted_and_generated_editor_commands_agree() -> Result<(), Box<dyn std::
     b.update(|ui| ui.set("playing", Value::Bool(false)).unwrap());
     a.update(|ui| ui.set_xr_debug(false));
     b.update(|ui| ui.set("xr-debug", Value::Bool(false)).unwrap());
-    let source = include_str!("samples/events.xr");
-    let arg = source.find("100 + seconds").unwrap() as i64;
-    a.update(|ui| ui.set_xr_buffer(source.into()));
-    b.update(|ui| ui.set("xr-buffer", Value::String(source.into())).unwrap());
-    let generated_offset = std::rc::Rc::new(std::cell::Cell::new(0.));
-    let interpreted_offset = std::rc::Rc::new(std::cell::Cell::new(0.));
-    let x = generated_offset.clone();
-    let _graph_a = a.component().issue().connect(move |(cmd, n, _, _, _)| {
-        if cmd == "xr-locate" {
-            x.set(*n);
-        }
-    });
-    let y = interpreted_offset.clone();
-    let _graph_b = live.connect("issue", move |args| {
-        if let [Value::String(cmd), Value::Float(n), ..] = args
-            && cmd == "xr-locate"
-        {
-            y.set(*n);
-        }
-    })?;
-    for id in ["xr-text-tab", "xr-editor"] {
-        a.click(id);
-        b.click(id);
-    }
-    a.edit_focused(xrack_testing::EditAction::ReplaceRange {
-        start: arg,
-        end: arg + 3,
-        text: "110",
-    });
-    b.edit_focused(xrack_testing::EditAction::ReplaceRange {
-        start: arg,
-        end: arg + 3,
-        text: "110",
-    });
-    a.click("xr-source-locate");
-    b.click("xr-source-locate");
-    assert_eq!(generated_offset.get(), (arg + 3) as f64);
-    assert_eq!(interpreted_offset.get(), generated_offset.get());
-    a.click("xr-text-tab");
-    b.click("xr-text-tab");
-    a.update(|ui| {
-        ui.set_xr_project(true);
-        ui.set_xr_shared(String::new());
-    });
-    b.update(|ui| {
-        ui.set("xr-project", Value::Bool(true)).unwrap();
-        ui.set("xr-shared", Value::String(String::new())).unwrap();
-    });
-    for (button, action) in [
-        ("xr-file-link", "xr-file-link"),
-        ("xr-file-reload", "xr-file-reload"),
-        ("xr-file-write", "xr-file-write"),
-        ("xr-file-unlink", "xr-unique"),
-    ] {
-        a.click(button);
-        b.click(button);
-        assert_eq!(a.component().get_command(), action);
-        assert_eq!(live.get("command")?, Value::String(action.into()));
-        if button == "xr-file-link" {
-            a.update(|ui| ui.set_xr_linked_file("scripts/Hero.xr".into()));
-            b.update(|ui| {
-                ui.set("xr-linked-file", Value::String("scripts/Hero.xr".into()))
-                    .unwrap()
-            });
-        }
-    }
+
+    Ok(())
+}
+
+fn check_panels_and_scene_tools(
+    a: &mut UiDriver<Studio>,
+    b: &mut UiDriver<xrack_interpreter::Instance>,
+    live: &xrack_interpreter::Instance,
+) -> Result<(), Box<dyn std::error::Error>> {
     a.update(|ui| ui.set_panel(0));
     b.update(|ui| ui.set("panel", Value::Int(0)).unwrap());
     for (id, property) in [
@@ -1738,310 +2173,7 @@ fn interpreted_and_generated_editor_commands_agree() -> Result<(), Box<dyn std::
     b.click("accept-remote");
     assert_eq!(a.component().get_command(), "accept-remote");
     assert_eq!(live.get("command")?, Value::String("accept-remote".into()));
-    let native = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-    let observed = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-    let events = native.clone();
-    let _on_native = a.component().issue().connect(move |(cmd, x, y, hover, _)| {
-        if cmd == "sync-tick" {
-            events.borrow_mut().push([*x, *y, *hover]);
-        }
-    });
-    let events = observed.clone();
-    let _on_live = live.connect("issue", move |args| {
-        if let [
-            Value::String(cmd),
-            Value::Float(x),
-            Value::Float(y),
-            Value::Float(hover),
-            _,
-        ] = args
-            && cmd == "sync-tick"
-        {
-            events.borrow_mut().push([*x, *y, *hover]);
-        }
-    })?;
-    let step = |phase| PointerStep {
-        contact: 1,
-        device: PointerDevice::Mouse,
-        phase,
-        at: [600., 370.],
-        button: ContactButton::Primary,
-    };
-    a.dispatch_pointer_event(step(ContactPhase::Down))?;
-    b.dispatch_pointer_event(step(ContactPhase::Down))?;
-    assert!(a.advance_tick() && b.advance_tick());
-    assert_eq!(*native.borrow(), *observed.borrow());
-    assert_eq!(native.borrow().last(), Some(&[360., 240., 1.]));
-    a.dispatch_pointer_event(step(ContactPhase::Up))?;
-    b.dispatch_pointer_event(step(ContactPhase::Up))?;
-    a.update(|ui| ui.set_online(false));
-    b.update(|ui| ui.set("online", Value::Bool(false)).unwrap());
-    drag(&mut a, [400., 350.], [480., 320.])?;
-    drag(&mut b, [400., 350.], [480., 320.])?;
-    assert_eq!(a.component().get_command(), "canvas");
-    assert_eq!(live.get("command")?, Value::String("canvas".into()));
-    assert_eq!(live.take_error(), None);
-    a.update(|app| app.set_panel(1));
-    b.update(|app| app.set("panel", Value::Int(1)).unwrap());
-    for (id, command) in [
-        ("organize-level", "scene-file-open"),
-        ("scene-up", "scene-file-up"),
-        ("scene-down", "scene-file-down"),
-        ("scene-rename", "scene-file-rename"),
-    ] {
-        if id == "scene-up" {
-            a.update(|ui| ui.set_organizing_scene(true));
-            b.update(|ui| ui.set("organizing-scene", Value::Bool(true)).unwrap());
-        }
-        a.click(id);
-        b.click(id);
-        assert_eq!(a.component().get_command(), command);
-        assert_eq!(live.get("command")?, Value::String(command.into()));
-    }
-    a.click("scene-file-dismiss");
-    b.click("scene-file-dismiss");
-    assert!(!a.component().get_organizing_scene());
-    assert_eq!(live.get("organizing-scene")?, Value::Bool(false));
-    let native_imports = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-    let live_imports = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-    let listener = native_imports.clone();
-    let _native_import = a
-        .component()
-        .import_models()
-        .connect(move |paths| listener.borrow_mut().push(Value::StringList(paths.clone())));
-    let listener = live_imports.clone();
-    let _live_import = live.connect("import-models", move |args| {
-        listener.borrow_mut().extend_from_slice(args)
-    })?;
-    let obj = std::env::temp_dir().join(format!("drop-parity-{}.obj", std::process::id()));
-    std::fs::write(&obj, "# parity")?;
-    drop_model(&mut a, &obj)?;
-    drop_model(&mut b, &obj)?;
-    assert_eq!(native_imports.borrow().len(), 1);
-    assert_eq!(*native_imports.borrow(), *live_imports.borrow());
-    std::fs::remove_file(obj)?;
-    for (id, cmd) in [
-        ("new-level", "new-scene"),
-        ("clone-level", "duplicate-scene"),
-        ("start-level", "start-scene"),
-        ("bundle", "bundle"),
-    ] {
-        a.click(id);
-        b.click(id);
-        assert_eq!(a.component().get_command(), cmd);
-        assert_eq!(live.get("command")?, Value::String(cmd.into()));
-    }
-    for (number, ids) in [
-        (
-            2,
-            vec![
-                ("open-graph", "graph-open"),
-                ("chain-edit", "tune"),
-                ("sheet-edit", "tune"),
-            ],
-        ),
-        (5, vec![("enable-graph", "graph-enable")]),
-    ] {
-        a.update(|ui| ui.set_panel(number));
-        b.update(|ui| ui.set("panel", Value::Int(number)).unwrap());
-        for (id, expected) in ids {
-            a.click(id);
-            b.click(id);
-            assert_eq!(a.component().get_command(), expected);
-            assert_eq!(live.get("command")?, Value::String(expected.into()));
-        }
-    }
-    a.update(|ui| {
-        ui.set_graph_attached(true);
-        ui.set_panel(5);
-    });
-    b.update(|ui| {
-        ui.set("graph-attached", Value::Bool(true)).unwrap();
-        ui.set("panel", Value::Int(5)).unwrap();
-    });
-    for (id, expected) in [
-        ("graph-select", "graph-new"),
-        ("graph-action", "graph-new"),
-        ("next-wire", "graph-wire"),
-        ("unlink-wire", "graph-unlink"),
-    ] {
-        a.click(id);
-        b.click(id);
-        assert_eq!(a.component().get_command(), expected);
-        assert_eq!(live.get("command")?, Value::String(expected.into()));
-    }
-    for (mode, id, verb) in [
-        (9, "mat-isolate", "graph-preview-node"),
-        (9, "mat-prune", "graph-prune"),
-        (9, "function-library", "mf-open"),
-        (9, "fn-store", "mf-store"),
-        (9, "fn-history-prev", "mf-previous"),
-        (9, "fn-history-next", "mf-next"),
-        (9, "fn-publish", "mf-publish"),
-        (9, "fn-link-wrap", "mf-link-wrap"),
-        (6, "probe-test", "graph-probe"),
-        (6, "state-repeat", "graph-loop"),
-    ] {
-        a.update(|ui| ui.set_panel(mode));
-        b.update(|ui| ui.set("panel", Value::Int(mode)).unwrap());
-        a.click(id);
-        b.click(id);
-        assert_eq!(a.component().get_command(), verb);
-        assert_eq!(live.get("command")?, Value::String(verb.into()));
-    }
-    let mut generated = Studio::new();
-    generated.set_properties(true);
-    generated.set_playing(true);
-    generated.set_paused(true);
-    generated.set_can_keep_spawn(true);
-    generated.set_many_scenes(true);
-    generated.set_has_skill(true);
-    generated.set_fields(vec![InspectorField {
-        label: "Speed".into(),
-        object: 1,
-        component_name: "Motion".into(),
-        key: "speed".into(),
-        number: true,
-        value: "0".into(),
-        ..Default::default()
-    }]);
-    let live = program.create("Studio")?;
-    live.set(
-        "fields",
-        Value::RecordList(xrack_runtime::RecordList::new(
-            "InspectorField",
-            vec![xrack_runtime::RecordValue::new(
-                "InspectorField",
-                [
-                    ("label", Value::String("Speed".into())),
-                    ("choice", Value::String(String::new())),
-                    ("modified", Value::Bool(false)),
-                    ("mixed", Value::Bool(false)),
-                    ("inherited", Value::String(String::new())),
-                    ("prefab", Value::String(String::new())),
-                    ("key", Value::String("speed".into())),
-                    ("component-name", Value::String("Motion".into())),
-                    ("value", Value::String("0".into())),
-                    ("number", Value::Bool(true)),
-                    ("toggle", Value::Bool(false)),
-                    ("locked", Value::Bool(false)),
-                    ("slot", Value::Int(0)),
-                    ("index", Value::Int(0)),
-                    ("object", Value::Int(1)),
-                ]
-                .into_iter()
-                .map(|(k, v)| (k.into(), v))
-                .collect(),
-            )],
-        )),
-    )?;
-    for name in [
-        "properties",
-        "playing",
-        "paused",
-        "many-scenes",
-        "has-skill",
-        "can-keep-spawn",
-    ] {
-        live.set(name, Value::Bool(true))?;
-    }
-    let mut a = UiDriver::headless(generated, Size::new(1200., 740.));
-    let mut b = UiDriver::headless(live.clone(), Size::new(1200., 740.));
-    field(&mut a, 0, "field-more");
-    field(&mut b, 0, "field-more");
-    assert_eq!(a.component().get_command(), "adjust");
-    assert_eq!(live.get("command")?, Value::String("adjust".into()));
-    a.update(|ui| ui.set_playing(false));
-    b.update(|ui| ui.set("playing", Value::Bool(false)).unwrap());
-    for expected in [true, false] {
-        a.click("changed-fields");
-        b.click("changed-fields");
-        assert_eq!(a.component().get_modified_only(), expected);
-        assert_eq!(live.get("modified-only")?, Value::Bool(expected));
-        assert_eq!(a.component().get_command(), "filter-fields");
-        assert_eq!(live.get("command")?, Value::String("filter-fields".into()));
-    }
-    for id in ["show-quick-add", "close-quick-add"] {
-        a.click(id);
-        b.click(id);
-        assert_eq!(a.can_hit("find-asset"), id == "show-quick-add");
-        assert_eq!(a.can_hit("find-asset"), b.can_hit("find-asset"));
-    }
-    a.update(|ui| ui.set_playing(true));
-    b.update(|ui| ui.set("playing", Value::Bool(true)).unwrap());
-    for (id, cmd) in [
-        ("prior-component", "component"),
-        ("next-component", "component"),
-        ("play", "pause"),
-        ("step-one", "step"),
-        ("catalog", "catalog"),
-        ("live-edit", "live"),
-        ("reload-logic", "reload-logic"),
-        ("spawn-instance", "spawn"),
-        ("retire-instance", "retire"),
-        ("keep-spawn", "keep-spawn"),
-        ("save-game", "save-game"),
-        ("restore-game", "restore-game"),
-        ("stop", "stop"),
-    ] {
-        a.click(id);
-        b.click(id);
-        assert_eq!(a.component().get_command(), cmd);
-        assert_eq!(live.get("command")?, Value::String(cmd.into()));
-    }
-    for (key, action) in [
-        ("F5", "save-game"),
-        ("F9", "restore-game"),
-        ("F6", "scene-change"),
-        ("q", "cast"),
-    ] {
-        let event = xrack_runtime::KeyEvent {
-            key: key.into(),
-            ..Default::default()
-        };
-        a.dispatch_focus_key(&event, true);
-        b.dispatch_focus_key(&event, true);
-        assert_eq!(a.component().get_command(), action);
-        assert_eq!(live.get("command")?, Value::String(action.into()));
-    }
-    // Verify actual blur delivery from a repeated LineEdit in both backends.
-    let generated_commits = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-    let interpreted_commits = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-    let observed = generated_commits.clone();
-    let _native = a
-        .component()
-        .commit_field()
-        .connect(move |(id, component, key, text)| {
-            observed.borrow_mut().push(vec![
-                Value::Int(*id),
-                Value::String(component.clone()),
-                Value::String(key.clone()),
-                Value::String(text.clone()),
-            ]);
-        });
-    let observed = interpreted_commits.clone();
-    let _live = live.connect("commit-field", move |args| {
-        observed.borrow_mut().push(args.to_vec())
-    })?;
-    a.update(|ui| ui.set_playing(false));
-    b.update(|ui| ui.set("playing", Value::Bool(false)).unwrap());
-    field(&mut a, 0, "value-input");
-    field(&mut b, 0, "value-input");
-    a.fill_focused("7");
-    b.fill_focused("7");
-    a.tab();
-    b.tab();
-    assert_eq!(
-        *generated_commits.borrow(),
-        vec![vec![
-            Value::Int(1),
-            Value::String("Motion".into()),
-            Value::String("speed".into()),
-            Value::String("7".into())
-        ]]
-    );
-    assert_eq!(*interpreted_commits.borrow(), *generated_commits.borrow());
-    assert_eq!(live.take_error(), None);
+
     Ok(())
 }
 #[test]
@@ -8255,6 +8387,10 @@ fn production_animation_graph_breaks_after_actual_guard_and_browses_without_repl
     let mut map = WorldMap::from_scene(&std::fs::read(&path)?)?;
     let mut graph = Graph::from_animator(&Animator::default());
     graph.wires[0].guard = Guard::After(1);
+    let far = graph.nodes.iter_mut().find(|n| n.id == 4).unwrap();
+    far.x = 3200;
+    far.y = 1800;
+    graph.nodes.swap(0, 3);
     let mut data = map.scene.components(1).unwrap().clone();
     data.insert(
         "MotionGraph".into(),
@@ -8290,12 +8426,85 @@ fn production_animation_graph_breaks_after_actual_guard_and_browses_without_repl
     let before = app.get_points();
     app.invoke_action("motion-older".into());
     assert!(app.get_motion_history());
-    assert!(app.get_motion_trace().contains("Entry"));
+    assert!(!app.get_motion_following());
+    assert_eq!(app.get_motion_readout().cause, "entry");
+    let english = app.get_motion_trace();
+    assert!(english.contains("Entry"), "{english}");
+    app.invoke_select_language("zh-CN".into());
+    assert_ne!(app.get_motion_trace(), english);
+    assert_eq!(app.get_motion_readout().cause, "entry");
+    app.invoke_select_language("en-US".into());
     assert_eq!(app.get_points(), before);
     app.invoke_action("motion-follow".into());
     assert!(!app.get_motion_history());
     app.invoke_action("step".into());
     assert!(app.get_motion_trace().contains("#2 → #1"));
+    assert!(app.get_motion_following());
+    assert!(
+        app.get_fields()
+            .iter()
+            .any(|row| row.key.ends_with("kind.State.clip") && row.value == "Idle")
+    );
+    app.set_motion_query("#4".into());
+    app.invoke_action("motion-find".into());
+    assert!(app.get_graph_offset_x().0 < -2500. && app.get_graph_offset_y().0 < -1500.);
+    assert!(!app.get_motion_following());
+    assert!(app.get_graph_nodes().iter().any(|n| n.key == 4 && n.chosen));
+    app.set_motion_query("does-not-exist".into());
+    app.invoke_action("motion-find".into());
+    assert!(app.get_failed());
+    assert!(app.get_graph_nodes().iter().any(|n| n.key == 4 && n.chosen));
+    app.set_motion_query("huRt".into());
+    app.invoke_action("motion-find".into());
+    assert!(!app.get_failed(), "{}", app.get_notice());
+    app.invoke_action("motion-travel".into());
+    assert_eq!(app.get_motion_goal(), 4, "{}", app.get_notice());
+    assert!(app.get_motion_following());
+    for _ in 0..8 {
+        app.invoke_action("step".into());
+    }
+    assert!(
+        app.get_motion_trace().contains("Travel"),
+        "{}",
+        app.get_motion_trace()
+    );
+    assert!(
+        app.get_graph_nodes()
+            .iter()
+            .any(|n| n.running && n.key == 4)
+    );
+    app.invoke_action("save-game".into());
+    app.invoke_action("restore-game".into());
+    assert!(!app.get_failed(), "{}", app.get_notice());
+    assert_eq!(app.get_panel(), 6);
+    assert_eq!(app.get_motion_goal(), 4, "{}", app.get_notice());
+    app.invoke_send("graph-node".into(), 5., 0., 0., 0.);
+    app.invoke_action("step".into());
+    assert!(app.get_graph_nodes().iter().any(|n| n.key == 5 && n.chosen));
+    app.invoke_action("motion-follow".into());
+    assert!(app.get_graph_nodes().iter().any(|n| n.key == 4 && n.chosen));
+    assert!(app.get_graph_offset_x().0 < -2500. && app.get_graph_offset_y().0 < -1500.);
+    app.invoke_action("motion-release".into());
+    assert!(!app.get_failed(), "{}", app.get_notice());
+    app.invoke_action("step".into());
+    assert_eq!(app.get_motion_goal(), 0);
+    assert!(
+        app.get_fields()
+            .iter()
+            .any(|row| row.label == "#1 · Clip" && row.value == "Idle")
+    );
+    assert!(
+        app.get_fields()
+            .iter()
+            .any(|row| row.key.ends_with("kind.State.clip") && row.value == "Idle")
+    );
+    assert!(
+        app.get_graph_nodes()
+            .iter()
+            .any(|n| n.running && n.key == 1),
+        "{}",
+        app.get_motion_trace()
+    );
     std::fs::remove_dir_all(dir)?;
     Ok(())
 }
@@ -9091,11 +9300,26 @@ fn transition_probe_matches_runtime_priority_and_is_read_only()
     assert_eq!(ui.component().get_edge_after(), 15);
     ui.click("probe-pose");
     ui.click("probe-test");
-    assert!(
-        ui.component()
-            .get_probe_info()
-            .contains("Lower-priority matches: 1")
-    );
+    assert_eq!(ui.component().get_motion_probe().other, 1);
+    let english = ui.component().get_probe_info();
+    assert!(english.contains("Lower-priority matches"), "{english}");
+    ui.update(|app| app.invoke_select_language("zh-CN".into()));
+    assert_ne!(ui.component().get_probe_info(), english);
+    assert_eq!(ui.component().get_motion_probe().other, 1);
+    ui.update(|app| app.invoke_select_language("en-US".into()));
+    assert_eq!(ui.component().get_edge_priority(), 1);
+    ui.click("edge-cost-up");
+    assert_eq!(ui.component().get_edge_priority(), 2);
+    assert!(ui.component().get_probe_info().contains("#1 → #3"));
+    ui.click("edge-cost-down");
+    assert_eq!(ui.component().get_edge_priority(), 1);
+    assert!(ui.component().get_probe_info().contains("#1 → #2"));
+    for mode in [1, 2, 0] {
+        ui.click("edge-mode");
+        assert_eq!(ui.component().get_edge_advance(), mode);
+        let target = if mode == 0 { "#1 → #2" } else { "#1 → #3" };
+        assert!(ui.component().get_probe_info().contains(target));
+    }
     ui.click("edge-lower");
     assert!(ui.component().get_probe_info().contains("#1 → #3"));
     ui.click("save");
@@ -15085,7 +15309,7 @@ fn motion_library_actions_are_undoable_and_export_an_independent_graph()
         studio::GameProfile::new()?,
         studio::Preflight {
             target: "content",
-            ticks: 36,
+            ticks: 145,
             output: Some(&game),
             patch: None,
             host: None,
@@ -15101,10 +15325,10 @@ fn motion_library_actions_are_undoable_and_export_an_independent_graph()
         .find(|level| level["level"] == "arena")
         .unwrap()["motion"];
     assert_eq!(trace["actors"], 2);
-    assert_eq!(trace["steps"], 36);
-    assert_eq!(trace["poses"], 72);
+    assert_eq!(trace["steps"], 145);
+    assert_eq!(trace["poses"], 290);
     assert!(trace["events"].as_u64().unwrap() > 4);
-    assert!(trace["joint_samples"].as_u64().unwrap() > 72);
+    assert!(trace["joint_samples"].as_u64().unwrap() > 290);
     let installed =
         xrack_game::map::WorldMap::from_scene(&std::fs::read(game.join("arena.xrscene"))?)?;
     assert_eq!(&installed.scene.motion_sets["Movement"], &library);
@@ -15231,5 +15455,75 @@ fn region_window_groups_actor_states_and_replaces_branches_with_undo_and_reopen(
     assert!(error.to_string().contains("missing clip"), "{error}");
     assert_eq!(std::fs::read(root.join("assets.json"))?, manifest);
     studio::check_project(&root, 8)?;
+    Ok(())
+}
+
+#[test]
+fn actor_variables_edit_xrack_source_validate_instances_and_show_live_values()
+-> Result<(), Box<dyn std::error::Error>> {
+    let file = event_scene("variables")?;
+    let (mut app, _scope) = studio::open(&file, &[])?;
+    app.invoke_action("xr-open".into());
+    app.invoke_action("xr-create".into());
+    let mut ui = UiDriver::headless(app, Size::new(1320., 860.));
+    ui.click("xr-show-fields");
+    ui.click("xr-variables-tab");
+    assert_eq!(ui.component().get_xr_mode(), 6);
+    ui.update(|u| {
+        u.set_xr_variable_name("hits".into());
+        u.set_xr_variable_value("3".into());
+    });
+    ui.click("xr-var-save");
+    assert!(
+        !ui.component().get_failed(),
+        "{}",
+        ui.component().get_notice()
+    );
+    let before = ui.component().get_xr_source();
+    assert!(
+        before.contains("private property <int> hits: 3;"),
+        "{before}"
+    );
+    ui.click("xr-var-new");
+    field(&mut ui, 0, "xr-var-edit");
+    assert_eq!(ui.component().get_xr_variable_value(), "3");
+    ui.update(|u| u.set_xr_variable_value("\"wrong type\"".into()));
+    ui.click("xr-var-save");
+    assert!(ui.component().get_failed());
+    assert_eq!(ui.component().get_xr_source(), before);
+    ui.update(|u| u.set_xr_variable_value("5".into()));
+    ui.click("xr-var-save");
+    assert!(ui.component().get_xr_source().contains("hits: 5;"));
+    field(&mut ui, 0, "xr-var-store");
+    assert!(
+        ui.component().get_xr_source().contains("root.hits = 5;"),
+        "{}",
+        ui.component().get_notice()
+    );
+    ui.update(|u| u.set_xr_left("root.hits + 2".into()));
+    ui.click("xr-set");
+    let update = ui.component().get_xr_source();
+    assert!(update.contains("root.hits = root.hits + 2;"), "{update}");
+    ui.click("xr-show-fields");
+    field(&mut ui, 0, "xr-var-delete");
+    assert!(ui.component().get_failed());
+    assert_eq!(ui.component().get_xr_source(), update);
+    field(&mut ui, 0, "xr-var-load");
+    assert!(ui.component().get_xr_source().contains(" = root.hits;"));
+    ui.click("undo");
+    assert_eq!(ui.component().get_xr_source(), update);
+    ui.update(|u| u.invoke_action("save".into()));
+    let (mut reopened, _scope) = studio::open(&file, &[])?;
+    reopened.invoke_action("xr-open".into());
+    assert_eq!(reopened.get_xr_source(), update);
+    reopened.invoke_action("play".into());
+    reopened.set_xr_mode(6);
+    reopened.set_xr_palette(true);
+    reopened.invoke_action("xr-search".into());
+    assert_eq!(reopened.get_xr_fields()[0].value, "7");
+    reopened.invoke_action("tick".into());
+    assert_eq!(reopened.get_xr_fields()[0].value, "9");
+    assert_eq!(reopened.get_xr_source(), update);
+    std::fs::remove_dir_all(file.parent().unwrap())?;
     Ok(())
 }

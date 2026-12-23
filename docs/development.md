@@ -89,10 +89,13 @@ cargo check --workspace --exclude 'xrack-mlir-bin-*' --locked
 Rust formatting and Clippy use the Bazel Rust toolchain. Clippy checks handwritten Rust code and treats correctness diagnostics as build errors. Compiler tests verify generated UI code.
 
 ```sh
+bazel run //tools/ci:function_length
 bazel build --config=fmt //... //tests:gpu_test
 bazel build --config=lint //... //tests:gpu_test
 bazel build --config=lint --config=media //crates/xrack-media:xrack_media
 ```
+
+Each function may span up to 1,000 lines, starting at the declaration and ending on the last line of its body. The [source check](../tools/ci/README.md#function-length) covers Rust, C/C++, Python and JavaScript, including examples and tests. It reports the file, function and line range for each violation.
 
 `--config=lint` treats `unwrap()` and `expect()` in production code as build errors. CI runs the same checks across platforms and checks the media backend explicitly. `--config=lint-strict` is a compatibility alias. The Clippy configuration allows assertions in tests. A function with a verified invariant can use a scoped `#[expect(clippy::expect_used)]` with a `reason`.
 
@@ -446,6 +449,7 @@ Use Python 3.11 or later. Run these checks from the repository root before openi
 ```sh
 export CARGO_BAZEL_ISOLATED=false
 python3 tools/release/version.py check
+bazel run //tools/ci:function_length
 python3 tools/ci/test_inventory.py
 python3 tools/ci/check_boundaries.py
 python3 tools/ci/host_types.py

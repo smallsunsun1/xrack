@@ -245,9 +245,9 @@ fn writable(owner: &str, path: &str, p: &Property) -> bool {
     }
     match owner {
         // Structural changes require rebuilding the corresponding native systems.
-        "Collider" | "JointLink" | "Motion" | "MotionGraph" | "DecisionGraph" | "MaterialGraph"
-        | "MaterialInstance" | "CharacterMotor" | "Vehicle" | "Junction" | "Traveler"
-        | "Sequence" | "Behavior" | "Brain" | "Animator" => false,
+        "Groups" | "MotionPlayback" | "Collider" | "JointLink" | "Motion" | "MotionGraph"
+        | "DecisionGraph" | "MaterialGraph" | "MaterialInstance" | "CharacterMotor" | "Vehicle"
+        | "Junction" | "Traveler" | "Sequence" | "Behavior" | "Brain" | "Animator" => false,
         "Attributes" => !matches!(path, "health" | "mana"),
         "Patrol" => path == "speed",
         _ => true,

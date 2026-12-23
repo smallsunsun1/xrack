@@ -45,6 +45,19 @@
   XCTAssertTrue([all[@"Equipment"] waitForExistenceWithTimeout:25], @"%@", app.debugDescription);
   [all[@"Equipment"] tap];
   XCTAssertTrue([all[@"Unequip blade"] waitForExistenceWithTimeout:8]);
+  [all[@"Close"] tap];
+  XCTAssertTrue([all[@"Arena"] waitForExistenceWithTimeout:10]);
+  [all[@"Arena"] tap];
+  XCTAssertTrue([all[@"Cast"] waitForExistenceWithTimeout:20], @"%@", app.debugDescription);
+  [all[@"Equipment"] tap];
+  XCTAssertTrue([all[@"Unequip blade"] waitForExistenceWithTimeout:8]);
+  [all[@"Save"] tap];
+  [all[@"Close"] tap];
+  // Restore the arena after both actors have initialized their shared
+  // script, group membership, timers and independent motion players.
+  [app terminate];
+  [app launch];
+  XCTAssertTrue([all[@"Cast"] waitForExistenceWithTimeout:25], @"%@", app.debugDescription);
 }
 
 - (void)testPlayerPausesRotatesAndRestarts {

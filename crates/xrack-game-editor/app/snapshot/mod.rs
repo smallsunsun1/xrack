@@ -21,6 +21,11 @@ enum View {
     SceneFiles,
     Animation,
     MotionRegions,
+    MotionTransition,
+    MotionPlayback,
+    Variables,
+    Groups,
+    ProjectGroups,
     Replay,
     Scene,
     Flat,
@@ -52,9 +57,12 @@ pub(super) struct Options {
     /// Zero-based scene. Defaults to the recording's scene or project entry.
     #[arg(long)]
     scene: Option<u16>,
-    /// Scene object to inspect in an animation, character or collision panel.
+    /// Scene object to inspect in an animation, script, character or collision panel.
     #[arg(long)]
     actor: Option<u32>,
+    /// Choose an outgoing transition source, or travel before a motion-playback snapshot.
+    #[arg(long,value_parser=clap::value_parser!(u32).range(1..))]
+    motion_state: Option<u32>,
     /// Show collision shapes and contact normals in the selected viewport.
     #[arg(long)]
     collisions: bool,
@@ -199,10 +207,15 @@ impl Options {
                     | View::Character
                     | View::Animation
                     | View::MotionRegions
+                    | View::MotionTransition
+                    | View::MotionPlayback
+                    | View::Variables
+                    | View::Groups
+                    | View::ProjectGroups
             )
         {
             return Err(io::Error::other(
-                "Choose animation, motion-regions, character, collision, probe or filters to inspect a scene object",
+                "Choose a script, group, motion, character or collision view to inspect an actor",
             ));
         }
         if self.collisions && !matches!(self.view, View::Scene | View::Flat | View::Replay) {
@@ -210,11 +223,24 @@ impl Options {
                 "Collision overlays require scene, flat or replay view",
             ));
         }
-        if !matches!(self.view, View::Play | View::Replay)
-            && (self.ticks.is_some() || self.replay.is_some() || self.frames.is_some())
+        if self.motion_state.is_some()
+            && !matches!(self.view, View::MotionPlayback | View::MotionTransition)
         {
             return Err(io::Error::other(
-                "Only play and replay views accept ticks, frames or recordings",
+                "Use --motion-state with --view motion-playback or motion-transition",
+            ));
+        }
+        if !matches!(self.view, View::Play | View::Replay)
+            && ((self.ticks.is_some()
+                && !matches!(
+                    self.view,
+                    View::Variables | View::MotionPlayback | View::Groups
+                ))
+                || self.replay.is_some()
+                || self.frames.is_some())
+        {
+            return Err(io::Error::other(
+                "Use play or replay for sequences and recordings, or variables, groups and motion-playback for a fixed tick",
             ));
         }
         if self.view == View::Replay && self.replay.is_none() {
@@ -362,7 +388,37 @@ impl Options {
                 ui.invoke_action("content-search".into());
                 check(&ui)?;
             }
-            View::Animation | View::MotionRegions => {
+            View::Groups | View::ProjectGroups => {
+                if let Some(id) = self.actor {
+                    ui.invoke_send("select".into(), id.into(), 0., 0., 0.);
+                    check(&ui)?;
+                    if ui.get_focus_id() != id as i64 {
+                        return Err(io::Error::other("Unknown scene group member"));
+                    }
+                }
+                if let Some(ticks) = self.ticks {
+                    ui.invoke_action("play".into());
+                    check(&ui)?;
+                    advance(&mut ui, ticks, ticks)?;
+                }
+                ui.invoke_action("groups-open".into());
+                check(&ui)?;
+                if !ui.get_scene_groups_open() {
+                    return Err(io::Error::other("Scene groups did not open"));
+                }
+                if self.view == View::ProjectGroups {
+                    ui.invoke_action("groups-project".into());
+                    check(&ui)?;
+                    if !ui.get_group_project() {
+                        return Err(io::Error::other("Project group directory did not open"));
+                    }
+                }
+            }
+            View::Animation
+            | View::MotionRegions
+            | View::MotionTransition
+            | View::MotionPlayback
+            | View::Variables => {
                 if let Some(id) = self.actor {
                     ui.invoke_send("select".into(), f64::from(id), 0., 0., 0.);
                     check(&ui)?;
@@ -370,8 +426,57 @@ impl Options {
                         return Err(io::Error::other("Unknown animation actor"));
                     }
                 }
-                ui.invoke_send("panel".into(), 4., 0., 0., 0.);
-                check(&ui)?;
+                if self.view == View::Variables {
+                    ui.invoke_action("xr-open".into());
+                    check(&ui)?;
+                    if !ui.get_xr_attached() {
+                        return Err(io::Error::other("Select an actor with an XRack component"));
+                    }
+                    if let Some(ticks) = self.ticks {
+                        ui.invoke_action("play".into());
+                        check(&ui)?;
+                        advance(&mut ui, ticks, ticks)?;
+                    }
+                    ui.set_xr_palette(true);
+                    ui.set_xr_mode(6);
+                    ui.invoke_action("xr-search".into());
+                    check(&ui)?;
+                    if ui.get_panel() != 10 || ui.get_xr_fields().is_empty() {
+                        return Err(io::Error::other(
+                            "Select an actor with editable scalar properties",
+                        ));
+                    }
+                } else {
+                    ui.invoke_send("panel".into(), 4., 0., 0., 0.);
+                    check(&ui)?;
+                }
+                if matches!(self.view, View::MotionPlayback | View::MotionTransition) {
+                    ui.invoke_action("graph-open".into());
+                    check(&ui)?;
+                    if !ui.get_graph_attached() {
+                        return Err(io::Error::other("Choose an actor with an animation graph"));
+                    }
+                    if self.view == View::MotionPlayback {
+                        ui.invoke_action("play".into());
+                        check(&ui)?;
+                    } else {
+                        ui.set_edge_editor(true);
+                    }
+                    if let Some(node) = self.motion_state {
+                        ui.invoke_send("graph-node".into(), node.into(), 0., 0., 0.);
+                        check(&ui)?;
+                    }
+                    if self.view == View::MotionTransition {
+                        ui.invoke_action("graph-wire".into());
+                        check(&ui)?;
+                    } else {
+                        if self.motion_state.is_some() {
+                            ui.invoke_action("motion-travel".into());
+                            check(&ui)?;
+                        }
+                        advance(&mut ui, last, last)?;
+                    }
+                }
                 if self.view == View::MotionRegions {
                     ui.invoke_action("motion-region-open".into());
                     check(&ui)?;

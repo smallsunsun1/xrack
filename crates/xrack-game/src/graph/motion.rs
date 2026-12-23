@@ -1,13 +1,20 @@
 //! Authoring-time motion state machines. Regions share stable state IDs and
 //! compile to ordinary MotionGraph edges, so playback, sampling, save, and
 //! transition debugging all reuse the same engine code.
-use super::{Domain, Graph, Guard, MotionGraph, Node, NodeKind, Pose, Wire};
+use super::{AdvanceMode, Domain, Graph, Guard, MotionGraph, Node, NodeKind, Pose, Wire};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
     io,
 };
 use xrack_ecs::{Component, Reflect};
+
+/// Limits apply to the flattened machine, including region-wide transitions.
+pub const MAX_STATES: usize = 256;
+pub const MAX_TRANSITIONS: usize = 1024;
+pub const MAX_REGIONS: usize = MAX_STATES;
+/// Entry, list lengths, version, seven fields per state and up to seven per edge.
+pub(crate) const MAX_FIELDS: usize = 4 + 7 * MAX_STATES + 7 * MAX_TRANSITIONS;
 
 #[derive(Default, Clone, Component, Reflect)]
 pub struct MotionSource {
@@ -57,6 +64,19 @@ pub struct Link {
     pub guard: Guard,
     #[serde(default)]
     pub blend: u32,
+    #[serde(default, skip_serializing_if = "automatic")]
+    pub advance: AdvanceMode,
+    #[serde(default = "default_priority", skip_serializing_if = "unit_priority")]
+    pub priority: u16,
+}
+fn default_priority() -> u16 {
+    Wire::default().priority
+}
+fn unit_priority(value: &u16) -> bool {
+    *value == default_priority()
+}
+fn automatic(value: &AdvanceMode) -> bool {
+    *value == AdvanceMode::Auto
 }
 fn invalid(reason: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, reason.into())
@@ -113,6 +133,8 @@ impl MotionSet {
                 to: Target::State(w.to),
                 guard: w.guard,
                 blend: w.blend,
+                advance: w.advance,
+                priority: w.priority,
             })
             .collect();
         let root = "main".to_owned();
@@ -237,7 +259,7 @@ impl MotionSet {
         if self.version != 1
             || !name(&self.key)
             || self.regions.is_empty()
-            || self.regions.len() > 64
+            || self.regions.len() > MAX_REGIONS
             || self.regions.keys().any(|n| !name(n))
         {
             return Err(invalid(
@@ -255,9 +277,9 @@ impl MotionSet {
                 .ok_or_else(|| invalid(format!("Missing motion region {id}")))?;
             if !complete {
                 if !seen.insert(id)
-                    || region.children.len() > 64
-                    || region.links.len() > 64
-                    || graph.nodes.len() + region.states.len() > 64
+                    || region.children.len() > MAX_REGIONS
+                    || region.links.len() > MAX_TRANSITIONS
+                    || graph.nodes.len() + region.states.len() > MAX_STATES
                 {
                     return Err(invalid(format!(
                         "Cyclic, repeated or oversized motion region {id}"
@@ -305,7 +327,7 @@ impl MotionSet {
                     _ => return Err(invalid(format!("Invalid source in region {id}"))),
                 };
                 for &source in from {
-                    if graph.wires.len() >= 64
+                    if graph.wires.len() >= MAX_TRANSITIONS
                         || link.blend > 500
                         || matches!(link.guard,Guard::After(t) if t>60000)
                     {
@@ -316,6 +338,8 @@ impl MotionSet {
                         to,
                         guard: link.guard,
                         blend: link.blend,
+                        advance: link.advance,
+                        priority: link.priority,
                     });
                 }
             }
@@ -358,5 +382,110 @@ fn branches_export_and_replace_without_dangling_parent_transitions() -> io::Resu
     removed.compile()?;
     assert!(lib.replace_branch("travel", &removed).is_err());
     assert_eq!(lib, old);
+    Ok(())
+}
+
+#[test]
+fn full_motion_budget_round_trips_through_assets_and_reflection()
+-> Result<(), Box<dyn std::error::Error>> {
+    use xrack_ecs::{ComponentData, EditError, Inspection};
+    let mut graph = Graph::default();
+    let new_state = || NodeKind::State {
+        pose: Pose::Idle,
+        clip: "Rest".into(),
+        repeat: true,
+    };
+    for _ in 0..MAX_STATES {
+        graph.add(new_state(), 0, 0)?;
+    }
+    assert!(graph.add(new_state(), 0, 0).is_err());
+    for i in 0..MAX_TRANSITIONS {
+        graph.wires.push(Wire {
+            from: (1 + i % MAX_STATES) as u32,
+            to: (1 + (i + 1 + i / MAX_STATES) % MAX_STATES) as u32,
+            guard: Guard::After((i + 1) as u32),
+            blend: 2,
+            ..Default::default()
+        });
+    }
+    graph.entry = MAX_STATES as u32;
+    graph.arrange();
+    assert_eq!(
+        graph
+            .nodes
+            .iter()
+            .map(|n| (n.x, n.y))
+            .collect::<BTreeSet<_>>()
+            .len(),
+        MAX_STATES
+    );
+    assert!(
+        graph
+            .compile(Domain::Motion)?
+            .choose(|_| true, |_| true)
+            .is_none()
+    );
+    let asset = MotionSet::from_graph("Crowd".into(), &graph)?;
+    let saved = MotionSet::decode(&asset.encode()?)?.compile()?;
+    assert_eq!(saved.graph, graph);
+    let fields = Inspection::collect(&saved).stored;
+    assert_eq!(fields.len(), MAX_FIELDS - 1);
+    crate::authoring::check_data(&ComponentData::from([(
+        "MotionGraph".into(),
+        fields.clone(),
+    )]))?;
+    assert!(
+        crate::authoring::check_data(&ComponentData::from([("Custom".into(), fields.clone())]))
+            .is_err()
+    );
+    let mut reloaded = MotionGraph::from_fields(&fields)?;
+    assert_eq!(reloaded, saved);
+    for (path, limit) in [
+        ("graph.nodes.len", MAX_STATES),
+        ("graph.wires.len", MAX_TRANSITIONS),
+    ] {
+        assert_eq!(
+            reloaded.write_field(path, &(limit + 1).to_string()),
+            Err(EditError::CollectionLimit)
+        );
+    }
+    assert!(
+        graph
+            .connect(
+                Domain::Motion,
+                Wire {
+                    from: 1,
+                    to: 101,
+                    ..Default::default()
+                }
+            )
+            .is_err()
+    );
+    let mut expanded = asset;
+    expanded.regions.get_mut("main").unwrap().links.push(Link {
+        from: Target::State(1),
+        to: Target::State(101),
+        guard: Guard::Match,
+        blend: 0,
+        advance: AdvanceMode::Auto,
+        priority: 1,
+    });
+    assert!(expanded.compile().is_err());
+    for (domain, kind) in [
+        (Domain::Material, NodeKind::Color([0; 3])),
+        (Domain::Behavior, NodeKind::Select),
+    ] {
+        let mut limited = Graph::default();
+        for _ in 0..64 {
+            limited.add(kind.clone(), 0, 0)?;
+        }
+        assert!(limited.add(kind.clone(), 0, 0).is_err());
+        limited.nodes.push(Node {
+            id: 65,
+            kind,
+            ..Default::default()
+        });
+        assert!(limited.validate(domain).is_err());
+    }
     Ok(())
 }

@@ -35,6 +35,14 @@ export struct InspectorField { inherited: string, prefab: string, modified: bool
 
 export struct GraphCard { swatch:color, key: int, x: int, y: int, title: string, tag: string, chosen: bool, running: bool, output: bool }
 
+export struct MotionReadout {
+    state: int, cause: string, tick: int, path: string, input-pose: string, guard: string,
+    elapsed: int, blend: int, source: string, target: string, frame: int, weight: int
+}
+export struct MotionProbe {
+    state: int, path: string, input-pose: string, ticks: int, guard: string, blend: int, other: int
+}
+
 export struct GraphEdge { index: int, path: string, chosen: bool, lit: bool, label: string, x: int, y: int }
 
 export struct RuleCard { slot: int, index: int, condition: string, task: string, enabled: bool, chosen: bool, running: bool }

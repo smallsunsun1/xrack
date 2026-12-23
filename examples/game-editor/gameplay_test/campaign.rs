@@ -60,11 +60,15 @@ fn setup(dir: &Path, broken: bool) -> io::Result<()> {
 }
 fn state(s: &Session) -> io::Result<(String, i64, u32, u32)> {
     let w = &s.runtime.app.world;
-    let c = s.campaign().unwrap();
+    let c = s
+        .campaign()
+        .ok_or_else(|| io::Error::other("Missing test campaign"))?;
     let bag = s.local_actor().and_then(|id| w.get::<Inventory>(id));
     Ok((
         c.progress.route.current.clone(),
-        w.resource::<Facts>().unwrap().value("gold"),
+        w.resource::<Facts>()
+            .ok_or_else(|| io::Error::other("Missing campaign facts"))?
+            .value("gold"),
         bag.map_or(0, |b| b.count(42)),
         bag.map_or(0, |b| b.bonuses().0),
     ))
@@ -268,7 +272,7 @@ fn two_players(root: &Path) -> io::Result<()> {
     spec["views"] = "vertical".into();
     spec["players"]
         .as_array_mut()
-        .unwrap()
+        .ok_or_else(|| io::Error::other("Expected a player list in play.json"))?
         .push(serde_json::json!({
             "id":"p2","gamepad":true,"actors":{"board":2,"arena":1}
         }));

@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 mod projects;
 use xrack_game_editor as studio;
 use xrack_renderer_wgpu::{Renderer, preview::PreviewScene};
@@ -2101,6 +2103,40 @@ fn workbench_renders_real_assets_curves_links_and_preview_colliders()
     frames.push(("compare-trace", scene.render(&mut renderer)?.to_vec()));
     view.invoke_action("stop".into());
 
+    capture_material_diagnostics(&dir, &mut renderer, &mut frames)?;
+    capture_remote_sessions(&dir, &mut renderer, &mut frames)?;
+    if let Ok(output) = std::env::var("IRONWOOD_CAPTURE") {
+        std::fs::copy(
+            dir.join("materials.json"),
+            format!("{output}/materials.json"),
+        )?;
+        let layout = dir.join(".xrack-recovery.layout");
+        if layout.is_file() {
+            std::fs::copy(layout, format!("{output}/workspace.json"))?;
+        }
+        std::fs::copy(dir.join("assets.json"), format!("{output}/assets.json"))?;
+        std::fs::copy(
+            dir.join("assets/donor.gltf"),
+            format!("{output}/donor.gltf"),
+        )?;
+        std::fs::copy(dir.join("arena.xrscene"), format!("{output}/arena.xrscene"))?;
+        std::fs::copy(
+            dir.join("blueprints.json"),
+            format!("{output}/blueprints.json"),
+        )?;
+        for (name, frame) in frames {
+            std::fs::write(format!("{output}/{name}.png"), frame)?;
+        }
+    }
+    std::fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+fn capture_material_diagnostics(
+    dir: &std::path::Path,
+    renderer: &mut Renderer,
+    frames: &mut Vec<(&'static str, Vec<u8>)>,
+) -> Result<(), Box<dyn std::error::Error>> {
     // Keep material diagnostics independent of the shared function fixture.
     {
         let sample = dir.join("packed-preview");
@@ -2113,7 +2149,7 @@ fn workbench_renders_real_assets_curves_links_and_preview_colliders()
         let weak = p.as_weak();
         let mut preview = PreviewScene::new(Box::new(p));
         let mut p = weak.upgrade().ok_or("material view missing")?;
-        let pixels = xrack_assets::decode_png(preview.render(&mut renderer)?)?;
+        let pixels = xrack_assets::decode_png(preview.render(renderer)?)?;
         for k in [9., 10., 11., 12., 0.] {
             p.invoke_send("graph-new".into(), k, 0., 0., 0.);
         }
@@ -2126,7 +2162,7 @@ fn workbench_renders_real_assets_curves_links_and_preview_colliders()
             p.invoke_send("graph-value".into(), 9., index, value, 0.);
         }
         p.invoke_action("graph-layout".into());
-        let graph = preview.render(&mut renderer)?.to_vec();
+        let graph = preview.render(renderer)?.to_vec();
         let output = xrack_assets::decode_png(&graph)?;
         let changes = (252..410)
             .flat_map(|y| (272..435).map(move |x| (x, y)))
@@ -2157,7 +2193,7 @@ fn workbench_renders_real_assets_curves_links_and_preview_colliders()
                 p.set_swatch_view(mode);
                 p.invoke_send("graph-value".into(), 9., 0., red, 0.);
                 assert!(!p.get_failed(), "{}", p.get_notice());
-                let img = xrack_assets::decode_png(preview.render(&mut renderer)?)?;
+                let img = xrack_assets::decode_png(preview.render(renderer)?)?;
                 let mut crop = Vec::new();
                 for y in 306..376 {
                     let start = (y * img.size[0] as usize + 318) * 4;
@@ -2173,13 +2209,13 @@ fn workbench_renders_real_assets_curves_links_and_preview_colliders()
         assert!(bright.as_chunks::<4>().0.iter().all(|c| c[0] > 245));
         assert_ne!(channel_pixels(0, 0.)?, channel_pixels(0, 255.)?);
         p.set_swatch_view(1);
-        frames.push(("ao", preview.render(&mut renderer)?.to_vec()));
+        frames.push(("ao", preview.render(renderer)?.to_vec()));
         p.set_swatch_view(0);
         p.set_show_program(true);
         p.invoke_action("material-log".into());
         assert_eq!(p.get_material_diagnostics().len(), 9, "{}", p.get_notice());
         assert!(p.get_finish_info().contains("ORM"));
-        frames.push(("shader", preview.render(&mut renderer)?.to_vec()));
+        frames.push(("shader", preview.render(renderer)?.to_vec()));
         p.invoke_action("save".into());
         assert!(!p.get_failed(), "{}", p.get_notice());
         if let Ok(path) = std::env::var("IRONWOOD_CAPTURE") {
@@ -2189,6 +2225,15 @@ fn workbench_renders_real_assets_curves_links_and_preview_colliders()
             )?;
         }
     }
+
+    Ok(())
+}
+
+fn capture_remote_sessions(
+    dir: &std::path::Path,
+    renderer: &mut Renderer,
+    frames: &mut Vec<(&'static str, Vec<u8>)>,
+) -> Result<(), Box<dyn std::error::Error>> {
     // Exercise the actual socket client in player mode, using the saved
     // project including its layered terrain, particle stack and state tree.
     let rt = tokio::runtime::Builder::new_current_thread()
@@ -2196,11 +2241,11 @@ fn workbench_renders_real_assets_curves_links_and_preview_colliders()
         .build()?;
     let local = tokio::task::LocalSet::new();
     let (client, _connection) = local.block_on(&rt, async {
-        let server = studio::PlayServer::bind(&dir, "127.0.0.1:0".parse()?, None).await?;
+        let server = studio::PlayServer::bind(dir, "127.0.0.1:0".parse()?, None).await?;
         let addr = server.address()?;
         let task = tokio::task::spawn_local(server.run());
-        let (mut client, scope) = studio::join_play(&dir, addr, None, None).await?;
-        let (_viewer, _observer) = studio::join_play(&dir, addr, None, None).await?;
+        let (mut client, scope) = studio::join_play(dir, addr, None, None).await?;
+        let (_viewer, _observer) = studio::join_play(dir, addr, None, None).await?;
         client.set_remote_panel(true);
         client.invoke_send("canvas".into(), 0., 0., 440., 240.);
         client.invoke_send("canvas".into(), 0., 0., 470., 240.);
@@ -2227,7 +2272,7 @@ fn workbench_renders_real_assets_curves_links_and_preview_colliders()
         Ok::<_, Box<dyn std::error::Error>>((client, scope))
     })?;
     let mut remote = PreviewScene::new(Box::new(client));
-    frames.push(("remote-play", remote.render(&mut renderer)?.to_vec()));
+    frames.push(("remote-play", remote.render(renderer)?.to_vec()));
     let (review, _owner) = local.block_on(&rt, async {
         let folder = dir.join("collaboration");
         projects::create(&folder, "empty")?;
@@ -2265,31 +2310,8 @@ fn workbench_renders_real_assets_curves_links_and_preview_colliders()
         Ok::<_, Box<dyn std::error::Error>>((second, scope))
     })?;
     let mut merge = PreviewScene::new(Box::new(review));
-    frames.push(("merge", merge.render(&mut renderer)?.to_vec()));
-    if let Ok(output) = std::env::var("IRONWOOD_CAPTURE") {
-        std::fs::copy(
-            dir.join("materials.json"),
-            format!("{output}/materials.json"),
-        )?;
-        let layout = dir.join(".xrack-recovery.layout");
-        if layout.is_file() {
-            std::fs::copy(layout, format!("{output}/workspace.json"))?;
-        }
-        std::fs::copy(dir.join("assets.json"), format!("{output}/assets.json"))?;
-        std::fs::copy(
-            dir.join("assets/donor.gltf"),
-            format!("{output}/donor.gltf"),
-        )?;
-        std::fs::copy(dir.join("arena.xrscene"), format!("{output}/arena.xrscene"))?;
-        std::fs::copy(
-            dir.join("blueprints.json"),
-            format!("{output}/blueprints.json"),
-        )?;
-        for (name, frame) in frames {
-            std::fs::write(format!("{output}/{name}.png"), frame)?;
-        }
-    }
-    std::fs::remove_dir_all(dir)?;
+    frames.push(("merge", merge.render(renderer)?.to_vec()));
+
     Ok(())
 }
 

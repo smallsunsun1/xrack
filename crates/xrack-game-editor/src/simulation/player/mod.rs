@@ -122,9 +122,7 @@ impl PlayerProject {
     pub fn last_level(&self, saves: &Path) -> io::Result<usize> {
         last_scene(&self.catalog, &self.save_root(saves)?)
     }
-    /// The save directory must be private to this game and outside the
-    /// installation. Invalid or incompatible saves are never silently replaced.
-    pub fn start(&self, index: usize, saves: &Path) -> io::Result<PlayerSession> {
+    fn level_content(&self, index: usize) -> io::Result<(xrack_game::map::WorldMap, Rc<Assets>)> {
         self.catalog.file(index)?;
         let (map, assets) = if let Some(stream) = &self.stream {
             stream.get(&self.root, &self.catalog, index, &self.profile)?
@@ -134,6 +132,31 @@ impl PlayerProject {
                 self.assets.clone(),
             )
         };
+        Ok((map, assets))
+    }
+
+    /// Start the fixed-step session used by a dedicated state server.
+    /// Validate the same installed scene and assets as the foreground player.
+    pub fn start_authority(&self, index: usize) -> io::Result<crate::play::Session> {
+        let (map, assets) = self.level_content(index)?;
+        let mut session = Simulation::construct(
+            map,
+            assets,
+            false,
+            Default::default(),
+            Build::Initial,
+            &self.profile,
+        )?
+        .session;
+        session.enter_level(&self.catalog.names()[index], None)?;
+        session.pause(false);
+        Ok(session)
+    }
+
+    /// The save directory must be private to this game and outside the
+    /// installation. Invalid or incompatible saves are never silently replaced.
+    pub fn start(&self, index: usize, saves: &Path) -> io::Result<PlayerSession> {
+        let (map, assets) = self.level_content(index)?;
         let saves = self.save_root(saves)?;
         let slot = saves.join(format!("{}.xrsave", self.catalog.names()[index]));
         let saved = match slot.symlink_metadata() {

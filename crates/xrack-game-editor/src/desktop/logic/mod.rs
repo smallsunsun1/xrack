@@ -11,6 +11,7 @@ pub(super) use crate::logic::host;
 pub(super) use crate::logic::ports;
 pub(super) use crate::logic::source;
 pub(crate) use marks::{Marks, SceneMarks};
+mod variables;
 mod view;
 use crate::desktop::{Editor, invalid};
 pub(super) use crate::logic::{ActorSource, NAME};
@@ -120,7 +121,7 @@ impl Canvas {
                 ui.set_xr_hot(String::new());
                 ui.set_xr_selection("Switch to source view".into());
                 ui.set_xr_inputs(0);
-                ui.set_xr_info("File outside editable XRack Subset".into());
+                ui.set_xr_hint(-2);
                 0
             }
         };
@@ -171,9 +172,7 @@ impl Editor {
             return Err(invalid("Reopen the blueprint"));
         }
         if action == "xr-search" {
-            return Ok(
-                "Fields and methods are inserted at the selected execution pin. Subscribe for a separate entry.",
-            );
+            return Ok("");
         }
         let key = a[0] as usize;
         let pin = a[1] as usize;
@@ -599,6 +598,26 @@ impl Editor {
                             return Err(invalid("No subscription"));
                         }
                     }
+                    "xr-variable-edit" => {
+                        variables::edit(ui, doc, key)?;
+                        return Ok("");
+                    }
+                    "xr-variable-save" => {
+                        select = selected;
+                        variables::save(ui, doc)?
+                    }
+                    "xr-variable-remove" => {
+                        select = selected;
+                        let name = variables::selected(ui, doc, key)?;
+                        doc.remove_variable(&name)?
+                    }
+                    "xr-variable-read" | "xr-variable-write" => {
+                        let name = variables::selected(ui, doc, key)?;
+                        let (anchor, port) = canvas.order.unwrap_or((selected, 0));
+                        let at = doc.insertion(anchor, port)?.0;
+                        select = doc.nodes.iter().take_while(|n| n.range.start < at).count();
+                        doc.use_variable(&name, action == "xr-variable-write", anchor, port)?
+                    }
                     "xr-read" | "xr-write" => {
                         let rows = ui.get_xr_fields();
                         let row = rows
@@ -711,6 +730,8 @@ impl Editor {
         if matches!(
             action,
             "xr-read"
+                | "xr-variable-read"
+                | "xr-variable-write"
                 | "xr-write"
                 | "xr-call"
                 | "xr-subscribe"

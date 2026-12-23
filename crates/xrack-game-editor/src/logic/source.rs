@@ -66,9 +66,11 @@ pub struct Projection {
     pub anchors: Vec<String>,
     pub requests: Vec<Access>,
     declarations: Vec<String>,
+    event_declarations: BTreeMap<String, Range<usize>>,
     pub header: usize,
     pub end: usize,
     pub ports: Ports,
+    pub variables: BTreeMap<String, super::variables::Variable>,
     pub defs: BTreeMap<String, super::functions::Definition>,
 }
 
@@ -102,10 +104,17 @@ pub(super) fn contract(doc: &ast::Document) -> io::Result<(Vec<&ast::Handler>, P
     let mut found = 0;
     let mut channels = std::collections::BTreeSet::new();
     let mut handlers = Vec::new();
+    let mut subscriptions = Vec::new();
     let mut ports = Ports::new();
     let mut members = c.members.iter();
     while let Some(member) = members.next() {
         if matches!(member, Member::Property(_)) {
+            continue;
+        }
+        if let Member::Handler(handler) = member
+            && handler.signal_source.as_deref() == Some("root")
+        {
+            subscriptions.push(handler);
             continue;
         }
         let Member::Callback(cb) = member else {
@@ -179,26 +188,37 @@ pub(super) fn contract(doc: &ast::Document) -> io::Result<(Vec<&ast::Handler>, P
                 .as_ref()
                 .ok_or_else(|| invalid("Pure function lacks a return expression"))?;
             references(expr, &Names::new(), None, &mut Input::default())?;
-        } else if port.event {
-            let Some(Member::Handler(h)) = members.next() else {
-                return Err(invalid("Event declaration requires on root Handler"));
-            };
-            if handlers.is_empty()
-                || h.signal_source.as_deref() != Some("root")
-                || h.name != cb.name
-                || h.result.is_some()
-                || h.parameters.len() != port.parameters.len()
-            {
-                return Err(invalid(
-                    "In tick declare matching signals and on root Handler",
-                ));
-            }
-            handlers.push(h);
         }
         ports.insert(cb.name.clone(), port);
     }
     if found & 4 == 0 {
         return Err(bad());
+    }
+    // XRack signal declarations and handlers need not be adjacent. Keep
+    // tick first and match subscriptions by the resolved name and arity.
+    let mut seen = std::collections::BTreeSet::new();
+    for h in subscriptions {
+        if h.result.is_some()
+            || !seen.insert(h.name.as_str())
+            || !ports
+                .get(&h.name)
+                .is_some_and(|p| p.event && p.parameters.len() == h.parameters.len())
+        {
+            return Err(io::Error::other(format!(
+                "L{}:{} · Invalid or duplicate handler for {}",
+                h.span.line, h.span.column, h.name
+            )));
+        }
+        handlers.push(h);
+    }
+    if let Some(port) = ports
+        .values()
+        .find(|p| p.event && !seen.contains(p.name.as_str()))
+    {
+        return Err(io::Error::other(format!(
+            "Missing handler for actor signal {}",
+            port.name
+        )));
     }
     Ok((handlers, ports))
 }
@@ -281,6 +301,7 @@ struct Ranges<'a> {
     source: &'a str,
     tokens: &'a [FormatToken],
     ports: &'a Ports,
+    variables: &'a BTreeMap<String, super::variables::Variable>,
     last_end: usize,
     nodes: Vec<Node>,
 }
@@ -445,11 +466,19 @@ impl Ranges<'_> {
                 Statement::Assignment(write) => {
                     // Preserve the declaration's wire across branches. The
                     // interpreter and AOT resolve its value at each read.
-                    let &(decl, _) = scope
-                        .get(&write.target)
-                        .ok_or_else(|| invalid("Assign to a local declared with let mut"))?;
-                    if !self.nodes[decl].mutable {
-                        return Err(invalid("Cannot assign to an immutable local or argument"));
+                    if let Some(name) = write.target.strip_prefix("root.") {
+                        self.exact(".")?;
+                        self.exact(name)?;
+                        if !self.variables.get(name).is_some_and(|v| v.writable()) {
+                            return Err(invalid("Select a writable actor property"));
+                        }
+                    } else {
+                        let &(decl, _) = scope
+                            .get(&write.target)
+                            .ok_or_else(|| invalid("Assign to a mutable local or root property"))?;
+                        if !self.nodes[decl].mutable {
+                            return Err(invalid("Cannot assign to an immutable local or argument"));
+                        }
                     }
                     self.exact(&write.op)?;
                     inputs.push(self.input(&write.value, &scope, ";")?);
@@ -633,9 +662,11 @@ impl Projection {
             nodes,
             requests: script.requests,
             declarations: vec![],
+            event_declarations: BTreeMap::new(),
             header: 0,
             end: text.len(),
             ports: script.ports,
+            variables: BTreeMap::new(),
             defs: BTreeMap::new(),
             anchors: vec![],
             source_only: Some(reason),
@@ -654,26 +685,41 @@ impl Projection {
             return Err(invalid("Source exceeds 32 KiB or expression too complex"));
         }
         let doc = xrack_parser::parse(text).map_err(error)?;
-        if !doc.records.is_empty()
-            || doc
-                .components
-                .iter()
-                .any(|c| c.members.iter().any(|m| matches!(m, Member::Property(_))))
-        {
-            return Err(invalid(
-                "Use source view for record or property declarations",
-            ));
+        if !doc.records.is_empty() {
+            return Err(invalid("Use source view for record declarations"));
         }
         let (handlers, ports) = contract(&doc)?;
         let tokens = xrack_parser::format_tokens(text).map_err(error)?;
+        let variables = super::variables::discover(text, &doc, &tokens)?;
         let mut view = Ranges {
             source: text,
             ports: &ports,
+            variables: &variables,
             tokens: &tokens,
             last_end: 0,
             nodes: vec![],
         };
         let header = view.until("{")?.end;
+        let token = |t: &FormatToken| &text[t.offset..t.offset + t.byte_len];
+        let mut event_declarations = BTreeMap::new();
+        let mut subscriptions = BTreeMap::new();
+        for (i, prefix) in tokens.windows(4).enumerate() {
+            let name = token(&prefix[1]);
+            if token(&prefix[0]) == "signal"
+                && token(&prefix[2]) == "("
+                && ports.get(name).is_some_and(|p| p.event)
+            {
+                let end = tokens[i + 3..]
+                    .iter()
+                    .find(|t| token(t) == ";")
+                    .ok_or_else(|| invalid("Missing signal terminator"))?;
+                event_declarations
+                    .insert(name.to_owned(), prefix[0].offset..end.offset + end.byte_len);
+            }
+            if token(&prefix[0]) == "on" && name == "root" && token(&prefix[2]) == "." {
+                subscriptions.insert(token(&prefix[3]), i);
+            }
+        }
         let mut row = 0;
         for method in handlers {
             let key = view.nodes.len();
@@ -682,14 +728,12 @@ impl Projection {
             }
             let event = method.signal_source.is_some();
             let start = if event {
-                // Skip other declarations, stopping at this signal's exact name.
-                loop {
-                    let at = view.until("signal")?.start;
-                    let name = view.next()?;
-                    if view.source[name] == method.name {
-                        break at;
-                    }
-                }
+                let index = *subscriptions
+                    .get(method.name.as_str())
+                    .filter(|_| event_declarations.contains_key(&method.name))
+                    .ok_or_else(|| invalid("Missing event source range"))?;
+                view.tokens = &tokens[index..];
+                view.exact("on")?.start
             } else {
                 loop {
                     let at = view.until("function")?.start;
@@ -786,6 +830,8 @@ impl Projection {
             end,
             header,
             declarations,
+            event_declarations,
+            variables,
             requests,
         };
         doc.anchors = super::marks::anchors(&doc);
@@ -805,7 +851,10 @@ impl Projection {
     pub fn local(&self) -> io::Result<String> {
         (1..=MAX_NODES + 1)
             .map(|i| format!("value{i}"))
-            .find(|name| !self.nodes.iter().any(|n| n.outputs.contains(name)))
+            .find(|name| {
+                !self.variables.contains_key(name)
+                    && !self.nodes.iter().any(|n| n.outputs.contains(name))
+            })
             .ok_or_else(|| invalid("Too many variables"))
     }
     pub fn add_field(
@@ -1114,6 +1163,20 @@ impl Projection {
         } else {
             self.text.clone()
         };
+        // An event has two disjoint source spans. Never remove the
+        // declarations or other handlers between them.
+        if n.parent.is_none()
+            && let Some(declaration) = n
+                .port
+                .as_ref()
+                .and_then(|name| self.event_declarations.get(name))
+        {
+            let mut declaration = declaration.clone();
+            if declaration.start < range.start {
+                std::mem::swap(&mut declaration, &mut range);
+            }
+            text.replace_range(declaration, "");
+        }
         text.replace_range(range, "");
         Ok(text)
     }
@@ -1122,6 +1185,52 @@ impl Projection {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn event_declarations_are_independent_of_handler_order() -> io::Result<()> {
+        let text = r#"export component ActorLogic inherits Object {
+            signal group-message(name: string, value: int);
+            // Preserve this unrelated declaration and its following handler.
+            signal motion-rejected(state: int);
+            signal pose(yaw: int, scale: int);
+            on root.motion-rejected(state) => { root.pose.emit(state,100); }
+            public function tick(frame: int, hp: int) { root.pose.emit(frame,100); }
+            on root.group-message(name, value) => { root.pose.emit(value,100); }
+        }"#;
+        let doc = Projection::parse(text)?;
+        assert_eq!(
+            doc.event(2).map(|p| p.name.as_str()),
+            Some("motion-rejected")
+        );
+        assert_eq!(doc.event(4).map(|p| p.name.as_str()), Some("group-message"));
+        let removed = doc.remove(4, None)?;
+        assert!(!removed.contains("group-message"));
+        assert!(removed.contains("Preserve this unrelated declaration"));
+        let next = Projection::parse(&removed)?;
+        assert_eq!(next.nodes.len(), 4);
+        let edited = next.add(2, 0, "root.pose.emit(8,100);")?;
+        assert_eq!(Projection::parse(&edited)?.nodes.len(), 5);
+        for invalid in [
+            text.replace("root.group-message", "root.missing"),
+            text.replace(
+                "root.group-message(name, value)",
+                "root.group-message(name)",
+            ),
+            text.replace(
+                "root.group-message(name, value)",
+                "root.motion-rejected(state)",
+            ),
+            text.replace(
+                "on root.group-message(name, value) => { root.pose.emit(value,100); }",
+                "",
+            ),
+            text.replace("on root.group-message", "on other.group-message"),
+        ] {
+            assert!(Projection::parse(&invalid).is_err());
+            assert!(super::super::script::Script::parse(&invalid).is_err());
+        }
+        Ok(())
+    }
 
     #[test]
     fn missing_else_is_materialized_only_when_a_false_wire_is_used() -> io::Result<()> {

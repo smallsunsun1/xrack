@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import sys
@@ -14,6 +15,29 @@ def valid_path(name: str) -> bool:
     return bool(name) and all(
         re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.+-]*", part) and not part.endswith(".")
         for part in name.split("/")
+    )
+
+
+def index_assets(contents: dict[str, bytes]) -> bytes:
+    """Match Studio's manifest for the files shipped by every launcher."""
+    manifest: dict[str, Any] = json.loads(contents["assets.json"])
+    fingerprints: dict[str, dict[str, int | str]] = {}
+    for source in manifest["assets"].values():
+        source["inputs"] = sorted(set(source["inputs"]))
+        for name in source["inputs"]:
+            if name not in contents:
+                raise ValueError(f"Missing template asset input {name}")
+            if name not in fingerprints:
+                data = contents[name]
+                fingerprints[name] = {
+                    "bytes": len(data),
+                    "sha256": hashlib.sha256(data).hexdigest(),
+                }
+    manifest.pop("source_fingerprints", None)
+    if fingerprints:
+        manifest["source_fingerprints"] = fingerprints
+    return json.dumps(manifest, ensure_ascii=False, sort_keys=True, indent=2).encode(
+        "utf-8"
     )
 
 
@@ -46,6 +70,7 @@ def pack(catalog: Path, inputs: set[str]) -> dict[str, Any]:
         ):
             raise ValueError("Unknown project type")
         replacements = template.pop("replace", {})
+        contents: dict[str, bytes] = {}
         for name, source in files.items():
             if not valid_path(name) or not valid_path(source) or source not in inputs:
                 raise ValueError(
@@ -61,6 +86,10 @@ def pack(catalog: Path, inputs: set[str]) -> dict[str, Any]:
                     raise ValueError(
                         f"Scenario does not reference the template entry: {name}"
                     )
+            contents[name] = content
+        if template["kind"] == "studio":
+            contents["assets.json"] = index_assets(contents)
+        for name, content in contents.items():
             if content not in indices:
                 indices[content] = len(payload)
                 payload.append(

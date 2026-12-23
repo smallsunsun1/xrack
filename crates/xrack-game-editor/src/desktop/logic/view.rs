@@ -45,7 +45,11 @@ impl Canvas {
         if ui.get_xr_palette() {
             let query = ui.get_xr_query().trim().to_lowercase();
             let mut rows = Vec::new();
-            if matches!(ui.get_xr_mode(), 3 | 4) {
+            if ui.get_xr_mode() == 6 {
+                if let Some(doc) = &self.doc {
+                    rows = super::variables::rows(doc, &query, id, map, session);
+                }
+            } else if matches!(ui.get_xr_mode(), 3 | 4) {
                 if let Some(doc) = &self.doc {
                     rows = doc.browse(ui.get_xr_mode(), &query);
                 }
@@ -283,16 +287,6 @@ impl Canvas {
                 format!("{}   /   {}", a.full_name(), a.kind.name())
             })
         });
-        ui.set_xr_help(
-            if n.parent.is_none() {
-                "Select a triangle pin to append nodes. Trigger this event with the parameters below."
-            } else if port.is_some() {
-                "Run preview on a copy to inspect method results."
-            } else {
-                "Connect a round output to an expression or signal input. Run preview to inspect the value."
-            }
-            .into(),
-        );
         let event = doc.event(self.selected);
         let caption = |i: usize| {
             if let Some(p) = event {
@@ -300,7 +294,7 @@ impl Canvas {
                     format!("{} · {}", name, super::ports::spelling(*ty))
                 })
             } else {
-                ["frame  ·  Frame", "hp  ·  Health"][i].to_string()
+                ["frame", "hp"][i].to_string()
             }
         };
         ui.set_xr_arg_a(caption(0));
@@ -313,19 +307,11 @@ impl Canvas {
         ui.set_xr_statement(n.parent.is_some());
         ui.set_xr_inputs(n.inputs.len() as i64);
         ui.set_xr_selection(format!("{}    /    L{}", title(n, 18), n.span.line));
-        let hint = if self.data.is_some() {
-            "Click a round input to replace expression. Click a node to cancel".into()
-        } else if let Some((_, pin)) = self.order {
-            let port = ["After", "True branch", "False branch"][pin];
-            format!(
-                "Insert at    /    {port}     ·    Choose a node type above, or click another node's input to move it"
-            )
-        } else if asset.is_none() {
-            "Template preview    /    Choose Attach or edit a node to add logic.".into()
+        ui.set_xr_hint(if self.data.is_some() {
+            -1
         } else {
-            "Drag nodes to arrange    ·    Triangle pins change order    ·    Round pins pass values    ·    Undo / Redo shared with scene".into()
-        };
-        ui.set_xr_info(hint);
+            self.order.map_or(0, |(_, pin)| pin as i64 + 1)
+        });
         let mut message = String::new();
         let result = if let Some(trace) = trace {
             if let Some(step) = step {

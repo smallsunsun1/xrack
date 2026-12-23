@@ -741,7 +741,7 @@ pub(super) fn mount_session(
                         | "open-scene"
                         | "scene-change"
                 ) {
-                    editor.motion_monitor.cursor = None;
+                    editor.motion_monitor.follow();
                 }
                 if editor.viewport_input(ui, action, [*a, *b, *c, *d], pending_xr) {
                     return;
@@ -756,6 +756,7 @@ pub(super) fn mount_session(
                         editor.motion_library_action(ui, verb)
                     }
                     verb if verb.starts_with("details-") => editor.detail_command(ui, verb, *a),
+                    verb if verb.starts_with("groups-") => editor.group_action(ui, verb, *a as i64),
                     verb if verb.starts_with("layer-") => editor.layer_action(ui, verb, *a as i64),
                     verb if verb.starts_with("ext-") => {
                         editor.extension_action(ui, verb, *a as i64)
@@ -770,7 +771,7 @@ pub(super) fn mount_session(
                     name if name.starts_with("plugin-") && name != "plugin-run" => {
                         editor.tool_action(action, *a as i64)
                     }
-                    name if name.starts_with("motion-") => editor.debug_motion(name),
+                    name if name.starts_with("motion-") => editor.debug_motion(ui, name),
                     name if name.starts_with("profile-") => editor.profile_action(name, *a as i64),
                     name if name.starts_with("film-") => editor.film_action(ui, name, [*a, *b, *c]),
                     "play"
@@ -865,6 +866,11 @@ pub(super) fn mount_session(
                         editor.panels.last_view = None;
                     }
                     editor.sync_documents(ui, action)?;
+                    if action == "open-scene" && ui.get_scene_groups_open() {
+                        ui.set_group_project(false);
+                        ui.set_scene_group_query(String::new());
+                        ui.set_scene_group_only(false);
+                    }
                     if ui.get_film_open()
                         && matches!(action.as_str(), "undo" | "redo" | "delete" | "history-jump")
                     {

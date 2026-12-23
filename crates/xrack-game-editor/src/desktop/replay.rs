@@ -275,7 +275,7 @@ impl Editor {
         seek.session
             .runtime
             .set_profiling(self.panels.mode == 3 || self.panels.detached);
-        self.motion_monitor.cursor = None;
+        self.motion_monitor.follow();
         self.panels.capture = Default::default();
         self.panels.last_view = None;
         self.session = Some(*seek.session);
@@ -372,7 +372,7 @@ impl Editor {
             next.record_actions(scene)?;
             "Recording controls from the start"
         };
-        self.motion_monitor.cursor = None;
+        self.motion_monitor.follow();
         self.session = Some(next);
         Ok(status)
     }

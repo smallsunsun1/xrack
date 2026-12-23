@@ -1283,127 +1283,6 @@ impl Builder<'_> {
                     }
                 }
             }
-            Role::TextInput
-            | Role::MultilineTextInput
-            | Role::SearchInput
-            | Role::PasswordInput => {
-                if role != Role::PasswordInput {
-                    accessible.set_value(text_input_value(node));
-                }
-                if let Some(placeholder) = node.text("placeholder-text") {
-                    accessible.set_placeholder(placeholder);
-                }
-                if node.text_read_only() {
-                    accessible.set_read_only();
-                }
-                if node.kind == ItemKind::SearchField {
-                    accessible.set_has_popup(HasPopup::Listbox);
-                    accessible.set_expanded(self.input.choice_is_open_for(path));
-                }
-            }
-            Role::ComboBox | Role::EditableComboBox => {
-                if !node.is_password() {
-                    accessible.set_value(if combo_editable(node) {
-                        text_input_value(node)
-                    } else {
-                        combo_text(node)
-                    });
-                }
-                accessible.set_expanded(self.input.choice_is_open_for(path));
-            }
-            Role::ProgressIndicator => {
-                let bounds = (node.kind == ItemKind::ProgressIndicator)
-                    .then(|| xrack_runtime::ProgressRange::from_node(node));
-                accessible.set_min_numeric_value(bounds.map_or(0.0, |bounds| bounds.minimum));
-                accessible.set_max_numeric_value(bounds.map_or(1.0, |bounds| bounds.maximum));
-                match indicator_state(node) {
-                    Some(IndicatorState::Determinate(position)) => {
-                        accessible
-                            .set_numeric_value(bounds.map_or(position, |bounds| bounds.value));
-                        if self.ios {
-                            #[cfg(target_os = "ios")]
-                            let value = crate::ios::progress_value(position);
-                            #[cfg(not(target_os = "ios"))]
-                            let value = format!("{:.0}%", position * 100.0);
-                            accessible.set_value(value);
-                        }
-                    }
-                    Some(IndicatorState::Indeterminate) => accessible.set_busy(),
-                    _ => {}
-                }
-            }
-            Role::ListBox | Role::SpinButton
-                if matches!(
-                    node.kind.behavior(),
-                    xrack_runtime::ControlBehavior::WheelSelection
-                ) =>
-            {
-                let wheel = Tumbler::from_node(node);
-                if let Some(value) = wheel.selected().and_then(|index| wheel.label(index)) {
-                    accessible.set_value(value);
-                }
-            }
-            Role::SpinButton => {
-                let (min, max, value, step) = if node.kind == ItemKind::DoubleSpinBox {
-                    let range = DecimalSpinRange::from_node(node);
-                    let (min, max) = range.limits();
-                    (min, max, range.value(), range.step())
-                } else {
-                    let min = node.int("minimum").unwrap_or(0);
-                    let max = node.int("maximum").unwrap_or(100).max(min);
-                    (
-                        min as f64,
-                        max as f64,
-                        SpinRange::from_node(node).value() as f64,
-                        node.int("step-size").unwrap_or(1).max(0) as f64,
-                    )
-                };
-                accessible.set_min_numeric_value(min);
-                accessible.set_max_numeric_value(max);
-                accessible.set_numeric_value(value);
-                accessible.set_numeric_value_step(step);
-                if self.ios && is_spin_box(node.kind) {
-                    accessible.set_value(if spin_editable(node) && self.input.is_focused(path) {
-                        self.input.editor_value(node).into_owned()
-                    } else {
-                        spin_text(node)
-                    });
-                }
-                if node.boolean("read-only", false) {
-                    accessible.set_read_only();
-                }
-            }
-            Role::ScrollBar => {
-                if let Some(bar) = item.scroll_control_geometry(node) {
-                    let (value, maximum, step, page) = if node.scroll_target().is_none() {
-                        let range = ScrollBarRange::from_node(node);
-                        (range.position, range.maximum(), range.step, range.size)
-                    } else {
-                        (
-                            f64::from(bar.scroll.offset),
-                            f64::from(bar.scroll.max_offset),
-                            f64::from(bar.step),
-                            f64::from(bar.page),
-                        )
-                    };
-                    accessible.set_orientation(match bar.orientation {
-                        Orientation::Horizontal => accesskit::Orientation::Horizontal,
-                        Orientation::Vertical => accesskit::Orientation::Vertical,
-                    });
-                    accessible.set_min_numeric_value(0.0);
-                    accessible.set_max_numeric_value(maximum);
-                    accessible.set_numeric_value(value);
-                    accessible.set_numeric_value_step(step);
-                    accessible.set_numeric_value_jump(page);
-                    if self.ios && node.scroll_target().is_some() {
-                        // Format viewport offsets at their original layout precision.
-                        accessible.set_value(bar.scroll.offset.to_string());
-                    }
-                    if !node.boolean("interactive", true) || maximum == 0.0 {
-                        accessible.set_read_only();
-                    }
-                }
-            }
             Role::Splitter | Role::Slider if node.kind == ItemKind::SplitHandle => {
                 if let Some(split) = split {
                     if role == Role::Slider {
@@ -1430,46 +1309,7 @@ impl Builder<'_> {
                     }
                 }
             }
-            Role::Slider if node.kind == ItemKind::CustomItem => {
-                let range = SliderRange::from_node(node);
-                accessible.set_min_numeric_value(range.minimum());
-                accessible.set_max_numeric_value(range.maximum());
-                accessible.set_numeric_value(range.value());
-                accessible.set_numeric_value_step(range.step());
-            }
-            Role::Slider => {
-                let range_node = if node.kind == ItemKind::RangeThumb {
-                    self.scene
-                        .at_path(&path[..path.len().saturating_sub(1)])
-                        .unwrap_or(node)
-                } else {
-                    node
-                };
-                let min = range_node.number("minimum").unwrap_or(0.0);
-                let max = range_node.number("maximum").unwrap_or(100.0).max(min);
-                let (min, max, value) = if node.kind == ItemKind::RangeThumb {
-                    let index = path.last().copied().unwrap_or(0).min(1);
-                    accessible.set_label(if index == 0 {
-                        "Lower value"
-                    } else {
-                        "Upper value"
-                    });
-                    let [lower, upper] = SliderInterval::from_node(range_node).values();
-                    if index == 0 {
-                        (min, upper, lower)
-                    } else {
-                        (lower, max, upper)
-                    }
-                } else {
-                    (min, max, SliderRange::from_node(node).value())
-                };
-                accessible.set_min_numeric_value(min);
-                accessible.set_max_numeric_value(max);
-                accessible.set_numeric_value(value);
-                accessible
-                    .set_numeric_value_step(range_node.number("step").unwrap_or(1.0).max(0.0));
-            }
-            _ => {}
+            _ => self.describe_control_value(role, node, item, path, &mut accessible),
         }
 
         let ios_cell_editing = self.ios && self.input.table_cell_editing(path);
@@ -1940,6 +1780,180 @@ impl Builder<'_> {
             self.refresh_viewports.insert(group_id, refresh);
         }
         Some(group_id)
+    }
+
+    // Keep value formatting independent from focus, routes and child order.
+    fn describe_control_value(
+        &self,
+        role: Role,
+        node: &Node,
+        item: &LayoutNode,
+        path: &[usize],
+        accessible: &mut AccessibleNode,
+    ) {
+        match role {
+            Role::TextInput
+            | Role::MultilineTextInput
+            | Role::SearchInput
+            | Role::PasswordInput => {
+                if role != Role::PasswordInput {
+                    accessible.set_value(text_input_value(node));
+                }
+                if let Some(placeholder) = node.text("placeholder-text") {
+                    accessible.set_placeholder(placeholder);
+                }
+                if node.text_read_only() {
+                    accessible.set_read_only();
+                }
+                if node.kind == ItemKind::SearchField {
+                    accessible.set_has_popup(HasPopup::Listbox);
+                    accessible.set_expanded(self.input.choice_is_open_for(path));
+                }
+            }
+            Role::ComboBox | Role::EditableComboBox => {
+                if !node.is_password() {
+                    accessible.set_value(if combo_editable(node) {
+                        text_input_value(node)
+                    } else {
+                        combo_text(node)
+                    });
+                }
+                accessible.set_expanded(self.input.choice_is_open_for(path));
+            }
+            Role::ProgressIndicator => {
+                let bounds = (node.kind == ItemKind::ProgressIndicator)
+                    .then(|| xrack_runtime::ProgressRange::from_node(node));
+                accessible.set_min_numeric_value(bounds.map_or(0.0, |bounds| bounds.minimum));
+                accessible.set_max_numeric_value(bounds.map_or(1.0, |bounds| bounds.maximum));
+                match indicator_state(node) {
+                    Some(IndicatorState::Determinate(position)) => {
+                        accessible
+                            .set_numeric_value(bounds.map_or(position, |bounds| bounds.value));
+                        if self.ios {
+                            #[cfg(target_os = "ios")]
+                            let value = crate::ios::progress_value(position);
+                            #[cfg(not(target_os = "ios"))]
+                            let value = format!("{:.0}%", position * 100.0);
+                            accessible.set_value(value);
+                        }
+                    }
+                    Some(IndicatorState::Indeterminate) => accessible.set_busy(),
+                    _ => {}
+                }
+            }
+            Role::ListBox | Role::SpinButton
+                if matches!(
+                    node.kind.behavior(),
+                    xrack_runtime::ControlBehavior::WheelSelection
+                ) =>
+            {
+                let wheel = Tumbler::from_node(node);
+                if let Some(value) = wheel.selected().and_then(|index| wheel.label(index)) {
+                    accessible.set_value(value);
+                }
+            }
+            Role::SpinButton => {
+                let (min, max, value, step) = if node.kind == ItemKind::DoubleSpinBox {
+                    let range = DecimalSpinRange::from_node(node);
+                    let (min, max) = range.limits();
+                    (min, max, range.value(), range.step())
+                } else {
+                    let min = node.int("minimum").unwrap_or(0);
+                    let max = node.int("maximum").unwrap_or(100).max(min);
+                    (
+                        min as f64,
+                        max as f64,
+                        SpinRange::from_node(node).value() as f64,
+                        node.int("step-size").unwrap_or(1).max(0) as f64,
+                    )
+                };
+                accessible.set_min_numeric_value(min);
+                accessible.set_max_numeric_value(max);
+                accessible.set_numeric_value(value);
+                accessible.set_numeric_value_step(step);
+                if self.ios && is_spin_box(node.kind) {
+                    accessible.set_value(if spin_editable(node) && self.input.is_focused(path) {
+                        self.input.editor_value(node).into_owned()
+                    } else {
+                        spin_text(node)
+                    });
+                }
+                if node.boolean("read-only", false) {
+                    accessible.set_read_only();
+                }
+            }
+            Role::ScrollBar => {
+                if let Some(bar) = item.scroll_control_geometry(node) {
+                    let (value, maximum, step, page) = if node.scroll_target().is_none() {
+                        let range = ScrollBarRange::from_node(node);
+                        (range.position, range.maximum(), range.step, range.size)
+                    } else {
+                        (
+                            f64::from(bar.scroll.offset),
+                            f64::from(bar.scroll.max_offset),
+                            f64::from(bar.step),
+                            f64::from(bar.page),
+                        )
+                    };
+                    accessible.set_orientation(match bar.orientation {
+                        Orientation::Horizontal => accesskit::Orientation::Horizontal,
+                        Orientation::Vertical => accesskit::Orientation::Vertical,
+                    });
+                    accessible.set_min_numeric_value(0.0);
+                    accessible.set_max_numeric_value(maximum);
+                    accessible.set_numeric_value(value);
+                    accessible.set_numeric_value_step(step);
+                    accessible.set_numeric_value_jump(page);
+                    if self.ios && node.scroll_target().is_some() {
+                        // Format viewport offsets at their original layout precision.
+                        accessible.set_value(bar.scroll.offset.to_string());
+                    }
+                    if !node.boolean("interactive", true) || maximum == 0.0 {
+                        accessible.set_read_only();
+                    }
+                }
+            }
+            Role::Slider if node.kind == ItemKind::CustomItem => {
+                let range = SliderRange::from_node(node);
+                accessible.set_min_numeric_value(range.minimum());
+                accessible.set_max_numeric_value(range.maximum());
+                accessible.set_numeric_value(range.value());
+                accessible.set_numeric_value_step(range.step());
+            }
+            Role::Slider => {
+                let range_node = if node.kind == ItemKind::RangeThumb {
+                    self.scene
+                        .at_path(&path[..path.len().saturating_sub(1)])
+                        .unwrap_or(node)
+                } else {
+                    node
+                };
+                let min = range_node.number("minimum").unwrap_or(0.0);
+                let max = range_node.number("maximum").unwrap_or(100.0).max(min);
+                let (min, max, value) = if node.kind == ItemKind::RangeThumb {
+                    let index = path.last().copied().unwrap_or(0).min(1);
+                    accessible.set_label(if index == 0 {
+                        "Lower value"
+                    } else {
+                        "Upper value"
+                    });
+                    let [lower, upper] = SliderInterval::from_node(range_node).values();
+                    if index == 0 {
+                        (min, upper, lower)
+                    } else {
+                        (lower, max, upper)
+                    }
+                } else {
+                    (min, max, SliderRange::from_node(node).value())
+                };
+                accessible.set_min_numeric_value(min);
+                accessible.set_max_numeric_value(max);
+                accessible.set_numeric_value(value);
+                accessible
+                    .set_numeric_value_step(range_node.number("step").unwrap_or(1.0).max(0.0));
+            }
+            _ => {}
+        }
     }
 
     fn ios_value_can_step(&self, node: &Node, path: &[usize], increase: bool) -> bool {

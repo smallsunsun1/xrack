@@ -1088,12 +1088,14 @@ fn edited_state_edges_change_playback_and_survive_checkpoint()
             to: 3,
             guard: Guard::After(2),
             blend: 4,
+            ..Default::default()
         },
         Wire {
             from: 3,
             to: 1,
             guard: Guard::After(5),
             blend: 2,
+            ..Default::default()
         },
     ];
     let mut app = GameApp::new(std::time::Duration::from_millis(20))?;

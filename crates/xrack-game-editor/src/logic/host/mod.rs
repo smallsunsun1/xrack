@@ -127,8 +127,14 @@ impl Binding {
     fn compile(doc: &Script, trace: Option<Rc<RefCell<Trace>>>) -> io::Result<Program> {
         let ast =
             xrack_compiler::parse_document(&doc.text, FILE, Some(&[])).map_err(io::Error::other)?;
-        let (module, _) = xrack_compiler::prepare_runtime_module(&ast, FILE, Some(&[]))
-            .map_err(io::Error::other)?;
+        let fields = doc
+            .properties
+            .iter()
+            .map(|p| p.name.as_str())
+            .collect::<Vec<_>>();
+        let (module, _) =
+            xrack_compiler::prepare_host_storage(&ast, FILE, Some(&[]), "ActorLogic", &fields)
+                .map_err(io::Error::other)?;
         // Actor graphs can select and compare short messages. Check the
         // typed expression rather than rejecting numeric + in mixed scripts.
         // Concatenating repeated local strings could expand exponentially
@@ -635,10 +641,22 @@ impl Actors {
             }
             actors.push((p.id, entity, binding, input));
         }
+        actors.sort_unstable_by_key(|a| a.0);
         let mut messages = BTreeMap::<Entity, Vec<Delivery>>::new();
+        let mut ordered = Vec::new();
         if deliver {
+            let indices: BTreeMap<_, _> = if self.events.values().any(|e| e.is_ordered_event()) {
+                actors
+                    .iter()
+                    .enumerate()
+                    .map(|(i, row)| (row.1, i))
+                    .collect()
+            } else {
+                BTreeMap::new()
+            };
             for (name, event) in &self.events {
                 let mut invalid_event = false;
+                let mut too_many = false;
                 event.events(world, |sender, args| {
                     if let Some(subscribers) = subscriptions.get(&(sender, name.as_str())) {
                         if args.iter().any(|v| !v.valid()) {
@@ -646,13 +664,27 @@ impl Actors {
                             return;
                         }
                         for &(to, alias) in subscribers {
-                            messages.entry(to).or_default().push((
-                                alias.to_string(),
-                                args.iter().cloned().map(super::ports::from_host).collect(),
-                            ));
+                            let delivery = || {
+                                (
+                                    alias.to_string(),
+                                    args.iter().cloned().map(super::ports::from_host).collect(),
+                                )
+                            };
+                            if event.is_ordered_event() {
+                                if ordered.len() >= 16384 {
+                                    too_many = true;
+                                    return;
+                                }
+                                ordered.push((indices[&to], Some(delivery())));
+                            } else {
+                                messages.entry(to).or_default().push(delivery());
+                            }
                         }
                     }
                 });
+                if too_many {
+                    return Err(invalid("Ordered actor event budget exceeded"));
+                }
                 if invalid_event {
                     return Err(io::Error::other(format!(
                         "Invalid arguments for actor signal {name}"
@@ -666,8 +698,15 @@ impl Actors {
         let mut samples = Vec::new();
         let mut outputs = BTreeMap::new();
         let mut changes = Vec::new();
-        actors.sort_unstable_by_key(|a| a.0);
-        for (id, entity, binding, mut input) in actors {
+        // Run each tick once, then deliver ordered streams one invocation
+        // at a time. A binding can be shared by many entities. Both the
+        // per-actor frame and the scalar snapshot must survive interleaving.
+        let mut snapshots = BTreeMap::new();
+        let ticks = (0..actors.len()).map(|i| (i, None));
+        for (index, delivery) in ticks.chain(ordered) {
+            let (id, entity, binding, slot) = &mut actors[index];
+            let (id, entity, binding) = (*id, *entity, *binding);
+            let mut input = std::mem::take(slot);
             for request in binding.requests.iter().filter(|r| r.via.is_none()) {
                 if let Some(slot) = slots.get(&(entity, request.owner.as_str())) {
                     input.routes.insert(request.owner.clone(), *slot);
@@ -682,15 +721,21 @@ impl Actors {
                         .get::<Vitals>(entity)
                         .map_or(100, |v| i64::from(v.health))
                 });
-            let events = messages.get(&entity).map(Vec::as_slice).unwrap_or_default();
-            let tick = Some((frame as i64, hp));
+            let events = if let Some(event) = delivery.as_ref() {
+                std::slice::from_ref(event)
+            } else {
+                messages.get(&entity).map(Vec::as_slice).unwrap_or_default()
+            };
+            let tick = delivery.is_none().then_some((frame as i64, hp));
             #[cfg(not(target_arch = "wasm32"))]
             let track = self.monitor.track(id).filter(|_| deliver);
             #[cfg(not(target_arch = "wasm32"))]
             let active = track.map_or(binding, |track| &track.program.binding);
             #[cfg(target_arch = "wasm32")]
             let active = binding;
-            let prior = world.get::<Memory>(entity);
+            let prior = snapshots
+                .get(&entity)
+                .or_else(|| world.get::<Memory>(entity));
             let overrides = world.get::<ActorInputs>(entity);
             active.restore_storage(prior, overrides, staged.is_some())?;
             // A checkpoint already includes the final commands for this tick.
@@ -724,19 +769,26 @@ impl Actors {
             };
             #[cfg(target_arch = "wasm32")]
             let (output, fields) = active.invoke(tick, events, input)?;
+            let mut fields = fields;
+            let mut output = output;
+            if delivery.is_some()
+                && let Some(previous) = outputs.get(&id)
+            {
+                output.pose = output.pose.or(previous.pose);
+                output.tilt = output.tilt.or(previous.tilt);
+                output.drive = output.drive.or(previous.drive);
+            }
             if let Some(mut memory) = migrated {
                 memory.update_output(output);
                 storage.insert(entity, memory);
             } else if staged.is_some() && prior.is_some() {
                 storage.remove::<Memory>(entity);
             } else if deliver && !active.storage.is_empty() {
-                let snapshot = active.checkpoint_storage(output)?;
-                if Some(&snapshot) != prior {
-                    storage.insert(entity, snapshot);
-                }
+                snapshots.insert(entity, active.checkpoint_storage(output)?);
             }
-            receivers = fields.receivers;
-            changes.extend(fields.changes.into_iter().map(|change| (entity, change)));
+            receivers = std::mem::take(&mut fields.receivers);
+            changes.extend(fields.changes.drain(..).map(|change| (entity, change)));
+            *slot = fields;
             if output.drive.is_some() && !world.has::<crate::play::Drive>(entity) {
                 return Err(io::Error::other(format!(
                     "#{} · drive Select a root without other motors or colliders",
@@ -744,6 +796,11 @@ impl Actors {
                 )));
             }
             outputs.insert(id, output);
+        }
+        for (entity, memory) in snapshots {
+            if Some(&memory) != world.get::<Memory>(entity) {
+                storage.insert(entity, memory);
+            }
         }
         for receiver in receivers {
             receiver.stage(&mut pending);
@@ -777,6 +834,11 @@ impl Actors {
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn check_source(source: &str) -> io::Result<()> {
     cache::program(source).map(drop)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn validate_inputs(doc: &Projection, reg: &Registry, inputs: &ActorInputs) -> io::Result<()> {
+    Binding::new(doc, reg, None)?.restore_storage(None, Some(inputs), false)
 }
 
 #[cfg(not(target_arch = "wasm32"))]

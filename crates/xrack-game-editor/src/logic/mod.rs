@@ -14,6 +14,8 @@ pub(crate) mod script;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod source;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod variables;
+#[cfg(not(target_arch = "wasm32"))]
 pub use marks::{Marks, SceneMarks};
 #[cfg(not(target_arch = "wasm32"))]
 use source::Projection;

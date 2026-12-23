@@ -279,6 +279,23 @@ impl Flipbook {
         self.pending_start = true;
         self.completed = false;
     }
+    /// Switch a graph-driven sprite without rewinding its local clock.
+    /// Seeking into the new strip must not replay markers on skipped frames.
+    pub(crate) fn switch_preserving_time(&mut self, name: &str) -> io::Result<()> {
+        let (elapsed, subtick) = (self.elapsed, self.subtick);
+        if self.play_clip(name, false)? {
+            let clock = Timeline::new(self);
+            let finished =
+                clock.mode == Playback::Once && elapsed >= clock.period && self.speed >= 0;
+            self.elapsed = clock.position(elapsed);
+            self.subtick = subtick;
+            self.pending_start = false;
+            self.completed = finished;
+            self.playing = !finished;
+        }
+        Ok(())
+    }
+
     /// Scrubbing is silent. A subsequent step only reports new crossings.
     pub fn seek_frame(&mut self, index: u16) -> io::Result<()> {
         let clock = Timeline::new(self);

@@ -210,7 +210,32 @@ export component RowItem inherits Rectangle {
 
 export component FieldRow inherits Rectangle {
     in property <InspectorField> entry;
-    private property <string> caption <- root.entry.component-name!="Animator" ? root.entry.label :
+    in property <string> motion-scope;
+    in property <string> motion-ref;
+    private property <bool> motion <- root.entry.component-name=="MotionGraph" && root.motion-scope!="";
+    private property <string> field-title <- !root.motion ? "" :
+        root.entry.key==root.motion-scope+"guard" ? @tr("motion-field-guard") :
+        root.entry.key==root.motion-scope+"blend" ? @tr("transition-frames") :
+        root.entry.key==root.motion-scope+"advance" ? @tr("motion-field-mode") :
+        root.entry.key==root.motion-scope+"priority" ? @tr("motion-field-priority") :
+        root.entry.key==root.motion-scope+"kind.State.pose" ? @tr("motion-field-pose") :
+        root.entry.key==root.motion-scope+"kind.State.clip" ? @tr("motion-field-clip") :
+        root.entry.key==root.motion-scope+"kind.State.repeat" ? @tr("motion-field-loop") :
+        root.entry.key==root.motion-scope+"guard.After.0" ? @tr("hold-frames") :
+        root.entry.key==root.motion-scope+"guard.On.0" ? @tr("input") : "";
+    private property <string> choice <- !root.motion ? root.entry.choice :
+        root.entry.key==root.motion-scope+"advance" ?
+            (root.entry.value=="Travel" ? @tr("motion-mode-travel") :
+             root.entry.value=="Disabled" ? @tr("motion-mode-disabled") : @tr("motion-mode-auto")) :
+        root.entry.key==root.motion-scope+"guard" ?
+            (root.entry.value=="Match" ? @tr("motion-match-target") :
+             root.entry.value=="On" ? @tr("input") : @tr("hold-frames")) :
+        root.entry.key==root.motion-scope+"kind.State.pose" || root.entry.key==root.motion-scope+"guard.On.0" ?
+            (root.entry.value=="Idle" ? @tr("idle") : root.entry.value=="Travel" ? @tr("move") :
+             root.entry.value=="Cast" ? @tr("cast-2") : root.entry.value=="Hurt" ? @tr("hit") :
+             root.entry.value=="Fallen" ? @tr("downed") : root.entry.choice) : root.entry.choice;
+    private property <string> caption <- root.field-title!="" ? @tr("motion-field",id:root.motion-ref,field:root.field-title) :
+        root.entry.component-name!="Animator" ? root.entry.label :
         root.entry.key=="idle" ? @tr("idle") : root.entry.key=="travel" ? @tr("move") :
         root.entry.key=="cast" ? @tr("cast-2") : root.entry.key=="hurt" ? @tr("hit") :
         root.entry.key=="fallen" ? @tr("downed") : root.entry.key=="blend_ticks" ? @tr("motion-blend-frames") :
@@ -248,7 +273,7 @@ export component FieldRow inherits Rectangle {
         title:"+";description <- @tr("increase-field",field:root.caption);run=>{root.adjust.emit(1);}}
     field-switch := Tool {visible <- root.entry.toggle && !root.entry.locked; x <- root.start; y <- root.line;
         width <- root.entry.choice!="" ? root.room - 36px : root.room;
-        title <- root.entry.mixed ? @tr("multiple-values") : root.entry.choice!="" ? root.entry.choice + "  ›" : root.entry.value=="true" ? @tr("on") : @tr("off");
+        title <- root.entry.mixed ? @tr("multiple-values") : root.entry.choice!="" ? root.choice + "  ›" : root.entry.value=="true" ? @tr("on") : @tr("off");
         active <- !root.entry.mixed && (root.entry.choice!="" || root.entry.value=="true");run=>{root.adjust.emit(1);}}
     Text {visible <- root.entry.locked;x <- root.start;y <- root.line;width <- root.room;height:34px;
         max-lines:1;overflow <- elide;vertical-alignment:center;font-size:13px;color:#aec4d8;

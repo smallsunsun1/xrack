@@ -353,6 +353,16 @@ impl Inspector {
                     } else {
                         String::new()
                     };
+                    // Graph positions can change after grouping or import.
+                    // Use the same stable IDs shown on the canvas.
+                    let graph_label = if graph_scope.is_empty() {
+                        None
+                    } else {
+                        let field = |key: &str| result.stored.get(&format!("{graph_scope}{key}"));
+                        field("id")
+                            .map(|id| format!("#{id}"))
+                            .or_else(|| Some(format!("#{} → #{}", field("from")?, field("to")?)))
+                    };
                     let filter = ui.get_field_query().trim().to_lowercase();
                     let changed_only = session.is_none() && ui.get_modified_only();
                     if graph_scope.is_empty() && filter.is_empty() && !changed_only {
@@ -431,7 +441,15 @@ impl Inspector {
                         rows.push(InspectorField {
                             slot: rows.len() as i64,
                             index: i as i64,
-                            label: label(key, p),
+                            label: graph_label.as_ref().map_or_else(
+                                || label(key, p),
+                                |prefix| {
+                                    format!(
+                                        "{prefix} · {}",
+                                        label(key.strip_prefix(&graph_scope).unwrap_or(key), p)
+                                    )
+                                },
+                            ),
                             key: key.to_owned(),
                             value: value.to_owned(),
                             number: matches!(p.kind, FieldKind::Number | FieldKind::Length),

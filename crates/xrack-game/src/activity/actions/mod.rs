@@ -262,6 +262,58 @@ impl InputActions {
         )
     }
 
+    /// Replace one remote player's complete held state. Validate both digital
+    /// buttons and directions implied by the stick before changing the mixer.
+    /// A separate source keeps local keyboard and touch holds independent.
+    pub fn remote(&mut self, allowed: &[String], held: &[String], [x, z]: [f64; 2]) -> bool {
+        if ![x, z].iter().all(|v| v.is_finite() && v.abs() <= 1.) || held.len() > Self::MAX_ACTIONS
+        {
+            return false;
+        }
+        let mut mask = 0i64;
+        for name in held {
+            let Some(i) = self.index(name) else {
+                return false;
+            };
+            let bit = 1i64 << i;
+            if mask & bit != 0 || !allowed.contains(name) {
+                return false;
+            }
+            mask |= bit;
+        }
+        let stick = normalize(Vector3D::new(x, 0., z), 0.);
+        let mut movement = false;
+        for b in self.bindings.iter().take(Self::MAX_ACTIONS) {
+            let (dx, dz) = b.direction.vector();
+            if dx * stick.x + dz * stick.z > 0. {
+                if !allowed.contains(&b.name) {
+                    return false;
+                }
+                movement = true;
+            }
+        }
+        if (x != 0. || z != 0.) && !movement {
+            return false;
+        }
+        let live = self.live.get_or_insert_with(Default::default);
+        submit(
+            live,
+            &self.bindings,
+            "network".into(),
+            mask,
+            stick,
+            Vector3D::default(),
+        )
+    }
+
+    pub fn release_remote(&mut self) {
+        if let Some(live) = self.live.as_mut()
+            && live.mixer.disconnect("network", false)
+        {
+            live.dirty = true;
+        }
+    }
+
     /// The left stick and digital directions produce XZ movement. The right
     /// stick produces XY look. Dead zones are radial and remap the full range.
     pub fn gamepad(&mut self, event: GamepadEvent) -> bool {

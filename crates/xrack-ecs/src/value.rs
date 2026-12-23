@@ -226,6 +226,55 @@ impl<T: Reflect, const N: usize> Reflect for [T; N] {
         visit_elements(self, path, p, v);
     }
 }
+/// Used by Reflect derives with a per-field `max_items` budget. The override
+/// applies only to the outer vector, including during schema decoding.
+#[doc(hidden)]
+pub fn write_list_field<T: Reflect + Default>(
+    items: &mut Vec<T>,
+    path: &str,
+    text: &str,
+    limit: usize,
+) -> Result<(), EditError> {
+    if path == "len" {
+        let n = text.parse::<usize>().map_err(|_| EditError::InvalidValue)?;
+        if n > limit {
+            return Err(EditError::CollectionLimit);
+        }
+        items.resize_with(n, T::default);
+        return Ok(());
+    }
+    let (i, key) = element(items, path)?;
+    items[i].write_field(key, text)
+}
+
+#[doc(hidden)]
+pub fn edit_list<T: Reflect + Default>(
+    items: &mut Vec<T>,
+    path: &str,
+    op: ListEdit,
+    limit: usize,
+) -> Result<(), EditError> {
+    if !path.is_empty() {
+        let (i, key) = element(items, path)?;
+        return items[i].edit_list(key, op);
+    }
+    match op {
+        ListEdit::Insert(_) if items.len() >= limit => {
+            return Err(EditError::CollectionLimit);
+        }
+        ListEdit::Insert(i) if i <= items.len() => items.insert(i, T::default()),
+        ListEdit::Remove(i) if i < items.len() => {
+            items.remove(i);
+        }
+        ListEdit::Move { from, to } if from < items.len() && to < items.len() => {
+            let item = items.remove(from);
+            items.insert(to, item);
+        }
+        _ => return Err(EditError::IndexOutOfBounds),
+    }
+    Ok(())
+}
+
 impl<T: Reflect + Default> Reflect for Vec<T> {
     const KIND: FieldKind = FieldKind::List;
     fn read_field(&self, path: &str) -> Option<String> {
@@ -236,16 +285,7 @@ impl<T: Reflect + Default> Reflect for Vec<T> {
         self[i].read_field(key)
     }
     fn write_field(&mut self, path: &str, text: &str) -> Result<(), EditError> {
-        if path == "len" {
-            let n = text.parse::<usize>().map_err(|_| EditError::InvalidValue)?;
-            if n > MAX_LIST_ITEMS {
-                return Err(EditError::CollectionLimit);
-            }
-            self.resize_with(n, T::default);
-            return Ok(());
-        }
-        let (i, key) = element(self, path)?;
-        self[i].write_field(key, text)
+        write_list_field(self, path, text, MAX_LIST_ITEMS)
     }
     fn adjusted_field(&self, path: &str, dir: i32) -> Result<String, EditError> {
         if path == "len" {
@@ -255,25 +295,7 @@ impl<T: Reflect + Default> Reflect for Vec<T> {
         self[i].adjusted_field(key, dir)
     }
     fn edit_list(&mut self, path: &str, op: ListEdit) -> Result<(), EditError> {
-        if !path.is_empty() {
-            let (i, key) = element(self, path)?;
-            return self[i].edit_list(key, op);
-        }
-        match op {
-            ListEdit::Insert(_) if self.len() >= MAX_LIST_ITEMS => {
-                return Err(EditError::CollectionLimit);
-            }
-            ListEdit::Insert(i) if i <= self.len() => self.insert(i, T::default()),
-            ListEdit::Remove(i) if i < self.len() => {
-                self.remove(i);
-            }
-            ListEdit::Move { from, to } if from < self.len() && to < self.len() => {
-                let item = self.remove(from);
-                self.insert(to, item);
-            }
-            _ => return Err(EditError::IndexOutOfBounds),
-        }
-        Ok(())
+        edit_list(self, path, op, MAX_LIST_ITEMS)
     }
     fn visit(&self, path: &str, p: Property, v: &mut dyn FnMut(&str, Property, String)) {
         let count = Property {
@@ -281,11 +303,11 @@ impl<T: Reflect + Default> Reflect for Vec<T> {
             ty: "usize",
             step: 1,
             min: Some("0"),
-            max: Some("64"),
+            max: p.max.or(Some("64")),
             ..p
         };
         v(&format!("{path}.len"), count, self.len().to_string());
-        visit_elements(self, path, p, v);
+        visit_elements(self, path, Property { max: None, ..p }, v);
     }
 }
 

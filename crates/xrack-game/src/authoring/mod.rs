@@ -322,7 +322,19 @@ pub(crate) fn check_data(data: &ComponentData) -> io::Result<()> {
         || data.iter().any(|(name, fields)| {
             name.trim().is_empty()
                 || name.len() > 128
-                || fields.len() > 512
+                || (fields.len() > 512
+                    && (fields.len()
+                        > match name.as_str() {
+                            "MotionGraph" => crate::graph::motion::MAX_FIELDS,
+                            // Two reflected transition options per shared wire.
+                            // Preserve the existing node and edge budgets.
+                            "DecisionGraph" | "MaterialGraph" => {
+                                512 + 2 * xrack_ecs::MAX_LIST_ITEMS
+                            }
+                            _ => 512,
+                        }
+                        || fields.iter().map(|(k, v)| k.len() + v.len()).sum::<usize>()
+                            > 512 * 1024))
                 || fields.iter().any(|(k, v)| {
                     k.trim().is_empty() || k.len() > 128 || v.len() > MAX_COMPONENT_FIELD_BYTES
                 })

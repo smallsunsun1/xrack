@@ -72,6 +72,15 @@ rust_binary(
     ],
 )
 
+rust_library(
+    name = "xrack_tls_fixture",
+    testonly = True,
+    srcs = ["tls_fixture.rs"],
+    crate_root = "tls_fixture.rs",
+    edition = "2024",
+    visibility = ["//examples/game-editor:__pkg__"],
+)
+
 rust_test(
     name = "secure_test",
     size = "small",
@@ -85,6 +94,7 @@ rust_test(
     tags = ["local", "manual", "no-sandbox"],
     deps = [
         ":xrack_game",
+        ":xrack_tls_fixture",
         "@crates//:tempfile",
         "@crates//:tokio",
     ],

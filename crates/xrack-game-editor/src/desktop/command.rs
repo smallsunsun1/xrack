@@ -273,8 +273,18 @@ impl Editor {
                 if self.selected.is_none_or(|k| restored.entity(k).is_none()) {
                     self.selected = restored.scene.objects.first().map(|p| p.id);
                 }
+                let keep_graph = self.panels.mode == 6
+                    && self.selected.is_some_and(|id| {
+                        restored
+                            .scene
+                            .scene
+                            .components(id)
+                            .is_some_and(|data| data.contains_key("MotionGraph"))
+                    });
                 self.session = Some(restored);
-                self.panels.mode = 0;
+                if !keep_graph {
+                    self.panels.mode = 0;
+                }
                 self.multiple = false;
                 self.selected_set.clear();
                 self.brush = None;
@@ -534,6 +544,17 @@ impl Editor {
                 _ => return Err(invalid("Stop play to edit draft")),
             }
         }
+        self.handle_document(action, a, b, confirm)
+    }
+
+    fn handle_document(
+        &mut self,
+        action: &str,
+        a: [f64; 2],
+        b: [f64; 2],
+        confirm: bool,
+    ) -> io::Result<&'static str> {
+        let key = a[0] as u32;
         match action {
             "multi" => {
                 self.multiple = !self.multiple;

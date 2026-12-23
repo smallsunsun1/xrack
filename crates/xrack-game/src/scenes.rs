@@ -47,6 +47,8 @@ struct Document {
     paths: BTreeMap<String, String>,
     #[serde(default)]
     modules: Vec<ModuleRequirement>,
+    #[serde(default)]
+    groups: BTreeMap<String, String>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct SceneCatalog {
@@ -57,6 +59,8 @@ pub struct SceneCatalog {
     paths: BTreeMap<String, String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     modules: Vec<ModuleRequirement>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    groups: BTreeMap<String, String>,
 }
 fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "invalid scene catalog")
@@ -69,6 +73,7 @@ impl Default for SceneCatalog {
             names: vec!["scene".into()],
             paths: BTreeMap::new(),
             modules: vec![],
+            groups: BTreeMap::new(),
         }
     }
 }
@@ -81,6 +86,19 @@ impl SceneCatalog {
         next.modules = modules.to_vec();
         next.validate()?;
         *self = next;
+        Ok(())
+    }
+    /// Shared names and descriptions for authoring. Membership belongs to
+    /// objects in each scene. Declaring a group never subscribes an actor.
+    pub fn groups(&self) -> &BTreeMap<String, String> {
+        &self.groups
+    }
+    /// Check the complete document before publishing new definitions.
+    pub fn set_groups(&mut self, groups: &BTreeMap<String, String>) -> io::Result<()> {
+        let mut draft = self.clone();
+        draft.groups.clone_from(groups);
+        draft.encode()?;
+        *self = draft;
         Ok(())
     }
     pub fn entry(&self) -> usize {
@@ -170,6 +188,18 @@ impl SceneCatalog {
         Ok(())
     }
     fn validate(&self) -> io::Result<()> {
+        if self.groups.len() > 512
+            || self.groups.iter().any(|(name, description)| {
+                !crate::groups::Groups::valid_name(name)
+                    || description.len() > 256
+                    || description.chars().any(char::is_control)
+            })
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Expected up to 512 valid group names with single-line descriptions of up to 256 bytes",
+            ));
+        }
         let mut modules = BTreeSet::new();
         if self.modules.len() > 64
             || self.modules.iter().any(|m| {
@@ -240,6 +270,7 @@ impl SceneCatalog {
             names,
             paths,
             modules,
+            groups,
         } = serde_json::from_slice(bytes)?;
         let value = Self {
             version,
@@ -247,11 +278,61 @@ impl SceneCatalog {
             names,
             paths,
             modules,
+            groups,
         };
         value.validate()?;
         Ok(value)
     }
 }
+#[test]
+fn project_groups_survive_scene_reordering_and_reject_invalid_definitions() -> io::Result<()> {
+    let mut catalog = SceneCatalog::default();
+    catalog.add("arena")?;
+    let groups = BTreeMap::from([
+        ("crew".to_owned(), "Active actors".to_owned()),
+        ("crew.red".to_owned(), String::new()),
+    ]);
+    catalog.set_groups(&groups)?;
+    catalog.reorder(&["arena".into(), "scene".into()])?;
+    assert_eq!(SceneCatalog::decode(&catalog.encode()?)?.groups(), &groups);
+    for (name, value) in [
+        ("bad ", "label".into()),
+        (
+            "crew",
+            "a
+b"
+            .into(),
+        ),
+        ("crew", "x".repeat(257)),
+    ] {
+        assert!(
+            catalog
+                .set_groups(&BTreeMap::from([(name.into(), value)]))
+                .is_err()
+        );
+        assert_eq!(catalog.groups(), &groups);
+    }
+    assert!(
+        catalog
+            .set_groups(&(0..513).map(|i| (format!("g{i}"), String::new())).collect())
+            .is_err()
+    );
+    assert!(
+        SceneCatalog::decode(
+            br#"{"version":2,"entry":0,"names":["arena"],"groups":{" ":"invalid"}}"#
+        )
+        .is_err()
+    );
+    assert_eq!(catalog.groups(), &groups);
+    catalog.set_groups(&BTreeMap::new())?;
+    assert!(
+        SceneCatalog::decode(&catalog.encode()?)?
+            .groups()
+            .is_empty()
+    );
+    Ok(())
+}
+
 #[test]
 fn portable_and_unique_scene_names() -> io::Result<()> {
     let mut catalog = SceneCatalog::default();

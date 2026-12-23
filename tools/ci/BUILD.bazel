@@ -1,0 +1,27 @@
+load("@rules_python//python:defs.bzl", "py_binary", "py_test")
+
+exports_files(["function_requirements.lock"])
+
+_PARSERS = [
+    "@xrack_source_tools//tree_sitter",
+    "@xrack_source_tools//tree_sitter_cpp",
+    "@xrack_source_tools//tree_sitter_javascript",
+    "@xrack_source_tools//tree_sitter_rust",
+]
+
+py_binary(
+    name = "function_length",
+    srcs = ["function_length.py"],
+    deps = _PARSERS,
+)
+
+py_test(
+    name = "function_length_test",
+    size = "small",
+    srcs = [
+        "function_length.py",
+        "function_length_test.py",
+    ],
+    imports = ["."],
+    deps = _PARSERS,
+)

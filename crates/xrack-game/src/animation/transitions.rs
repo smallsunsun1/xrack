@@ -1,7 +1,11 @@
 //! Runtime-only dispatch for motion graphs. Keep the authored graph intact
 //! for inspector queries, hot edits and restoring an existing player's state.
-use super::Pose;
-use crate::graph::{CompiledGraphs, Domain, Graph, Guard, MotionGraph, NodeKind, Wire};
+use super::{
+    MotionCause, MotionPlayback, MotionResult, PlaybackMode, Player, Pose, playback::Routes,
+};
+use crate::graph::{
+    AdvanceMode, CompiledGraphs, Domain, Graph, Guard, MotionGraph, NodeKind, Wire,
+};
 use std::collections::BTreeMap;
 use xrack_ecs::{Entity, World};
 
@@ -18,6 +22,27 @@ impl Default for MotionPlans {
 impl MotionPlans {
     pub fn refresh(&mut self, world: &World) {
         self.0.refresh(world);
+    }
+
+    pub fn drive<'a>(
+        &mut self,
+        world: &'a World,
+        id: Entity,
+        player: &Player,
+        request: &mut MotionPlayback,
+    ) -> (Option<Step<'a>>, Option<MotionResult>) {
+        if request.mode == PlaybackMode::Automatic {
+            return (None, None);
+        }
+        if let Some(plan) = self.0.get_mut(id)
+            && let Some(source) = world.get::<MotionGraph>(id)
+            && let Some((step, event)) = plan.routes.drive(&source.graph, id, player, request)
+        {
+            return (Some(step), event);
+        }
+        let target = request.target;
+        request.release();
+        (None, Some(MotionResult::Rejected { entity: id, target }))
     }
 
     pub fn view<'a>(&'a self, world: &'a World, id: Entity) -> Option<View<'a>> {
@@ -41,6 +66,7 @@ struct Edge {
 
 struct Plan {
     states: BTreeMap<u32, State>,
+    routes: Routes,
 }
 
 fn pose(graph: &Graph, id: u32) -> Option<Pose> {
@@ -54,6 +80,11 @@ impl Plan {
     fn compile(graph: &Graph) -> Option<Self> {
         // Validate every authored edge, including disconnected islands.
         graph.validate(Domain::Motion).ok()?;
+        let routes = Routes::new(graph);
+        let state_pose = |id| match graph.nodes[routes.slot(id)?].kind {
+            NodeKind::State { pose, .. } => Some(pose),
+            _ => None,
+        };
         let mut states = BTreeMap::new();
         let mut pending = vec![graph.entry];
         while let Some(id) = pending.pop() {
@@ -61,8 +92,16 @@ impl Plan {
                 continue;
             }
             let mut edges = Vec::<Edge>::new();
-            for (wire, edge) in graph.wires.iter().enumerate().filter(|(_, e)| e.from == id) {
-                let target = pose(graph, edge.to)?;
+            let mut automatic = routes.outgoing[routes.slot(id)?]
+                .iter()
+                .copied()
+                .filter(|&i| graph.wires[i].advance == AdvanceMode::Auto)
+                .collect::<Vec<_>>();
+            // Order before pruning so a cheap edge authored later can win.
+            automatic.sort_by_key(|&i| graph.wires[i].priority);
+            for wire in automatic {
+                let edge = &graph.wires[wire];
+                let target = state_pose(edge.to)?;
                 // Match compares the requested pose with the destination.
                 // Normalize only the test, retaining the original wire for events.
                 let guard = match edge.guard {
@@ -88,12 +127,12 @@ impl Plan {
             states.insert(
                 id,
                 State {
-                    pose: pose(graph, id)?,
+                    pose: state_pose(id)?,
                     edges,
                 },
             );
         }
-        Some(Self { states })
+        Some(Self { states, routes })
     }
 }
 
@@ -103,8 +142,13 @@ pub(super) struct View<'a> {
     plan: Option<&'a Plan>,
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct Step<'a> {
     pub current: u32,
+    pub node: u32,
+    pub reset: bool,
+    pub restart: bool,
+    pub cause: MotionCause,
     pub pose: Pose,
     pub edge: Option<&'a Wire>,
 }
@@ -120,6 +164,10 @@ impl<'a> View<'a> {
             });
             return Some(Step {
                 current: from,
+                node: selected.map_or(from, |e| self.graph.wires[e.wire].to),
+                cause: MotionCause::Automatic,
+                reset: true,
+                restart: false,
                 pose: selected.map_or(state.pose, |edge| edge.target),
                 edge: selected.map(|edge| &self.graph.wires[edge.wire]),
             });
@@ -134,6 +182,10 @@ impl<'a> View<'a> {
         let edge = self.graph.transition(current, input, elapsed);
         Some(Step {
             current,
+            node: edge.map_or(current, |e| e.to),
+            cause: MotionCause::Automatic,
+            reset: true,
+            restart: false,
             pose: pose(self.graph, edge.map_or(current, |e| e.to))?,
             edge,
         })
@@ -151,6 +203,7 @@ mod tests {
             to,
             guard,
             blend: to * 2,
+            ..Default::default()
         }
     }
 
@@ -202,6 +255,38 @@ mod tests {
         }
     }
 
+    #[test]
+    fn automatic_selection_orders_before_guard_pruning_and_sees_live_changes() {
+        let mut motion = MotionGraph::default();
+        motion.graph.wires = (2..=5).map(|to| wire(1, to, Guard::After(0))).collect();
+        motion.graph.wires[0].priority = 6;
+        motion.graph.wires[1].advance = AdvanceMode::Disabled;
+        motion.graph.wires[2].advance = AdvanceMode::Travel;
+        motion.graph.wires[3].priority = 2;
+        let mut world = World::new();
+        let actor = world.spawn((motion,));
+        let mut plans = MotionPlans::default();
+        let mut check = |world: &World, targets: &[u32]| {
+            plans.refresh(world);
+            let view = plans.view(world, actor).unwrap();
+            let matches: Vec<_> = view
+                .graph
+                .matching_transitions(1, Pose::Idle, 0)
+                .map(|w| w.to)
+                .collect();
+            assert_eq!(matches, targets);
+            assert_eq!(view.resolve(1, Pose::Idle, 0).unwrap().node, targets[0]);
+            assert_eq!(
+                view.graph.transition(1, Pose::Idle, 0).unwrap().to,
+                targets[0]
+            );
+        };
+        check(&world, &[5, 2]);
+        world.get_mut::<MotionGraph>(actor).unwrap().graph.wires[1].advance = AdvanceMode::Auto;
+        check(&world, &[3, 5, 2]);
+        world.get_mut::<MotionGraph>(actor).unwrap().graph.wires[0].priority = 1;
+        check(&world, &[2, 3, 5]);
+    }
     #[test]
     fn changes_rebuild_only_modified_graphs_and_drop_stale_plans() {
         let mut world = World::new();

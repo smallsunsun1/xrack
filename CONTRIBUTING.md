@@ -13,6 +13,8 @@
 
 ## Before opening a pull request
 
+Run `bazel run //tools/ci:function_length` to check the [1,000-line limit](tools/ci/README.md#function-length). When splitting a long function, keep the order of operations visible at the call site. For example, [`effect_call`](crates/xrack-ir/src/semantic/effects.rs) checks each family of commands before falling back to an ordinary callback.
+
 1. Describe a way to reproduce the old behavior. Add a regression that observes the new behavior. Keep unrelated changes out of the patch.
 2. Run `bazel run //tools/dev:xrack_dev -- check --changed`. Review the recommended tests and any unmatched files. Include `--base origin/main` to include local commits, `--graph` to expand to Bazel reverse dependencies, or `--run` to execute the selection. Broader checks are listed in [development](docs/development.md#release-checks).
 3. For observable controls, exercise AOT and the interpreter with the same input. For public APIs, cover completion, diagnostics, highlighting, reference docs and the site. For rendering changes include a screenshot or pixel test. State which platforms you checked.

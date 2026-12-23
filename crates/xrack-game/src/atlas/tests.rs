@@ -771,3 +771,90 @@ fn preset_strips_transient_frame_state_and_key_edits_are_atomic() -> io::Result<
     assert_eq!(s, prior);
     Ok(())
 }
+
+#[test]
+fn sprite_uses_the_authored_state_clip_even_when_poses_match()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::{
+        GameApp,
+        animation::{Animator, AnimatorPlugin, MotionPlayback, Pose},
+        graph::{MotionGraph, NodeKind},
+        transform::LocalTransform,
+    };
+    let mut app = GameApp::new(std::time::Duration::from_millis(20))?;
+    app.add_plugin(AnimatorPlugin)?;
+    let mut art = Flipbook {
+        grid: Grid {
+            columns: 6,
+            ..Default::default()
+        },
+        follow_pose: true,
+        ..Default::default()
+    };
+    for (name, first) in [("Idle", 0), ("Rest", 3)] {
+        art.define(
+            None,
+            SpriteClip {
+                keys: vec![],
+                name: name.into(),
+                strip: Strip {
+                    first,
+                    frames: 3,
+                    ticks: 1,
+                },
+                mode: Playback::Loop,
+            },
+        )?;
+    }
+    let mut graph = MotionGraph::default();
+    let other = graph.graph.add(
+        NodeKind::State {
+            pose: Pose::Idle,
+            clip: "Rest".into(),
+            repeat: true,
+        },
+        50,
+        20,
+    )?;
+    let actor = app.world.spawn((
+        LocalTransform::default(),
+        Animator::default(),
+        graph,
+        MotionPlayback::default(),
+        art,
+    ));
+    app.step()?;
+    assert_eq!(app.world.get::<Flipbook>(actor).unwrap().active, "Idle");
+    app.world
+        .get_mut::<MotionPlayback>(actor)
+        .unwrap()
+        .travel(other, true);
+    app.step()?;
+    assert_eq!(app.world.get::<Flipbook>(actor).unwrap().active, "Rest");
+    assert_eq!(app.world.get::<Flipbook>(actor).unwrap().frame(), 3);
+    let sprite = app.world.get_mut::<Flipbook>(actor).unwrap();
+    sprite.seek_frame(2)?;
+    sprite.subtick = 75;
+    app.world
+        .get_mut::<MotionPlayback>(actor)
+        .unwrap()
+        .travel(1, false);
+    app.step()?;
+    let sprite = app.world.get::<Flipbook>(actor).unwrap();
+    assert_eq!(sprite.active, "Idle");
+    assert_eq!(
+        (sprite.frame(), sprite.subtick, sprite.pending_start),
+        (2, 75, false)
+    );
+    app.world
+        .get_mut::<MotionPlayback>(actor)
+        .unwrap()
+        .start(other, true);
+    app.step()?;
+    let sprite = app.world.get::<Flipbook>(actor).unwrap();
+    assert_eq!(
+        (sprite.frame(), sprite.subtick, sprite.pending_start),
+        (3, 0, true)
+    );
+    Ok(())
+}

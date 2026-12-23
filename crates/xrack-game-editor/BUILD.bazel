@@ -304,6 +304,21 @@ rust_library(
     deps = _DEPS,
 )
 
+rust_binary(
+    name = "xrack-state",
+    srcs = ["app/headless.rs", "app/state.rs"],
+    crate_root = "app/headless.rs",
+    crate_features = ["bazel_headless"],
+    edition = "2024",
+    deps = [
+        ":headless",
+        "//crates/xrack-game:xrack_game",
+        "@crates//:clap",
+        "@crates//:serde_json",
+        "@crates//:tokio",
+    ],
+)
+
 ios_xctestrun_runner(
     name = "player_simulator_runner",
     reuse_simulator = False,
@@ -371,7 +386,7 @@ rust_test(
         crate_name = "studio_app",
         crate_features = ["studio_live"] if suffix == "_live" else [],
         version = "0.15.0",
-        srcs = ["app/lib.rs"] + glob(["app/connected/*.rs", "app/resources/*.rs", "app/snapshot/*.rs"]),
+        srcs = ["app/lib.rs", "app/state.rs"] + glob(["app/connected/*.rs", "app/resources/*.rs", "app/snapshot/*.rs"]),
         crate_root = "app/lib.rs",
         edition = "2024",
         deps = [

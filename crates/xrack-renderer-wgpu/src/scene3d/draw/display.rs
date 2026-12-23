@@ -1,0 +1,244 @@
+//! Motion and reconstruction use the render resolution. Overlays are recorded
+//! afterwards against the original camera and the display-space scissor.
+use super::*;
+use xrack_runtime::{
+    PhysicsDebugVertex,
+    scene3d::{ReflectionProbe, SceneLight, SceneModel},
+};
+
+pub(super) struct Display<'a> {
+    pub view: &'a View<'a>,
+    pub source: Option<&'a wgpu::TextureView>,
+    pub depth: Option<&'a FocusDepth>,
+    pub surface: Option<&'a EffectSurface>,
+    pub captures: Option<&'a CaptureViews>,
+    pub motion: Option<&'a MotionInputs>,
+    pub post: PostSettings<'a>,
+    pub sample: Option<&'a AaSample>,
+    pub owner: Option<effect_history::Owner<'a>>,
+    pub retain_display: bool,
+    pub clear: wgpu::Color,
+}
+
+pub(super) struct RayScene<'a> {
+    pub path: &'a [usize],
+    pub model: Option<&'a SceneModel>,
+    pub objects: &'a Arc<[SceneObject]>,
+    pub models: &'a CaptureModels,
+    pub source_filter: CaptureRenderables,
+    pub lod_fade: bool,
+    pub lights: &'a [SceneLight],
+    pub ray_surface: bool,
+}
+
+impl View<'_> {
+    pub(super) fn record_motion(
+        &self,
+        gpu: &mut MeshEncoder<'_>,
+        ctx: &mut GpuPaintContext<'_>,
+        motion: &mut MotionPass,
+        history: &mut motion::MotionHistory,
+        geometry: Option<(&MeshColorDraws<'_>, &Arc<[SceneObject]>)>,
+        tracking: bool,
+    ) -> Option<MotionInputs> {
+        let Some((draws, objects)) = geometry.filter(|_| !self.display_region.is_empty()) else {
+            *history = if tracking {
+                motion::MotionHistory::tracking_depth()
+            } else {
+                Default::default()
+            };
+            return None;
+        };
+        if tracking
+            && (self.depthless
+                || objects.is_empty()
+                || objects.len() as u64 * 80 > ctx.device.limits().max_storage_buffer_binding_size)
+        {
+            *history = motion::MotionHistory::tracking_depth();
+            return None;
+        }
+        let mut motion_ctx = GpuPaintContext {
+            size: if tracking { self.raster_size } else { ctx.size },
+            encoder: &mut *ctx.encoder,
+            ..*ctx
+        };
+        let (inputs, count) = motion.record(
+            &mut motion_ctx,
+            gpu.queue,
+            (
+                gpu.meshes,
+                &gpu.pipelines.materials[0],
+                &gpu.pipelines.deformations,
+            ),
+            (
+                draws,
+                objects,
+                *self.raster_camera,
+                self.raster,
+                if tracking {
+                    self.region
+                } else {
+                    self.display_region
+                },
+            ),
+            history,
+        );
+        gpu.stats.motion_vector_draws += count;
+        Some(inputs)
+    }
+
+    pub(super) fn debug_overlays(
+        &self,
+        renderer: &mut SceneRenderer,
+        ctx: &mut GpuPaintContext<'_>,
+        probes: Option<&[ReflectionProbe]>,
+        depth: Option<&FocusDepth>,
+        guides: Option<&Arc<[PhysicsDebugVertex]>>,
+    ) {
+        if !self.display_region.is_empty()
+            && let (Some(probes), Some(depth)) = (probes, depth)
+        {
+            renderer.probe_debug.draw(
+                ctx,
+                probes,
+                *self.camera,
+                depth,
+                self.clip_offset,
+                self.display_region,
+            );
+            renderer.stats.reflection_debug_draws += 1;
+        }
+        if let Some(guides) = guides
+            && let Some((lines, uploaded)) =
+                renderer
+                    .debug_lines
+                    .draw(ctx, *self.camera, guides, self.display_region, false)
+        {
+            renderer.stats.shadow_debug_draws += 1;
+            renderer.stats.shadow_debug_lines += u64::from(lines);
+            renderer.stats.shadow_debug_uploads += u64::from(uploaded);
+        }
+    }
+}
+
+impl Display<'_> {
+    pub(super) fn set_identity_region(
+        &mut self,
+        load_color: bool,
+        supersampled: bool,
+        effects: ScreenSettings,
+        composited: bool,
+    ) {
+        // Only a one-to-one opaque view has a known constant value outside
+        // the scissor. Postprocessing also checks the display transform.
+        static SCISSOR: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if matches!(self.view.display_region, CaptureRegion::Restricted { .. })
+            && !self.view.offscreen
+            && self.view.inline_origin.is_none()
+            && !load_color
+            && self.clear.a == 1.
+            && !supersampled
+            && self.sample.is_none()
+            && !effects.active()
+            && self.post.focus.is_none()
+            && !self.post.has_effects()
+            && !composited
+            && *SCISSOR
+                .get_or_init(|| std::env::var_os("XRACK_HDR_SCISSOR").is_none_or(|v| v != "0"))
+        {
+            self.post.identity_region = Some((self.view.display_region, self.clear));
+        }
+    }
+
+    pub(super) fn trace(
+        &self,
+        renderer: &mut SceneRenderer,
+        ctx: &mut GpuPaintContext<'_>,
+        queue: &wgpu::Queue,
+        source: RayScene<'_>,
+    ) {
+        let (Some(color), Some(depth)) = (self.source, self.depth) else {
+            return;
+        };
+        let bias = ray::lod_bias();
+        let camera = self.view.raster_camera;
+        let ray_lod = source
+            .model
+            .filter(|_| bias != 1.0 || source.lod_fade)
+            .map(|model| {
+                model
+                    .ray_geometry(camera, bias)
+                    .for_capture(
+                        model,
+                        camera.layer_mask(),
+                        source.source_filter,
+                        None,
+                        source.models,
+                    )
+                    .with_section_caps(camera, source.source_filter)
+            });
+        let objects = ray_lod.as_ref().map_or(source.objects, |g| g.objects());
+        renderer.ray.get_or_insert_with(Default::default).record(
+            ctx.device,
+            ctx.encoder,
+            ray::Inputs {
+                queue,
+                surface: self.surface.filter(|_| source.ray_surface).map(|s| &s.view),
+                color,
+                depth: &depth.view,
+                camera: *camera,
+                objects,
+                lights: source.lights,
+                path: source.path,
+                motion: self.motion.map(|m| &m.vectors),
+            },
+            &mut renderer.stats,
+        );
+    }
+
+    pub(super) fn resolve(
+        self,
+        renderer: &mut SceneRenderer,
+        ctx: &mut GpuPaintContext<'_>,
+        queue: &wgpu::Queue,
+        plan: Option<reconstruct::Plan>,
+    ) -> Option<Rc<DisplayFrame>> {
+        if let Some(plan) = plan {
+            if self.motion.is_some_and(|m| m.previous_vectors.is_some()) {
+                renderer.stats.motion_reconstruction_frames += 1;
+            }
+            let used = renderer.reconstruction.resolve(
+                ctx,
+                plan,
+                self.clear,
+                self.post.reconstruction_exposure(),
+                self.motion,
+            );
+            renderer.stats.reconstructed_frames += 1;
+            renderer.stats.history_frames += u64::from(used);
+            None
+        } else if let Some(source) = self.source {
+            renderer.resolve_postprocessing(
+                ctx,
+                queue,
+                (source, Some(self.view.raster_size)),
+                (
+                    self.depth,
+                    self.surface,
+                    self.captures,
+                    Some(*self.view.raster_camera),
+                ),
+                (
+                    self.post,
+                    self.sample,
+                    self.motion,
+                    self.owner,
+                    self.retain_display,
+                ),
+            )
+        } else {
+            self.retain_display
+                .then(|| renderer.postprocess.pin_direct(ctx.target))
+        }
+    }
+}

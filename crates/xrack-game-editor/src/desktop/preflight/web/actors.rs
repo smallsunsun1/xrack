@@ -43,18 +43,15 @@ pub(super) fn arguments(cb: &Callback, signal: bool) -> io::Result<String> {
 pub(super) fn actor(out: &mut Vec<u8>, index: usize, text: &str) -> io::Result<()> {
     let spec = Script::parse(text)?;
     let file = format!("actor-{index}.xr");
-    let mut ast =
-        xrack_compiler::parse_document(text, &file, Some(&[])).map_err(io::Error::other)?;
-    // Validate the unmodified document first. Only this private adapter
-    // module can read and restore the actor's checked scalar storage.
-    xrack_compiler::prepare_runtime_module(&ast, &file, Some(&[])).map_err(io::Error::other)?;
-    for member in &mut ast.components[0].members {
-        if let Member::Property(p) = member {
-            p.visibility = "in-out".into();
-        }
-    }
+    let ast = xrack_compiler::parse_document(text, &file, Some(&[])).map_err(io::Error::other)?;
+    let fields = spec
+        .properties
+        .iter()
+        .map(|p| p.name.as_str())
+        .collect::<Vec<_>>();
     let generated =
-        xrack_compiler::generate_document(&ast, &file, Some(&[])).map_err(io::Error::other)?;
+        xrack_compiler::generate_with_host_storage(&ast, &file, Some(&[]), "ActorLogic", &fields)
+            .map_err(io::Error::other)?;
     writeln!(out,"mod actor_{index} {{mod generated {{ {generated} }}
         use ::xrack_game_editor::logic::host::portable::{{Instance,Script,StoredScalar,Property}};
         use ::xrack_runtime::Value;
@@ -146,8 +143,8 @@ pub(super) fn actor(out: &mut Vec<u8>, index: usize, text: &str) -> io::Result<(
         let tag = variant(&p.ty)?;
         writeln!(out,"program.properties.push(Property{{name:{:?}.into(),visibility:{:?}.into()}});
             {{let get=actor.clone();let set=actor.clone();storage.push(StoredScalar::new(
-                move|| Value::{tag}(get.borrow().get_{field}()),
-                move|value|{{let Value::{tag}(value)=value else{{return Err(::std::io::Error::other(\"Invalid saved scalar\"));}};set.borrow_mut().set_{field}(value);Ok(())}}));}}",p.name,p.visibility)?;
+                move|| Value::{tag}(get.borrow().__xr_host_capture_{field}()),
+                move|value|{{let Value::{tag}(value)=value else{{return Err(::std::io::Error::other(\"Invalid saved scalar\"));}};set.borrow().__xr_host_restore_{field}(value);Ok(())}}));}}",p.name,p.visibility)?;
     }
     for member in &ast.components[0].members {
         let Member::Callback(cb) = member else {

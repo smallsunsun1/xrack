@@ -1,0 +1,39 @@
+export component ActorLogic inherits Object {
+    private property <int> received: 0;
+    private property <int> last-state: 0;
+    in property <int> hold-frames: 24;
+    callback in-group(name: string) -> bool;
+    callback notify-group-unique(name: string, value: int);
+    callback travel-motion(state: int, reset-on-teleport: bool);
+    callback release-motion();
+    callback start-timer(ticks: int, repeat: bool);
+    signal group-message(name: string, value: int);
+    signal motion-arrived(state: int, teleported: bool);
+    signal timer-elapsed(count: int, total: int);
+    signal action-changed(name: string, down: bool);
+
+    public function tick(frame: int, hp: int) {
+        if frame == 0 && root.in-group("crew") {
+            root.notify-group-unique("crew", 3);
+        }
+    }
+
+    on root.group-message(name, value) => {
+        if name == "crew" {
+            root.received += 1;
+            root.travel-motion(value, true);
+        }
+    }
+    on root.motion-arrived(state, teleported) => {
+        root.last-state = state;
+        root.start-timer(root.hold-frames, false);
+    }
+    on root.timer-elapsed(count, total) => {
+        root.release-motion();
+    }
+    on root.action-changed(name, down) => {
+        if down && name == "interact" {
+            root.notify-group-unique("crew", 3);
+        }
+    }
+}

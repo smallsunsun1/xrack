@@ -2,28 +2,16 @@ use xrack_game_editor as studio;
 mod connected;
 mod resources;
 mod snapshot;
+mod state;
 use clap::Parser;
 use std::path::PathBuf;
 
 #[derive(clap::Subcommand)]
 enum Task {
-    /// Serve only fields selected in NetworkSync, on a local preview socket.
-    ServeState {
-        #[arg(long)]
-        project: PathBuf,
-        #[arg(long, default_value = "127.0.0.1:0")]
-        address: std::net::SocketAddr,
-        /// Stop after this many steps. Zero runs until the host exits.
-        #[arg(long, default_value_t = 0)]
-        ticks: u64,
-    },
-    /// Join a local state preview and print its current field projection.
-    ReadState {
-        #[arg(long)]
-        address: std::net::SocketAddr,
-        #[arg(long, default_value_t = 1)]
-        frames: u32,
-    },
+    /// Serve selected NetworkSync fields and player controls.
+    ServeState(state::Serve),
+    /// Read a state projection and optionally submit one player command.
+    ReadState(state::Read),
     /// Record XRack interpreter stops, watches and signal results to JSONL.
     DebugActor {
         #[arg(long)]
@@ -718,55 +706,21 @@ pub fn run(profile: studio::GameProfile, default_template: &str) -> Result<(), S
             );
             return Ok(());
         }
-        Some(Task::ServeState {
-            project,
-            address,
-            ticks,
-        }) => {
-            let rt = tokio::runtime::Builder::new_current_thread()
+        Some(Task::ServeState(options)) => {
+            return tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
-                .map_err(|e| e.to_string())?;
-            return rt
-                .block_on(async {
-                    let mut server = studio::StateServer::open(project, *address, profile).await?;
-                    println!("{}", serde_json::json!({"address":server.address()?}));
-                    let mut time = tokio::time::interval(std::time::Duration::from_millis(20));
-                    time.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-                    let mut n = 0;
-                    while *ticks == 0 || n < *ticks {
-                        time.tick().await;
-                        server.step()?;
-                        n += 1;
-                    }
-                    Ok::<_, std::io::Error>(())
-                })
+                .map_err(|e| e.to_string())?
+                .block_on(options.run(profile))
                 .map_err(|e| e.to_string());
         }
-        Some(Task::ReadState { address, frames }) => {
-            if !(1..=7200).contains(frames) {
-                return Err("Choose 1 to 7200 state frames".into());
-            }
-            let rt = tokio::runtime::Builder::new_current_thread()
+        Some(Task::ReadState(options)) => {
+            return tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
-                .map_err(|e| e.to_string())?;
-            return rt.block_on(async{
-                let mut client=studio::StateClient::connect(*address).await?;
-                let mut remaining=*frames as usize;
-                let mut wait=std::time::Instant::now();
-                loop{
-                    let count=client.poll()?;
-                    remaining=remaining.saturating_sub(count);
-                    if count>0 {wait=std::time::Instant::now();}
-                    if remaining==0 {break;}
-                    if wait.elapsed()>std::time::Duration::from_secs(5){return Err(std::io::Error::other("No state received for 5 seconds"));}
-                    tokio::time::sleep(std::time::Duration::from_millis(3)).await;
-                }
-                let frame=client.state().ok_or_else(||std::io::Error::other("Missing state baseline"))?;
-                println!("{}",serde_json::json!({"owner":client.owner(),"tick":frame.tick(),"rows":frame.iter().collect::<Vec<_>>()}));
-                Ok::<_,std::io::Error>(())
-            }).map_err(|e|e.to_string());
+                .map_err(|e| e.to_string())?
+                .block_on(options.run())
+                .map_err(|e| e.to_string());
         }
         Some(Task::ImportModel {
             project,

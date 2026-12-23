@@ -7,7 +7,9 @@ pub use views::PlayerView;
 mod character;
 mod controls;
 mod detection;
+mod groups;
 mod platform;
+mod playback;
 mod recording;
 mod sprite;
 pub mod sync;
@@ -338,8 +340,10 @@ fn expose(r: &mut Registry) -> Result<(), EditError> {
     audio::expose(r)?;
     controls::expose(r)?;
     detection::expose(r)?;
+    groups::register(r)?;
     platform::expose(r)?;
     sprite::expose(r)?;
+    playback::register(r)?;
     r.register_method::<ActorTimer, (i64, bool), ()>(
         "ActorTimer",
         "start-timer",
@@ -1707,6 +1711,7 @@ pub struct Session {
     #[cfg(not(any(feature = "bazel_headless", target_arch = "wasm32")))]
     pub sample: Option<xrack::engine::FrameSample>,
     layer: ObjectLayer,
+    groups: xrack_game::groups::GroupIndex,
     pub scene: WorldMap,
     pub(crate) runtime_registry: Registry,
     pub live: bool,
@@ -1930,6 +1935,10 @@ impl Session {
                         "studio.motion-cursor" => {
                             same("MotionMatching") && same("Animator") && same("MotionGraph")
                         }
+                        "MotionPlayback" => {
+                            same("MotionPlayback")
+                                && current.is_some_and(|data| data.contains_key("MotionGraph"))
+                        }
                         "studio.player" => {
                             same("Animator") && same("MotionGraph") && same("StateBlends")
                         }
@@ -2077,6 +2086,10 @@ impl Session {
         }
         let scene = map.capture_world_components(reg, &app.world, &layer)?;
         sync::validate(&app.world, reg, &layer)?;
+        let mut groups = xrack_game::groups::GroupIndex::default();
+        groups
+            .rebuild(&mut app.world, &scene, &layer)
+            .map_err(io::Error::other)?;
         let mut actors = logic::host::Actors::load(&scene, reg)?;
         #[cfg(not(target_arch = "wasm32"))]
         actors.monitor.configure(plan, &scene, reg)?;
@@ -2106,6 +2119,7 @@ impl Session {
             audio: audio::Playback::new(reg.sounds.clone()),
             profile: reg.clone(),
             pending_ready,
+            groups,
             boom: None,
             previous_boom: None,
             seat_cameras: BTreeMap::new(),
@@ -2410,6 +2424,9 @@ impl Session {
         let time = self.runtime.app.time();
         let frame = time.tick;
         let world = &mut self.runtime.app.world;
+        self.groups
+            .dispatch(world, &self.scene, &self.layer)
+            .map_err(|e| xrack_game::GameError::Host(e.to_string()))?;
         for slide in slides {
             world.send(slide);
         }
@@ -2915,6 +2932,8 @@ impl Session {
         };
         match name {
             "NetworkSync"
+            | "Groups"
+            | "MotionPlayback"
             | "TreeSpawner"
             | "ActorInputs"
             | "MotionSource"

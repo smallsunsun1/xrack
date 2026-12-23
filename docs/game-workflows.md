@@ -42,6 +42,63 @@ The visual editor can modify a bounded subset of statements. If a valid actor us
 
 The [stateful actor fixture](../examples/game-editor/samples/stateful.xr) exercises the same signal and field behavior with the compiler, interpreter, Rust AOT and Play.
 
+### Edit actor properties in Blueprint
+
+Open **Component API → Fields → Variables** on an attached actor. Enter a name, scalar type, visibility and optional initial expression. **Save property** writes a normal XRack declaration. Choose **Edit** to change a default. **Load** creates a local at the selected execution pin. **Write** inserts an assignment that you can edit in the expression panel. The editor checks all linked instances before committing the source. An input is read-only in actor code. Change its per-instance starting value in **ActorInputs**.
+
+The palette shows the committed value during Play. The private storage stays on that actor. Changing an existing type or visibility requires a source edit. Records, loops and other constructs outside the editable subset still run when they pass the actor contract and the compiler. Studio preserves their original source.
+
+### Notify a group
+
+Open **Groups** at the bottom of the scene outliner. Select a group, or enter a new name and add the current selection. Toggle individual rows, filter to members, or select all members in the outliner. Every multi-object membership change is one undo step. Removing a name leaves the component on the actor so its declared callbacks remain available.
+
+Use **Project groups** to see names across every open scene, including unsaved levels. This directory also lists local names that have no declaration. Select a name, add a description and choose **Declare group**. Now every scene lists the group, even with zero members. Open a level from its row to edit local membership. **Remove declaration** only removes the shared name and description. The group directory has its own undo and redo history. Save the project to persist the declarations.
+
+The optional `groups` object in `scenes.json` maps names to single-line descriptions. Use up to 512 names of at most 96 bytes each, with descriptions of at most 256 bytes. This metadata ships in the project catalog. Runtime delivery stays within the running scene. A project declaration alone never causes a subscription.
+
+Field Kit's Arena already contains a group named `crew`. Select an actor and open **Groups** during Play to see the live roster. Enter state ID 3 as the notification value and click **Send message**. The first member sends the value at the next step. Use **Reverse** for child-first notification. The example's [shared actor](../templates/field-kit/crew.xr) starts a timer when the animation arrives and releases playback when it expires.
+
+Attach **Groups** to the sender and each receiver. Enter names in the inspector or use `join-group(name: string) -> bool`, `leave-group(name: string) -> bool` and `in-group(name: string) -> bool`. Names match exactly. For example, `crew.red` and `crew` are different groups. Local changes are immediately visible to `in-group`. The next simulation boundary refreshes `group-size(name: string) -> int` and `first-in-group(name: string) -> int`. The first ID is zero for an empty group.
+
+The [group and motion actor](../examples/game-editor/samples/group-motion.xr) is a complete script. To try it, attach **XRack**, **Groups** and **MotionPlayback** to two actors in an existing scene. Use the same source for both actors. On the first tick each joins the crew and requests one message. The first request wins and both actors travel to state 4 on their own graphs.
+
+```xr
+export component ActorLogic inherits Object {
+    private property <int> visits: 0;
+    callback join-group(name: string) -> bool;
+    callback notify-group-unique(name: string, value: int);
+    signal group-message(name: string, value: int);
+    signal pose(yaw: int, scale: int);
+
+    public function tick(frame: int, hp: int) {
+        if frame == 0 {
+            let added = root.join-group("crew");
+            if added { root.notify-group-unique("crew", 15); }
+        }
+    }
+
+    on root.group-message(name, value) => {
+        if name == "crew" {
+            root.visits += 1;
+            root.pose.emit(root.visits * value, 100);
+        }
+    }
+}
+```
+
+Declarations may be grouped at the top of the component. Each subscribed host signal needs one matching `on root` handler. Groups deliver after the normal tick and ordinary handlers. Messages sent by a handler wait for the next step, including across save and restore. A recycled sender loses its pending work. The engine looks up recipients when draining the queue.
+
+| Callback with arguments `name: string, value: int` | Order |
+| --- | --- |
+| `notify-group` | Parent before children, in scene order |
+| `notify-group-reverse` | Reverse of scene order |
+| `notify-group-unique` | First unique request per group and step |
+| `notify-group-unique-reverse` | Same deduplication with reversed recipients |
+
+The queue holds 32 requests per sender. The total request and delivery limits are each 8,192 per drain. A rejected drain publishes no partial group notifications. An actor host also limits ordered deliveries after expanding subscriptions. Keep per-tick fan-out bounded.
+
+Rust hosts can use `Session::notify_group` and `Session::group_members` with placement IDs. For a custom simulation, rebuild [GroupIndex](../crates/xrack-game/src/groups.rs) in scene order and call `dispatch` once per step before invoking actors. `GroupIndex::call` invokes a registered method or query on the group, skipping missing receivers. `GroupIndex::set` applies one reflected field edit to all members. Failed calls or writes discard the staged batch. Register custom ordered ECS events with `Registry::register_ordered_event`.
+
 ## Spawn and paint a hierarchy
 
 Capture the gate, its sensor and indicator as a single rooted prefab. During Play, **Spawn copy** duplicates all children of the selected root. **Recycle** on that root retires its subtree. **Keep prefab and stop** can promote the complete copy into a draft. The runtime registers fresh identities and reconnects references between members, including forward references. A failed body or joint leaves the original world unchanged. A save taken immediately after creation retains any pending activation events.
@@ -136,23 +193,125 @@ Open **Animation regions** with Play stopped. Pick a parent on the left and sele
 }
 ```
 
-A transition to a region enters its entry state. A transition from a region applies to each of its descendant states. Child links take priority over parent links. The same state may receive transitions from several regions, but each region can have only one parent. Keep IDs unique within the library and maintain them across versions. Compilation validates the flattened graph, including its 64-state and 64-link budgets. Rust tools can use [MotionSet](../crates/xrack-game/src/graph/motion.rs) to group states, extract a self-contained branch with `branch(name)` and graft it into another library with `replace_branch(name, replacement)`. Runtime animation sampling, marker delivery, saves and debugging use the regular MotionGraph.
+A transition to a region enters its entry state. A transition from a region applies to each of its descendant states. At equal priority, child links come before parent links. The same state may receive transitions from several regions, but each region can have only one parent. Keep IDs unique within the library and maintain them across versions. Compilation validates the flattened graph, including a maximum of 256 states and 1,024 directed links across up to 256 regions. Rust tools can use [MotionSet](../crates/xrack-game/src/graph/motion.rs) to group states, extract a self-contained branch with `branch(name)` and graft it into another library with `replace_branch(name, replacement)`. Runtime animation sampling, marker delivery, saves and debugging use the regular MotionGraph.
 
 The import checks every linked clip on the receiving model, including retargeted clips. If the source no longer has an overridden state or would orphan a cue or blend, Studio keeps the existing graph. Detach the affected actor before changing its transitions independently.
 
-When a scene has linked actors, release preflight starts both the source and the installed copy. It checks state cursors, crossfades, layers, transitions, footstep events, cues and sampled skeletal transforms on each of the first 120 requested ticks. These checks use the asset-space pose before procedural constraints. Inspect the `motion` counts in the level's `replay` entry. A sprite-only actor contributes poses and events but no joint samples.
+### Choose transitions
 
-## Preview selected fields on a network
+Select a state, open **Transition**, then select an outgoing link. Choose its mode and priority. **Earlier** and **Later** change source order for tie breaks. The inspector accepts a priority from 1 to 999. The default is 1. Existing links use automatic selection by default.
 
-Add **NetworkSync** in Details to an object. Pick the controlling player by placement ID. Choose **Everyone**, **Owner** or **Selected** for visibility. Add a field row with component `Appearance` and path `yaw`. Enable owner input only if the owner should be able to change it. Enable position or spawned copies separately. Keep the object under a visible parent. Hidden ancestors suppress their descendants.
+| Mode in Studio | `advance` in a motion library | Automatic selection | Explicit travel |
+| --- | --- | --- | --- |
+| Automatic | `"auto"` | Evaluate the guard | Yes |
+| Travel only | `"travel"` | Skip | Yes |
+| Disabled | `"disabled"` | Skip | Skip |
 
-```sh
-"$studio" serve-state --project "$game" --address 127.0.0.1:4861
-# Run in another terminal.
-"$studio" read-state --address 127.0.0.1:4861 --frames 30
+Automatic selection chooses the lowest priority number among matching automatic links. The probe uses the same rule. Travel minimizes the sum of priorities with a reverse shortest-path search. Equal costs keep the first outgoing link in the source. Changing the graph or the destination invalidates the cached route.
+
+For example, these links let a move pass through a wind-up before the attack. The two-step route costs 2, and the direct route costs 5. Change the last priority to 1 to favor direct travel. Preserve the stable state IDs when moving a link between regions.
+
+```json
+[
+  { "from": 1, "to": 2, "advance": "travel", "priority": 1, "blend": 3 },
+  { "from": 2, "to": 3, "guard": { "after": 8 }, "priority": 1 },
+  { "from": 1, "to": 3, "advance": "travel", "priority": 5 }
+]
 ```
 
-The local preview assigns the next available seat and sends a per-connection full frame followed by deltas. A reconnect receives a new baseline. The client only sees selected numeric and boolean fields. An owner edit carries the expected old value. Invalid, stale and unauthorized batches leave the world unchanged. See the [two-client test](../examples/game-editor/gameplay_test/state_channel.rs). These commands bind to loopback only. For authenticated deployments use a trusted server to select the viewer identity passed into `Session::project_state` and `Session::apply_peer_fields`. Keep access to full editor previews restricted to trusted collaborators.
+### Direct playback
+
+In the animation graph, choose **Play**, select a state, and use **Travel**. Enter a state ID such as `#4` or a clip or pose name and choose **Find** to cycle through matches. Searching or selecting a state suspends the automatic view change. **Follow live** scrolls the active state back into view, even after a restore. Use **Auto** to return control to movement and combat. These commands are recorded in input replays. During a paused preview, use **Frame** to advance the fixed clock. Restoring a save keeps the animation panel open when the actor still has its graph.
+
+Attach **MotionPlayback** to drive the same behavior from an actor. The registry supplies the following typed ports.
+
+| Actor declaration | Behavior |
+| --- | --- |
+| `callback travel-motion(state: int, reset-on-teleport: bool);` | Choose the lowest total priority. Resolve ties in authored order. |
+| `callback start-motion(state: int, reset: bool);` | Enter a state directly. Reset can restart the current clip. |
+| `callback release-motion();` | Cancel travel or release the destination and resume automatic guards. |
+| `callback motion-target() -> int;` and `callback motion-holding() -> bool;` | Read current intent and arrival status. |
+| `signal motion-entered(previous: int, state: int);` | Observe a state entry on MotionGraph. |
+| `signal motion-arrived(state: int, teleported: bool);` | Observe a completed request, including one that needed no movement. |
+| `signal motion-rejected(state: int);` | A missing target ends the request and restores automatic playback. |
+
+A travel request overrides pose guards, waits for authored frame holds and existing blends, and advances at most one edge per step. A valid disconnected target uses direct entry. With reset disabled it keeps the playback clock. The final clip keeps playing until another request or release. A sprite following the pose tries the node's clip first and then the Animator's pose mapping. Rust code can inspect the stable ID path with `MotionGraph::travel_path` or call `Session::travel_motion`, `start_motion` and `release_motion`.
+
+```sh
+"$studio" snapshot --project "$game" --scene 1 --view groups --actor 1 --output "$work/groups.png"
+"$studio" snapshot --project "$game" --scene 1 --view project-groups --actor 1 --output "$work/project-groups.png"
+"$studio" snapshot --project "$game" --scene 1 --view motion-transition --actor 1 --motion-state 1 --output "$work/link.png"
+"$studio" snapshot --project "$game" --scene 1 --view variables --actor 1 --ticks 5 --output "$work/variables.png"
+"$studio" snapshot --project "$game" --scene 1 --view motion-playback --actor 1 --motion-state 3 --ticks 8 --output "$work/travel.png"
+```
+
+The commands assume the original Field Kit scene order. The variables and playback views require an actor with scalar properties and a motion graph respectively. Omit `--ticks` on the variables view to inspect the initial values. A Play sequence with `--trace` also records motion entries, requests that complete or fail, group delivery and timer events.
+
+When a scene has linked actors or directed playback, release preflight starts both the source and the installed copy. It checks state cursors, requests, crossfades, layers, transitions, group notifications, footstep events, cues and sampled skeletal transforms on every requested tick. These checks use the asset-space pose before procedural constraints. Inspect the `motion` counts in the level's `replay` entry. A sprite-only actor contributes poses and events but no joint samples.
+
+## Host a multiplayer simulation
+
+Use **NetworkSync** in Details to select a controlling player by placement ID. Choose **Everyone**, **Owner** or **Selected** for visibility. Add a field with component `Appearance` and path `yaw`. Enable owner writes only if the player should change this field. Position and spawned copies are separately opt-in. A hidden ancestor suppresses the entire subtree.
+
+Enable player input by adding **InputActions** to the actor and listing allowed names in **NetworkSync → Remote action**. Both digital buttons and analog directions must be allowed. The input frame is a complete sample, with an empty held list and zero stick by default. A disconnect, loss of control or input timeout releases only that network source. Locally held buttons remain active.
+
+### Local preview
+
+```sh
+"$studio" serve-state --project "$game" --level arena --address 127.0.0.1:4861
+# While this is running, use another terminal.
+"$studio" read-state --address 127.0.0.1:4861 --frames 20 \
+  --input '{"actor":1,"held":["interact"],"stick":[0.75,0]}'
+```
+
+The local listener assigns the first free seat, then admits spectators once all seats are taken. Plain connections are restricted to loopback. Omit `--level` to use the entry scene. Scene names stay stable across file moves. Use `--installed` with an exported content directory to load the verified player version without the editor workspace or a local save.
+
+A frame exposes the selected numeric and boolean fields, stable IDs, visible parent links and optional positions. The client never receives script source or a full save. A conditional field edit must supply the observed old value. For instance, when the first player sees a yaw of 21, it can send `--edits '[{"actor":1,"component":"Appearance","path":"yaw","expected":"21","value":"30"}]'`. Each batch is atomic. The command prints the reply and exits unsuccessfully if refused.
+
+### Bind accounts to stable seats
+
+Keep all identity directories and policy files outside the project. Each endpoint has its own `cert.pem`, `key.pem` and trusted `ca.pem`. The server validates the client certificate, then uses its own account table. The client checks the server certificate against the address or the explicit `--server-name`. For a player, the two files below map a verified account to a placement. Paths in `accounts.json` are relative to its directory and point to public leaf certificates.
+
+```json
+[
+  {"id":17,"role":"player","certificate":"certs/north.pem"},
+  {"id":29,"role":"player","certificate":"certs/south.pem"},
+  {"id":47,"role":"viewer","certificate":"certs/spectator.pem"}
+]
+```
+
+Use `seats.json` for the deployment-specific seat assignments.
+
+```json
+[{"account":17,"owner":1},{"account":29,"owner":2}]
+```
+
+```sh
+"$studio" serve-state --project "$game" --level arena --address 127.0.0.1:4861 \
+  --tls-dir "$identities/host" --accounts "$policy/accounts.json" --seats "$policy/seats.json" \
+  --delta-ticks 2 --full-ticks 50 --input-timeout 25
+"$studio" read-state --address 127.0.0.1:4861 --tls-dir "$identities/north" \
+  --server-name localhost --frames 15 --input '{"actor":1,"held":["right"]}'
+```
+
+Use a server name listed on the server certificate. A non-loopback bind requires all three server options. A player must have exactly one stable seat. Viewers receive public projections only. Editor and room credentials cannot join a player stream. A duplicate connection is rejected while the original is alive. Reconnecting assigns a fresh stream and full baseline.
+
+The simulation runs at 50 Hz. Delta intervals are 1–64 ticks. Full refreshes run every 1–60,000 ticks and must be at least one delta interval apart. An input sample lasts 1–3,000 ticks, defaulting to 50. Renew held input before it expires. Requests carry a sequence number and a published frame tick. The server accepts observations up to 64 ticks old and restricts conditional writes to one batch per observed tick. A reply identifies the server boundary. The first frame after it includes the simulated result.
+
+### Use a native host
+
+Build `//crates/xrack-game-editor:xrack-state` for a dedicated service. It shares the protocol and authentication options with Studio and always loads installed content. The binary has no desktop window or GPU renderer dependency.
+
+```sh
+bazel build --config=fast-ui //crates/xrack-game-editor:xrack-state
+state="$(bazel info bazel-bin)/crates/xrack-game-editor/xrack-state"
+"$studio" preflight --project "$game" --target content --ticks 180 --export "$work/content"
+"$state" serve-state --project "$work/content" --level arena --address 127.0.0.1:4861
+```
+
+The non-windowed `xrack_game_editor` library exports `StateServer`, `StateClient`, `StateConfig`, `StateAccess` and `StateTiming`. An application can supply its own session via `bind_with` or start installed content with `open_installed`. The desktop editor adds `open_with` for workspaces. Run the service on a Tokio runtime and call `step` at the fixed interval. The client calls `poll`, then `sync` with its own `xrack_ecs::World` and `xrack_game::replication::Replica<ActorReplica>`. Only projected entities belong to this mirror. Use `input` and `request_edits` to submit commands and `reply` to consume acknowledgements.
+
+The [local session test](../examples/game-editor/gameplay_test/state_channel.rs) covers hierarchy, visibility and reconnection. The [authenticated test](../examples/game-editor/secure_state_test.rs) uses temporary certificates and checks seat identity, spectator access, command rejection, input expiry and replica replacement. This native TCP channel has a 16-connection limit and 16 KiB request limit. Browser clients need a separate transport.
 
 ## Install a process extension
 

@@ -1,13 +1,16 @@
 //! Editing works on a graph copy. The history receives exactly one checked
 //! transaction on release, leaving the running world's cached plans intact.
 use super::{Editor, invalid, play};
-use crate::studio_ui::{GraphCard, GraphEdge, Studio};
+use crate::studio_ui::{GraphCard, GraphEdge, MotionProbe, Studio};
 use std::io;
 use xrack_ecs::Inspection;
 use xrack_game::{
     animation::{Animator, Player, Pose},
     brain::{Brain, Condition, Decision, Task},
-    graph::{DecisionGraph, Domain, Graph, Guard, MaterialGraph, MotionGraph, NodeKind, Wire},
+    graph::{
+        AdvanceMode, DecisionGraph, Domain, Graph, Guard, MaterialGraph, MotionGraph, NodeKind,
+        Wire,
+    },
     map::WorldMap,
 };
 
@@ -214,11 +217,21 @@ pub(super) fn draw(
         }
         let edge = selection.wire.and_then(|i| g.wires.get(i));
         ui.set_edge_selected(edge.is_some());
-        ui.set_edge_name(edge.map_or_else(
-            || "Select a link number or click Toggle link".to_owned(),
-            |w| format!("#{} → #{}   ·   {}", w.from, w.to, guard_text(w)),
-        ));
+        ui.set_edge_path(edge.map_or_else(String::new, |w| format!("#{} → #{}", w.from, w.to)));
+        ui.set_edge_pose(
+            edge.and_then(|w| match w.guard {
+                Guard::On(pose) => Some(format!("{pose:?}")),
+                _ => None,
+            })
+            .unwrap_or_default(),
+        );
         ui.set_edge_blend(edge.map_or(0, |w| i64::from(w.blend)));
+        ui.set_edge_priority(edge.map_or(1, |w| i64::from(w.priority)));
+        ui.set_edge_advance(match edge.map(|w| w.advance).unwrap_or_default() {
+            AdvanceMode::Auto => 0,
+            AdvanceMode::Travel => 1,
+            AdvanceMode::Disabled => 2,
+        });
         ui.set_edge_after(
             edge.and_then(|w| {
                 if let Guard::After(n) = w.guard {
@@ -231,32 +244,21 @@ pub(super) fn draw(
         );
         let probe = selection.probe.filter(|_| session.is_none());
         ui.set_probe_active(probe.is_some());
-        ui.set_probe_info(if let Some((pose, ticks)) = probe {
+        let mut readout = MotionProbe::default();
+        if let Some((pose, ticks)) = probe {
+            readout.state = selection.node.into();
+            readout.input_pose = format!("{pose:?}");
+            readout.ticks = ticks.into();
             let mut matches = g.matching_transitions(selection.node, pose, ticks);
             if let Some(w) = matches.next() {
                 predicted = Some(w.to);
-                let count = matches.count();
-                let extra = if count > 0 {
-                    format!("    ·    Lower-priority matches: {count}")
-                } else {
-                    String::new()
-                };
-                format!(
-                    "Simulate  {pose:?}  /  {ticks} Frame   ·   #{} → #{}    {}    Blend {} Frame {extra}",
-                    w.from,
-                    w.to,
-                    guard_text(w),
-                    w.blend
-                )
-            } else {
-                format!(
-                    "Test {pose:?} at frame {ticks}   ·   No match. Stay at #{}",
-                    selection.node
-                )
+                readout.path = format!("#{} → #{}", w.from, w.to);
+                readout.guard = format!("{:?}", w.guard);
+                readout.blend = w.blend.into();
+                readout.other = matches.count() as i64;
             }
-        } else {
-            String::new()
-        });
+        }
+        ui.set_motion_probe(readout);
     }
     let current = session.and_then(|s| {
         let e = s.entity(id)?;
@@ -374,35 +376,39 @@ pub(super) fn draw(
                 x: n.x.into(),
                 y: n.y.into(),
                 title: caption(&n.kind),
-                tag: format!(
-                    "{}#{}  {}",
-                    if n.id == g.entry {
-                        "★ "
-                    } else if live.as_ref().is_some_and(|ids| !ids.contains(&n.id)) {
-                        "Unused "
-                    } else {
-                        ""
-                    },
-                    n.id,
-                    match n.kind {
-                        NodeKind::Color(_) => "Color",
-                        NodeKind::Texture { .. } => "Textures",
-                        NodeKind::NormalMap { .. } => "Normal",
-                        NodeKind::Mix(_) => "Blend",
-                        NodeKind::Add | NodeKind::Multiply => "Color math",
-                        NodeKind::Checker(_) => "Checkerboard",
-                        NodeKind::Stripes(_) => "Stripes",
-                        NodeKind::PackedOrm => "ORM",
-                        NodeKind::Emission => "Emission",
-                        NodeKind::Fresnel => "Fresnel",
-                        NodeKind::Invert => "Invert",
-                        NodeKind::Finish { .. } => "Surface output",
-                        NodeKind::Select | NodeKind::Sequence => "Group",
-                        NodeKind::Check(_) => "Condition",
-                        NodeKind::Act(_) => "Action",
-                        NodeKind::State { .. } => "State",
-                    }
-                ),
+                tag: if mode == 6 {
+                    format!("{}#{}", if n.id == g.entry { "★ " } else { "" }, n.id)
+                } else {
+                    format!(
+                        "{}#{}  {}",
+                        if n.id == g.entry {
+                            "★ "
+                        } else if live.as_ref().is_some_and(|ids| !ids.contains(&n.id)) {
+                            "Unused "
+                        } else {
+                            ""
+                        },
+                        n.id,
+                        match n.kind {
+                            NodeKind::Color(_) => "Color",
+                            NodeKind::Texture { .. } => "Textures",
+                            NodeKind::NormalMap { .. } => "Normal",
+                            NodeKind::Mix(_) => "Blend",
+                            NodeKind::Add | NodeKind::Multiply => "Color math",
+                            NodeKind::Checker(_) => "Checkerboard",
+                            NodeKind::Stripes(_) => "Stripes",
+                            NodeKind::PackedOrm => "ORM",
+                            NodeKind::Emission => "Emission",
+                            NodeKind::Fresnel => "Fresnel",
+                            NodeKind::Invert => "Invert",
+                            NodeKind::Finish { .. } => "Surface output",
+                            NodeKind::Select | NodeKind::Sequence => "Group",
+                            NodeKind::Check(_) => "Condition",
+                            NodeKind::Act(_) => "Action",
+                            NodeKind::State { .. } => "State",
+                        }
+                    )
+                },
                 swatch: if let NodeKind::Color([r, g, b]) = n.kind {
                     xrack_runtime::Color(u32::from_be_bytes([r, g, b, 255]))
                 } else {
@@ -457,7 +463,9 @@ pub(super) fn draw(
                 ty + 5
             ),
             chosen: selection.wire == Some(i),
-            lit: if mode == 6 && session.is_none() && selection.probe.is_some() {
+            lit: if mode == 6 && w.advance == AdvanceMode::Disabled {
+                false
+            } else if mode == 6 && session.is_none() && selection.probe.is_some() {
                 w.from == selection.node && Some(w.to) == predicted
             } else if mode == 6 && session.is_some() {
                 traversed
@@ -485,6 +493,8 @@ pub(super) fn draw(
                     } else {
                         "B".to_owned()
                     }
+                } else if mode == 6 && w.advance == AdvanceMode::Disabled {
+                    "×".into()
                 } else {
                     rank.to_string()
                 }
@@ -729,12 +739,31 @@ impl Editor {
             "graph-probe-clear" if mode == 6 => {
                 probe = None;
             }
-            "graph-guard" | "graph-blend" | "graph-after" if mode == 6 && attached && !readonly => {
+            "graph-guard" | "graph-blend" | "graph-after" | "graph-advance" | "graph-priority"
+                if mode == 6 && attached && !readonly =>
+            {
                 let w = wire
                     .and_then(|i| g.wires.get_mut(i))
                     .filter(|w| w.from == start)
                     .ok_or_else(|| invalid("Select a transition first"))?;
                 match action {
+                    "graph-advance" => {
+                        w.advance = match w.advance {
+                            AdvanceMode::Auto => AdvanceMode::Travel,
+                            AdvanceMode::Travel => AdvanceMode::Disabled,
+                            AdvanceMode::Disabled => AdvanceMode::Auto,
+                        }
+                    }
+                    "graph-priority" => {
+                        let priority = input_number(a[0], 999)? as u16;
+                        if priority == 0 {
+                            return Err(invalid("Motion priority must be positive"));
+                        }
+                        if w.priority == priority {
+                            return Ok("No changes");
+                        }
+                        w.priority = priority;
+                    }
                     "graph-blend" => w.blend = input_number(a[0], 500)?,
                     "graph-after" => w.guard = Guard::After(input_number(a[0], 60000)?),
                     _ => {
@@ -1258,6 +1287,14 @@ impl Editor {
             probe,
         };
         self.inspector.select_page(field_index / 3);
-        Ok("Graph updated")
+        if mode == 6
+            && matches!(
+                action,
+                "graph-node" | "graph-edge" | "graph-wire" | "graph-new" | "graph-clone"
+            )
+        {
+            self.motion_monitor.inspect();
+        }
+        Ok(if mode == 6 { "" } else { "Graph updated" })
     }
 }

@@ -884,3 +884,66 @@ component Demo inherits Window {
     );
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn actor_properties_and_separated_root_signals_resolve_in_the_editor_buffer() {
+    let source = r#"export component ActorLogic inherits Object {
+    signal group-message(name: string, value: int);
+    private property <int> received: 0;
+    callback travel-motion(state: int, reset-on-teleport: bool);
+    public function tick(frame: int, hp: int) {}
+    on root.group-message(name, value) => {
+        root.received += 1;
+        root.travel-motion(value, true);
+    }
+}"#;
+    let result = analysis::analyze(URI, source, None);
+    assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+    for (before, marker, line, partial, label) in [
+        (
+            "on root.group-message",
+            "on root.group-m|essage",
+            1,
+            "on root.gro|",
+            "group-message",
+        ),
+        (
+            "root.received",
+            "root.rec|eived",
+            2,
+            "root.rec|",
+            "received",
+        ),
+        (
+            "root.travel-motion",
+            "root.trav|el-motion",
+            3,
+            "root.trav|",
+            "travel-motion",
+        ),
+    ] {
+        let definition = request_at(
+            "textDocument/definition",
+            URI,
+            &source.replace(before, marker),
+            None,
+        );
+        assert_eq!(definition["range"]["start"]["line"], line, "{definition:?}");
+        let items = complete_at(&source.replace(before, partial));
+        assert!(
+            items.iter().any(|entry| entry["label"] == label),
+            "{label}: {items:?}"
+        );
+    }
+    let messages = exchange(vec![
+        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}),
+        json!({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":URI,"version":1,"text":source}}}),
+        json!({"jsonrpc":"2.0","id":2,"method":"textDocument/rename","params":{"textDocument":{"uri":URI},"position":{"line":6,"character":16},"newName":"deliveries"}}),
+    ]);
+    let result = messages.iter().find(|m| m["id"] == 2).unwrap();
+    assert_eq!(
+        result["result"]["changes"][URI].as_array().map(Vec::len),
+        Some(2),
+        "{result}"
+    );
+}

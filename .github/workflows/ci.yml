@@ -208,6 +208,9 @@ jobs:
           bazelrc: |
             build --jobs=${{ runner.os == 'macOS' && '3' || '4' }}
             build --experimental_disk_cache_gc_max_size=100G
+      - name: Enforce the 1,000-line function limit
+        if: matrix.os == 'ubuntu-24.04'
+        run: bazel run --lockfile_mode=update //tools/ci:function_length
       - name: Check Rust formatting through Bazel
         if: runner.os == 'macOS'
         run: |

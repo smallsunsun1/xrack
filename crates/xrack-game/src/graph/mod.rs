@@ -100,7 +100,23 @@ pub enum Guard {
     #[inspect(label = "Hold frames")]
     After(#[inspect(label = "Frames", max = 60000)] u32),
 }
-#[derive(Clone, Default, Debug, Reflect, PartialEq, Eq)]
+/// Controls which motion selectors may use a transition. A disabled wire
+/// stays in the document so changing its mode never discards its settings.
+#[derive(
+    Clone, Copy, Default, Debug, Reflect, PartialEq, Eq, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum AdvanceMode {
+    #[default]
+    #[inspect(label = "Automatic")]
+    Auto,
+    #[inspect(label = "Travel only")]
+    Travel,
+    #[inspect(label = "Disabled")]
+    Disabled,
+}
+
+#[derive(Clone, Debug, Reflect, PartialEq, Eq)]
 pub struct Wire {
     #[inspect(label = "Source")]
     pub from: u32,
@@ -110,14 +126,32 @@ pub struct Wire {
     pub guard: Guard,
     #[inspect(label = "Transition frames", max = 500)]
     pub blend: u32,
+    #[inspect(label = "Advance")]
+    pub advance: AdvanceMode,
+    /// Lower numbers win automatic selection and cost less when travelling.
+    #[inspect(label = "Priority", min = 1, max = 999)]
+    pub priority: u16,
 }
+impl Default for Wire {
+    fn default() -> Self {
+        Self {
+            from: 0,
+            to: 0,
+            guard: Guard::Match,
+            blend: 0,
+            advance: AdvanceMode::Auto,
+            priority: 1,
+        }
+    }
+}
+
 #[derive(Clone, Default, Debug, Reflect, PartialEq, Eq)]
 pub struct Graph {
     #[inspect(label = "Entry")]
     pub entry: u32,
-    #[inspect(label = "Node")]
+    #[inspect(label = "Node", max_items = 256)]
     pub nodes: Vec<Node>,
-    #[inspect(label = "Link")]
+    #[inspect(label = "Link", max_items = 1024)]
     pub wires: Vec<Wire>,
 }
 #[derive(Clone, Debug, Component, Reflect, PartialEq, Eq)]
@@ -316,7 +350,11 @@ impl Plan {
         available: impl Fn(Task) -> bool,
     ) -> Option<(u32, Task)> {
         use ResultNode::*;
-        // Compilation rejects cycles and limits the graph to 64 nodes.
+        // Only behavior plans can produce an action. A motion plan can
+        // have a root index larger than the fixed behavior stack.
+        if self.nodes.len() > 64 {
+            return None;
+        }
         fn visit(
             plan: &Plan,
             i: usize,
@@ -394,14 +432,21 @@ impl Graph {
             let preferred = (depth % 24) * 55 + row % 55;
             let mut slot = preferred;
             while !used.insert(slot) {
-                slot += 1
+                slot += 1;
+                if slot == 24 * 55 && used.len() < 24 * 55 {
+                    slot = 0;
+                }
             }
             node.x = 16 + 160 * (slot / 55) as u32;
             node.y = 14 + 72 * (slot % 55) as u32;
         }
     }
     pub fn add(&mut self, kind: NodeKind, x: u32, y: u32) -> Result<u32, &'static str> {
-        if self.nodes.len() >= 64 {
+        if matches!(kind, NodeKind::State { .. }) {
+            if self.nodes.len() >= motion::MAX_STATES {
+                return Err("Too many motion states");
+            }
+        } else if self.nodes.len() >= 64 {
             return Err("Up to 64 nodes");
         }
         let id = self
@@ -446,7 +491,12 @@ impl Graph {
         self.compile(domain).map(|_| ())
     }
     pub fn compile(&self, domain: Domain) -> Result<Plan, &'static str> {
-        if self.nodes.len() > 64 || self.wires.len() > 64 {
+        let (nodes, wires) = if domain == Domain::Motion {
+            (motion::MAX_STATES, motion::MAX_TRANSITIONS)
+        } else {
+            (64, 64)
+        };
+        if self.nodes.len() > nodes || self.wires.len() > wires {
             return Err("Too many nodes or links");
         }
         let mut slots = BTreeMap::new();
@@ -463,9 +513,9 @@ impl Graph {
                 return Err("Node type does not match graph");
             }
             if let NodeKind::State { clip, .. } = &n.kind
-                && clip.trim().is_empty()
+                && (clip.trim().is_empty() || clip.len() > 256)
             {
-                return Err("Animation clip cannot be empty");
+                return Err("Expected a nonempty animation clip name up to 256 bytes");
             }
         }
         let root = *slots.get(&self.entry).ok_or("Entry node not found")?;
@@ -482,6 +532,14 @@ impl Graph {
         let mut degree = vec![0usize; self.nodes.len()];
         let mut pairs = BTreeSet::new();
         for w in &self.wires {
+            if domain == Domain::Motion
+                && (w.blend > 500 || matches!(w.guard, Guard::After(t) if t > 60000))
+            {
+                return Err("Invalid motion transition timing");
+            }
+            if domain == Domain::Motion && !(1..=999).contains(&w.priority) {
+                return Err("Motion priority must be between 1 and 999");
+            }
             let a = *slots.get(&w.from).ok_or("Start point not found")?;
             let b = *slots.get(&w.to).ok_or("End point not found")?;
             if a == b || !pairs.insert((a, b)) {
@@ -638,6 +696,7 @@ impl Graph {
                         to,
                         guard: Guard::Match,
                         blend: anim.blend_ticks,
+                        ..Default::default()
                     });
                 }
             }
@@ -645,7 +704,8 @@ impl Graph {
         graph
     }
     pub fn transition(&self, from: u32, input: Pose, elapsed: u32) -> Option<&Wire> {
-        self.matching_transitions(from, input, elapsed).next()
+        self.eligible(from, input, elapsed)
+            .min_by_key(|w| w.priority)
     }
     /// Edges whose guards pass, in the same priority order used by the player.
     /// Editors can show shadowed edges without duplicating the runtime rules.
@@ -655,9 +715,14 @@ impl Graph {
         input: Pose,
         elapsed: u32,
     ) -> impl Iterator<Item = &Wire> {
+        let mut matches = self.eligible(from, input, elapsed).collect::<Vec<_>>();
+        matches.sort_by_key(|w| w.priority);
+        matches.into_iter()
+    }
+    fn eligible(&self, from: u32, input: Pose, elapsed: u32) -> impl Iterator<Item = &Wire> {
         self.wires
             .iter()
-            .filter(move |w| w.from == from)
+            .filter(move |w| w.from == from && w.advance == AdvanceMode::Auto)
             .filter(move |w| {
                 let Some(Node {
                     kind: NodeKind::State { pose, .. },

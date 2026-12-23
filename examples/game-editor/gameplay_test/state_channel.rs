@@ -148,3 +148,124 @@ fn projected_state_keeps_authority_and_hierarchy_across_connections()
             Ok(())
         })
 }
+
+#[test]
+fn stale_requests_and_a_server_restart_cannot_reuse_the_old_replica()
+-> Result<(), Box<dyn std::error::Error>> {
+    use xrack_ecs::World;
+    use xrack_game::replication::Replica;
+    use xrack_game_editor::{StateConfig, StateStatus, StateTiming};
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(async {
+            let mut map = WorldMap::new([16; 2], [32; 2])?;
+            let id = map.place("actor", [30; 2])?;
+            let sync = NetworkSync {
+                owner: EntityRef::new(id),
+                fields: vec![SyncedField {
+                    component: "Appearance".into(),
+                    path: "yaw".into(),
+                    owner_write: true,
+                }],
+                ..Default::default()
+            };
+            map.set_components(
+                id,
+                [
+                    ("NetworkSync".into(), Inspection::collect(&sync).stored),
+                    (
+                        "Appearance".into(),
+                        Inspection::collect(&Appearance::default()).stored,
+                    ),
+                ]
+                .into(),
+            )?;
+            let profile = GameProfile::new()?;
+            let start = || profile.start(&map, Default::default());
+            let addr = "127.0.0.1:0".parse().unwrap();
+            for timing in [
+                StateTiming {
+                    delta_ticks: 0,
+                    ..Default::default()
+                },
+                StateTiming {
+                    delta_ticks: 65,
+                    ..Default::default()
+                },
+                StateTiming {
+                    delta_ticks: 6,
+                    full_ticks: 5,
+                    ..Default::default()
+                },
+                StateTiming {
+                    input_timeout: 0,
+                    ..Default::default()
+                },
+            ] {
+                assert!(
+                    StateServer::bind_with(
+                        addr,
+                        start()?,
+                        StateConfig {
+                            timing,
+                            access: None
+                        }
+                    )
+                    .await
+                    .is_err()
+                );
+            }
+            let mut server = StateServer::bind(addr, start()?).await?;
+            let mut client = StateClient::connect(server.address()?).await?;
+            assert!(client.request_edits(vec![request(id, "0", "5")]).is_err());
+            advance(&mut server, &mut [&mut client], 4).await?;
+            let old_stream = client.state().unwrap().stream();
+            let old_tick = client.state().unwrap().tick();
+            for _ in 0..66 {
+                server.step()?;
+            }
+            let command = client.request_edits(vec![request(id, "0", "12")])?;
+            advance(&mut server, &mut [&mut client], 4).await?;
+            let reply = client.reply().unwrap();
+            assert_eq!(
+                (reply.sequence, reply.tick, reply.status),
+                (command, old_tick, StateStatus::Stale)
+            );
+            assert!(reply.boundary - old_tick > 64);
+            let key = NetId(id.into());
+            assert_eq!(
+                client.state().unwrap().get(key).unwrap().fields["Appearance"]["yaw"],
+                "0"
+            );
+            client.request_edits(vec![request(id, "0", "13")])?;
+            client.request_edits(vec![request(id, "13", "14")])?;
+            advance(&mut server, &mut [&mut client], 4).await?;
+            assert_eq!(client.reply().unwrap().status, StateStatus::Accepted);
+            assert_eq!(client.reply().unwrap().status, StateStatus::Stale);
+            assert_eq!(
+                client.state().unwrap().get(key).unwrap().fields["Appearance"]["yaw"],
+                "13"
+            );
+            let mut world = World::new();
+            let local = world.spawn(());
+            let mut mirror = Replica::default();
+            client.sync(&mut world, &mut mirror)?;
+            let old = mirror.entity(key).unwrap();
+            drop((client, server));
+            let mut next = StateServer::bind(addr, start()?).await?;
+            let mut client = StateClient::connect(next.address()?).await?;
+            advance(&mut next, &mut [&mut client], 4).await?;
+            assert_ne!(client.state().unwrap().stream(), old_stream);
+            client.sync(&mut world, &mut mirror)?;
+            assert_ne!(mirror.entity(key).unwrap(), old);
+            assert!(!world.contains(old));
+            assert!(world.contains(local));
+            assert_eq!(
+                client.state().unwrap().get(key).unwrap().fields["Appearance"]["yaw"],
+                "0"
+            );
+            Ok::<_, io::Error>(())
+        })?;
+    Ok(())
+}

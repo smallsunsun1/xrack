@@ -8,6 +8,10 @@ using namespace mlir;
 
 PropertyAnalysis::PropertyAnalysis(Operation *module) {
   module->walk([&](PropertyOp property) {
+    // A checkpoint can overwrite an otherwise immutable initializer.
+    // Account for that write before folding reads or pruning unused slots.
+    if (property->hasAttr("xr.host_storage"))
+      writes.insert(property);
     auto *parent = property->getParentOp();
     auto component = property->getParentOfType<ComponentOp>();
     if (auto element = dyn_cast<ElementOp>(parent)) {

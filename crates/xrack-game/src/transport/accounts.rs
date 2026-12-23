@@ -71,6 +71,10 @@ impl Accounts {
         }
         Ok(accounts)
     }
+    /// Server-owned account roles, without certificate material.
+    pub fn roles(&self) -> impl ExactSizeIterator<Item = (NetId, Role)> + '_ {
+        self.roles.iter().map(|(&id, &role)| (id, role))
+    }
     pub(super) fn resolve(&self, certificate: &[u8]) -> Option<NetId> {
         self.identities.get(certificate).copied()
     }

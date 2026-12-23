@@ -7,6 +7,19 @@ use super::{
 use crate::studio_ui::{ActorStamp, ArtLayer, AtlasSheet, PlayerView};
 crate::board_projection!(AtlasSheet, ActorStamp, ArtLayer, PlayerView);
 
+/// Show the running simulation first, then an unfinished drag, then the saved edit history.
+fn displayed_map<'a>(
+    session: Option<&'a play::Session>,
+    drag: Option<&'a (u32, super::WorldMap)>,
+    document: &'a super::WorldMap,
+) -> &'a super::WorldMap {
+    if let Some(session) = session {
+        &session.scene
+    } else {
+        drag.map_or(document, |(_, draft)| draft)
+    }
+}
+
 impl Editor {
     pub(super) fn draw(&mut self, ui: &mut Studio, simulation_only: bool) {
         if let Err(error) = self.show_project_hud(ui) {
@@ -77,8 +90,12 @@ impl Editor {
         }
         self.sync_isolation(ui);
         self.draw_layers(ui);
+        self.draw_groups(ui, simulation_only);
         self.draw_paint(ui);
+        let graph_before = (self.panels.graph.node, self.panels.graph.wire);
         self.draw_panel(ui);
+        let motion_selection_changed = self.panels.mode == 6
+            && graph_before != (self.panels.graph.node, self.panels.graph.wire);
         self.show_functions(ui);
         if hit {
             ui.invoke_show_xr_hit();
@@ -124,238 +141,12 @@ impl Editor {
         ui.set_brush_pixels((cell * camera.pixels_per_unit()).clamp(1., 36.));
         ui.set_perspective(camera.perspective());
         ui.set_camera_fov(camera.field_of_view());
-        let map = self.session.as_ref().map(|s| &s.scene).unwrap_or_else(|| {
-            self.drag
-                .as_ref()
-                .map_or(self.doc.current(), |(_, draft)| draft)
-        });
-        if !simulation_only {
-            self.publish_preferences(ui);
-            let tabs: Vec<Entry> = self
-                .levels
-                .catalog
-                .names()
-                .iter()
-                .enumerate()
-                .map(|(i, name)| {
-                    let dirty = if self.levels.index == i {
-                        self.doc.dirty()
-                    } else {
-                        self.levels.parked.get(&i).is_some_and(|p| p.doc.dirty())
-                    };
-                    Entry {
-                        slot: i as i64,
-                        key: i as i64,
-                        chosen: self.levels.index == i,
-                        label: format!(
-                            "{}{}{}",
-                            if self.levels.catalog.entry() == i {
-                                "★ "
-                            } else {
-                                ""
-                            },
-                            name.chars().take(12).collect::<String>(),
-                            if dirty { " •" } else { "" }
-                        ),
-                    }
-                })
-                .collect();
-            if ui.get_tabs() != tabs {
-                ui.set_tabs(tabs);
-            }
-            ui.set_file_name(
-                self.file
-                    .path()
-                    .file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .chars()
-                    .take(18)
-                    .collect(),
-            );
-            ui.set_catalog(self.catalog);
-            self.script_controls(ui);
-            ui.set_native_project(!self.levels.catalog.modules().is_empty());
-            let links = map.scene.prefab_sources().count();
-            ui.set_watching(self.watch.is_some() || links > 0);
-            ui.set_linked_sources(links as i64);
-            ui.set_prefab_conflict(self.prefab_sync.conflict_text(self.file.path()));
-            ui.set_live(self.session.as_ref().is_some_and(|s| s.live));
-            if self.catalog {
-                self.inspector
-                    .catalog(ui, map, self.selected, &mut self.result_page);
-            }
-        }
-        let (w, h, scale) = dimensions(map);
-        if !simulation_only {
-            let rows = map.hierarchy();
-            let lookup: BTreeMap<_, _> = map.objects.iter().map(|o| (o.id, o)).collect();
-            self.selected_set.retain(|id| lookup.contains_key(id));
-            if self.session.is_none() {
-                self.work.hidden.retain(|id| lookup.contains_key(id));
-            }
-            ui.set_hidden_count(if self.session.is_none() {
-                self.layer_tools.hidden.len() as i64
-            } else {
-                0
-            });
-            ui.set_multi(self.multiple);
-            ui.set_selected_count(self.selected_set.len() as i64);
-            ui.set_focus_id(self.selected.map(i64::from).unwrap_or(-1));
-            let branches: Vec<_> = rows
-                .iter()
-                .filter(|(id, _)| self.in_scope(*id))
-                .map(|&(id, _)| crate::studio_ui::Branch {
-                    flavor: map.scene.components(id).map_or(0, |c| {
-                        if c.contains_key("ParticleEffect") {
-                            1
-                        } else if c.contains_key("XRack") {
-                            2
-                        } else if c.contains_key("Animator") {
-                            3
-                        } else if c.contains_key("MaterialGraph")
-                            || c.contains_key("MaterialInstance")
-                        {
-                            4
-                        } else if c.contains_key("Collider") {
-                            5
-                        } else {
-                            0
-                        }
-                    }),
-                    key: i64::from(id),
-                    parent: map
-                        .scene
-                        .parent_id(id)
-                        .filter(|p| self.in_scope(*p))
-                        .map(i64::from)
-                        .unwrap_or(-1),
-                    label: format!("#{}  {}", id, map.label(id).unwrap_or(&lookup[&id].kind)),
-                    hidden: self.session.is_none() && self.layer_tools.hidden.contains(&id),
-                    chosen: self.selected == Some(id) || self.selected_set.contains(&id),
-                })
-                .collect();
-            // Selection changes invalidate just the affected rows. Preserve
-            // expansion and scroll state across unrelated component edits.
-            while self.tree_model.len() > branches.len() {
-                self.tree_model.remove(self.tree_model.len() - 1);
-            }
-            for (i, row) in branches.into_iter().enumerate() {
-                match self.tree_model.row(i) {
-                    Some(old) if old == row => {}
-                    Some(old) if old.key == row.key => {
-                        self.tree_model.set_row(i, row);
-                    }
-                    Some(_) => {
-                        self.tree_model.remove(i);
-                        self.tree_model.insert(i, row);
-                    }
-                    None => self.tree_model.push(row),
-                }
-            }
-            #[cfg(feature = "studio_live")]
-            if ui.get_tree() != self.tree_model.snapshot() {
-                ui.set_tree(self.tree_model.snapshot());
-            }
-
-            self.draw_content(ui, map);
-            let asset_query = ui.get_asset_query().to_lowercase();
-            ui.set_library(
-                self.palette
-                    .iter()
-                    .chain(map.scene.prefabs().iter().map(|p| &p.name))
-                    .enumerate()
-                    .filter(|(_, k)| k.to_lowercase().contains(&asset_query))
-                    .enumerate()
-                    .map(|(slot, (index, k))| Entry {
-                        key: index as i64,
-                        slot: slot as i64,
-                        label: format!(
-                            "{}   {k}",
-                            if index >= self.palette.len() {
-                                "◆"
-                            } else if self.assets.contains_key(k) {
-                                "◈"
-                            } else {
-                                "◇"
-                            }
-                        ),
-                        chosen: self.brush == Some(index),
-                    })
-                    .collect(),
-            );
-            if self.preview
-                || self.session.is_some()
-                || self.peer.is_some()
-                || ui.get_mirror_layout()
-            {
-                ui.set_tile_edit(false);
-            }
-            self.sync_art_selection(ui);
-            if !self.preview {
-                super::landscape::draw_tiles(ui, map, &mut self.board);
-                let result = self
-                    .board
-                    .stage(map, &self.images)
-                    .and_then(|sheet| Ok((sheet, self.board.layers(map, &self.images)?)));
-                match result {
-                    Ok((sheet, layers)) => {
-                        if let Some(layers) = layers {
-                            let (lower, upper) = project_layers(layers);
-                            ui.set_under_art(lower);
-                            ui.set_over_art(upper);
-                        }
-                        ui.bind_model_floor_cells(self.board.tiles());
-                        ui.set_has_sheet(sheet.is_some());
-                        ui.set_has_art(
-                            sheet.is_some()
-                                || !map.scene.tile_layers.is_empty()
-                                || crate::board::has_platforms(map)
-                                || crate::board::platform_fallback(map)
-                                || crate::board::has_sprites(map),
-                        );
-                        ui.set_floor_sheet(project_sheet(sheet.unwrap_or_default()));
-                    }
-                    Err(e) => {
-                        ui.set_has_art(false);
-                        ui.set_failed(true);
-                        ui.set_notice(e.to_string());
-                    }
-                }
-            } else {
-                ui.set_has_art(false);
-            }
-            if !ui.get_has_art() {
-                ui.set_has_sheet(false);
-                #[cfg(not(feature = "studio_live"))]
-                if let Err(e) = self.stamps.update(vec![], vec![]) {
-                    ui.set_failed(true);
-                    ui.set_notice(e);
-                }
-                #[cfg(feature = "studio_live")]
-                if !ui.get_stamps().is_empty() {
-                    ui.set_stamps(vec![]);
-                }
-                ui.set_floor_sheet(Default::default());
-                if !ui.model_floor_cells().is_empty() {
-                    ui.set_floor_cells(vec![]);
-                }
-            }
-            ui.set_span_x(w / scale);
-            ui.set_span_z(h / scale);
-            ui.set_properties(self.properties);
-            ui.set_tool(self.tool.into());
-            ui.set_colliders(self.colliders);
-            ui.set_districts(self.districts);
-            ui.set_connecting(self.road_start.is_some());
-            let (cells, roads) = if self.districts && !self.preview && self.session.is_none() {
-                district::overlay(map)
-            } else {
-                Default::default()
-            };
-            ui.set_cell_lines(cells);
-            ui.set_lane_lines(roads);
-        }
+        let (w, h) = self.publish_document(ui, simulation_only);
+        let map = displayed_map(
+            self.session.as_ref(),
+            self.drag.as_ref(),
+            self.doc.current(),
+        );
         self.draw_transform(ui, map);
         ui.set_indirect_mode(match map.scene.indirect_light {
             xrack_game::authoring::IndirectLighting::Off => 0,
@@ -404,7 +195,10 @@ impl Editor {
             );
         }
         if self.properties {
-            if !simulation_only || self.session.as_ref().is_some_and(|s| s.live) {
+            if !simulation_only
+                || motion_selection_changed
+                || self.session.as_ref().is_some_and(|s| s.live)
+            {
                 let targets = self.selected.map(|id| self.targets(id)).unwrap_or_default();
                 self.inspector
                     .show(ui, map, self.selected, &targets, self.session.as_ref());
@@ -1152,5 +946,242 @@ impl Editor {
         if !effects.is_empty() || !ui.get_effects().is_empty() {
             ui.set_effects(effects);
         }
+    }
+
+    /// Simulation frames can reuse the existing outliner, palette and board layers.
+    fn publish_document(&mut self, ui: &mut Studio, simulation_only: bool) -> (f64, f64) {
+        let map = displayed_map(
+            self.session.as_ref(),
+            self.drag.as_ref(),
+            self.doc.current(),
+        );
+        if !simulation_only {
+            self.publish_preferences(ui);
+            let tabs: Vec<Entry> = self
+                .levels
+                .catalog
+                .names()
+                .iter()
+                .enumerate()
+                .map(|(i, name)| {
+                    let dirty = if self.levels.index == i {
+                        self.doc.dirty()
+                    } else {
+                        self.levels.parked.get(&i).is_some_and(|p| p.doc.dirty())
+                    };
+                    Entry {
+                        slot: i as i64,
+                        key: i as i64,
+                        chosen: self.levels.index == i,
+                        label: format!(
+                            "{}{}{}",
+                            if self.levels.catalog.entry() == i {
+                                "★ "
+                            } else {
+                                ""
+                            },
+                            name.chars().take(12).collect::<String>(),
+                            if dirty { " •" } else { "" }
+                        ),
+                    }
+                })
+                .collect();
+            if ui.get_tabs() != tabs {
+                ui.set_tabs(tabs);
+            }
+            ui.set_file_name(
+                self.file
+                    .path()
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .chars()
+                    .take(18)
+                    .collect(),
+            );
+            ui.set_catalog(self.catalog);
+            self.script_controls(ui);
+            ui.set_native_project(!self.levels.catalog.modules().is_empty());
+            let links = map.scene.prefab_sources().count();
+            ui.set_watching(self.watch.is_some() || links > 0);
+            ui.set_linked_sources(links as i64);
+            ui.set_prefab_conflict(self.prefab_sync.conflict_text(self.file.path()));
+            ui.set_live(self.session.as_ref().is_some_and(|s| s.live));
+            if self.catalog {
+                self.inspector
+                    .catalog(ui, map, self.selected, &mut self.result_page);
+            }
+        }
+        let (w, h, scale) = dimensions(map);
+        if !simulation_only {
+            let rows = map.hierarchy();
+            let lookup: BTreeMap<_, _> = map.objects.iter().map(|o| (o.id, o)).collect();
+            self.selected_set.retain(|id| lookup.contains_key(id));
+            if self.session.is_none() {
+                self.work.hidden.retain(|id| lookup.contains_key(id));
+            }
+            ui.set_hidden_count(if self.session.is_none() {
+                self.layer_tools.hidden.len() as i64
+            } else {
+                0
+            });
+            ui.set_multi(self.multiple);
+            ui.set_selected_count(self.selected_set.len() as i64);
+            ui.set_focus_id(self.selected.map(i64::from).unwrap_or(-1));
+            let branches: Vec<_> = rows
+                .iter()
+                .filter(|(id, _)| self.in_scope(*id))
+                .map(|&(id, _)| crate::studio_ui::Branch {
+                    flavor: map.scene.components(id).map_or(0, |c| {
+                        if c.contains_key("ParticleEffect") {
+                            1
+                        } else if c.contains_key("XRack") {
+                            2
+                        } else if c.contains_key("Animator") {
+                            3
+                        } else if c.contains_key("MaterialGraph")
+                            || c.contains_key("MaterialInstance")
+                        {
+                            4
+                        } else if c.contains_key("Collider") {
+                            5
+                        } else {
+                            0
+                        }
+                    }),
+                    key: i64::from(id),
+                    parent: map
+                        .scene
+                        .parent_id(id)
+                        .filter(|p| self.in_scope(*p))
+                        .map(i64::from)
+                        .unwrap_or(-1),
+                    label: format!("#{}  {}", id, map.label(id).unwrap_or(&lookup[&id].kind)),
+                    hidden: self.session.is_none() && self.layer_tools.hidden.contains(&id),
+                    chosen: self.selected == Some(id) || self.selected_set.contains(&id),
+                })
+                .collect();
+            // Selection changes invalidate just the affected rows. Preserve
+            // expansion and scroll state across unrelated component edits.
+            while self.tree_model.len() > branches.len() {
+                self.tree_model.remove(self.tree_model.len() - 1);
+            }
+            for (i, row) in branches.into_iter().enumerate() {
+                match self.tree_model.row(i) {
+                    Some(old) if old == row => {}
+                    Some(old) if old.key == row.key => {
+                        self.tree_model.set_row(i, row);
+                    }
+                    Some(_) => {
+                        self.tree_model.remove(i);
+                        self.tree_model.insert(i, row);
+                    }
+                    None => self.tree_model.push(row),
+                }
+            }
+            #[cfg(feature = "studio_live")]
+            if ui.get_tree() != self.tree_model.snapshot() {
+                ui.set_tree(self.tree_model.snapshot());
+            }
+
+            self.draw_content(ui, map);
+            let asset_query = ui.get_asset_query().to_lowercase();
+            ui.set_library(
+                self.palette
+                    .iter()
+                    .chain(map.scene.prefabs().iter().map(|p| &p.name))
+                    .enumerate()
+                    .filter(|(_, k)| k.to_lowercase().contains(&asset_query))
+                    .enumerate()
+                    .map(|(slot, (index, k))| Entry {
+                        key: index as i64,
+                        slot: slot as i64,
+                        label: format!(
+                            "{}   {k}",
+                            if index >= self.palette.len() {
+                                "◆"
+                            } else if self.assets.contains_key(k) {
+                                "◈"
+                            } else {
+                                "◇"
+                            }
+                        ),
+                        chosen: self.brush == Some(index),
+                    })
+                    .collect(),
+            );
+            if self.preview
+                || self.session.is_some()
+                || self.peer.is_some()
+                || ui.get_mirror_layout()
+            {
+                ui.set_tile_edit(false);
+            }
+            self.sync_art_selection(ui);
+            if !self.preview {
+                super::landscape::draw_tiles(ui, map, &mut self.board);
+                let result = self
+                    .board
+                    .stage(map, &self.images)
+                    .and_then(|sheet| Ok((sheet, self.board.layers(map, &self.images)?)));
+                match result {
+                    Ok((sheet, layers)) => {
+                        if let Some(layers) = layers {
+                            let (lower, upper) = project_layers(layers);
+                            ui.set_under_art(lower);
+                            ui.set_over_art(upper);
+                        }
+                        ui.bind_model_floor_cells(self.board.tiles());
+                        ui.set_has_sheet(sheet.is_some());
+                        ui.set_has_art(
+                            sheet.is_some()
+                                || !map.scene.tile_layers.is_empty()
+                                || crate::board::has_platforms(map)
+                                || crate::board::platform_fallback(map)
+                                || crate::board::has_sprites(map),
+                        );
+                        ui.set_floor_sheet(project_sheet(sheet.unwrap_or_default()));
+                    }
+                    Err(e) => {
+                        ui.set_has_art(false);
+                        ui.set_failed(true);
+                        ui.set_notice(e.to_string());
+                    }
+                }
+            } else {
+                ui.set_has_art(false);
+            }
+            if !ui.get_has_art() {
+                ui.set_has_sheet(false);
+                #[cfg(not(feature = "studio_live"))]
+                if let Err(e) = self.stamps.update(vec![], vec![]) {
+                    ui.set_failed(true);
+                    ui.set_notice(e);
+                }
+                #[cfg(feature = "studio_live")]
+                if !ui.get_stamps().is_empty() {
+                    ui.set_stamps(vec![]);
+                }
+                ui.set_floor_sheet(Default::default());
+                if !ui.model_floor_cells().is_empty() {
+                    ui.set_floor_cells(vec![]);
+                }
+            }
+            ui.set_span_x(w / scale);
+            ui.set_span_z(h / scale);
+            ui.set_properties(self.properties);
+            ui.set_tool(self.tool.into());
+            ui.set_colliders(self.colliders);
+            ui.set_districts(self.districts);
+            ui.set_connecting(self.road_start.is_some());
+            let (cells, roads) = if self.districts && !self.preview && self.session.is_none() {
+                district::overlay(map)
+            } else {
+                Default::default()
+            };
+            ui.set_cell_lines(cells);
+            ui.set_lane_lines(roads);
+        }
+        (w, h)
     }
 }

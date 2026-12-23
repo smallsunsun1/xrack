@@ -1,4 +1,7 @@
 pub fn locked(name: &str, path: &str) -> bool {
+    if name == "Groups" && path.starts_with("pending") {
+        return true;
+    }
     if matches!(name, "MotionSource" | "RootMotion" | "MotionMatching") {
         return true;
     }

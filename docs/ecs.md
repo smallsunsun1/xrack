@@ -195,7 +195,7 @@ fn main() -> Result<(), EditError> {
 }
 ```
 
-`Registry::properties` describes the top-level schema. Iterate `Inspection::iter` to obtain each concrete path, its metadata and the current text. A fixed array has a fixed number of indexed elements. A vector has a `.len` row followed by indexed children. It can hold up to 64 elements and supports insert, remove and move. A read-only ancestor locks the full subtree. `AssetRef` stores a logical key, with an empty key representing no override. Resolve it against the host asset database.
+`Registry::properties` describes the top-level schema. Iterate `Inspection::iter` to obtain each concrete path, its metadata and the current text. A fixed array has a fixed number of indexed elements. A vector has a `.len` row followed by indexed children. By default it holds up to 64 elements and supports insert, remove and move. Use `#[inspect(max_items = 256)]` on a vector field to set its own capacity. The length row, loading, resizing and insertion share this bound. Each nested vector keeps its own limit. Scalar bounds such as `max` do not apply to a list. A read-only ancestor locks the full subtree. `AssetRef` stores a logical key, with an empty key representing no override. Resolve it against the host asset database.
 
 Use `edit_fields` for a document and `patch` for an existing live component. Edits are evaluated in order on a temporary value. The first error aborts the entire batch. `apply` constructs replacement components from their defaults. `capture_checked` validates captured data through the registered decoders before returning it. Use it when gameplay can change members directly.
 

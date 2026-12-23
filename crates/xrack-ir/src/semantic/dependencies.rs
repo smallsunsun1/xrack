@@ -315,6 +315,380 @@ fn geometry_safe_binding(kind: Option<ItemKind>, property: &str, fixed_label: bo
         || property == "text" && fixed_label
 }
 
+fn dependencies(e: &ir::Expr, path: &impl Fn(&str, &str) -> String, out: &mut Vec<String>) {
+    if e.op == "viewport_read" && scroll_view_bar_metric("ScrollView", &e.value) {
+        if let Some(owner) = &e.owner {
+            out.push(format!("@geometry:{}", path(owner, &e.value)));
+        }
+        return;
+    }
+    // The host publishes these values, so they are inputs to the graph.
+    if matches!(
+        e.op.as_str(),
+        "focus_read"
+            | "game_clock_read"
+            | "area_2d_read"
+            | "trigger_3d_read"
+            | "combo_popup_read"
+            | "button_pressed"
+            | "text_selection_read"
+            | "text_command_available"
+            | "image_playback_read"
+            | "scale_rotate_read"
+            | "swipe_read"
+            | "hover_read"
+            | "touch_area_read"
+            | "split_resizing"
+            | "flick_motion_read"
+    ) || e.op == "viewport_read" && !matches!(e.value.as_str(), "content-x" | "content-y")
+    {
+        return;
+    }
+    if let Some(owner) = &e.owner {
+        if e.op == "combo_state_read" {
+            let input = match e.value.as_str() {
+                "count" => "model",
+                "current-value" => "@combo-value",
+                "edit-text" => "@combo-draft",
+                _ => "@combo-selection",
+            };
+            out.push(path(owner, input));
+            return;
+        }
+        if e.op == "range_position_read" {
+            out.push(path(owner, "@range-position"));
+            if e.value.contains("visual") {
+                out.push(path(owner, "@range-direction"));
+            }
+            return;
+        }
+        if e.op == "toggle_state_read" {
+            out.extend(["checked", "check-state"].map(|name| path(owner, name)));
+            return;
+        }
+        if matches!(e.op.as_str(), "text_accepts" | "text_validity") {
+            out.extend(
+                builtins::TEXT_SUBMISSION_INPUTS
+                    .iter()
+                    .map(|name| path(owner, name)),
+            );
+            out.extend(["editable", "@combo-draft"].map(|name| path(owner, name)));
+            return;
+        }
+        if matches!(
+            e.op.as_str(),
+            "list_selection_read"
+                | "list_row_selected"
+                | "tree_selection_keys"
+                | "list_selection_keys"
+        ) || e.op == "tree_query"
+            && matches!(e.value.as_str(), "is-row-selected" | "is-key-selected")
+            || e.op == "table_selection_read"
+                && matches!(
+                    e.value.as_str(),
+                    "selection-count" | "has-selection" | "selection-active" | "selection-dragging"
+                )
+        {
+            out.extend(
+                [
+                    "@view-rows",
+                    "current-index",
+                    "current-key",
+                    "current-row",
+                    "multi-select",
+                    "selection-target",
+                ]
+                .map(|name| path(owner, name)),
+            );
+            for argument in &e.args {
+                dependencies(argument, path, out);
+            }
+            return;
+        }
+        if e.op == "scroll_control_read" && e.value == "position" {
+            out.push(path(owner, "size"));
+        }
+        let name = if e.op == "tree_query" {
+            "@tree"
+        } else if e.op == "view_count" && e.value == "source-row-count" {
+            "@view-source"
+        } else if matches!(e.op.as_str(), "view_count" | "view_index") {
+            "@view-rows"
+        } else if e.op == "stack_read" {
+            "@stack"
+        } else if e.op == "radio_checked" {
+            "checked"
+        } else if e.op == "navigation_active" {
+            "@navigation-active"
+        } else if e.op == "navigation_index" {
+            "@navigation-choice"
+        } else if e.op == "navigation_count" {
+            "@navigation-count"
+        } else {
+            &e.value
+        };
+        let target = path(owner, name);
+        out.push(
+            if matches!(e.op.as_str(), "geometry_read" | "spatial_pose_query")
+                || e.op == "scene_view_query" && e.value != "render-stats"
+                || e.op == "scroll_control_read"
+                    && (e.ty == Type::Bool || e.value.starts_with("visual-"))
+            {
+                format!("@geometry:{target}")
+            } else if e.op == "call" {
+                format!("{target}()")
+            } else {
+                target
+            },
+        );
+    }
+    for argument in &e.args {
+        dependencies(argument, path, out);
+    }
+}
+
+fn callback_dependencies(
+    callback: &ir::Callback,
+    path: &impl Fn(&str, &str) -> String,
+) -> Vec<String> {
+    let mut deps = Vec::new();
+    for statement in ir::walk_statements(&callback.body) {
+        match statement {
+            ir::Statement::If { condition, .. } => dependencies(condition, path, &mut deps),
+            ir::Statement::Jump { value: None, .. } => {}
+            ir::Statement::Jump {
+                value: Some(model), ..
+            }
+            | ir::Statement::StoreLocal { value: model, .. }
+            | ir::Statement::For { model, .. }
+            | ir::Statement::Let { value: model, .. } => {
+                dependencies(model, path, &mut deps);
+            }
+            ir::Statement::Assignment(assignment) => {
+                dependencies(&assignment.value, path, &mut deps)
+            }
+            ir::Statement::Evaluate { evaluate } => {
+                dependencies(evaluate, path, &mut deps);
+            }
+            ir::Statement::Emit { signal: call } | ir::Statement::Invoke(call) => {
+                deps.push(format!("{}()", path(&call.owner, &call.name)));
+                for arg in &call.args {
+                    dependencies(arg, path, &mut deps);
+                }
+            }
+            ir::Statement::Log { level, message, .. } => {
+                dependencies(level, path, &mut deps);
+                dependencies(message, path, &mut deps);
+            }
+            ir::Statement::Navigate(navigation) => {
+                if let Some(page) = &navigation.page {
+                    dependencies(page, path, &mut deps);
+                }
+                if let Some(argument) = &navigation.argument {
+                    dependencies(argument, path, &mut deps);
+                }
+            }
+            ir::Statement::SceneTouch(command) => {
+                for arg in command.input.operands() {
+                    dependencies(arg, path, &mut deps);
+                }
+            }
+            ir::Statement::ScrollCommand(command) => {
+                for arg in &command.args {
+                    dependencies(arg, path, &mut deps);
+                }
+            }
+            ir::Statement::PositionChild(command) => {
+                for alignment in &command.alignments {
+                    dependencies(alignment, path, &mut deps);
+                }
+            }
+            ir::Statement::SourceSelection(command) => {
+                for arg in &command.args {
+                    dependencies(arg, path, &mut deps);
+                }
+            }
+            ir::Statement::TextCommand(command) => {
+                for arg in &command.args {
+                    dependencies(arg, path, &mut deps);
+                }
+            }
+            ir::Statement::MoveColumn(command) | ir::Statement::MoveRow(command) => {
+                for position in &command.positions {
+                    dependencies(position, path, &mut deps);
+                }
+            }
+            ir::Statement::ModelEdit {
+                model, arguments, ..
+            } => {
+                dependencies(model, path, &mut deps);
+                for argument in arguments {
+                    dependencies(argument, path, &mut deps);
+                }
+            }
+            ir::Statement::MoveNavigationItem { positions, .. } => {
+                for position in positions {
+                    dependencies(position, path, &mut deps);
+                }
+            }
+            ir::Statement::SetRowHeight(command) => {
+                for argument in &command.arguments {
+                    dependencies(argument, path, &mut deps);
+                }
+            }
+            ir::Statement::TableSelectionCommand(command) => {
+                for argument in &command.args {
+                    dependencies(argument, path, &mut deps);
+                }
+            }
+            ir::Statement::TableSortCommand(command) => {
+                for argument in &command.args {
+                    dependencies(argument, path, &mut deps);
+                }
+            }
+            ir::Statement::RestoreSplit(command) => {
+                dependencies(&command.state, path, &mut deps);
+            }
+            ir::Statement::TreeCommand(command) => {
+                for argument in &command.args {
+                    dependencies(argument, path, &mut deps);
+                }
+            }
+            ir::Statement::WindowCommand(command) => {
+                if let Some(argument) = &command.argument {
+                    dependencies(argument, path, &mut deps);
+                }
+            }
+            ir::Statement::Media(command) => {
+                if let Some(position) = &command.position {
+                    dependencies(position, path, &mut deps);
+                }
+            }
+            ir::Statement::CheckGroupCommand(command) => {
+                dependencies(&command.state, path, &mut deps)
+            }
+            ir::Statement::Timer(_)
+            | ir::Statement::Popup(_)
+            | ir::Statement::NativeDialogOpen(_)
+            | ir::Statement::SecondaryWindowCommand(_)
+            | ir::Statement::FocusCommand(_)
+            | ir::Statement::ButtonClick(_)
+            | ir::Statement::ButtonToggle { .. }
+            | ir::Statement::TableHistoryCommand { .. }
+            | ir::Statement::SwipeCancel { .. }
+            | ir::Statement::CancelFlick { .. }
+            | ir::Statement::ReturnToBounds { .. }
+            | ir::Statement::WindowClose { .. } => {}
+        }
+    }
+    if let Some(result) = &callback.result {
+        dependencies(result, path, &mut deps);
+    }
+
+    deps
+}
+
+type SelectionControls<'a> = BTreeMap<&'a str, (Span, Vec<(&'a str, Span)>)>;
+
+fn selection_dependencies(
+    controls: SelectionControls<'_>,
+    kinds: &BTreeMap<&str, ItemKind>,
+    state_inputs: &BTreeMap<(&str, &str), Vec<String>>,
+    path: &impl Fn(&str, &str) -> String,
+    edges: &mut Dependencies,
+) {
+    for (group, (group_span, options)) in controls {
+        let kind = kinds[group];
+        let navigation = kind.is_navigation_group();
+        let choice = if navigation {
+            "@navigation-choice"
+        } else {
+            "@radio-selected"
+        };
+        let selection = path(group, choice);
+        let value = path(group, "current-value");
+        let by_value = edges.contains_key(&value);
+        let mut inputs = if by_value {
+            vec![value]
+        } else {
+            vec![path(group, "current-index")]
+        };
+        if navigation {
+            edges.insert(
+                path(group, "@navigation-count"),
+                (
+                    group_span,
+                    options
+                        .iter()
+                        .map(|(option, _)| path(option, "@model"))
+                        .collect(),
+                ),
+            );
+        }
+        if kind == ItemKind::RadioGroup || navigation {
+            if kind == ItemKind::SwipeView {
+                inputs.push(path(group, "visible"));
+                inputs.extend(
+                    state_inputs
+                        .get(&(group, "visible"))
+                        .into_iter()
+                        .flatten()
+                        .cloned(),
+                );
+            }
+            for (option, span) in options {
+                let flags: &[_] = if kind == ItemKind::StackLayout {
+                    &["@model"]
+                } else {
+                    &["@model", "@visible", "visible", "enabled"]
+                };
+                for &flag in flags {
+                    inputs.push(path(option, flag));
+                    inputs.extend(
+                        state_inputs
+                            .get(&(option, flag))
+                            .into_iter()
+                            .flatten()
+                            .cloned(),
+                    );
+                }
+                if by_value {
+                    let key = path(option, "value");
+                    if edges.contains_key(&key) {
+                        inputs.push(key);
+                    } else {
+                        inputs.push(path(option, "text"));
+                        inputs.extend(
+                            state_inputs
+                                .get(&(option, "text"))
+                                .into_iter()
+                                .flatten()
+                                .cloned(),
+                        );
+                    }
+                }
+                edges.insert(
+                    path(
+                        option,
+                        if navigation {
+                            "@navigation-active"
+                        } else {
+                            "checked"
+                        },
+                    ),
+                    (span, vec![selection.clone()]),
+                );
+            }
+        } else {
+            inputs.extend(["current-key", "@view-rows"].map(|name| path(group, name)));
+            for (option, span) in options {
+                edges.insert(path(option, "checked"), (span, vec![selection.clone()]));
+            }
+        }
+        edges.insert(selection, (group_span, inputs));
+    }
+}
+
 fn collect_bindings(
     members: &[LoweredMember],
     definitions: &BTreeMap<&str, &[LoweredMember]>,
@@ -360,148 +734,13 @@ fn collect_bindings(
             && !(property == "progress" && layout_progress.contains(owner))
     };
 
-    fn dependencies(e: &ir::Expr, path: &impl Fn(&str, &str) -> String, out: &mut Vec<String>) {
-        if e.op == "viewport_read" && scroll_view_bar_metric("ScrollView", &e.value) {
-            if let Some(owner) = &e.owner {
-                out.push(format!("@geometry:{}", path(owner, &e.value)));
-            }
-            return;
-        }
-        // The host publishes these values, so they are inputs to the graph.
-        if matches!(
-            e.op.as_str(),
-            "focus_read"
-                | "game_clock_read"
-                | "area_2d_read"
-                | "trigger_3d_read"
-                | "combo_popup_read"
-                | "button_pressed"
-                | "text_selection_read"
-                | "text_command_available"
-                | "image_playback_read"
-                | "scale_rotate_read"
-                | "swipe_read"
-                | "hover_read"
-                | "touch_area_read"
-                | "split_resizing"
-                | "flick_motion_read"
-        ) || e.op == "viewport_read" && !matches!(e.value.as_str(), "content-x" | "content-y")
-        {
-            return;
-        }
-        if let Some(owner) = &e.owner {
-            if e.op == "combo_state_read" {
-                let input = match e.value.as_str() {
-                    "count" => "model",
-                    "current-value" => "@combo-value",
-                    "edit-text" => "@combo-draft",
-                    _ => "@combo-selection",
-                };
-                out.push(path(owner, input));
-                return;
-            }
-            if e.op == "range_position_read" {
-                out.push(path(owner, "@range-position"));
-                if e.value.contains("visual") {
-                    out.push(path(owner, "@range-direction"));
-                }
-                return;
-            }
-            if e.op == "toggle_state_read" {
-                out.extend(["checked", "check-state"].map(|name| path(owner, name)));
-                return;
-            }
-            if matches!(e.op.as_str(), "text_accepts" | "text_validity") {
-                out.extend(
-                    builtins::TEXT_SUBMISSION_INPUTS
-                        .iter()
-                        .map(|name| path(owner, name)),
-                );
-                out.extend(["editable", "@combo-draft"].map(|name| path(owner, name)));
-                return;
-            }
-            if matches!(
-                e.op.as_str(),
-                "list_selection_read"
-                    | "list_row_selected"
-                    | "tree_selection_keys"
-                    | "list_selection_keys"
-            ) || e.op == "tree_query"
-                && matches!(e.value.as_str(), "is-row-selected" | "is-key-selected")
-                || e.op == "table_selection_read"
-                    && matches!(
-                        e.value.as_str(),
-                        "selection-count"
-                            | "has-selection"
-                            | "selection-active"
-                            | "selection-dragging"
-                    )
-            {
-                out.extend(
-                    [
-                        "@view-rows",
-                        "current-index",
-                        "current-key",
-                        "current-row",
-                        "multi-select",
-                        "selection-target",
-                    ]
-                    .map(|name| path(owner, name)),
-                );
-                for argument in &e.args {
-                    dependencies(argument, path, out);
-                }
-                return;
-            }
-            if e.op == "scroll_control_read" && e.value == "position" {
-                out.push(path(owner, "size"));
-            }
-            let name = if e.op == "tree_query" {
-                "@tree"
-            } else if e.op == "view_count" && e.value == "source-row-count" {
-                "@view-source"
-            } else if matches!(e.op.as_str(), "view_count" | "view_index") {
-                "@view-rows"
-            } else if e.op == "stack_read" {
-                "@stack"
-            } else if e.op == "radio_checked" {
-                "checked"
-            } else if e.op == "navigation_active" {
-                "@navigation-active"
-            } else if e.op == "navigation_index" {
-                "@navigation-choice"
-            } else if e.op == "navigation_count" {
-                "@navigation-count"
-            } else {
-                &e.value
-            };
-            let target = path(owner, name);
-            out.push(
-                if matches!(e.op.as_str(), "geometry_read" | "spatial_pose_query")
-                    || e.op == "scene_view_query" && e.value != "render-stats"
-                    || e.op == "scroll_control_read"
-                        && (e.ty == Type::Bool || e.value.starts_with("visual-"))
-                {
-                    format!("@geometry:{target}")
-                } else if e.op == "call" {
-                    format!("{target}()")
-                } else {
-                    target
-                },
-            );
-        }
-        for argument in &e.args {
-            dependencies(argument, path, out);
-        }
-    }
-
     let mut owners = vec!["root"];
     let mut layout_scopes = vec![(None, inherited_overlay)];
     let mut alias_handlers = Vec::new();
     let mut action_groups = Vec::new();
     let mut non_exclusive_groups = BTreeSet::new();
     let mut radio_groups = BTreeMap::<&str, Vec<(&str, Span, Vec<&str>)>>::new();
-    let mut selection_controls = BTreeMap::<&str, (Span, Vec<(&str, Span)>)>::new();
+    let mut selection_controls = SelectionControls::new();
     let mut state_inputs = BTreeMap::<(&str, &str), Vec<String>>::new();
     let mut kinds = BTreeMap::new();
     let mut swipe_pages = BTreeMap::<&str, Vec<&str>>::new();
@@ -884,141 +1123,7 @@ fn collect_bindings(
                 checks
                     .ownership
                     .callback(endpoint, callback, prefix.is_empty(), &path);
-                let mut deps = Vec::new();
-                for statement in ir::walk_statements(&callback.body) {
-                    match statement {
-                        ir::Statement::If { condition, .. } => {
-                            dependencies(condition, &path, &mut deps)
-                        }
-                        ir::Statement::Jump { value: None, .. } => {}
-                        ir::Statement::Jump {
-                            value: Some(model), ..
-                        }
-                        | ir::Statement::StoreLocal { value: model, .. }
-                        | ir::Statement::For { model, .. }
-                        | ir::Statement::Let { value: model, .. } => {
-                            dependencies(model, &path, &mut deps);
-                        }
-                        ir::Statement::Assignment(assignment) => {
-                            dependencies(&assignment.value, &path, &mut deps)
-                        }
-                        ir::Statement::Evaluate { evaluate } => {
-                            dependencies(evaluate, &path, &mut deps);
-                        }
-                        ir::Statement::Emit { signal: call } | ir::Statement::Invoke(call) => {
-                            deps.push(format!("{}()", path(&call.owner, &call.name)));
-                            for arg in &call.args {
-                                dependencies(arg, &path, &mut deps);
-                            }
-                        }
-                        ir::Statement::Log { level, message, .. } => {
-                            dependencies(level, &path, &mut deps);
-                            dependencies(message, &path, &mut deps);
-                        }
-                        ir::Statement::Navigate(navigation) => {
-                            if let Some(page) = &navigation.page {
-                                dependencies(page, &path, &mut deps);
-                            }
-                            if let Some(argument) = &navigation.argument {
-                                dependencies(argument, &path, &mut deps);
-                            }
-                        }
-                        ir::Statement::SceneTouch(command) => {
-                            for arg in command.input.operands() {
-                                dependencies(arg, &path, &mut deps);
-                            }
-                        }
-                        ir::Statement::ScrollCommand(command) => {
-                            for arg in &command.args {
-                                dependencies(arg, &path, &mut deps);
-                            }
-                        }
-                        ir::Statement::PositionChild(command) => {
-                            for alignment in &command.alignments {
-                                dependencies(alignment, &path, &mut deps);
-                            }
-                        }
-                        ir::Statement::SourceSelection(command) => {
-                            for arg in &command.args {
-                                dependencies(arg, &path, &mut deps);
-                            }
-                        }
-                        ir::Statement::TextCommand(command) => {
-                            for arg in &command.args {
-                                dependencies(arg, &path, &mut deps);
-                            }
-                        }
-                        ir::Statement::MoveColumn(command) | ir::Statement::MoveRow(command) => {
-                            for position in &command.positions {
-                                dependencies(position, &path, &mut deps);
-                            }
-                        }
-                        ir::Statement::ModelEdit {
-                            model, arguments, ..
-                        } => {
-                            dependencies(model, &path, &mut deps);
-                            for argument in arguments {
-                                dependencies(argument, &path, &mut deps);
-                            }
-                        }
-                        ir::Statement::MoveNavigationItem { positions, .. } => {
-                            for position in positions {
-                                dependencies(position, &path, &mut deps);
-                            }
-                        }
-                        ir::Statement::SetRowHeight(command) => {
-                            for argument in &command.arguments {
-                                dependencies(argument, &path, &mut deps);
-                            }
-                        }
-                        ir::Statement::TableSelectionCommand(command) => {
-                            for argument in &command.args {
-                                dependencies(argument, &path, &mut deps);
-                            }
-                        }
-                        ir::Statement::TableSortCommand(command) => {
-                            for argument in &command.args {
-                                dependencies(argument, &path, &mut deps);
-                            }
-                        }
-                        ir::Statement::RestoreSplit(command) => {
-                            dependencies(&command.state, &path, &mut deps);
-                        }
-                        ir::Statement::TreeCommand(command) => {
-                            for argument in &command.args {
-                                dependencies(argument, &path, &mut deps);
-                            }
-                        }
-                        ir::Statement::WindowCommand(command) => {
-                            if let Some(argument) = &command.argument {
-                                dependencies(argument, &path, &mut deps);
-                            }
-                        }
-                        ir::Statement::Media(command) => {
-                            if let Some(position) = &command.position {
-                                dependencies(position, &path, &mut deps);
-                            }
-                        }
-                        ir::Statement::CheckGroupCommand(command) => {
-                            dependencies(&command.state, &path, &mut deps)
-                        }
-                        ir::Statement::Timer(_)
-                        | ir::Statement::Popup(_)
-                        | ir::Statement::NativeDialogOpen(_)
-                        | ir::Statement::SecondaryWindowCommand(_)
-                        | ir::Statement::FocusCommand(_)
-                        | ir::Statement::ButtonClick(_)
-                        | ir::Statement::ButtonToggle { .. }
-                        | ir::Statement::TableHistoryCommand { .. }
-                        | ir::Statement::SwipeCancel { .. }
-                        | ir::Statement::CancelFlick { .. }
-                        | ir::Statement::ReturnToBounds { .. }
-                        | ir::Statement::WindowClose { .. } => {}
-                    }
-                }
-                if let Some(result) = &callback.result {
-                    dependencies(result, &path, &mut deps);
-                }
+                let deps = callback_dependencies(callback, &path);
                 let owner = binding_scope(&owners);
                 let slot = format!("{}()", path(owner, &callback.name));
                 if let Some(target) = &callback.alias {
@@ -1284,96 +1389,7 @@ fn collect_bindings(
             previous = Some(candidate);
         }
     }
-    for (group, (group_span, options)) in selection_controls {
-        let kind = kinds[group];
-        let navigation = kind.is_navigation_group();
-        let choice = if navigation {
-            "@navigation-choice"
-        } else {
-            "@radio-selected"
-        };
-        let selection = path(group, choice);
-        let value = path(group, "current-value");
-        let by_value = edges.contains_key(&value);
-        let mut inputs = if by_value {
-            vec![value]
-        } else {
-            vec![path(group, "current-index")]
-        };
-        if navigation {
-            edges.insert(
-                path(group, "@navigation-count"),
-                (
-                    group_span,
-                    options
-                        .iter()
-                        .map(|(option, _)| path(option, "@model"))
-                        .collect(),
-                ),
-            );
-        }
-        if kind == ItemKind::RadioGroup || navigation {
-            if kind == ItemKind::SwipeView {
-                inputs.push(path(group, "visible"));
-                inputs.extend(
-                    state_inputs
-                        .get(&(group, "visible"))
-                        .into_iter()
-                        .flatten()
-                        .cloned(),
-                );
-            }
-            for (option, span) in options {
-                let flags: &[_] = if kind == ItemKind::StackLayout {
-                    &["@model"]
-                } else {
-                    &["@model", "@visible", "visible", "enabled"]
-                };
-                for &flag in flags {
-                    inputs.push(path(option, flag));
-                    inputs.extend(
-                        state_inputs
-                            .get(&(option, flag))
-                            .into_iter()
-                            .flatten()
-                            .cloned(),
-                    );
-                }
-                if by_value {
-                    let key = path(option, "value");
-                    if edges.contains_key(&key) {
-                        inputs.push(key);
-                    } else {
-                        inputs.push(path(option, "text"));
-                        inputs.extend(
-                            state_inputs
-                                .get(&(option, "text"))
-                                .into_iter()
-                                .flatten()
-                                .cloned(),
-                        );
-                    }
-                }
-                edges.insert(
-                    path(
-                        option,
-                        if navigation {
-                            "@navigation-active"
-                        } else {
-                            "checked"
-                        },
-                    ),
-                    (span, vec![selection.clone()]),
-                );
-            }
-        } else {
-            inputs.extend(["current-key", "@view-rows"].map(|name| path(group, name)));
-            for (option, span) in options {
-                edges.insert(path(option, "checked"), (span, vec![selection.clone()]));
-            }
-        }
-        edges.insert(selection, (group_span, inputs));
-    }
+    selection_dependencies(selection_controls, &kinds, &state_inputs, &path, edges);
     for (target, span, dependencies) in alias_handlers {
         edges
             .entry(terminal_binding(target, links))

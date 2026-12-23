@@ -679,10 +679,9 @@ static LogicalResult verifyCallbackAliasCycles(ComponentOp component, const Owne
   return success();
 }
 
-LogicalResult verification::verifyReferences(ComponentOp component,
-                                      const Components &components,
-                                      const ComboValueTypes &comboValues) {
-  Owners owners;
+static LogicalResult indexReferenceOwners(ComponentOp component,
+                                          const Components &components,
+                                          Owners &owners) {
   owners.try_emplace("root", component.getOperation());
   auto indexed = component.walk([&](Operation *op) -> WalkResult {
     if (auto instance = dyn_cast<InstanceOp>(op)) {
@@ -712,8 +711,11 @@ LogicalResult verification::verifyReferences(ComponentOp component,
   }
   for (const auto &key : globalKeys)
     owners.try_emplace(key, components.lookup(llvm::StringRef(key).drop_front(9)));
+  return success();
+}
 
-  for (auto &entry : owners) {
+static LogicalResult verifyOwnerMembers(const Owners &owners) {
+  for (const auto &entry : owners) {
     llvm::StringMap<PropertyOp> properties;
     for (auto property :
          entry.getValue()->getRegion(0).front().getOps<PropertyOp>()) {
@@ -736,6 +738,41 @@ LogicalResult verification::verifyReferences(ComponentOp component,
         return callback.emitOpError("duplicate or conflicting callback ") << callback.getName();
     }
   }
+  return success();
+}
+
+using CheckGroupLinks = llvm::StringMap<llvm::SmallVector<llvm::StringRef>>;
+
+static LogicalResult verifyCheckGroupCycles(ComponentOp component,
+                                            const CheckGroupLinks &checkGroupLinks) {
+  llvm::StringSet<> activeGroups, checkedGroups;
+  auto acyclic = [&](auto &&self, llvm::StringRef group) -> bool {
+    if (checkedGroups.contains(group))
+      return true;
+    if (!activeGroups.insert(group).second)
+      return false;
+    auto next = checkGroupLinks.find(group);
+    if (next != checkGroupLinks.end())
+      for (auto target : next->second)
+        if (!self(self, target))
+          return false;
+    activeGroups.erase(group);
+    checkedGroups.insert(group);
+    return true;
+  };
+  for (const auto &entry : checkGroupLinks)
+    if (!acyclic(acyclic, entry.getKey()))
+      return component.emitOpError("cyclic check group links");
+  return success();
+}
+
+LogicalResult verification::verifyReferences(ComponentOp component,
+                                              const Components &components,
+                                              const ComboValueTypes &comboValues) {
+  Owners owners;
+  if (failed(indexReferenceOwners(component, components, owners)) ||
+      failed(verifyOwnerMembers(owners)))
+    return failure();
 
   auto elementOwner = [&](llvm::StringRef name) -> ElementOp {
     auto *target = owners.lookup(name);
@@ -762,7 +799,7 @@ LogicalResult verification::verifyReferences(ComponentOp component,
       return op->emitOpError("requires a statically addressed viewport");
     return success();
   };
-  llvm::StringMap<llvm::SmallVector<llvm::StringRef>> checkGroupLinks;
+  CheckGroupLinks checkGroupLinks;
   llvm::StringMap<llvm::StringSet<>> actionGroupValues;
   auto references = component.walk([&](Operation *op) -> WalkResult {
     if (failed(verifyDirectGeometryFlow(op, owners)))
@@ -1668,24 +1705,8 @@ LogicalResult verification::verifyReferences(ComponentOp component,
   });
   if (references.wasInterrupted())
     return failure();
-  llvm::StringSet<> activeGroups, checkedGroups;
-  auto acyclic = [&](auto &&self, llvm::StringRef group) -> bool {
-    if (checkedGroups.contains(group))
-      return true;
-    if (!activeGroups.insert(group).second)
-      return false;
-    auto next = checkGroupLinks.find(group);
-    if (next != checkGroupLinks.end())
-      for (auto target : next->second)
-        if (!self(self, target))
-          return false;
-    activeGroups.erase(group);
-    checkedGroups.insert(group);
-    return true;
-  };
-  for (const auto &entry : checkGroupLinks)
-    if (!acyclic(acyclic, entry.getKey()))
-      return component.emitOpError("cyclic check group links");
+  if (failed(verifyCheckGroupCycles(component, checkGroupLinks)))
+    return failure();
   if (failed(verifyCallbackAliasCycles(component, owners, components)))
     return failure();
   return verifyPropertyLinkCycles(owners);

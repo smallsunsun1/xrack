@@ -5,10 +5,13 @@ use serde_json::{Value, json};
 use std::io::{self, Write};
 use xrack_game::{
     GameSession,
-    activity::InputActions,
+    activity::{InputActions, TimerElapsed},
+    animation::{Animator, MotionPlayback, MotionResult, MotionTransition, Player},
     atlas::{Flipbook, SpriteMarker},
     audio::{SoundFinished, SoundSource},
     combat::{SkillActivation, Vitals},
+    graph::MotionGraph,
+    groups::{GroupMessage, Groups},
     map::Placement,
     navigation::{GroundTarget, SlideCollision, TopDownController},
     physics::{
@@ -97,6 +100,24 @@ fn events(session: &studio::play::Session) -> Vec<Value> {
     for e in w.current_events::<CharacterHit>() {
         events.push(json!({"event":"contact","actor":id(e.actor),"target":e.id,"normal":e.normal,"point":e.point,"impulse":e.impulse}));
     }
+    for e in w.current_events::<MotionTransition>() {
+        events.push(
+            json!({"event":"motion-entry","actor":id(e.entity),"from":e.from,"to":e.to,
+            "cause":e.cause,"guard":e.guard,"blend":e.blend,"elapsed":e.elapsed}),
+        );
+    }
+    for &event in w.current_events::<MotionResult>() {
+        events.push(match event {
+            MotionResult::Arrived{entity,target,teleported}=>json!({"event":"motion-arrived","actor":id(entity),"target":target,"teleported":teleported}),
+            MotionResult::Rejected{entity,target}=>json!({"event":"motion-rejected","actor":id(entity),"target":target}),
+        });
+    }
+    for event in w.current_events::<TimerElapsed>() {
+        events.push(json!({"event":"timer-elapsed","actor":id(event.actor),"count":event.count,"total":event.total}));
+    }
+    for event in w.current_events::<GroupMessage>() {
+        events.push(json!({"event":"group-message","actor":id(event.recipient),"sender":id(event.sender),"group":event.group,"value":event.value}));
+    }
     for e in w.current_events::<SkillActivation>() {
         events.push(json!({"event":"cast","actor":id(e.source),"target":id(e.target)}));
     }
@@ -113,13 +134,20 @@ fn actors(session: &studio::play::Session, tick: u32) -> Vec<Value> {
     let w = &session.runtime.app.world;
     let tape = session.recorded_actions();
     let mut actors = Vec::new();
-    for id in session.control_actors() {
+    let mut ids: std::collections::BTreeSet<_> = session.control_actors().into_iter().collect();
+    ids.extend(
+        w.query::<Groups>()
+            .filter_map(|(e, _)| w.get::<Placement>(e).map(|p| p.id)),
+    );
+    ids.extend(
+        w.query::<MotionPlayback>()
+            .filter_map(|(e, _)| w.get::<Placement>(e).map(|p| p.id)),
+    );
+    for id in ids {
         let Some(e) = session.entity(id) else {
             continue;
         };
-        let Some(table) = w.get::<InputActions>(e) else {
-            continue;
-        };
+
         let mut actor = json!({"id":id, "position":session.position(id)});
         // At end of playback the live controls have already been released.
         if let Some(c) = tape.as_ref().and_then(|t| t.input(id))
@@ -136,10 +164,22 @@ fn actors(session: &studio::play::Session, tick: u32) -> Vec<Value> {
                 "held":names(f.held), "pressed":names(f.pressed), "released":names(f.released),
                 "movement":[f.movement.x,f.movement.z], "look":[f.look.x,f.look.y]
             });
-        } else {
+        } else if let Some(table) = w.get::<InputActions>(e) {
             let f = table.frame();
             actor["input"] =
                 json!({"movement":[f.movement.x,f.movement.z], "look":[f.look.x,f.look.y]});
+        }
+        if let Some(g) = w.get::<Groups>(e) {
+            actor["groups"] =
+                json!({"memberships":g.names().collect::<Vec<_>>(),"pending":g.pending()});
+        }
+        if let Some(p) = w.get::<Player>(e)
+            && let Some(a) = w.get::<Animator>(e)
+        {
+            let sample = p.sample_graph(a, w.get::<MotionGraph>(e), session.clock().delta);
+            let playback = w.get::<MotionPlayback>(e);
+            actor["motion"] = json!({"state":p.node,"ticks":p.ticks,"source":sample.source,"target":sample.target,
+                "blend":sample.blend,"goal":playback.map(|m|m.target),"mode":playback.map(|m|m.mode)});
         }
         if let Some(sprite) = w.get::<Flipbook>(e) {
             actor["sprite"] =

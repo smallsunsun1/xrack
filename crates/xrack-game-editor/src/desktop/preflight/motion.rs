@@ -6,7 +6,9 @@ use serde::Serialize;
 use std::{collections::BTreeMap, io};
 use xrack_game::{
     GameSession,
-    animation::{AnimationEvent, MotionTransition, Player, Pose},
+    animation::{
+        AnimationEvent, MotionCause, MotionPlayback, MotionResult, MotionTransition, Player, Pose,
+    },
     graph::Guard,
     map::{Placement, WorldMap},
 };
@@ -25,7 +27,7 @@ fn members(map: &WorldMap) -> impl Iterator<Item = &Placement> {
     map.objects.iter().filter(|p| {
         map.scene
             .components(p.id)
-            .is_some_and(|c| c.contains_key("MotionSource"))
+            .is_some_and(|c| c.contains_key("MotionSource") || c.contains_key("MotionPlayback"))
     })
 }
 
@@ -44,7 +46,10 @@ enum Event {
     State(Pose, Pose),
     Cue(Pose),
     Step,
-    Transition(u32, u32, Pose, Option<Guard>, u32, u32),
+    Transition(u32, u32, Pose, Option<Guard>, u32, u32, MotionCause),
+    Arrived(u32, bool),
+    Rejected(u32),
+    Group(Option<u32>, String, i64),
 }
 
 impl Trial {
@@ -98,13 +103,41 @@ impl Trial {
         for e in world.current_events::<MotionTransition>() {
             push(
                 e.entity,
-                Event::Transition(e.from, e.to, e.requested, e.guard, e.elapsed, e.blend),
+                Event::Transition(
+                    e.from,
+                    e.to,
+                    e.requested,
+                    e.guard,
+                    e.elapsed,
+                    e.blend,
+                    e.cause,
+                ),
+            );
+        }
+        for &result in world.current_events::<MotionResult>() {
+            match result {
+                MotionResult::Arrived {
+                    entity,
+                    target,
+                    teleported,
+                } => push(entity, Event::Arrived(target, teleported)),
+                MotionResult::Rejected { entity, target } => push(entity, Event::Rejected(target)),
+            }
+        }
+        for message in world.current_events::<xrack_game::groups::GroupMessage>() {
+            let origin = world.get::<Placement>(message.sender).map(|p| p.id);
+            push(
+                message.recipient,
+                Event::Group(origin, message.group.clone(), message.value),
             );
         }
         events
     }
 
-    fn pose(&mut self, id: u32) -> io::Result<Option<(Player, MeshAnimationBlend)>> {
+    fn pose(
+        &mut self,
+        id: u32,
+    ) -> io::Result<Option<(Player, MeshAnimationBlend, Option<MotionPlayback>)>> {
         let Some(entity) = self.session.entity(id) else {
             return Ok(None);
         };
@@ -120,7 +153,16 @@ impl Trial {
                 .ok_or_else(|| invalid("Missing linked animation sample"))?;
         let blend =
             motion::constraints::mesh_blend(&sample.sample, sample.mix.as_ref(), &sample.layers);
-        Ok(Some((state.clone(), blend)))
+        Ok(Some((
+            state.clone(),
+            blend,
+            self.session
+                .runtime
+                .app
+                .world
+                .get::<MotionPlayback>(entity)
+                .copied(),
+        )))
     }
 }
 
@@ -139,7 +181,7 @@ pub(super) fn compare(
     let ids = a.models.keys().copied().collect::<Vec<_>>();
     let mut report = Comparison {
         actors: ids.len(),
-        steps: ticks.min(120),
+        steps: ticks,
         ..Default::default()
     };
     for tick in 1..=report.steps {
@@ -160,7 +202,7 @@ pub(super) fn compare(
             if left != right {
                 return Err(error());
             }
-            let Some((_, blend)) = left else { continue };
+            let Some((_, blend, _)) = left else { continue };
             report.poses += 1;
             match (motion::rig(&a.models[&id]), motion::rig(&b.models[&id])) {
                 (None, None) => {}

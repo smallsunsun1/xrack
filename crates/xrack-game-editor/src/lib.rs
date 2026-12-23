@@ -28,6 +28,13 @@ pub mod motion;
 pub mod nodes;
 pub mod play;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod state_channel;
+#[cfg(not(target_arch = "wasm32"))]
+pub use state_channel::{
+    StateAccess, StateClient, StateConfig, StateReply, StateServer, StateStatus, StateTiming,
+    StateTraffic,
+};
+#[cfg(not(target_arch = "wasm32"))]
 pub mod plugin_api;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod resources;

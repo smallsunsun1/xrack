@@ -234,7 +234,10 @@ enum Action {
         preview: Preview,
         query: Arc<Query>,
     },
-    Event(Arc<Route>),
+    Event {
+        route: Arc<Route>,
+        ordered: bool,
+    },
 }
 /// Names are unique in a registry. Parameter names are author-facing metadata.
 #[derive(Clone)]
@@ -259,7 +262,12 @@ impl Callable {
         self.result
     }
     pub fn is_event(&self) -> bool {
-        matches!(self.action, Action::Event(_))
+        matches!(self.action, Action::Event { .. })
+    }
+    /// An ordered stream is drained in producer order across recipients
+    /// after their ordinary updates. Each stream retains its own order.
+    pub fn is_ordered_event(&self) -> bool {
+        matches!(self.action, Action::Event { ordered: true, .. })
     }
     /// A query reads the same staged receiver as a method but never
     /// schedules a write or enters the remote undo history.
@@ -309,7 +317,7 @@ impl Callable {
     }
     /// Non-consuming view of the current fixed step, in producer order.
     pub fn events(&self, world: &World, mut visit: impl FnMut(Entity, Vec<Scalar>)) {
-        if let Action::Event(route) = &self.action {
+        if let Action::Event { route, .. } = &self.action {
             route(world, &mut visit);
         }
     }
@@ -435,6 +443,29 @@ impl Registry {
         params: &[&str],
         project: impl Fn(&E) -> Option<(Entity, A)> + Send + Sync + 'static,
     ) -> Result<(), EditError> {
+        self.expose_event::<T, E, A>(owner, name, params, false, project)
+    }
+
+    /// Like register_event, but listeners run in stream order even when
+    /// two consecutive deliveries target different actor instances.
+    pub fn register_ordered_event<T: Component, E: 'static, A: ArgumentList>(
+        &mut self,
+        owner: &str,
+        name: &str,
+        params: &[&str],
+        project: impl Fn(&E) -> Option<(Entity, A)> + Send + Sync + 'static,
+    ) -> Result<(), EditError> {
+        self.expose_event::<T, E, A>(owner, name, params, true, project)
+    }
+
+    fn expose_event<T: Component, E: 'static, A: ArgumentList>(
+        &mut self,
+        owner: &str,
+        name: &str,
+        params: &[&str],
+        ordered: bool,
+        project: impl Fn(&E) -> Option<(Entity, A)> + Send + Sync + 'static,
+    ) -> Result<(), EditError> {
         let route = move |world: &World, visit: &mut dyn FnMut(Entity, Vec<Scalar>)| {
             for event in world.current_events::<E>() {
                 if let Some((id, args)) = project(event)
@@ -444,6 +475,15 @@ impl Registry {
                 }
             }
         };
-        self.expose::<T, A>(owner, name, params, None, Action::Event(Arc::new(route)))
+        self.expose::<T, A>(
+            owner,
+            name,
+            params,
+            None,
+            Action::Event {
+                route: Arc::new(route),
+                ordered,
+            },
+        )
     }
 }

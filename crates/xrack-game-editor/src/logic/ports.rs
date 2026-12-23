@@ -61,7 +61,7 @@ pub fn to_host(v: &Value) -> Result<Scalar, String> {
         _ => Err("Expected an integer, finite float, vector3d, boolean or short string".into()),
     }
 }
-fn identifier(s: &str) -> bool {
+pub(super) fn identifier(s: &str) -> bool {
     s.len() <= 64
         && s.starts_with(|c: char| c.is_ascii_alphabetic())
         && s.chars()

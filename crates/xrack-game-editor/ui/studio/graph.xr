@@ -34,12 +34,12 @@ export component XrFieldRow inherits Rectangle {
     in property <bool> playing;
     signal pick(command:string);
     in property <int> mode;
-    y <- root.item.slot * 87px;width:257px;height:80px;background:#262e3b;border-radius:6px;
-    Rectangle { x:1px;y:7px;width:3px;height:66px;border-radius:1px;background <- root.mode==1 ? #a993ec : root.mode==2 ? #ee897c : root.item.writable ? #58cbb9 : #657692;}
+    y <- root.item.slot * (root.mode==6 ? 76px : 87px);width:257px;height <- root.mode==6 ? 71px : 80px;background:#262e3b;border-radius:6px;
+    Rectangle { x:1px;y:7px;width:3px;height <- root.mode==6 ? 57px : 66px;border-radius:1px;background <- root.mode==1 ? #a993ec : root.mode==2 ? #ee897c : root.item.writable ? #58cbb9 : #657692;}
     Text {x:13px;y:8px;width:192px;font-size:13px;font-weight:640;color:#e0e9fb;text <- root.mode==1 || root.mode==2 ? root.item.owner : root.item.owner+"."+root.item.path;}
-    Text {x:203px;y:8px;width:43px;horizontal-alignment:right;font-size:12px;color:#8fd0ff;text <- root.item.kind;}
-    Text {x:13px;y:30px;width:227px;font-size:11px;color:#9eafc7;text <- root.item.caption;}
-    Text {x:13px;y:53px;width <- root.mode==0 ? 60px : 103px;font-size:13px;font-weight:650;color:#84e0c8;text <- root.item.value;}
+    Text {visible <- root.mode!=6;x:203px;y:8px;width:43px;horizontal-alignment:right;font-size:12px;color:#8fd0ff;text <- root.item.kind;}
+    Text {x:13px;y <- root.mode==6 ? 25px : 30px;width:227px;font-size:11px;color:#9eafc7;text <- root.item.caption;}
+    Text {x:13px;y <- root.mode==6 ? 46px : 53px;width <- root.mode==0 ? 60px : root.mode==6 && !root.playing ? 72px : 103px;font-size:13px;font-weight:650;color:#84e0c8;text <- root.item.value;}
     Text {visible <- root.mode==0;x:73px;y:48px;width:38px;horizontal-alignment:center;font-size:17px;
         color <- root.item.watching ? #ffca70 : #adbbce;text <- root.item.watching ? "★" : "☆";}
     xr-watch := TouchArea {visible <- root.mode==0;x:73px;y:46px;width:38px;height:27px;
@@ -49,6 +49,10 @@ export component XrFieldRow inherits Rectangle {
         run=>{root.pick.emit("xr-read");}}
     xr-write-field := Tool {visible <- root.mode==0 && root.item.writable && !root.playing;x:181px;y:46px;width:64px;height:27px;title <- @tr("write");accent:true;
         run=>{root.pick.emit("xr-write");}}
+    xr-var-edit := Tool {visible <- root.mode==6 && !root.playing;x:90px;y:40px;width:46px;height:27px;label-size:12px;title <- @tr("edit");run=>{root.pick.emit("xr-variable-edit");}}
+    xr-var-load := Tool {visible <- root.mode==6 && !root.playing;x:140px;y:40px;width:48px;height:27px;label-size:12px;title <- @tr("load");active:true;run=>{root.pick.emit("xr-variable-read");}}
+    xr-var-store := Tool {visible <- root.mode==6 && !root.playing && root.item.writable;x:192px;y:40px;width:53px;height:27px;label-size:12px;title <- @tr("write");accent:true;run=>{root.pick.emit("xr-variable-write");}}
+    xr-var-delete := Tool {visible <- root.mode==6 && !root.playing;x:218px;y:4px;width:28px;height:23px;title:"×";description <- @tr("actor-variable-delete");danger:true;run=>{root.pick.emit("xr-variable-remove");}}
     xr-find-node := Tool {visible <- root.mode==4;x:169px;y:46px;width:76px;height:27px;title <- @tr("locate");active:true;run=>{root.pick.emit("xr-find");}}
     xr-use-function := Tool {visible <- root.mode==3 && !root.playing;x:94px;y:46px;width:57px;height:27px;title <- @tr("call");accent:true;run=>{root.pick.emit("xr-use-function");}}
     xr-edit-function := Tool {visible <- root.mode==3 && !root.playing;x:155px;y:46px;width:56px;height:27px;title <- @tr("edit");active:true;run=>{root.pick.emit("xr-edit-function");}}
@@ -56,7 +60,7 @@ export component XrFieldRow inherits Rectangle {
     xr-add-call := Tool {visible <- root.mode==1 && !root.playing;x:157px;y:46px;width:87px;height:27px;title <- @tr("call-2");accent:true;run=>{root.pick.emit("xr-call");}}
     xr-add-event := Tool {visible <- root.mode==2 && !root.playing;x <- root.item.writable ? 91px:157px;y:46px;width <- root.item.writable ? 57px:87px;height:27px;title <- root.item.writable ? @tr("locate"):@tr("subscribe");accent:true;run=>{root.pick.emit("xr-subscribe");}}
     xr-remove-event := Tool {visible <- root.mode==2 && root.item.writable && !root.playing;x:154px;y:46px;width:90px;height:27px;title <- @tr("unsubscribe");danger:true;run=>{root.pick.emit("xr-unsubscribe");}}
-    Text {visible <- root.mode==5 || (root.mode==0 && !root.item.writable) || (root.playing && root.mode!=4);x:185px;y:53px;font-size:12px;color:#a8b7ce;text <- root.playing ? @tr("live-value") : @tr("read-only");}
+    Text {visible <- root.mode==5 || (root.mode==0 && !root.item.writable) || (root.playing && root.mode!=4);x:180px;y <- root.mode==6 ? 46px : 53px;font-size:12px;color:#a8b7ce;text <- root.playing ? @tr("live-value") : @tr("read-only");}
 }
 
 export component XrOutlet inherits Rectangle {
@@ -101,12 +105,13 @@ export component XrBox inherits Rectangle {
     private property <length> sx;
     private property <length> sy;
     private property <int> key <- root.card.key;
+    private property <string> node-title <- root.key==0 && root.card.entry ? @tr("actor-frame-title") : root.card.branch ? @tr("actor-branch-title") : root.card.title;
     x <- root.card.x * 1px; y <- root.card.y * 1px; width:176px; height:126px;
     border-radius:8px; border-width:2px; background:#1c222c;
     border-color <- root.card.current ? #ffcc73 : root.card.chosen ? #8abaff : root.card.visited ? #64ddbb : #414955;
     Rectangle { x:2px;y:2px;width:172px;height:29px;border-radius:6px;background <- root.card.tone; }
     Rectangle { x:2px;y:23px;width:172px;height:8px;background <- root.card.tone; }
-    Text { x:11px;y:7px;width:108px;color:#ffffff;font-size:13px;font-weight:680;text <- root.card.title; }
+    Text { x:11px;y:7px;width:108px;color:#ffffff;font-size:13px;font-weight:680;text <- root.node-title; }
     Text { x:135px;y:8px;width:33px;color:#d9e3ef;horizontal-alignment:right;font-size:11px;text <- "L"+root.card.line; }
     Text { x:29px;y:41px;color:#b3bfd0;font-size:11px;text <- root.card.entry ? @tr("event-entry") : @tr("execute"); }
     Text { x:95px;y:41px;color:#b3bfd0;font-size:11px;text <- root.card.branch ? @tr("after") : @tr("next-2"); }
@@ -114,7 +119,7 @@ export component XrBox inherits Rectangle {
     Text { x:29px;y:98px;width <- root.card.output!="" ? 66px : 134px;color:#bbeadd;font-size:12px;text <- root.card.second; }
     Text { x:28px;y <- root.card.entry || root.card.branch ? 70px : 98px;width:119px; horizontal-alignment:right; color <- root.card.branch ? #c3f2bb : #8adec9;font-size:12px;text <- root.card.branch ? @tr("true") : root.card.output; }
     Text { x:28px;y:98px;width:119px; horizontal-alignment:right;color <- root.card.branch ? #ffb3a6 : #8adec9;font-size:12px;text <- root.card.branch ? @tr("false") : root.card.other; }
-    select-node := TouchArea { width:100%;height:100%; accessible-name <- root.card.title;
+    select-node := TouchArea { width:100%;height:100%; accessible-name <- root.node-title;
         pointer-event(e)=>{
             if e.kind == PointerEventKind.down {root.sx=e.x;root.sy=e.y;}
             if e.kind == PointerEventKind.up {root.choose.emit(root.key,(e.x - root.sx)/1px,(e.y - root.sy)/1px);}
@@ -137,6 +142,7 @@ export component XrBox inherits Rectangle {
 
 export component GraphBox inherits Rectangle {
     in property <GraphCard> card;
+    in property <bool> motion;
     in property <bool> edit;
     in property <bool> linking;
     signal change(action: string, dx: float, dy: float);
@@ -146,7 +152,7 @@ export component GraphBox inherits Rectangle {
     background <- root.card.running ? #12483d : root.card.chosen ? #283d53 : #1d2d39;
     border-width: 1px; border-radius: 6px; border-color <- root.linking ? #ffcb75 : root.card.running ? #78e0bb : root.card.chosen ? #7eafdc : #405363;
     Rectangle { x: -4px; y: 21px; width: 8px; height: 8px; border-radius: 4px; background: #92b6cb; }
-    Text { x: 9px; y: 6px; font-size: 10px; color: #89b4cb; text <- root.card.tag; }
+    Text { x: 9px; y: 6px; font-size: 10px; color: #89b4cb; text <- root.motion ? @tr("motion-badge",id:root.card.tag) : root.card.tag; }
     Text { x: 9px; y: 23px; width: 84px; font-size: 12px; font-weight: 650; color: #e2eff8; text <- root.card.title; }
     Rectangle {x:5px;y:4px;width:3px;height:42px;background <- root.card.swatch;border-radius:1px;}
     private property <bool> receiving;

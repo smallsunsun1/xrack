@@ -29,6 +29,7 @@ pub mod authoring;
 pub mod foliage;
 pub mod gameplay;
 pub mod graph;
+pub mod groups;
 pub mod inventory;
 pub mod map;
 pub mod motion;

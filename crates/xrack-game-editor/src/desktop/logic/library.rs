@@ -87,5 +87,10 @@ pub(super) fn check_member(
             &fields::catalog_for(reg, map, id, None, &doc.requests)?,
         )?;
     }
+    if let Some(inputs) =
+        crate::play::read::<crate::logic::host::ActorInputs>(map, id, "ActorInputs")
+    {
+        crate::logic::host::validate_inputs(doc, reg, &inputs)?;
+    }
     ports::validate(doc, reg, map, id)
 }

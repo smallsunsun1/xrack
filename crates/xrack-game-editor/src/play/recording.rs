@@ -20,9 +20,21 @@ fn valid_scene(scene: &str) -> bool {
     !scene.is_empty() && scene.len() <= 255 && !scene.contains(['/', '\\', '\0'])
 }
 
-#[derive(Clone, Copy, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Order {
+    Notify {
+        sender: u32,
+        group: String,
+        value: i64,
+        delivery: xrack_game::groups::Delivery,
+    },
+    Motion {
+        actor: u32,
+        state: Option<u32>,
+        direct: bool,
+        reset: bool,
+    },
     Move {
         actor: u32,
         point: [u64; 2],
@@ -45,7 +57,7 @@ pub(super) enum Order {
         accept: bool,
     },
 }
-#[derive(Clone, Copy, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Command {
     tick: u32,
@@ -134,6 +146,19 @@ impl ActionReplay {
             }
             boundary = entry.tick;
             match entry.order {
+                Order::Notify {
+                    sender, ref group, ..
+                } if sender != 0 && xrack_game::groups::Groups::valid_name(group) => {}
+                Order::Motion {
+                    actor,
+                    state,
+                    direct,
+                    reset,
+                } if actor != 0
+                    && match state {
+                        Some(id) => id > 0,
+                        None => !direct && reset,
+                    } => {}
                 Order::Move { actor, point }
                     if actor != 0 && point.map(f64::from_bits).into_iter().all(f64::is_finite) => {}
                 Order::Cast { actor } | Order::Choice { actor, .. } if actor != 0 => {}
@@ -303,8 +328,8 @@ impl Session {
             orders: r
                 .orders
                 .iter()
-                .copied()
                 .take_while(|o| o.tick < ticks)
+                .cloned()
                 .collect(),
             checks: r.checks.clone(),
             changes: Default::default(),
@@ -415,6 +440,18 @@ impl Session {
         }
         for event in &tape.orders[begin..end] {
             match event.order {
+                Order::Notify {
+                    sender,
+                    ref group,
+                    value,
+                    delivery,
+                } => self.apply_group(sender, group, value, delivery)?,
+                Order::Motion {
+                    actor,
+                    state,
+                    direct,
+                    reset,
+                } => self.apply_motion(actor, state, direct, reset)?,
                 Order::Move { actor, point } => {
                     let target = point.map(f64::from_bits);
                     let entity = self.ground_actor(&self.scene, target, Some(actor))?;
@@ -528,6 +565,11 @@ fn sample(check: &mut u64, id: u32, actor: xrack_ecs::Entity, world: &super::Wor
             add(v.to_bits());
         }
     }
+    if let Some(player) = world.get::<super::Player>(actor) {
+        add(player.node.into());
+        add(player.prior_node.into());
+        add(player.ticks.into());
+    }
     if let Some(sprite) = world.get::<Flipbook>(actor) {
         add(sprite.frame().into());
         add(sprite.elapsed);
@@ -567,6 +609,16 @@ fn sample_interactions(check: &mut u64, world: &super::World) {
         RayCast2D, RayCast3D,
     };
     let mut add = |n: u64| *check = (*check ^ n).wrapping_mul(0x100000001b3);
+    for message in world.current_events::<xrack_game::groups::GroupMessage>() {
+        for actor in [message.sender, message.recipient] {
+            add(world.get::<Placement>(actor).map_or(0, |p| p.id as u64));
+        }
+        add(message.group.len() as u64);
+        for byte in message.group.bytes() {
+            add(byte.into());
+        }
+        add(message.value as u64);
+    }
     if let Some(facts) = world.resource::<super::Facts>() {
         for pair in &facts.entries {
             add(pair.key.len() as u64);

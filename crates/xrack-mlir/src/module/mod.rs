@@ -14,6 +14,7 @@ use xrack_syntax::builtins::ItemKind;
 
 pub(crate) const SOURCE_MODULE: &str = "xr.source_module";
 const MEDIA_SOURCE_FILE: &str = "xr.media_source_file";
+const HOST_STORAGE: &str = "xr.host_storage";
 
 pub mod builder;
 
@@ -466,6 +467,53 @@ impl Module {
         Ok(self)
     }
 
+    /// Mark storage restored by an embedding host before optimization.
+    /// A host write is observable even when there is no assignment in source.
+    /// This does not change XRack visibility, types or binding semantics.
+    pub fn with_host_storage(self, component: &str, fields: &[&str]) -> Result<Self, String> {
+        let owner = self
+            .operations()
+            .find(|op| {
+                op.kind() == OperationKind::Component && op.attribute("sym_name") == Some(component)
+            })
+            .ok_or_else(|| format!("Unknown storage component {component}"))?;
+        let mut pending = fields.iter().copied().collect::<BTreeSet<_>>();
+        if pending.len() != fields.len() {
+            return Err("Duplicate host storage field".into());
+        }
+        for property in owner.children_of(OperationKind::Property) {
+            let name = property.attr("name")?;
+            if !pending.remove(name) {
+                continue;
+            }
+            if !matches!(property.attribute("mode"), None | Some("once" | "stored"))
+                || property.attribute("alias") == Some("true")
+                || !matches!(
+                    property.operand(0).and_then(|v| v.xr_type().ok()),
+                    Some(Type::Bool | Type::Int | Type::Float | Type::String | Type::Vector3D)
+                )
+            {
+                return Err(format!(
+                    "{component}.{name} is not a stored scalar property"
+                ));
+            }
+            // The module is consumed. The operation and the interned
+            // attribute are owned by the same context for this traversal.
+            unsafe {
+                let value = ffi::mlirStringAttrGet(self.context.0, string_ref("true"));
+                ffi::mlirOperationSetDiscardableAttributeByName(
+                    property.raw,
+                    string_ref(HOST_STORAGE),
+                    value,
+                );
+            }
+        }
+        if let Some(field) = pending.first() {
+            return Err(format!("Unknown storage field {component}.{field}"));
+        }
+        Ok(self)
+    }
+
     /// Record the paths of file-backed runtime declarations relative to exported MLIR.
     pub fn map_runtime_asset_source_files(
         self,
@@ -727,6 +775,11 @@ impl<'m> OperationRef<'m> {
             raw,
             owner: PhantomData,
         })
+    }
+
+    /// The host may checkpoint this field through its private adapter.
+    pub fn host_storage(self) -> bool {
+        self.kind() == OperationKind::Property && self.attribute(HOST_STORAGE) == Some("true")
     }
 
     /// A host cannot replace formulas or values supplied by an enclosing binding.

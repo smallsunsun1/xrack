@@ -11,6 +11,7 @@ mod details;
 mod sounds;
 pub use derived::{CacheReport, prepare_assets};
 mod district;
+mod groups;
 mod prefab_files;
 mod presentation;
 mod replay;
@@ -31,7 +32,6 @@ pub use play_lab::remote::{
     join_play_with_profile, record_replay, record_replay_with_profile, verify_replay,
     verify_replay_with_profile,
 };
-pub use state_channel::{StateClient, StateServer};
 mod property_tools;
 mod tool_windows;
 mod tuning;
@@ -227,6 +227,7 @@ struct Editor {
     tool: u8,
     deck: viewports::Deck,
     layer_tools: layer_tools::LayerTools,
+    groups: groups::GroupBrowser,
     details_window: property_tools::Details,
     lab: Option<Box<play_lab::Lab>>,
     remote: Option<play_lab::remote::PlayClient>,
@@ -704,6 +705,7 @@ impl Editor {
             tool: 0,
             deck: Default::default(),
             layer_tools: Default::default(),
+            groups: Default::default(),
             details_window: Default::default(),
             lab: None,
             remote: None,

@@ -203,3 +203,36 @@ impl super::Binding {
         })
     }
 }
+
+#[cfg(feature = "desktop")]
+impl super::Actors {
+    /// Read the committed value for one entity without invoking its binding.
+    /// Inputs are held by ActorInputs and never stored in the save snapshot.
+    pub(crate) fn display_property(
+        &self,
+        world: &xrack_ecs::World,
+        actor: xrack_ecs::Entity,
+        name: &str,
+    ) -> Option<String> {
+        let source = &world.get::<super::ActorSource>(actor)?.source;
+        let slot = self
+            .bindings
+            .get(source)?
+            .storage
+            .iter()
+            .find(|s| s.name == name)?;
+        let value = if !slot.constant
+            && let Some(v) = world.get::<Memory>(actor)?.snapshot.values.get(name)
+        {
+            v.decode().ok()?
+        } else if let Some(field) = world
+            .get::<ActorInputs>(actor)
+            .and_then(|inputs| inputs.values.iter().find(|i| i.name == name))
+        {
+            slot.initial.parse(&field.value).ok()?
+        } else {
+            slot.initial.decode().ok()?
+        };
+        crate::logic::fields::display(&value)
+    }
+}

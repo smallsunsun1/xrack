@@ -2579,3 +2579,56 @@ export component Demo inherits Window {
     check(&module);
     check(&module.optimize().unwrap());
 }
+
+#[test]
+fn checkpointed_private_slots_survive_optimization_without_becoming_public() {
+    let text = r#"export component Meter inherits Object {
+        private property <int> hidden: 9;
+        private property <int> unused: 42;
+        private property <int> folded: 11;
+        in property <int> initial: 2;
+        out property <int> current <- root.hidden + root.initial;
+        private property <[int]> values: [1, 2];
+    }"#;
+    let doc = parse(text).unwrap();
+    let filename = "meter.xr";
+    let ordinary = xrack_compiler::lower(&doc, filename).unwrap();
+    let (module, _) = xrack_compiler::prepare_host_storage(
+        &doc,
+        filename,
+        Some(&[]),
+        "Meter",
+        &["unused", "hidden", "initial"],
+    )
+    .unwrap();
+    module.verify().unwrap();
+    let meter = module
+        .operations()
+        .find(|o| o.attribute("sym_name") == Some("Meter"))
+        .unwrap();
+    for name in ["hidden", "unused"] {
+        let slot = member(meter, "xr.property", name);
+        assert!(slot.host_storage());
+        assert_eq!(slot.attribute("visibility"), Some("private"));
+        assert!(!slot.host_writable());
+    }
+    assert!(!module.to_mlir().contains("name = \"folded\""));
+    assert!(!ordinary.to_mlir().contains("name = \"unused\""));
+    assert_eq!(
+        xrack_compiler::host_interface(&module).unwrap(),
+        xrack_compiler::host_interface(&ordinary).unwrap()
+    );
+    let rust = codegen::generate(&module).unwrap().to_string();
+    assert!(rust.contains("__xr_host_restore_hidden") && rust.contains("__xr_host_capture_unused"));
+    assert!(!rust.contains("pub fn set_hidden"));
+    for bad in [
+        &["missing"][..],
+        &["current"],
+        &["values"],
+        &["initial", "initial"],
+    ] {
+        assert!(
+            xrack_compiler::prepare_host_storage(&doc, filename, Some(&[]), "Meter", bad).is_err()
+        );
+    }
+}

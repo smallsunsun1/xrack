@@ -1778,6 +1778,16 @@ impl Battle {
             });
             ui.set_study_status("View only · Cannot issue order".into());
         }
+        self.draw_battlefield(ui, published, interpolating, inspection.map(|(id, _)| id));
+    }
+
+    fn draw_battlefield(
+        &self,
+        ui: &mut Ironwood,
+        published: Option<&mut PublishedFigures>,
+        interpolating: bool,
+        inspected: Option<xrack_ecs::Entity>,
+    ) {
         let mut trails = Vec::with_capacity(self.bolts.len() + self.impacts.len());
         let mut effects: Vec<_> = self
             .bolts
@@ -1997,8 +2007,7 @@ impl Battle {
                     radius: u.radius,
                     health: f64::from(u.hp) / f64::from(k.max_hp()),
                     height: k.height() * scale,
-                    chosen: self.picked.contains(&id)
-                        || inspection.is_some_and(|(seen, _)| seen == id),
+                    chosen: self.picked.contains(&id) || inspected == Some(id),
                     enemy: k.enemy(),
                     flash: effects.is_some_and(|s| s.flash > 0),
                     warded: effects.is_some_and(|s| {

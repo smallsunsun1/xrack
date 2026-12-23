@@ -1,0 +1,42 @@
+export component ActorLogic inherits Object {
+    private property <int> received: 0;
+    callback join-group(name: string) -> bool;
+    callback group-size(name: string) -> int;
+    callback notify-group-unique(name: string, value: int);
+    callback travel-motion(state: int, reset-on-teleport: bool);
+    callback release-motion();
+    signal group-message(name: string, value: int);
+    signal motion-arrived(state: int, teleported: bool);
+    signal motion-rejected(state: int);
+    signal pose(yaw: int, scale: int);
+    signal tilt(pitch: int, roll: int);
+
+    public function tick(frame: int, hp: int) {
+        if frame == 0 {
+            let joined = root.join-group("crew");
+            if joined {
+                root.notify-group-unique("crew", 4);
+            }
+        }
+    }
+
+    on root.group-message(name, value) => {
+        if name == "crew" {
+            root.received += 1;
+            root.pose.emit(root.received, 100 + root.group-size(name));
+            if value > 0 {
+                root.travel-motion(value, true);
+            } else {
+                root.release-motion();
+            }
+        }
+    }
+
+    on root.motion-arrived(state, teleported) => {
+        root.tilt.emit(state, teleported ? 10 : 0);
+    }
+
+    on root.motion-rejected(state) => {
+        root.tilt.emit(0, -1);
+    }
+}

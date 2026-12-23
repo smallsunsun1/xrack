@@ -106,9 +106,9 @@ impl<'a> Generator<'a> {
         scope: &VisualScope<'_>,
         out: &mut TokenStream,
         next: &mut usize,
-        name: Ident,
+        name: &Ident,
         model: Option<&TokenStream>,
-    ) -> Result<Ident, String> {
+    ) -> Result<(), String> {
         if xrack_resources::visual::keyed_list(view) {
             let index = list_selection_index_method(element_key(view)?);
             out.extend(quote!(#name.properties.insert("current-index", self.#index().into());));
@@ -133,7 +133,7 @@ impl<'a> Generator<'a> {
                 }
             });
         }
-        Ok(name)
+        Ok(())
     }
 
     pub(super) fn table_column_order_value(

@@ -27,7 +27,27 @@ function checkActor(text) {
     return save.tick;
 }
 
-async function run(browser, base, output, stateful) {
+// The optional crew check runs against the Field Kit's shared arena script.
+// Read persisted values through the shipping player and storage interface.
+async function checkCrew(page, deliveries, automatic) {
+    const save = JSON.parse(await page.evaluate(() => {
+        xrackGame.save();
+        return Object.entries(localStorage).find(([key]) => key.endsWith(".arena"))[1];
+    }));
+    for (const id of [1, 2]) {
+        const data = save.rows.find(row => row.id === id).components;
+        const values = JSON.parse(data["studio.actor-state"].snapshot).values;
+        assert.equal(values.received.Int, deliveries);
+        assert.equal(values["last-state"].Int, 3);
+        assert(!("hold-frames" in values));
+        assert.equal(data.Groups["names[0]"], "crew");
+        assert.equal(data.Groups["pending.len"], "0");
+        if (automatic) assert.equal(data.MotionPlayback.mode, "Automatic");
+    }
+    return save.tick;
+}
+
+async function run(browser, base, output, stateful, crew) {
     const page = await browser.newPage({hasTouch: true, viewport: {width: 1096, height: 720}});
     const errors = [];
     page.setDefaultTimeout(30000);
@@ -97,9 +117,23 @@ async function run(browser, base, output, stateful) {
         await page.waitForTimeout(150);
         await page.mouse.click(911,82);
         await level("arena");
+        if (crew) {
+            await page.waitForFunction(() => xrackGame.tick() >= 45n);
+            const before = await checkCrew(page, 1, true);
+            await page.keyboard.down("Space");
+            await page.waitForFunction(t => Number(xrackGame.tick()) >= t + 8, before);
+            await page.keyboard.up("Space");
+            await checkCrew(page, 2, false);
+        }
         await page.evaluate(()=>xrackGame.save());
         await page.reload();
         await level("arena");
+        if (crew) {
+            const restored = await checkCrew(page, 2, false);
+            await page.waitForFunction(t => Number(xrackGame.tick()) > t + 40, restored);
+            const settled = await checkCrew(page, 2, true);
+            console.log("crew restored", {restored, settled, deliveries: 2});
+        }
         await page.evaluate(()=>xrackGame.save());
         checkPurchase(await page.evaluate(() => Object.entries(localStorage)
             .find(([key]) => key.endsWith(".arena"))?.[1]), "arena");
@@ -192,7 +226,7 @@ async function main() {
     try {
         browser=await launch();
         const base = "http://127.0.0.1:" + server.address().port + "/index.html";
-        await run(browser, base, output, process.argv.includes("--stateful"));
+        await run(browser, base, output, process.argv.includes("--stateful"), process.argv.includes("--crew"));
         for (const mode of ["disabled", "quota", "corrupt", "travel"]) {
             await storageFailure(browser, base, mode);
         }

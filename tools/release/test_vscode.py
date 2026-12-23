@@ -336,6 +336,7 @@ def main() -> None:
             "joint-map-model.js",
             "media/joint-map.css",
             "media/joint-map.js",
+            "media/preview-client.js",
             "media/preview-simulation.js",
             "media/stage-grid.js",
             "media/stage-grid.css",

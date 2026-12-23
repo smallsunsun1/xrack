@@ -134,6 +134,196 @@
         },
         "Inventory": {
           "capacity": "16"
+        },
+        "MotionGraph": {
+          "graph.entry": "1",
+          "graph.nodes.len": "5",
+          "graph.nodes[0].id": "3",
+          "graph.nodes[0].kind": "State",
+          "graph.nodes[0].kind.State.clip": "Cast",
+          "graph.nodes[0].kind.State.pose": "Cast",
+          "graph.nodes[0].kind.State.repeat": "false",
+          "graph.nodes[0].x": "506",
+          "graph.nodes[0].y": "52",
+          "graph.nodes[1].id": "1",
+          "graph.nodes[1].kind": "State",
+          "graph.nodes[1].kind.State.clip": "Idle",
+          "graph.nodes[1].kind.State.pose": "Idle",
+          "graph.nodes[1].kind.State.repeat": "true",
+          "graph.nodes[1].x": "24",
+          "graph.nodes[1].y": "52",
+          "graph.nodes[2].id": "2",
+          "graph.nodes[2].kind": "State",
+          "graph.nodes[2].kind.State.clip": "Travel",
+          "graph.nodes[2].kind.State.pose": "Travel",
+          "graph.nodes[2].kind.State.repeat": "true",
+          "graph.nodes[2].x": "260",
+          "graph.nodes[2].y": "52",
+          "graph.nodes[3].id": "4",
+          "graph.nodes[3].kind": "State",
+          "graph.nodes[3].kind.State.clip": "Hurt",
+          "graph.nodes[3].kind.State.pose": "Hurt",
+          "graph.nodes[3].kind.State.repeat": "false",
+          "graph.nodes[3].x": "260",
+          "graph.nodes[3].y": "224",
+          "graph.nodes[4].id": "5",
+          "graph.nodes[4].kind": "State",
+          "graph.nodes[4].kind.State.clip": "Fallen",
+          "graph.nodes[4].kind.State.pose": "Fallen",
+          "graph.nodes[4].kind.State.repeat": "false",
+          "graph.nodes[4].x": "506",
+          "graph.nodes[4].y": "224",
+          "graph.wires.len": "19",
+          "graph.wires[0].advance": "Auto",
+          "graph.wires[0].blend": "5",
+          "graph.wires[0].from": "1",
+          "graph.wires[0].guard": "Match",
+          "graph.wires[0].priority": "1",
+          "graph.wires[0].to": "2",
+          "graph.wires[10].advance": "Auto",
+          "graph.wires[10].blend": "2",
+          "graph.wires[10].from": "3",
+          "graph.wires[10].guard": "Match",
+          "graph.wires[10].priority": "1",
+          "graph.wires[10].to": "4",
+          "graph.wires[11].advance": "Auto",
+          "graph.wires[11].blend": "3",
+          "graph.wires[11].from": "3",
+          "graph.wires[11].guard": "Match",
+          "graph.wires[11].priority": "1",
+          "graph.wires[11].to": "5",
+          "graph.wires[12].advance": "Auto",
+          "graph.wires[12].blend": "3",
+          "graph.wires[12].from": "3",
+          "graph.wires[12].guard": "After",
+          "graph.wires[12].guard.After.0": "20",
+          "graph.wires[12].priority": "1",
+          "graph.wires[12].to": "1",
+          "graph.wires[13].advance": "Auto",
+          "graph.wires[13].blend": "6",
+          "graph.wires[13].from": "4",
+          "graph.wires[13].guard": "Match",
+          "graph.wires[13].priority": "1",
+          "graph.wires[13].to": "1",
+          "graph.wires[14].advance": "Auto",
+          "graph.wires[14].blend": "6",
+          "graph.wires[14].from": "5",
+          "graph.wires[14].guard": "Match",
+          "graph.wires[14].priority": "1",
+          "graph.wires[14].to": "1",
+          "graph.wires[15].advance": "Auto",
+          "graph.wires[15].blend": "4",
+          "graph.wires[15].from": "4",
+          "graph.wires[15].guard": "Match",
+          "graph.wires[15].priority": "1",
+          "graph.wires[15].to": "2",
+          "graph.wires[16].advance": "Auto",
+          "graph.wires[16].blend": "4",
+          "graph.wires[16].from": "5",
+          "graph.wires[16].guard": "Match",
+          "graph.wires[16].priority": "1",
+          "graph.wires[16].to": "2",
+          "graph.wires[17].advance": "Auto",
+          "graph.wires[17].blend": "3",
+          "graph.wires[17].from": "4",
+          "graph.wires[17].guard": "Match",
+          "graph.wires[17].priority": "1",
+          "graph.wires[17].to": "3",
+          "graph.wires[18].advance": "Auto",
+          "graph.wires[18].blend": "3",
+          "graph.wires[18].from": "5",
+          "graph.wires[18].guard": "Match",
+          "graph.wires[18].priority": "1",
+          "graph.wires[18].to": "3",
+          "graph.wires[1].advance": "Auto",
+          "graph.wires[1].blend": "5",
+          "graph.wires[1].from": "2",
+          "graph.wires[1].guard": "Match",
+          "graph.wires[1].priority": "1",
+          "graph.wires[1].to": "1",
+          "graph.wires[2].advance": "Auto",
+          "graph.wires[2].blend": "2",
+          "graph.wires[2].from": "4",
+          "graph.wires[2].guard": "Match",
+          "graph.wires[2].priority": "1",
+          "graph.wires[2].to": "5",
+          "graph.wires[3].advance": "Auto",
+          "graph.wires[3].blend": "2",
+          "graph.wires[3].from": "5",
+          "graph.wires[3].guard": "Match",
+          "graph.wires[3].priority": "1",
+          "graph.wires[3].to": "4",
+          "graph.wires[4].advance": "Auto",
+          "graph.wires[4].blend": "4",
+          "graph.wires[4].from": "1",
+          "graph.wires[4].guard": "On",
+          "graph.wires[4].guard.On.0": "Cast",
+          "graph.wires[4].priority": "1",
+          "graph.wires[4].to": "3",
+          "graph.wires[5].advance": "Auto",
+          "graph.wires[5].blend": "4",
+          "graph.wires[5].from": "2",
+          "graph.wires[5].guard": "On",
+          "graph.wires[5].guard.On.0": "Cast",
+          "graph.wires[5].priority": "1",
+          "graph.wires[5].to": "3",
+          "graph.wires[6].advance": "Auto",
+          "graph.wires[6].blend": "2",
+          "graph.wires[6].from": "1",
+          "graph.wires[6].guard": "On",
+          "graph.wires[6].guard.On.0": "Hurt",
+          "graph.wires[6].priority": "1",
+          "graph.wires[6].to": "4",
+          "graph.wires[7].advance": "Auto",
+          "graph.wires[7].blend": "2",
+          "graph.wires[7].from": "2",
+          "graph.wires[7].guard": "On",
+          "graph.wires[7].guard.On.0": "Hurt",
+          "graph.wires[7].priority": "1",
+          "graph.wires[7].to": "4",
+          "graph.wires[8].advance": "Auto",
+          "graph.wires[8].blend": "3",
+          "graph.wires[8].from": "1",
+          "graph.wires[8].guard": "Match",
+          "graph.wires[8].priority": "1",
+          "graph.wires[8].to": "5",
+          "graph.wires[9].advance": "Auto",
+          "graph.wires[9].blend": "3",
+          "graph.wires[9].from": "2",
+          "graph.wires[9].guard": "Match",
+          "graph.wires[9].priority": "1",
+          "graph.wires[9].to": "5"
+        },
+        "MotionSource": {
+          "key": "Hero"
+        },
+        "NetworkSync": {
+          "audience": "Owner",
+          "fields.len": "1",
+          "fields[0].component": "Appearance",
+          "fields[0].owner_write": "true",
+          "fields[0].path": "yaw",
+          "owner": "1",
+          "position": "true",
+          "spawn": "true",
+          "viewers.len": "0",
+          "owner_actions.len": "3",
+          "owner_actions[0]": "interact",
+          "owner_actions[1]": "left",
+          "owner_actions[2]": "right"
+        },
+        "XRack": {
+          "shared": "scripts/crew.xr",
+          "source": "export component ActorLogic inherits Object {\n    private property <int> received: 0;\n    private property <int> last-state: 0;\n    in property <int> hold-frames: 24;\n    callback in-group(name: string) -> bool;\n    callback notify-group-unique(name: string, value: int);\n    callback travel-motion(state: int, reset-on-teleport: bool);\n    callback release-motion();\n    callback start-timer(ticks: int, repeat: bool);\n    signal group-message(name: string, value: int);\n    signal motion-arrived(state: int, teleported: bool);\n    signal timer-elapsed(count: int, total: int);\n    signal action-changed(name: string, down: bool);\n\n    public function tick(frame: int, hp: int) {\n        if frame == 0 && root.in-group(\"crew\") {\n            root.notify-group-unique(\"crew\", 3);\n        }\n    }\n\n    on root.group-message(name, value) => {\n        if name == \"crew\" {\n            root.received += 1;\n            root.travel-motion(value, true);\n        }\n    }\n    on root.motion-arrived(state, teleported) => {\n        root.last-state = state;\n        root.start-timer(root.hold-frames, false);\n    }\n    on root.timer-elapsed(count, total) => {\n        root.release-motion();\n    }\n    on root.action-changed(name, down) => {\n        if down && name == \"interact\" {\n            root.notify-group-unique(\"crew\", 3);\n        }\n    }\n}\n",
+          "blueprint": "",
+          "parameters": ""
+        },
+        "ActorTimer": {},
+        "MotionPlayback": {},
+        "Groups": {
+          "names.len": "1",
+          "names[0]": "crew",
+          "pending.len": "0"
         }
       }
     },
@@ -182,6 +372,200 @@
           "tint[0]": "255",
           "tint[1]": "119",
           "tint[2]": "93"
+        },
+        "MotionGraph": {
+          "graph.entry": "1",
+          "graph.nodes.len": "5",
+          "graph.nodes[0].id": "3",
+          "graph.nodes[0].kind": "State",
+          "graph.nodes[0].kind.State.clip": "Cast",
+          "graph.nodes[0].kind.State.pose": "Cast",
+          "graph.nodes[0].kind.State.repeat": "false",
+          "graph.nodes[0].x": "506",
+          "graph.nodes[0].y": "52",
+          "graph.nodes[1].id": "1",
+          "graph.nodes[1].kind": "State",
+          "graph.nodes[1].kind.State.clip": "Idle",
+          "graph.nodes[1].kind.State.pose": "Idle",
+          "graph.nodes[1].kind.State.repeat": "true",
+          "graph.nodes[1].x": "24",
+          "graph.nodes[1].y": "52",
+          "graph.nodes[2].id": "2",
+          "graph.nodes[2].kind": "State",
+          "graph.nodes[2].kind.State.clip": "Travel",
+          "graph.nodes[2].kind.State.pose": "Travel",
+          "graph.nodes[2].kind.State.repeat": "true",
+          "graph.nodes[2].x": "260",
+          "graph.nodes[2].y": "52",
+          "graph.nodes[3].id": "4",
+          "graph.nodes[3].kind": "State",
+          "graph.nodes[3].kind.State.clip": "Hurt",
+          "graph.nodes[3].kind.State.pose": "Hurt",
+          "graph.nodes[3].kind.State.repeat": "false",
+          "graph.nodes[3].x": "260",
+          "graph.nodes[3].y": "224",
+          "graph.nodes[4].id": "5",
+          "graph.nodes[4].kind": "State",
+          "graph.nodes[4].kind.State.clip": "Fallen",
+          "graph.nodes[4].kind.State.pose": "Fallen",
+          "graph.nodes[4].kind.State.repeat": "false",
+          "graph.nodes[4].x": "506",
+          "graph.nodes[4].y": "224",
+          "graph.wires.len": "19",
+          "graph.wires[0].advance": "Auto",
+          "graph.wires[0].blend": "5",
+          "graph.wires[0].from": "1",
+          "graph.wires[0].guard": "Match",
+          "graph.wires[0].priority": "1",
+          "graph.wires[0].to": "2",
+          "graph.wires[10].advance": "Auto",
+          "graph.wires[10].blend": "2",
+          "graph.wires[10].from": "3",
+          "graph.wires[10].guard": "Match",
+          "graph.wires[10].priority": "1",
+          "graph.wires[10].to": "4",
+          "graph.wires[11].advance": "Auto",
+          "graph.wires[11].blend": "3",
+          "graph.wires[11].from": "3",
+          "graph.wires[11].guard": "Match",
+          "graph.wires[11].priority": "1",
+          "graph.wires[11].to": "5",
+          "graph.wires[12].advance": "Auto",
+          "graph.wires[12].blend": "3",
+          "graph.wires[12].from": "3",
+          "graph.wires[12].guard": "After",
+          "graph.wires[12].guard.After.0": "20",
+          "graph.wires[12].priority": "1",
+          "graph.wires[12].to": "1",
+          "graph.wires[13].advance": "Auto",
+          "graph.wires[13].blend": "6",
+          "graph.wires[13].from": "4",
+          "graph.wires[13].guard": "Match",
+          "graph.wires[13].priority": "1",
+          "graph.wires[13].to": "1",
+          "graph.wires[14].advance": "Auto",
+          "graph.wires[14].blend": "6",
+          "graph.wires[14].from": "5",
+          "graph.wires[14].guard": "Match",
+          "graph.wires[14].priority": "1",
+          "graph.wires[14].to": "1",
+          "graph.wires[15].advance": "Auto",
+          "graph.wires[15].blend": "4",
+          "graph.wires[15].from": "4",
+          "graph.wires[15].guard": "Match",
+          "graph.wires[15].priority": "1",
+          "graph.wires[15].to": "2",
+          "graph.wires[16].advance": "Auto",
+          "graph.wires[16].blend": "4",
+          "graph.wires[16].from": "5",
+          "graph.wires[16].guard": "Match",
+          "graph.wires[16].priority": "1",
+          "graph.wires[16].to": "2",
+          "graph.wires[17].advance": "Auto",
+          "graph.wires[17].blend": "3",
+          "graph.wires[17].from": "4",
+          "graph.wires[17].guard": "Match",
+          "graph.wires[17].priority": "1",
+          "graph.wires[17].to": "3",
+          "graph.wires[18].advance": "Auto",
+          "graph.wires[18].blend": "3",
+          "graph.wires[18].from": "5",
+          "graph.wires[18].guard": "Match",
+          "graph.wires[18].priority": "1",
+          "graph.wires[18].to": "3",
+          "graph.wires[1].advance": "Auto",
+          "graph.wires[1].blend": "5",
+          "graph.wires[1].from": "2",
+          "graph.wires[1].guard": "Match",
+          "graph.wires[1].priority": "1",
+          "graph.wires[1].to": "1",
+          "graph.wires[2].advance": "Auto",
+          "graph.wires[2].blend": "2",
+          "graph.wires[2].from": "4",
+          "graph.wires[2].guard": "Match",
+          "graph.wires[2].priority": "1",
+          "graph.wires[2].to": "5",
+          "graph.wires[3].advance": "Auto",
+          "graph.wires[3].blend": "2",
+          "graph.wires[3].from": "5",
+          "graph.wires[3].guard": "Match",
+          "graph.wires[3].priority": "1",
+          "graph.wires[3].to": "4",
+          "graph.wires[4].advance": "Auto",
+          "graph.wires[4].blend": "4",
+          "graph.wires[4].from": "1",
+          "graph.wires[4].guard": "On",
+          "graph.wires[4].guard.On.0": "Cast",
+          "graph.wires[4].priority": "1",
+          "graph.wires[4].to": "3",
+          "graph.wires[5].advance": "Auto",
+          "graph.wires[5].blend": "4",
+          "graph.wires[5].from": "2",
+          "graph.wires[5].guard": "On",
+          "graph.wires[5].guard.On.0": "Cast",
+          "graph.wires[5].priority": "1",
+          "graph.wires[5].to": "3",
+          "graph.wires[6].advance": "Auto",
+          "graph.wires[6].blend": "2",
+          "graph.wires[6].from": "1",
+          "graph.wires[6].guard": "On",
+          "graph.wires[6].guard.On.0": "Hurt",
+          "graph.wires[6].priority": "1",
+          "graph.wires[6].to": "4",
+          "graph.wires[7].advance": "Auto",
+          "graph.wires[7].blend": "2",
+          "graph.wires[7].from": "2",
+          "graph.wires[7].guard": "On",
+          "graph.wires[7].guard.On.0": "Hurt",
+          "graph.wires[7].priority": "1",
+          "graph.wires[7].to": "4",
+          "graph.wires[8].advance": "Auto",
+          "graph.wires[8].blend": "3",
+          "graph.wires[8].from": "1",
+          "graph.wires[8].guard": "Match",
+          "graph.wires[8].priority": "1",
+          "graph.wires[8].to": "5",
+          "graph.wires[9].advance": "Auto",
+          "graph.wires[9].blend": "3",
+          "graph.wires[9].from": "2",
+          "graph.wires[9].guard": "Match",
+          "graph.wires[9].priority": "1",
+          "graph.wires[9].to": "5"
+        },
+        "MotionSource": {
+          "key": "Hero"
+        },
+        "NetworkSync": {
+          "audience": "Owner",
+          "fields.len": "1",
+          "fields[0].component": "Appearance",
+          "fields[0].owner_write": "true",
+          "fields[0].path": "yaw",
+          "owner": "2",
+          "position": "true",
+          "spawn": "true",
+          "viewers.len": "0",
+          "owner_actions.len": "1",
+          "owner_actions[0]": "interact"
+        },
+        "XRack": {
+          "shared": "scripts/crew.xr",
+          "source": "export component ActorLogic inherits Object {\n    private property <int> received: 0;\n    private property <int> last-state: 0;\n    in property <int> hold-frames: 24;\n    callback in-group(name: string) -> bool;\n    callback notify-group-unique(name: string, value: int);\n    callback travel-motion(state: int, reset-on-teleport: bool);\n    callback release-motion();\n    callback start-timer(ticks: int, repeat: bool);\n    signal group-message(name: string, value: int);\n    signal motion-arrived(state: int, teleported: bool);\n    signal timer-elapsed(count: int, total: int);\n    signal action-changed(name: string, down: bool);\n\n    public function tick(frame: int, hp: int) {\n        if frame == 0 && root.in-group(\"crew\") {\n            root.notify-group-unique(\"crew\", 3);\n        }\n    }\n\n    on root.group-message(name, value) => {\n        if name == \"crew\" {\n            root.received += 1;\n            root.travel-motion(value, true);\n        }\n    }\n    on root.motion-arrived(state, teleported) => {\n        root.last-state = state;\n        root.start-timer(root.hold-frames, false);\n    }\n    on root.timer-elapsed(count, total) => {\n        root.release-motion();\n    }\n    on root.action-changed(name, down) => {\n        if down && name == \"interact\" {\n            root.notify-group-unique(\"crew\", 3);\n        }\n    }\n}\n",
+          "blueprint": "",
+          "parameters": ""
+        },
+        "InputActions": {},
+        "ActorTimer": {},
+        "MotionPlayback": {},
+        "Groups": {
+          "names.len": "1",
+          "names[0]": "crew",
+          "pending.len": "0"
+        },
+        "ActorInputs": {
+          "values.len": "1",
+          "values[0].name": "hold-frames",
+          "values[0].value": "32"
         }
       }
     },
@@ -274,6 +658,17 @@
           "tint[0]": "135",
           "tint[1]": "176",
           "tint[2]": "255"
+        },
+        "NetworkSync": {
+          "audience": "Everyone",
+          "fields.len": "1",
+          "fields[0].component": "Appearance",
+          "fields[0].owner_write": "false",
+          "fields[0].path": "yaw",
+          "owner": "1",
+          "position": "true",
+          "spawn": "true",
+          "viewers.len": "0"
         }
       }
     },
@@ -16322,6 +16717,174 @@
       ]
     },
     "prefabs": [],
-    "instances": []
+    "instances": [],
+    "motion_sets": {
+      "Hero": {
+        "version": 1,
+        "key": "Hero",
+        "root": "main",
+        "regions": {
+          "main": {
+            "entry": 1,
+            "children": [
+              "movement",
+              "reaction"
+            ],
+            "states": [
+              {
+                "id": 3,
+                "pose": "cast",
+                "clip": "Cast",
+                "repeat": false,
+                "position": [
+                  506,
+                  52
+                ]
+              }
+            ],
+            "links": [
+              {
+                "from": "movement",
+                "to": 3,
+                "guard": {
+                  "on": "cast"
+                },
+                "blend": 4
+              },
+              {
+                "from": "movement",
+                "to": "reaction",
+                "guard": {
+                  "on": "hurt"
+                },
+                "blend": 2
+              },
+              {
+                "from": "movement",
+                "to": 5,
+                "guard": "match",
+                "blend": 3
+              },
+              {
+                "from": 3,
+                "to": 4,
+                "guard": "match",
+                "blend": 2
+              },
+              {
+                "from": 3,
+                "to": 5,
+                "guard": "match",
+                "blend": 3
+              },
+              {
+                "from": 3,
+                "to": "movement",
+                "guard": {
+                  "after": 20
+                },
+                "blend": 3
+              },
+              {
+                "from": "reaction",
+                "to": 1,
+                "guard": "match",
+                "blend": 6
+              },
+              {
+                "from": "reaction",
+                "to": 2,
+                "guard": "match",
+                "blend": 4
+              },
+              {
+                "from": "reaction",
+                "to": 3,
+                "guard": "match",
+                "blend": 3
+              }
+            ]
+          },
+          "movement": {
+            "entry": 1,
+            "states": [
+              {
+                "id": 1,
+                "pose": "idle",
+                "clip": "Idle",
+                "repeat": true,
+                "position": [
+                  24,
+                  52
+                ]
+              },
+              {
+                "id": 2,
+                "pose": "travel",
+                "clip": "Travel",
+                "repeat": true,
+                "position": [
+                  260,
+                  52
+                ]
+              }
+            ],
+            "links": [
+              {
+                "from": 1,
+                "to": 2,
+                "guard": "match",
+                "blend": 5
+              },
+              {
+                "from": 2,
+                "to": 1,
+                "guard": "match",
+                "blend": 5
+              }
+            ]
+          },
+          "reaction": {
+            "entry": 4,
+            "states": [
+              {
+                "id": 4,
+                "pose": "hurt",
+                "clip": "Hurt",
+                "repeat": false,
+                "position": [
+                  260,
+                  224
+                ]
+              },
+              {
+                "id": 5,
+                "pose": "fallen",
+                "clip": "Fallen",
+                "repeat": false,
+                "position": [
+                  506,
+                  224
+                ]
+              }
+            ],
+            "links": [
+              {
+                "from": 4,
+                "to": 5,
+                "guard": "match",
+                "blend": 2
+              },
+              {
+                "from": 5,
+                "to": 4,
+                "guard": "match",
+                "blend": 2
+              }
+            ]
+          }
+        }
+      }
+    }
   }
 }

@@ -591,6 +591,10 @@ impl Editor {
             return;
         }
         if matches!(state.mode, 5 | 6 | 9) {
+            if state.mode == 6 {
+                self.motion_monitor
+                    .focus(runtime, selected, &mut state.graph);
+            }
             super::nodes::draw(
                 ui,
                 map,

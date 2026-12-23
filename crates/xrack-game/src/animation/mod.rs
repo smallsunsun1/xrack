@@ -2,7 +2,9 @@
 //! the outgoing and incoming glTF clips using the same simulation clock.
 use crate::graph::{MotionGraph, NodeKind};
 mod layers;
+mod playback;
 mod space;
+pub use playback::{MotionCause, MotionPlayback, MotionResult, PlaybackMode};
 mod transitions;
 use crate::{Plugin, combat::Vitals, transform::GlobalTransform};
 pub use layers::{AnimationLayers, LayerMode, LayerSample, LayerTrack};
@@ -112,6 +114,7 @@ pub struct MotionTransition {
     pub from: u32,
     pub to: u32,
     pub requested: Pose,
+    pub cause: MotionCause,
     pub guard: Option<crate::graph::Guard>,
     pub elapsed: u32,
     pub blend: u32,
@@ -224,7 +227,7 @@ impl Player {
         settings: &Animator,
         position: [f64; 3],
         vitals: Option<&Vitals>,
-        graph: Option<transitions::View<'_>>,
+        graph: Option<(transitions::View<'_>, Option<transitions::Step<'_>>)>,
         mut emit: impl FnMut(AnimationEvent),
     ) -> Option<MotionTransition> {
         let moving = self
@@ -239,19 +242,25 @@ impl Player {
             _ => Pose::Idle,
         };
         let mut transition = None;
-        let (node, next, blend) = if let Some(graph) = graph {
+        let mut reset = true;
+        let (node, next, blend) = if let Some((graph, directed)) = graph {
+            let step = directed.or_else(|| graph.resolve(self.node, next, self.ticks))?;
             let transitions::Step {
                 current,
                 pose,
+                node,
                 edge,
-            } = graph.resolve(self.node, next, self.ticks)?;
-            let node = edge.map_or(current, |e| e.to);
-            if self.node != node || self.state != pose {
+                cause,
+                ..
+            } = step;
+            reset = step.reset;
+            if self.node != node || self.state != pose || step.restart {
                 transition = Some(MotionTransition {
                     entity: id,
                     from: current,
                     to: node,
                     requested: next,
+                    cause,
                     elapsed: self.ticks,
                     guard: edge.map(|e| e.guard),
                     blend: edge.map_or(0, |e| e.blend),
@@ -261,14 +270,14 @@ impl Player {
         } else {
             (0, next, settings.blend_ticks)
         };
-        if next != self.state || self.node != node {
+        if next != self.state || self.node != node || transition.is_some() {
             emit(AnimationEvent::Changed {
                 entity: id,
                 from: self.state,
                 to: next,
             });
             self.prior_node = if self.node == 0 {
-                graph.map_or(0, |g| g.graph.entry)
+                graph.map_or(0, |(g, _)| g.graph.entry)
             } else {
                 self.node
             };
@@ -276,7 +285,9 @@ impl Player {
             self.fade = blend;
             self.previous = (blend > 0).then_some(self.state);
             self.from_ticks = self.ticks;
-            self.ticks = 0;
+            if reset {
+                self.ticks = 0;
+            }
             self.state = next;
         } else {
             self.ticks = self.ticks.saturating_add(1);
@@ -286,6 +297,10 @@ impl Player {
                     self.previous = None;
                 }
             }
+        }
+        // Preserving the clock is a silent seek, not a new marker crossing.
+        if !reset && transition.is_some() {
+            return transition;
         }
         if self.state == Pose::Travel
             && settings.stride_ticks > 0
@@ -328,12 +343,17 @@ impl Plugin for AnimatorPlugin {
                     let initial = prior.is_none_or(|p| p.last_position.is_none());
                     let mut player = prior.cloned().unwrap_or_default();
                     let prior_state = player.state;
+                    let prior_request =
+                        world.get::<MotionPlayback>(id).copied().unwrap_or_default();
+                    let mut request = prior_request;
+                    let (directed, result) = plans.drive(world, id, &player, &mut request);
+                    let view = plans.view(world, id);
                     let transition = player.advance(
                         id,
                         settings,
                         [position.x, position.y, position.z],
                         world.get::<Vitals>(id),
-                        plans.view(world, id),
+                        view.map(|g| (g, directed)),
                         |event| out.send(event),
                     );
                     // Resolve pose names only on entry. A missing optional state
@@ -344,15 +364,32 @@ impl Plugin for AnimatorPlugin {
                         && ((initial && sprite.active.is_empty())
                             || player.state != prior_state
                             || transition.is_some())
-                        && let Some(clip) = sprite.named(settings.clip(player.state))
+                        && let Some(clip) = view
+                            .and_then(|view| match &view.graph.node(player.node)?.kind {
+                                NodeKind::State { clip, .. } => sprite.named(clip),
+                                _ => None,
+                            })
+                            .or_else(|| sprite.named(settings.clip(player.state)))
                     {
                         let name = clip.name.clone();
+                        let preserve = !initial && directed.is_some_and(|s| !s.reset);
+                        let restart = !initial || directed.is_some_and(|s| s.restart);
                         if let Some(sprite) = world.get_mut::<crate::atlas::Flipbook>(id) {
-                            let _ = sprite.play_clip(&name, !initial);
+                            if preserve {
+                                let _ = sprite.switch_preserving_time(&name);
+                            } else {
+                                let _ = sprite.play_clip(&name, restart);
+                            }
                         }
                     }
                     if let Some(transition) = transition {
                         out.send(transition);
+                    }
+                    if let Some(event) = result {
+                        out.send(event);
+                    }
+                    if request != prior_request {
+                        let _ = world.insert(id, request);
                     }
                     let _ = world.insert(id, player);
                 }

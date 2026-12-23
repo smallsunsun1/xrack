@@ -38,6 +38,10 @@ impl<G: Component, P> CompiledGraphs<G, P> {
         self.revision = world.revision();
     }
 
+    pub(crate) fn get_mut(&mut self, actor: Entity) -> Option<&mut P> {
+        self.actors.get_mut(&actor)
+    }
+
     pub(crate) fn get(&self, actor: Entity) -> Option<&P> {
         self.actors.get(&actor)
     }

@@ -150,6 +150,7 @@ def xr_libraries(name):
         srcs = ["lib/Dialect/XR/Analysis/PropertyAnalysis.cc"],
         hdrs = ["include/xrack/Dialect/XR/Analysis/PropertyAnalysis.h"],
         includes = ["include"],
+        linkstatic = True,
         deps = [
             ":xrack_dialect",
             "@llvm-project//llvm:Support",

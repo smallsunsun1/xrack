@@ -53,6 +53,8 @@
         "assets/terrain-atlas.png": "examples/beacon-relay/terrain-atlas.png",
         "assets/signal.wav": "templates/field-kit/signal.wav",
         "scripts/clips.xr": "templates/field-kit/clips.xr",
+        "scripts/crew.xr": "templates/field-kit/crew.xr",
+        "hero.xrmotion": "examples/game-editor/samples/hero.xrmotion",
         "scripts/gate.xr": "examples/game-editor/samples/gate.xr",
         "scripts/platform.xr": "examples/game-editor/samples/platform.xr",
         "ui/hud.xr": "examples/game-editor/samples/ui/hud.xr",
