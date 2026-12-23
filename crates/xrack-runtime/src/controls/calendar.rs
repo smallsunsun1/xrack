@@ -390,7 +390,7 @@ pub fn calendar_input_is_current(
 }
 
 pub fn is_calendar_control(kind: ItemKind) -> bool {
-    matches!(kind, ItemKind::Calendar | ItemKind::MonthGrid)
+    kind.behavior() == crate::ControlBehavior::CalendarSelection
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

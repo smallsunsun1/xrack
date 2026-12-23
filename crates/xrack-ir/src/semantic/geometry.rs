@@ -30,7 +30,10 @@ pub fn is_window(kind: &str) -> bool {
 }
 
 pub fn item_is_window(kind: ItemKind) -> bool {
-    matches!(kind, ItemKind::Window | ItemKind::ApplicationWindow)
+    matches!(
+        kind.behavior(),
+        xrack_syntax::item_schema::ControlBehavior::Window
+    )
 }
 
 pub(super) fn content_geometry_owner(kind: &str) -> bool {

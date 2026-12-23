@@ -1647,19 +1647,35 @@ fn simultaneous_character_snapshot_matches_serial_and_falls_back_for_dynamics() 
     };
     let (a, ids) = make();
     let (b, other) = make();
+    let (c, limited) = make();
+    let calls = std::cell::Cell::new(0);
+    let limit = std::num::NonZeroUsize::new(3).unwrap();
+    let bounded = |jobs, run| {
+        calls.set(calls.get() + 1);
+        xrack_ecs::run_batch_with_limit(jobs, limit, run)
+    };
     for frame in 0..20 {
         if frame == 11 {
             assert!(a.jump_character(ids[5], 4.));
             assert!(b.jump_character(other[5], 4.));
+            assert!(c.jump_character(limited[5], 4.));
         }
         assert!(a.step());
         assert!(b.step_with(Some(dispatch)));
-        for (&x, &y) in ids.iter().zip(&other) {
+        assert!(c.step_with_character_jobs(bounded));
+        for ((&x, &y), &z) in ids.iter().zip(&other).zip(&limited) {
+            assert_eq!(b.position(y), c.position(z));
+            assert_eq!(b.character_state(y), c.character_state(z));
+            assert_eq!(b.character_support(y), c.character_support(z));
             assert_eq!(a.position(x), b.position(y));
             assert_eq!(a.character_grounded(x), b.character_grounded(y));
         }
     }
     assert_eq!(CALLS.load(Ordering::Relaxed), 20);
+    assert_eq!(calls.get(), 20);
+    assert!(c.set_character_hit_reports(limited[0], true));
+    assert!(c.step_with_character_jobs(bounded));
+    assert_eq!(calls.get(), 20);
     assert!(b.set_character_hit_reports(other[0], true));
     assert!(b.step_with(Some(dispatch)));
     assert!(b.set_character_hit_reports(other[0], false));

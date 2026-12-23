@@ -253,10 +253,7 @@ impl Interaction {
         let preserve_focus = self.hovered.as_ref().is_some_and(|target| {
             target.tab_close.is_some()
                 || scene.at_path(&target.path).is_some_and(|node| {
-                    matches!(
-                        node.kind,
-                        ItemKind::Button | ItemKind::ToolButton | ItemKind::RoundButton
-                    ) && !node.boolean("focus-on-click", true)
+                    node.kind.is_push_button() && !node.boolean("focus-on-click", true)
                 })
         });
         self.press(proxy, Some(layout), preserve_focus);

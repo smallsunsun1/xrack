@@ -196,6 +196,8 @@ pub struct Extension {
     pub inspectors: Vec<Inspector>,
     #[serde(default)]
     pub check_export: bool,
+    #[serde(default)]
+    pub analyze_trace: bool,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -204,6 +206,17 @@ pub struct Inspector {
     pub path: String,
     pub title: String,
     pub widget: Widget,
+    #[serde(default)]
+    pub guide: Option<Guide>,
+}
+/// A visual aid for the active Details field. Only the editor renders these
+/// shapes. A tool never receives a graphics handle or a per-frame callback.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Guide {
+    Heading { length: f64 },
+    Radius { units: f64 },
+    Height { units: f64 },
 }
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -227,6 +240,41 @@ pub struct ExportDecision {
     pub error: Option<String>,
 }
 
+/// Read-only projection of committed actor observations. The source text,
+/// interpreter locals and file paths stay inside Studio.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ActorSamples {
+    pub version: u32,
+    pub scene: String,
+    pub actor: u32,
+    pub fields: Vec<String>,
+    pub samples: Vec<Observation>,
+}
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Observation {
+    pub tick: u64,
+    pub event: String,
+    pub watched: Vec<String>,
+    pub drive: Option<[i32; 2]>,
+    pub pose: Option<(i32, i32)>,
+    pub tilt: Option<(i32, i32)>,
+}
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Diagnostics {
+    pub version: u32,
+    pub notes: Vec<TraceNote>,
+}
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TraceNote {
+    pub tick: u64,
+    pub message: String,
+    pub warning: bool,
+}
+
 /// A fresh process is used for each action. Conversion writes a standalone
 /// GLB at the supplied staging destination. Returning Err aborts publication.
 pub trait ExtensionHost {
@@ -237,6 +285,9 @@ pub trait ExtensionHost {
     }
     fn check_export(&self, _summary: &ExportSummary) -> io::Result<()> {
         Ok(())
+    }
+    fn analyze(&self, _trace: &ActorSamples) -> io::Result<Vec<TraceNote>> {
+        Err(io::Error::other("No actor trace analyzer registered"))
     }
 }
 
@@ -250,6 +301,28 @@ pub fn serve_extension(host: &impl ExtensionHost) -> io::Result<()> {
         }
         [flag, source, out] if flag == "--xrack-import" => {
             host.convert(source.as_ref(), out.as_ref())
+        }
+        [flag] if flag == "--xrack-analyze" => {
+            let mut input = vec![];
+            io::stdin()
+                .lock()
+                .take(MAX_BYTES + 1)
+                .read_to_end(&mut input)?;
+            if input.len() as u64 > MAX_BYTES {
+                return Err(io::Error::other(
+                    "Trace exceeds the extension message budget",
+                ));
+            }
+            let data: ActorSamples = serde_json::from_slice(&input)?;
+            if data.version != VERSION || data.samples.len() > 4096 || data.fields.len() > 3 {
+                return Err(io::Error::other("Incompatible actor trace"));
+            }
+            let reply = Diagnostics {
+                version: VERSION,
+                notes: host.analyze(&data)?,
+            };
+            serde_json::to_writer(io::stdout().lock(), &reply)?;
+            Ok(())
         }
         [flag] if flag == "--xrack-check-export" => {
             let mut input = vec![];

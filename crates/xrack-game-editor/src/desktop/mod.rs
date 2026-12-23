@@ -50,6 +50,7 @@ mod levels;
 mod logic;
 mod materials;
 mod motion_debug;
+mod motion_regions;
 mod nodes;
 mod panels;
 mod play;
@@ -74,12 +75,12 @@ pub use balance::{apply_balance_sheet, balance_sheet};
 mod preflight;
 mod profiler;
 pub use preflight::{
-    Preflight, PreflightReport, ReleasePreset, TrialBatch, preflight_project,
-    preflight_with_frames, preflight_with_preset, preflight_with_sdk,
+    Preflight, PreflightReport, ReleasePreset, ReleaseTools, TrialBatch, preflight_project,
+    preflight_with_frames, preflight_with_preset, preflight_with_tools,
 };
 mod actor_trace;
 mod asset_pack;
-pub use actor_trace::{ActorTrace, TraceReport, trace_actor};
+pub use actor_trace::{ActorTrace, TraceReport, trace_actor, trace_actor_with_extension};
 mod picking;
 mod project;
 pub use asset_pack::{PackReport, export_asset_pack, import_asset_pack};
@@ -87,7 +88,9 @@ mod fingerprints;
 mod relocate;
 pub use fingerprints::index_asset_inputs;
 mod scene_files;
-pub use relocate::{AssetChanges, AssetImpact, AssetMove, relocate_assets};
+pub use relocate::{
+    AssetChanges, AssetImpact, AssetMove, relocate_assets, relocate_assets_with_usage,
+};
 pub use scene_files::{SceneFiles, ScenePlan, organize_scenes};
 mod review;
 mod sequencer;

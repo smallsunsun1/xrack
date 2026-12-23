@@ -196,7 +196,11 @@ impl Interaction {
                 .at_path(&target.path)
                 .zip(layout.at_path(&target.path))
                 .and_then(|(node, item)| {
-                    matches!(node.kind, ItemKind::Tumbler | ItemKind::PathView).then_some(())?;
+                    matches!(
+                        node.kind.behavior(),
+                        xrack_runtime::ControlBehavior::WheelSelection
+                    )
+                    .then_some(())?;
                     TumblerDrag::new(target.clone(), node, item, item.map_from_window(point)?)
                 }),
             _ => None,

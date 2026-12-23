@@ -57,6 +57,42 @@ class Projects(unittest.TestCase):
         with self.assertRaises(ValueError):
             lab.queue_summary(runs)
 
+    def test_invalid_worker_limit_rejects_before_creating_a_report(self) -> None:
+        report = self.root / "invalid"
+        for parallel, workers in [(False, 4), (True, 0), (True, 257)]:
+            with self.assertRaises(ValueError):
+                lab.compare_queues(
+                    Path("unused"), report, 1, 1, 1, parallel=parallel, workers=workers
+                )
+            self.assertFalse(report.exists())
+
+    def test_first_retirement_includes_setup_and_precedes_steady_frames(self) -> None:
+        line = "startup device_ns=1000000 city_ns=5000000 configure_ns=4000000 first_retired_ns=25000000 warmup_end_ns=520000000"
+        timing = lab.startup_metrics(line)
+        self.assertEqual(timing["first_retired_ms"], 25)
+        self.assertEqual(timing["city_ms"], 5)
+        for bad in (
+            "no timing",
+            line.replace("25000000", "3"),
+            line.replace("520000000", "12"),
+        ):
+            with self.assertRaises(ValueError):
+                lab.startup_metrics(bad)
+
+    def test_simulation_step_excludes_overlapped_worker_dispatch(self) -> None:
+        path = self.root / "phases.csv"
+        columns = "frame,interval_ns,gameplay_ns,input_to_done_ns,completed_ns,simulation_to_done_ns,gpu_ns,viewport_ns,shadow_ns,voxel_ns,gi_ns,pose_ns,worker_dispatch_ns,ecs_ns,physics_ns,replication_ns,audio_ns,pose_upload_ns\n"
+        row = "36,12000000,10000000,20,20,20,,,,,,,1000000,2000000,5000000,1000000,1000000,1000000\n"
+        path.write_text(columns + row)
+        result = lab.frame_metrics(path, 1)
+        self.assertEqual(result["worker_dispatch"]["p95_ms"], 1)
+        self.assertEqual(result["physics"]["p95_ms"], 5)
+        self.assertEqual(result["windows"][0]["physics"]["p95_ms"], 5)
+        self.assertEqual(result["gameplay"]["p95_ms"], 10)
+        path.write_text(columns + row.replace("10000000", "11000000"))
+        with self.assertRaises(ValueError):
+            lab.frame_metrics(path, 1)
+
     def test_late_congestion_survives_window_aggregation(self) -> None:
         path = self.root / "mixed.csv"
         columns = "frame,interval_ns,gameplay_ns,input_to_done_ns,completed_ns,simulation_to_done_ns,gpu_ns,viewport_ns,shadow_ns,voxel_ns,gi_ns,pose_ns\n"

@@ -98,6 +98,7 @@ def queue_summary(runs: list[dict[str, Any]]) -> dict[str, Any]:
             "worst_p99_input_to_gpu_ms": max(
                 r["input_to_done"]["p99_ms"] for r in group
             ),
+            "worst_p95_interval_ms": max(r["interval"]["p95_ms"] for r in group),
             "worst_p99_interval_ms": max(r["interval"]["p99_ms"] for r in group),
             "lowest_fps": min(r["fps"] for r in group),
             "misses": sum(r["interval"]["over_60hz"] for r in group),
@@ -118,6 +119,21 @@ def queue_summary(runs: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+def startup_metrics(log: str) -> dict[str, float]:
+    """Per-process initialization, first CPU-observed retirement and end of warmup."""
+    line = re.search(r"^startup (.+)$", log, re.MULTILINE)
+    if line is None:
+        raise ValueError("Missing startup timings")
+    ns = {key: int(value) for key, value in re.findall(r"(\w+)_ns=(\d+)", line[1])}
+    if (
+        set(ns) != {"device", "city", "configure", "first_retired", "warmup_end"}
+        or ns["device"] + ns["city"] + ns["configure"] > ns["first_retired"]
+        or ns["first_retired"] > ns["warmup_end"]
+    ):
+        raise ValueError("Invalid startup timings")
+    return {key + "_ms": value / 1e6 for key, value in ns.items()}
+
+
 def compare_queues(
     executable: Path,
     output: Path,
@@ -127,10 +143,15 @@ def compare_queues(
     *,
     parallel: bool = False,
     pipeline: bool = False,
+    workers: int | None = None,
 ) -> dict[str, Any]:
     """Round-robin the same camera and simulation with one or two submissions."""
     if not 1 <= repeats <= 12 or not 1 <= frames <= 36000 or not 1 <= agents <= 1024:
         raise ValueError("Invalid queue benchmark parameters")
+    if workers is not None and (not parallel or not 1 <= workers <= 256):
+        raise ValueError(
+            "Character workers require a parallel batch and a limit from 1 to 256"
+        )
     output.mkdir(parents=True, exist_ok=False)
     policies = [
         ("serial", ["--in-flight", "1"]),
@@ -159,6 +180,8 @@ def compare_queues(
     ]
     if parallel:
         shared.append("--parallel-characters")
+        if workers is not None:
+            shared.extend(["--character-workers", str(workers)])
     if pipeline:
         shared.append("--overlap-simulation")
     runs: list[dict[str, Any]] = []
@@ -179,6 +202,10 @@ def compare_queues(
             if (
                 not adapter
                 or "fixed_route=true" not in log
+                or (
+                    workers is not None
+                    and f"character_workers={workers}" not in log.splitlines()
+                )
                 or "shadow_proxy=false probe_shadows=false lod_scale=1" not in log
                 or f"shadow_casters=100000 shadow_passes={3 * frames}" not in log
                 or f"simulation_agents={agents}" not in log
@@ -194,6 +221,7 @@ def compare_queues(
             ):
                 raise ValueError(f"{tag} did not produce a native 4K image")
             metrics = frame_metrics(data, frames)
+            metrics["startup"] = startup_metrics(log)
             metrics.update(
                 policy=policy,
                 repeat=i + 1,
@@ -230,7 +258,22 @@ def frame_metrics(path: Path, frames: int) -> dict[str, Any]:
         raise ValueError(f"Missing or reordered frame in {path}")
     result: dict[str, Any] = {}
     result["cadence"] = cadence([int(r["interval_ns"]) for r in rows], 36)
-    for extra in ("update", "encode", "wait", "pacing", "input_age"):
+    phases = (
+        "worker_dispatch",
+        "ecs",
+        "physics",
+        "replication",
+        "audio",
+        "pose_upload",
+    )
+    if "ecs_ns" in rows[0]:
+        for row in rows:
+            if not row["simulation_to_done_ns"]:
+                continue
+            parts = [int(row[key + "_ns"]) for key in phases]
+            if min(parts) < 0 or sum(parts[1:]) != int(row["gameplay_ns"]):
+                raise ValueError("Incomplete simulation phase timings")
+    for extra in ("update", "encode", "wait", "pacing", "input_age", *phases):
         values = [int(s) for r in rows if (s := r.get(extra + "_ns"))]
         result[extra] = timing_summary(values)
     if "gpu_frame" in rows[0]:
@@ -290,6 +333,7 @@ def frame_metrics(path: Path, frames: int) -> dict[str, Any]:
                         "wait",
                         "pacing",
                         "input_to_done",
+                        *phases,
                     )
                 },
             }
@@ -308,6 +352,7 @@ def frame_metrics(path: Path, frames: int) -> dict[str, Any]:
                 "viewport_ns",
                 "shadow_ns",
                 "gameplay_ns",
+                *[phase + "_ns" for phase in phases],
                 "encode_ns",
                 "wait_ns",
             }
@@ -1067,6 +1112,11 @@ def main() -> None:
         help="Step large character groups simultaneously using the ECS Tokio pool.",
     )
     parser.add_argument(
+        "--character-workers",
+        type=int,
+        help="Limit the participants in each parallel character batch, including the simulation thread.",
+    )
+    parser.add_argument(
         "--terrain",
         action="store_true",
         help="Add gravity, rigid road and raised crossings to each gameplay run.",
@@ -1161,6 +1211,12 @@ def main() -> None:
         help="Set the slow interval budget for flat runs or support-gated terrain runs.",
     )
     opts = parser.parse_args()
+    if opts.character_workers is not None and (
+        not opts.parallel_characters or not 1 <= opts.character_workers <= 256
+    ):
+        parser.error(
+            "--character-workers requires --parallel-characters and a limit from 1 to 256"
+        )
     if not (1 <= opts.agents <= 1024 and 1 <= opts.frames <= 36000) or (
         opts.max_slow_frames is not None and opts.max_slow_frames < 0
     ):
@@ -1232,6 +1288,7 @@ def main() -> None:
             opts.compare_queues,
             parallel=opts.parallel_characters,
             pipeline=opts.overlap_simulation,
+            workers=opts.character_workers,
         )
     if opts.queues_only:
         return
@@ -1290,6 +1347,8 @@ def main() -> None:
                 args.append("--terrain")
             if opts.parallel_characters:
                 args.append("--parallel-characters")
+                if opts.character_workers is not None:
+                    args.extend(["--character-workers", str(opts.character_workers)])
             if opts.overlap_simulation:
                 args.append("--overlap-simulation")
         if name.startswith("stairs"):
@@ -1300,6 +1359,7 @@ def main() -> None:
         log = run(bin_dir / "tests/city_gpu_bench", *args, "--csv", data)
         (out / f"{name}.log").write_text(log, encoding="utf-8")
         metrics = frame_metrics(data, opts.frames)
+        metrics["startup"] = startup_metrics(log)
         metrics["arguments"] = args
         bins_used = re.search(r"^enhanced=\w+ shadow_bins=(\d+)", log, re.MULTILINE)
         if bins_used is not None:

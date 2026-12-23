@@ -162,6 +162,8 @@ pub(super) struct Character {
 
 /// Host dispatches owned jobs. The shared scene copy contains no UI handles.
 pub type CharacterExecutor = fn(Vec<CharacterJob>, fn(&mut CharacterJob)) -> Vec<CharacterJob>;
+pub(super) type Dispatch<'a> =
+    &'a dyn Fn(Vec<CharacterJob>, fn(&mut CharacterJob)) -> Vec<CharacterJob>;
 
 struct QuerySnapshot {
     bodies: super::RigidBodySet,
@@ -227,7 +229,7 @@ impl CharacterJob {
 }
 
 impl Simulation {
-    fn concurrent_sweeps(&mut self, dispatch: CharacterExecutor) -> bool {
+    fn concurrent_sweeps(&mut self, dispatch: Dispatch<'_>) -> bool {
         if self.characters.len() < 128 || self.characters.values().any(|c| c.report_hits) {
             return false;
         }
@@ -907,7 +909,7 @@ impl Simulation {
         }
     }
 
-    pub(super) fn prepare_character_step(&mut self, executor: Option<CharacterExecutor>) {
+    pub(super) fn prepare_character_step(&mut self, executor: Option<Dispatch<'_>>) {
         if self.characters.is_empty() {
             return;
         }

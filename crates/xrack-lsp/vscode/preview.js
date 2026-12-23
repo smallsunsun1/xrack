@@ -1161,7 +1161,7 @@ editor.addEventListener('keydown', event => {
         'ArrowRight', 'Home', 'End', 'BrowserBack'].includes(event.key)
         || event.key === 'ContextMenu' || event.key === 'F10' && event.shiftKey
         || event.key === 'Tab' && !modified
-        || (treeNavigationEnabled || splitNavigationEnabled || controlNavigationEnabled || menuOpen)
+        || (controlNavigationEnabled || menuOpen)
             && ['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown'].includes(event.key)) {
         event.preventDefault();
     }
@@ -1227,9 +1227,7 @@ editor.addEventListener('paste', event => {
 let frame;
 let inputView;
 let dynamic = false;
-let treeNavigationEnabled = false;
 let controlNavigationEnabled = false;
-let splitNavigationEnabled = false;
 let menuOpen = false;
 let imeArea;
 let logicalWidth;
@@ -1709,9 +1707,7 @@ window.addEventListener('message', ({data}) => {
             viewportStatsToggle.hidden = !dynamic || Boolean(data.windowMinimized);
             showViewportStatistics(data.viewportStatistics);
             if (!dynamic) clearInspection();
-            treeNavigationEnabled = Boolean(data.treeNavigationEnabled);
             controlNavigationEnabled = Boolean(data.controlNavigationEnabled);
-            splitNavigationEnabled = Boolean(data.splitNavigationEnabled);
             menuOpen = Boolean(data.menuOpen);
             image.dataset.cursor = data.cursor ?? "auto";
             const minimized = Boolean(data.windowMinimized);
@@ -2408,9 +2404,7 @@ function registerPreview(context, sceneObjectSource) {
         function applyDynamicFrame(active, reply, type, inputWindow) {
             active.image = reply.image;
             active.size = reply.size;
-            active.treeNavigationEnabled = reply.tree_navigation_enabled;
             active.controlNavigationEnabled = reply.control_navigation_enabled;
-            active.splitNavigationEnabled = reply.split_navigation_enabled;
             active.menuOpen = reply.menu_open;
             active.cursor = reply.cursor;
             active.imeArea = reply.ime_area;
@@ -2435,9 +2429,7 @@ function registerPreview(context, sceneObjectSource) {
         function showActiveFrame(active, sceneOutline, metadata) {
             showFrame(active.image, {
                 ...metadata,
-                treeNavigationEnabled: active.treeNavigationEnabled,
                 controlNavigationEnabled: active.controlNavigationEnabled,
-                splitNavigationEnabled: active.splitNavigationEnabled,
                 menuOpen: active.menuOpen,
                 cursor: active.cursor,
                 imeArea: active.imeArea,

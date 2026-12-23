@@ -1,7 +1,9 @@
 //! Language surface of intrinsic items. Each public ItemKind names a declaration.
 //! Groups are composed once, without a registry of candidate spellings.
+mod behavior;
 use crate::ast::Type;
 use crate::builtins::{BuiltinSignature, ItemKind};
+pub use behavior::{ControlBehavior, ControlState};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Access {
@@ -324,6 +326,7 @@ impl PropertyIndex {
 }
 
 pub struct Declaration {
+    pub behavior: ControlBehavior,
     index: std::sync::OnceLock<PropertyIndex>,
     pub groups: &'static [&'static [PropertyDecl]],
     pub local: &'static [PropertyDecl],
@@ -467,12 +470,13 @@ macro_rules! events {
 }
 
 macro_rules! builtin_item {
-    ($id:ident, [$($group:ident),* $(,)?], [$($cap:ident),* $(,)?],
+    ($id:ident => $behavior:ident, [$($group:ident),* $(,)?], [$($cap:ident),* $(,)?],
      properties { $($property:tt)* }
      events { $($event:tt)* }
      $(methods $methods:expr)? ) => {
         pub(crate) static $id: Declaration = Declaration {
             index:std::sync::OnceLock::new(),
+            behavior:ControlBehavior::$behavior,
             groups:&[$(groups::$group),*],
             local:properties!($($property)*),
             events:events!($($event)*),
@@ -484,7 +488,7 @@ macro_rules! builtin_item {
     (@methods $methods:expr)=>{$methods};
 }
 
-builtin_item!(INTERNAL, [], [], properties {} events {});
+builtin_item!(INTERNAL => Internal, [], [], properties {} events {});
 
 mod groups;
 mod parts;

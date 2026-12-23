@@ -9,8 +9,8 @@
   // A paused viewport stops producing animation frames. An element can
   // exist in both orientations before UIKit publishes the resized tree.
   [XCUIDevice sharedDevice].orientation = UIDeviceOrientationLandscapeLeft;
-  NSPredicate *landscape = [NSPredicate predicateWithBlock:^BOOL(XCUIApplication *host,
-                                                                  NSDictionary *bindings) {
+  NSPredicate *landscape = [NSPredicate predicateWithBlock:^BOOL(
+      XCUIApplication *host, NSDictionary *bindings) {
     CGRect bounds = host.frame;
     if (CGRectGetWidth(bounds) <= CGRectGetHeight(bounds)) return NO;
     XCUIElement *button = all[@"Resume"];
@@ -21,11 +21,9 @@
   [self expectationForPredicate:landscape evaluatedWithObject:app handler:nil];
   [self waitForExpectationsWithTimeout:15 handler:nil];
   XCUIElement *button = all[@"Resume"];
-  NSLog(@"Rotated playback controls %@", app.debugDescription);
   [[button coordinateWithNormalizedOffset:CGVectorMake(0.5, 0.5)] tap];
   XCTAssertTrue([all[@"Pause"] waitForExistenceWithTimeout:8], @"%@", app.debugDescription);
 }
-
 
 - (void)checkFieldKit:(XCUIApplication *)app elements:(XCUIElementQuery *)all {
   [all[@"Enter the board"] tap];

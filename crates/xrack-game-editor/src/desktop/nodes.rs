@@ -134,13 +134,30 @@ fn caption(kind: &NodeKind) -> String {
         NodeKind::State { clip, .. } => clip.chars().take(12).collect(),
     }
 }
-const POSES: [Pose; 5] = [
+pub(super) const POSES: [Pose; 5] = [
     Pose::Idle,
     Pose::Travel,
     Pose::Cast,
     Pose::Hurt,
     Pose::Fallen,
 ];
+/// Summary buttons can target a state only when its pose is unambiguous.
+/// Graphs with several states for one pose remain editable by node ID.
+pub(super) fn pose_state(graph: &MotionGraph, pose: Pose) -> Option<(u32, &str)> {
+    let mut matches = graph
+        .graph
+        .nodes
+        .iter()
+        .filter_map(|node| match &node.kind {
+            NodeKind::State {
+                pose: kind, clip, ..
+            } if *kind == pose => Some((node.id, clip.as_str())),
+            _ => None,
+        });
+    let hit = matches.next()?;
+    matches.next().is_none().then_some(hit)
+}
+
 fn input_number(v: f64, max: u32) -> io::Result<u32> {
     if !v.is_finite() || v.fract() != 0. || !(0.0..=f64::from(max)).contains(&v) {
         return Err(invalid(

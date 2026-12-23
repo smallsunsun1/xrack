@@ -5907,7 +5907,7 @@ fn month_grid_composes_headers_and_separates_selection_activation_and_browsing()
     assert!(ui.control_at(&scene, &path, activation.action));
     assert_eq!((ui.get_changes(), ui.get_activations()), (1, 2));
     let browse = input
-        .calendar_key(&scene, &layout, NavigationKey::PageDown)
+        .focused_item_key(&scene, &layout, NavigationKey::PageDown)
         .unwrap();
     assert!(ui.control_at(&scene, &path, browse.action));
     assert_eq!(ui.get_selected(), adjacent);
@@ -5916,7 +5916,7 @@ fn month_grid_composes_headers_and_separates_selection_activation_and_browsing()
     assert_eq!(ui.get_browses(), 1);
     let (scene, layout) = prepare(&ui, &input);
     let home = input
-        .calendar_key(&scene, &layout, NavigationKey::Home)
+        .focused_item_key(&scene, &layout, NavigationKey::Home)
         .unwrap();
     assert!(ui.control_at(&scene, &path, home.action));
     assert_eq!(ui.get_selected(), date(2021, 2, 1));
@@ -5932,12 +5932,12 @@ fn month_grid_composes_headers_and_separates_selection_activation_and_browsing()
     assert!(grid.days().all(|day| !day.enabled));
     assert!(
         input
-            .calendar_key(&scene, &layout, NavigationKey::Right)
+            .focused_item_key(&scene, &layout, NavigationKey::Right)
             .is_none()
     );
     assert!(
         input
-            .calendar_key(&scene, &layout, NavigationKey::PageUp)
+            .focused_item_key(&scene, &layout, NavigationKey::PageUp)
             .is_some()
     );
 }
@@ -5960,7 +5960,7 @@ fn calendar_browses_without_committing_and_rejects_stale_day_presses() {
     input.focus_next(&scene, &layout, false);
     assert_eq!(input.focused.as_ref().unwrap().id, Some("calendar"));
     let right = input
-        .calendar_key(&scene, &layout, NavigationKey::Right)
+        .focused_item_key(&scene, &layout, NavigationKey::Right)
         .unwrap();
     assert!(ui.control_at(&scene, &right.path, right.action));
     assert_eq!(ui.get_selected(), day(2, 29));
@@ -5968,7 +5968,7 @@ fn calendar_browses_without_committing_and_rejects_stale_day_presses() {
 
     let (scene, layout) = prepare(&ui, &input);
     let browse = input
-        .calendar_key(&scene, &layout, NavigationKey::PageDown)
+        .focused_item_key(&scene, &layout, NavigationKey::PageDown)
         .unwrap();
     assert!(ui.control_at(&scene, &browse.path, browse.action));
     assert_eq!(ui.get_month(), day(3, 1));
@@ -6025,7 +6025,7 @@ fn date_picker_popup_browses_and_commits_against_live_bounds() {
     input.reconcile(&first, &layout);
     assert!(input.is_focused(&calendar));
     let browse = input
-        .calendar_key(&first, &layout, NavigationKey::PageDown)
+        .focused_item_key(&first, &layout, NavigationKey::PageDown)
         .unwrap();
     assert!(ui.control_at(&first, &browse.path, browse.action));
     let (scene, layout) = prepare(&ui);
@@ -6496,10 +6496,10 @@ fn tab_bar_reveals_offscreen_tabs_and_shares_selection_with_swipe_view() {
     let mut driver = UiDriver::new(TabBarDemo::new(), FixedText, Size::new(536.0, 318.0));
     driver.tab();
     assert_eq!(driver.focused(), Some("overview-tab"));
-    assert!(driver.group_key(NavigationKey::Right));
+    assert!(driver.navigate(NavigationKey::Right));
     assert_eq!(driver.component().get_page(), 3);
     assert_eq!(driver.focused(), Some("reports-tab"));
-    assert!(driver.group_key(NavigationKey::End));
+    assert!(driver.navigate(NavigationKey::End));
     assert_eq!(driver.component().get_page(), 5);
     assert_eq!(driver.focused(), Some("preferences-tab"));
     assert!(driver.can_hit("preferences-tab"));
@@ -6514,7 +6514,7 @@ fn tab_bar_reveals_offscreen_tabs_and_shares_selection_with_swipe_view() {
     assert!(pages[0].children.is_empty());
     assert!(!pages[5].children.is_empty());
 
-    assert!(driver.group_key(NavigationKey::Home));
+    assert!(driver.navigate(NavigationKey::Home));
     assert_eq!(driver.component().get_page(), 0);
     driver.click("reports-tab");
     assert_eq!(driver.component().get_page(), 3);
@@ -6523,7 +6523,7 @@ fn tab_bar_reveals_offscreen_tabs_and_shares_selection_with_swipe_view() {
     driver.tab();
     assert_eq!(driver.focused(), Some("workspace"));
     driver.tab();
-    assert!(driver.group_key(NavigationKey::End));
+    assert!(driver.navigate(NavigationKey::End));
     assert_eq!(driver.component().get_filter(), 2);
     assert_eq!(driver.component().get_page(), 3);
     assert_eq!(
@@ -6603,10 +6603,10 @@ fn button_group_uses_one_tab_stop_and_keeps_values_and_slots_when_options_change
     assert!(driver.node("balanced").boolean("checked", false));
     driver.tab();
     assert_eq!(driver.focused(), Some("balanced"));
-    assert!(driver.group_key(NavigationKey::Right));
+    assert!(driver.navigate(NavigationKey::Right));
     assert_eq!(driver.focused(), Some("fast"));
     assert_eq!(driver.component().get_mode(), "fast");
-    assert!(driver.group_key(NavigationKey::Down));
+    assert!(driver.navigate(NavigationKey::Down));
     assert_eq!(driver.focused(), Some("audit"));
     assert_eq!(driver.component().get_last_mode(), "audit");
     driver.update(|ui| ui.set_show_audit(false));
@@ -6615,7 +6615,7 @@ fn button_group_uses_one_tab_stop_and_keeps_values_and_slots_when_options_change
     driver.update(|ui| ui.set_show_audit(true));
     assert!(driver.node("audit").boolean("checked", false));
     driver.update(|ui| ui.set_can_audit(false));
-    assert!(driver.group_key(NavigationKey::Right));
+    assert!(driver.navigate(NavigationKey::Right));
     assert_eq!(driver.focused(), Some("balanced"));
     assert_eq!(driver.component().get_mode(), "balanced");
     driver.tab();

@@ -1745,7 +1745,7 @@ fn exercise_appearance<C: Component>(component: C, change_system: impl Fn(&mut C
     assert_colors(&ui, false);
     ui.update(|view| change_system(view, ColorScheme::Dark));
     assert_colors(&ui, false);
-    assert!(ui.group_key(NavigationKey::Right));
+    assert!(ui.navigate(NavigationKey::Right));
     assert_colors(&ui, true);
     ui.update(|view| change_system(view, ColorScheme::Light));
     assert_colors(&ui, true);
@@ -3196,7 +3196,7 @@ fn exercise_index_review<C: Component>(
         ["filter:unstaged", "stage", "filter:staged", "unstage"]
     );
     ui.click("review-filter-unstaged");
-    assert!(ui.group_key(NavigationKey::Right));
+    assert!(ui.navigate(NavigationKey::Right));
     assert_eq!(
         calls.borrow().last().map(String::as_str),
         Some("filter:staged")

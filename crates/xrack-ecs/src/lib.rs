@@ -7,7 +7,7 @@ mod diagnostics;
 pub use diagnostics::{ComponentUsage, EventUsage, WorldUsage};
 mod events;
 mod executor;
-pub use executor::run_batch;
+pub use executor::{run_batch, run_batch_with_limit};
 mod hierarchy;
 mod query;
 mod reflect;

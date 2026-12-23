@@ -391,9 +391,12 @@ impl Interaction {
     ) -> TumblerScroll {
         let target = self.pointer_hover_target(scene, layout);
         if let Some(target) = target
-            && let Some(node) = scene
-                .at_path(&target.path)
-                .filter(|node| matches!(node.kind, ItemKind::Tumbler | ItemKind::PathView))
+            && let Some(node) = scene.at_path(&target.path).filter(|node| {
+                matches!(
+                    node.kind.behavior(),
+                    xrack_runtime::ControlBehavior::WheelSelection
+                )
+            })
             && let Some(wheel) = layout
                 .at_path(&target.path)
                 .and_then(|item| item.tumbler.as_ref())

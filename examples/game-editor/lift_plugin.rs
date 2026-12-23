@@ -16,10 +16,12 @@ impl ExtensionHost for Workshop {
             title: "Mesh workshop".into(),
             imports: vec!["stl".into()],
             check_export: true,
+            analyze_trace: true,
             inspectors: vec![Inspector {
                 component: "Appearance".into(),
                 path: "yaw".into(),
                 title: "Bearing".into(),
+                guide: Some(plugin_sdk::Guide::Heading { length: 2.5 }),
                 widget: Widget::Slider {
                     min: -360,
                     max: 360,
@@ -33,6 +35,32 @@ impl ExtensionHost for Workshop {
             ids: rows.iter().map(|row| row.id).collect(),
             delta: [0., 1.25, 0.],
         }])
+    }
+    fn analyze(&self, trace: &plugin_sdk::ActorSamples) -> io::Result<Vec<plugin_sdk::TraceNote>> {
+        let mut last: Option<i64> = None;
+        let mut largest = 0;
+        let mut tick = None;
+        for sample in &trace.samples {
+            if let Some((yaw, _)) = sample.pose {
+                if let Some(previous) = last {
+                    let delta = (i64::from(yaw) - previous).rem_euclid(360);
+                    let change = delta.min(360 - delta);
+                    if change >= largest {
+                        largest = change;
+                        tick = Some(sample.tick);
+                    }
+                }
+                last = Some(i64::from(yaw));
+            }
+        }
+        Ok(tick
+            .map(|tick| plugin_sdk::TraceNote {
+                tick,
+                message: format!("Largest heading change was {largest} degrees"),
+                warning: largest > 90,
+            })
+            .into_iter()
+            .collect())
     }
     fn check_export(&self, summary: &ExportSummary) -> io::Result<()> {
         if summary.objects == 0 {

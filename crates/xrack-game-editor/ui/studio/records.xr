@@ -128,7 +128,7 @@ export struct WorkspaceProfile {
 }
 
 export struct ShapeView {
-    mesh:string, position:point3d, orientation:quaternion3d, extent:vector3d, tint:color, alpha:float
+    guide:bool, mesh:string, position:point3d, orientation:quaternion3d, extent:vector3d, tint:color, alpha:float
 }
 
 export struct PlaySetup {

@@ -1161,7 +1161,7 @@ LogicalResult ElementVerifier::verifyChildrenAndLinks(Operation &child) {
     if (kind == ItemKind::ToolSeparator)
       return child.emitOpError("ToolSeparator cannot contain child elements");
     if ((interval || kind == ItemKind::Dial ||
-         kind == ItemKind::PageIndicator || kind == ItemKind::Calendar ||
+         isIndexedSelector(kind) || kind == ItemKind::Calendar ||
          kind == ItemKind::MonthGrid || kind == ItemKind::DayOfWeekRow ||
          kind == ItemKind::WeekNumberColumn || kind == ItemKind::Tumbler ||
          kind == ItemKind::PathView || kind == ItemKind::Spinner ||

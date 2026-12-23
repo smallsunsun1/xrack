@@ -457,7 +457,25 @@ fn arena_renders_graph_clips_and_profile_from_the_running_world()
     let level = record("level")?;
     app.invoke_select_language("zh-CN".into());
     assert_ne!(record("level-zh")?, level);
-    app.invoke_select_language("en-US".into());
+    app.invoke_action("animation-view".into());
+    // The heading and actor name occupy separate lines in the 1200px
+    // reference window. Check actual text ink in both locales.
+    for locale in ["zh-CN", "en-US"] {
+        app.invoke_select_language(locale.into());
+        let image = xrack_assets::decode_png(&record(&format!("heading-{locale}"))?)?;
+        let onscreen = |y: usize| {
+            let offset = (y * image.size[0] as usize + 258) * 4;
+            image.rgba[offset..offset + 191 * 4]
+                .chunks_exact(4)
+                .filter(|p| p[0] >= 165 && p[1] >= 175 && p[2] >= 185)
+                .count()
+        };
+        assert!(
+            (134..161).map(onscreen).sum::<usize>() > 40,
+            "Missing header in {locale}"
+        );
+    }
+    app.invoke_action("close-panel".into());
     app.invoke_action("graph-material".into());
     app.invoke_action("graph-example".into());
     assert!(app.get_finish().valid, "{}", app.get_notice());

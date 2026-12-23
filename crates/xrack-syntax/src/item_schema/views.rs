@@ -2,7 +2,7 @@
 use super::*;
 
 builtin_item!(
-    EMPTY_STATE,
+    EMPTY_STATE => Display,
     [CANVAS, ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, SURFACE, ITEM, ACCESSIBILITY, BORDER_CORNERS, BORDER, CONTROL_PART],
     [],
     properties {}
@@ -10,7 +10,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    GRID_VIEW,
+    GRID_VIEW => ListSelection,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, VIEWPORT, LIST],
     [Focusable, Viewport, IndexedView, RowSelection, KeyedView, BatchSelection],
     properties {
@@ -36,7 +36,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    LIST_VIEW,
+    LIST_VIEW => ListSelection,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, VIEWPORT, LIST],
     [Focusable, Viewport, IndexedView, RowSelection, KeyedView, BatchSelection],
     properties {
@@ -63,7 +63,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    SECTION_HEADER,
+    SECTION_HEADER => Part,
     [PART_GEOMETRY, BORDER],
     [],
     properties {
@@ -76,7 +76,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    STANDARD_LIST_VIEW,
+    STANDARD_LIST_VIEW => ListSelection,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, VIEWPORT, LIST],
     [Focusable, Viewport, IndexedView, RowSelection, KeyedView, BatchSelection],
     properties {
@@ -106,7 +106,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    STANDARD_TABLE_VIEW,
+    STANDARD_TABLE_VIEW => TableSelection,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, VIEWPORT, LIST, TABLE],
     [Focusable, Viewport, IndexedView, KeyedView, BatchSelection, Table],
     properties {
@@ -133,7 +133,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    TABLE_CELL,
+    TABLE_CELL => TableCell,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, FONT, SURFACE_CONTROL],
     [],
     properties {
@@ -147,7 +147,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    TABLE_COLUMN,
+    TABLE_COLUMN => Part,
     [GRID_CELL, ACCESSIBILITY, MENU],
     [],
     properties {
@@ -162,7 +162,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    TABLE_ROW,
+    TABLE_ROW => Part,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY],
     [],
     properties {
@@ -172,7 +172,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    TABLE_VIEW,
+    TABLE_VIEW => TableSelection,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, VIEWPORT, LIST, TABLE],
     [Focusable, Viewport, IndexedView, KeyedView, BatchSelection, Table],
     properties {}
@@ -190,7 +190,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    TREE_CELL,
+    TREE_CELL => TreeCell,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, FONT, SURFACE_CONTROL],
     [],
     properties {
@@ -204,7 +204,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    TREE_DISCLOSURE,
+    TREE_DISCLOSURE => Part,
     [PART_GEOMETRY, BORDER],
     [],
     properties {
@@ -216,7 +216,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    TREE_ROW,
+    TREE_ROW => Part,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY],
     [],
     properties {
@@ -227,7 +227,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    TREE_VIEW,
+    TREE_VIEW => TreeView,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, VIEWPORT, LIST],
     [Focusable, Viewport, IndexedView, RowSelection, BatchSelection, TreeSelection],
     properties {

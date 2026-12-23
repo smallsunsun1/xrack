@@ -365,9 +365,24 @@ python3 -B tools/profiling/game_acceptance.py --output "$work/trial" \
   --parallel-characters --overlap-simulation
 ```
 
+Append `--character-workers 6` to try a bounded batch with six participants including the simulation thread. The default uses the normal ECS scheduler. The bounded scheduler hands out small chunks to the existing Tokio workers as they finish. Tune the limit on the target machine using total frame time and input age along with physics time. A faster physics step can still make a frame slower if too few cores remain available to encode graphics work.
+
+A Rust host can set the limit per world. The change affects only simultaneous character sweeps. Dynamic interactions and callbacks still follow the sequential controller path.
+
+```rust
+bridge.set_simultaneous_characters(true);
+bridge.set_character_worker_limit(std::num::NonZeroUsize::new(6));
+```
+
+General independent CPU work can use `xrack_ecs::run_batch_with_limit`. Results return in input order. The caller can reclaim unstarted jobs even on a saturated Tokio pool. A limit of one runs on the caller.
+
 The test uses a 3840 × 2160 target, 100,000 objects, 128 moving lights, three full shadow cascades, terrain and character motion. The 36 warmup frames are excluded. The policies are one submission in flight, two overlapping submissions, and two with late input sampling. The benchmark fixes camera position by frame number and measures the age of synthetic 120 Hz input. These latency numbers end at GPU completion. They do not include display scheduling or a physical input device.
 
 The `queues/` directory retains the command options, per-frame CSV, log, final image and JSON for every run. The summary in `comparison.json` requires the same adapter, run size and final image hash. The image check covers the last frame only. Compare the P95 and P99 for `interval`, `input_to_done` and `gpu`, along with timestamp coverage and the longest sequence of intervals over 1/60 second. The report leaves the lowest latency recommendation empty if every policy missed a deadline. For longer checks increase `--frames` to 3600 or more.
+
+The `startup` section measures device creation, construction of the city and renderer configuration in a fresh process. Times to the first observed GPU completion and to the end of warmup are cumulative from the start of device creation. Shader, OS and asset caches may already be warm. The first completion includes asynchronous setup, the first draw and fence handling.
+
+The simulation report splits `gameplay` into `ecs` (including tier selection and transform updates), `physics` (the whole physics host), `replication` (including pose collection and local packet delivery), `audio` and `pose_upload` (publishing GPU actor changes on the render thread). `worker_dispatch` measures the wait for the Tokio worker to start and can overlap rendering. Keep it separate from the sum of active simulation phases. Inspect each 600-frame window to see the cost of the crowd as it converges on its target.
 
 Use the [window rehearsal](#add-a-native-window-to-the-rehearsal) separately to measure actual presentation. Verify surface size and presentation timestamp coverage before reporting a display rate. A 4K internal target may feed a smaller surface.
 
@@ -440,8 +455,8 @@ The first command to apply the sheet does a dry run. The second writes a new pro
 
 Use a new PNG path for each snapshot. The renderer reads the same Studio root
 and packaged scene that the desktop player opens. Select a zero-based
-`--scene` index to override the entry scene. The logical canvas remains
-1200 × 740. An integer `--scale` from 1 to 4 changes raster density.
+`--scene` index to override the entry scene. The main window's logical canvas is
+1200 × 740. The motion region window is 772 × 510. An integer `--scale` from 1 to 4 changes raster density.
 For example, `--scale 4` exports 4800 × 2960 pixels. Both single frames
 and sequences reject unsupported GPU dimensions or readback sizes before
 publishing the file. Live previews keep their separate transfer budget.
@@ -453,11 +468,19 @@ The size limit on images imported as assets is unchanged.
 "$editor" snapshot --project Quest.xrgame --view play --ticks 120 --scale 2 --output trial.png
 ~~~
 
-Views include `flat`, `scene`, `atlas`, `sprite`, `clips`, `timing`, `layers`, `data`, `inputs`, `dialogue`, `character`, `collision`, `probe`, `filters`,
-`content`, `sounds`, `play` and `replay`. Use `--ticks` for Play or Replay.
+Capture the animation panel, its separate region browser and the scene file organizer from a [Field Kit project](game-workflows.md).
+
+~~~sh
+"$editor" snapshot --project Field.xrgame --scene 1 --actor 1 --view animation --output animation.png
+"$editor" snapshot --project Field.xrgame --scene 1 --actor 1 --view motion-regions --scale 2 --output regions.png
+"$editor" snapshot --project Field.xrgame --scene 2 --view scene-files --output paths.png
+~~~
+
+Other views include `flat`, `scene`, `atlas`, `sprite`, `clips`, `timing`, `layers`, `data`, `inputs`, `dialogue`, `character`, `collision`, `probe`, `filters`,
+`content`, `sounds`, `play-settings`, `play` and `replay`. Use `--ticks` for Play or Replay.
 The replay view requires a [local input recording](../examples/game-editor/README.md#record-a-local-play-session).
-Use `--actor ID` with character, collision, probe and filter views to pick an
-authored scene ID. Use `--collisions` with flat, scene or replay views to
+Use `--actor ID` with animation, motion-regions, character, collision, probe
+and filter views to pick an object by its stable placement ID. Use `--collisions` with flat, scene or replay views to
 include the collision overlay. Timing requires an applied named sprite clip.
 The command checks that the simulated
 tick reached the requested value and validates GPU readback before creating

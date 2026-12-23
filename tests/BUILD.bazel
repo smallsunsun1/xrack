@@ -255,6 +255,7 @@ rust_test(
     name = "gpu_test",
     size = "small",
     srcs = [
+        "gpu_navigation.rs",
         "gpu_readback.rs",
         "gpu_test.rs",
         "gpu_text_scale.rs",
@@ -338,7 +339,8 @@ rust_test(
 
 rust_test(
     name = "compiler_test",
-    srcs = ["compiler_test.rs"],
+    srcs = ["compiler_navigation.rs", "compiler_test.rs"],
+    crate_root = "compiler_test.rs",
     compile_data = [
         "expressions.xr",
         "//examples/layout:fonts/demo.ttc",
@@ -599,12 +601,27 @@ xr_ui_library(
     src = "//examples/form:widgets.xr",
 )
 
+rust_library(
+    name = "parity_support",
+    testonly = True,
+    srcs = ["parity_support.rs"],
+    edition = "2024",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-runtime:xrack_runtime",
+        "//crates/xrack-testing:xrack_testing",
+    ],
+)
+
 rust_test(
     name = "interpreter_parity_test",
     size = "medium",
     srcs = [
         "interpreter_examples.rs",
         "interpreter_parity_test.rs",
+        "parity_navigation.rs",
     ],
     compile_data = [
         "expressions.xr",
@@ -650,6 +667,7 @@ rust_test(
     deps = [
         ":cargo_counter_ui",
         ":cargo_label_ui",
+        ":parity_support",
         ":expressions_ui",
         ":font_sample_ui",
         ":widgets_ui",

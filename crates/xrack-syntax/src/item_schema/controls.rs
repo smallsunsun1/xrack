@@ -2,7 +2,7 @@
 use super::*;
 
 builtin_item!(
-    BUSY_INDICATOR,
+    BUSY_INDICATOR => Display,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY],
     [],
     properties {
@@ -17,7 +17,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    BUTTON,
+    BUTTON => PushButton,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, BORDER_CORNERS, BORDER, FONT, BUTTON],
     [Focusable, Clickable],
     properties {
@@ -35,7 +35,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    CONTROL_BACKGROUND,
+    CONTROL_BACKGROUND => Part,
     [BORDER_CORNERS, BORDER, CONTROL_PART],
     [],
     properties {
@@ -46,7 +46,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    BUTTON_CONTENT,
+    BUTTON_CONTENT => Part,
     [CANVAS, ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, SURFACE, ITEM, ACCESSIBILITY, BORDER_CORNERS, BORDER, CONTROL_PART],
     [],
     properties {}
@@ -54,7 +54,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    BUTTON_GROUP,
+    BUTTON_GROUP => ButtonGroup,
     [GROUP_SELECTION],
     [],
     properties {
@@ -69,7 +69,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    CONTROL_FRAME,
+    CONTROL_FRAME => Layout,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, BORDER_CORNERS, BORDER, EDGE_PADDING, SURFACE_CONTROL],
     [],
     properties {
@@ -84,7 +84,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    DELAY_BUTTON,
+    DELAY_BUTTON => DelayButton,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, FONT, PRESSABLE],
     [Focusable],
     properties {
@@ -98,7 +98,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    DYNAMIC_CONTAINER,
+    DYNAMIC_CONTAINER => Layout,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, LAYOUT, LINEAR],
     [Dynamic],
     properties {}
@@ -108,7 +108,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    EXPANDER,
+    EXPANDER => Expander,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, LAYOUT, FONT, PANEL],
     [Focusable],
     properties {
@@ -123,7 +123,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    GROUP_BOX,
+    GROUP_BOX => GroupBox,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, LAYOUT, FONT, PANEL],
     [Focusable],
     properties {
@@ -139,7 +139,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    ITEM_DELEGATE,
+    ITEM_DELEGATE => Delegate,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, BORDER_CORNERS, BORDER, FONT, BUTTON],
     [Focusable],
     properties {
@@ -158,7 +158,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    LABEL,
+    LABEL => Display,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, FONT, WRAP, TEXT],
     [],
     properties {}
@@ -166,7 +166,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    LOADER,
+    LOADER => Loader,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, LAYOUT, LINEAR, LOADER],
     [ForwardFocus],
     properties {
@@ -179,7 +179,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    PAGE_INDICATOR,
+    PAGE_INDICATOR => IndexedSelection,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY],
     [Focusable],
     properties {
@@ -199,7 +199,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    PROGRESS_FILL,
+    PROGRESS_FILL => Part,
     [CANVAS, ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, SURFACE, ITEM, ACCESSIBILITY, BORDER_CORNERS, BORDER, CONTROL_PART],
     [],
     properties {}
@@ -207,7 +207,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    PROGRESS_INDICATOR,
+    PROGRESS_INDICATOR => Display,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY],
     [],
     properties {
@@ -226,7 +226,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    PROGRESS_TRACK,
+    PROGRESS_TRACK => Part,
     [CANVAS, ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, SURFACE, ITEM, ACCESSIBILITY, BORDER_CORNERS, BORDER, CONTROL_PART],
     [],
     properties {}
@@ -234,7 +234,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    ROUND_BUTTON,
+    ROUND_BUTTON => PushButton,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, BORDER_CORNERS, BORDER, FONT, BUTTON],
     [Focusable, Clickable],
     properties {
@@ -253,7 +253,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    SPINNER,
+    SPINNER => Display,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY],
     [],
     properties {
@@ -269,7 +269,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    STANDARD_BUTTON,
+    STANDARD_BUTTON => StandardButton,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, BORDER_CORNERS, BORDER, FONT, PRESSABLE],
     [Focusable],
     properties {
@@ -291,7 +291,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    STYLED_TEXT,
+    STYLED_TEXT => StyledText,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, FONT, SELECTION, WRAP],
     [Focusable, SelectableText],
     properties {
@@ -309,7 +309,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    SWIPE_CONTENT,
+    SWIPE_CONTENT => Part,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, LAYOUT, LINEAR],
     [],
     properties {
@@ -319,7 +319,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    SWIPE_DELEGATE,
+    SWIPE_DELEGATE => SwipeDelegate,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY],
     [Focusable],
     properties {
@@ -336,7 +336,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    SWIPE_GESTURE_HANDLER,
+    SWIPE_GESTURE_HANDLER => Gesture,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY],
     [],
     properties {
@@ -362,7 +362,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    SWIPE_LEFT,
+    SWIPE_LEFT => Part,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, LAYOUT, LINEAR],
     [],
     properties {
@@ -372,7 +372,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    SWIPE_RIGHT,
+    SWIPE_RIGHT => Part,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, LAYOUT, LINEAR],
     [],
     properties {
@@ -382,7 +382,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    TEXT,
+    TEXT => Display,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, FONT, WRAP, TEXT],
     [],
     properties {}
@@ -390,7 +390,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    TOOL_BUTTON,
+    TOOL_BUTTON => PushButton,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, BORDER_CORNERS, BORDER, FONT, BUTTON],
     [Focusable, Clickable],
     properties {
@@ -408,7 +408,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    TOOL_SEPARATOR,
+    TOOL_SEPARATOR => Display,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY],
     [],
     properties {
@@ -421,7 +421,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    TOOLTIP,
+    TOOLTIP => Display,
     [ANCHORS, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, FONT],
     [],
     properties {

@@ -54,7 +54,10 @@ impl Instance {
         node: &mut Node,
     ) -> Result<()> {
         let items = self.combo_items(element, combo)?;
-        if matches!(node.kind, ItemKind::Tumbler | ItemKind::PathView) {
+        if matches!(
+            node.kind.behavior(),
+            xrack_runtime::ControlBehavior::WheelSelection
+        ) {
             items.populate_tumbler(node);
         } else {
             items.populate_scene(node);

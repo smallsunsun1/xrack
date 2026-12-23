@@ -2,7 +2,7 @@
 use super::*;
 
 builtin_item!(
-    CALENDAR,
+    CALENDAR => CalendarSelection,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, FONT, DATE, SURFACE_CONTROL],
     [Focusable],
     properties {
@@ -15,7 +15,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    COLOR_PICKER_POPUP,
+    COLOR_PICKER_POPUP => ColorPickerPopup,
     [ANCHORS, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, PICKER],
     [],
     properties {
@@ -30,7 +30,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    DATE_PICKER_POPUP,
+    DATE_PICKER_POPUP => DatePickerPopup,
     [ANCHORS, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, FONT, PICKER],
     [],
     properties {
@@ -49,7 +49,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    DAY_CELL,
+    DAY_CELL => Part,
     [PART_GEOMETRY, BORDER],
     [],
     properties {
@@ -63,7 +63,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    DAY_OF_WEEK_ROW,
+    DAY_OF_WEEK_ROW => Display,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY],
     [],
     properties {
@@ -74,7 +74,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    FONT_PICKER_POPUP,
+    FONT_PICKER_POPUP => FontPickerPopup,
     [ANCHORS, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, PICKER],
     [],
     properties {
@@ -88,7 +88,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    MONTH_GRID,
+    MONTH_GRID => CalendarSelection,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, DATE],
     [Focusable],
     properties {
@@ -103,7 +103,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    TIME_PICKER,
+    TIME_PICKER => TimePicker,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, LAYOUT, PANEL, TIME],
     [],
     properties {}
@@ -113,7 +113,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    TIME_PICKER_POPUP,
+    TIME_PICKER_POPUP => TimePickerPopup,
     [ANCHORS, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, PICKER, TIME],
     [],
     properties {
@@ -127,7 +127,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    WEEK_NUMBER_COLUMN,
+    WEEK_NUMBER_COLUMN => Display,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY],
     [],
     properties {

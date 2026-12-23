@@ -464,103 +464,30 @@ impl<C: Component> Application<C> {
         let Some(key) = navigation_key_value(&event.logical_key) else {
             return false;
         };
+        use xrack_layout::NavigationAction as Action;
         let modifiers = self.input_modifiers();
-        if event.state == ElementState::Pressed
-            && modifiers.primary
-            && modifiers.shift
-            && !modifiers.alt
-            && let Some(action) = self
-                .frame
-                .layout()
-                .and_then(|layout| self.input.tab_move_key(self.frame.scene(), layout, key))
-        {
-            if let Some(action) = action {
-                self.apply_control(action);
-            }
-            return true;
-        }
-        if event.state == ElementState::Pressed
-            && self.modifiers.alt_key()
-            && !self.modifiers.shift_key()
-            && !self.modifiers.control_key()
-            && !self.modifiers.super_key()
-            && let Some(action) = self.frame.layout().and_then(|layout| {
-                self.input
-                    .table_row_move_key(self.frame.scene(), layout, key)
-            })
-        {
-            self.apply_control(action);
-            return true;
-        }
-        if event.state == ElementState::Pressed
-            && let Some(update) = self
-                .frame
-                .layout()
-                .and_then(|layout| self.input.scroll_bar_key(self.frame.scene(), layout, key))
-        {
-            self.apply_scroll_bar(update, false);
-            return true;
-        }
-        if event.state == ElementState::Pressed
-            && let Some(input) = self
-                .frame
-                .layout()
-                .and_then(|layout| self.input.split_key(self.frame.scene(), layout, key))
-        {
-            self.apply_split_resize(input);
-            return true;
-        }
-        if let Some(input) = self.frame.layout().and_then(|layout| {
-            self.input.slider_key(
+        let Some(action) = self.frame.layout().and_then(|layout| {
+            self.input.navigate(
                 self.frame.scene(),
                 layout,
                 key,
+                modifiers,
                 event.state == ElementState::Pressed,
             )
-        }) {
-            self.adjust_range(input);
-            return true;
+        }) else {
+            return false;
+        };
+        match action {
+            Action::Control(input) => self.apply_control(input),
+            Action::Split(resize) => self.apply_split_resize(resize),
+            Action::Range(input) => self.adjust_range(input),
+            Action::Scroll(update) => self.apply_scroll_bar(update, false),
+            Action::Relayout => {
+                self.relayout();
+            }
+            Action::Consumed => {}
         }
-        if event.state == ElementState::Pressed
-            && self.frame.layout().is_some_and(|layout| {
-                self.input
-                    .calendar_page_key(self.frame.scene(), layout, key)
-            })
-        {
-            self.relayout();
-            return true;
-        }
-        let operation = self.row_selection(true);
-        if event.state == ElementState::Pressed
-            && let Some(input) = self.frame.layout().and_then(|layout| {
-                self.input
-                    .tree_key_with_selection(self.frame.scene(), layout, key, operation)
-                    .or_else(|| {
-                        self.input.list_key_with_selection(
-                            self.frame.scene(),
-                            layout,
-                            key,
-                            operation,
-                        )
-                    })
-                    .or_else(|| self.input.group_key(self.frame.scene(), layout, key))
-                    .or_else(|| {
-                        self.input
-                            .page_indicator_key(self.frame.scene(), layout, key)
-                    })
-                    .or_else(|| self.input.calendar_key(self.frame.scene(), layout, key))
-                    .or_else(|| self.input.tumbler_key(self.frame.scene(), layout, key))
-                    .or_else(|| {
-                        self.input
-                            .swipe_delegate_key(self.frame.scene(), layout, key)
-                    })
-                    .or_else(|| self.input.swipe_key(self.frame.scene(), layout, key))
-            })
-        {
-            self.apply_control(input);
-            return true;
-        }
-        false
+        true
     }
 
     pub(super) fn back_in_stack(&mut self) -> bool {

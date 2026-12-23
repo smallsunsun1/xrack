@@ -134,6 +134,7 @@ bazel run //examples/counter:counter
 | [Desktop and async](docs/desktop.md) | UI threads, multiple windows, and system integration |
 | [VS Code and preview](docs/editor.md) | Language tooling, MLIR debugging, project configuration, and live preview |
 | [Compiler and runtime architecture](docs/architecture.md) | Crate boundaries, MLIR lowering, and optimization |
+| [Contributing](CONTRIBUTING.md) | First patch, framework generators and focused tests |
 | [Build and verification](docs/development.md) | Toolchains, Bazel targets, caches, and tests |
 | [Mobile development](docs/mobile.md) | Build Android and iOS apps, [run from VS Code](docs/mobile.md#run-on-a-device-and-update-on-save) and [reload UI in a running app](docs/mobile.md#live-ui-on-android-and-ios-simulator) |
 | [Mobile SDK](docs/mobile-sdk.md) | Embed XRack in an Android Gradle or iOS Swift Package project |

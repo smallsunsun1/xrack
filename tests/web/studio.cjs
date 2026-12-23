@@ -15,7 +15,19 @@ function checkPurchase(text, scene) {
     assert.equal(items["stacks[0].equipped"], "true");
 }
 
-async function run(browser, base, output) {
+function checkActor(text) {
+    const save = JSON.parse(text);
+    const fields = save.rows.find(row => row.id === 3).components["studio.actor-state"];
+    assert(fields, "Actor storage is missing");
+    const state = JSON.parse(fields.snapshot);
+    assert.equal(state.values.total.Int, save.tick + 1);
+    assert.equal(state.values.visits.Int, 3 * (save.tick + 1));
+    assert(!("stride" in state.values), "An inspector input leaked into actor state");
+    assert.deepEqual(state.output.pose, [3 * (save.tick + 1) % 360, Math.min(300, 101 + save.tick)]);
+    return save.tick;
+}
+
+async function run(browser, base, output, stateful) {
     const page = await browser.newPage({hasTouch: true, viewport: {width: 1096, height: 720}});
     const errors = [];
     page.setDefaultTimeout(30000);
@@ -79,6 +91,7 @@ async function run(browser, base, output) {
         await page.waitForTimeout(120);
         const save=await page.evaluate(() => Object.entries(localStorage).find(([key])=>key.endsWith(".board"))?.[1]);
         checkPurchase(save, "board");
+        if (stateful) checkActor(save);
         assert(await page.evaluate(() => xrackGame.durable()));
         await page.mouse.click(639,416);
         await page.waitForTimeout(150);
@@ -97,6 +110,20 @@ async function run(browser, base, output) {
         await level("board");
         await page.evaluate(()=>xrackGame.load());
         assert.equal((await page.evaluate(()=>xrackGame.position()[0])).toFixed(3),moved[0].toFixed(3));
+        if (stateful) {
+            const snapshot = () => page.evaluate(() => {
+                xrackGame.save();
+                return Object.entries(localStorage).find(([key]) => key.endsWith(".board"))[1];
+            });
+            await page.waitForFunction(() => xrackGame.tick() >= 245n);
+            const before = checkActor(await snapshot());
+            await page.reload();
+            await page.waitForFunction(t => globalThis.xrackGame?.level() === "board" &&
+                Number(xrackGame.tick()) >= t + 3, before);
+            const after = checkActor(await snapshot());
+            assert(after > before);
+            console.log("stateful actor restored", {before, after});
+        }
         assert.deepEqual(errors,[]);
     } catch (err) {
         await screenshot("failure");
@@ -165,7 +192,7 @@ async function main() {
     try {
         browser=await launch();
         const base = "http://127.0.0.1:" + server.address().port + "/index.html";
-        await run(browser, base, output);
+        await run(browser, base, output, process.argv.includes("--stateful"));
         for (const mode of ["disabled", "quota", "corrupt", "travel"]) {
             await storageFailure(browser, base, mode);
         }

@@ -10,6 +10,7 @@ enum class PropertyEffect {
 };
 llvm::StringRef partParents(ItemKind part);
 bool acceptsPart(ItemKind control, ItemKind part);
+bool isIndexedSelector(ItemKind kind);
 bool supportsFixedChildren(ElementOp element);
 PropertyEffect intrinsicEffect(ElementOp element, llvm::StringRef name);
 

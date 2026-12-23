@@ -153,7 +153,7 @@ impl super::Editor {
         if action == "scene-file-open" {
             ui.set_scene_destination(catalog.file(current)?);
             ui.set_organizing_scene(true);
-            return Ok("File paths and order can change without changing the scene ID");
+            return Ok("");
         }
         if !ui.get_organizing_scene() {
             return Err(invalid("Open scene organization first"));
@@ -200,7 +200,7 @@ impl super::Editor {
             .collect::<io::Result<Vec<_>>>()?;
         let report = organize_scenes(&root, &plan, true)?;
         if !report.applied {
-            return Ok("Scene catalog unchanged");
+            return Ok("");
         }
         self.levels.parked = std::mem::take(&mut self.levels.parked)
             .into_iter()
@@ -227,7 +227,7 @@ impl super::Editor {
         self.open_workspace();
         ui.set_scene_destination(path);
         Ok(if report.retained.is_empty() {
-            "Scene catalog updated"
+            ""
         } else {
             "Scene moved. A changed source file was retained"
         })

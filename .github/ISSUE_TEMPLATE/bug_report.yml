@@ -1,0 +1,21 @@
+name: Bug report
+description: Report a reproducible problem in XRack
+body:
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Minimal reproduction
+      description: Include the smallest .xr example, host code if needed and commands to run.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Expected and actual behavior
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: XRack version, platform and backend
+      placeholder: e.g. commit, macOS arm64, interpreter or Rust AOT

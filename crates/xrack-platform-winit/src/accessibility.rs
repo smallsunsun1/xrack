@@ -861,7 +861,7 @@ impl Builder<'_> {
             .then(|| self.layout.split_handle_range(path))
             .flatten();
         let page_count =
-            (self.ios && node.kind == ItemKind::PageIndicator).then(|| page_indicator_count(node));
+            (self.ios && node.kind.is_indexed_selector()).then(|| page_indicator_count(node));
         if page_count == Some(0) {
             return None;
         }
@@ -885,7 +885,9 @@ impl Builder<'_> {
         let role = match (self.ios, node.kind) {
             _ if heading.is_some() => Role::Heading,
             (true, ItemKind::Tumbler) => Role::SpinButton,
-            (true, ItemKind::PageIndicator) if page_adjustments.contains(&true) => Role::SpinButton,
+            (true, kind) if kind.is_indexed_selector() && page_adjustments.contains(&true) => {
+                Role::SpinButton
+            }
             // AccessKit maps SpinButton to UIKit's Adjustable trait.
             (true, ItemKind::PathView)
                 if item
@@ -1005,8 +1007,8 @@ impl Builder<'_> {
         let id = self.id(key);
         let mut accessible = AccessibleNode::new(role);
         if matches!(
-            node.kind,
-            ItemKind::StandardListView | ItemKind::ListView | ItemKind::GridView
+            node.kind.behavior(),
+            xrack_runtime::ControlBehavior::ListSelection
         ) && node.table_selection.is_some()
         {
             accessible.set_multiselectable();
@@ -1174,8 +1176,8 @@ impl Builder<'_> {
             Role::TabList if node.kind == ItemKind::TabBar => accessible.set_clips_children(),
             Role::ListBox | Role::List
                 if matches!(
-                    node.kind,
-                    ItemKind::ListView | ItemKind::StandardListView | ItemKind::GridView
+                    node.kind.behavior(),
+                    xrack_runtime::ControlBehavior::ListSelection
                 ) =>
             {
                 if let Some(list) = node.list {
@@ -1331,7 +1333,10 @@ impl Builder<'_> {
                 }
             }
             Role::ListBox | Role::SpinButton
-                if matches!(node.kind, ItemKind::Tumbler | ItemKind::PathView) =>
+                if matches!(
+                    node.kind.behavior(),
+                    xrack_runtime::ControlBehavior::WheelSelection
+                ) =>
             {
                 let wheel = Tumbler::from_node(node);
                 if let Some(value) = wheel.selected().and_then(|index| wheel.label(index)) {
@@ -5630,7 +5635,7 @@ mod tests {
         assert!(named(&update, "Save date").1.is_disabled());
         assert_eq!(scene.at_path(&[0, 0]).unwrap().date("date"), Some(date(5)));
         let action = input
-            .calendar_key(&scene, &layout, NavigationKey::Right)
+            .focused_item_key(&scene, &layout, NavigationKey::Right)
             .unwrap();
         assert_eq!(action.path, [0, 0]);
         assert_eq!(

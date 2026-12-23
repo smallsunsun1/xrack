@@ -200,21 +200,15 @@ impl Instance {
             {
                 return self.activate_radio_option(element, node, input);
             }
-            if matches!(
-                kind,
-                ItemKind::Button | ItemKind::ToolButton | ItemKind::RoundButton
-            ) && let Some(action) = &element.action
+            if kind.is_push_button()
+                && let Some(action) = &element.action
             {
                 return self.activate_action(element, action, input);
             }
             match kind {
                 ItemKind::GroupBox => return self.toggle_group_box(element, input),
                 ItemKind::Expander => return self.change_expander(element, input, None),
-                _ if matches!(
-                    kind,
-                    ItemKind::Button | ItemKind::ToolButton | ItemKind::RoundButton
-                ) && element.control("checked").is_some() =>
-                {
+                _ if kind.is_push_button() && element.control("checked").is_some() => {
                     return self.activate_checkable_button(element, input);
                 }
                 _ if xrack_runtime::is_toggle(kind) => {
@@ -230,7 +224,7 @@ impl Instance {
         }
         if let Some(input) = input
             && event == "accepted"
-            && matches!(kind, ItemKind::TextInput | ItemKind::LineEdit)
+            && matches!(kind.behavior(), xrack_runtime::ControlBehavior::TextEntry)
             && element.handlers.contains_key("editing-finished")
         {
             let Some(Value::String(text)) = self.control_value(element, "text")? else {
@@ -249,7 +243,7 @@ impl Instance {
         if xrack_runtime::supports_untyped_dispatch(kind, event) {
             if let Some(input) = input
                 && event == "accepted"
-                && matches!(kind, ItemKind::TextInput | ItemKind::LineEdit)
+                && matches!(kind.behavior(), xrack_runtime::ControlBehavior::TextEntry)
                 && element.handlers.contains_key(event)
                 && !input.try_available(|| self.text_acceptance(element))?
             {

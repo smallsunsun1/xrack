@@ -22,7 +22,11 @@ fn sequence_limits_apply_before_render_or_publish() -> io::Result<()> {
         let crate::Task::Snapshot(mut request) = command.task? else {
             return None;
         };
-        request.output = dir.path().join("frames");
+        request.output = dir.path().join(if request.frames.is_some() {
+            "frames"
+        } else {
+            "frame.png"
+        });
         request.last_tick().ok()
     };
     assert_eq!(parse(&["--frames", "36001"]), Some(36000));
@@ -34,7 +38,15 @@ fn sequence_limits_apply_before_render_or_publish() -> io::Result<()> {
         parse(&["--frames", "3", "--stride", "10", "--ticks", "15"]),
         Some(35)
     );
+    assert_eq!(
+        parse(&["--view", "motion-regions", "--actor", "1"]),
+        Some(0)
+    );
+    assert_eq!(parse(&["--view", "animation", "--actor", "3"]), Some(0));
+    assert_eq!(parse(&["--view", "scene-files"]), Some(0));
     for args in [
+        &["--view", "scene-files", "--actor", "1"][..],
+        &["--view", "motion-regions", "--frames", "3"],
         &["--frames", "0"][..],
         &["--stride", "2"],
         &["--audio"],

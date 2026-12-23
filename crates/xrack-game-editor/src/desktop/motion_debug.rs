@@ -12,6 +12,7 @@ use xrack_game::{
 pub(super) struct Monitor {
     stops: BTreeSet<(usize, u32, u32)>,
     pub cursor: Option<u64>,
+    pub(super) regions: super::motion_regions::Browser,
 }
 use play::Entry;
 impl Monitor {
@@ -177,7 +178,7 @@ impl Editor {
         action: &str,
     ) -> io::Result<&'static str> {
         use crate::motion::library;
-        use std::{fs, io::Write, path::PathBuf};
+        use std::path::PathBuf;
         if self.session.is_some() || self.peer.is_some() || self.pending_import.is_some() {
             return Err(invalid(
                 "Stop Play and finish pending edits before changing an animation library",
@@ -193,28 +194,18 @@ impl Editor {
                     .and_then(|s| s.to_str())
                     .ok_or_else(|| invalid("Select a .xrmotion destination"))?;
                 let asset = library::export(self.doc.current(), actor, key.to_owned())?;
-                let mut out = tempfile::NamedTempFile::new_in(
-                    path.parent()
-                        .ok_or_else(|| invalid("Missing parent directory"))?,
-                )?;
-                out.write_all(&asset.encode()?)?;
-                out.as_file().sync_all()?;
-                out.persist_noclobber(path).map_err(|e| e.error)?;
-                Ok("Animation library exported")
+                super::motion_regions::write(&path, &asset)?;
+                Ok("")
             }
             "motion-library-import" => {
-                let meta = path.symlink_metadata()?;
-                if !meta.is_file() || meta.len() > 512 * 1024 {
-                    return Err(invalid("Expected a local .xrmotion file up to 512 KiB"));
-                }
-                let source = xrack_game::graph::motion::MotionSet::decode(&fs::read(path)?)?;
+                let source = super::motion_regions::read(&path)?;
                 self.doc.transaction("Link animation library", |map| {
                     library::apply(map, &targets, source, self.inspector.registry())?;
                     super::workbench::motion::validate(map, &self.assets)?;
                     self.inspector.validate(map)?;
                     Ok::<_, io::Error>(())
                 })?;
-                Ok("Linked animation library. Matching actors refreshed")
+                Ok("")
             }
             "motion-library-detach" => {
                 self.doc.transaction("Detach animation library", |map| {
@@ -223,7 +214,7 @@ impl Editor {
                     }
                     Ok::<_, io::Error>(())
                 })?;
-                Ok("Animation graph is now local")
+                Ok("")
             }
             _ => Err(invalid("Unknown animation library command")),
         }

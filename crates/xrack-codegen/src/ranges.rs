@@ -1,4 +1,5 @@
 use super::*;
+use xrack_runtime::ControlBehavior as B;
 
 impl<'a> Generator<'a> {
     pub(super) fn control_view_settings(
@@ -45,7 +46,7 @@ impl<'a> Generator<'a> {
         let row = row_local(repeat.index());
         let source = self.expr(self.operand(model, 0)?)?;
         let kind = editor.require_item_kind()?;
-        let range = matches!(kind, ItemKind::Slider | ItemKind::Dial);
+        let range = matches!(kind.behavior(), B::Slider | B::Dial);
         let properties = if range {
             xrack_runtime::range_view_properties(kind)
         } else {
@@ -164,8 +165,8 @@ impl<'a> Generator<'a> {
             return Ok(());
         }
         if matches!(
-            element.require_item_kind(),
-            Ok(ItemKind::Slider | ItemKind::Dial)
+            element.item_kind().map(ItemKind::behavior),
+            Some(B::Slider | B::Dial)
         ) {
             let current = self.control_value(element, "value", Type::Float)?;
             let prepared = self.range_view_preparation(element, path, current.clone())?;
@@ -195,7 +196,7 @@ impl<'a> Generator<'a> {
                     )
                 },
             });
-        } else if element.require_item_kind() == Ok(ItemKind::ScrollBar)
+        } else if element.item_kind().map(ItemKind::behavior) == Some(B::ScrollBar)
             && element
                 .children_of(OperationKind::ScrollTarget)
                 .next()
@@ -219,7 +220,7 @@ impl<'a> Generator<'a> {
                     true
                 },
             });
-        } else if element.require_item_kind() == Ok(ItemKind::ColorPickerPopup) {
+        } else if element.item_kind().map(ItemKind::behavior) == Some(B::ColorPickerPopup) {
             let popup = picker_field(element_key(element)?);
             let show_alpha = self.binding_value_or(element, "show-alpha", quote!(false))?;
             let show_plane = self.binding_value_or(element, "show-color-plane", quote!(false))?;
@@ -232,7 +233,7 @@ impl<'a> Generator<'a> {
                     input.is_current() && self.__state.#popup.slide(show_alpha, node, action)
                 },
             });
-        } else if element.require_item_kind() == Ok(ItemKind::RangeSlider) {
+        } else if element.item_kind().map(ItemKind::behavior) == Some(B::RangeSlider) {
             let lower = self.control_value(element, "lower-value", Type::Float)?;
             let upper = self.control_value(element, "upper-value", Type::Float)?;
             let prepared = self.range_view_preparation(element, path, quote!([#lower, #upper]))?;

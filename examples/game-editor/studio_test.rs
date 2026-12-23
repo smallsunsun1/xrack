@@ -258,6 +258,78 @@ fn interpreted_and_generated_editor_commands_agree() -> Result<(), Box<dyn std::
         assert!(text.contains("I J K L") && text.contains(caption), "{text}");
         assert_eq!(live.get("control-guide")?, Value::String(text));
     }
+    let clips = vec![
+        "Idle".to_owned(),
+        "Travel".to_owned(),
+        "QuickCast".to_owned(),
+    ];
+    a.update(|ui| {
+        ui.set_panel(4);
+        ui.set_clips(clips.clone());
+        ui.set_has_motion_graph(true);
+        ui.set_has_animator(true);
+        ui.set_animation_step(19);
+        ui.set_animation_weight(58);
+        ui.set_animation_source("Take_1".into());
+        ui.set_animation_target("Take_2".into());
+    });
+    live.set("panel", Value::Int(4))?;
+    live.set("clips", Value::StringList(clips))?;
+    live.set("has-motion-graph", Value::Bool(true))?;
+    live.set("has-animator", Value::Bool(true))?;
+    live.set("animation-step", Value::Int(19))?;
+    live.set("animation-weight", Value::Int(58))?;
+    live.set("animation-source", Value::String("Take_1".into()))?;
+    live.set("animation-target", Value::String("Take_2".into()))?;
+    for phase in ["", "Idle"] {
+        a.update(|ui| ui.set_pose(phase.into()));
+        live.set("pose", Value::String(phase.into()))?;
+        let mut captions = Vec::new();
+        for language in ["en-US", "zh-CN", "en-US"] {
+            locale.set_locale(language)?;
+            a.update(|_| {});
+            b.update(|_| {});
+            let clip = a.node("cast-clip").text("text").unwrap();
+            assert!(
+                clip.contains("QuickCast")
+                    && !clip.contains(
+                        r"
+"
+                    ),
+                "{clip}"
+            );
+            assert_eq!(b.node("cast-clip").text("text"), Some(clip));
+            let message = a.component().get_animation_status();
+            assert!(!message.is_empty());
+            assert_eq!(
+                live.get("animation-status")?,
+                Value::String(message.clone())
+            );
+            if !phase.is_empty() {
+                assert!(
+                    ["Take_1", "Take_2", "19", "58"]
+                        .iter()
+                        .all(|part| message.contains(part)),
+                    "{message}"
+                );
+            }
+            captions.push(message);
+        }
+        assert_ne!(captions[0], captions[1]);
+        assert_eq!(captions[0], captions[2]);
+    }
+    a.update(|ui| {
+        ui.set_panel(0);
+        ui.set_clips(vec![]);
+        ui.set_has_motion_graph(false);
+        ui.set_pose(String::new());
+        ui.set_has_animator(false);
+    });
+    live.set("panel", Value::Int(0))?;
+    live.set("clips", Value::StringList(vec![]))?;
+    live.set("has-motion-graph", Value::Bool(false))?;
+    live.set("pose", Value::String(String::new()))?;
+    live.set("has-animator", Value::Bool(false))?;
     // Use separate contexts: one successful click must not update the other backend.
     let a_locale = xrack_runtime::LocaleContext::default();
     let b_locale = xrack_runtime::LocaleContext::default();
@@ -1356,6 +1428,90 @@ fn interpreted_and_generated_editor_commands_agree() -> Result<(), Box<dyn std::
     }
     a.update(|ui| ui.set_preview(true));
     b.update(|ui| ui.set("preview", Value::Bool(true)).unwrap());
+    {
+        use xrack_runtime::{Color, Point3D, Quaternion3D, RecordList, RecordValue, Vector3D};
+        let tint = Color(0x425ed7ff);
+        let shape = studio_ui::ShapeView {
+            guide: true,
+            mesh: "primitive:box".into(),
+            position: Point3D::new(0., 2., 0.),
+            orientation: Quaternion3D::IDENTITY,
+            extent: Vector3D::new(0.1, 0.1, 2.),
+            tint,
+            alpha: 1.,
+        };
+        let row = RecordValue::new(
+            "ShapeView",
+            [
+                ("guide".into(), Value::Bool(true)),
+                ("mesh".into(), Value::String(shape.mesh.clone())),
+                ("position".into(), Value::Point3D(shape.position)),
+                ("orientation".into(), Value::Quaternion3D(shape.orientation)),
+                ("extent".into(), Value::Vector3D(shape.extent)),
+                ("tint".into(), Value::Color(tint)),
+                ("alpha".into(), Value::Float(1.)),
+            ]
+            .into(),
+        );
+        a.update(|ui| ui.set_sensor_shapes(vec![shape]));
+        b.update(|ui| {
+            ui.set(
+                "sensor-shapes",
+                Value::RecordList(RecordList::new("ShapeView", vec![row])),
+            )
+            .unwrap()
+        });
+        fn visible(root: &xrack_runtime::Node, tint: Color) -> bool {
+            matches!(root.properties.get("model"), Some(Value::SceneObjects(data))
+                if data.objects().iter().any(|item| item.color == tint && !item.casts_shadow))
+                || root.children.iter().any(|n| visible(n, tint))
+        }
+        for open in [false, true, false] {
+            a.update(|ui| ui.set_details_open(open));
+            b.update(|ui| ui.set("details-open", Value::Bool(open)).unwrap());
+            assert_eq!(visible(a.scene(), tint), open, "AOT guide");
+            assert_eq!(visible(b.scene(), tint), open, "interpreted guide");
+        }
+        a.update(|ui| ui.set_sensor_shapes(vec![]));
+        b.update(|ui| {
+            ui.set(
+                "sensor-shapes",
+                Value::RecordList(RecordList::new("ShapeView", vec![])),
+            )
+            .unwrap()
+        });
+    }
+    {
+        a.update(|ui| {
+            ui.set_motion_regions_open(true);
+            ui.set_motion_group_name("move".into());
+            ui.set_motion_group_count(2);
+            ui.set_motion_group_entry(1);
+        });
+        b.update(|ui| {
+            ui.set("motion-regions-open", Value::Bool(true)).unwrap();
+            ui.set("motion-group-name", Value::String("move".into()))
+                .unwrap();
+            ui.set("motion-group-count", Value::Int(2)).unwrap();
+            ui.set("motion-group-entry", Value::Int(1)).unwrap();
+        });
+        let mount = |app: &dyn Component| {
+            let windows = app.secondary_windows().unwrap();
+            assert_eq!(windows.len(), 1);
+            UiDriver::headless(windows[0].mount().unwrap(), Size::new(772., 510.))
+        };
+        let mut first = mount(a.component());
+        let mut second = mount(b.component());
+        first.click("motion-group");
+        second.click("motion-group");
+        assert_eq!(a.component().get_command(), "motion-region-group");
+        assert_eq!(
+            live.get("command")?,
+            Value::String("motion-region-group".into())
+        );
+        a.update(|ui| ui.set_motion_regions_open(false));
+        b.update(|ui| ui.set("motion-regions-open", Value::Bool(false)).unwrap());
+    }
     for expected in [true, false] {
         a.click("quad-layout");
         b.click("quad-layout");
@@ -14741,7 +14897,21 @@ fn external_extension_supplies_inspector_cancellable_import_and_export_gate()
     app.set_details_search("Bearing".into());
     app.invoke_action("details-open".into());
     assert_eq!(app.get_details_step(), 15);
+    assert!(!app.get_sensor_shapes().iter().any(|s| s.guide));
+    app.invoke_action("model".into());
+    assert!(app.get_preview());
+    let guides = app
+        .get_sensor_shapes()
+        .into_iter()
+        .filter(|s| s.guide)
+        .collect::<Vec<_>>();
+    assert_eq!(guides.len(), 2);
+    assert_eq!(guides[0].mesh, "primitive:box");
+    assert_eq!(guides[0].extent.z, 2.5);
+    assert_eq!(guides[1].mesh, "primitive:sphere");
     app.invoke_action("details-close".into());
+    assert!(!app.get_sensor_shapes().iter().any(|s| s.guide));
+    app.invoke_action("flat".into());
     let mut ui = UiDriver::headless(app, Size::new(1200., 740.));
     let begin = |ui: &mut Studio| ui.invoke_import_folder(input.to_string_lossy().into_owned());
     ui.update(begin);
@@ -14874,6 +15044,7 @@ fn motion_library_actions_are_undoable_and_export_an_independent_graph()
     let mut library = MotionSet::decode(&std::fs::read(&asset)?)?;
     assert!(!ui.get_dirty());
     library.group("main", "move", 1, &[1, 2])?;
+    library.regions.get_mut("move").unwrap().links[0].guard = xrack_game::graph::Guard::After(3);
     std::fs::write(&asset, library.encode()?)?;
     ui.invoke_action("motion-library-import".into());
     assert!(!ui.get_failed(), "{}", ui.get_notice());
@@ -14891,5 +15062,174 @@ fn motion_library_actions_are_undoable_and_export_an_independent_graph()
         studio::play::read::<xrack_game::graph::motion::MotionSource>(&map, 1, "MotionSource")
             .unwrap();
     assert_eq!(source.key, "Movement");
+    ui.invoke_send("select".into(), 2., 0., 0., 0.);
+    ui.invoke_action("motion-library-import".into());
+    assert!(!ui.get_failed(), "{}", ui.get_notice());
+    ui.invoke_action("save".into());
+    assert!(!ui.get_failed(), "{}", ui.get_notice());
+    let mut broken = library.clone();
+    broken.regions.get_mut("move").unwrap().states[0].clip = "Unavailable".into();
+    std::fs::write(&asset, broken.encode()?)?;
+    ui.invoke_action("motion-library-import".into());
+    assert!(
+        ui.get_failed() && ui.get_notice().contains("Unavailable"),
+        "{}",
+        ui.get_notice()
+    );
+    assert!(!ui.get_dirty());
+    drop((ui, _scope));
+    std::fs::remove_file(&asset)?;
+    let game = tmp.path().join("game");
+    let report = studio::preflight_project(
+        &project,
+        studio::GameProfile::new()?,
+        studio::Preflight {
+            target: "content",
+            ticks: 36,
+            output: Some(&game),
+            patch: None,
+            host: None,
+        },
+        |_, _, _| unreachable!(),
+    );
+    assert!(report.ready(), "{}", report.json()?);
+    let data: serde_json::Value = serde_json::from_str(&report.json()?)?;
+    let trace = &data["replay"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|level| level["level"] == "arena")
+        .unwrap()["motion"];
+    assert_eq!(trace["actors"], 2);
+    assert_eq!(trace["steps"], 36);
+    assert_eq!(trace["poses"], 72);
+    assert!(trace["events"].as_u64().unwrap() > 4);
+    assert!(trace["joint_samples"].as_u64().unwrap() > 72);
+    let installed =
+        xrack_game::map::WorldMap::from_scene(&std::fs::read(game.join("arena.xrscene"))?)?;
+    assert_eq!(&installed.scene.motion_sets["Movement"], &library);
+
+    // Load the documented asset via the editor, without a generated skeleton
+    // or an alternate description of its transitions.
+    let (mut ui, _scope) = studio::open_project(&project, false)?;
+    ui.invoke_send("select".into(), 1., 0., 0., 0.);
+    std::fs::write(&asset, include_bytes!("samples/hero.xrmotion"))?;
+    ui.set_motion_file(asset.to_string_lossy().into_owned());
+    ui.invoke_action("motion-library-import".into());
+    assert!(!ui.get_failed(), "{}", ui.get_notice());
+    ui.invoke_action("motion-region-open".into());
+    assert_eq!(ui.get_motion_region_rows().len(), 3);
+    ui.invoke_action("save".into());
+    assert!(!ui.get_failed(), "{}", ui.get_notice());
+    let hero =
+        xrack_game::map::WorldMap::from_scene(&std::fs::read(project.join("arena.xrscene"))?)?;
+    let graph = hero.scene.motion_sets["Hero"].compile()?.graph;
+    use xrack_game::animation::Pose;
+    assert_eq!(graph.transition(2, Pose::Hurt, 0).unwrap().to, 4);
+    assert_eq!(graph.transition(1, Pose::Cast, 0).unwrap().to, 3);
+    assert_eq!(graph.transition(3, Pose::Idle, 20).unwrap().to, 1);
+    studio::check_project(&project, 24)?;
+    Ok(())
+}
+
+#[test]
+fn region_window_groups_actor_states_and_replaces_branches_with_undo_and_reopen()
+-> Result<(), Box<dyn std::error::Error>> {
+    use studio::EditorPlugin;
+    use xrack_game::graph::{MotionGraph, NodeKind, motion::MotionSet};
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().join("Shared.xrgame");
+    projects::create(&root, "arena")?;
+    let (mut ui, scope) = studio::open_project(&root, false)?;
+    ui.invoke_send("select".into(), 1., 0., 0., 0.);
+    ui.invoke_action("motion-region-open".into());
+    assert!(ui.get_motion_regions_open(), "{}", ui.get_notice());
+    assert_eq!(ui.get_motion_region_rows().len(), 1);
+    assert_eq!(ui.get_motion_state_rows().len(), 5);
+    for id in [2, 1] {
+        ui.invoke_send("motion-region-toggle".into(), f64::from(id), 0., 0., 0.);
+    }
+    assert_eq!(ui.get_motion_group_entry(), 2);
+    ui.set_motion_group_name("travel".into());
+    let mut window = UiDriver::headless(
+        ui.secondary_windows().unwrap()[0].mount().unwrap(),
+        Size::new(772., 510.),
+    );
+    window.click("motion-group");
+    assert!(!ui.get_failed(), "{}", ui.get_notice());
+    assert_eq!(ui.get_motion_region_rows().len(), 2);
+    assert_eq!(ui.get_motion_state_rows().len(), 2);
+    let path = tmp.path().join("travel.xrmotion");
+    ui.set_motion_file(path.to_string_lossy().into_owned());
+    ui.invoke_action("motion-region-save".into());
+    let mut saved = MotionSet::decode(&std::fs::read(&path)?)?;
+    assert_eq!(saved.root, "travel");
+    assert_eq!(saved.regions.len(), 1);
+    assert_eq!(saved.regions["travel"].entry, 2);
+    assert_eq!(saved.regions["travel"].states[1].clip, "Travel");
+    saved.regions.get_mut("travel").unwrap().states[1].clip = "Cast".into();
+    std::fs::write(&path, saved.encode()?)?;
+    ui.invoke_action("motion-region-replace".into());
+    assert!(!ui.get_failed(), "{}", ui.get_notice());
+    assert!(ui.get_motion_state_rows()[1].label.contains("Cast"));
+    ui.invoke_action("undo".into());
+    assert!(ui.get_motion_state_rows()[1].label.contains("Travel"));
+    ui.invoke_action("redo".into());
+    assert!(ui.get_motion_state_rows()[1].label.contains("Cast"));
+    ui.invoke_action("save".into());
+    assert!(!ui.get_failed(), "{}", ui.get_notice());
+    drop((window, ui, scope));
+    let (mut ui, _scope) = studio::open_project(&root, false)?;
+    ui.invoke_send("select".into(), 1., 0., 0., 0.);
+    ui.invoke_action("motion-region-open".into());
+    ui.invoke_send("motion-region-pick".into(), 1., 0., 0., 0.);
+    assert!(ui.get_motion_region_path().ends_with("travel"));
+    ui.invoke_action("animation-view".into());
+    assert_eq!(
+        ui.get_clips()[1],
+        "Cast",
+        "The panel must use the resolved state"
+    );
+    ui.invoke_send("tune".into(), 4., 1., 0., 0.);
+    assert_eq!(ui.get_panel(), 6);
+    assert_eq!(ui.get_state_clip(), "Cast");
+    ui.invoke_action("graph-clip".into());
+    assert!(!ui.get_failed(), "{}", ui.get_notice());
+    assert_ne!(ui.get_state_clip(), "Cast");
+    assert!(ui.get_motion_state_rows()[1].label.ends_with(" *"));
+    ui.invoke_action("undo".into());
+    assert!(!ui.get_motion_state_rows()[1].label.ends_with(" *"));
+    let map = xrack_game::map::WorldMap::from_scene(&std::fs::read(root.join("arena.xrscene"))?)?;
+    let graph = studio::play::read::<MotionGraph>(&map, 1, "MotionGraph").unwrap();
+    assert!(
+        matches!(&graph.graph.node(2).unwrap().kind, NodeKind::State {clip,..} if clip == "Cast")
+    );
+    assert_eq!(graph.graph.wires.len(), 20);
+    drop((ui, _scope));
+    let plugin =
+        studio::ProcessPlugin::extension(std::path::Path::new(&std::env::var("XRACK_TEST_LIFT")?))?;
+    let model = tmp.path().join("static.stl");
+    let mut stl = vec![0; 80];
+    stl.extend_from_slice(&1u32.to_le_bytes());
+    for value in [0f32, 0., 1., 0., 0., 0., 1., 0., 0., 0., 1., 0.] {
+        stl.extend_from_slice(&value.to_le_bytes());
+    }
+    stl.extend_from_slice(&[0, 0]);
+    std::fs::write(&model, stl)?;
+    let manifest = std::fs::read(root.join("assets.json"))?;
+    let error = plugin
+        .model_converter()
+        .unwrap()
+        .import_project(
+            &root,
+            &model,
+            "prism.gltf",
+            true,
+            studio::GameProfile::new()?,
+        )
+        .unwrap_err();
+    assert!(error.to_string().contains("missing clip"), "{error}");
+    assert_eq!(std::fs::read(root.join("assets.json"))?, manifest);
+    studio::check_project(&root, 8)?;
     Ok(())
 }

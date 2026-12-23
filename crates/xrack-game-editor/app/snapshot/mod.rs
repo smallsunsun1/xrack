@@ -18,6 +18,9 @@ use xrack_runtime::Component;
 enum View {
     Play,
     PlaySettings,
+    SceneFiles,
+    Animation,
+    MotionRegions,
     Replay,
     Scene,
     Flat,
@@ -49,7 +52,7 @@ pub(super) struct Options {
     /// Zero-based scene. Defaults to the recording's scene or project entry.
     #[arg(long)]
     scene: Option<u16>,
-    /// Scene object to inspect in the selected character or collision panel.
+    /// Scene object to inspect in an animation, character or collision panel.
     #[arg(long)]
     actor: Option<u32>,
     /// Show collision shapes and contact normals in the selected viewport.
@@ -190,11 +193,16 @@ impl Options {
         if self.actor.is_some()
             && !matches!(
                 self.view,
-                View::Collision | View::Probe | View::Filters | View::Character
+                View::Collision
+                    | View::Probe
+                    | View::Filters
+                    | View::Character
+                    | View::Animation
+                    | View::MotionRegions
             )
         {
             return Err(io::Error::other(
-                "Choose character, collision, probe or filters to inspect a scene object",
+                "Choose animation, motion-regions, character, collision, probe or filters to inspect a scene object",
             ));
         }
         if self.collisions && !matches!(self.view, View::Scene | View::Flat | View::Replay) {
@@ -247,7 +255,7 @@ impl Options {
         let index = scene_index(catalog, self.scene, recording.as_ref())?;
         let locale = xrack_runtime::LocaleContext::default();
         locale.set_locale(&self.locale).map_err(io::Error::other)?;
-        ui.set_locale_context(locale);
+        ui.set_locale_context(locale.clone());
         if index != catalog.entry() {
             ui.invoke_send("open-scene".into(), index as f64, 0., 0., 0.);
             check(&ui)?;
@@ -354,6 +362,33 @@ impl Options {
                 ui.invoke_action("content-search".into());
                 check(&ui)?;
             }
+            View::Animation | View::MotionRegions => {
+                if let Some(id) = self.actor {
+                    ui.invoke_send("select".into(), f64::from(id), 0., 0., 0.);
+                    check(&ui)?;
+                    if ui.get_focus_id() != i64::from(id) {
+                        return Err(io::Error::other("Unknown animation actor"));
+                    }
+                }
+                ui.invoke_send("panel".into(), 4., 0., 0., 0.);
+                check(&ui)?;
+                if self.view == View::MotionRegions {
+                    ui.invoke_action("motion-region-open".into());
+                    check(&ui)?;
+                    if !ui.get_motion_regions_open() {
+                        return Err(io::Error::other("Choose an actor with an animation graph"));
+                    }
+                }
+            }
+            View::SceneFiles => {
+                ui.invoke_send("panel".into(), 1., 0., 0., 0.);
+                check(&ui)?;
+                ui.invoke_action("scene-file-open".into());
+                check(&ui)?;
+                if !ui.get_organizing_scene() {
+                    return Err(io::Error::other("Scene organizer did not open"));
+                }
+            }
             View::PlaySettings => {
                 ui.invoke_send("panel".into(), 1., 0., 0., 0.);
                 check(&ui)?;
@@ -379,8 +414,25 @@ impl Options {
         if let Some(count) = self.frames {
             return self.render_frames(&capture, index, ui, count, last);
         }
+        let component: Box<dyn Component> = if self.view == View::MotionRegions {
+            // Mount the same secondary window requested by Studio. Keep its
+            // parent and the document scope alive through GPU readback.
+            let windows = ui.secondary_windows();
+            let [window] = windows.as_deref().unwrap_or_default() else {
+                return Err(io::Error::other(
+                    "Expected a single animation region window",
+                ));
+            };
+            let child = window
+                .mount()
+                .ok_or_else(|| io::Error::other("Animation window closed"))?;
+            child.set_locale_context(locale);
+            child
+        } else {
+            Box::new(ui)
+        };
         let mut gpu = renderer()?;
-        let mut preview = PreviewScene::new(Box::new(ui));
+        let mut preview = PreviewScene::new(component);
         let mut png = Vec::new();
         let [width, height] = export_frame(&mut preview, &mut gpu, self.scale, &mut png)?;
         let mut file = fs::File::create_new(&self.output)?;

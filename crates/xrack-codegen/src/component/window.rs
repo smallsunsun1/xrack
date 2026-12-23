@@ -94,7 +94,7 @@ impl<'a> Generator<'a> {
 
         let window_lifecycle = if root
             .require_item_kind()
-            .is_ok_and(|kind| matches!(kind, ItemKind::Window | ItemKind::ApplicationWindow))
+            .is_ok_and(|kind| matches!(kind.behavior(), xrack_runtime::ControlBehavior::Window))
         {
             let link = &self.link;
             fields.extend(quote! {

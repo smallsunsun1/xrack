@@ -620,6 +620,7 @@ pub(super) fn validate_template(
     if id.is_some()
         || !is_builtin(kind)
         || text_input(kind)
+        || builtins::indexed_selector(kind)
         || (builtins::push_button(kind) && !checkable_button)
         || matches!(
             kind,
@@ -657,7 +658,6 @@ pub(super) fn validate_template(
                 | "TabBar"
                 | "SwipeView"
                 | "SwipeDelegate"
-                | "PageIndicator"
                 | "Calendar"
                 | "MonthGrid"
                 | "DayOfWeekRow"

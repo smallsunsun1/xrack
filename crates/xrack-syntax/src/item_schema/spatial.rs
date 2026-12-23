@@ -2,7 +2,7 @@
 use super::*;
 
 builtin_item!(
-    CAMERA_3D,
+    CAMERA_3D => Scene,
     [PART_GEOMETRY, MOUNT, SPATIAL_POSE, SPATIAL],
     [Spatial, Camera],
     properties {
@@ -28,7 +28,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    CHARACTER_CONTROLLER_3D,
+    CHARACTER_CONTROLLER_3D => Scene,
     [PART_GEOMETRY, SPATIAL_POSE],
     [Spatial],
     properties {
@@ -77,7 +77,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    COLLISION_SHAPE_3D,
+    COLLISION_SHAPE_3D => Scene,
     [PART_GEOMETRY],
     [],
     properties {
@@ -92,7 +92,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    DECAL_3D,
+    DECAL_3D => Scene,
     [PART_GEOMETRY, MOUNT, SPATIAL_POSE, SPATIAL],
     [Spatial],
     properties {
@@ -107,7 +107,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    FOG_VOLUME_3D,
+    FOG_VOLUME_3D => Scene,
     [PART_GEOMETRY, MOUNT, SPATIAL_POSE, SPATIAL],
     [Spatial],
     properties {
@@ -126,7 +126,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    ITEM_2D,
+    ITEM_2D => Scene,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, SPATIAL],
     [Spatial],
     properties {
@@ -157,7 +157,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    LIGHT_3D,
+    LIGHT_3D => Scene,
     [PART_GEOMETRY, MOUNT, SPATIAL_POSE, SPATIAL],
     [Spatial],
     properties {
@@ -195,7 +195,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    LOADER_3D,
+    LOADER_3D => Scene,
     [MOUNT_INPUTS, LOADER],
     [SceneLoader],
     properties {
@@ -208,7 +208,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    MESH_LOADER_3D,
+    MESH_LOADER_3D => Scene,
     [MOUNT_INPUTS],
     [],
     properties {
@@ -230,7 +230,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    MODEL_3D,
+    MODEL_3D => Scene,
     [PART_GEOMETRY, MOUNT, SPATIAL_POSE, SPATIAL],
     [Spatial],
     properties {
@@ -322,7 +322,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    NODE_3D,
+    NODE_3D => Scene,
     [PART_GEOMETRY, MOUNT, SPATIAL_POSE, SPATIAL],
     [Spatial],
     properties {
@@ -338,7 +338,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    PARTICLE_AFFECTOR_3D,
+    PARTICLE_AFFECTOR_3D => Scene,
     [PART_GEOMETRY, SPATIAL_POSE],
     [Spatial],
     properties {
@@ -398,7 +398,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    PARTICLE_EMITTER_3D,
+    PARTICLE_EMITTER_3D => Scene,
     [PART_GEOMETRY, SPATIAL_POSE],
     [Spatial],
     properties {
@@ -504,7 +504,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    PARTICLE_SYSTEM_3D,
+    PARTICLE_SYSTEM_3D => Scene,
     [PART_GEOMETRY, SPATIAL_POSE, SPATIAL],
     [Spatial],
     properties {
@@ -523,7 +523,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    PATH_3D,
+    PATH_3D => Scene,
     [PART_GEOMETRY, MOUNT, SPATIAL_POSE, SPATIAL],
     [Spatial],
     properties {
@@ -546,7 +546,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    PATH_FOLLOWER_3D,
+    PATH_FOLLOWER_3D => Scene,
     [PART_GEOMETRY, MOUNT, SPATIAL_POSE, SPATIAL],
     [Spatial],
     properties {
@@ -559,7 +559,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    PHYSICS_JOINT_3D,
+    PHYSICS_JOINT_3D => Scene,
     [PART_GEOMETRY],
     [],
     properties {
@@ -578,7 +578,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    PLANAR_REFLECTION_3D,
+    PLANAR_REFLECTION_3D => Scene,
     [PART_GEOMETRY, MOUNT, SPATIAL_POSE, SPATIAL],
     [Spatial],
     properties {
@@ -588,7 +588,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    REFLECTION_PROBE_3D,
+    REFLECTION_PROBE_3D => Scene,
     [PART_GEOMETRY, MOUNT, SPATIAL_POSE, SPATIAL],
     [Spatial],
     properties {
@@ -611,7 +611,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    REPEATER_3D,
+    REPEATER_3D => Scene,
     [MOUNT_INPUTS],
     [SceneRepeater],
     properties {
@@ -626,7 +626,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    RIGID_BODY_3D,
+    RIGID_BODY_3D => Scene,
     [PART_GEOMETRY, SPATIAL_POSE],
     [Spatial],
     properties {
@@ -674,7 +674,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    SCENE_VIEW_3D,
+    SCENE_VIEW_3D => Scene,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, SURFACE, ITEM, ACCESSIBILITY],
     [SceneView],
     properties {
@@ -907,7 +907,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    SECTION_PLANE_3D,
+    SECTION_PLANE_3D => Scene,
     [PART_GEOMETRY, MOUNT, SPATIAL_POSE, SPATIAL],
     [Spatial],
     properties {
@@ -919,7 +919,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    TRIGGER_3D,
+    TRIGGER_3D => Scene,
     [PART_GEOMETRY, SPATIAL_POSE],
     [Spatial],
     properties {

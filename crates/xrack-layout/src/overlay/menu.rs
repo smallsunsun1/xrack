@@ -370,11 +370,7 @@ fn visit_presentations(
     if visible.width <= 0.0 || visible.height <= 0.0 {
         return;
     }
-    if matches!(
-        node.kind,
-        ItemKind::Button | ItemKind::ToolButton | ItemKind::RoundButton
-    ) && node.action.is_some()
-    {
+    if node.kind.is_push_button() && node.action.is_some() {
         visit(node, path);
     }
     for (index, child, item) in layout.children_in_scene_order(node) {

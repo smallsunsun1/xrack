@@ -1,4 +1,5 @@
 use super::*;
+use xrack_runtime::ControlBehavior as B;
 
 impl Interaction {
     pub fn slider_key(
@@ -139,9 +140,7 @@ impl Interaction {
         } else {
             let group = scene.at_path(path)?;
             group_item(group, index)?;
-            if matches!(group.kind, ItemKind::TabBar | ItemKind::TabWidget)
-                && group_index(group) == Some(index)
-            {
+            if (group.kind.behavior() == B::TabGroup) && group_index(group) == Some(index) {
                 ControlAction::ReselectTab(index)
             } else {
                 ControlAction::Select(index)
@@ -452,7 +451,7 @@ impl Interaction {
         let (&from, path) = target.path.split_last()?;
         let bar = scene.at_path(path)?;
         let item = layout.at_path(path)?;
-        if !matches!(bar.kind, ItemKind::TabBar | ItemKind::TabWidget)
+        if bar.kind.behavior() != B::TabGroup
             || !bar.boolean("reorderable", false)
             || !valid(target, scene, layout)
             || !self.allows_popup(layout, &target.path)
@@ -525,7 +524,7 @@ impl Interaction {
         let (&current, path) = target.path.split_last()?;
         let group = scene.at_path(path)?;
         group_item(group, current)?;
-        let vertical = if group.kind == ItemKind::RadioGroup
+        let vertical = if group.kind.behavior() == B::RadioGroup
             && !group.properties.contains_key("orientation")
         {
             true
@@ -564,7 +563,7 @@ impl Interaction {
         path: &[usize],
         index: usize,
     ) -> bool {
-        if !matches!(group.kind, ItemKind::TabBar | ItemKind::TabWidget) {
+        if group.kind.behavior() != B::TabGroup {
             return false;
         }
         let orientation = group.orientation();

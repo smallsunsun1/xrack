@@ -7,6 +7,7 @@ use xrack_game::{
     animation::{Animator, Player},
     brain::{Brain, Condition, Decision, Task},
     combat::{Attributes, Vitals},
+    graph::MotionGraph,
     map::WorldMap,
 };
 
@@ -162,6 +163,24 @@ impl Editor {
                     4 => "Animator",
                     _ => "Brain",
                 };
+                if name == "Animator"
+                    && self.panels.mode == 4
+                    && let Some(&pose) = super::nodes::POSES.get(a[1] as usize)
+                    && let Some(actor) = self.selected
+                    && let Some(graph) = super::play::read::<MotionGraph>(
+                        self.session
+                            .as_ref()
+                            .map_or(self.doc.current(), |s| &s.scene),
+                        actor,
+                        "MotionGraph",
+                    )
+                {
+                    self.graph_action("graph-open", [0.; 2], [0.; 2])?;
+                    if let Some((node, _)) = super::nodes::pose_state(&graph, pose) {
+                        self.graph_action("graph-node", [f64::from(node), 0.], [0.; 2])?;
+                    }
+                    return Ok("");
+                }
                 self.inspector.select_component(name)?;
                 if name == "Animator" {
                     self.inspector.select_page(a[1] as usize / 3);
@@ -255,7 +274,7 @@ impl Editor {
             s.runtime
                 .set_profiling(self.panels.mode == 3 || self.panels.detached);
         }
-        Ok("View updated")
+        Ok("")
     }
 
     pub(super) fn draw_panel(&mut self, ui: &mut Studio) {
@@ -682,40 +701,40 @@ impl Editor {
         }
         if state.mode == 4 {
             let config = super::play::read::<Animator>(map, selected, "Animator");
-            let fields = config
-                .as_ref()
-                .map(|a| [&a.idle, &a.travel, &a.cast, &a.hurt, &a.fallen].map(|s| short(s, 13)))
-                .unwrap_or_default();
+            let stored = state_pair
+                .is_none()
+                .then(|| super::play::read::<MotionGraph>(map, selected, "MotionGraph"))
+                .flatten();
+            let graph = state_pair
+                .and_then(|(w, e)| w.get::<MotionGraph>(e))
+                .or(stored.as_ref());
+            let fields = super::nodes::POSES.map(|pose| {
+                match graph {
+                    Some(g) => super::nodes::pose_state(g, pose).map(|(_, clip)| clip),
+                    None => config.as_ref().map(|a| a.clip(pose)),
+                }
+                .unwrap_or_default()
+                .to_owned()
+            });
             ui.set_clips(fields.to_vec());
+            ui.set_has_animator(config.is_some());
+            ui.set_has_motion_graph(graph.is_some());
             if let Some((w, e)) = state_pair
                 && let Some(p) = w.get::<Player>(e)
                 && let Some(a) = config.as_ref()
             {
-                let blend = p.sample_graph(
-                    a,
-                    w.get::<xrack_game::graph::MotionGraph>(e),
-                    std::time::Duration::from_millis(20),
-                );
-                ui.set_animation_status(format!(
-                    "{:?}  ·  {} Frame      {}  →  {}      Blend {:.0}%",
-                    p.state,
-                    p.ticks,
-                    blend.source,
-                    if blend.target.is_empty() {
-                        "—"
-                    } else {
-                        blend.target
-                    },
-                    100. * blend.blend
-                ));
+                let blend = p.sample_graph(a, graph, std::time::Duration::from_millis(20));
+                ui.set_animation_source(blend.source.to_owned());
+                ui.set_animation_target(if blend.target.is_empty() {
+                    "—".into()
+                } else {
+                    blend.target.to_owned()
+                });
+                ui.set_animation_step(i64::from(p.ticks));
+                ui.set_animation_weight((blend.blend * 100.).round() as i64);
                 ui.set_pose(format!("{:?}", p.state));
             } else {
                 ui.set_pose(String::new());
-                ui.set_animation_status(if config.is_some() {
-                    "Select a node to edit its clip".into()
-                } else {
-                    "Attach first Animator Component".into()
-                });
             }
         }
     }

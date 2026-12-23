@@ -103,6 +103,7 @@ pub struct PhysicsBridge {
     plane: planar::Plane,
     physics: PhysicsWorld3D,
     simultaneous: bool,
+    character_worker_limit: Option<std::num::NonZeroUsize>,
     step: std::time::Duration,
     characters: BTreeMap<Entity, motors::CharacterBinding>,
     bodies: BTreeMap<Entity, Bound>,
@@ -124,6 +125,7 @@ impl PhysicsBridge {
             physics,
             plane: Default::default(),
             simultaneous: false,
+            character_worker_limit: None,
             step: delta,
             characters: BTreeMap::new(),
             bodies: BTreeMap::new(),
@@ -136,6 +138,13 @@ impl PhysicsBridge {
     /// snapshot. Keep this off if characters ride on one another.
     pub fn set_simultaneous_characters(&mut self, enabled: bool) {
         self.simultaneous = enabled;
+    }
+
+    /// Bound concurrent character sweeps, including the caller. Applies
+    /// only when simultaneous characters are enabled. None uses the normal
+    /// ECS scheduler. Each simulation can choose its own budget.
+    pub fn set_character_worker_limit(&mut self, limit: Option<std::num::NonZeroUsize>) {
+        self.character_worker_limit = limit;
     }
 
     pub fn body_count(&self) -> usize {
@@ -336,12 +345,14 @@ impl GameHost for PhysicsBridge {
         self.reconcile(w)?;
         self.plane.step(w, time.delta)?;
         self.motors(w)?;
-        let executor: Option<xrack_runtime::CharacterExecutor> = if self.simultaneous {
-            Some(xrack_ecs::run_batch)
-        } else {
-            None
+        let stepped = match (self.simultaneous, self.character_worker_limit) {
+            (false, _) => self.physics.step(),
+            (true, None) => self.physics.step_with(Some(xrack_ecs::run_batch)),
+            (true, Some(workers)) => self.physics.step_with_character_jobs(|jobs, run| {
+                xrack_ecs::run_batch_with_limit(jobs, workers, run)
+            }),
         };
-        if !self.physics.step_with(executor) {
+        if !stepped {
             return Err(error("physics step failed"));
         }
         let handles: BTreeMap<_, _> = self.bodies.iter().map(|(&id, b)| (b.id, id)).collect();

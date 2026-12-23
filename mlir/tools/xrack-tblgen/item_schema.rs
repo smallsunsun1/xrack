@@ -8,7 +8,7 @@ use std::{
 use xrack_syntax::{
     ast::Type,
     builtins::ItemKind,
-    item_schema::{Access, EventParameters, PropertyType},
+    item_schema::{Access, Capability, EventParameters, PropertyType},
 };
 
 fn mnemonic(ty: &Type) -> String {
@@ -117,11 +117,38 @@ fn main() -> io::Result<()> {
     }
     writeln!(out, "}};\nstatic constexpr Interface kInterfaces[] = {{")?;
     for (kind, start, count, first, len) in &spans {
+        let mut features = Vec::new();
+        for (feature, enabled) in [
+            ("FixedChildren", kind.supports_fixed_children()),
+            ("IndexedSelector", kind.is_indexed_selector()),
+            ("FocusTarget", kind.is_focus_target()),
+            ("PushButton", kind.is_push_button()),
+            ("Editor", kind.declaration().has(Capability::TextEditing)),
+            ("WindowItem", kind.declaration().has(Capability::Window)),
+            ("Table", kind.declaration().has(Capability::Table)),
+            (
+                "RowSelection",
+                kind.declaration().has(Capability::RowSelection),
+            ),
+            ("KeyedView", kind.declaration().has(Capability::KeyedView)),
+            (
+                "VirtualView",
+                kind.declaration().has(Capability::IndexedView),
+            ),
+        ] {
+            if enabled {
+                features.push(feature);
+            }
+        }
+        let mask = if features.is_empty() {
+            "0".to_string()
+        } else {
+            features.join(" | ")
+        };
         writeln!(
             out,
-            "  {{{:?}, {start}, {count}, {first}, {len}, {}}},",
-            kind.name(),
-            kind.supports_fixed_children()
+            "  {{{:?}, {start}, {count}, {first}, {len}, {mask}}},",
+            kind.name()
         )?;
     }
     writeln!(

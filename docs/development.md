@@ -1,5 +1,7 @@
 # Build and verify XRack
 
+Start with the [contributor guide](../CONTRIBUTING.md) for a first change, generators and focused test commands.
+
 ## Package UI modules
 
 Run `xrackc path/to/library.xr --emit package --output dist/library` to create a relocatable directory. It contains `xrack-module.json`, generated Rust for AOT, optimized MLIR, and the source and asset files read during compilation. Choose an output directory that does not exist yet.
@@ -155,6 +157,10 @@ A browser host can call `WindowEffects::collect` for visible timer registrations
 In an `xr_ui_library` with images, declare each resource with `assets = ["assets/icon.svg"]`. Bazel reruns code generation when an asset changes. The compiled application can run outside the source directory.
 
 Generated ABI 124 uses field projections for direct scalar reads in ordinary record repeaters. Generated visual bindings and the interpreter track the fields actually read on the current branch. Whole-record arguments and event routing still observe their original inputs. Inline repeats can retain their scene container, while virtual views resolve their visible range and mounted delegates keep their lifecycle. Regenerate external Rust sources with the matching compiler before linking this runtime.
+
+Generated ABI 126 calls the shared indexed selection behavior. The generator
+embeds the runtime ABI number at compile time. Rebuild generated Rust after
+updating the compiler and runtime together.
 
 Generated ABI 125 uses the runtime's bounded physics query methods for
 overlap, ray and shape counts. Regenerate AOT sources with the matching
@@ -409,7 +415,7 @@ A component instance in a virtual list or grid can link an input to a string ite
 
 Register the kind and its stable dialect ID in `crates/xrack-syntax/src/builtins.rs`. Every public kind must reference a declaration. For example, `PageIndicator = 65 => PAGE_INDICATOR` uses the declaration in `crates/xrack-syntax/src/item_schema/controls.rs`.
 
-The first list in `builtin_item!` composes shared property groups. The second selects capabilities such as `Focusable`, `Clickable` and `TextEditing`. The remaining blocks declare the item's own properties, events and optional methods. See `COMBO_BOX` in `item_schema/input.rs` and `STACK_VIEW` in `item_schema/layouts.rs` for model-dependent state and navigation commands.
+Every `builtin_item!` begins with `DECLARATION => Behavior`. Choose a [behavior](../crates/xrack-syntax/src/item_schema/behavior.rs) for the control’s storage, input and dispatch rules. The first list composes shared property groups. The second selects capabilities such as `Focusable`, `Clickable` and `TextEditing`. The remaining blocks declare the item's own properties, events and optional methods. See `COMBO_BOX` in `item_schema/input.rs` and `STACK_VIEW` in `item_schema/layouts.rs` for model-dependent state and navigation commands.
 
 | Declaration | Meaning |
 | --- | --- |
@@ -426,6 +432,8 @@ A binding can have a separate read mode. For example, `as Committed` observes a 
 Bazel generates `XrackItemSchema.inc` from the same declarations for the native MLIR verifier. Add intrinsic properties, fixed event signatures and link permissions at the declaration. Leave placement, record field validation and other relationships between operations in the structural verifiers. The generated files stay in the Bazel output tree.
 
 Declare update effects on the property in `xrack-syntax/src/item_schema/`. For example, `"render-scale": Float => Binding affects Paint,` authorizes a new scene value with reusable geometry. A shared group may restrict an effect to specific receivers, as in `affects Paint(Rectangle | SceneView3D)`. Use `Accessibility` for metadata, `FixedText` or `FixedImage` for intrinsic sizes, and `WindowLayer` for conditional layer changes. Omit the suffix when there is no compiler proof. Add a regression that changes just that field, checks the value on both execution paths and verifies layout reuse or invalidation.
+
+For an interactive indexed selector, declare `NAME => IndexedSelection` and include `Focusable` in the capability list. This selects the shared count, index and change rules described in [First control](contributing/first-control.md).
 
 Implement behavior through `Item`, the runtime and any required lowering for commands or property reads. Use `PropertyId` in specialized dispatch. Each declared property gets a process-local ID automatically. Generated Rust can address frequently used keys through the constants in `xrack-syntax/src/property.rs`. Serialized files retain names.
 

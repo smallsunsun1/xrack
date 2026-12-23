@@ -33,6 +33,9 @@ struct Options {
     /// Run character sweeps against a common snapshot on the ECS Tokio pool.
     #[arg(long)]
     parallel_characters: bool,
+    /// Limit simultaneous character work, counting the simulation thread.
+    #[arg(long, requires="parallel_characters", value_parser=clap::value_parser!(u16).range(1..=256))]
+    character_workers: Option<u16>,
     /// Overlap one independent simulation step with GPU work and any input delay.
     #[arg(long)]
     overlap_simulation: bool,
@@ -104,6 +107,7 @@ struct Sample {
     frame: u32,
     update: u64,
     gameplay: u64,
+    phases: city_simulation::Phases,
     simulation_start: Option<Instant>,
     simulation_to_done: Option<u64>,
     encode: u64,
@@ -138,12 +142,15 @@ fn main() -> Result {
         .map(File::create_new)
         .transpose()?
         .map(BufWriter::new);
+    let startup = Instant::now();
     let mut renderer = pollster::block_on(Renderer::new(
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
         None,
     ))?;
     renderer.set_viewport_statistics_enabled(!opt.no_timing);
+    let device_ready = Instant::now();
     let mut city = City::new("city")?;
+    let city_ready = Instant::now();
     eprintln!(
         "enhanced={} shadow_bins={}",
         opt.enhanced,
@@ -209,6 +216,10 @@ fn main() -> Result {
                     step_requires_support: opt.supported_stairs,
                     terrain: opt.terrain,
                     parallel: opt.parallel_characters,
+                    workers: opt
+                        .character_workers
+                        .map(usize::from)
+                        .and_then(std::num::NonZeroUsize::new),
                 },
                 runtime.as_ref().map(|r| r.handle()),
             )
@@ -220,7 +231,8 @@ fn main() -> Result {
     let mut pipeline =
         xrack_renderer_wgpu::OffscreenQueue::new(&renderer, [3840, 2160], opt.in_flight as usize)?;
     let mut rows = Vec::with_capacity((opt.frames + opt.warmup) as usize);
-    let mut last_done = Instant::now();
+    let configured = Instant::now();
+    let mut last_done = configured;
     let mut first_stamp = None;
     let mut last = 0;
     let mut measured = Instant::now();
@@ -271,7 +283,7 @@ fn main() -> Result {
             motion
         };
         let drain = i + 1 == opt.warmup + opt.frames;
-        let (gameplay, simulation_start) = if let Some(simulation) = game.as_mut() {
+        let (phases, simulation_start) = if let Some(simulation) = game.as_mut() {
             let (elapsed, at) = simulation.apply(&mut city)?;
             // The current poses now belong to the render thread. The AI
             // has no camera dependency and can use the encoding interval
@@ -281,7 +293,7 @@ fn main() -> Result {
             }
             (elapsed, Some(at))
         } else {
-            (0, None)
+            (Default::default(), None)
         };
         let (track, pan) = city.update_lit(t, opt.lights as usize)?;
         if opt.enhanced {
@@ -323,7 +335,8 @@ fn main() -> Result {
             input_tick: tick,
             input_age,
             update: ns(updated - start),
-            gameplay,
+            gameplay: phases.elapsed(),
+            phases,
             simulation_start,
             encode: ns(submitted - updated),
             cascades: renderer.scene_shadow_passes() - before,
@@ -415,6 +428,16 @@ fn main() -> Result {
             }
         }
     }
+    // Keep startup and warmup out of the steady-state timing distribution.
+    // A worker may build the simulation concurrently with the first draw.
+    println!(
+        "startup device_ns={} city_ns={} configure_ns={} first_retired_ns={} warmup_end_ns={}",
+        ns(device_ready - startup),
+        ns(city_ready - device_ready),
+        ns(configured - city_ready),
+        ns(configured - startup) + rows[0].interval,
+        ns(measured - startup)
+    );
     let rows = &rows[opt.warmup as usize..];
     let seconds = (last_done - measured).as_secs_f64();
     let lights = opt.lights;
@@ -499,10 +522,15 @@ fn main() -> Result {
         "fixed_route={} offset={} warmup={} shadow_size={} simulation_agents={} input_clock=sampled",
         opt.fixed_route, opt.offset, opt.warmup, opt.shadow_size, opt.gameplay_agents
     );
+    println!(
+        "character_workers={}",
+        opt.character_workers
+            .map_or_else(|| "default".into(), |n| n.to_string())
+    );
     if let Some(out) = &mut file {
         writeln!(
             out,
-            "frame,update_ns,encode_ns,wait_ns,completed_ns,shadow_passes,gpu_frame,gpu_ns,viewport_ns,shadow_ns,pose_ns,voxel_ns,gi_ns,interval_ns,pacing_ns,input_tick,input_age_ns,input_to_done_ns,gameplay_ns,simulation_to_done_ns"
+            "frame,update_ns,encode_ns,wait_ns,completed_ns,shadow_passes,gpu_frame,gpu_ns,viewport_ns,shadow_ns,pose_ns,voxel_ns,gi_ns,interval_ns,pacing_ns,input_tick,input_age_ns,input_to_done_ns,gameplay_ns,simulation_to_done_ns,worker_dispatch_ns,ecs_ns,physics_ns,replication_ns,audio_ns,pose_upload_ns"
         )?;
         for r in rows {
             write!(
@@ -520,25 +548,20 @@ fn main() -> Result {
             }
             write!(out, ",{},{}", r.interval, r.pacing)?;
             if let Some(tick) = r.input_tick {
+                write!(out, ",{tick},{},{}", r.input_age, r.input_age + r.completed)?;
+            } else {
+                write!(out, ",,,")?;
+            }
+            write!(out, ",{},", r.gameplay)?;
+            if let Some(simulation) = r.simulation_to_done {
+                let p = r.phases;
                 writeln!(
                     out,
-                    ",{tick},{},{},{},{}",
-                    r.input_age,
-                    r.input_age + r.completed,
-                    r.gameplay,
-                    r.simulation_to_done
-                        .map(|n| n.to_string())
-                        .unwrap_or_default()
+                    "{simulation},{},{},{},{},{},{}",
+                    p.dispatch, p.ecs, p.physics, p.replication, p.audio, p.publish
                 )?;
             } else {
-                writeln!(
-                    out,
-                    ",,,,{},{}",
-                    r.gameplay,
-                    r.simulation_to_done
-                        .map(|n| n.to_string())
-                        .unwrap_or_default()
-                )?;
+                writeln!(out, ",,,,,,")?;
             }
         }
         out.flush()?;

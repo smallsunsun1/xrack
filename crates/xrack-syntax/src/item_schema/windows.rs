@@ -2,7 +2,7 @@
 use super::*;
 
 builtin_item!(
-    ACTION,
+    ACTION => Action,
     [],
     [],
     properties {
@@ -21,7 +21,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    ACTION_GROUP,
+    ACTION_GROUP => ActionGroup,
     [],
     [],
     properties {
@@ -35,7 +35,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    APPLICATION_WINDOW,
+    APPLICATION_WINDOW => Window,
     [ANCHORS, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, LAYOUT, WINDOW],
     [Window],
     properties {
@@ -50,7 +50,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    CONTEXT_MENU_AREA,
+    CONTEXT_MENU_AREA => Pointer,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY],
     [],
     properties {
@@ -60,7 +60,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    DIALOG,
+    DIALOG => Dialog,
     [ANCHORS, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, LAYOUT, BORDER_CORNERS, BORDER, FONT, SURFACE_CONTROL],
     [],
     properties {
@@ -81,7 +81,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    DIALOG_BUTTON,
+    DIALOG_BUTTON => DialogButton,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, BORDER_CORNERS, BORDER, FONT, SURFACE_CONTROL],
     [Focusable],
     properties {
@@ -96,7 +96,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    DIALOG_BUTTON_BOX,
+    DIALOG_BUTTON_BOX => Layout,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, LAYOUT, LINEAR],
     [],
     properties {
@@ -107,7 +107,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    DRAWER,
+    DRAWER => Drawer,
     [ANCHORS, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, LAYOUT, BORDER_CORNERS, BORDER, FONT, SURFACE_CONTROL],
     [],
     properties {
@@ -126,7 +126,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    FILE_DIALOG,
+    FILE_DIALOG => Platform,
     [],
     [],
     properties {
@@ -151,7 +151,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    FOCUS_SCOPE,
+    FOCUS_SCOPE => FocusScope,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, SURFACE_CONTROL],
     [Focusable, GameActions],
     properties {
@@ -177,7 +177,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    MENU,
+    MENU => Menu,
     [ANCHORS, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, FONT],
     [],
     properties {
@@ -188,7 +188,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    MENU_BAR,
+    MENU_BAR => Menu,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, SURFACE_CONTROL],
     [],
     properties {}
@@ -196,7 +196,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    MENU_ITEM,
+    MENU_ITEM => MenuItem,
     [ANCHORS, GEOMETRY, GRID_CELL, ACCESSIBILITY, FONT, MENU],
     [],
     properties {
@@ -214,7 +214,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    MENU_SEPARATOR,
+    MENU_SEPARATOR => Menu,
     [ANCHORS, GEOMETRY, GRID_CELL, ACCESSIBILITY, MENU],
     [],
     properties {}
@@ -222,7 +222,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    MESSAGE_DIALOG,
+    MESSAGE_DIALOG => Platform,
     [],
     [],
     properties {
@@ -244,7 +244,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    POPUP_WINDOW,
+    POPUP_WINDOW => Popup,
     [ANCHORS, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, LAYOUT, PANEL],
     [],
     properties {
@@ -265,7 +265,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    SECONDARY_WINDOW,
+    SECONDARY_WINDOW => SecondaryWindow,
     [],
     [],
     properties {
@@ -276,7 +276,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    SHORTCUT,
+    SHORTCUT => Shortcut,
     [GEOMETRY],
     [],
     properties {
@@ -296,7 +296,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    SYSTEM_TRAY_ICON,
+    SYSTEM_TRAY_ICON => Platform,
     [],
     [],
     properties {
@@ -312,7 +312,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    WINDOW,
+    WINDOW => Window,
     [ANCHORS, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, WINDOW],
     [Window],
     properties {}
@@ -324,7 +324,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    WINDOW_MOVE_AREA,
+    WINDOW_MOVE_AREA => Pointer,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY],
     [],
     properties {

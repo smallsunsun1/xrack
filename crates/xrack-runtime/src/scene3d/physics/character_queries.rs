@@ -45,7 +45,6 @@ struct Cast {
     translation: [u32; 3],
     rotation: [u32; 4],
     direction: [u32; 3],
-    limit: u32,
     distance: u32,
     stop: bool,
     geometry: bool,
@@ -54,10 +53,12 @@ struct Cast {
 #[derive(Clone, Copy)]
 struct Entry {
     cast: Cast,
+    limit: f32,
     result: Option<ShapeCastHit>,
 }
 // Dense contacts tend to repeat a small set of floor, side and stair
-// sweeps. An entry is a hit or a miss keyed by every input bit.
+// sweeps. A miss only covers the tested interval. A hit stores the
+// first contact and is valid at all limits that include that contact.
 const SLOTS: usize = 32;
 impl Cast {
     fn slot(self) -> usize {
@@ -69,7 +70,7 @@ impl Cast {
             ^ dx.rotate_left(13)
             ^ dy.rotate_left(5)
             ^ dz.rotate_right(5)
-            ^ self.limit;
+            ^ self.distance;
         (mixed.wrapping_mul(0x9e3779b9) >> (u32::BITS - SLOTS.ilog2())) as usize
     }
 }
@@ -78,8 +79,11 @@ fn separated(center: Vector, velocity: Vector, limit: f32, extents: Vector, radi
     // An enclosing box for the *entire* swept center segment. Axial core
     // extents are included before comparing the Euclidean radius, so misses
     // in the diagonal corners of the broad-phase AABB cost no GJK solve.
-    let travel = velocity.abs() * limit;
-    let gap = (center.abs() - travel - extents).max(Vector::ZERO);
+    // Center the sweep at its midpoint. A symmetric box based at the start
+    // would include an equal distance behind the moving character.
+    let delta = velocity * limit;
+    let travel = delta.abs();
+    let gap = ((center + delta * 0.5).abs() - travel * 0.5 - extents).max(Vector::ZERO);
     let scale = center
         .abs()
         .max_element()
@@ -114,21 +118,28 @@ impl QueryDispatcher for CharacterQueries {
         }
         let axis = Vector::Y * cap.segment.b.y.abs();
         let skin = cap.radius + options.target_distance;
-        let (fixed, extents, radius) = if let Some(other) = a.as_capsule().filter(|s| upright(s)) {
-            (
-                Other::Capsule(capsule_key(other)),
-                axis + Vector::Y * other.segment.b.y.abs(),
-                skin + other.radius,
-            )
-        } else if let Some(cube) = a.as_cuboid() {
-            (
-                Other::Box(cube.half_extents.to_array().map(f32::to_bits)),
-                axis + cube.half_extents,
-                skin,
-            )
-        } else {
-            return solve();
-        };
+        enum Obstacle<'a> {
+            Body(&'a Capsule),
+            Box(&'a rapier3d::parry::shape::Cuboid),
+        }
+        let (fixed, extents, radius, shape) =
+            if let Some(other) = a.as_capsule().filter(|s| upright(s)) {
+                (
+                    Other::Capsule(capsule_key(other)),
+                    axis + Vector::Y * other.segment.b.y.abs(),
+                    skin + other.radius,
+                    Obstacle::Body(other),
+                )
+            } else if let Some(cube) = a.as_cuboid() {
+                (
+                    Other::Box(cube.half_extents.to_array().map(f32::to_bits)),
+                    axis + cube.half_extents,
+                    skin,
+                    Obstacle::Box(cube),
+                )
+            } else {
+                return solve();
+            };
         if separated(
             position.translation,
             velocity,
@@ -144,25 +155,42 @@ impl QueryDispatcher for CharacterQueries {
             translation: position.translation.to_array().map(f32::to_bits),
             rotation: position.rotation.to_array().map(f32::to_bits),
             direction: velocity.to_array().map(f32::to_bits),
-            limit: options.max_time_of_impact.to_bits(),
             distance: options.target_distance.to_bits(),
             stop: options.stop_at_penetration,
             geometry: options.compute_impact_geometry_on_penetration,
+        };
+        // Same Parry support-map solver as DefaultQueryDispatcher for
+        // these two pairs. Keeping concrete shapes lets Rust inline the
+        // support point queries inside the GJK iterations.
+        let solve = || {
+            use rapier3d::parry::query::details::cast_shapes_support_map_support_map as cast_pair;
+            match shape {
+                Obstacle::Body(body) => cast_pair(position, velocity, body, cap, options),
+                Obstacle::Box(cube) => cast_pair(position, velocity, cube, cap, options),
+            }
         };
         let slot = cast.slot();
         // Each job owns its characters for the duration of the step. The
         // mutex lets the dispatcher satisfy Rapier's Sync contract. An
         // observer using a shared snapshot need not wait for this cache.
         let Ok(mut entries) = self.recent.try_lock() else {
-            return solve();
+            return Ok(solve());
         };
+        let limit = options.max_time_of_impact;
         if let Some(entry) = entries[slot]
             && entry.cast == cast
+            && (entry.result.is_some() || limit <= entry.limit)
         {
-            return Ok(entry.result);
+            // Parry computes directional distance first, then filters it by
+            // max_time_of_impact. A shorter sweep must never gain a hit.
+            return Ok(entry.result.filter(|h| h.time_of_impact <= limit));
         }
-        let result = solve()?;
-        entries[slot] = Some(Entry { cast, result });
+        let result = solve();
+        entries[slot] = Some(Entry {
+            cast,
+            limit,
+            result,
+        });
         Ok(result)
     }
     fn intersection_test(
@@ -275,7 +303,7 @@ mod tests {
             };
             let other = shapes[n % shapes.len()];
             let moving = if n % 13 == 0 { &shorter } else { &a };
-            for limit in [0.001, 0.3, 1.7] {
+            for limit in [0.001, 0.3, 1.7, 0.3, 0.001] {
                 let settings = ShapeCastOptions {
                     target_distance: if n % 5 == 0 { 0.01 } else { 0.002 },
                     stop_at_penetration: n % 2 == 1,
@@ -294,7 +322,42 @@ mod tests {
                 }
             }
         }
-        assert!(hits > 500 && hits < 23000);
+        assert!(hits > 500 && hits < 39000);
+    }
+
+    #[test]
+    fn shorter_sweeps_do_not_hide_later_contacts_or_reuse_early_hits() {
+        let queries = CharacterQueries::default();
+        let mover = Capsule::new_y(0.5, 0.25);
+        let other = Capsule::new_y(0.45, 0.35);
+        let cube = Cuboid::new(Vector::new(0.6, 0.6, 0.6));
+        let pose = Pose::from_parts(Vector::new(1.5, 0.1, 0.), Rotation::IDENTITY);
+        for target in [&other as &dyn Shape, &cube] {
+            let check = |limit, distance| {
+                let options = ShapeCastOptions {
+                    target_distance: distance,
+                    max_time_of_impact: limit,
+                    ..Default::default()
+                };
+                let reference = DefaultQueryDispatcher
+                    .cast_shapes(&pose, -Vector::X, target, &mover, options)
+                    .unwrap();
+                same_hit(
+                    reference,
+                    queries
+                        .cast_shapes(&pose, -Vector::X, target, &mover, options)
+                        .unwrap(),
+                );
+                reference
+            };
+            for distance in [0., 0.002, 0.12] {
+                assert!(check(0.1, distance).is_none());
+                let t = check(2., distance).unwrap().time_of_impact;
+                assert!(check(t.next_down(), distance).is_none());
+                assert!(check(t, distance).is_some());
+                assert!(check(t.next_up(), distance).is_some());
+            }
+        }
     }
 
     #[test]

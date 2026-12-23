@@ -1,4 +1,5 @@
 use super::*;
+use xrack_runtime::ControlBehavior as B;
 
 impl Instance {
     pub(super) fn route_cell_commit(
@@ -52,7 +53,7 @@ impl Instance {
             return false;
         };
         self.handle_result((|| {
-            if node.kind == ItemKind::RangeSlider {
+            if node.kind.behavior() == B::RangeSlider {
                 let Some((&handle, parent)) = path.split_last() else {
                     return Ok(false);
                 };
@@ -83,11 +84,9 @@ impl Instance {
                     picker::Input::Range(action, input),
                 );
             }
-            match node.kind {
-                ItemKind::Slider | ItemKind::Dial => {
-                    instance.range_action(element, node, action, input)
-                }
-                ItemKind::ScrollBar
+            match node.kind.behavior() {
+                B::Slider | B::Dial => instance.range_action(element, node, action, input),
+                B::ScrollBar
                     if node.scroll_target().is_none() && node.boolean("interactive", true) =>
                 {
                     instance.scroll_bar_action(element, node, action, input)
@@ -131,11 +130,12 @@ impl Instance {
                 picker::Input::Control(action, input),
             ));
         }
+        let behavior = node.kind.behavior();
         if picker::property(element).is_some() {
             return self.handle_result(instance.picker_control(element, node, action, input));
         }
         if let ControlAction::Calendar(action) = action
-            && xrack_runtime::is_calendar_control(node.kind)
+            && behavior == B::CalendarSelection
         {
             return self.handle_result(instance.calendar_action(element, node, action, input));
         }
@@ -146,9 +146,9 @@ impl Instance {
             return self.handle_result(instance.table_control(element, node, action, input));
         }
         if let Some(command) = &element.action {
-            let expected = match node.kind {
-                ItemKind::MenuItem => ControlAction::ActivateMenuItem,
-                ItemKind::Shortcut => ControlAction::ActivateShortcut,
+            let expected = match behavior {
+                B::MenuItem => ControlAction::ActivateMenuItem,
+                B::Shortcut => ControlAction::ActivateShortcut,
                 _ => ControlAction::ActivateAction,
             };
             return action == expected
@@ -156,13 +156,7 @@ impl Instance {
         }
         self.handle_result(match action {
             ControlAction::ValidateTextSubmission
-                if matches!(
-                    node.kind,
-                    ItemKind::TextInput
-                        | ItemKind::LineEdit
-                        | ItemKind::TextEdit
-                        | ItemKind::TextArea
-                ) =>
+                if matches!(behavior, B::TextEntry | B::MultilineEntry) =>
             {
                 input.try_available(|| {
                     let Some(Value::String(text)) = instance.control_value(element, "text")? else {
@@ -172,7 +166,7 @@ impl Instance {
                 })
             }
             ControlAction::StackBack { revision }
-                if node.kind == ItemKind::StackView
+                if behavior == B::StackView
                     && node
                         .stack
                         .as_ref()
@@ -185,7 +179,7 @@ impl Instance {
                     Some(input),
                 )
             }
-            ControlAction::SwipeDelegate(side) if node.kind == ItemKind::SwipeDelegate => (|| {
+            ControlAction::SwipeDelegate(side) if behavior == B::SwipeDelegate => (|| {
                 if !xrack_runtime::try_prepare_swipe_side(
                     node,
                     side,
@@ -215,7 +209,7 @@ impl Instance {
                 Ok(true)
             })(
             ),
-            ControlAction::FullSwipe { side, from } if node.kind == ItemKind::SwipeDelegate => {
+            ControlAction::FullSwipe { side, from } if behavior == B::SwipeDelegate => {
                 (|| {
                     if node.swipe_side() != from || !node.allows_full_swipe(side) {
                         return Ok(false);
@@ -247,51 +241,45 @@ impl Instance {
                 })()
             }
             ControlAction::CloseTab(request)
-                if matches!(node.kind, ItemKind::TabBar | ItemKind::TabWidget) =>
+                if behavior == B::TabGroup =>
             {
                 instance.close_tab(element, node, request, input)
             }
             ControlAction::MoveTab(movement)
-                if matches!(node.kind, ItemKind::TabBar | ItemKind::TabWidget) =>
+                if behavior == B::TabGroup =>
             {
                 instance.move_tab(element, node, movement, input)
             }
             ControlAction::ActivateRadioOption
-                if node.kind == ItemKind::RadioButton
+                if behavior == B::RadioButton
                     || xrack_runtime::is_exclusive_push_option(node) =>
             {
                 instance.activate_radio_option(element, node, input)
             }
             ControlAction::ReselectTab(index)
-                if matches!(node.kind, ItemKind::TabBar | ItemKind::TabWidget)
+                if behavior == B::TabGroup
                     && element.handlers.contains_key("tab-reselected") =>
             {
                 instance.select_group(element, node, index, input)
             }
             ControlAction::Select(index)
-                if matches!(
-                    node.kind,
-                    ItemKind::RadioGroup
-                        | ItemKind::TabWidget
-                        | ItemKind::TabBar
-                        | ItemKind::SwipeView
-                ) =>
+                if matches!(behavior, B::RadioGroup | B::TabGroup | B::SwipeView) =>
             {
                 instance.select_group(element, node, index, input)
             }
-            ControlAction::Select(index) if node.kind == ItemKind::PageIndicator => {
-                instance.select_page_indicator(element, index, input)
+            ControlAction::Select(index) if behavior == B::IndexedSelection => {
+                instance.select_index(element, index, input)
             }
-            ControlAction::ActivateMenuItem if node.kind == ItemKind::MenuItem => {
+            ControlAction::ActivateMenuItem if behavior == B::MenuItem => {
                 instance.activate_menu_item(element, input)
             }
             ControlAction::Dialog(_) | ControlAction::DialogCommand(_)
-                if node.kind == ItemKind::Dialog =>
+                if behavior == B::Dialog =>
             {
                 instance.dialog_action(element, action, input)
             }
             ControlAction::ActivateShortcut | ControlAction::AmbiguousShortcut
-                if node.kind == ItemKind::Shortcut =>
+                if behavior == B::Shortcut =>
             {
                 let event = if action == ControlAction::ActivateShortcut {
                     "activated"
@@ -301,10 +289,7 @@ impl Instance {
                 instance.handler(element, event, &[]).map(|_| true)
             }
             ControlAction::Select(_) | ControlAction::TableSelection(_)
-                if matches!(
-                    node.kind,
-                    ItemKind::ListView | ItemKind::GridView | ItemKind::StandardListView
-                ) && (node.table_selection.is_some()
+                if behavior == B::ListSelection && (node.table_selection.is_some()
                     || matches!(action, ControlAction::TableSelection(_))) =>
             {
                 instance.apply_list_selection(element, node, input)
@@ -348,17 +333,17 @@ impl Instance {
                 Ok(true)
             })(),
             ControlAction::Select(_) | ControlAction::AcceptComboText
-                if node.kind == ItemKind::ComboBox =>
+                if behavior == B::ComboBox =>
             {
                 instance.combo_action(element, node, action, input)
             }
-            ControlAction::Expander(expanded) if node.kind == ItemKind::Expander => {
+            ControlAction::Expander(expanded) if behavior == B::Expander => {
                 instance.change_expander(element, Some(input), Some(expanded))
             }
-            ControlAction::SetSwitch(_) if node.kind == ItemKind::Switch => {
+            ControlAction::SetSwitch(_) if behavior == B::Switch => {
                 instance.dispatch_element(element, "clicked", Some(node), Some(input))
             }
-            ControlAction::DelayButton(checked) if node.kind == ItemKind::DelayButton => (|| {
+            ControlAction::DelayButton(checked) if behavior == B::DelayButton => (|| {
                 let applicable = xrack_runtime::try_delay_button_transition_is_current(
                     node,
                     checked,
@@ -384,34 +369,34 @@ impl Instance {
             })(
             ),
             ControlAction::Popup(false)
-                if matches!(element.visual, Visual::Builtin(ItemKind::ComboPopup)) =>
+                if matches!(element.visual, Visual::Builtin(k) if k.behavior() == B::ComboPopup) =>
             {
                 Ok(node.dismiss_combo_surface(input))
             }
             ControlAction::Popup(open) | ControlAction::Drawer(open)
                 if matches!(
-                    (node.kind, action),
-                    (ItemKind::PopupWindow, ControlAction::Popup(_))
-                        | (ItemKind::Drawer, ControlAction::Drawer(_))
+                    (behavior, action),
+                    (B::Popup, ControlAction::Popup(_))
+                        | (B::Drawer, ControlAction::Drawer(_))
                 ) =>
             {
                 instance.set_overlay(&element.key, open, Some(input))
             }
             ControlAction::SubmitSearch | ControlAction::Select(_) | ControlAction::ClearSearch
-                if node.kind == ItemKind::SearchField =>
+                if behavior == B::SearchField =>
             {
                 instance.search_control(element, node, action, input)
             }
             ControlAction::PickTumbler { .. }
-                if matches!(node.kind, ItemKind::Tumbler | ItemKind::PathView) =>
+                if behavior == B::WheelSelection =>
             {
                 instance.tumbler_action(element, node, action, input)
             }
-            ControlAction::Spin(action) if xrack_runtime::is_spin_box(node.kind) => {
+            ControlAction::Spin(action) if matches!(behavior, B::SpinBox | B::DoubleSpinBox) => {
                 instance.spin_action(element, node, action, input)
             }
             ControlAction::ActivateTextLink(index)
-                if node.kind == ItemKind::StyledText
+                if behavior == B::StyledText
                     && element.handlers.contains_key("link-activated") =>
             {
                 (|| {

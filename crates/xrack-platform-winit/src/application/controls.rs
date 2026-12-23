@@ -118,14 +118,7 @@ impl<C: Component> Application<C> {
     }
 
     pub(super) fn apply_split_resize(&mut self, input: SplitResize) {
-        let changed = if let Some(sizes) = &input.sizes {
-            self.component
-                .resize_split_sizes_at(self.frame.scene(), &input.path, sizes)
-        } else {
-            self.component
-                .resize_split_at(self.frame.scene(), &input.path, &input.weights)
-        };
-        if changed {
+        if input.apply(&mut self.component, self.frame.scene()) {
             self.refresh_scene();
         }
     }

@@ -146,7 +146,7 @@ impl ScrollImages {
             return *candidate;
         }
         // A sole viewport still uses the direct window image path.
-        let candidate = !matches!(root.children.as_slice(), [node] if matches!(node.kind, ItemKind::ScrollView | ItemKind::Flickable))
+        let candidate = !matches!(root.children.as_slice(), [node] if matches!(node.kind.behavior(), xrack_runtime::ControlBehavior::Viewport))
             && root
                 .children
                 .iter()

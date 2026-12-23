@@ -329,15 +329,13 @@ pub fn validate(map: &WorldMap, profile: &ControlRig, model: &MeshAsset3D) -> io
     solve(profile, model, &motion, &space, false).map(drop)
 }
 
-pub fn live(
-    profile: &ControlRig,
-    mesh: &MeshAsset3D,
+/// Construct the exact pose input used by animation sampling before
+/// procedural constraints or presentation-only bone overrides.
+pub fn mesh_blend(
     sample: &xrack_game::animation::ClipSample<'_>,
     mix: Option<&super::blend::SpaceMix>,
     layers: &[xrack_game::animation::LayerSample],
-    space: Space<'_>,
-    contact: Option<(&mut FootLocks, &xrack_game::motion::MotionMatching, u64)>,
-) -> io::Result<(Vec<JointRotation>, f64)> {
+) -> MeshAnimationBlend {
     let play = |clip: &str, time, looping| MeshPlayback {
         clip: clip.to_string(),
         time,
@@ -354,7 +352,7 @@ pub fn live(
             )
         })
         .collect();
-    let motion = if let Some(m) = mix {
+    if let Some(m) = mix {
         MeshAnimationBlend {
             from: play(&m.center, m.base_time, true),
             to: play(&m.side, m.side_time, true),
@@ -370,7 +368,19 @@ pub fn live(
             layers,
             ..Default::default()
         }
-    };
+    }
+}
+
+pub fn live(
+    profile: &ControlRig,
+    mesh: &MeshAsset3D,
+    sample: &xrack_game::animation::ClipSample<'_>,
+    mix: Option<&super::blend::SpaceMix>,
+    layers: &[xrack_game::animation::LayerSample],
+    space: Space<'_>,
+    contact: Option<(&mut FootLocks, &xrack_game::motion::MotionMatching, u64)>,
+) -> io::Result<(Vec<JointRotation>, f64)> {
+    let motion = mesh_blend(sample, mix, layers);
     let mut locked;
     let profile = if let Some((locks, library, tick)) = contact {
         locked = profile.clone();

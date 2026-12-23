@@ -28,8 +28,45 @@ struct Agent {
     on_road: bool,
 }
 
+struct TimedPhysics {
+    bridge: PhysicsBridge,
+    elapsed: Duration,
+}
+impl xrack_game::GameHost for TimedPhysics {
+    fn shutdown(&mut self) {
+        self.bridge.shutdown();
+    }
+    fn physics(
+        &mut self,
+        world: &mut xrack_ecs::World,
+        time: xrack_game::FixedTime,
+    ) -> std::result::Result<(), xrack_game::GameError> {
+        let start = Instant::now();
+        self.bridge.physics(world, time)?;
+        self.elapsed = start.elapsed();
+        Ok(())
+    }
+}
+
+/// All times are host wall time. Only the simulation phases add up to
+/// gameplay_ns. The worker start delay may overlap the rendering thread.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Phases {
+    pub dispatch: u64,
+    pub ecs: u64,
+    pub physics: u64,
+    pub replication: u64,
+    pub audio: u64,
+    pub publish: u64,
+}
+impl Phases {
+    pub fn elapsed(self) -> u64 {
+        self.ecs + self.physics + self.replication + self.audio + self.publish
+    }
+}
+
 struct Simulation {
-    app: GameApp<PhysicsBridge>,
+    app: GameApp<TimedPhysics>,
     agents: Vec<Agent>,
     mixer: Mixer,
     clip: Arc<[f32]>,
@@ -55,14 +92,22 @@ impl Simulation {
             step_requires_support,
             terrain,
             parallel,
+            workers,
         } = config;
         const HALF_HEIGHT: f64 = 0.88;
         const RISE: f64 = 0.22;
         let gravity = Vector3D::new(0., if terrain { -9.81 } else { 0. }, 0.);
-        let mut app = GameApp::with_host(STEP, PhysicsBridge::new(gravity, STEP)?)?;
+        let mut app = GameApp::with_host(
+            STEP,
+            TimedPhysics {
+                bridge: PhysicsBridge::new(gravity, STEP)?,
+                elapsed: Duration::ZERO,
+            },
+        )?;
         // The load is intentionally collision-only. Keep the same draw list,
         // light count, camera, and vertex budgets as the original street.
-        app.host.set_simultaneous_characters(parallel);
+        app.host.bridge.set_simultaneous_characters(parallel);
+        app.host.bridge.set_character_worker_limit(workers);
         let crossings = std::array::from_fn::<_, 20, _>(|i| -6. - i as f64 * 18.);
         let road = terrain.then(|| {
             let road = app.world.spawn((
@@ -206,6 +251,7 @@ impl Simulation {
                 .interval = self.budget.periods[tier];
         }
         let tick = self.app.step_checked()?.tick;
+        let simulated = Instant::now();
         for (i, a) in self.agents.iter_mut().enumerate() {
             let pt = self
                 .app
@@ -263,6 +309,7 @@ impl Simulation {
                 });
             }
         }
+        let replicated = Instant::now();
         for event in self.app.world.current_events::<FeedbackEvent>() {
             self.voices += 1;
             self.mixer.enqueue_feedback(
@@ -285,7 +332,14 @@ impl Simulation {
         std::hint::black_box(samples);
         Ok(Output {
             requested,
-            duration: begin.elapsed(),
+            phases: Phases {
+                dispatch: super::ns(begin.saturating_duration_since(requested)),
+                ecs: super::ns((simulated - begin).saturating_sub(self.app.host.elapsed)),
+                physics: super::ns(self.app.host.elapsed),
+                replication: super::ns(replicated - simulated),
+                audio: super::ns(replicated.elapsed()),
+                publish: 0,
+            },
             poses,
             stats: Stats {
                 agents: self.agents.len(),
@@ -311,6 +365,7 @@ pub(super) struct Config {
     pub step_requires_support: bool,
     pub terrain: bool,
     pub parallel: bool,
+    pub workers: Option<std::num::NonZeroUsize>,
 }
 struct ActorSlot {
     group: usize,
@@ -330,7 +385,7 @@ struct Stats {
 }
 struct Output {
     requested: Instant,
-    duration: Duration,
+    phases: Phases,
     poses: Vec<ActorSlot>,
     stats: Stats,
 }
@@ -408,7 +463,7 @@ impl Driver {
         }
         Ok(())
     }
-    pub fn apply(&mut self, city: &mut City) -> Result<(u64, Instant)> {
+    pub fn apply(&mut self, city: &mut City) -> Result<(Phases, Instant)> {
         let output = match &mut self.mode {
             Mode::Inline(sim) => sim.step(Instant::now())?,
             Mode::Overlap(_) => self.ready.take().ok_or("Missing simulation result")?,
@@ -435,7 +490,10 @@ impl Driver {
         }
         self.latest = output.stats;
         Ok((
-            super::ns(output.duration + start.elapsed()),
+            Phases {
+                publish: super::ns(start.elapsed()),
+                ..output.phases
+            },
             output.requested,
         ))
     }

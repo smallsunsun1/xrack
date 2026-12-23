@@ -33,6 +33,7 @@ export component LevelSurface inherits Rectangle {
     in property <bool> player;
     in property <bool> colliders;
     in property <[ShapeView]> sensor-shapes;
+    in property <bool> show-guides;
     in property <bool> clean-view;
     in property <int> sample-revision;
     lens := SceneView3D { width:100%; height:100%; visible <- root.enabled-view;
@@ -92,7 +93,7 @@ export component LevelSurface inherits Rectangle {
                 : Vector3D.new(2.8*m.size-factor*m.axis-scale.x,0.60*m.size-factor*m.axis-scale.y,2.2*m.size-factor*m.axis-scale.z);
         }
         for shape in root.sensor-shapes : Model3D {
-            visible <- !root.clean-view && root.colliders && !root.player;
+            visible <- !root.clean-view && (shape.guide ? root.show-guides : root.colliders) && !root.player;
             mesh <- shape.mesh;position <- shape.position;orientation <- shape.orientation;scale <- shape.extent;color <- shape.tint;opacity <- shape.alpha;casts-shadow:false;pickable:false;
         }
         for m in root.points : Model3D {
@@ -111,6 +112,7 @@ export component OrthoPanel inherits Rectangle {
     in property <bool> enabled-view;
     in property <bool> colliders;
     in property <[ShapeView]> sensor-shapes;
+    in property <bool> show-guides;
     in property <bool> clean-view;
     in property <[Marker]> points;
     in property <[Grove]> forest;
@@ -137,7 +139,7 @@ export component OrthoPanel inherits Rectangle {
         points <- root.points;forest <- root.forest;span-x <- root.span-x;span-z <- root.span-z;
         ground-x <- root.ground-x;ground-z <- root.ground-z;
         has-terrain <- root.has-terrain;terrain <- root.terrain;terrain-tiles <- root.terrain-tiles;distant-batches <- root.distant-batches;
-        sensor-shapes <- root.sensor-shapes;
+        sensor-shapes <- root.sensor-shapes;show-guides <- root.show-guides;
         colliders <- root.colliders;clean-view <- root.clean-view;
     }
     Rectangle {visible <- !root.clean-view; width:100%;height:100%;background:#00000000;

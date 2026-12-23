@@ -528,7 +528,10 @@ impl<C: Component> Application<C> {
                                 .action_bounds(action)
                         }
                         ControlAction::PickTumbler { .. }
-                            if matches!(node.kind, ItemKind::Tumbler | ItemKind::PathView) =>
+                            if matches!(
+                                node.kind.behavior(),
+                                xrack_runtime::ControlBehavior::WheelSelection
+                            ) =>
                         {
                             item.tumbler.as_ref().and_then(|wheel| {
                                 wheel
@@ -954,7 +957,10 @@ impl<C: Component> Application<C> {
                     });
                 }
                 AccessibleAction::Increment | AccessibleAction::Decrement
-                    if matches!(kind, ItemKind::Tumbler | ItemKind::PathView) =>
+                    if matches!(
+                        kind.behavior(),
+                        xrack_runtime::ControlBehavior::WheelSelection
+                    ) =>
                 {
                     let wheel = xrack_runtime::Tumbler::from_node(node);
                     let delta = if request.action == AccessibleAction::Increment {

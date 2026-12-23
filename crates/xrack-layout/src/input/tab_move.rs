@@ -1,6 +1,5 @@
 use crate::{ControlInput, LayoutNode, Point, Rect, Target, scroll_gesture::SCROLL_FRAME_INTERVAL};
 use web_time::Instant;
-use xrack_runtime::ItemKind;
 use xrack_runtime::{ControlAction, LayoutDirection, Node, Orientation, TabMove, group_item};
 
 #[derive(Clone, Debug)]
@@ -20,8 +19,10 @@ impl TabDrag {
         let (&slot, path) = source.path.split_last()?;
         let bar = scene.at_path(path)?;
         let item = layout.at_path(path)?;
-        if !matches!(bar.kind, ItemKind::TabBar | ItemKind::TabWidget)
-            || !bar.boolean("reorderable", false)
+        if !matches!(
+            bar.kind.behavior(),
+            xrack_runtime::ControlBehavior::TabGroup
+        ) || !bar.boolean("reorderable", false)
             || group_item(bar, slot)?.row_key.is_none()
             || !item.visible
             || !item.enabled
@@ -69,8 +70,10 @@ impl TabDrag {
     }
 
     fn live(&self, bar: &Node, item: &LayoutNode) -> bool {
-        matches!(bar.kind, ItemKind::TabBar | ItemKind::TabWidget)
-            && bar.boolean("reorderable", false)
+        matches!(
+            bar.kind.behavior(),
+            xrack_runtime::ControlBehavior::TabGroup
+        ) && bar.boolean("reorderable", false)
             && bar.standard_list_stamp == Some(self.stamp)
             && item.visible
             && item.enabled

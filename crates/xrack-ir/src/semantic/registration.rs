@@ -444,20 +444,21 @@ impl<'a> Scope<'a> {
                             "DialogButtonBox requires direct button children without repetition",
                         );
                     }
-                    if matches!(
-                        kind,
-                        "RangeSlider"
-                            | "Dial"
-                            | "PageIndicator"
-                            | "Calendar"
-                            | "MonthGrid"
-                            | "DayOfWeekRow"
-                            | "WeekNumberColumn"
-                            | "Tumbler"
-                            | "PathView"
-                            | "Spinner"
-                            | "BusyIndicator"
-                    ) && e.ty != "Tooltip"
+                    if (builtins::indexed_selector(kind)
+                        || matches!(
+                            kind,
+                            "RangeSlider"
+                                | "Dial"
+                                | "Calendar"
+                                | "MonthGrid"
+                                | "DayOfWeekRow"
+                                | "WeekNumberColumn"
+                                | "Tumbler"
+                                | "PathView"
+                                | "Spinner"
+                                | "BusyIndicator"
+                        ))
+                        && e.ty != "Tooltip"
                         && !control_part_parents(&e.ty).contains(&kind)
                         && !(kind == "MonthGrid" && e.ty == "DayCell")
                     {

@@ -85,23 +85,15 @@ def rust_sources() -> set[Path]:
 
 
 def violations() -> list[str]:
-    query = " union ".join(
-        f"(deps({source}) intersect set({' '.join(blocked)}))"
-        for source, blocked in FORBIDDEN.items()
-    )
-    output = subprocess.check_output(
-        [
-            "bazel",
-            "query",
-            "--lockfile_mode=update",
-            "--noimplicit_deps",
-            "--notool_deps",
-            query,
-        ],
-        text=True,
-        cwd=ROOT,
-    )
-    bad = output.splitlines()
+    # Check all first-party select arms without loading optional third-party SDKs.
+    sys.path.insert(0, str(ROOT / "tools" / "dev"))
+    from target_graph import TargetGraph
+
+    graph = TargetGraph.load(ROOT, include_tools=False)
+    bad: list[str] = []
+    for source, blocked in FORBIDDEN.items():
+        for target in sorted(graph.dependencies(source).intersection(blocked)):
+            bad.append(f"{source} -> {target}")
     # The desktop facade uses select() for optional media backends. Check
     # its default configuration without loading every platform's SDK.
     desktop = subprocess.check_output(

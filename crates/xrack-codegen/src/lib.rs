@@ -864,9 +864,10 @@ fn generate_with_resources(
         .collect();
     let with_locale = translations.is_some() || module.operations().any(uses_locale);
     let with_appearance = module.operations().any(uses_system_appearance);
+    let codegen_abi = xrack_runtime::CODEGEN_ABI_VERSION;
     let mut out = quote! {
         const _: () = assert!(
-            ::xrack_runtime::CODEGEN_ABI_VERSION == 125,
+            ::xrack_runtime::CODEGEN_ABI_VERSION == #codegen_abi,
             "xrackc and xrack-runtime have incompatible code generation interfaces"
         );
     };

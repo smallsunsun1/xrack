@@ -40,6 +40,7 @@ fn shape(
     color: u32,
 ) {
     rows.push(ShapeView {
+        guide: false,
         mesh: mesh.into(),
         position,
         orientation,

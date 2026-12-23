@@ -36,6 +36,10 @@ pub struct AssetChanges {
     pub suggested: Vec<AssetMove>,
     pub inputs: Vec<AssetImpact>,
     pub affected: Vec<String>,
+    /// Declared asset key -> stable level ID -> authored slot count.
+    /// Includes unplaced prefab parts, even when the source file is missing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scene_references: Option<BTreeMap<String, BTreeMap<String, usize>>>,
     pub applied: bool,
     /// Nonfatal removals that could not be completed after publication.
     pub retained: Vec<PathBuf>,
@@ -92,6 +96,17 @@ pub fn relocate_assets(
     root: &Path,
     operations: &[AssetMove],
     apply: bool,
+) -> io::Result<AssetChanges> {
+    relocate_assets_with_usage(root, operations, apply, None)
+}
+
+/// Collect typed scene dependencies before staging any files. A repair
+/// preview must work even when loading the asset database itself would fail.
+pub fn relocate_assets_with_usage(
+    root: &Path,
+    operations: &[AssetMove],
+    apply: bool,
+    profile: Option<super::GameProfile>,
 ) -> io::Result<AssetChanges> {
     let root = root.canonicalize()?;
     let manifest = check_source(&root, Path::new("assets.json"))?;
@@ -162,7 +177,29 @@ pub fn relocate_assets(
             keys: owners.into_iter().map(str::to_owned).collect(),
         });
     }
+    let scene_references = if let Some(profile) = profile {
+        let (catalog, _) = super::levels::read_catalog(&root)?;
+        let registry = profile.resolve(&catalog)?;
+        let mut usage: BTreeMap<String, BTreeMap<String, usize>> = inputs
+            .iter()
+            .flat_map(|input| input.keys.iter().cloned())
+            .map(|key| (key, BTreeMap::new()))
+            .collect();
+        for (i, scene) in catalog.names().iter().enumerate() {
+            let path = super::levels::scene_path(&root, &catalog, i)?;
+            let (_, doc) = super::Editor::level_document(&path, false, &registry, false)?;
+            for (key, count) in doc.current().asset_usage(&registry, ("Visual", "model"))? {
+                if let Some(references) = usage.get_mut(&key) {
+                    references.insert(scene.clone(), count);
+                }
+            }
+        }
+        Some(usage)
+    } else {
+        None
+    };
     let mut report = AssetChanges {
+        scene_references,
         suggested: vec![],
         inputs,
         affected: keys.into_iter().collect(),

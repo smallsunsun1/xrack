@@ -1,4 +1,5 @@
 use super::*;
+use xrack_syntax::item_schema::{Capability, ControlBehavior, ControlState};
 
 pub fn table_selection_property(kind: &str, name: &str) -> Option<Type> {
     item_table_selection_property(
@@ -78,17 +79,7 @@ pub fn viewport_kind(kind: &str) -> bool {
 }
 
 pub fn item_viewport_kind(kind: ItemKind) -> bool {
-    matches!(
-        kind,
-        ItemKind::ScrollView
-            | ItemKind::Flickable
-            | ItemKind::ListView
-            | ItemKind::GridView
-            | ItemKind::StandardListView
-            | ItemKind::TreeView
-            | ItemKind::TableView
-            | ItemKind::StandardTableView
-    )
+    kind.declaration().has(Capability::Viewport)
 }
 
 pub fn selection_list(kind: &str) -> bool {
@@ -96,10 +87,7 @@ pub fn selection_list(kind: &str) -> bool {
 }
 
 pub fn item_selection_list(kind: ItemKind) -> bool {
-    matches!(
-        kind,
-        ItemKind::ListView | ItemKind::GridView | ItemKind::StandardListView
-    )
+    kind.behavior() == ControlBehavior::ListSelection
 }
 
 pub fn row_selection_view(kind: &str) -> bool {
@@ -107,7 +95,7 @@ pub fn row_selection_view(kind: &str) -> bool {
 }
 
 pub fn item_row_selection_view(kind: ItemKind) -> bool {
-    item_selection_list(kind) || kind == ItemKind::TreeView
+    kind.declaration().has(Capability::RowSelection)
 }
 
 pub fn row_key_view(kind: &str) -> bool {
@@ -115,7 +103,7 @@ pub fn row_key_view(kind: &str) -> bool {
 }
 
 pub fn item_row_key_view(kind: ItemKind) -> bool {
-    item_selection_list(kind) || item_table_view(kind)
+    kind.declaration().has(Capability::KeyedView)
 }
 
 pub(super) fn keyed_row_view(kind: &str, members: &[ast::Member]) -> bool {
@@ -141,7 +129,7 @@ pub fn content_viewport(kind: &str) -> bool {
 }
 
 pub fn item_content_viewport(kind: ItemKind) -> bool {
-    matches!(kind, ItemKind::ScrollView | ItemKind::Flickable)
+    kind.declaration().has(Capability::ContentViewport)
 }
 
 pub fn flick_motion_property(kind: &str, name: &str) -> Option<Type> {
@@ -152,7 +140,7 @@ pub fn flick_motion_property(kind: &str, name: &str) -> Option<Type> {
 }
 
 pub fn item_flick_motion_property(kind: ItemKind, name: &str) -> Option<Type> {
-    if matches!(kind, ItemKind::Tumbler | ItemKind::PathView) {
+    if matches!(kind.behavior(), ControlBehavior::WheelSelection) {
         return matches!(name, "dragging" | "flicking" | "moving").then_some(Type::Bool);
     }
     if kind != ItemKind::Flickable {
@@ -407,24 +395,11 @@ pub(super) fn text_input(kind: &str) -> bool {
 }
 
 pub(super) fn item_text_input(kind: ItemKind) -> bool {
-    matches!(
-        kind,
-        ItemKind::TextInput
-            | ItemKind::LineEdit
-            | ItemKind::SearchField
-            | ItemKind::TextEdit
-            | ItemKind::TextArea
-    )
+    kind.behavior().is_text_input()
 }
 
 pub(super) fn focus_target_kind(kind: &str) -> bool {
-    item_focus_target_kind(ItemKind::from_name(kind).unwrap_or(ItemKind::Other("")))
-}
-
-fn item_focus_target_kind(kind: ItemKind) -> bool {
-    use xrack_syntax::item_schema::Capability;
-    let declaration = kind.declaration();
-    declaration.has(Capability::Focusable) || declaration.has(Capability::ForwardFocus)
+    ItemKind::from_name(kind).is_some_and(ItemKind::is_focus_target)
 }
 
 pub(super) fn picker_popup(kind: &str) -> bool {
@@ -432,13 +407,7 @@ pub(super) fn picker_popup(kind: &str) -> bool {
 }
 
 pub(super) fn item_picker_popup(kind: ItemKind) -> bool {
-    matches!(
-        kind,
-        ItemKind::DatePickerPopup
-            | ItemKind::TimePickerPopup
-            | ItemKind::ColorPickerPopup
-            | ItemKind::FontPickerPopup
-    )
+    matches!(kind.behavior().state(), ControlState::Picker(..))
 }
 
 pub(super) fn table_view(kind: &str) -> bool {
@@ -446,7 +415,7 @@ pub(super) fn table_view(kind: &str) -> bool {
 }
 
 pub(super) fn item_table_view(kind: ItemKind) -> bool {
-    matches!(kind, ItemKind::TableView | ItemKind::StandardTableView)
+    kind.declaration().has(Capability::Table)
 }
 
 pub fn view_count_property(kind: &str, name: &str) -> bool {
@@ -549,12 +518,8 @@ pub fn focus_property(kind: &str, property: &str) -> bool {
 
 pub fn item_focus_property(kind: ItemKind, property: &str) -> bool {
     let kind = kind.delegate_base().unwrap_or(kind);
-    (property == "pressed"
-        && matches!(
-            kind,
-            ItemKind::Button | ItemKind::ToolButton | ItemKind::RoundButton
-        ))
-        || property == "has-focus" && item_focus_target_kind(kind)
+    (property == "pressed" && kind.is_push_button())
+        || property == "has-focus" && kind.is_focus_target()
         || property == "focus-within" && kind == ItemKind::FocusScope
 }
 

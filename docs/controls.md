@@ -791,6 +791,26 @@ Android's `//examples/android:navigation_app` displays single groups, tabs, slid
 
 Model driven `Tab` can be used `title: doc.title` and `value: doc.id`. The built-in tab bar will read the row titles and the available status, and the contents of the page will only be created when the first selection is made. The local status of the visited page is maintained along with the model line, including inserting, rearranging or cutting pages in the same model. Run `bazel run //examples/navigation:navigation -- --model-tabs` trial model labels, RTL sidebars and page number indicators.
 
+For a clickable page selector, bind the marker count and the current index to the view. The `changed(index)` handler runs after a valid new selection. Selecting the current page again emits no change.
+
+```xr
+export component PagesDemo inherits Window {
+    in-out property <int> selected: 0;
+    pages := SwipeView {
+        width <- 320px; height <- 160px;
+        current-index <-> root.selected;
+        SwipePage { Text { text: "First"; } }
+        SwipePage { Text { text: "Second"; } }
+    }
+    dots := PageIndicator {
+        y <- 164px; width <- 320px; height <- 32px;
+        count <- pages.count;
+        current-index <-> root.selected;
+        interactive: true;
+    }
+}
+```
+
 `TabWidget`, `TabBar` and `SwipeView` expose a read-only `count` including hidden and disabled items. Bind it to `PageIndicator.count` or use it in a toolbar label. The count follows model changes.
 
 On `TabBar` and `TabWidget`, `tab-reselected(index)` runs when the user explicitly activates the selected tab again. The index is the current zero-based position, including after a model move. Switching to a different tab triggers `changed(index)`. Assigning the current value, navigating with arrow keys, or closing a tab does not trigger reselection. Without a handler, activating the selected tab leaves the page alone.

@@ -213,3 +213,68 @@ export component PlaySettings inherits Rectangle {
     setup-cancel := Tool { x:450px; y:365px; width:111px; title <- @tr("cancel"); run=>{root.action("cancel");} }
     setup-apply := Tool { x:569px; y:365px; width:131px; title <- @tr("apply-2"); available <- root.data.dirty; accent:true; run=>{root.action("apply");} }
 }
+
+export component MotionRegionWindow inherits Window {
+    title <- @tr("motion-region-window");
+    width: 772px;
+    height: 510px;
+    background: #111923;
+    in property <[Entry]> regions;
+    in property <[Entry]> states;
+    in property <string> path;
+    in property <int> count;
+    in property <int> entry;
+    in property <bool> failed;
+    in property <string> status;
+    in-out property <string> group-name;
+    in-out property <string> file;
+    signal issue(verb: string, index: int);
+
+    save-branch := FileDialog {
+        mode: save-file;
+        title <- @tr("motion-save-region");
+        file-name: "Movement.xrmotion";
+        name-filters: [@tr("motion-file-filter")];
+        accepted(paths) => { root.file = self.selected-file; root.issue.emit("motion-region-save", 0); }
+    }
+    read-branch := FileDialog {
+        mode: open-file;
+        title <- @tr("motion-replace-region");
+        name-filters: [@tr("motion-file-filter")];
+        accepted(paths) => { root.file = self.selected-file; root.issue.emit("motion-region-replace", 0); }
+    }
+    Rectangle { width: 100%; height: 58px; background: #1b2839; }
+    Text { x: 21px; y: 17px; width: 726px; height: 26px; text <- root.path; font-size: 17px; font-weight: 650; color: #deedff; }
+    Text { x: 21px; y: 80px; text <- @tr("motion-regions"); font-size: 13px; font-weight: 650; color: #a7bbd3; }
+    Text { x: 271px; y: 80px; text <- @tr("motion-region-states"); font-size: 13px; font-weight: 650; color: #a7bbd3; }
+    motion-branches := GridView {
+        x: 19px; y: 107px; width: 242px; height: 331px; cell-width: 222px; cell-height: 41px; background: #111923;
+        for row in root.regions : BenchRow {
+            item <- row;
+            choose => { root.issue.emit("motion-region-pick", row.key); }
+        }
+    }
+    motion-members := GridView {
+        x: 269px; y: 107px; width: 242px; height: 331px; cell-width: 222px; cell-height: 41px; background: #111923;
+        for row in root.states : BenchRow {
+            item <- row;
+            choose => { root.issue.emit("motion-region-toggle", row.key); }
+        }
+    }
+    Text { visible <- Model.count(root.states)==0; x: 275px; y: 112px; width: 204px; height: 90px; color: #92aac0;
+        font-size: 13px; wrap: word-wrap; text <- @tr("motion-region-empty"); }
+    Rectangle { x: 509px; y: 76px; width: 1px; height: 362px; background: #304156; }
+    Text { x: 530px; y: 80px; text <- @tr("motion-group-title"); color: #d3e2f2; font-size: 14px; font-weight: 650; }
+    Text { x: 530px; y: 110px; width: 218px; height: 64px; color: #a3bbcf; font-size: 13px; wrap: word-wrap;
+        text <- root.count==0 ? @tr("motion-group-help") : @tr("motion-group-size", count: root.count, entry: root.entry); }
+    motion-name := LineEdit { x: 530px; y: 177px; width: 218px; height: 34px; placeholder-text <- @tr("motion-region-name"); text <-> root.group-name; }
+    motion-group := Tool { x: 530px; y: 222px; width: 218px; accent: true; available <- root.count>0 && root.group-name!="";
+        title <- @tr("motion-group-create"); run => { root.issue.emit("motion-region-group", 0); } }
+    Rectangle { x: 530px; y: 282px; width: 218px; height: 1px; background: #304156; }
+    Text { x: 530px; y: 304px; width: 218px; height: 28px; color: #a7bbd3; font-size: 13px; text <- @tr("motion-region-files"); }
+    motion-save := Tool { x: 530px; y: 335px; width: 218px; title <- @tr("motion-save-region"); run => { save-branch.open(); } }
+    motion-replace := Tool { x: 530px; y: 379px; width: 218px; title <- @tr("motion-replace-region"); run => { read-branch.open(); } }
+    Rectangle { x: 20px; y: 455px; width: 728px; height: 1px; background: #304156; }
+    Text { x: 21px; y: 466px; width: 726px; height: 37px; font-size: 12px; wrap: word-wrap;
+        color <- root.failed ? #ffac90 : #91baa9; text <- root.status; }
+}

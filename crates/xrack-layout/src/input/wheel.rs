@@ -1,4 +1,5 @@
 use super::*;
+use xrack_runtime::ControlBehavior as B;
 
 impl Interaction {
     pub fn reset_wheel_adjustment(&mut self) {
@@ -86,7 +87,7 @@ impl Interaction {
             if let Some((interval, handle)) = interval.zip(handle) {
                 interval.apply(handle, action)?;
                 path.push(handle);
-            } else if matches!(node.kind, ItemKind::Slider | ItemKind::Dial) {
+            } else if matches!(node.kind.behavior(), B::Slider | B::Dial) {
                 SliderRange::from_node(node).apply(action)?;
             } else {
                 return None;
@@ -141,7 +142,7 @@ impl Interaction {
         }
         let node = scene
             .at_path(&target.path)
-            .filter(|node| matches!(node.kind, ItemKind::Tumbler | ItemKind::PathView))?;
+            .filter(|node| node.kind.behavior() == B::WheelSelection)?;
         let wheel = Tumbler::from_node(node);
         let geometry = layout.at_path(&target.path)?.tumbler.as_ref()?;
         let (axis, reversed) = geometry.navigation_axis();

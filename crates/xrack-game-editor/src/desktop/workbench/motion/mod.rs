@@ -11,6 +11,37 @@ pub(super) use rig::Controls;
 pub(crate) fn validate(map: &WorldMap, assets: &BTreeMap<String, MeshAsset3D>) -> io::Result<()> {
     crate::desktop::sequencer::validate(map, assets)?;
     for p in &map.objects {
+        if let Some(link) =
+            play::read::<xrack_game::graph::motion::MotionSource>(map, p.id, "MotionSource")
+        {
+            if !map.scene.motion_sets.contains_key(&link.key) {
+                return Err(io::Error::other(format!(
+                    "Missing motion library {} on object {}",
+                    link.key, p.id
+                )));
+            }
+            let graph = play::read::<xrack_game::graph::MotionGraph>(map, p.id, "MotionGraph")
+                .ok_or_else(|| invalid("A linked motion library requires a resolved graph"))?;
+            let visual = play::visual(map, p.id);
+            let name = visual
+                .as_ref()
+                .and_then(|v| v.model.key())
+                .unwrap_or(&p.kind);
+            if assets.contains_key(name) {
+                let model = super::transfer::base(map, p.id, name, assets)?;
+                for node in graph.graph.nodes {
+                    if let xrack_game::graph::NodeKind::State { clip, .. } = node.kind
+                        && !clip.is_empty()
+                        && model.animation_duration(&clip) <= 0.
+                    {
+                        return Err(io::Error::other(format!(
+                            "Object {} uses missing clip {clip} from {} state {} on {name}",
+                            p.id, link.key, node.id
+                        )));
+                    }
+                }
+            }
+        }
         if map.scene.components(p.id).is_some_and(|m| {
             m.contains_key("RootMotion")
                 || m.contains_key("MotionMatching")

@@ -10,7 +10,7 @@ use crate::{
     linear::{Axis, Padding},
 };
 use xrack_runtime::ItemKind;
-use xrack_runtime::{Node, Orientation, is_multiline_text_input, is_text_input};
+use xrack_runtime::{ControlBehavior as B, Node, Orientation, is_multiline_text_input};
 
 struct PreferredSize(Size, ItemPaint);
 
@@ -207,7 +207,7 @@ impl Item for TextInput {
 
     fn measure(&self, cx: &mut MeasureContext<'_>) -> crate::linear::Metrics {
         let padding = Padding::for_editor(cx.node).size();
-        let width = if matches!(cx.node.kind, ItemKind::TextInput | ItemKind::LineEdit) {
+        let width = if matches!(cx.node.kind.behavior(), B::TextEntry) {
             168.0
         } else {
             228.0
@@ -486,29 +486,20 @@ impl Item for Draw {
     }
 }
 
+/// Shared control behavior selects the item. Only visual variants need a
+/// concrete kind. A new behavior must explicitly opt into structural layout.
 pub(crate) fn item(kind: ItemKind) -> &'static dyn Item {
-    match kind {
-        ItemKind::ComboBox => &super::combo_box::ComboBox,
-        ItemKind::SearchField => &super::search::SearchField,
-        ItemKind::SceneView3D => &Draw(ItemPaint::SceneView3D),
-        ItemKind::CustomRender => &Draw(ItemPaint::CustomRender),
-        ItemKind::CustomItem => &super::custom_item::Native,
-        ItemKind::Path => &Draw(ItemPaint::Vector),
-        ItemKind::ColorPlane => &super::slider::ColorPlane,
-        ItemKind::ColorPreview => &Draw(ItemPaint::ColorPreview),
-        ItemKind::RadioGroup => {
+    match kind.behavior() {
+        B::ComboBox => &super::combo_box::ComboBox,
+        B::SearchField => &super::search::SearchField,
+        B::CustomDrawing => &Draw(ItemPaint::CustomRender),
+        B::CustomItem => &super::custom_item::Native,
+        B::RadioGroup => {
             &const { LineOrFlow::new(ContentLayout::RadioGroup, ItemPaint::RadioGroup) }
         }
-        ItemKind::GridLayout => &container::Grid,
-        ItemKind::StackLayout => &container::Stack,
-        ItemKind::Loader => &container::Loader(true),
-        ItemKind::LoaderCandidate => &container::Loader(false),
-        ItemKind::Pane => &container::Pane(ItemPaint::Pane),
-        ItemKind::ControlFrame => &container::Pane(ItemPaint::ControlFrame),
-        ItemKind::ScrollView => &container::ScrollView(ScrollContainer::ScrollView),
-        ItemKind::Flickable => &container::ScrollView(ScrollContainer::Flickable),
-        ItemKind::ToolSeparator => &container::ToolSeparator,
-        ItemKind::GroupBox => {
+        B::StackLayout => &container::Stack,
+        B::Loader => &container::Loader(true),
+        B::GroupBox => {
             &const {
                 LineOrFlow::new(
                     ContentLayout::Line(Axis::Vertical),
@@ -516,7 +507,7 @@ pub(crate) fn item(kind: ItemKind) -> &'static dyn Item {
                 )
             }
         }
-        ItemKind::Expander => {
+        B::Expander => {
             &const {
                 LineOrFlow::new(
                     ContentLayout::Line(Axis::Vertical),
@@ -524,12 +515,114 @@ pub(crate) fn item(kind: ItemKind) -> &'static dyn Item {
                 )
             }
         }
-        ItemKind::Window => &overlays::Window,
-        ItemKind::Dialog => &overlays::Overlay(OverlayLayout::Modal),
-        ItemKind::Drawer => &overlays::Overlay(OverlayLayout::Drawer),
-        ItemKind::PopupWindow => &overlays::Overlay(OverlayLayout::Popup),
+        B::Window => &overlays::Window,
+        B::Dialog => &overlays::Overlay(OverlayLayout::Modal),
+        B::Drawer => &overlays::Overlay(OverlayLayout::Drawer),
+        B::Popup => &overlays::Overlay(OverlayLayout::Popup),
+        B::Shortcut => &overlays::Deferred(DeferredLayout::Shortcut),
+        B::TimePicker => {
+            &const { LineOrFlow::new(ContentLayout::Line(Axis::Horizontal), ItemPaint::Default) }
+        }
+        B::FocusScope => &FocusItem(ItemPaint::FocusScope, HitBehavior::Normal),
+        B::TabOption => match kind {
+            ItemKind::Tab => &FocusItem(ItemPaint::Default, HitBehavior::TabHeader),
+            _ => &FocusItem(ItemPaint::TabButton, HitBehavior::Normal),
+        },
+        B::WheelHandler => &PointerItem(HitBehavior::WheelHandler),
+        B::TableCell => &FocusItem(ItemPaint::Cell { tree: false }, HitBehavior::Normal),
+        B::TreeCell => &FocusItem(ItemPaint::Cell { tree: true }, HitBehavior::Normal),
+        B::Slider => &super::slider::Slider { interval: false },
+        B::RangeSlider => &super::slider::Slider { interval: true },
+        B::Dial => &super::slider::Dial,
+        B::StyledText => &Text(ItemPaint::StyledText),
+        B::PushButton => match kind {
+            ItemKind::ToolButton => &ButtonStyle::Tool,
+            ItemKind::RoundButton => &ButtonStyle::Round,
+            _ => &ButtonStyle::Push,
+        },
+        B::DialogButton => &ButtonStyle::Dialog,
+        B::DelayButton => &ButtonStyle::Delay,
+        B::CheckBox => &Toggle {
+            decoration: 30.0,
+            style: ToggleStyle::Check,
+        },
+        B::RadioButton => &Toggle {
+            decoration: 30.0,
+            style: ToggleStyle::Radio,
+        },
+        B::Switch => &Toggle {
+            decoration: 50.0,
+            style: ToggleStyle::Switch,
+        },
+        B::SpinBox => &super::spin::SpinBox(88.0),
+        B::DoubleSpinBox => &super::spin::SpinBox(120.0),
+        B::ScrollBar => &ScrollBar { interactive: true },
+        B::WheelSelection => match kind {
+            ItemKind::PathView => &super::tumbler::TumblerItem(true),
+            _ => &super::tumbler::TumblerItem(false),
+        },
+        B::SwipeView => &views::PageView(PageLayout::Swipe),
+        B::StackView => &views::PageView(PageLayout::Stack),
+        B::ListSelection => match kind {
+            ItemKind::StandardListView => &views::Rows(RowLayout::StandardList),
+            ItemKind::GridView => &views::Rows(RowLayout::Grid),
+            _ => &views::Rows(RowLayout::List),
+        },
+        B::TreeView => &views::Rows(RowLayout::Tree),
+        B::TableSelection => &views::Rows(RowLayout::Table),
+        B::SplitView => &views::SplitView,
+        B::CalendarSelection => &super::calendar::Calendar,
+        B::TabGroup => match kind {
+            ItemKind::TabWidget => &super::selection::Tabs { standalone: false },
+            _ => &super::selection::Tabs { standalone: true },
+        },
+        B::IndexedSelection => &super::page_indicator::PageIndicator,
+        B::SwipeDelegate => &SwipeDelegate,
+        B::MenuItem => &super::menu::MenuEntry(super::menu::MenuRole::Action),
+        B::AnimatedImage => &Image { animated: true },
+        B::TextEntry | B::MultilineEntry => &TextInput,
+        B::Action
+        | B::ActionGroup
+        | B::ButtonGroup
+        | B::Clock
+        | B::ColorPickerPopup
+        | B::ComboPopup
+        | B::DatePickerPopup
+        | B::Delegate
+        | B::Display
+        | B::DragDrop
+        | B::FontPickerPopup
+        | B::Gesture
+        | B::Internal
+        | B::Layout
+        | B::Media
+        | B::Menu
+        | B::Part
+        | B::Platform
+        | B::Pointer
+        | B::Scene
+        | B::SecondaryWindow
+        | B::StackPage
+        | B::StandardButton
+        | B::TimePickerPopup
+        | B::Viewport => structural_item(kind),
+    }
+}
+
+fn structural_item(kind: ItemKind) -> &'static dyn Item {
+    match kind {
+        ItemKind::SceneView3D => &Draw(ItemPaint::SceneView3D),
+        ItemKind::Path => &Draw(ItemPaint::Vector),
+        ItemKind::ColorPlane => &super::slider::ColorPlane,
+        ItemKind::ColorPreview => &Draw(ItemPaint::ColorPreview),
+        ItemKind::GridLayout => &container::Grid,
+        ItemKind::LoaderCandidate => &container::Loader(false),
+        ItemKind::Pane => &container::Pane(ItemPaint::Pane),
+        ItemKind::ControlFrame => &container::Pane(ItemPaint::ControlFrame),
+        ItemKind::ScrollView => &container::ScrollView(ScrollContainer::ScrollView),
+        ItemKind::Flickable => &container::ScrollView(ScrollContainer::Flickable),
+        ItemKind::ToolSeparator => &container::ToolSeparator,
         ItemKind::Tooltip => &overlays::Deferred(DeferredLayout::Tooltip),
-        ItemKind::Shortcut => &overlays::Deferred(DeferredLayout::Shortcut),
         ItemKind::ToolBar => &const { LineOrFlow::new(ContentLayout::ToolBar, ItemPaint::Boxed) },
         ItemKind::MenuBar => {
             &const { LineOrFlow::new(ContentLayout::Line(Axis::Horizontal), ItemPaint::MenuBar) }
@@ -588,23 +681,14 @@ pub(crate) fn item(kind: ItemKind) -> &'static dyn Item {
         ItemKind::DynamicContainer | ItemKind::PageHeader | ItemKind::PageFooter => {
             &const { LineOrFlow::new(ContentLayout::Line(Axis::Vertical), ItemPaint::Default) }
         }
-        ItemKind::TimePicker
-        | ItemKind::SwipeContent
-        | ItemKind::SwipeLeft
-        | ItemKind::SwipeRight => {
+        ItemKind::SwipeContent | ItemKind::SwipeLeft | ItemKind::SwipeRight => {
             &const { LineOrFlow::new(ContentLayout::Line(Axis::Horizontal), ItemPaint::Default) }
         }
-        ItemKind::FocusScope => &FocusItem(ItemPaint::FocusScope, HitBehavior::Normal),
         ItemKind::RangeThumb | ItemKind::ContextMenuArea => {
             &FocusItem(ItemPaint::Default, HitBehavior::Normal)
         }
-        ItemKind::Tab => &FocusItem(ItemPaint::Default, HitBehavior::TabHeader),
         ItemKind::WindowMoveArea => &PointerItem(HitBehavior::WindowMove),
         ItemKind::TouchArea => &PointerItem(HitBehavior::TouchArea),
-        ItemKind::WheelHandler => &PointerItem(HitBehavior::WheelHandler),
-        ItemKind::TabButton => &FocusItem(ItemPaint::TabButton, HitBehavior::Normal),
-        ItemKind::TableCell => &FocusItem(ItemPaint::Cell { tree: false }, HitBehavior::Normal),
-        ItemKind::TreeCell => &FocusItem(ItemPaint::Cell { tree: true }, HitBehavior::Normal),
         ItemKind::Rectangle | ItemKind::ControlBackground => &Draw(ItemPaint::Rectangle),
         ItemKind::TableRow => &views::TableRow,
         ItemKind::TableColumn
@@ -627,68 +711,24 @@ pub(crate) fn item(kind: ItemKind) -> &'static dyn Item {
         ItemKind::CalendarCells => &super::parts::CalendarCells,
         ItemKind::SplitHandle => &super::parts::SplitHandle,
         ItemKind::ProgressIndicator => &super::parts::Progress,
-        ItemKind::Slider => &super::slider::Slider { interval: false },
-        ItemKind::RangeSlider => &super::slider::Slider { interval: true },
-        ItemKind::Dial => &super::slider::Dial,
         ItemKind::Text => &Text(ItemPaint::Text),
         ItemKind::Label => &Text(ItemPaint::Label),
-        ItemKind::StyledText => &Text(ItemPaint::StyledText),
-        ItemKind::Button => &ButtonStyle::Push,
-        ItemKind::DialogButton => &ButtonStyle::Dialog,
-        ItemKind::DelayButton => &ButtonStyle::Delay,
-        ItemKind::ToolButton => &ButtonStyle::Tool,
-        ItemKind::RoundButton => &ButtonStyle::Round,
-        ItemKind::CheckBox => &Toggle {
-            decoration: 30.0,
-            style: ToggleStyle::Check,
-        },
-        ItemKind::RadioButton => &Toggle {
-            decoration: 30.0,
-            style: ToggleStyle::Radio,
-        },
-        ItemKind::Switch => &Toggle {
-            decoration: 50.0,
-            style: ToggleStyle::Switch,
-        },
-        ItemKind::SpinBox => &super::spin::SpinBox(88.0),
-        ItemKind::DoubleSpinBox => &super::spin::SpinBox(120.0),
-        ItemKind::ScrollBar => &ScrollBar { interactive: true },
         ItemKind::ScrollIndicator => &ScrollBar { interactive: false },
-        ItemKind::PathView => &super::tumbler::TumblerItem(true),
-        ItemKind::SwipeView => &views::PageView(PageLayout::Swipe),
-        ItemKind::StackView => &views::PageView(PageLayout::Stack),
-        ItemKind::ListView => &views::Rows(RowLayout::List),
-        ItemKind::StandardListView => &views::Rows(RowLayout::StandardList),
-        ItemKind::TreeView => &views::Rows(RowLayout::Tree),
-        ItemKind::GridView => &views::Rows(RowLayout::Grid),
-        ItemKind::TableView | ItemKind::StandardTableView => &views::Rows(RowLayout::Table),
         ItemKind::ListRow => &views::Rows(RowLayout::Row),
         ItemKind::MediaPlayer => {
             &const { PreferredSize(Size::new(320.0, 180.0), ItemPaint::Media) }
         }
-        ItemKind::SplitView => &views::SplitView,
         ItemKind::BusyIndicator | ItemKind::Spinner => &Indicator,
-        ItemKind::Calendar
-        | ItemKind::MonthGrid
-        | ItemKind::DayOfWeekRow
-        | ItemKind::WeekNumberColumn => &super::calendar::Calendar,
-        ItemKind::Tumbler => &super::tumbler::TumblerItem(false),
-        ItemKind::TabBar => &super::selection::Tabs { standalone: true },
-        ItemKind::TabWidget => &super::selection::Tabs { standalone: false },
+        ItemKind::DayOfWeekRow | ItemKind::WeekNumberColumn => &super::calendar::Calendar,
         ItemKind::Page => &super::page::Page,
-        ItemKind::PageIndicator => &super::page_indicator::PageIndicator,
-        ItemKind::SwipeDelegate => &SwipeDelegate,
         ItemKind::Menu => &super::menu::Menu,
-        ItemKind::MenuItem => &super::menu::MenuEntry(super::menu::MenuRole::Action),
         ItemKind::MenuSeparator => &super::menu::MenuEntry(super::menu::MenuRole::Separator),
         ItemKind::Image | ItemKind::Sprite2D => &Image { animated: false },
-        ItemKind::AnimatedImage => &Image { animated: true },
         ItemKind::TileMap2D => &TileMap,
         ItemKind::Camera2D => {
             &const { PreferredSize(Size::new(320.0, 180.0), ItemPaint::Rectangle) }
         }
         ItemKind::Area2D => &const { PreferredSize(Size::new(0.0, 0.0), ItemPaint::Default) },
-        kind if is_text_input(kind) => &TextInput,
         _ => &DefaultItem,
     }
 }

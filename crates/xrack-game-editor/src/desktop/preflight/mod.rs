@@ -2,6 +2,7 @@
 //! editor session. Publish only the directory that was actually verified.
 mod inputs;
 mod mobile;
+mod motion;
 mod web;
 use super::{Editor, GameProfile, invalid, project, workbench};
 use crate::ProjectDocument;
@@ -33,6 +34,8 @@ struct ReplayCheck {
     checkpoint_bytes: usize,
     restored_tick: u64,
     compared_steps: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    motion: Option<motion::Comparison>,
 }
 
 #[derive(Serialize)]
@@ -214,12 +217,26 @@ pub fn preflight_with_preset(
     trial: Option<(TrialCheck, Option<&Path>)>,
     preset: ReleasePreset,
 ) -> PreflightReport {
-    preflight_with_sdk(
-        root, profile, request, validate, renderer, trial, preset, None,
+    preflight_with_tools(
+        root,
+        profile,
+        request,
+        validate,
+        renderer,
+        trial,
+        preset,
+        ReleaseTools::default(),
     )
 }
 
-pub fn preflight_with_sdk(
+/// Paths are chosen by the host. No release preset can run an executable.
+#[derive(Default)]
+pub struct ReleaseTools<'a> {
+    pub web_sdk: Option<&'a Path>,
+    pub extensions: &'a [super::ProcessPlugin],
+}
+
+pub fn preflight_with_tools(
     root: &Path,
     profile: GameProfile,
     request: Preflight<'_>,
@@ -227,7 +244,7 @@ pub fn preflight_with_sdk(
     renderer: Option<&mut dyn FnMut(super::Studio) -> io::Result<()>>,
     trial: Option<(TrialCheck, Option<&Path>)>,
     preset: ReleasePreset,
-    web_sdk: Option<&Path>,
+    tools: ReleaseTools<'_>,
 ) -> PreflightReport {
     let mut report = PreflightReport {
         schema: 1,
@@ -259,7 +276,7 @@ pub fn preflight_with_sdk(
         &mut validate,
         renderer,
         trial,
-        web_sdk,
+        tools,
     ) {
         Ok(()) => report.ready = true,
         Err(e) if report.checks.iter().all(|c| c.error.is_none()) => {
@@ -279,8 +296,12 @@ impl PreflightReport {
         validate: &mut impl FnMut(&ProjectDocument, &Path, u32) -> io::Result<()>,
         mut renderer: Option<&mut dyn FnMut(super::Studio) -> io::Result<()>>,
         trial: Option<(TrialCheck, Option<&Path>)>,
-        web_sdk: Option<&Path>,
+        tools: ReleaseTools<'_>,
     ) -> io::Result<()> {
+        let ReleaseTools {
+            web_sdk,
+            extensions,
+        } = tools;
         let web = request.target == "web";
         if web_sdk.is_some() && !web {
             return Err(invalid("Use --web-sdk with --target web"));
@@ -310,6 +331,13 @@ impl PreflightReport {
             self.warnings.push("Local desktop development build only. Signing, store distribution and device performance were not checked.");
         }
         let root = self.check("project", None, root.canonicalize())?;
+        if !extensions.is_empty()
+            && (extensions.len() > 16 || root.join("game.json").try_exists()?)
+        {
+            return Err(invalid(
+                "Export hooks support up to 16 extensions on a Studio project",
+            ));
+        }
         let connected = root.join("game.json").try_exists()?;
         self.project_type = if connected { "game" } else { "studio" };
         let directory = if let Some(out) = request.output {
@@ -564,12 +592,42 @@ impl PreflightReport {
             if editor.levels.catalog.names() != self.levels {
                 return Err(invalid("Installed scene list changed"));
             }
+            let authored = if editor.documents().any(|(_, map)| motion::linked(map)) {
+                Some(self.check(
+                    "motion_sources",
+                    None,
+                    Editor::project_levels(&root, profile.clone(), false),
+                )?)
+            } else {
+                None
+            };
             let mut failed = false;
             for (index, (_, map)) in editor.documents().enumerate() {
                 let name = &editor.levels.catalog.names()[index];
+                for extension in extensions {
+                    use super::EditorPlugin;
+                    let result = extension
+                        .check_export(map)
+                        .map_err(|e| io::Error::other(format!("{} · {e}", extension.title())));
+                    self.check("extension_export", Some(name), result)?;
+                }
                 let result = verify_scene(&editor, map, name, request.ticks);
                 match self.check("simulate_and_restore", Some(name), result) {
-                    Ok(proof) => self.replay.push(proof),
+                    Ok(mut proof) => {
+                        if let Some(source) = &authored
+                            && motion::linked(map)
+                        {
+                            match self.check(
+                                "animation_playback",
+                                Some(name),
+                                motion::compare(source, &editor, index, name, request.ticks),
+                            ) {
+                                Ok(data) => proof.motion = Some(data),
+                                Err(_) => failed = true,
+                            }
+                        }
+                        self.replay.push(proof);
+                    }
                     Err(_) => {
                         failed = true;
                         continue;
@@ -698,5 +756,6 @@ fn verify_scene(
         checkpoint_bytes: bytes.len(),
         restored_tick: ticks.into(),
         compared_steps,
+        motion: None,
     })
 }

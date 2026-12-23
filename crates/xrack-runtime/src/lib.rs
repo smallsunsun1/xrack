@@ -2,7 +2,7 @@
 
 /// Compatibility level expected by the Rust code emitted by xrackc.
 #[doc(hidden)]
-pub const CODEGEN_ABI_VERSION: u32 = 125;
+pub const CODEGEN_ABI_VERSION: u32 = 126;
 
 #[doc(hidden)]
 pub use xrack_syntax::builtins::{
@@ -13,7 +13,7 @@ mod node_changes;
 mod node_properties;
 pub use node_changes::NodeChanges;
 pub use node_properties::{NodeProperties, PropertyKey};
-pub use xrack_syntax::item_schema::UpdatePlan;
+pub use xrack_syntax::item_schema::{ControlBehavior, UpdatePlan};
 pub use xrack_syntax::property::PropertyId;
 mod component;
 mod controls;
@@ -68,7 +68,6 @@ use component::{
     animation, arithmetic, callback, delegate, dynamic_children, localization, localized_number,
     model, property, record, repeat,
 };
-use controls::common as control_semantics;
 use controls::{
     button_group, calendar, color_picker, combo, double_spin, font_picker, picker, range, split,
     stack, time_picker, tumbler,
@@ -137,7 +136,7 @@ pub use component::observation::ComponentObservers;
 pub use component::signal::{
     Connection, SceneScope, SceneToken, Signal, SignalError, SignalReceiver,
 };
-pub use control_semantics::{
+pub use controls::behavior::{
     ActionKey, ControlAction, DialogCommand, DialogRole, PopupPlacement, SpinAction, SpinRange,
     StandardButtonKind, SwipeSide, TabClose, TabMove, TableColumnOrder, TableHeader, TableSort,
     button_text, combo_editable, delay_millis, dialog_button_action, group_index, group_item,
@@ -146,31 +145,35 @@ pub use control_semantics::{
     search_suggestions, spin_editable, spin_text, spin_value_after, text_input_value,
 };
 #[doc(hidden)]
-pub use control_semantics::{
+pub use controls::behavior::{
     DialogEvent, TableHeaderAction, page_indicator_step, prepare_swipe_side,
     resolve_navigation_value, set_overlay_open, try_prepare_swipe_side,
     try_resolve_navigation_value, try_resolve_swipe_index, try_set_overlay_open,
 };
 #[doc(hidden)]
-pub use control_semantics::{PageIdentity, SwipePreview, SwipePreviewHandle};
+pub use controls::behavior::{PageIdentity, SwipePreview, SwipePreviewHandle};
 #[doc(hidden)]
-pub use control_semantics::{
+pub use controls::behavior::{
     SPIN_VIEW_PROPERTIES, prepare_spin_view, spin_view_is_current, try_prepare_spin_view,
     try_spin_view_is_current,
 };
 #[doc(hidden)]
-pub use control_semantics::{
-    delay_button_transition_is_current, group_selection_item, moved_navigation_index,
-    prepare_action_activation, prepare_action_view, prepare_expander_change,
-    prepare_group_box_toggle, prepare_group_selection, prepare_group_selection_with_model,
-    prepare_index_selection, prepare_row_toggle, prepare_row_toggle_matching,
-    prepare_source_selection, prepare_tab_close, prepare_tab_move, resize_table_column,
-    tab_is_closable, table_drag_available, try_delay_button_transition_is_current,
+pub use controls::behavior::{
+    apply_index_selection, prepare_action_activation, prepare_action_view, prepare_expander_change,
+    prepare_group_box_toggle, prepare_index_selection, prepare_row_toggle,
+    prepare_row_toggle_matching, prepare_source_selection, try_apply_index_selection,
     try_prepare_action_activation, try_prepare_action_view, try_prepare_expander_change,
-    try_prepare_group_box_toggle, try_prepare_group_selection,
-    try_prepare_group_selection_with_model, try_prepare_index_selection, try_prepare_row_toggle,
-    try_prepare_row_toggle_matching, try_prepare_source_selection, try_prepare_tab_close,
-    try_prepare_tab_move, try_table_drag_available,
+    try_prepare_group_box_toggle, try_prepare_index_selection, try_prepare_row_toggle,
+    try_prepare_row_toggle_matching, try_prepare_source_selection,
+};
+#[doc(hidden)]
+pub use controls::behavior::{
+    delay_button_transition_is_current, group_selection_item, moved_navigation_index,
+    prepare_group_selection, prepare_group_selection_with_model, prepare_tab_close,
+    prepare_tab_move, resize_table_column, tab_is_closable, table_drag_available,
+    try_delay_button_transition_is_current, try_prepare_group_selection,
+    try_prepare_group_selection_with_model, try_prepare_tab_close, try_prepare_tab_move,
+    try_table_drag_available,
 };
 #[doc(hidden)]
 pub use delegate::{ComponentRepeater, RowContext};
@@ -2273,7 +2276,7 @@ pub struct NodeMetadata {
     pub action: Option<ActionKey>,
     #[doc(hidden)]
     pub button_group: Option<ButtonGroupMembership>,
-    pub(crate) radio_option_blocks: Option<Rc<Vec<control_semantics::RadioOptionBlock>>>,
+    pub(crate) radio_option_blocks: Option<Rc<Vec<controls::behavior::RadioOptionBlock>>>,
     /// Selected TreeView business keys and model row identities, including folded descendants.
     pub tree_selection: Option<Arc<BTreeMap<i64, RowKey>>>,
     pub split_weights: Option<Arc<[Option<f32>]>>,
@@ -2513,10 +2516,7 @@ impl NodeData {
 }
 
 pub fn is_text_input(kind: ItemKind) -> bool {
-    matches!(
-        kind,
-        ItemKind::TextInput | ItemKind::LineEdit | ItemKind::SearchField
-    ) || is_multiline_text_input(kind)
+    kind.behavior().is_text_input()
 }
 
 pub fn editable_table_cell(node: &Node) -> bool {
@@ -2526,11 +2526,14 @@ pub fn editable_table_cell(node: &Node) -> bool {
 }
 
 pub fn is_multiline_text_input(kind: ItemKind) -> bool {
-    matches!(kind, ItemKind::TextEdit | ItemKind::TextArea)
+    matches!(kind.behavior(), ControlBehavior::MultilineEntry)
 }
 
 pub fn is_toggle(kind: ItemKind) -> bool {
-    matches!(kind, ItemKind::CheckBox | ItemKind::Switch)
+    matches!(
+        kind.behavior(),
+        ControlBehavior::CheckBox | ControlBehavior::Switch
+    )
 }
 
 /// Whether a handler can be invoked through dispatch without an event payload.
@@ -2541,14 +2544,14 @@ pub fn supports_untyped_dispatch(kind: ItemKind, event: &str) -> bool {
     {
         return false;
     }
-    if kind == ItemKind::CustomItem {
+    if kind.behavior() == ControlBehavior::CustomItem {
         return matches!(
             event,
             "clicked" | "moved" | "double-clicked" | "press-and-hold"
         );
     }
     if matches!(event, "scrolled" | "flicked" | "refresh-requested")
-        || (kind == ItemKind::SwipeDelegate && event == "clicked")
+        || (kind.behavior() == ControlBehavior::SwipeDelegate && event == "clicked")
     {
         return true;
     }
@@ -2563,56 +2566,7 @@ pub fn supports_untyped_dispatch(kind: ItemKind, event: &str) -> bool {
             | "hit-test"
             | "pointer-event"
             | "scroll-event"
-    ) && !is_multiline_text_input(kind)
-        && !matches!(
-            kind,
-            ItemKind::Slider
-                | ItemKind::WheelHandler
-                | ItemKind::Dial
-                | ItemKind::ScrollBar
-                | ItemKind::RangeSlider
-                | ItemKind::SpinBox
-                | ItemKind::DoubleSpinBox
-                | ItemKind::SearchField
-                | ItemKind::ComboBox
-                | ItemKind::RadioGroup
-                | ItemKind::ButtonGroup
-                | ItemKind::TabWidget
-                | ItemKind::TabBar
-                | ItemKind::SwipeView
-                | ItemKind::SwipeDelegate
-                | ItemKind::StackView
-                | ItemKind::StackPage
-                | ItemKind::PageIndicator
-                | ItemKind::Tumbler
-                | ItemKind::PathView
-                | ItemKind::Calendar
-                | ItemKind::MonthGrid
-                | ItemKind::TimePicker
-                | ItemKind::TimePickerPopup
-                | ItemKind::DatePickerPopup
-                | ItemKind::ColorPickerPopup
-                | ItemKind::FontPickerPopup
-                | ItemKind::ListView
-                | ItemKind::GridView
-                | ItemKind::StandardListView
-                | ItemKind::TableView
-                | ItemKind::StandardTableView
-                | ItemKind::SplitView
-                | ItemKind::TreeView
-                | ItemKind::Dialog
-                | ItemKind::Drawer
-                | ItemKind::PopupWindow
-                | ItemKind::MenuItem
-                | ItemKind::Shortcut
-                | ItemKind::DelayButton
-                | ItemKind::FocusScope
-                | ItemKind::StyledText
-                | ItemKind::AnimatedImage
-                | ItemKind::DragArea
-                | ItemKind::DropArea
-                | ItemKind::GroupBox
-        )
+    ) && !kind.behavior().uses_typed_actions()
 }
 
 /// Window placement and rendering preference for a 3D viewport.

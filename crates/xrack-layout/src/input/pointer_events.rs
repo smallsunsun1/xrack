@@ -34,11 +34,7 @@ impl<Device: PartialEq> ButtonClick<Device> {
         sample: (Point, Instant),
     ) -> Option<Self> {
         let kind = target.node_in(scene)?.kind;
-        matches!(
-            kind,
-            ItemKind::Button | ItemKind::RoundButton | ItemKind::ToolButton
-        )
-        .then(|| Self {
+        kind.is_push_button().then(|| Self {
             target: target.clone(),
             kind,
             device,

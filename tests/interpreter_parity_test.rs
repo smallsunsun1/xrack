@@ -1,94 +1,16 @@
 #![cfg(test)]
 
+mod parity_navigation;
+
 mod interpreter_examples;
 #[allow(dead_code)]
 use xrack_runtime::ItemKind;
 use xrack_testing as ui_driver;
 
 use counter_ui::Counter;
+use parity_support::assert_same_scene;
 use xrack_interpreter::{Instance, Program};
 use xrack_runtime::{Component, Node, Value};
-
-fn assert_same_scene(interpreted: &Node, generated: &Node) {
-    assert_eq!(interpreted.kind, generated.kind);
-    assert_eq!(interpreted.application_window, generated.application_window);
-    assert_eq!(interpreted.key_handlers, generated.key_handlers);
-    assert_eq!(
-        interpreted.scroll_event_handler,
-        generated.scroll_event_handler
-    );
-    assert_eq!(
-        interpreted.press_and_hold_handler,
-        generated.press_and_hold_handler
-    );
-    assert_eq!(
-        interpreted.element_id(),
-        generated.element_id(),
-        "{}",
-        generated.kind
-    );
-    assert!(
-        interpreted
-            .properties
-            .keys()
-            .eq(generated.properties.keys()),
-        "{} properties differ: {:?} vs {:?}",
-        generated.kind,
-        interpreted.properties.keys().collect::<Vec<_>>(),
-        generated.properties.keys().collect::<Vec<_>>(),
-    );
-    for (&name, value) in &generated.properties {
-        if name == "__picker-session" {
-            assert!(interpreted.int(name).is_some_and(|id| id > 0));
-            assert!(generated.int(name).is_some_and(|id| id > 0));
-        } else if matches!(value, Value::ComboModel(_)) {
-            assert!(matches!(interpreted.properties[name], Value::ComboModel(_)));
-            use xrack_runtime::{
-                choice_enabled, combo_count, combo_index, combo_label, combo_value,
-            };
-            assert_eq!(combo_count(interpreted), combo_count(generated));
-            assert_eq!(combo_index(interpreted), combo_index(generated));
-            for index in 0..combo_count(generated) {
-                assert_eq!(
-                    combo_label(interpreted, index),
-                    combo_label(generated, index)
-                );
-                assert_eq!(
-                    combo_value(interpreted, index),
-                    combo_value(generated, index)
-                );
-                assert_eq!(
-                    choice_enabled(interpreted, index),
-                    choice_enabled(generated, index)
-                );
-            }
-        } else if matches!(value, Value::Image(_)) {
-            let interpreted = interpreted.image_asset(name).unwrap();
-            let generated = generated.image_asset(name).unwrap();
-            if matches!(value, Value::Image(xrack_runtime::Image::Animated(_))) {
-                assert_eq!(interpreted.size(), generated.size(), "{name}");
-                assert_eq!(interpreted.frame_count(), generated.frame_count(), "{name}");
-                for index in 0..generated.frame_count() {
-                    assert_eq!(
-                        interpreted.frame(index),
-                        generated.frame(index),
-                        "{name} frame {index}"
-                    );
-                }
-            } else {
-                assert_eq!(interpreted, generated, "{name}");
-            }
-        } else {
-            assert_eq!(&interpreted.properties[name], value, "{name}");
-        }
-    }
-    assert_eq!(interpreted.animations, generated.animations);
-    assert_eq!(interpreted.state_timings, generated.state_timings);
-    assert_eq!(interpreted.children.len(), generated.children.len());
-    for (interpreted, generated) in interpreted.children.iter().zip(&generated.children) {
-        assert_same_scene(interpreted, generated);
-    }
-}
 
 fn assert_same_counter(interpreted: &Instance, generated: &Counter) {
     assert_eq!(
@@ -8514,46 +8436,6 @@ fn list_selection_rejects_rows_removed_while_reading_current_index() {
     assert_eq!(expected.get_selected(), -1);
     assert_eq!(actual.get("changes"), Ok(0_i64.into()));
     assert_eq!(expected.get_changes(), 0);
-    assert_eq!(actual.take_error(), None);
-}
-
-#[test]
-fn page_indicator_selection_uses_live_count_and_interactive_flag() {
-    use navigation_ui::NavigationDemo;
-    use xrack_runtime::ControlAction::Select;
-
-    let preview = xrack_compiler::prepare_preview(
-        include_str!("../examples/navigation/navigation.xr"),
-        "navigation.xr",
-        Default::default(),
-    )
-    .unwrap();
-    let mut actual = Program::from_module(&preview.module)
-        .unwrap()
-        .create("NavigationDemo")
-        .unwrap();
-    let mut expected = NavigationDemo::new();
-    let actual_scene = actual.render_shared();
-    let expected_scene = expected.render_shared();
-    let path = [7, 1];
-    actual.set("swipe-interactive", false.into()).unwrap();
-    expected.set_swipe_interactive(false);
-    assert!(!actual.control_at(&actual_scene, &path, Select(2)));
-    assert!(!expected.control_at(&expected_scene, &path, Select(2)));
-    actual.set("swipe-interactive", true.into()).unwrap();
-    expected.set_swipe_interactive(true);
-    actual.set("indicator-count", 2_i64.into()).unwrap();
-    expected.set_indicator_count(2);
-    assert!(!actual.control_at(&actual_scene, &path, Select(2)));
-    assert!(!expected.control_at(&expected_scene, &path, Select(2)));
-    assert!(actual.control_at(&actual_scene, &path, Select(1)));
-    assert!(expected.control_at(&expected_scene, &path, Select(1)));
-    assert!(!actual.control_at(&actual_scene, &path, Select(1)));
-    assert!(!expected.control_at(&expected_scene, &path, Select(1)));
-    assert_eq!(actual.get("swipe-page"), Ok(1_i64.into()));
-    assert_eq!(expected.get_swipe_page(), 1);
-    assert_eq!(actual.get("indicator-changes"), Ok(1_i64.into()));
-    assert_eq!(expected.get_indicator_changes(), 1);
     assert_eq!(actual.take_error(), None);
 }
 
@@ -17261,12 +17143,12 @@ fn grouped_push_buttons_use_one_selection_and_join_aggregate_checks_in_both_back
             read(ui.component()).1,
             "toggle-grid selected-grid click-grid click-grid "
         );
-        assert!(ui.group_key(NavigationKey::Left));
+        assert!(ui.navigate(NavigationKey::Left));
         assert_eq!(ui.focused(), Some("list"));
         let (value, events, _, _) = read(ui.component());
         assert_eq!(value, "list");
         assert!(events.ends_with("toggle-list selected-list "));
-        assert!(ui.group_key(NavigationKey::End));
+        assert!(ui.navigate(NavigationKey::End));
         assert_eq!(read(ui.component()).0, "details");
         assert!(ui.node("details").boolean("checked", false));
 
@@ -17338,7 +17220,7 @@ fn grouped_push_buttons_use_one_selection_and_join_aggregate_checks_in_both_back
         let mut driver = UiDriver::new(ui, FixedText, Size::new(450.0, 300.0));
         driver.tab();
         assert_eq!(driver.focused(), Some("list"));
-        assert!(driver.group_key(NavigationKey::Right));
+        assert!(driver.navigate(NavigationKey::Right));
         assert_eq!(driver.focused(), Some("details"));
         assert!(driver.node("details").boolean("checked", false));
         assert!(!driver.node("grid").boolean("checked", true));
@@ -25846,563 +25728,6 @@ fn page_input_rejects_unmounted_children_without_rendering_the_new_page() {
 }
 
 #[test]
-fn navigation_pages_are_lazy_and_preserve_nested_component_state() {
-    use navigation_ui::NavigationDemo;
-    use xrack_runtime::ControlAction;
-
-    let mut actual = interpret_navigation_fixture("NavigationDemo");
-    let mut expected = NavigationDemo::new();
-    assert_same_scene(&actual.render(), &expected.render());
-    assert_eq!(actual.get("settings-active"), Ok(false.into()));
-    assert!(!expected.get_settings_active());
-    actual.set("page", 1_i64.into()).unwrap();
-    expected.set_page(1);
-    assert_eq!(actual.get("settings-active"), Ok(true.into()));
-    assert!(expected.get_settings_active());
-    actual.set("page", 2_i64.into()).unwrap();
-    expected.set_page(2);
-    assert_eq!(actual.get("settings-active"), Ok(false.into()));
-    assert!(!expected.get_settings_active());
-    actual.set("page", 0_i64.into()).unwrap();
-    expected.set_page(0);
-    let tabs = [3, 0];
-    let counter = [3, 0, 0, 0, 1];
-    let swipe = [7, 0];
-    for ui in [&mut actual as &mut dyn Component, &mut expected] {
-        assert!(ui.dispatch_at(&ui.render(), &counter, "clicked"));
-        assert!(ui.control_at(&ui.render(), &tabs, ControlAction::Select(1)));
-        assert!(!ui.control_at(&ui.render(), &tabs, ControlAction::Select(2)));
-        assert!(ui.render().at_path(&[3, 0, 0]).unwrap().children.is_empty());
-        assert!(ui.control_at(&ui.render(), &tabs, ControlAction::Select(0)));
-        let scene = ui.render();
-        assert_eq!(
-            scene.at_path(&[3, 0, 0, 0, 0]).unwrap().text("text"),
-            Some("Page count:1")
-        );
-        assert!(ui.control_at(&scene, &swipe, ControlAction::Select(1)));
-        assert!(ui.render().at_path(&[7, 0, 0]).unwrap().children.is_empty());
-    }
-    actual.set("show-middle", false.into()).unwrap();
-    expected.set_show_middle(false);
-    assert_eq!(actual.get("first-swipe-active"), Ok(true.into()));
-    assert!(expected.get_first_swipe_active());
-    assert_eq!(actual.get("middle-swipe-active"), Ok(false.into()));
-    assert!(!expected.get_middle_swipe_active());
-    actual.set("show-middle", true.into()).unwrap();
-    expected.set_show_middle(true);
-    assert_eq!(actual.get("middle-swipe-active"), Ok(true.into()));
-    assert!(expected.get_middle_swipe_active());
-    actual.set("show-middle", false.into()).unwrap();
-    expected.set_show_middle(false);
-    assert_same_scene(&actual.render(), &expected.render());
-    let scene = actual.render();
-    assert_eq!(
-        xrack_runtime::group_index(scene.at_path(&swipe).unwrap()),
-        Some(0)
-    );
-    assert!(actual.control_at(&scene, &[7, 1], ControlAction::Select(2)));
-    assert!(expected.control_at(&expected.render(), &[7, 1], ControlAction::Select(2)));
-    assert_eq!(actual.get("swipe-page").unwrap(), Value::Int(2));
-    assert_eq!(actual.get("indicator-changes").unwrap(), Value::Int(1));
-    assert_same_scene(&actual.render(), &expected.render());
-    assert_eq!(actual.take_error(), None);
-}
-
-#[test]
-fn swipe_view_mounts_the_available_page_after_applying_states() {
-    use std::{cell::RefCell, rc::Rc};
-    use xrack_layout::{Size, layout};
-    use xrack_runtime::{ControlAction, group_index};
-
-    let preview = xrack_compiler::prepare_preview(
-        include_str!("expressions.xr"),
-        "expressions.xr",
-        Default::default(),
-    )
-    .unwrap();
-    let mut interpreted = Program::from_module(&preview.module)
-        .unwrap()
-        .create("StatefulSwipeParity")
-        .unwrap();
-    let mut generated = expressions_ui::StatefulSwipeParity::new();
-    let actual_calls = Rc::new(RefCell::new(Vec::new()));
-    let expected_calls = Rc::new(RefCell::new(Vec::new()));
-    interpreted
-        .on("page-body", {
-            let calls = actual_calls.clone();
-            Rc::new(move |args| {
-                let [Value::Int(page)] = args else {
-                    unreachable!()
-                };
-                calls.borrow_mut().push(*page);
-                Ok(Some(Value::String(page.to_string())))
-            })
-        })
-        .unwrap();
-    generated.on_page_body({
-        let calls = expected_calls.clone();
-        move |page| {
-            calls.borrow_mut().push(page);
-            page.to_string()
-        }
-    });
-
-    interpreted
-        .on("page-flag", {
-            let calls = actual_calls.clone();
-            Rc::new(move |args| {
-                calls.borrow_mut().push(-1);
-                Ok(Some(args[0].clone()))
-            })
-        })
-        .unwrap();
-    generated.on_page_flag({
-        let calls = expected_calls.clone();
-        move |active| {
-            calls.borrow_mut().push(-1);
-            active
-        }
-    });
-
-    for (hide, disable, active, label, calls) in [
-        (false, false, Some(0), Some("0"), &[-1, 0][..]),
-        (true, false, Some(1), Some("2"), &[-1, 2][..]),
-        (true, true, None, None, &[][..]),
-    ] {
-        interpreted.set("hide-first", hide.into()).unwrap();
-        generated.set_hide_first(hide);
-        interpreted.set("disable-second", disable.into()).unwrap();
-        generated.set_disable_second(disable);
-
-        let actual = interpreted.try_render().unwrap();
-        let expected = generated.render();
-        for scene in [&*actual, &expected] {
-            assert_eq!(group_index(scene.find("pages").unwrap()), active);
-            let laid_out = layout(scene, Size::new(320.0, 200.0), &mut FixedText);
-            for index in 0..2 {
-                assert_eq!(
-                    laid_out.at_path(&[0, index]).unwrap().visible,
-                    active == Some(index)
-                );
-            }
-        }
-        let mounted = |scene: &Node| {
-            scene
-                .find("pages")
-                .unwrap()
-                .children
-                .iter()
-                .map(|page| {
-                    page.children
-                        .first()
-                        .and_then(|child| child.text("text"))
-                        .map(str::to_owned)
-                })
-                .collect::<Vec<_>>()
-        };
-        let mut expected_labels = vec![None; 2];
-        if let Some(index) = active {
-            expected_labels[index] = label.map(str::to_owned);
-        }
-        assert_eq!(
-            [mounted(&actual), mounted(&expected)],
-            [expected_labels.clone(), expected_labels]
-        );
-        assert_same_scene(&actual, &expected);
-        assert_eq!(actual_calls.take(), calls);
-        assert_eq!(expected_calls.take(), calls);
-    }
-    assert_eq!(interpreted.get("selection"), Ok(0_i64.into()));
-    assert_eq!(generated.get_selection(), 0);
-    assert_eq!(interpreted.get("changes"), Ok(0_i64.into()));
-    assert_eq!(generated.get_changes(), 0);
-
-    interpreted.set("hide-first", false.into()).unwrap();
-    generated.set_hide_first(false);
-    interpreted.set("disable-second", false.into()).unwrap();
-    generated.set_disable_second(false);
-    for ui in [&mut interpreted as &mut dyn Component, &mut generated] {
-        assert!(ui.control_at(&ui.render(), &[0], ControlAction::Select(1)));
-    }
-    let actual = interpreted.try_render().unwrap();
-    let expected = generated.render();
-    assert_same_scene(&actual, &expected);
-    assert_eq!(actual.find("detail").unwrap().text("text"), Some("1"));
-    assert_eq!(interpreted.get("changes"), Ok(1_i64.into()));
-    assert_eq!(generated.get_changes(), 1);
-    assert_eq!(interpreted.take_error(), None);
-}
-
-#[test]
-fn tab_bar_repeats_options_and_shares_selection_with_swipe_view() {
-    use navigation_ui::TabBarDemo;
-    use xrack_runtime::ControlAction;
-
-    let mut actual = interpret_navigation_fixture("TabBarDemo");
-    let mut expected = TabBarDemo::new();
-    actual.set("page", 2_i64.into()).unwrap();
-    expected.set_page(2);
-    assert_eq!(actual.get("overview-selected"), Ok(true.into()));
-    assert!(expected.get_overview_selected());
-    actual.set("page", 0_i64.into()).unwrap();
-    expected.set_page(0);
-    assert_same_scene(&actual.render(), &expected.render());
-    for ui in [&mut actual as &mut dyn Component, &mut expected] {
-        assert!(!ui.control_at(&ui.render(), &[1], ControlAction::Select(1)));
-        assert!(!ui.control_at(&ui.render(), &[1], ControlAction::Select(2)));
-        assert!(ui.control_at(&ui.render(), &[1], ControlAction::Select(5)));
-        let scene = ui.render();
-        let workspace = scene.at_path(&[2]).unwrap();
-        assert_eq!(xrack_runtime::group_index(workspace), Some(5));
-        assert!(
-            workspace.children[..5]
-                .iter()
-                .all(|page| page.children.is_empty())
-        );
-        assert_eq!(scene.at_path(&[4]).unwrap().children.len(), 3);
-        assert!(ui.control_at(&scene, &[4], ControlAction::Select(2)));
-    }
-    actual
-        .set("filters", Value::StringList(vec!["唯一".into()]))
-        .unwrap();
-    expected.set_filters(vec!["唯一".into()]);
-    assert_eq!(actual.get("filter").unwrap(), Value::Int(2));
-    assert_eq!(
-        xrack_runtime::group_index(actual.render().at_path(&[4]).unwrap()),
-        Some(0)
-    );
-    assert_same_scene(&actual.render(), &expected.render());
-    assert_eq!(actual.take_error(), None);
-}
-
-#[test]
-fn navigation_selection_checks_live_option_and_current_selection() {
-    use expressions_ui::NavigationSelectionParity;
-    use std::rc::Rc;
-    use xrack_runtime::ControlAction::Select;
-
-    let preview = xrack_compiler::prepare_preview(
-        include_str!("expressions.xr"),
-        "expressions.xr",
-        Default::default(),
-    )
-    .unwrap();
-    let mut actual = Program::from_module(&preview.module)
-        .unwrap()
-        .create("NavigationSelectionParity")
-        .unwrap();
-    let mut expected = NavigationSelectionParity::new();
-    let scene = actual.render_shared();
-    let generated = expected.render_shared();
-    actual.set("allowed", false.into()).unwrap();
-    expected.set_allowed(false);
-    actual.set("shown", false.into()).unwrap();
-    expected.set_shown(false);
-    for path in [[0], [1], [2]] {
-        assert!(!actual.control_at(&scene, &path, Select(1)), "{path:?}");
-        assert!(
-            !expected.control_at(&generated, &path, Select(1)),
-            "{path:?}"
-        );
-    }
-    actual.set("allowed", true.into()).unwrap();
-    expected.set_allowed(true);
-    actual.set("shown", true.into()).unwrap();
-    expected.set_shown(true);
-    actual
-        .on(
-            "label",
-            Rc::new(|_| Ok(Some(Value::String("replacement".into())))),
-        )
-        .unwrap();
-    expected.on_label(|| "replacement".into());
-    assert!(!actual.control_at(&scene, &[0], Select(1)));
-    assert!(!expected.control_at(&generated, &[0], Select(1)));
-    assert!(
-        actual
-            .get("events")
-            .is_ok_and(|events| events == Value::String(String::new()))
-    );
-    assert!(expected.get_events().is_empty());
-
-    let scene = actual.render_shared();
-    let generated = expected.render_shared();
-    for path in [[0], [1], [2]] {
-        assert!(actual.control_at(&scene, &path, Select(1)), "{path:?}");
-        assert!(
-            expected.control_at(&generated, &path, Select(1)),
-            "{path:?}"
-        );
-        assert!(!actual.control_at(&scene, &path, Select(1)), "{path:?}");
-        assert!(
-            !expected.control_at(&generated, &path, Select(1)),
-            "{path:?}"
-        );
-    }
-    assert_eq!(
-        actual.get("events"),
-        Ok(Value::String("replacement;tab;bar;".into()))
-    );
-    assert_eq!(expected.get_events(), "replacement;tab;bar;");
-    let scene = actual.render_shared();
-    let generated = expected.render_shared();
-    actual.set("tab", 0_i64.into()).unwrap();
-    expected.set_tab(0);
-    assert!(actual.control_at(&scene, &[1], Select(1)));
-    assert!(expected.control_at(&generated, &[1], Select(1)));
-    assert_eq!(
-        actual.get("events"),
-        Ok(Value::String("replacement;tab;bar;tab;".into()))
-    );
-    assert_eq!(expected.get_events(), "replacement;tab;bar;tab;");
-    assert_eq!(actual.take_error(), None);
-}
-
-#[test]
-fn repeated_navigation_groups_reject_stale_option_models() {
-    use navigation_ui::{NavigationDemo, TabBarDemo};
-    use xrack_runtime::ControlAction::Select;
-
-    let mut radio = interpret_navigation_fixture("NavigationDemo");
-    let mut compiled_radio = NavigationDemo::new();
-    let radio_path = [2, 0];
-    let radio_scene = radio.render();
-    let compiled_radio_scene = compiled_radio.render();
-    let rows = radio.string_model("profiles").unwrap();
-    let compiled_rows = compiled_radio.model_profiles();
-    let label = "Updated";
-    for model in [&rows, &compiled_rows] {
-        let key = model.row_key(1).unwrap();
-        assert!(model.set_row(1, label.into()));
-        assert_eq!(model.row_key(1), Some(key));
-    }
-
-    let mut tabs = interpret_navigation_fixture("TabBarDemo");
-    let mut compiled_tabs = TabBarDemo::new();
-    let tab_path = [4];
-    let tab_scene = tabs.render();
-    let compiled_tab_scene = compiled_tabs.render();
-    let filters = tabs.string_model("filters").unwrap().snapshot();
-    tabs.set("filters", Value::StringList(filters.clone()))
-        .unwrap();
-    compiled_tabs.set_filters(filters);
-
-    assert_eq!(
-        [
-            radio.control_at(&radio_scene, &radio_path, Select(1)),
-            compiled_radio.control_at(&compiled_radio_scene, &radio_path, Select(1)),
-            tabs.control_at(&tab_scene, &tab_path, Select(1)),
-            compiled_tabs.control_at(&compiled_tab_scene, &tab_path, Select(1)),
-        ],
-        [false; 4],
-    );
-    assert_eq!(radio.get("profile"), Ok(0_i64.into()));
-    assert_eq!(compiled_radio.get_profile(), 0);
-    assert_eq!(
-        radio.get("profile-label"),
-        Ok(Value::String("Balanced".into()))
-    );
-    assert_eq!(compiled_radio.get_profile_label(), "Balanced");
-    assert_eq!(tabs.get("filter"), Ok(0_i64.into()));
-    assert_eq!(compiled_tabs.get_filter(), 0);
-
-    let tab_scene = tabs.render();
-    let compiled_tab_scene = compiled_tabs.render();
-    assert!(
-        tabs.string_model("filters")
-            .unwrap()
-            .insert(0, "新选项".into())
-    );
-    assert!(compiled_tabs.model_filters().insert(0, "新选项".into()));
-    assert!(!tabs.control_at(&tab_scene, &tab_path, Select(1)));
-    assert!(!compiled_tabs.control_at(&compiled_tab_scene, &tab_path, Select(1)));
-
-    for ui in [&mut radio as &mut dyn Component, &mut compiled_radio] {
-        assert!(ui.control_at(&ui.render(), &radio_path, Select(1)));
-    }
-    for ui in [&mut tabs as &mut dyn Component, &mut compiled_tabs] {
-        assert!(ui.control_at(&ui.render(), &tab_path, Select(1)));
-    }
-    assert_eq!(radio.get("profile-label"), Ok(Value::String(label.into())));
-    assert_eq!(compiled_radio.get_profile_label(), label);
-    assert_eq!(tabs.get("filter"), Ok(1_i64.into()));
-    assert_eq!(compiled_tabs.get_filter(), 1);
-    assert_eq!(radio.take_error(), None);
-    assert_eq!(tabs.take_error(), None);
-}
-
-#[test]
-fn repeated_navigation_options_stop_rendering_after_model_replacement() {
-    use expressions_ui::NavigationOptionsSourceParity;
-    use std::{cell::RefCell, rc::Rc};
-    use xrack_runtime::ControlAction::Select;
-
-    let preview = xrack_compiler::prepare_preview(
-        include_str!("expressions.xr"),
-        "expressions.xr",
-        Default::default(),
-    )
-    .unwrap();
-    let mut interpreted = xrack_interpreter::load_mlir(&preview.module.to_mlir())
-        .unwrap()
-        .create("NavigationOptionsSourceParity")
-        .unwrap();
-    let mut compiled = NavigationOptionsSourceParity::new();
-    let reads = Rc::new(RefCell::new(Vec::new()));
-    let replacement = || vec!["fresh".into(), "choose".into()];
-    interpreted
-        .on("option-label", {
-            let owner = interpreted.as_weak();
-            let reads = reads.clone();
-            Rc::new(move |args| {
-                let [Value::Bool(radio), Value::String(label)] = args else {
-                    unreachable!()
-                };
-                reads.borrow_mut().push((*radio, label.clone()));
-                if label == "old" {
-                    let property = if *radio { "radio-labels" } else { "tab-labels" };
-                    owner
-                        .upgrade()
-                        .unwrap()
-                        .set(property, Value::StringList(replacement()))
-                        .unwrap();
-                }
-                Ok(Some(label.clone().into()))
-            })
-        })
-        .unwrap();
-    compiled.on_option_label({
-        let owner = compiled.as_weak();
-        let reads = reads.clone();
-        move |radio, label| {
-            reads.borrow_mut().push((radio, label.clone()));
-            if label == "old" {
-                let mut ui = owner.upgrade().unwrap();
-                if radio {
-                    ui.set_radio_labels(replacement());
-                } else {
-                    ui.set_tab_labels(replacement());
-                }
-            }
-            label
-        }
-    });
-    for ui in [&mut interpreted as &mut dyn Component, &mut compiled] {
-        let cancelled = ui.render_shared();
-        assert_eq!(cancelled.children.len(), 2);
-        assert_eq!(
-            reads.take(),
-            [(true, "old".to_owned()), (false, "old".to_owned())]
-        );
-        assert!(ui.scene_dirty());
-        for index in 0..2 {
-            assert!(cancelled.children[index].children.is_empty());
-            assert!(!ui.control_at(&cancelled, &[index], Select(1)));
-        }
-        let recovered = ui.render_shared();
-        assert_eq!(
-            reads.take(),
-            [
-                (true, "fresh".to_owned()),
-                (true, "choose".to_owned()),
-                (false, "fresh".to_owned()),
-                (false, "choose".to_owned()),
-            ]
-        );
-        for index in 0..2 {
-            let options = &recovered.children[index].children;
-            assert!(
-                options
-                    .iter()
-                    .map(|item| item.text("text").unwrap())
-                    .eq(["fresh", "choose"])
-            );
-            assert!(ui.control_at(&recovered, &[index], Select(1)));
-        }
-        reads.borrow_mut().clear();
-    }
-    assert_eq!(interpreted.get("profile"), Ok(1_i64.into()));
-    assert_eq!(compiled.get_profile(), 1);
-    assert_eq!(interpreted.get("tab-index"), Ok(1_i64.into()));
-    assert_eq!(compiled.get_tab_index(), 1);
-    assert_eq!(
-        interpreted.get("events"),
-        Ok("choose;tab:1;".to_owned().into())
-    );
-    assert_eq!(compiled.get_events(), "choose;tab:1;");
-    assert_eq!(interpreted.take_error(), None);
-}
-
-#[test]
-fn repeated_tab_options_use_one_model_per_render_and_input() {
-    use expressions_ui::NavigationSelectionParity;
-    use std::{cell::RefCell, rc::Rc};
-    use xrack_runtime::ControlAction::Select;
-
-    let preview = xrack_compiler::prepare_preview(
-        include_str!("expressions.xr"),
-        "expressions.xr",
-        Default::default(),
-    )
-    .unwrap();
-    let mut interpreted = Program::from_module(&preview.module)
-        .unwrap()
-        .create("NavigationSelectionParity")
-        .unwrap();
-    let mut generated = NavigationSelectionParity::new();
-    let reads = Rc::new(RefCell::new(Vec::new()));
-    interpreted
-        .on("use-labels", {
-            let owner = interpreted.as_weak();
-            let reads = reads.clone();
-            Rc::new(move |args| {
-                let [Value::Int(revision)] = args else {
-                    unreachable!()
-                };
-                reads.borrow_mut().push(*revision);
-                owner
-                    .upgrade()
-                    .unwrap()
-                    .set("revision", (revision + 1).into())
-                    .unwrap();
-                Ok(Some((*revision == 0).into()))
-            })
-        })
-        .unwrap();
-    generated.on_use_labels({
-        let owner = generated.as_weak();
-        let reads = reads.clone();
-        move |revision| {
-            reads.borrow_mut().push(revision);
-            owner.upgrade().unwrap().set_revision(revision + 1);
-            revision == 0
-        }
-    });
-    let a = interpreted.render();
-    assert_eq!(reads.take(), [0], "interpreter render");
-    let b = generated.render();
-    assert_eq!(reads.take(), [0], "generated render");
-    for scene in [&a, &b] {
-        assert_eq!(scene.at_path(&[2, 1]).unwrap().text("text"), Some("B"));
-    }
-    interpreted.set("revision", 0_i64.into()).unwrap();
-    generated.set_revision(0);
-    assert!(!interpreted.control_at(&a, &[2], Select(1)));
-    assert_eq!(reads.take(), [0], "interpreter input");
-    assert!(!generated.control_at(&b, &[2], Select(1)));
-    assert_eq!(reads.take(), [0], "generated input");
-    interpreted
-        .on("use-labels", Rc::new(|_| Ok(Some(true.into()))))
-        .unwrap();
-    generated.on_use_labels(|_| true);
-    assert!(interpreted.control_at(&a, &[2], Select(1)));
-    assert!(generated.control_at(&b, &[2], Select(1)));
-    assert_eq!(interpreted.get("repeated"), Ok(1_i64.into()));
-    assert_eq!(generated.get_repeated(), 1);
-    assert_eq!(interpreted.take_error(), None);
-}
-
-#[test]
 fn toggle_indicator_content_reads_the_live_checkbox_and_switch_state() {
     use slots_ui::ToggleIndicatorDemo;
     use xrack_runtime::CheckState;
@@ -33896,13 +33221,13 @@ fn mirrored_tabs_and_swipes_preserve_logical_selection_in_both_backends() {
             driver.tab();
             assert_eq!(driver.focused(), Some(control));
         }
-        assert!(driver.group_key(forward));
+        assert!(driver.navigate(forward));
         assert_eq!(state(driver.component()), (3, 0));
         assert!(driver.can_hit("records-tab"));
-        assert!(driver.group_key(NavigationKey::End));
+        assert!(driver.navigate(NavigationKey::End));
         assert_eq!(state(driver.component()), (5, 0));
         assert!(driver.can_hit("last-tab"));
-        assert!(driver.group_key(NavigationKey::Home));
+        assert!(driver.navigate(NavigationKey::Home));
         assert_eq!(state(driver.component()), (0, 0));
         assert!(driver.can_hit("first-tab"));
 
@@ -33957,7 +33282,7 @@ fn mirrored_tabs_and_swipes_preserve_logical_selection_in_both_backends() {
 
         driver.tab();
         assert_eq!(driver.focused(), Some("general"));
-        assert!(driver.group_key(forward));
+        assert!(driver.navigate(forward));
         assert_eq!(state(driver.component()), (3, 1));
         driver.click("turn");
         let (_, frame) = prepare_list(driver.component(), driver.input(), size);
@@ -34020,7 +33345,7 @@ fn indicators_follow_inherited_direction_without_changing_control_state_semantic
         assert_eq!(flags(driver.component()), [true, true, true]);
         driver.tab();
         assert_eq!(driver.focused(), Some("standard"));
-        assert!(driver.group_key(forward));
+        assert!(driver.navigate(forward));
         assert_eq!(driver.focused(), Some("advanced"));
         assert_eq!(indices(driver.component()), [1, 0]);
 
@@ -34050,13 +33375,13 @@ fn indicators_follow_inherited_direction_without_changing_control_state_semantic
         assert!(markers[0].selected);
         input.pointer_move(&scene, &frame, markers[2].center);
         input.pointer_press_in_scene(&scene, &frame);
-        let next = input.page_marker_release(&scene, &frame).unwrap();
+        let next = input.control_part_release(&scene, &frame).unwrap();
         assert_eq!(next.action, ControlAction::Select(2));
         driver.update(|ui| assert!(ui.control_at(&scene, &next.path, next.action)));
         assert_eq!(indices(driver.component()), [1, 2]);
 
         let (scene, frame) = prepare_list(driver.component(), &input, size);
-        let next = input.page_indicator_key(&scene, &frame, forward).unwrap();
+        let next = input.focused_item_key(&scene, &frame, forward).unwrap();
         assert_eq!(next.action, ControlAction::Select(3));
         driver.update(|ui| assert!(ui.control_at(&scene, &next.path, next.action)));
         assert_eq!(indices(driver.component()), [1, 3]);
@@ -34697,7 +34022,7 @@ fn rtl_calendars_share_geometry_and_date_actions_in_both_backends() {
         };
         let target = input.accessibility_target(&scene, &frame, &inline).unwrap();
         input.accessibility_focus(target);
-        let day = input.calendar_key(&scene, &frame, next).unwrap();
+        let day = input.focused_item_key(&scene, &frame, next).unwrap();
         let leap_day = Date::new(2024, 2, 29).unwrap();
         assert_eq!(
             day.action,
@@ -34738,7 +34063,7 @@ fn rtl_calendars_share_geometry_and_date_actions_in_both_backends() {
         assert!(input.is_focused(&popup));
         let [previous, following] = calendar(&scene, &frame, &popup).navigation();
         assert_eq!(previous.0.x > following.0.x, rtl);
-        let change = input.calendar_key(&scene, &frame, next).unwrap();
+        let change = input.focused_item_key(&scene, &frame, next).unwrap();
         driver.update(|ui| assert!(ui.control_at(&scene, &change.path, change.action)));
         assert_eq!(state(driver.component()).0[0], leap_day);
         driver.click_at_path(&[1, 3, 1, 1]);

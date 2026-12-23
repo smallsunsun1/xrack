@@ -41,6 +41,12 @@ fn increments_from_mouse_and_keyboard() {
 
 <a name="声明式-ui-测试"></a>
 
+### Keyboard navigation and control parts
+
+Call `ui.navigate(xrack_testing::NavigationKey::End)` after focusing a control. The method uses the same post-shortcut navigation route as native windows and editor previews. A true result means a handler consumed the key. Assert the new property separately. For a slider the driver sends both the press and release. Use `navigate_with` for modifiers such as Shift selection. IME composition and operating system shortcuts belong to the host.
+
+`ui.click("page-indicator")` targets the center of the visible control. For a three-marker indicator, this selects the middle marker. For explicit selection and stale input tests, see the [framework parity harness](contributing/testing.md).
+
 ### Loader notifications
 
 A synchronous `UiDriver::update` delivers loader and scene delegate notifications against the committed frame. A callback that changes the scene triggers another preparation before delivery continues. The desktop host, preview and headless driver share a limit of eight passes per settling loop. If `ui.has_pending_commit()` is true, `ui.finish_loader_frame()` resumes pending delivery. Deferred construction still requires a frame. Use a bounded loop when driving asynchronous content so a faulty handler cannot stall a test.

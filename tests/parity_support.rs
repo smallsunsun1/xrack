@@ -1,0 +1,218 @@
+//! Headless parity checks for a single fixture. Keep compiler dependencies
+//! test-only so application users of xrack-testing don't link MLIR.
+use xrack_interpreter::{Instance, Program};
+use xrack_runtime::{Component, ControlAction, Node, Value};
+use xrack_testing::{Size, UiDriver};
+
+pub struct ParityHarness<C> {
+    pub aot: UiDriver<C>,
+    pub interpreter: UiDriver<Instance>,
+}
+
+/// A pair of immutable input snapshots for testing a stale press/release.
+pub struct CapturedTarget {
+    aot: (std::rc::Rc<Node>, Vec<usize>),
+    interpreter: (std::rc::Rc<Node>, Vec<usize>),
+}
+
+impl<C: Component> ParityHarness<C> {
+    #[track_caller]
+    pub fn new(aot: C, source: &str, file: &str, export: &str, viewport: Size) -> Self {
+        let preview = xrack_compiler::prepare_preview(source, file, Default::default())
+            .unwrap_or_else(|e| panic!("{file}: {e:?}"));
+        let instance = Program::from_module(&preview.module)
+            .and_then(|program| program.create(export))
+            .unwrap_or_else(|e| panic!("{file} ({export}): {e:?}"));
+        let harness = Self {
+            aot: UiDriver::headless(aot, viewport),
+            interpreter: UiDriver::headless(instance, viewport),
+        };
+        harness.check("initial render");
+        harness
+    }
+
+    #[track_caller]
+    fn check(&self, step: &str) {
+        assert_same_scene(self.interpreter.scene(), self.aot.scene());
+        assert_eq!(
+            self.interpreter.component().take_error(),
+            None,
+            "interpreter at {step}"
+        );
+        assert_eq!(
+            self.interpreter.focused(),
+            self.aot.focused(),
+            "focus at {step}"
+        );
+    }
+
+    #[track_caller]
+    pub fn click(&mut self, id: &str) {
+        self.aot.click(id);
+        self.interpreter.click(id);
+        self.check(id);
+    }
+
+    #[track_caller]
+    pub fn navigate(&mut self, key: xrack_testing::NavigationKey) -> bool {
+        let handled = self.aot.navigate(key);
+        assert_eq!(
+            self.interpreter.navigate(key),
+            handled,
+            "navigation {key:?}"
+        );
+        self.check("navigation");
+        handled
+    }
+
+    #[track_caller]
+    pub fn capture(&self, id: &str) -> CapturedTarget {
+        CapturedTarget {
+            aot: (self.aot.prepared_frame().scene().clone(), self.aot.path(id)),
+            interpreter: (
+                self.interpreter.prepared_frame().scene().clone(),
+                self.interpreter.path(id),
+            ),
+        }
+    }
+
+    #[track_caller]
+    pub fn control(&mut self, target: &CapturedTarget, action: ControlAction) -> bool {
+        let aot = self
+            .aot
+            .batch(|ui| ui.update(|c| c.control_at(&target.aot.0, &target.aot.1, action)));
+        let actual = self.interpreter.batch(|ui| {
+            ui.update(|c| c.control_at(&target.interpreter.0, &target.interpreter.1, action))
+        });
+        assert_eq!(actual, aot, "handled {action:?} at {:?}", target.aot.1);
+        self.check("control");
+        actual
+    }
+
+    #[track_caller]
+    pub fn set(&mut self, name: &str, value: impl Into<Value>, write: impl FnOnce(&mut C)) {
+        self.aot.update(write);
+        self.interpreter.update(|instance| {
+            instance
+                .set(name, value.into())
+                .unwrap_or_else(|e| panic!("set {name}: {e:?}"));
+        });
+        self.check(name);
+    }
+
+    /// The typed getter keeps renamed or removed AOT properties compile-checked.
+    #[track_caller]
+    pub fn assert_property<T: Into<Value>>(
+        &self,
+        name: &str,
+        read: impl FnOnce(&C) -> T,
+        expected: T,
+    ) {
+        let expected = expected.into();
+        assert_eq!(read(self.aot.component()).into(), expected, "AOT {name}");
+        assert_eq!(
+            self.interpreter.component().get(name),
+            Ok(expected),
+            "interpreter {name}"
+        );
+        self.check(name);
+    }
+
+    /// Count events using an observable counter on the fixture.
+    #[track_caller]
+    pub fn assert_event_count(&self, counter: &str, read: impl FnOnce(&C) -> i64, expected: i64) {
+        self.assert_property(counter, read, expected);
+    }
+}
+
+/// Compare observable scene data, including model projections and animated images.
+pub fn assert_same_scene(interpreted: &Node, generated: &Node) {
+    assert_eq!(interpreted.kind, generated.kind);
+    assert_eq!(interpreted.application_window, generated.application_window);
+    assert_eq!(interpreted.key_handlers, generated.key_handlers);
+    assert_eq!(
+        interpreted.scroll_event_handler,
+        generated.scroll_event_handler
+    );
+    assert_eq!(
+        interpreted.press_and_hold_handler,
+        generated.press_and_hold_handler
+    );
+    assert_eq!(
+        interpreted.element_id(),
+        generated.element_id(),
+        "{}",
+        generated.kind
+    );
+    assert!(
+        interpreted
+            .properties
+            .keys()
+            .eq(generated.properties.keys()),
+        "{} properties differ: {:?} vs {:?}",
+        generated.kind,
+        interpreted.properties.keys().collect::<Vec<_>>(),
+        generated.properties.keys().collect::<Vec<_>>(),
+    );
+    for (&name, value) in &generated.properties {
+        if name == "__picker-session" {
+            assert!(interpreted.int(name).is_some_and(|id| id > 0));
+            assert!(generated.int(name).is_some_and(|id| id > 0));
+        } else if matches!(value, Value::ComboModel(_)) {
+            assert!(matches!(interpreted.properties[name], Value::ComboModel(_)));
+            use xrack_runtime::{
+                choice_enabled, combo_count, combo_index, combo_label, combo_value,
+            };
+            assert_eq!(combo_count(interpreted), combo_count(generated));
+            assert_eq!(combo_index(interpreted), combo_index(generated));
+            for index in 0..combo_count(generated) {
+                assert_eq!(
+                    combo_label(interpreted, index),
+                    combo_label(generated, index)
+                );
+                assert_eq!(
+                    combo_value(interpreted, index),
+                    combo_value(generated, index)
+                );
+                assert_eq!(
+                    choice_enabled(interpreted, index),
+                    choice_enabled(generated, index)
+                );
+            }
+        } else if matches!(value, Value::Image(_)) {
+            let interpreted = interpreted
+                .image_asset(name)
+                .unwrap_or_else(|| panic!("missing interpreter image {name}"));
+            let generated = generated
+                .image_asset(name)
+                .unwrap_or_else(|| panic!("missing AOT image {name}"));
+            if matches!(value, Value::Image(xrack_runtime::Image::Animated(_))) {
+                assert_eq!(interpreted.size(), generated.size(), "{name}");
+                assert_eq!(interpreted.frame_count(), generated.frame_count(), "{name}");
+                for index in 0..generated.frame_count() {
+                    assert_eq!(
+                        interpreted.frame(index),
+                        generated.frame(index),
+                        "{name} frame {index}"
+                    );
+                }
+            } else {
+                assert_eq!(interpreted, generated, "{name}");
+            }
+        } else {
+            assert_eq!(
+                &interpreted.properties[name],
+                value,
+                "{} {:?}.{name}",
+                generated.kind,
+                generated.element_id()
+            );
+        }
+    }
+    assert_eq!(interpreted.animations, generated.animations);
+    assert_eq!(interpreted.state_timings, generated.state_timings);
+    assert_eq!(interpreted.children.len(), generated.children.len());
+    for (interpreted, generated) in interpreted.children.iter().zip(&generated.children) {
+        assert_same_scene(interpreted, generated);
+    }
+}

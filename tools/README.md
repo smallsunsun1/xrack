@@ -5,6 +5,7 @@ Run the commands below from the repository root. Use Python 3.11 or newer for th
 | Directory | Purpose | Entry point |
 | --- | --- | --- |
 | [ci](ci/) | Audit test coverage and host types, check dependency boundaries and collect build measurements | [CI guide](ci/README.md) |
+| [dev](dev/) | Scaffold a control, builtin, game system or MLIR pass and select local tests | [Contributor guide](../CONTRIBUTING.md) |
 | [editor](editor/) | Generate clangd and Android Java editor configuration | [Editor setup](../docs/editor.md) |
 | [example_assets](example_assets/) | Package and verify downloadable example resources | [Pack guide](example_assets/README.md) |
 | [mobile](mobile/) | Generate a standalone application from the [templates](../templates/mobile/) | [Mobile setup](../docs/mobile.md) |

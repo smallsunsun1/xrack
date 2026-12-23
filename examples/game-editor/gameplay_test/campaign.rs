@@ -755,6 +755,29 @@ fn actor_trace_uses_source_breakpoints_and_never_publishes_invalid_watches()
     }));
     assert!(run("Attributes.health", None).is_err());
     assert_eq!(fs::read_to_string(trace)?, bytes);
+    let plugin = studio::ProcessPlugin::extension(Path::new(&std::env::var("XRACK_TEST_LIFT")?))?;
+    let observed = studio::trace_actor_with_extension(
+        &root,
+        GameProfile::new()?,
+        studio::ActorTrace {
+            scene: None,
+            actor,
+            ticks: 12,
+            watches: &["Attributes.health".into()],
+            stop_line: None,
+            when_changed: None,
+            replay: None,
+        },
+        &tmp.path().join("analyzed.jsonl"),
+        Some(&plugin),
+    )?;
+    assert_eq!(observed.notes.len(), 1);
+    assert!(observed.notes[0].tick <= observed.last_tick);
+    assert!(
+        observed.notes[0]
+            .message
+            .starts_with("Largest heading change")
+    );
     Ok(())
 }
 
@@ -930,7 +953,8 @@ fn input_fingerprints_report_ambiguity_without_guessing_or_mutating() -> io::Res
     let duplicate = root.join("assets/another.obj");
     fs::rename(&old, &renamed)?;
     fs::copy(&renamed, &duplicate)?;
-    let report = studio::relocate_assets(&root, &[], false)?;
+    let report = studio::relocate_assets_with_usage(&root, &[], false, Some(GameProfile::new()?))?;
+    assert!(report.scene_references.as_ref().unwrap()["beacon.obj"]["scene"] > 0);
     assert!(report.suggested.is_empty());
     assert_eq!(
         report

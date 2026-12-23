@@ -163,7 +163,10 @@ impl Instance {
                 {
                     return Ok(false);
                 }
-                let mode = if matches!(node.kind, ItemKind::TextInput | ItemKind::LineEdit) {
+                let mode = if matches!(
+                    node.kind.behavior(),
+                    xrack_runtime::ControlBehavior::TextEntry
+                ) {
                     self.editor_input_type(element)?
                 } else {
                     xrack_runtime::InputType::Text

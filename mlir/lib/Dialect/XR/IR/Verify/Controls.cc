@@ -131,14 +131,6 @@ bool verification::isTextSubmissionRule(ItemKind kind, llvm::StringRef name) {
                          name == "decimals"));
 }
 
-bool verification::isTextEditor(ItemKind kind) {
-  return llvm::is_contained(
-      std::initializer_list<ItemKind>{ItemKind::TextInput, ItemKind::LineEdit,
-                            ItemKind::TextEdit, ItemKind::TextArea,
-                            ItemKind::SearchField, ItemKind::ComboBox},
-      kind);
-}
-
 bool verification::validTextEditorAppearance(ItemKind kind, llvm::StringRef name,
                                       Type type) {
   if (name == "placeholder-text-color")
@@ -170,10 +162,6 @@ bool verification::isTextSelectionProperty(ItemKind kind, llvm::StringRef name) 
              .Default(false);
 }
 
-bool verification::isWindow(ItemKind kind) {
-  return kind == ItemKind::Window || kind == ItemKind::ApplicationWindow;
-}
-
 bool verification::validApplicationWindowBinding(ItemKind kind, llvm::StringRef name,
                                           Type type) {
   return kind != ItemKind::ApplicationWindow ||
@@ -183,11 +171,6 @@ bool verification::validApplicationWindowBinding(ItemKind kind, llvm::StringRef 
                      true)
               .Default(false) ||
          isa<LengthType>(type);
-}
-
-bool verification::isPushButton(ItemKind kind) {
-  return kind == ItemKind::Button || kind == ItemKind::ToolButton ||
-         kind == ItemKind::RoundButton;
 }
 
 bool verification::validButtonGeometryBinding(ItemKind kind, llvm::StringRef name,
@@ -571,22 +554,6 @@ bool verification::isSwipeSlot(ItemKind kind) {
          kind == ItemKind::SwipeRight;
 }
 
-bool verification::isTableView(ItemKind kind) {
-  return kind == ItemKind::TableView || kind == ItemKind::StandardTableView;
-}
-
-bool verification::isSelectionList(ItemKind kind) {
-  return usesListTemplate(kind) || kind == ItemKind::StandardListView;
-}
-
-bool verification::isRowSelectionView(ItemKind kind) {
-  return isSelectionList(kind) || kind == ItemKind::TreeView;
-}
-
-bool verification::isRowKeyView(ItemKind kind) {
-  return isSelectionList(kind) || isTableView(kind);
-}
-
 bool verification::isKeyedRowView(ElementOp view) {
   return view && isRowKeyView(view.getItemKind()) &&
          llvm::any_of(view.getBody().front().getOps<BindOp>(),
@@ -597,11 +564,6 @@ bool verification::isKeyedRowView(ElementOp view) {
 
 bool verification::isSelectedIndexProperty(ItemKind kind, llvm::StringRef name) {
   return isSelectionList(kind) && name == "selected-view-index";
-}
-
-bool verification::isVirtualView(ItemKind kind) {
-  return usesListTemplate(kind) || kind == ItemKind::StandardListView ||
-         isTableView(kind) || kind == ItemKind::TreeView;
 }
 
 bool verification::isContentViewport(ItemKind kind) {

@@ -156,15 +156,6 @@ impl Interaction {
         self.pointer_release_target().and_then(|target| target.id)
     }
 
-    pub fn page_marker_release(
-        &mut self,
-        scene: &Node,
-        layout: &LayoutNode,
-    ) -> Option<ControlInput> {
-        matches!(self.pressed_control_part, Some(ControlAction::Select(_))).then_some(())?;
-        self.control_part_release(scene, layout)
-    }
-
     pub fn control_part_release(
         &mut self,
         scene: &Node,
@@ -185,7 +176,9 @@ impl Interaction {
         self.hovered_control_part == Some(ControlAction::Select(index)) && self.is_hovered(path)
     }
 
-    pub fn page_indicator_key(
+    /// Resolve a navigation action owned by the focused item itself.
+    /// Rows and swipe ancestors need additional routing state.
+    pub fn focused_item_key(
         &self,
         scene: &Node,
         layout: &LayoutNode,
@@ -193,7 +186,7 @@ impl Interaction {
     ) -> Option<ControlInput> {
         let target = self.focused.as_ref()?;
         let placed = valid_item(target, scene, layout)?;
-        let ItemAction::Control(action @ ControlAction::Select(_)) =
+        let ItemAction::Control(action @ (ControlAction::Select(_) | ControlAction::Calendar(_))) =
             placed.event(ItemEvent::Navigate(key))?
         else {
             return None;
@@ -318,25 +311,6 @@ impl Interaction {
         };
         self.set_focus(Some(target));
         self.remember_focus_scope(scene, layout);
-    }
-
-    pub fn calendar_key(
-        &self,
-        scene: &Node,
-        layout: &LayoutNode,
-        key: NavigationKey,
-    ) -> Option<ControlInput> {
-        let target = self.focused.as_ref()?;
-        let placed = valid_item(target, scene, layout)?;
-        let ItemAction::Control(action @ ControlAction::Calendar(_)) =
-            placed.event(ItemEvent::Navigate(key))?
-        else {
-            return None;
-        };
-        Some(ControlInput {
-            path: target.path.clone(),
-            action,
-        })
     }
 
     pub fn text_link_target(

@@ -24,7 +24,7 @@ import { PlayInspector } from "studio/play_inspector.xr";
 import { LayoutMenu } from "studio/layout_menu.xr";
 import { ProjectHub } from "studio/hub.xr";
 import { EditorToolbar } from "studio/toolbar.xr";
-import { PlaySettings, ProjectBrowser, ExtensionManager } from "studio/project.xr";
+import { PlaySettings, ProjectBrowser, ExtensionManager, MotionRegionWindow } from "studio/project.xr";
 
 export component Studio inherits Window {
     in property <[FxLayer]> effects;
@@ -943,6 +943,28 @@ export component Studio inherits Window {
     in property <bool> vertex-snap;
     in property <bool> rotation-rings;
     in-out property <string> motion-file;
+    in-out property <bool> motion-regions-open;
+    in property <[Entry]> motion-region-rows;
+    in property <[Entry]> motion-state-rows;
+    in property <string> motion-region-path;
+    in property <int> motion-group-count;
+    in property <int> motion-group-entry;
+    in-out property <string> motion-group-name;
+    motion-region-panel := SecondaryWindow {
+        visible <-> root.motion-regions-open;
+        MotionRegionWindow {
+            regions <- root.motion-region-rows;
+            states <- root.motion-state-rows;
+            path <- root.motion-region-path;
+            count <- root.motion-group-count;
+            entry <- root.motion-group-entry;
+            group-name <-> root.motion-group-name;
+            file <-> root.motion-file;
+            failed <- root.failed;
+            status <- root.workspace-feedback;
+            issue(verb,index) => { root.send(verb,index,0,0,0); }
+        }
+    }
     load-motion-set := FileDialog {mode:open-file;title <- @tr("motion-import");name-filters:[@tr("motion-file-filter")];
         accepted(paths)=>{root.motion-file=self.selected-file;root.action("motion-library-import");}}
     save-motion-set := FileDialog {mode:save-file;title <- @tr("motion-export");file-name:"Movement.xrmotion";
@@ -1208,8 +1230,22 @@ export component Studio inherits Window {
     in property <bool> motion-stop;
     in property <bool> motion-history;
     in property <float> motion-progress;
-    in property <string> animation-status;
+    in property <bool> has-animator;
+    in property <bool> has-motion-graph;
     in property <string> pose;
+    in property <string> animation-source;
+    in property <string> animation-target;
+    in property <int> animation-step;
+    in property <int> animation-weight;
+    pure function motion-caption(label: string, standard: string, clip: string) -> string {
+        clip=="" || clip==standard ? label : @tr("motion-state-clip", state:label, clip:clip)
+    }
+    private property <string> pose-caption <- root.pose=="Idle" ? @tr("idle") : root.pose=="Travel" ? @tr("move") :
+        root.pose=="Cast" ? @tr("cast-2") : root.pose=="Hurt" ? @tr("hit") : root.pose=="Fallen" ? @tr("downed") : root.pose;
+    out property <string> animation-status <- !root.has-animator ? @tr("motion-attach") :
+        root.pose=="" ? @tr("motion-choose-clip") :
+        @tr("motion-playback", state:root.pose-caption, frame:root.animation-step, source:root.animation-source,
+            target:root.animation-target, weight:root.animation-weight);
     in property <int> hero-health;
     in property <int> hero-max;
     in property <int> hero-mana;
@@ -1237,7 +1273,17 @@ export component Studio inherits Window {
     }
     function import-files(paths: [string]){ root.import-models.emit(paths); }
     in-out property <string> notice;
-    out property <string> hint <- root.notice!="" ? root.notice :
+    private property <string> workspace-feedback <- root.notice!="" || root.failed ? root.notice :
+        root.command=="panel" ? @tr("view-updated") :
+        root.command=="scene-file-open" ? @tr("scene-stable-id") :
+        root.command=="scene-file-rename" || root.command=="scene-file-up" || root.command=="scene-file-down" ? @tr("scene-catalog-saved") :
+        root.command=="motion-library-export" ? @tr("motion-saved") :
+        root.command=="motion-library-import" ? @tr("motion-linked") :
+        root.command=="motion-library-detach" ? @tr("motion-detached") :
+        root.command=="motion-region-open" || root.command=="motion-region-pick" ? @tr("motion-region-start") :
+        root.command=="motion-region-save" ? @tr("motion-region-saved") :
+        root.command=="motion-region-group" || root.command=="motion-region-replace" ? @tr("motion-region-linked") : "";
+    out property <string> hint <- root.workspace-feedback!="" ? root.workspace-feedback :
         root.drawer && root.content-is-sound ? @tr("sound-tip") : root.drawer && root.content-is-image ? @tr("image-tip") :
         root.playing ? (root.action-replay ? root.control-guide : @tr("play-tip")) : root.use-tabs ? @tr("dock-tip") : @tr("edit-tip");
     in property <bool> linked-prefab;
@@ -1816,7 +1862,7 @@ export component Studio inherits Window {
                     border-width: 2px; border-color <- m.chosen ? #ffffff : #0d171f;
                 }
                 for m in root.points : Text { visible <- !root.showing-art || (m.chosen && !root.playing); x <- (m.x+18)*20px+10px; y <- (m.z+12)*20px - 8px; width: 104px; height: 16px; font-size: 11px; color: #d6e6ef; text <- m.label; }
-                view := LevelSurface {sensor-shapes <- root.sensor-shapes;scene-lamps <- root.scene-lamps;extensions <- root.world-extensions;gi <- root.indirect-mode;effects <- root.effects;effect-time <- root.effect-time;
+                view := LevelSurface {sensor-shapes <- root.sensor-shapes;show-guides <- root.details-open;scene-lamps <- root.scene-lamps;extensions <- root.world-extensions;gi <- root.indirect-mode;effects <- root.effects;effect-time <- root.effect-time;
                     width:720px;height:480px;full:true;enabled-view <- root.preview && root.panel == 0 && !root.divided;
                     points <- root.points;forest <- root.forest;
                     eye-x <- root.eye-x;
@@ -2136,8 +2182,10 @@ export component Studio inherits Window {
                 }
                 Rectangle { visible <- root.panel != 0 && root.panel!=10 && !root.player; width: 720px; height: 480px; background: #151920;
                     Rectangle { width: 720px; height: 58px; background: #212631; }
-                    Text { x: 21px; y: 16px; text <- root.panel == 9 ? @tr("material-editor") : root.panel == 8 ? @tr("extensions-2") : root.panel == 1 ? (root.play-setup.opened ? @tr("play-config-title") : @tr("project-assets")) : (root.panel == 2 || root.panel == 5) ? @tr("behavior-tree") : root.panel == 3 ? @tr("ecs-diagnostics") : root.panel == 7 ? @tr("render-graph") : @tr("state-machine"); font-size: 19px; font-weight: 720; color: #e4eff3; }
-                    Text { x <- root.panel==1 ? 186px : 142px; y: 20px; width <- root.panel==9 ? 88px : root.panel==1 ? 263px : 298px; max-lines: 1; overflow: elide; text <- root.panel == 1 ? (root.play-setup.opened ? "play.json" : root.file-name) : root.panel == 7 ? @tr("current-thread-total-submissions") : root.panel-actor; font-size: 13px; color: #90c8d2; }
+                    Text { x: 21px; y <- root.panel==1 ? 16px : 6px;
+                        text <- root.panel == 9 ? @tr("material-editor") : root.panel == 8 ? @tr("extensions-2") : root.panel == 1 ? (root.play-setup.opened ? @tr("play-config-title") : @tr("project-assets")) : (root.panel == 2 || root.panel == 5) ? @tr("behavior-tree") : root.panel == 3 ? @tr("ecs-diagnostics") : root.panel == 7 ? @tr("render-graph") : @tr("state-machine"); font-size: 18px; font-weight: 720; color: #e4eff3; }
+                    Text { x <- root.panel==1 ? 186px : 21px; y <- root.panel==1 ? 20px : 32px;
+                        width <- root.panel==1 ? 263px : root.panel==7 ? 467px : 190px; height:20px; max-lines: 1; overflow: elide; text <- root.panel == 1 ? (root.play-setup.opened ? "play.json" : root.file-name) : root.panel == 7 ? @tr("current-thread-total-submissions") : root.panel-actor; font-size: 13px; color: #90c8d2; }
                     open-profiler := Tool {visible <- root.panel==3;x:282px;y:12px;width:122px;title <- @tr("profiler");accent:true;run=>{root.profile-open=true;root.action("close-panel");}}
                     detach-monitor := Tool { visible <- root.panel == 3; x: 413px; y:12px; width:95px;
                         title <- root.detached ? @tr("collapse-2") : @tr("float-monitor"); run => { root.detached=!root.detached; if root.detached {root.action("close-panel");} } }
@@ -2223,18 +2271,24 @@ export component Studio inherits Window {
                         text <- root.graphics-info; }
                     Text { visible <- root.panel == 3; x: 20px; y: 445px; font-size: 12px; text <- root.pool-info; color: #90d9c1; }
                     Rectangle { visible <- root.panel == 4; width: 720px; height: 480px; background: #00000000;
-                        Text { x: 22px; y: 82px; font-size: 14px; color: #aac6d5; text <- @tr("animation-help"); }
+                        Text { x: 22px; y: 82px; font-size: 14px; color: #aac6d5; text <- root.has-motion-graph ? @tr("motion-graph-help") : @tr("animation-help"); }
                         Path { x: 0px; y: 0px; width: 720px; height: 480px; viewbox-width: 720; viewbox-height: 480;
                             commands: "M190 211 H284 M278 206 L284 211 L278 216 M190 230 H284 M196 225 L190 230 L196 235 M360 245 V300 H129 V330 M360 300 V330 M360 300 H590 V330";
                             stroke: #5e8fa1; stroke-width: 2px; fill: #00000000; }
                         motion-import := Tool {x:24px;y:122px;width:161px;visible <- !root.playing;title <- @tr("motion-import");run=>{load-motion-set.open();}}
                         motion-export := Tool {x:193px;y:122px;width:151px;visible <- !root.playing;title <- @tr("motion-export");run=>{save-motion-set.open();}}
                         motion-detach := Tool {x:352px;y:122px;width:129px;visible <- !root.playing;title <- @tr("motion-detach");run=>{root.action("motion-library-detach");}}
-                        idle-clip := Tool { x: 45px; y: 188px; width: 145px; height: 60px; active <- root.pose == "Idle"; title <- (@tr("idle") + "   ") + Model.at(root.clips,0,""); run => {root.send("tune",4,0,0,0);} }
-                        travel-clip := Tool { x: 284px; y: 188px; width: 151px; height: 60px; active <- root.pose == "Travel"; title <- (@tr("move") + "   ") + Model.at(root.clips,1,""); run => {root.send("tune",4,1,0,0);} }
-                        cast-clip := Tool { x: 54px; y: 330px; width: 150px; height: 55px; active <- root.pose == "Cast"; title <- (@tr("cast-2") + "   ") + Model.at(root.clips,2,""); run => {root.send("tune",4,2,0,0);} }
-                        hurt-clip := Tool { x: 285px; y: 330px; width: 150px; height: 55px; active <- root.pose == "Hurt"; title <- (@tr("hit") + "   ") + Model.at(root.clips,3,""); run => {root.send("tune",4,3,0,0);} }
-                        fallen-clip := Tool { x: 515px; y: 330px; width: 150px; height: 55px; active <- root.pose == "Fallen"; title <- (@tr("downed") + "   ") + Model.at(root.clips,4,""); run => {root.send("tune",4,4,0,0);} }
+                        motion-regions := Tool {x:489px;y:122px;width:197px;visible <- !root.playing;title <- @tr("motion-region-window");run=>{root.action("motion-region-open");}}
+                        idle-clip := Tool { x: 45px; y: 188px; width: 145px; height: 60px; active <- root.pose == "Idle"; title <- root.motion-caption(@tr("idle"),"Idle",Model.at(root.clips,0,""));
+                            description <- @tr("motion-state-clip", state:@tr("idle"), clip:Model.at(root.clips,0,"")); run => {root.send("tune",4,0,0,0);} }
+                        travel-clip := Tool { x: 284px; y: 188px; width: 151px; height: 60px; active <- root.pose == "Travel"; title <- root.motion-caption(@tr("move"),"Travel",Model.at(root.clips,1,""));
+                            description <- @tr("motion-state-clip", state:@tr("move"), clip:Model.at(root.clips,1,"")); run => {root.send("tune",4,1,0,0);} }
+                        cast-clip := Tool { x: 54px; y: 330px; width: 150px; height: 55px; active <- root.pose == "Cast"; title <- root.motion-caption(@tr("cast-2"),"Cast",Model.at(root.clips,2,""));
+                            description <- @tr("motion-state-clip", state:@tr("cast-2"), clip:Model.at(root.clips,2,"")); run => {root.send("tune",4,2,0,0);} }
+                        hurt-clip := Tool { x: 285px; y: 330px; width: 150px; height: 55px; active <- root.pose == "Hurt"; title <- root.motion-caption(@tr("hit"),"Hurt",Model.at(root.clips,3,""));
+                            description <- @tr("motion-state-clip", state:@tr("hit"), clip:Model.at(root.clips,3,"")); run => {root.send("tune",4,3,0,0);} }
+                        fallen-clip := Tool { x: 515px; y: 330px; width: 150px; height: 55px; active <- root.pose == "Fallen"; title <- root.motion-caption(@tr("downed"),"Fallen",Model.at(root.clips,4,""));
+                            description <- @tr("motion-state-clip", state:@tr("downed"), clip:Model.at(root.clips,4,"")); run => {root.send("tune",4,4,0,0);} }
                         transitions := Tool { x: 493px; y: 197px; width: 168px; title <- @tr("transition-and-event-settings"); run => {root.send("tune",4,6,0,0);} }
                         Text { x: 38px; y: 421px; width: 654px; height: 30px; color: #8fe9cf; font-size: 14px; text <- root.animation-status; }
                     }
@@ -2437,7 +2491,7 @@ export component Studio inherits Window {
                         aim-x <- lens.ax;aim-y <- lens.ay;aim-z <- lens.az;
                         perspective <- lens.span==0;view-height <- lens.span;camera-fov <- lens.fov;
                         points <- root.points;forest <- root.forest;
-                        sensor-shapes <- root.sensor-shapes;scene-lamps <- root.scene-lamps;
+                        sensor-shapes <- root.sensor-shapes;show-guides <- root.details-open;scene-lamps <- root.scene-lamps;
                         extensions <- root.world-extensions;gi <- root.indirect-mode;effects <- root.effects;effect-time <- root.effect-time;
                         span-x <- root.span-x;span-z <- root.span-z;ground-x <- root.ground-x;ground-z <- root.ground-z;
                         has-terrain <- root.has-terrain;terrain <- root.terrain;
@@ -2456,7 +2510,7 @@ export component Studio inherits Window {
                 game-hud-slot := DynamicContainer {visible <- root.playing && root.project-hud && root.panel==0;
                     width:720px;height:480px;}
                 for tile in root.projections : OrthoPanel {
-                    sensor-shapes <- root.sensor-shapes;
+                    sensor-shapes <- root.sensor-shapes;show-guides <- root.details-open;
                     visible <- root.mosaic;enabled-view <- root.mosaic;
                     current <- root.active-view==tile.slot;plane <- tile;
                     points <- root.points;forest <- root.forest;span-x <- root.span-x;span-z <- root.span-z;
@@ -2729,7 +2783,8 @@ export component Studio inherits Window {
                     run=>{root.modified-only=!root.modified-only;field-list.scroll-to(0px,0px);root.action("filter-fields");}}
                 prev-fields := Tool { visible <- root.properties && root.has-pages; x: 11px; y <- 548px + root.pane-spare; width: 40px; title: "↑"; run => {field-list.scroll-to(0px,0px);root.send("field-page",-1,0,0,0);} }
                 next-fields := Tool { visible <- root.properties && root.has-pages; x: 166px; y <- 548px + root.pane-spare; width: 40px; title: "↓"; run => {field-list.scroll-to(0px,0px);root.send("field-page",1,0,0,0);} }
-                toggle-component := Tool { visible <- root.properties && !root.playing; x <- root.has-pages ? 57px : 11px; y <- 548px + root.pane-spare; width <- root.has-pages ? 103px : 195px; title <- root.attached ? @tr("remove-component") : @tr("add-component"); run => {root.action("toggle-component");} }
+                toggle-component := Tool { visible <- root.properties && !root.playing; x <- root.has-pages ? 57px : 11px; y <- 548px + root.pane-spare; width <- root.has-pages ? 103px : 195px; title <- root.has-pages ? (root.attached ? @tr("remove") : @tr("add")) : root.attached ? @tr("remove-component") : @tr("add-component");
+                    description <- root.attached ? @tr("remove-component") : @tr("add-component"); run => {root.action("toggle-component");} }
                 left := Tool { visible <- !root.properties && !root.show-transform; x: 11px; y: 411px; width: 47px; title: "X −"; run => {root.send("move",-1,0,0,0);} }
                 right := Tool { visible <- !root.properties && !root.show-transform; x: 61px; y: 411px; width: 47px; title: "X +"; run => {root.send("move",1,0,0,0);} }
                 upward := Tool { visible <- !root.properties && !root.show-transform; x: 111px; y: 411px; width: 47px; title: "Z −"; run => {root.send("move",0,-1,0,0);} }

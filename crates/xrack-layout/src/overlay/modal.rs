@@ -245,7 +245,10 @@ fn scrollable_dialog_parts(node: &Node) -> Option<(&Node, &Node)> {
         return None;
     };
     if node.kind != ItemKind::Dialog
-        || !matches!(body.kind, ItemKind::ScrollView | ItemKind::Flickable)
+        || !matches!(
+            body.kind.behavior(),
+            xrack_runtime::ControlBehavior::Viewport
+        )
         || !matches!(
             actions.kind,
             ItemKind::DialogButton | ItemKind::DialogButtonBox

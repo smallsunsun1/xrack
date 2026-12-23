@@ -210,6 +210,12 @@ export component RowItem inherits Rectangle {
 
 export component FieldRow inherits Rectangle {
     in property <InspectorField> entry;
+    private property <string> caption <- root.entry.component-name!="Animator" ? root.entry.label :
+        root.entry.key=="idle" ? @tr("idle") : root.entry.key=="travel" ? @tr("move") :
+        root.entry.key=="cast" ? @tr("cast-2") : root.entry.key=="hurt" ? @tr("hit") :
+        root.entry.key=="fallen" ? @tr("downed") : root.entry.key=="blend_ticks" ? @tr("motion-blend-frames") :
+        root.entry.key=="stride_ticks" ? @tr("motion-step-interval") :
+        root.entry.key=="cue_tick" ? @tr("motion-cue-frame") : root.entry.label;
     in property <bool> running;
     in property <bool> spacious;
     in property <bool> multiple;
@@ -227,19 +233,19 @@ export component FieldRow inherits Rectangle {
     Text {visible <- root.spacious || !root.can-reset;x:1px;
         width <- root.spacious ? root.span - 29px : 64px; height <- root.spacious ? 23px : 36px;
         max-lines:1;overflow <- elide;vertical-alignment:center;font-size <- root.spacious ? 14px : 12px;font-weight:570;
-        color <- root.entry.modified ? #ffc987 : #ceddeb;text <- root.entry.label;
+        color <- root.entry.modified ? #ffc987 : #ceddeb;text <- root.caption;
         Tooltip {text <- root.entry.component-name+"."+root.entry.key;delay:340;}
     }
     field-reset := Tool {visible <- root.can-reset; x <- root.spacious ? root.span - 26px : 0px;
         width <- root.spacious ? 26px : 65px; height <- root.spacious ? 23px : 34px;
-        description <- root.multiple ? @tr("reset-each-default",field:root.entry.label) :
-            root.entry.prefab=="" ? @tr("field-rust-default",field:root.entry.label,value:root.entry.inherited) :
-            @tr("field-prefab-default",field:root.entry.label,prefab:root.entry.prefab,value:root.entry.inherited);
-        title <- root.spacious ? "↺" : root.entry.label + " ↺";active:true;run=>{root.revert-value.emit();}}
+        description <- root.multiple ? @tr("reset-each-default",field:root.caption) :
+            root.entry.prefab=="" ? @tr("field-rust-default",field:root.caption,value:root.entry.inherited) :
+            @tr("field-prefab-default",field:root.caption,prefab:root.entry.prefab,value:root.entry.inherited);
+        title <- root.spacious ? "↺" : root.caption + " ↺";active:true;run=>{root.revert-value.emit();}}
     field-less := Tool {visible <- root.entry.number && !root.entry.locked;x <- root.start;y <- root.line;width:32px;
-        title:"−";description <- @tr("decrease-field",field:root.entry.label);run=>{root.adjust.emit(-1);}}
+        title:"−";description <- @tr("decrease-field",field:root.caption);run=>{root.adjust.emit(-1);}}
     field-more := Tool {visible <- root.entry.number && !root.entry.locked;x <- root.span - 32px;y <- root.line;width:32px;
-        title:"+";description <- @tr("increase-field",field:root.entry.label);run=>{root.adjust.emit(1);}}
+        title:"+";description <- @tr("increase-field",field:root.caption);run=>{root.adjust.emit(1);}}
     field-switch := Tool {visible <- root.entry.toggle && !root.entry.locked; x <- root.start; y <- root.line;
         width <- root.entry.choice!="" ? root.room - 36px : root.room;
         title <- root.entry.mixed ? @tr("multiple-values") : root.entry.choice!="" ? root.entry.choice + "  ›" : root.entry.value=="true" ? @tr("on") : @tr("off");
@@ -248,10 +254,10 @@ export component FieldRow inherits Rectangle {
         max-lines:1;overflow <- elide;vertical-alignment:center;font-size:13px;color:#aec4d8;
         text <- root.entry.mixed ? @tr("multiple-values") : root.entry.value;}
     field-picker := Tool {visible <- !root.running && !root.entry.locked && root.entry.choice!="";x <- root.span - 31px;y <- root.line;
-        width:31px;title:"⌕";description <- @tr("search-field",field:root.entry.label);run=>{root.browse.emit();}}
+        width:31px;title:"⌕";description <- @tr("search-field",field:root.caption);run=>{root.browse.emit();}}
     value-input := LineEdit { visible <- !root.entry.toggle && !root.entry.locked;
         x <- root.start + (root.entry.number ? 37px : 0px);y <- root.line;width <- root.room - (root.entry.number ? 74px : 0px);height:34px;
-        font-size:14px;enabled <- !root.running; accessible-name <- root.entry.label; text <-> root.draft;
+        font-size:14px;enabled <- !root.running; accessible-name <- root.caption; text <-> root.draft;
         placeholder-text <- root.entry.mixed ? @tr("multiple-values") : "";
         editing-finished(value,acceptable) => {
             if acceptable && (root.entry.mixed ? value!="" : value!=root.entry.value) {

@@ -130,9 +130,7 @@ impl MobileAccessibility {
             Action::Decrement if range_kind(kind) => {
                 EmbeddedAccessAction::Range(RangeAction::Decrease)
             }
-            Action::Increment | Action::Decrement
-                if matches!(kind, ItemKind::SpinBox | ItemKind::DoubleSpinBox) =>
-            {
+            Action::Increment | Action::Decrement if xrack_runtime::is_spin_box(kind) => {
                 let step = if request.action == Action::Increment {
                     SpinAction::Increase
                 } else {
@@ -140,7 +138,7 @@ impl MobileAccessibility {
                 };
                 EmbeddedAccessAction::Control(ControlAction::Spin(step))
             }
-            Action::Increment | Action::Decrement if kind == ItemKind::PageIndicator => {
+            Action::Increment | Action::Decrement if kind.is_indexed_selector() => {
                 let Some(index) =
                     xrack_runtime::page_indicator_step(node, request.action == Action::Increment)
                 else {
@@ -189,11 +187,7 @@ fn supports_route(action: Action, route: Option<Route>, scene: &Node) -> bool {
         Action::Click => kind != ItemKind::ComboBox && kind != ItemKind::DelayButton,
         Action::SetValue => accessibility::supports_text_value(node) || range_kind(kind),
         Action::Increment | Action::Decrement => {
-            range_kind(kind)
-                || matches!(
-                    kind,
-                    ItemKind::SpinBox | ItemKind::DoubleSpinBox | ItemKind::PageIndicator
-                )
+            range_kind(kind) || kind.is_indexed_selector() || xrack_runtime::is_spin_box(kind)
         }
         Action::ScrollUp
         | Action::ScrollDown

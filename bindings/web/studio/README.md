@@ -40,6 +40,19 @@ NODE_PATH="$PWD/.tools/web-tests/node_modules" \
   node tests/web/studio.cjs "$work/site" "$work/screens"
 ```
 
+To check actor storage across an actual browser reload, copy the game and replace its gate with the [stateful test component](../../../examples/game-editor/samples/stateful.xr).
+
+```sh
+cp -R "$work/Field.xrgame" "$work/State.xrgame"
+cp examples/game-editor/samples/stateful.xr "$work/State.xrgame/scripts/gate.xr"
+"$studio" preflight --target web --project "$work/State.xrgame" --ticks 260 \
+  --web-sdk "$PWD" --export "$work/state-site"
+NODE_PATH="$PWD/.tools/web-tests/node_modules" \
+  node tests/web/studio.cjs "$work/state-site" "$work/state-screens" --stateful
+```
+
+The additional assertions compare public and private actor values against the fixed clock, check angle wrapping and output clamping, and ensure the inspector input stays outside the mutable state snapshot.
+
 ## What runs in the browser
 
 - The Rust player shares [fixed-step simulation](../../../crates/xrack-game-editor/src/simulation/mod.rs), ECS, character controllers, the scene audio mixer and [viewport and input code](../../../crates/xrack-game-editor/player/display.rs) with native builds.

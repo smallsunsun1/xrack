@@ -418,12 +418,10 @@ struct Reply {
     #[serde(skip_serializing_if = "Option::is_none")]
     simulation: Option<SimulationSnapshot>,
     table_tab_enabled: bool,
-    tree_navigation_enabled: bool,
     control_navigation_enabled: bool,
     menu_open: bool,
     cursor: Option<&'static str>,
     ime_area: Option<[f32; 3]>,
-    split_navigation_enabled: bool,
     delay_keyboard_enabled: bool,
     #[serde(skip_serializing_if = "is_false")]
     gamepad_enabled: bool,
@@ -1754,7 +1752,6 @@ impl Host {
                 window: windows.selection(),
                 size: (!png.is_empty()).then(|| scene.logical_size()),
                 table_tab_enabled: scene.table_tab_enabled(),
-                tree_navigation_enabled: scene.tree_navigation_enabled(),
                 control_navigation_enabled: scene.control_navigation_enabled(),
                 menu_open: scene.menu_open(),
                 cursor: Some(cursor_name(scene.cursor_shape())),
@@ -1763,7 +1760,6 @@ impl Host {
                 camera_framed: scene.is_viewport_framed(),
                 camera_overridden: scene.has_viewport_camera_override(),
                 scene_measurement: windows.measurement(),
-                split_navigation_enabled: scene.split_navigation_enabled(),
                 delay_keyboard_enabled: scene.delay_keyboard_enabled(),
                 viewport_statistics: renderer.viewport_statistics().map(viewport_statistics_json),
                 ..Reply::default()
@@ -2855,24 +2851,18 @@ impl Host {
                     "redo" => return self.interact(|scene| scene.replay_edit(true)),
                     "tab" => return self.interact(|scene| scene.table_tab(select)),
                     "up" => {
-                        return self.interact(|scene| {
-                            scene.navigate_tree_or_split(NavigationKey::Up, select)
-                        });
+                        return self.interact(|scene| scene.navigate(NavigationKey::Up, select));
                     }
                     "down" => {
-                        return self.interact(|scene| {
-                            scene.navigate_tree_or_split(NavigationKey::Down, select)
-                        });
+                        return self.interact(|scene| scene.navigate(NavigationKey::Down, select));
                     }
                     "page_up" => {
-                        return self.interact(|scene| {
-                            scene.navigate_tree_or_split(NavigationKey::PageUp, select)
-                        });
+                        return self
+                            .interact(|scene| scene.navigate(NavigationKey::PageUp, select));
                     }
                     "page_down" => {
-                        return self.interact(|scene| {
-                            scene.navigate_tree_or_split(NavigationKey::PageDown, select)
-                        });
+                        return self
+                            .interact(|scene| scene.navigate(NavigationKey::PageDown, select));
                     }
                     "insert" => EditAction::Insert(&text),
                     "backspace" => EditAction::Backspace,

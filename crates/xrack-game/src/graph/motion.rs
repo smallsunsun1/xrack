@@ -79,7 +79,11 @@ impl MotionSet {
     }
     pub fn encode(&self) -> io::Result<Vec<u8>> {
         self.compile()?;
-        Ok(serde_json::to_vec_pretty(self)?)
+        let bytes = serde_json::to_vec_pretty(self)?;
+        if bytes.len() > 512 * 1024 {
+            return Err(invalid("Motion library exceeds 512 KiB"));
+        }
+        Ok(bytes)
     }
     /// Retain authoring IDs, edge priority, clip names and layout when
     /// exporting a flat graph. Smaller regions can be extracted afterwards.
@@ -178,6 +182,47 @@ impl MotionSet {
         *self = next;
         Ok(())
     }
+    /// Export this region and its descendants. Cross-region transitions
+    /// belong to the parent and stay in the owning document.
+    pub fn branch(&self, name: &str) -> io::Result<Self> {
+        self.compile()?;
+        let mut regions = BTreeMap::new();
+        let mut todo = vec![name.to_owned()];
+        while let Some(key) = todo.pop() {
+            let source = self
+                .regions
+                .get(&key)
+                .ok_or_else(|| invalid("Unknown motion region"))?;
+            todo.extend(source.children.iter().cloned());
+            regions.insert(key, source.clone());
+        }
+        let result = Self {
+            version: 1,
+            key: name.into(),
+            root: name.into(),
+            regions,
+        };
+        result.compile()?;
+        Ok(result)
+    }
+    /// Replace a named subtree without changing references to its root.
+    /// External transitions to individual states still require stable IDs.
+    pub fn replace_branch(&mut self, name: &str, replacement: &Self) -> io::Result<()> {
+        let old = self.branch(name)?;
+        replacement.compile()?;
+        let mut next = self.clone();
+        next.regions.retain(|key, _| !old.regions.contains_key(key));
+        for (key, region) in &replacement.regions {
+            let target = if *key == replacement.root { name } else { key };
+            if next.regions.insert(target.into(), region.clone()).is_some() {
+                return Err(invalid(format!("Motion region name conflict: {target}")));
+            }
+        }
+        next.compile()?;
+        *self = next;
+        Ok(())
+    }
+
     pub fn replace_region(&mut self, name: &str, region: Region) -> io::Result<()> {
         if !self.regions.contains_key(name) {
             return Err(invalid("Unknown motion region"));
@@ -283,4 +328,35 @@ impl MotionSet {
         graph.validate(Domain::Motion).map_err(invalid)?;
         Ok(MotionGraph { graph })
     }
+}
+
+#[test]
+fn branches_export_and_replace_without_dangling_parent_transitions() -> io::Result<()> {
+    let mut lib = MotionSet::from_graph(
+        "Creature".into(),
+        &Graph::from_animator(&Default::default()),
+    )?;
+    lib.group("main", "travel", 1, &[1, 2])?;
+    lib.group("main", "combat", 3, &[3, 4, 5])?;
+    let mut copy = MotionSet::decode(&lib.branch("travel")?.encode()?)?;
+    assert_eq!(copy.regions.len(), 1);
+    copy.regions.get_mut("travel").unwrap().states[1].clip = "Run".into();
+    copy.group("travel", "fast", 2, &[2])?;
+    lib.replace_branch("travel", &copy)?;
+    assert_eq!(lib.branch("travel")?, copy);
+    let old = lib.clone();
+    let unrelated = lib.branch("combat")?;
+    assert!(lib.replace_branch("travel", &unrelated).is_err());
+    let mut conflict = copy.clone();
+    conflict.group("travel", "combat", 1, &[1])?;
+    assert!(lib.replace_branch("travel", &conflict).is_err());
+    let mut removed = copy;
+    removed.regions.remove("fast");
+    let root = removed.regions.get_mut("travel").unwrap();
+    root.children.clear();
+    root.links.clear();
+    removed.compile()?;
+    assert!(lib.replace_branch("travel", &removed).is_err());
+    assert_eq!(lib, old);
+    Ok(())
 }

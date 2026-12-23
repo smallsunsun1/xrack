@@ -526,7 +526,7 @@ fn calendar_arrows_start_at_the_disabled_selection_and_skip_excluded_days() {
             (NavigationKey::Left, date(1)),
             (NavigationKey::Right, date(6)),
         ] {
-            let action = input.calendar_key(&window, &layout, key).unwrap();
+            let action = input.focused_item_key(&window, &layout, key).unwrap();
             assert_eq!(action.path, [0]);
             assert_eq!(
                 action.action,
@@ -5256,26 +5256,26 @@ fn page_indicator_keeps_logical_marker_identity_in_a_bounded_window() {
         (count - 1) as u64
     );
     assert_ne!(updated.marker_at(markers[1].center), Some(1));
-    assert!(input.page_marker_release(&indicator, &layout).is_none());
+    assert!(input.control_part_release(&indicator, &layout).is_none());
 
     indicator
         .properties
         .insert("orientation", Orientation::Vertical.into());
     assert!(
         input
-            .page_indicator_key(&indicator, &layout, NavigationKey::Left)
+            .focused_item_key(&indicator, &layout, NavigationKey::Left)
             .is_none()
     );
     assert_eq!(
         input
-            .page_indicator_key(&indicator, &layout, NavigationKey::Up)
+            .focused_item_key(&indicator, &layout, NavigationKey::Up)
             .unwrap()
             .action,
         ControlAction::Select((count - 2) as usize)
     );
     assert!(
         input
-            .page_indicator_key(&indicator, &layout, NavigationKey::Down)
+            .focused_item_key(&indicator, &layout, NavigationKey::Down)
             .is_none()
     );
     boolean(&mut indicator, "interactive", false);

@@ -189,13 +189,27 @@ impl WorldMap {
         registry: &Registry,
     ) -> io::Result<Vec<(u32, u32)>> {
         let originals = self.subtree_ids(prototype)?;
+        let (draft, pairs) = self.prepare_hierarchy(&originals, at, registry)?;
+        *self = draft;
+        Ok(pairs)
+    }
+
+    fn prepare_hierarchy(
+        &self,
+        originals: &[u32],
+        at: [u32; 2],
+        registry: &Registry,
+    ) -> io::Result<(Self, Vec<(u32, u32)>)> {
+        let Some(&prototype) = originals.first() else {
+            return Err(io::Error::other("Empty hierarchy"));
+        };
         let points: std::collections::BTreeMap<_, _> =
             self.objects.iter().map(|p| (p.id, p)).collect();
         let initial = points[&prototype].at;
         let mut draft = self.clone();
         let mut mapping = std::collections::BTreeMap::new();
-        let mut pairs = vec![];
-        for &source in &originals {
+        let mut pairs = Vec::with_capacity(originals.len());
+        for &source in originals {
             let p = points[&source];
             let shift = |i: usize| {
                 u32::try_from(i64::from(p.at[i]) + i64::from(at[i]) - i64::from(initial[i]))
@@ -249,8 +263,7 @@ impl WorldMap {
         }
         draft.sync_anchors()?;
         draft.validate_references(registry)?;
-        *self = draft;
-        Ok(pairs)
+        Ok((draft, pairs))
     }
 }
 
@@ -271,7 +284,7 @@ impl SpawnPool {
         if keys.len() + world.query::<Spawned>().count() > self.capacity {
             return Err(io::Error::other("Spawn pool capacity reached"));
         }
-        for key in keys {
+        for &key in &keys {
             if layer
                 .entity(key)
                 .is_none_or(|e| !world.contains(e) || world.has::<Spawned>(e))
@@ -281,15 +294,23 @@ impl SpawnPool {
                 ));
             }
         }
-        let mut draft = map.clone();
-        let mapping = draft.copy_hierarchy(prototype, at, registry)?;
+        let (draft, mapping) = map.prepare_hierarchy(&keys, at, registry)?;
         let mut next = ObjectLayer {
             ids: layer.ids.clone(),
         };
         let mut created = Vec::with_capacity(mapping.len());
         let points = &draft.objects[map.objects.len()..];
+        let reused = self.free.len().min(mapping.len());
         for (&(source, key), point) in mapping.iter().zip(points) {
-            let entity = world.spawn((point.clone(), Spawned { prototype: source }));
+            let placement = if let Some(mut recycled) = self.free.pop() {
+                recycled.kind.clone_from(&point.kind);
+                recycled.id = key;
+                recycled.at = point.at;
+                recycled
+            } else {
+                point.clone()
+            };
+            let entity = world.spawn((placement, Spawned { prototype: source }));
             next.ids.insert(key, entity);
             created.push((key, entity));
         }
@@ -309,11 +330,18 @@ impl SpawnPool {
             initialize(world, &next, &draft, &created)
         })();
         if let Err(e) = result {
-            for &(_, entity) in created.iter().rev() {
+            for (index, &(_, entity)) in created.iter().enumerate().rev() {
+                if index < reused {
+                    let placement = world
+                        .remove::<Placement>(entity)
+                        .unwrap_or_else(|| points[index].clone());
+                    self.free.push(placement);
+                }
                 world.despawn(entity);
             }
             return Err(e);
         }
+        self.reused = self.reused.saturating_add(reused as u64);
         *map = draft;
         *layer = next;
         for &(key, entity) in &created {
@@ -361,7 +389,8 @@ impl SpawnPool {
             rows.push((key, entity, spawn.prototype));
         }
         draft.validate_references(registry)?;
-        for other in world.entities().filter(|&e| !rows.iter().any(|r| r.1 == e)) {
+        let entities = rows.iter().map(|r| r.1).collect::<BTreeSet<_>>();
+        for other in world.entities().filter(|e| !entities.contains(e)) {
             for (name, fields) in registry
                 .capture_checked(world, other)
                 .map_err(io::Error::other)?
@@ -479,5 +508,39 @@ fn hierarchy_transactions_remap_links_and_rollback_late_failures() -> io::Result
     pool.retire_hierarchy(&mut world, &mut layer, &mut map, &registry, root)?;
     assert!(!world.contains(root_e) && !world.contains(part_e));
     assert_eq!(world.entities().count(), before);
+    assert_eq!((pool.cached(), pool.reused()), (2, 0));
+    let retired = map.clone();
+    let failed = pool.spawn_hierarchy(
+        &mut world,
+        &mut layer,
+        &mut map,
+        &registry,
+        a,
+        [1600, 500],
+        |_, _, _, _| Err(io::Error::other("Injected initialization failure")),
+    );
+    assert!(failed.is_err());
+    assert_eq!(map, retired);
+    assert_eq!(world.entities().count(), before);
+    assert_eq!((pool.cached(), pool.reused()), (2, 0));
+    let again = pool.spawn_hierarchy(
+        &mut world,
+        &mut layer,
+        &mut map,
+        &registry,
+        a,
+        [1800, 500],
+        |_, _, _, _| Ok(()),
+    )?;
+    assert_eq!((pool.cached(), pool.reused()), (0, 2));
+    assert_ne!(again[0].0, root);
+    assert_ne!(again[1].0, part);
+    assert!(!world.contains(root_e) && !world.contains(part_e));
+    assert_eq!(world.get::<Placement>(again[1].1).unwrap().at, [1810, 500]);
+    assert_eq!(
+        world.get::<Link>(again[0].1).unwrap().target.id(),
+        Some(again[1].0)
+    );
+    assert_eq!(world.parent(again[1].1), Some(again[0].1));
     Ok(())
 }

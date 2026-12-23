@@ -1,0 +1,41 @@
+{
+  "version": 1,
+  "key": "Hero",
+  "root": "main",
+  "regions": {
+    "main": {
+      "entry": 1,
+      "children": ["movement", "reaction"],
+      "states": [
+        {"id": 3, "pose": "cast", "clip": "Cast", "repeat": false, "position": [506, 52]}
+      ],
+      "links": [
+        {"from": "movement", "to": 3, "guard": {"on": "cast"}, "blend": 4},
+        {"from": "movement", "to": "reaction", "guard": {"on": "hurt"}, "blend": 2},
+        {"from": "movement", "to": 5, "blend": 3},
+        {"from": 3, "to": 4, "blend": 2},
+        {"from": 3, "to": 5, "blend": 3},
+        {"from": 3, "to": "movement", "guard": {"after": 20}, "blend": 3},
+        {"from": "reaction", "to": 1, "blend": 6},
+        {"from": "reaction", "to": 2, "blend": 4},
+        {"from": "reaction", "to": 3, "blend": 3}
+      ]
+    },
+    "movement": {
+      "entry": 1,
+      "states": [
+        {"id": 1, "pose": "idle", "clip": "Idle", "repeat": true, "position": [24, 52]},
+        {"id": 2, "pose": "travel", "clip": "Travel", "repeat": true, "position": [260, 52]}
+      ],
+      "links": [{"from": 1, "to": 2, "blend": 5}, {"from": 2, "to": 1, "blend": 5}]
+    },
+    "reaction": {
+      "entry": 4,
+      "states": [
+        {"id": 4, "pose": "hurt", "clip": "Hurt", "repeat": false, "position": [260, 224]},
+        {"id": 5, "pose": "fallen", "clip": "Fallen", "repeat": false, "position": [506, 224]}
+      ],
+      "links": [{"from": 4, "to": 5, "blend": 2}, {"from": 5, "to": 4, "blend": 2}]
+    }
+  }
+}

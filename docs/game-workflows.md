@@ -85,7 +85,7 @@ JSON
 
 Destination paths must be distinct portable relative names. The transaction rejects overwrites, path traversal, symlinks and stale catalog writes. Move authored levels before producing streamed archives.
 
-New projects and saved imports record source fingerprints. For an existing project with all inputs present, run `asset-paths --project "$game" --index`. After an external move, inspect `asset-paths --project "$game"`. Each missing row lists matching candidates. Only unique matches appear in `suggested`. Save the reviewed array as a plan, then use the [asset move commands](game-sessions.md#move-inputs-and-share-asset-packs). Rebuilding the index requires the original inputs, so index before moving files.
+New projects and saved imports record source fingerprints. For an existing project with all inputs present, run `asset-paths --project "$game" --index`. Use `--references` to include a `scene_references` table keyed by asset and scene ID. These counts include typed fields, implicit model bindings and unplaced prefab parts. They remain available while a source is missing. After an external move, inspect `asset-paths --project "$game"`. Each missing row lists matching candidates. Only unique matches appear in `suggested`. Save the reviewed array as a plan, then use the [asset move commands](game-sessions.md#move-inputs-and-share-asset-packs). Rebuilding the index requires the original inputs, so index before moving files.
 
 ### Import an animated model
 
@@ -103,7 +103,11 @@ The project stores the converted mesh. Keep the authoring source and repeat the 
 
 ## Reuse an animation state machine
 
-Select an actor and open **Animation**. **Save library** writes a new `.xrmotion` asset. **Link library** installs it for the selection and refreshes existing users of its key in that scene. **Make local** detaches the selected graphs and preserves their resolved values. Refreshing a library preserves per-state clip, pose, loop and position overrides. Undo the transaction to restore every affected actor.
+In the Field Kit arena, select object 1 and open **Animation**. Use **Link library** to choose [hero.xrmotion](../examples/game-editor/samples/hero.xrmotion). The sample binds the five clips on `prism.gltf` and groups movement and reaction states separately. Try **Animation regions** to inspect each group.
+
+**Save library** writes a new `.xrmotion` asset. **Link library** installs it for the selection and refreshes existing users of its key in that scene. **Make local** detaches the selected graphs and preserves their resolved values. Refreshing a library preserves per-state clip, pose, loop and position overrides. Undo the transaction to restore every affected actor.
+
+Open **Animation regions** with Play stopped. Pick a parent on the left and select its direct states in the middle. The first selected state becomes the entry. Name the group and choose **Create region**. A new local library starts with the selected actor's current graph if it has no link. **Save region** exports only the highlighted branch. **Replace region** checks a saved branch before applying it to the library and its linked actors in the current scene. A star beside a clip marks an override on the selected actor. The animation panel shows resolved clips and opens the matching node when that pose has exactly one state. Keep stable state IDs wherever the parent targets individual states. Imports leave a conflicting document untouched. **Undo** restores the prior region and affected actors together.
 
 ```json
 {
@@ -114,7 +118,7 @@ Select an actor and open **Animation**. **Save library** writes a new `.xrmotion
     "main": {
       "entry": 1,
       "children": ["movement"],
-      "states": [{"id": 3, "pose": "cast", "clip": "Attack", "repeat": false, "position": [500, 60]}],
+      "states": [{"id": 3, "pose": "cast", "clip": "Cast", "repeat": false, "position": [500, 60]}],
       "links": [
         {"from": "movement", "to": 3, "guard": {"on":"cast"}, "blend": 4},
         {"from": 3, "to": "movement", "guard": {"after":20}, "blend": 3}
@@ -124,7 +128,7 @@ Select an actor and open **Animation**. **Save library** writes a new `.xrmotion
       "entry": 1,
       "states": [
         {"id": 1, "pose": "idle", "clip": "Idle", "repeat": true, "position": [20, 60]},
-        {"id": 2, "pose": "travel", "clip": "Walk", "repeat": true, "position": [260, 60]}
+        {"id": 2, "pose": "travel", "clip": "Travel", "repeat": true, "position": [260, 60]}
       ],
       "links": [{"from":1,"to":2},{"from":2,"to":1}]
     }
@@ -132,7 +136,11 @@ Select an actor and open **Animation**. **Save library** writes a new `.xrmotion
 }
 ```
 
-A transition to a region enters its entry state. A transition from a region applies to each of its descendant states. Child links take priority over parent links. The same state may receive transitions from several regions, but each region can have only one parent. Keep IDs unique within the library and maintain them across versions. Compilation validates the flattened graph, including its 64-state and 64-link budgets. Rust tools can use [MotionSet](../crates/xrack-game/src/graph/motion.rs) to group states and replace regions. Runtime animation sampling, marker delivery, saves and debugging use the regular MotionGraph.
+A transition to a region enters its entry state. A transition from a region applies to each of its descendant states. Child links take priority over parent links. The same state may receive transitions from several regions, but each region can have only one parent. Keep IDs unique within the library and maintain them across versions. Compilation validates the flattened graph, including its 64-state and 64-link budgets. Rust tools can use [MotionSet](../crates/xrack-game/src/graph/motion.rs) to group states, extract a self-contained branch with `branch(name)` and graft it into another library with `replace_branch(name, replacement)`. Runtime animation sampling, marker delivery, saves and debugging use the regular MotionGraph.
+
+The import checks every linked clip on the receiving model, including retargeted clips. If the source no longer has an overridden state or would orphan a cue or blend, Studio keeps the existing graph. Detach the affected actor before changing its transitions independently.
+
+When a scene has linked actors, release preflight starts both the source and the installed copy. It checks state cursors, crossfades, layers, transitions, footstep events, cues and sampled skeletal transforms on each of the first 120 requested ticks. These checks use the asset-space pose before procedural constraints. Inspect the `motion` counts in the level's `replay` entry. A sprite-only actor contributes poses and events but no joint samples.
 
 ## Preview selected fields on a network
 
@@ -156,6 +164,18 @@ tool="$(bazel info bazel-bin)/examples/game-editor/lift_plugin"
 ```
 
 [Mesh workshop](../examples/game-editor/lift_plugin.rs) adds a binary STL importer and a **Bearing** slider, checks exports and keeps the existing selection command. The [SDK](../crates/xrack-game-editor/src/plugin_api.rs) defines the typed process protocol. Only a launcher-supplied executable can register these capabilities. It has the permissions of the current user. Import and export checks stage their results. Inspector edits and selection commands use ordinary undo history. Cancel a running asset conversion before saving. Use `--editor-plugin` for a selection-only process.
+
+Select an actor with **Appearance**, open **Details** and search for **Bearing** in the 3D viewport. The guide follows the selected scalar. Closing the window hides it immediately. Extensions can request heading, radius or height guides. They are non-pickable and absent from the standalone player. Studio draws them locally without calling an external process for every frame.
+
+Use the same executable on a build host or during script debugging.
+
+```sh
+"$studio" preflight --project "$game" --target content --ticks 60 --extension "$tool"
+"$studio" debug-actor --project "$game" --scene 2 --actor 3 --ticks 60 \
+  --extension "$tool" --output "$work/gate-debug.jsonl"
+```
+
+Release extensions receive each installed scene's object and component counts. An error prevents publication. A trace analyzer receives the selected actor's event names, ticks, requested watch values and emitted pose, tilt and movement. It receives neither local variables nor script text. Its response can annotate an observed tick, but cannot change the session. The example reports the largest change of heading when at least two pose samples are available. To see a changing heading, use the [stateful actor fixture](../examples/game-editor/samples/stateful.xr) in a disposable copy of the project. The standard JSONL trace is unchanged. An analyzer accepts up to 4,096 observations in a 1 MiB request. The reply may contain up to 128 single-line notes of at most 512 bytes each.
 
 ## Publish
 

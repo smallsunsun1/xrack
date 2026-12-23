@@ -554,7 +554,7 @@ impl<'a> Generator<'a> {
             }
             let allowed = self.row_editable(cell, &projection)?;
             let kind = cell.require_item_kind()?;
-            let editable = if matches!(kind, ItemKind::SpinBox | ItemKind::DoubleSpinBox) {
+            let editable = if xrack_runtime::is_spin_box(kind) {
                 self.row_binding_or(cell, "editable", quote!(true), &projection)?
             } else {
                 quote!(true)

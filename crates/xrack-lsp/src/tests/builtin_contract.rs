@@ -17,7 +17,7 @@ fn probes() -> impl Iterator<Item = (ItemKind, String, &'static str)> {
         let extra=match kind {
             ItemKind::StackView=>"a := StackPage {}",
             ItemKind::ComboBox|ItemKind::Tumbler|ItemKind::PathView=>r#"model: ["only"];"#,
-            ItemKind::PageIndicator=>"count: 3;",
+            kind if kind.is_indexed_selector()=>"count: 3;",
             ItemKind::SecondaryWindow=>"Child {}",
             _=>"",
         };
@@ -500,5 +500,117 @@ fn callback_alias_candidates_match_the_target_context() {
             available,
             "{marker} {name}"
         );
+    }
+}
+
+#[test]
+fn indexed_selectors_have_the_shared_storage_and_event_contract() {
+    use xrack_syntax::{
+        ast::Type,
+        item_schema::{Access, Capability},
+    };
+    let mut selectors = Vec::new();
+    for kind in ItemKind::language_items().filter(|k| k.is_indexed_selector()) {
+        selectors.push(kind);
+        let schema = kind.declaration();
+        assert!(schema.has(Capability::Focusable), "{kind}");
+        for (key, ty, access) in [
+            ("interactive", Type::Bool, Access::Binding),
+            ("count", Type::Int, Access::Binding),
+            ("current-index", Type::Int, Access::TwoWay),
+        ] {
+            let property = schema
+                .property(key)
+                .unwrap_or_else(|| panic!("{kind}.{key}"));
+            assert_eq!(
+                (property.ty(), property.access),
+                (ty, access),
+                "{kind}.{key}"
+            );
+        }
+        let event = schema.event("changed").unwrap();
+        assert!(
+            matches!(
+                event.parameters,
+                xrack_syntax::item_schema::EventParameters::Fixed([Type::Int])
+            ),
+            "{kind}"
+        );
+        assert_eq!(event.optional_tail, 0, "{kind}");
+        assert!(event.result.is_none(), "{kind}");
+    }
+    assert!(selectors.contains(&ItemKind::PageIndicator));
+}
+
+#[test]
+fn every_language_item_declares_a_consistent_behavior() {
+    use xrack_syntax::{
+        ast::Type,
+        item_schema::{Capability as Cap, ControlBehavior as B, ControlState as State},
+    };
+    for kind in ItemKind::language_items() {
+        let schema = kind.declaration();
+        let behavior = schema.behavior;
+        assert_ne!(behavior, B::Internal, "{kind}");
+        assert_eq!(
+            behavior == B::Delegate,
+            kind.delegate_base().is_some(),
+            "{kind}"
+        );
+        for (capability, expected) in [
+            (Cap::Clock, behavior == B::Clock),
+            (Cap::Clickable, behavior == B::PushButton),
+            (
+                Cap::TextEditing,
+                behavior.is_text_input() || behavior == B::ComboBox,
+            ),
+            (Cap::WheelChoice, behavior == B::WheelSelection),
+            (Cap::Table, behavior == B::TableSelection),
+            (
+                Cap::RowSelection,
+                matches!(behavior, B::ListSelection | B::TreeView),
+            ),
+            (
+                Cap::KeyedView,
+                matches!(behavior, B::ListSelection | B::TableSelection),
+            ),
+            (
+                Cap::IndexedView,
+                matches!(behavior, B::ListSelection | B::TableSelection | B::TreeView),
+            ),
+            (Cap::Window, behavior == B::Window),
+        ] {
+            assert_eq!(schema.has(capability), expected, "{kind} {capability:?}");
+        }
+        let field = |name: &str, ty: Type| {
+            let property = schema
+                .property(name)
+                .unwrap_or_else(|| panic!("missing {kind}.{name}"));
+            assert_eq!(property.ty(), ty, "{kind}.{name}");
+        };
+        match behavior.state() {
+            State::None => {}
+            State::Fixed(name, ty) => field(name, ty),
+            State::Checkable => field("checked", Type::Bool),
+            State::CheckBox => {
+                field("checked", Type::Bool);
+                field("check-state", Type::CheckState);
+            }
+            State::Selection => field("current-index", Type::Int),
+            State::ActionGroup => field("current-value", Type::String),
+            State::ScrollPosition => field("position", Type::Float),
+            State::Interval => {
+                field("lower-value", Type::Float);
+                field("upper-value", Type::Float);
+            }
+            State::Calendar => {
+                field("date", Type::Date);
+                field("display-month", Type::Date);
+            }
+            State::Picker(name, ty) => {
+                field("open", Type::Bool);
+                field(name, ty);
+            }
+        }
     }
 }

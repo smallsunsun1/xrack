@@ -1,0 +1,17 @@
+load("@rules_python//python:defs.bzl", "py_binary", "py_test")
+
+py_binary(
+    name = "xrack_dev",
+    srcs = ["scaffold.py", "target_graph.py", "xrack_dev.py"],
+    imports = ["."],
+    main = "xrack_dev.py",
+    visibility = ["//visibility:public"],
+)
+
+py_test(
+    name = "dev_test",
+    size = "small",
+    srcs = ["dev_test.py", "scaffold.py", "target_graph.py", "xrack_dev.py"],
+    imports = ["."],
+    main = "dev_test.py",
+)

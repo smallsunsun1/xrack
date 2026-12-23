@@ -319,7 +319,7 @@ fn verify_reselection<C: Component>(
     assert_eq!(counters(ui.component())?, (1, 2, 0));
     assert_eq!(reading_offset(&ui)?, 0.0);
     assert!(ui.scroll("reading", scroll));
-    ui.group_key(NavigationKey::Home);
+    ui.navigate(NavigationKey::Home);
     assert_eq!(counters(ui.component())?, (1, 2, 0));
     assert_eq!(reading_offset(&ui)?, 235.0);
     assert!(ui.activate(ActivationKey::Enter));

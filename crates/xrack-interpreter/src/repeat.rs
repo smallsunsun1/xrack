@@ -1122,17 +1122,7 @@ pub(crate) fn list_key(row: &RecordValue, field: &[String]) -> i64 {
 
 impl Element {
     pub(crate) fn is_list_view(&self) -> bool {
-        matches!(
-            self.visual,
-            Visual::Builtin(
-                ItemKind::ListView
-                    | ItemKind::GridView
-                    | ItemKind::StandardListView
-                    | ItemKind::TableView
-                    | ItemKind::StandardTableView
-                    | ItemKind::TreeView
-            )
-        )
+        matches!(self.visual, Visual::Builtin(kind) if kind.declaration().has(xrack_syntax::item_schema::Capability::IndexedView))
     }
 
     pub(crate) fn empty_state(&self) -> Option<&Element> {

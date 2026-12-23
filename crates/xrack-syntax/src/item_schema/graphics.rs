@@ -2,7 +2,7 @@
 use super::*;
 
 builtin_item!(
-    ANIMATED_IMAGE,
+    ANIMATED_IMAGE => AnimatedImage,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY],
     [],
     properties {
@@ -32,7 +32,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    AREA_2D,
+    AREA_2D => Scene,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM],
     [],
     properties {
@@ -56,7 +56,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    CAMERA_2D,
+    CAMERA_2D => Scene,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY],
     [Camera2D],
     properties {
@@ -72,7 +72,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    CUSTOM_ITEM,
+    CUSTOM_ITEM => CustomItem,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY],
     [],
     properties {
@@ -103,7 +103,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    CUSTOM_RENDER,
+    CUSTOM_RENDER => CustomDrawing,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY],
     [],
     properties {
@@ -119,7 +119,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    DRAG_AREA,
+    DRAG_AREA => DragDrop,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY],
     [],
     properties {
@@ -138,7 +138,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    DROP_AREA,
+    DROP_AREA => DragDrop,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY],
     [],
     properties {
@@ -160,7 +160,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    FRAME_ANIMATION,
+    FRAME_ANIMATION => Clock,
     [],
     [Clock],
     properties {
@@ -173,7 +173,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    GAME_CLOCK,
+    GAME_CLOCK => Clock,
     [],
     [Clock],
     properties {
@@ -190,7 +190,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    HOVER_HANDLER,
+    HOVER_HANDLER => Gesture,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY],
     [],
     properties {
@@ -209,7 +209,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    IMAGE,
+    IMAGE => Display,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY],
     [],
     properties {
@@ -231,7 +231,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    MEDIA_PLAYER,
+    MEDIA_PLAYER => Media,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY],
     [Media],
     properties {
@@ -273,7 +273,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    PATH,
+    PATH => Display,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY],
     [],
     properties {
@@ -297,7 +297,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    RECTANGLE,
+    RECTANGLE => Display,
     [CANVAS, ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, SURFACE, ITEM, ACCESSIBILITY, BORDER_CORNERS, BORDER, CONTROL_PART],
     [],
     properties {}
@@ -307,7 +307,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    SCALE_ROTATE_GESTURE_HANDLER,
+    SCALE_ROTATE_GESTURE_HANDLER => Gesture,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY],
     [],
     properties {
@@ -327,7 +327,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    SOUND_EFFECT,
+    SOUND_EFFECT => Media,
     [],
     [Sound],
     properties {
@@ -365,7 +365,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    SPRITE_2D,
+    SPRITE_2D => Display,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY],
     [],
     properties {
@@ -391,7 +391,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    TILE_MAP_2D,
+    TILE_MAP_2D => Display,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY],
     [],
     properties {
@@ -414,7 +414,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    TIMER,
+    TIMER => Clock,
     [],
     [Clock],
     properties {
@@ -429,7 +429,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    TOUCH_AREA,
+    TOUCH_AREA => Pointer,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY],
     [],
     properties {
@@ -460,7 +460,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    WHEEL_HANDLER,
+    WHEEL_HANDLER => WheelHandler,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY],
     [],
     properties {

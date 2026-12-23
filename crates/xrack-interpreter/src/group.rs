@@ -17,7 +17,7 @@ pub(crate) struct Members {
 
 impl Element {
     pub(crate) fn is_exclusive_push_option(&self) -> bool {
-        matches!(self.visual, Visual::Builtin(kind) if matches!(kind, ItemKind::Button | ItemKind::ToolButton | ItemKind::RoundButton))
+        matches!(self.visual, Visual::Builtin(kind) if kind.is_push_button())
             && self
                 .button_group
                 .as_ref()
@@ -1014,36 +1014,29 @@ impl Instance {
         Ok(String::new())
     }
 
-    pub(crate) fn select_page_indicator(
+    pub(crate) fn select_index(
         &self,
         element: &Element,
         index: usize,
         input: xrack_runtime::InputRoute<'_>,
     ) -> Result<bool> {
-        let selected = xrack_runtime::try_prepare_index_selection(
+        xrack_runtime::try_apply_index_selection(
+            input,
             index,
             || {
                 Ok(self.element_allows_routed_input(element, input)?
                     && self.table_flag(element, "interactive", false)?)
             },
-            |index| {
-                Ok(
-                    matches!(self.binding_value(element, "count")?, Some(Value::Int(count)) if index < count),
-                )
+            || match self.binding_value(element, "count")? {
+                Some(Value::Int(count)) => Ok(count),
+                _ => Ok(0),
             },
             || self.current_index(element),
-        )?;
-        let Some(index) = selected else {
-            return Ok(false);
-        };
-        if !input.is_current() {
-            return Ok(false);
-        }
-        let value = Value::Int(index);
-        if !self.set_control_value(element, "current-index", value.clone())? {
-            return Ok(false);
-        }
-        self.handler(element, "changed", &[value])?;
-        Ok(true)
+            |next| self.set_control_value(element, "current-index", Value::Int(next)),
+            |next| {
+                self.handler(element, "changed", &[Value::Int(next)])
+                    .map(|_| ())
+            },
+        )
     }
 }

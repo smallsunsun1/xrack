@@ -18,7 +18,15 @@ fn optimized_mlir_matches_filecheck_cases() {
         .expect("LLVM FileCheck executable");
     let cases = env::var("XRACK_FILECHECK_CASES").unwrap();
     assert!(!cases.is_empty());
+    let selected = std::env::var("XRACK_PASS_CASE").ok();
+    let mut matched = false;
     for location in cases.split_whitespace() {
+        if let Some(name) = &selected
+            && Path::new(location).file_name() != Some(name.as_ref())
+        {
+            continue;
+        }
+        matched = true;
         let path = runfiles.rlocation(location).expect("FileCheck input");
         let source = fs::read_to_string(&path).unwrap();
         let module = if path.extension().and_then(|ext| ext.to_str()) == Some("xr") {
@@ -40,8 +48,12 @@ fn optimized_mlir_matches_filecheck_cases() {
         let optimized = module
             .optimize()
             .unwrap_or_else(|error| panic!("{location}: {error}"));
+        optimized
+            .verify()
+            .unwrap_or_else(|error| panic!("{location}: {error}"));
         check(&checker, &path, "CHECK", &optimized.to_mlir());
     }
+    assert!(matched, "No MLIR FileCheck fixture named {selected:?}");
 }
 
 fn check(checker: &Path, path: &Path, prefix: &str, ir: &str) {

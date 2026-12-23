@@ -2,7 +2,7 @@
 use super::*;
 
 builtin_item!(
-    CHECK_BOX,
+    CHECK_BOX => CheckBox,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, FONT, TOGGLE],
     [Focusable],
     properties {
@@ -16,7 +16,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    CHECK_DELEGATE,
+    CHECK_DELEGATE => Delegate,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, FONT, TOGGLE],
     [Focusable],
     properties {
@@ -31,7 +31,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    COMBO_BOX,
+    COMBO_BOX => ComboBox,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, FONT, EDGE_PADDING, SELECTION, TEXT_EDITOR],
     [Focusable, ComboPopup, TextEditing],
     properties {
@@ -69,7 +69,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    COMBO_CONTENT,
+    COMBO_CONTENT => Part,
     [CANVAS, ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, SURFACE, ITEM, ACCESSIBILITY, BORDER_CORNERS, BORDER, CONTROL_PART],
     [],
     properties {}
@@ -77,7 +77,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    COMBO_INDICATOR,
+    COMBO_INDICATOR => Part,
     [CANVAS, ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, SURFACE, ITEM, ACCESSIBILITY, BORDER_CORNERS, BORDER, CONTROL_PART],
     [],
     properties {}
@@ -85,7 +85,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    COMBO_OPTION,
+    COMBO_OPTION => Part,
     [PART_GEOMETRY, BORDER],
     [],
     properties {
@@ -97,7 +97,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    COMBO_POPUP,
+    COMBO_POPUP => ComboPopup,
     [BORDER],
     [],
     properties {
@@ -116,7 +116,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    DIAL,
+    DIAL => Dial,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, RANGE],
     [Focusable],
     properties {
@@ -132,7 +132,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    DOUBLE_SPIN_BOX,
+    DOUBLE_SPIN_BOX => DoubleSpinBox,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, FONT, SPIN],
     [Focusable],
     properties {
@@ -149,7 +149,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    LINE_EDIT,
+    LINE_EDIT => TextEntry,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, BORDER_CORNERS, BORDER, FONT, EDGE_PADDING, SELECTION, TEXT_EDITOR, TEXT_INPUT],
     [Focusable, TextEditing],
     properties {
@@ -173,7 +173,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    PATH_VIEW,
+    PATH_VIEW => WheelSelection,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, FONT, WHEEL],
     [Focusable, WheelChoice],
     properties {
@@ -189,7 +189,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    PATH_VIEW_OPTION,
+    PATH_VIEW_OPTION => Part,
     [PART_GEOMETRY, BORDER],
     [],
     properties {
@@ -201,7 +201,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    RADIO_BUTTON,
+    RADIO_BUTTON => RadioButton,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, FONT],
     [Focusable],
     properties {
@@ -216,7 +216,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    RADIO_DELEGATE,
+    RADIO_DELEGATE => Delegate,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, FONT],
     [Focusable],
     properties {
@@ -232,7 +232,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    RADIO_GROUP,
+    RADIO_GROUP => RadioGroup,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, LAYOUT, FONT, GROUP_SELECTION],
     [Focusable],
     properties {
@@ -245,7 +245,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    RANGE_LOWER_HANDLE,
+    RANGE_LOWER_HANDLE => Part,
     [CANVAS, ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, SURFACE, ITEM, ACCESSIBILITY, BORDER_CORNERS, BORDER, CONTROL_PART],
     [],
     properties {}
@@ -253,7 +253,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    RANGE_SLIDER,
+    RANGE_SLIDER => RangeSlider,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY],
     [],
     properties {
@@ -279,7 +279,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    RANGE_UPPER_HANDLE,
+    RANGE_UPPER_HANDLE => Part,
     [CANVAS, ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, SURFACE, ITEM, ACCESSIBILITY, BORDER_CORNERS, BORDER, CONTROL_PART],
     [],
     properties {}
@@ -287,7 +287,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    SEARCH_FIELD,
+    SEARCH_FIELD => SearchField,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, BORDER_CORNERS, BORDER, FONT, EDGE_PADDING, SELECTION, TEXT_INPUT],
     [Focusable, TextEditing],
     properties {
@@ -316,7 +316,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    SELECTION_END_HANDLE,
+    SELECTION_END_HANDLE => Part,
     [CANVAS, ANCHORS, TRANSFORM, GEOMETRY, GRID_CELL, SURFACE, ITEM, ACCESSIBILITY, BORDER_CORNERS, BORDER, CONTROL_PART],
     [],
     properties {
@@ -332,7 +332,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    SELECTION_START_HANDLE,
+    SELECTION_START_HANDLE => Part,
     [CANVAS, ANCHORS, TRANSFORM, GEOMETRY, GRID_CELL, SURFACE, ITEM, ACCESSIBILITY, BORDER_CORNERS, BORDER, CONTROL_PART],
     [],
     properties {
@@ -348,7 +348,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    SLIDER,
+    SLIDER => Slider,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, RANGE],
     [Focusable],
     properties {
@@ -364,7 +364,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    SLIDER_HANDLE,
+    SLIDER_HANDLE => Part,
     [CANVAS, ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, SURFACE, ITEM, ACCESSIBILITY, BORDER_CORNERS, BORDER, CONTROL_PART],
     [],
     properties {}
@@ -372,7 +372,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    SPIN_BOX,
+    SPIN_BOX => SpinBox,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, FONT, SPIN],
     [Focusable],
     properties {
@@ -387,7 +387,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    SPIN_DOWN_INDICATOR,
+    SPIN_DOWN_INDICATOR => Part,
     [CANVAS, ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, SURFACE, ITEM, ACCESSIBILITY, BORDER_CORNERS, BORDER, CONTROL_PART],
     [],
     properties {}
@@ -395,7 +395,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    SPIN_UP_INDICATOR,
+    SPIN_UP_INDICATOR => Part,
     [CANVAS, ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, SURFACE, ITEM, ACCESSIBILITY, BORDER_CORNERS, BORDER, CONTROL_PART],
     [],
     properties {}
@@ -403,7 +403,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    SWITCH,
+    SWITCH => Switch,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, FONT, TOGGLE],
     [Focusable],
     properties {}
@@ -413,7 +413,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    SWITCH_DELEGATE,
+    SWITCH_DELEGATE => Delegate,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, FONT, TOGGLE],
     [Focusable],
     properties {
@@ -425,7 +425,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    SWITCH_THUMB,
+    SWITCH_THUMB => Part,
     [CANVAS, ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, SURFACE, ITEM, ACCESSIBILITY, BORDER_CORNERS, BORDER, CONTROL_PART],
     [],
     properties {}
@@ -433,7 +433,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    TEXT_AREA,
+    TEXT_AREA => MultilineEntry,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, BORDER_CORNERS, BORDER, FONT, EDGE_PADDING, SELECTION, TEXT_EDITOR, TEXT_INPUT, WRAP],
     [Focusable, TextEditing],
     properties {}
@@ -444,7 +444,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    TEXT_EDIT,
+    TEXT_EDIT => MultilineEntry,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, BORDER_CORNERS, BORDER, FONT, EDGE_PADDING, SELECTION, TEXT_EDITOR, TEXT_INPUT, WRAP],
     [Focusable, TextEditing],
     properties {}
@@ -455,7 +455,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    TEXT_INPUT,
+    TEXT_INPUT => TextEntry,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, BORDER_CORNERS, BORDER, FONT, EDGE_PADDING, SELECTION, TEXT_EDITOR, TEXT_INPUT],
     [Focusable, TextEditing],
     properties {
@@ -479,7 +479,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    TOGGLE_INDICATOR,
+    TOGGLE_INDICATOR => Part,
     [CANVAS, ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, SURFACE, ITEM, ACCESSIBILITY, BORDER_CORNERS, BORDER, CONTROL_PART],
     [],
     properties {}
@@ -487,7 +487,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    TUMBLER,
+    TUMBLER => WheelSelection,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, FONT, WHEEL],
     [Focusable, WheelChoice],
     properties {}
@@ -498,7 +498,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    TUMBLER_OPTION,
+    TUMBLER_OPTION => Part,
     [PART_GEOMETRY, BORDER],
     [],
     properties {

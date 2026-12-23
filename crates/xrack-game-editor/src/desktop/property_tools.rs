@@ -24,6 +24,7 @@ struct FieldWidget<'a> {
     path: &'a str,
     title: &'a str,
     control: PropertyControl,
+    guide: Option<crate::plugin_api::Guide>,
 }
 fn widgets(plugin: &dyn EditorPlugin) -> impl Iterator<Item = FieldWidget<'_>> {
     use crate::plugin_api::Widget;
@@ -35,11 +36,13 @@ fn widgets(plugin: &dyn EditorPlugin) -> impl Iterator<Item = FieldWidget<'_>> {
             path: p.path,
             title: p.title,
             control: p.control,
+            guide: None,
         })
         .chain(plugin.external_inspectors().iter().map(|p| FieldWidget {
             component: &p.component,
             path: &p.path,
             title: &p.title,
+            guide: p.guide,
             control: match p.widget {
                 Widget::Slider { min, max, step } => PropertyControl::Slider { min, max, step },
                 Widget::Meter { min, max } => PropertyControl::Meter { min, max },
@@ -56,6 +59,18 @@ pub(super) fn validate(plugins: &[Box<dyn EditorPlugin>], reg: &Registry) -> io:
             .ok_or_else(|| invalid("Extension properties must be registered fields"))?;
         if e.title.trim().is_empty() || !seen.insert((e.component, e.path)) {
             return Err(invalid("Empty or duplicate property editor title"));
+        }
+        if let Some(guide) = e.guide {
+            use crate::plugin_api::Guide;
+            let scale = match guide {
+                Guide::Heading { length } => length,
+                Guide::Radius { units } | Guide::Height { units } => units,
+            };
+            if field.kind != FieldKind::Number || !(0.000_001..=10_000.).contains(&scale) {
+                return Err(invalid(
+                    "Viewport guides require a numeric field and a positive finite scale",
+                ));
+            }
         }
         match e.control {
             PropertyControl::Slider { min, max, step }
@@ -122,6 +137,102 @@ fn widget(p: &Property) -> PropertyControl {
     PropertyControl::Text
 }
 impl Editor {
+    /// Render one inspected value. The Details window has already selected
+    /// the correct authored or live field and checked its access policy.
+    pub(super) fn detail_guides(
+        &self,
+        ui: &Studio,
+        markers: &[super::Marker],
+        rows: &mut Vec<crate::studio_ui::ShapeView>,
+    ) {
+        use crate::plugin_api::Guide;
+        use xrack_runtime::{Color, Point3D, Quaternion3D, Vector3D};
+        if !ui.get_details_open() || ui.get_details_mixed() || !ui.get_details_active() {
+            return;
+        }
+        let Some((id, name, path)) = self.details_window.selection.as_ref() else {
+            return;
+        };
+        let Some(guide) = self
+            .plugins
+            .iter()
+            .flat_map(|p| widgets(p.as_ref()))
+            .find(|w| w.component == name && w.path == path)
+            .and_then(|w| w.guide)
+        else {
+            return;
+        };
+        let Some(marker) = markers.iter().find(|m| m.actor_key == i64::from(*id)) else {
+            return;
+        };
+        let Ok(value) = ui.get_details_value().parse::<f64>() else {
+            return;
+        };
+        if !value.is_finite() {
+            return;
+        }
+        let mut draw = |mesh: &str, offset: Vector3D, orientation, extent: Vector3D, alpha| {
+            rows.push(crate::studio_ui::ShapeView {
+                guide: true,
+                mesh: mesh.to_owned(),
+                position: Point3D::new(
+                    marker.x + marker.ox + offset.x,
+                    marker.oy + offset.y,
+                    marker.z + marker.oz + offset.z,
+                ),
+                orientation,
+                extent,
+                tint: Color(0xffbf55ff),
+                alpha,
+            });
+        };
+        match guide {
+            Guide::Heading { length } => {
+                let rotation = Quaternion3D::from_euler(Vector3D::new(0., value % 360., 0.));
+                let at = |distance| rotation.rotate(Vector3D::new(0., 0., distance));
+                let width = (length * 0.025).clamp(0.01, 0.25);
+                draw(
+                    "primitive:box",
+                    at(length * 0.5),
+                    rotation,
+                    Vector3D::new(width, width, length),
+                    0.9,
+                );
+                let tip = width * 1.75;
+                draw(
+                    "primitive:sphere",
+                    at(length),
+                    rotation,
+                    Vector3D::new(tip, tip, tip),
+                    1.,
+                );
+            }
+            Guide::Radius { units } => {
+                let r = value * units;
+                if (0.000_001..=10_000.).contains(&r) {
+                    draw(
+                        "primitive:sphere",
+                        Vector3D::new(0., 0., 0.),
+                        Quaternion3D::IDENTITY,
+                        Vector3D::new(r, r, r),
+                        0.22,
+                    );
+                }
+            }
+            Guide::Height { units } => {
+                let h = value * units;
+                if (0.000_001..=10_000.).contains(&h.abs()) {
+                    draw(
+                        "primitive:box",
+                        Vector3D::new(0., h * 0.5, 0.),
+                        Quaternion3D::IDENTITY,
+                        Vector3D::new(0.08, h.abs(), 0.08),
+                        0.9,
+                    );
+                }
+            }
+        }
+    }
     pub(super) fn show_details_window(&mut self, ui: &mut Studio) {
         if !ui.get_details_open() {
             return;
@@ -341,6 +452,10 @@ impl Editor {
         if action == "details-open" {
             ui.set_details_open(true);
             return Ok("Object properties");
+        }
+        if action == "details-close" {
+            ui.set_details_open(false);
+            return Ok("");
         }
         if !ui.get_details_open() {
             return Err(invalid("Properties window closed"));

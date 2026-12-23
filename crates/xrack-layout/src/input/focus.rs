@@ -309,8 +309,10 @@ impl Interaction {
             .filter(|target| {
                 target.node_in(scene).is_some_and(|node| {
                     !node.text_read_only()
-                        && (matches!(node.kind, ItemKind::TextInput | ItemKind::LineEdit)
-                            || combo_editable(node))
+                        && (matches!(
+                            node.kind.behavior(),
+                            xrack_runtime::ControlBehavior::TextEntry
+                        ) || combo_editable(node))
                 })
             })
             .collect()

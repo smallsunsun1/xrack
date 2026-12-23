@@ -23,6 +23,7 @@ impl Editor {
                 .join("  ")
         }));
         self.show_details_window(ui);
+        self.draw_motion_regions(ui);
         self.draw_tools(ui);
         let hit = self.show_breakpoint(ui);
         let simulation_only = simulation_only && !hit;
@@ -1083,17 +1084,21 @@ impl Editor {
                 Default::default()
             };
         }
-        if self.preview && self.colliders {
-            match super::tuning::collision::volumes::overlay(map, self.session.as_ref()) {
-                Ok(shapes) => ui.set_sensor_shapes(shapes),
-                Err(e) => {
-                    ui.set_sensor_shapes(vec![]);
-                    ui.set_failed(true);
-                    ui.set_notice(e.to_string());
+        let mut shapes = Vec::new();
+        if self.preview {
+            if self.colliders {
+                match super::tuning::collision::volumes::overlay(map, self.session.as_ref()) {
+                    Ok(overlay) => shapes = overlay,
+                    Err(e) => {
+                        ui.set_failed(true);
+                        ui.set_notice(e.to_string());
+                    }
                 }
             }
-        } else if !simulation_only {
-            ui.set_sensor_shapes(vec![]);
+            self.detail_guides(ui, &markers, &mut shapes);
+        }
+        if ui.get_sensor_shapes() != shapes {
+            ui.set_sensor_shapes(shapes);
         }
         if !self.preview && self.colliders {
             match super::tuning::collision::preview::overlay(

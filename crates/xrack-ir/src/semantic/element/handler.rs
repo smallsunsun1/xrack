@@ -160,7 +160,7 @@ impl<'a> MemberContext<'a, '_> {
                 && named_binding(members, "checkable").is_some()
                 && matches!(h.name.as_str(), "clicked" | "toggled"))
             && !row_link_event
-            && !(root && scrolled)
+            && !(root && (scrolled || builtins::indexed_selector(kind)))
             && !(root
                 && matches!(
                     kind,
@@ -170,7 +170,6 @@ impl<'a> MemberContext<'a, '_> {
                         | "SwipeView"
                         | "SwipeDelegate"
                         | "TabBar"
-                        | "PageIndicator"
                         | "Calendar"
                         | "MonthGrid"
                         | "TimePicker"

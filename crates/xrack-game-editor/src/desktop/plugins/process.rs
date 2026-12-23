@@ -60,6 +60,35 @@ impl ProcessPlugin {
         tool.extension = Some(info);
         Ok(tool)
     }
+    pub fn analyze(
+        &self,
+        data: &crate::plugin_api::ActorSamples,
+    ) -> io::Result<Vec<crate::plugin_api::TraceNote>> {
+        use crate::plugin_api::Diagnostics;
+        if !self.extension.as_ref().is_some_and(|e| e.analyze_trace) {
+            return Err(invalid("This extension does not declare a trace analyzer"));
+        }
+        if data.version != VERSION || data.samples.len() > 4096 || data.fields.len() > 3 {
+            return Err(invalid(
+                "Incompatible actor trace. Use at most 4096 samples and three watches",
+            ));
+        }
+        let reply: Diagnostics =
+            self.exchange(Some("--xrack-analyze"), &serde_json::to_vec(data)?)?;
+        let ticks = data.samples.iter().map(|s| s.tick).collect::<BTreeSet<_>>();
+        if reply.version != VERSION
+            || reply.notes.len() > 128
+            || reply.notes.iter().any(|n| {
+                !ticks.contains(&n.tick)
+                    || n.message.trim().is_empty()
+                    || n.message.len() > 512
+                    || n.message.chars().any(char::is_control)
+            })
+        {
+            return Err(invalid("Invalid extension trace diagnostics"));
+        }
+        Ok(reply.notes)
+    }
     fn run_process(&self, request: &Request) -> io::Result<Reply> {
         self.exchange(None, &serde_json::to_vec(request)?)
     }

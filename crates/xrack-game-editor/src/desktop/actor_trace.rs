@@ -34,6 +34,8 @@ pub struct TraceReport {
     pub last_tick: u64,
     pub samples: usize,
     pub stopped_at: Option<usize>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<crate::plugin_api::TraceNote>,
 }
 pub fn trace_actor(
     root: &Path,
@@ -41,6 +43,17 @@ pub fn trace_actor(
     options: ActorTrace<'_>,
     output: &Path,
 ) -> io::Result<TraceReport> {
+    trace_actor_with_extension(root, profile, options, output, None)
+}
+
+pub fn trace_actor_with_extension(
+    root: &Path,
+    profile: GameProfile,
+    options: ActorTrace<'_>,
+    output: &Path,
+    extension: Option<&super::ProcessPlugin>,
+) -> io::Result<TraceReport> {
+    use crate::plugin_api::{ActorSamples, Observation, VERSION};
     if output.symlink_metadata().is_ok()
         || options.ticks > 7200
         || options.watches.len() > 3
@@ -139,7 +152,9 @@ pub fn trace_actor(
         last_tick: 0,
         samples: 0,
         stopped_at: None,
+        notes: vec![],
     };
+    let mut observations = Vec::new();
     {
         let mut writer = io::BufWriter::new(&mut pending);
         for n in 0..=options.ticks {
@@ -156,6 +171,22 @@ pub fn trace_actor(
                         "output":sample.trace.output,"hit_step":sample.hit});
                     serde_json::to_writer(&mut writer, &row)?;
                     writeln!(writer)?;
+                    if extension.is_some() {
+                        if observations.len() >= 4096 {
+                            return Err(invalid(
+                                "Use a shorter trace for extension analysis (4096 samples)",
+                            ));
+                        }
+                        let emitted = sample.trace.output;
+                        observations.push(Observation {
+                            tick: sample.tick,
+                            event: sample.trace.entry.as_deref().unwrap_or("tick").to_owned(),
+                            watched: sample.watches.clone(),
+                            drive: emitted.drive,
+                            pose: emitted.pose,
+                            tilt: emitted.tilt,
+                        });
+                    }
                     report.samples += 1;
                 }
             }
@@ -171,6 +202,15 @@ pub fn trace_actor(
     }
     if report.samples == 0 {
         return Err(invalid("No actor observations in this interval"));
+    }
+    if let Some(plugin) = extension {
+        report.notes = plugin.analyze(&ActorSamples {
+            version: VERSION,
+            scene: report.scene.clone(),
+            actor: id,
+            fields: options.watches.to_vec(),
+            samples: observations,
+        })?;
     }
     pending.as_file().sync_all()?;
     pending.persist_noclobber(output).map_err(|e| e.error)?;

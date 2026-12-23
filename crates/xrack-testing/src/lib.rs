@@ -4,12 +4,11 @@
 //! Both generated Rust components and interpreter instances implement `Component`.
 use std::time::{Duration, Instant};
 pub use xrack_layout::{
-    ActivationKey, EditAction, Point, Rect, Size, TableEditCommit, TextMeasurer,
+    ActivationKey, EditAction, NavigationKey, Point, Rect, Size, TableEditCommit, TextMeasurer,
 };
 use xrack_layout::{
     ChoiceKey, EditSource, FocusObservers, Interaction, LayoutNode, MenuKey, MenuPanel,
-    MenuShortcut, NavigationKey, PreparedFrame, ScrollBarUpdate, WindowSession,
-    prepare_scene_with_input,
+    MenuShortcut, PreparedFrame, ScrollBarUpdate, WindowSession, prepare_scene_with_input,
 };
 use xrack_runtime::ItemKind;
 pub use xrack_runtime::{ApplicationState, RowKey, WindowGeometry};
@@ -482,14 +481,7 @@ impl<C: Component, T: TextMeasurer> UiDriver<C, T> {
     }
 
     fn apply_scroll_bar(&mut self, update: ScrollBarUpdate) -> bool {
-        let moved = match update {
-            ScrollBarUpdate::Unchanged => false,
-            ScrollBarUpdate::ViewportMoved => true,
-            ScrollBarUpdate::Range(input) => {
-                self.component
-                    .adjust_range_at(self.frame.scene(), &input.path, input.action)
-            }
-        };
+        let moved = update.apply(&mut self.component, self.frame.scene());
         if moved {
             self.refresh();
         }
@@ -775,6 +767,17 @@ impl<C: Component, T: TextMeasurer> UiDriver<C, T> {
         }
         self.input
             .pointer_press_in_scene(self.frame.scene(), self.frame.layout());
+        // Resolve a hit on a control part before consuming the pressed target.
+        if let Some(part) = self
+            .input
+            .control_part_release(self.frame.scene(), self.frame.layout())
+            && part.path == path
+        {
+            self.component
+                .control_at(self.frame.scene(), path, part.action);
+            self.refresh();
+            return Ok(());
+        }
         let target = self.input.pointer_release_target();
         let wanted = self.frame.scene().at_path(path).and_then(Node::element_id);
         if let Some(target) = target.filter(|target| target.path == path) {
@@ -958,20 +961,43 @@ impl<C: Component, T: TextMeasurer> UiDriver<C, T> {
         self.refresh();
     }
 
-    pub fn group_key(&mut self, key: NavigationKey) -> bool {
+    /// Send a complete key press, including the release of any range adjustment.
+    pub fn navigate(&mut self, key: NavigationKey) -> bool {
+        self.navigate_with(key, xrack_runtime::KeyModifiers::default())
+    }
+
+    pub fn navigate_with(
+        &mut self,
+        key: NavigationKey,
+        modifiers: xrack_runtime::KeyModifiers,
+    ) -> bool {
         let _focus = self.focus_requests.enter();
         let _scroll = self.scroll_requests.enter();
-        let Some(action) = self
-            .input
-            .group_key(self.frame.scene(), self.frame.layout(), key)
-        else {
+        let Some(action) = self.input.navigate(
+            self.frame.scene(),
+            self.frame.layout(),
+            key,
+            modifiers,
+            true,
+        ) else {
             return false;
         };
-        let changed = self
-            .component
-            .control_at(self.frame.scene(), &action.path, action.action);
+        let range = matches!(action, xrack_layout::NavigationAction::Range(_));
+        action.apply(&mut self.component, self.frame.scene());
         self.refresh();
-        changed
+        if range
+            && let Some(release) = self.input.navigate(
+                self.frame.scene(),
+                self.frame.layout(),
+                key,
+                modifiers,
+                false,
+            )
+        {
+            release.apply(&mut self.component, self.frame.scene());
+            self.refresh();
+        }
+        true
     }
 
     pub fn back(&mut self) -> bool {

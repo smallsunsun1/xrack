@@ -98,6 +98,26 @@ impl PhysicsWorld3D {
     /// Opt into simultaneous capsule sweeps against one start-of-step
     /// snapshot. Dynamic interactions and per-hit callbacks stay sequential.
     pub fn step_with(&self, executor: Option<super::CharacterExecutor>) -> bool {
+        self.step_dispatch(
+            executor
+                .as_ref()
+                .map(|exec| exec as super::character::Dispatch<'_>),
+        )
+    }
+
+    /// The dispatcher may borrow per-world settings for this step. All
+    /// owned jobs must be returned in order before the call completes.
+    pub fn step_with_character_jobs(
+        &self,
+        dispatch: impl Fn(
+            Vec<super::CharacterJob>,
+            fn(&mut super::CharacterJob),
+        ) -> Vec<super::CharacterJob>,
+    ) -> bool {
+        self.step_dispatch(Some(&dispatch))
+    }
+
+    fn step_dispatch(&self, executor: Option<super::character::Dispatch<'_>>) -> bool {
         self.update(|simulation| {
             simulation.clock.last_tick = None;
             simulation.clock.fraction = 0.0;
@@ -293,7 +313,7 @@ impl Simulation {
         ))
     }
 
-    fn step_batch(&mut self, steps: u32, executor: Option<super::CharacterExecutor>) {
+    fn step_batch(&mut self, steps: u32, executor: Option<super::character::Dispatch<'_>>) {
         self.triggers.begin_batch();
         self.contact_events.begin_batch(&mut self.transitions);
         self.broken_joints.clear();

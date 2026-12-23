@@ -1042,8 +1042,10 @@ pub(crate) fn reveals_focus(node: &Node, item: &LayoutNode) -> bool {
 }
 
 fn can_reveal_focus(node: &Node) -> bool {
-    matches!(node.kind, ItemKind::ScrollView | ItemKind::Flickable)
-        && node.boolean("auto-reveal-focus", node.kind == ItemKind::ScrollView)
+    matches!(
+        node.kind.behavior(),
+        xrack_runtime::ControlBehavior::Viewport
+    ) && node.boolean("auto-reveal-focus", node.kind == ItemKind::ScrollView)
 }
 
 pub(crate) fn plan_keyboard_avoidance(
@@ -1216,7 +1218,10 @@ fn plan_scroll(
         if !item.visible || focus && !item.enabled || parent.is_control_part() {
             return None;
         }
-        let content_viewport = matches!(parent.kind, ItemKind::ScrollView | ItemKind::Flickable);
+        let content_viewport = matches!(
+            parent.kind.behavior(),
+            xrack_runtime::ControlBehavior::Viewport
+        );
         if if focus {
             reveals_focus(parent, item)
         } else {

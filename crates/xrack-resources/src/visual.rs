@@ -2,8 +2,9 @@
 use std::{borrow::Cow, path::Path};
 use xrack_mlir::OperationKind;
 use xrack_mlir::{OperationRef, ValueRef, scene_children};
-use xrack_runtime::{ItemKind, MediaCommand, is_text_input, is_toggle};
+use xrack_runtime::{ItemKind, MediaCommand, is_text_input};
 use xrack_syntax::ast::Type;
+use xrack_syntax::item_schema::{ControlBehavior as B, ControlState};
 
 /// The declaration file used for media paths in source modules.
 pub fn asset_declaration_file<'a>(op: OperationRef<'a>, entry: &'a str) -> &'a str {
@@ -161,11 +162,8 @@ pub fn indexed_visual_bindings(
 }
 
 pub fn picker_value(kind: ItemKind) -> Option<(&'static str, Type)> {
-    match kind {
-        ItemKind::TimePickerPopup => Some(("time", Type::Time)),
-        ItemKind::DatePickerPopup => Some(("date", Type::Date)),
-        ItemKind::ColorPickerPopup => Some(("color", Type::Color)),
-        ItemKind::FontPickerPopup => Some(("font", Type::Font)),
+    match kind.behavior().state() {
+        ControlState::Picker(name, ty) => Some((name, ty)),
         _ => None,
     }
 }
@@ -177,7 +175,9 @@ pub fn text_item(element: OperationRef<'_>) -> bool {
 }
 
 pub fn combo_editor(element: OperationRef<'_>) -> bool {
-    element.require_item_kind() == Ok(ItemKind::ComboBox)
+    element
+        .item_kind()
+        .is_some_and(|kind| kind.behavior() == B::ComboBox)
         && (element
             .children_of(OperationKind::Bind)
             .any(|binding| matches!(binding.attr("name"), Ok("editable" | "edit-text")))
@@ -192,7 +192,9 @@ pub fn default_combo_edit_text(element: OperationRef<'_>) -> bool {
 }
 
 pub fn check_state_control(element: OperationRef<'_>) -> bool {
-    element.require_item_kind() == Ok(ItemKind::CheckBox)
+    element
+        .item_kind()
+        .is_some_and(|kind| kind.behavior() == B::CheckBox)
         && element.children().any(|binding| {
             matches!(
                 binding.kind(),
@@ -207,139 +209,85 @@ pub fn check_state_binding(element: OperationRef<'_>) -> Option<OperationRef<'_>
         .find(|binding| binding.attr("name") == Ok("check-state"))
 }
 
-pub fn controlled_property(element: OperationRef<'_>) -> Option<(&'static str, Type)> {
-    if element.require_item_kind() == Ok(ItemKind::ActionGroup) {
-        return (!non_exclusive_group(element)).then_some(("current-value", Type::String));
-    }
-    if element.children_of(OperationKind::RowLink).next().is_some()
-        || action_ref(element).is_some()
-        || non_exclusive_button_group(element)
-    {
-        None
-    } else if text_item(element) {
-        Some(("text", Type::String))
-    } else if element.require_item_kind() == Ok(ItemKind::SecondaryWindow) {
-        Some(("visible", Type::Bool))
-    } else if check_state_control(element) {
-        check_state_binding(element)
+type Field = (&'static str, Type);
+
+/// One default write target per behavior. A range owns two explicit
+/// endpoints and has no default target. Row links and Actions own their data.
+fn primary_property(element: OperationRef<'_>, state: ControlState) -> Option<Field> {
+    match state {
+        ControlState::None | ControlState::Interval => None,
+        ControlState::ActionGroup => {
+            (!non_exclusive_group(element)).then_some(("current-value", Type::String))
+        }
+        _ if element.children_of(OperationKind::RowLink).next().is_some()
+            || action_ref(element).is_some()
+            || non_exclusive_button_group(element) =>
+        {
+            None
+        }
+        ControlState::Fixed(name, ty) => Some((name, ty)),
+        ControlState::CheckBox if check_state_control(element) => check_state_binding(element)
             .is_none()
-            .then_some(("check-state", Type::CheckState))
-    } else if element.item_kind().is_some_and(is_toggle)
-        || xrack_mlir::has_button_check_state(element)
-        || matches!(
-            element.require_item_kind(),
-            Ok(ItemKind::MenuItem | ItemKind::Action | ItemKind::DelayButton | ItemKind::GroupBox)
-        )
-    {
-        Some(("checked", Type::Bool))
-    } else if matches!(
-        element.require_item_kind(),
-        Ok(ItemKind::Dialog | ItemKind::Drawer | ItemKind::PopupWindow)
-    ) || element.item_kind().and_then(picker_value).is_some()
-    {
-        Some(("open", Type::Bool))
-    } else if element.require_item_kind() == Ok(ItemKind::Expander) {
-        Some(("expanded", Type::Bool))
-    } else if element.require_item_kind() == Ok(ItemKind::TimePicker) {
-        Some(("time", Type::Time))
-    } else if element.item_kind().is_some_and(ItemKind::is_timer) {
-        Some(("running", Type::Bool))
-    } else if matches!(
-        element.require_item_kind(),
-        Ok(ItemKind::Slider | ItemKind::Dial | ItemKind::DoubleSpinBox)
-    ) {
-        Some(("value", Type::Float))
-    } else if element.require_item_kind() == Ok(ItemKind::ScrollBar)
-        && element
+            .then_some(("check-state", Type::CheckState)),
+        ControlState::CheckBox => Some(("checked", Type::Bool)),
+        ControlState::Checkable => {
+            xrack_mlir::has_button_check_state(element).then_some(("checked", Type::Bool))
+        }
+        ControlState::ScrollPosition => element
             .children_of(OperationKind::ScrollTarget)
             .next()
             .is_none()
-    {
-        Some(("position", Type::Float))
-    } else if element.require_item_kind() == Ok(ItemKind::SpinBox) {
-        Some(("value", Type::Int))
-    } else if element.require_item_kind() == Ok(ItemKind::SwipeDelegate) {
-        Some(("open-side", Type::SwipeSide))
-    } else if matches!(
-        element.require_item_kind(),
-        Ok(ItemKind::TableView | ItemKind::StandardTableView)
-    ) {
-        Some(("current-row", Type::Int))
-    } else if element.require_item_kind() == Ok(ItemKind::TreeView) || keyed_list(element) {
-        Some(("current-key", Type::Int))
-    } else if element.require_item_kind() == Ok(ItemKind::PageIndicator) {
-        Some(("current-index", Type::Int))
-    } else if matches!(
-        element.require_item_kind(),
-        Ok(ItemKind::Calendar | ItemKind::MonthGrid)
-    ) {
-        Some(("date", Type::Date))
-    } else if matches!(
-        element.require_item_kind(),
-        Ok(ItemKind::ComboBox
-            | ItemKind::Tumbler
-            | ItemKind::PathView
-            | ItemKind::RadioGroup
-            | ItemKind::ButtonGroup
-            | ItemKind::TabWidget
-            | ItemKind::TabBar
-            | ItemKind::SwipeView
-            | ItemKind::StackLayout
-            | ItemKind::ListView
-            | ItemKind::GridView
-            | ItemKind::StandardListView)
-    ) {
-        if let Some(binding) = element.children().find(|binding| {
-            matches!(
-                binding.kind(),
-                OperationKind::Bind | OperationKind::ControlLink
-            ) && binding.attr("name") == Ok("current-value")
-        }) {
-            Some(("current-value", operand_type(binding)?))
-        } else {
-            Some(("current-index", Type::Int))
+            .then_some(("position", Type::Float)),
+        ControlState::Selection if keyed_list(element) => Some(("current-key", Type::Int)),
+        ControlState::Selection => {
+            if let Some(binding) = element.children().find(|binding| {
+                matches!(
+                    binding.kind(),
+                    OperationKind::Bind | OperationKind::ControlLink
+                ) && binding.attr("name") == Ok("current-value")
+            }) {
+                operand_type(binding).map(|ty| ("current-value", ty))
+            } else {
+                Some(("current-index", Type::Int))
+            }
         }
-    } else {
-        None
+        ControlState::Calendar => Some(("date", Type::Date)),
+        ControlState::Picker(..) => Some(("open", Type::Bool)),
     }
 }
 
-pub fn keyed_list(element: OperationRef<'_>) -> bool {
-    matches!(
-        element.item_kind(),
-        Some(ItemKind::ListView | ItemKind::GridView | ItemKind::StandardListView)
-    ) && element
-        .children_of(OperationKind::Bind)
-        .any(|binding| binding.attribute("name") == Some("row-key-field"))
+pub fn controlled_property(element: OperationRef<'_>) -> Option<Field> {
+    primary_property(element, element.item_kind()?.behavior().state())
 }
 
-pub fn controlled_properties(
-    element: OperationRef<'_>,
-) -> impl Iterator<Item = (&'static str, Type)> {
-    let properties = if element.require_item_kind() == Ok(ItemKind::RangeSlider) {
+pub fn keyed_list(element: OperationRef<'_>) -> bool {
+    element
+        .item_kind()
+        .is_some_and(|kind| kind.behavior() == B::ListSelection)
+        && element
+            .children_of(OperationKind::Bind)
+            .any(|binding| binding.attribute("name") == Some("row-key-field"))
+}
+
+pub fn controlled_properties(element: OperationRef<'_>) -> impl Iterator<Item = Field> {
+    let state = element
+        .item_kind()
+        .map_or(ControlState::None, |kind| kind.behavior().state());
+    let fields = if state == ControlState::Interval {
         [
             Some(("lower-value", Type::Float)),
             Some(("upper-value", Type::Float)),
         ]
-    } else if let Some(value) = element.item_kind().and_then(picker_value) {
-        [controlled_property(element), Some(value)]
-    } else if matches!(
-        element.require_item_kind(),
-        Ok(ItemKind::Calendar | ItemKind::MonthGrid)
-    ) {
-        [
-            controlled_property(element),
-            Some(("display-month", Type::Date)),
-        ]
-    } else if combo_editor(element) {
-        [
-            controlled_property(element),
-            Some(("edit-text", Type::String)),
-        ]
     } else {
-        [controlled_property(element), None]
+        let secondary = match &state {
+            ControlState::Picker(name, ty) => Some((*name, ty.clone())),
+            ControlState::Calendar => Some(("display-month", Type::Date)),
+            ControlState::Selection if combo_editor(element) => Some(("edit-text", Type::String)),
+            _ => None,
+        };
+        [primary_property(element, state), secondary]
     };
-    properties.into_iter().flatten()
+    fields.into_iter().flatten()
 }
 
 pub enum ControlDefault<T> {
@@ -369,7 +317,7 @@ pub fn control_default(
         Type::CheckState => Value(Literal("unchecked")),
         Type::SwipeSide => Value(Literal("closed")),
         Type::String => Value(Literal("\"\"")),
-        Type::Bool => Value(Literal(if kind == ItemKind::GroupBox {
+        Type::Bool => Value(Literal(if kind.behavior() == B::GroupBox {
             "true"
         } else {
             "false"
@@ -377,21 +325,7 @@ pub fn control_default(
         Type::Float if property == "position" => Value(Literal("0")),
         Type::Float if property == "upper-value" => Binding("maximum", Literal("100")),
         Type::Float => Binding("minimum", Literal("0")),
-        Type::Int
-            if matches!(
-                kind,
-                ItemKind::RadioGroup
-                    | ItemKind::ButtonGroup
-                    | ItemKind::ListView
-                    | ItemKind::GridView
-                    | ItemKind::StandardListView
-                    | ItemKind::TableView
-                    | ItemKind::StandardTableView
-                    | ItemKind::TreeView
-            ) =>
-        {
-            Value(Literal("-1"))
-        }
+        Type::Int if kind.behavior().starts_unselected() => Value(Literal("-1")),
         Type::Int => Binding("minimum", Literal("0")),
         _ => return None,
     })
@@ -415,7 +349,10 @@ pub fn action_ref(element: OperationRef<'_>) -> Option<&str> {
 }
 
 pub fn non_exclusive_button_group(element: OperationRef<'_>) -> bool {
-    element.require_item_kind() == Ok(ItemKind::ButtonGroup) && non_exclusive_group(element)
+    element
+        .item_kind()
+        .is_some_and(|kind| kind.behavior() == B::ButtonGroup)
+        && non_exclusive_group(element)
 }
 
 pub fn non_exclusive_group(element: OperationRef<'_>) -> bool {

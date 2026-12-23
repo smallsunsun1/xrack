@@ -402,7 +402,7 @@ fn bind_group(
             } else if group.exclusive {
                 node.kind == ItemKind::RadioButton
             } else {
-                matches!(node.kind, ItemKind::CheckBox | ItemKind::Switch)
+                crate::is_toggle(node.kind)
             }
         }) else {
             continue;

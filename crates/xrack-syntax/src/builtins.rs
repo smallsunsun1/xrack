@@ -1,5 +1,11 @@
 //! Shared names and signatures for the XR UI standard library.
 
+use crate::item_schema::ControlBehavior as B;
+
+pub fn indexed_selector(kind: &str) -> bool {
+    ItemKind::from_name(kind).is_some_and(ItemKind::is_indexed_selector)
+}
+
 pub fn push_button(kind: &str) -> bool {
     ItemKind::from_name(kind).is_some_and(ItemKind::is_push_button)
 }
@@ -309,8 +315,7 @@ pub const SPRITE_FRAME_PROPERTIES: &[(&str, Type)] = &[
 
 impl ItemKind {
     pub const fn is_timer(self) -> bool {
-        self.declaration()
-            .has(crate::item_schema::Capability::Clock)
+        matches!(self.behavior(), B::Clock)
     }
 
     pub const fn is_frame_clock(self) -> bool {
@@ -370,16 +375,16 @@ impl ItemKind {
         matches!(self, Self::Loader | Self::Loader3D)
     }
 
+    pub const fn is_indexed_selector(self) -> bool {
+        matches!(self.behavior(), B::IndexedSelection)
+    }
+
     pub const fn is_push_button(self) -> bool {
-        self.declaration()
-            .has(crate::item_schema::Capability::Clickable)
+        matches!(self.behavior(), B::PushButton)
     }
 
     pub const fn is_navigation_group(self) -> bool {
-        matches!(
-            self,
-            Self::TabBar | Self::TabWidget | Self::SwipeView | Self::StackLayout
-        )
+        matches!(self.behavior(), B::TabGroup | B::SwipeView | B::StackLayout)
     }
 
     pub const fn is_navigation_option(self) -> bool {
@@ -1615,7 +1620,8 @@ pub fn text_editor(kind: &str) -> bool {
 }
 
 pub fn item_text_editor(kind: ItemKind) -> bool {
-    item_text_submission_editor(kind) || kind == ItemKind::SearchField
+    kind.declaration()
+        .has(crate::item_schema::Capability::TextEditing)
 }
 
 pub fn text_selection_kind(kind: &str) -> bool {
@@ -1623,7 +1629,10 @@ pub fn text_selection_kind(kind: &str) -> bool {
 }
 
 pub fn item_text_selection_kind(kind: ItemKind) -> bool {
-    item_text_editor(kind) || kind == ItemKind::StyledText
+    item_text_editor(kind)
+        || kind
+            .declaration()
+            .has(crate::item_schema::Capability::SelectableText)
 }
 
 /// Bindings used by a text editor's final submission status.
@@ -1646,8 +1655,7 @@ pub fn text_submission_editor(kind: &str) -> bool {
 }
 
 pub fn item_text_submission_editor(kind: ItemKind) -> bool {
-    item_text_submission_single_line(kind)
-        || matches!(kind, ItemKind::TextEdit | ItemKind::TextArea)
+    item_text_submission_single_line(kind) || matches!(kind.behavior(), B::MultilineEntry)
 }
 
 pub fn text_submission_single_line(kind: &str) -> bool {
@@ -1655,10 +1663,7 @@ pub fn text_submission_single_line(kind: &str) -> bool {
 }
 
 pub fn item_text_submission_single_line(kind: ItemKind) -> bool {
-    matches!(
-        kind,
-        ItemKind::TextInput | ItemKind::LineEdit | ItemKind::ComboBox
-    )
+    matches!(kind.behavior(), B::TextEntry | B::ComboBox)
 }
 
 pub fn editing_finished_editor(kind: &str) -> bool {
@@ -1687,7 +1692,7 @@ pub fn item_text_submission_rule(kind: ItemKind, name: &str) -> bool {
         kind,
         ItemKind::TextInput | ItemKind::LineEdit | ItemKind::ComboBox
     );
-    (single_line || matches!(kind, ItemKind::TextEdit | ItemKind::TextArea))
+    (single_line || matches!(kind.behavior(), B::MultilineEntry))
         && matches!(name, "minimum-length" | "submit-when")
         || single_line && matches!(name, "minimum-value" | "maximum-value" | "decimals")
 }

@@ -29,6 +29,8 @@ mod pointer_queries;
 mod press_state;
 mod range_drag;
 mod reconcile;
+mod router;
+pub use router::NavigationAction;
 pub(crate) mod scale_rotate;
 pub mod scale_rotate_gestures;
 mod scene_input;
@@ -1574,7 +1576,10 @@ enum ScrollSelection {
 impl ScrollSelection {
     fn new(node: &Node, columns: usize, direction: LayoutDirection, text_scale: f32) -> Self {
         let selection = scroll_selection(node);
-        if matches!(node.kind, ItemKind::TabBar | ItemKind::TabWidget) {
+        if matches!(
+            node.kind.behavior(),
+            xrack_runtime::ControlBehavior::TabGroup
+        ) {
             let orientation = node.orientation();
             let direction = if orientation == Orientation::Horizontal {
                 direction
@@ -1589,7 +1594,10 @@ impl ScrollSelection {
 }
 
 pub(crate) fn scroll_selection(node: &Node) -> Option<usize> {
-    if matches!(node.kind, ItemKind::TabBar | ItemKind::TabWidget) {
+    if matches!(
+        node.kind.behavior(),
+        xrack_runtime::ControlBehavior::TabGroup
+    ) {
         group_index(node)
     } else {
         let index = usize::try_from(ListMetrics::selection(node)?).ok()?;
@@ -1961,8 +1969,10 @@ fn group_targets(
     path: &[usize],
     include_clipped: bool,
 ) -> impl Iterator<Item = (usize, Target)> {
-    let scrollable_tabs = matches!(node.kind, ItemKind::TabBar | ItemKind::TabWidget)
-        && scroll_target_visible(layout);
+    let scrollable_tabs = matches!(
+        node.kind.behavior(),
+        xrack_runtime::ControlBehavior::TabGroup
+    ) && scroll_target_visible(layout);
     node.children
         .iter()
         .zip(&layout.children)

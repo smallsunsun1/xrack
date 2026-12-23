@@ -2,7 +2,7 @@
 use super::*;
 
 builtin_item!(
-    FLEXBOX_LAYOUT,
+    FLEXBOX_LAYOUT => Layout,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, LAYOUT, LINEAR],
     [],
     properties {
@@ -16,7 +16,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    FLICKABLE,
+    FLICKABLE => Viewport,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, VIEWPORT],
     [Viewport, ContentViewport],
     properties {
@@ -45,7 +45,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    FLOW_LAYOUT,
+    FLOW_LAYOUT => Layout,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, LAYOUT, LINEAR],
     [],
     properties {
@@ -57,7 +57,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    GRID_LAYOUT,
+    GRID_LAYOUT => Layout,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, LAYOUT],
     [],
     properties {
@@ -68,7 +68,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    HORIZONTAL_BOX,
+    HORIZONTAL_BOX => Layout,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, LAYOUT, LINEAR],
     [],
     properties {}
@@ -76,7 +76,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    HORIZONTAL_LAYOUT,
+    HORIZONTAL_LAYOUT => Layout,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, LAYOUT, LINEAR],
     [],
     properties {}
@@ -84,7 +84,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    PAGE,
+    PAGE => Layout,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, LAYOUT, SURFACE_CONTROL],
     [],
     properties {
@@ -94,7 +94,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    PAGE_FOOTER,
+    PAGE_FOOTER => Part,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, LAYOUT, PANEL],
     [],
     properties {}
@@ -102,7 +102,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    PAGE_HEADER,
+    PAGE_HEADER => Part,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, LAYOUT, PANEL],
     [],
     properties {}
@@ -110,7 +110,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    PANE,
+    PANE => Layout,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, BORDER_CORNERS, BORDER, EDGE_PADDING, SURFACE_CONTROL],
     [],
     properties {
@@ -125,7 +125,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    ROW,
+    ROW => Layout,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY],
     [],
     properties {}
@@ -133,7 +133,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    SCROLL_BAR,
+    SCROLL_BAR => ScrollBar,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, SCROLL],
     [Focusable, ScrollBar],
     properties {
@@ -150,7 +150,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    SCROLL_INDICATOR,
+    SCROLL_INDICATOR => Display,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, SCROLL],
     [],
     properties {
@@ -160,7 +160,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    SCROLL_THUMB,
+    SCROLL_THUMB => Part,
     [CANVAS, ANCHORS, TRANSFORM, GEOMETRY, SURFACE, ACCESSIBILITY, BORDER_CORNERS, BORDER, CONTROL_PART],
     [],
     properties {
@@ -174,7 +174,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    SCROLL_TRACK,
+    SCROLL_TRACK => Part,
     [CANVAS, ANCHORS, TRANSFORM, GEOMETRY, SURFACE, ACCESSIBILITY, BORDER_CORNERS, BORDER, CONTROL_PART],
     [],
     properties {
@@ -188,7 +188,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    SCROLL_VIEW,
+    SCROLL_VIEW => Viewport,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, VIEWPORT],
     [Viewport, ContentViewport],
     properties {
@@ -210,7 +210,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    SPLIT_HANDLE,
+    SPLIT_HANDLE => Part,
     [PART_GEOMETRY, BORDER],
     [],
     properties {
@@ -223,7 +223,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    SPLIT_VIEW,
+    SPLIT_VIEW => SplitView,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, SURFACE_CONTROL],
     [],
     properties {
@@ -241,7 +241,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    STACK_ITEM,
+    STACK_ITEM => Part,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY],
     [],
     properties {
@@ -253,7 +253,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    STACK_LAYOUT,
+    STACK_LAYOUT => StackLayout,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, EDGE_PADDING, GROUP_SELECTION],
     [],
     properties {
@@ -265,7 +265,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    STACK_PAGE,
+    STACK_PAGE => StackPage,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ACCESSIBILITY],
     [],
     properties {
@@ -295,7 +295,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    STACK_VIEW,
+    STACK_VIEW => StackView,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY],
     [Focusable],
     properties {
@@ -316,7 +316,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    SWIPE_PAGE,
+    SWIPE_PAGE => Part,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY],
     [],
     properties {
@@ -328,7 +328,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    SWIPE_VIEW,
+    SWIPE_VIEW => SwipeView,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, NAVIGATION],
     [Focusable, Navigation],
     properties {
@@ -343,7 +343,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    TAB,
+    TAB => TabOption,
     [ANCHORS, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY],
     [Focusable],
     properties {
@@ -357,7 +357,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    TAB_BAR,
+    TAB_BAR => TabGroup,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, SURFACE_CONTROL, NAVIGATION],
     [Navigation],
     properties {
@@ -376,7 +376,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    TAB_BUTTON,
+    TAB_BUTTON => TabOption,
     [ANCHORS, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY],
     [Focusable],
     properties {
@@ -390,7 +390,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    TAB_WIDGET,
+    TAB_WIDGET => TabGroup,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, NAVIGATION],
     [Navigation],
     properties {
@@ -407,7 +407,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    TOOL_BAR,
+    TOOL_BAR => Layout,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, LAYOUT, PANEL],
     [],
     properties {
@@ -420,7 +420,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    VERTICAL_BOX,
+    VERTICAL_BOX => Layout,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, LAYOUT, LINEAR],
     [],
     properties {}
@@ -428,7 +428,7 @@ builtin_item!(
 );
 
 builtin_item!(
-    VERTICAL_LAYOUT,
+    VERTICAL_LAYOUT => Layout,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, LAYOUT, LINEAR],
     [],
     properties {}

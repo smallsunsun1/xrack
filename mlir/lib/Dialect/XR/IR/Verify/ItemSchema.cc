@@ -28,10 +28,24 @@ struct Event {
   const char *result;
 };
 
+// Generated in xrack-tblgen/item_schema.rs from the declaration of each kind.
+enum Feature : uint16_t {
+  FixedChildren = 1 << 0,
+  IndexedSelector = 1 << 1,
+  FocusTarget = 1 << 2,
+  PushButton = 1 << 3,
+  Editor = 1 << 4,
+  WindowItem = 1 << 5,
+  Table = 1 << 6,
+  RowSelection = 1 << 7,
+  KeyedView = 1 << 8,
+  VirtualView = 1 << 9,
+};
+
 struct Interface {
   const char *name;
   unsigned fieldStart, fields, eventStart, events;
-  bool fixedChildren;
+  uint16_t features;
   const Field *property(llvm::StringRef name) const;
   const Event *event(llvm::StringRef name) const;
 };
@@ -195,10 +209,28 @@ bool acceptsPart(ItemKind control, ItemKind part) {
   return acceptsOwner(part, control);
 }
 
+static bool hasFeature(ItemKind kind, Feature feature) {
+  const auto *item = findInterface(kind, "");
+  return item && (item->features & feature);
+}
+
+bool isIndexedSelector(ItemKind kind) { return hasFeature(kind, IndexedSelector); }
+bool focusTargetKind(ItemKind kind) { return hasFeature(kind, FocusTarget); }
+bool isPushButton(ItemKind kind) { return hasFeature(kind, PushButton); }
+bool isTextEditor(ItemKind kind) { return hasFeature(kind, Editor); }
+bool isWindow(ItemKind kind) { return hasFeature(kind, WindowItem); }
+bool isTableView(ItemKind kind) { return hasFeature(kind, Table); }
+bool isRowSelectionView(ItemKind kind) { return hasFeature(kind, RowSelection); }
+bool isRowKeyView(ItemKind kind) { return hasFeature(kind, KeyedView); }
+bool isVirtualView(ItemKind kind) { return hasFeature(kind, VirtualView); }
+bool isSelectionList(ItemKind kind) {
+  return isRowSelectionView(kind) && isRowKeyView(kind);
+}
+
 bool supportsFixedChildren(ElementOp element) {
   const auto *item =
       findInterface(element.getItemKind(), element.getDelegate().value_or(""));
-  return item && item->fixedChildren;
+  return item && (item->features & FixedChildren);
 }
 
 PropertyEffect intrinsicEffect(ElementOp element, llvm::StringRef name) {

@@ -20,12 +20,7 @@ impl<'a> Generator<'a> {
         let id = element.attr("id")?;
         let kind = element.require_item_kind()?;
         let stores_checked = has_button_check_state(element);
-        let action = matches!(
-            kind,
-            ItemKind::Button | ItemKind::ToolButton | ItemKind::RoundButton
-        )
-        .then(|| action_ref(element))
-        .flatten();
+        let action = kind.is_push_button().then(|| action_ref(element)).flatten();
         let radio_button = kind.is_push_button() && radio_group_ref(element).is_some();
         let routes_click = stores_checked
             || action.is_some()
@@ -168,7 +163,7 @@ impl<'a> Generator<'a> {
                 let click = click(quote!(None));
                 local.extend(quote!((#id, "clicked") => #click,));
             }
-        } else if matches!(kind, ItemKind::TextInput | ItemKind::LineEdit)
+        } else if matches!(kind.behavior(), xrack_runtime::ControlBehavior::TextEntry)
             && has_editing_finished(element)
         {
             let handle = focus_handle(element_key(element)?);
@@ -191,7 +186,7 @@ impl<'a> Generator<'a> {
                 },
             });
         } else if !local_handlers.is_empty() {
-            let submission = if matches!(kind, ItemKind::TextInput | ItemKind::LineEdit)
+            let submission = if matches!(kind.behavior(), xrack_runtime::ControlBehavior::TextEntry)
                 && element
                     .children_of(OperationKind::Handler)
                     .any(|handler| handler.attr("name") == Ok("accepted"))

@@ -1002,8 +1002,10 @@ impl Instance {
         }
         if element.is_list_view() {
             self.render_view(element, &mut node)?;
-            if matches!(node.kind, ItemKind::TableView | ItemKind::StandardTableView)
-                && node.boolean("drag-select", false)
+            if matches!(
+                node.kind.behavior(),
+                xrack_runtime::ControlBehavior::TableSelection
+            ) && node.boolean("drag-select", false)
                 && node.boolean(Prop::MULTI_SELECT, false)
             {
                 for (index, kind) in xrack_syntax::builtins::TABLE_SELECTION_PARTS

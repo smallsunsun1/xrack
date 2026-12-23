@@ -1,4 +1,5 @@
 use super::*;
+use xrack_runtime::ControlBehavior as B;
 use xrack_syntax::property::PropertyId as Prop;
 
 impl<'a> Generator<'a> {
@@ -11,15 +12,17 @@ impl<'a> Generator<'a> {
         if element.kind() == OperationKind::Instance {
             return Ok(());
         }
-        match element.require_item_kind()? {
-            ItemKind::TextInput | ItemKind::LineEdit | ItemKind::TextEdit | ItemKind::TextArea => {
+        let kind = element.require_item_kind()?;
+        let behavior = kind.behavior();
+        match behavior {
+            B::TextEntry | B::MultilineEntry => {
                 let accepts = self.text_acceptance_expression(element)?;
                 out.extend(quote! {
                     [#(#path),*] => action == ::xrack_runtime::ControlAction::ValidateTextSubmission
                         && input.available(|| #accepts),
                 });
             }
-            ItemKind::Expander => {
+            B::Expander => {
                 let change =
                     self.expander_change(element, &quote!(Some(input)), &quote!(Some(expanded)))?;
                 out.extend(quote! {
@@ -29,11 +32,11 @@ impl<'a> Generator<'a> {
                     },
                 });
             }
-            ItemKind::Switch => out.extend(quote! {
+            B::Switch => out.extend(quote! {
                 [#(#path),*] => matches!(action, ::xrack_runtime::ControlAction::SetSwitch(_))
                     && self.__dispatch_path(path, "clicked", input),
             }),
-            ItemKind::StyledText if xrack_mlir::has_text_link_handler(element) => {
+            B::StyledText if xrack_mlir::has_text_link_handler(element) => {
                 let receiver = quote!(self);
                 let activate =
                     self.text_link_activation(element, ExpressionContext::new(&receiver))?;
@@ -45,18 +48,12 @@ impl<'a> Generator<'a> {
                 });
             }
 
-            kind @ (ItemKind::MenuItem
-            | ItemKind::Button
-            | ItemKind::ToolButton
-            | ItemKind::RoundButton
-            | ItemKind::Shortcut)
-                if action_ref(element).is_some() =>
-            {
+            B::MenuItem | B::PushButton | B::Shortcut if action_ref(element).is_some() => {
                 let activate =
                     action_activate_method(action_ref(element).ok_or("missing action reference")?);
-                let expected = match kind {
-                    ItemKind::MenuItem => quote!(ActivateMenuItem),
-                    ItemKind::Shortcut => quote!(ActivateShortcut),
+                let expected = match behavior {
+                    B::MenuItem => quote!(ActivateMenuItem),
+                    B::Shortcut => quote!(ActivateShortcut),
                     _ => quote!(ActivateAction),
                 };
                 out.extend(quote! {
@@ -64,7 +61,7 @@ impl<'a> Generator<'a> {
                         && self.#activate(|| true, Some(input)),
                 });
             }
-            ItemKind::Shortcut => {
+            B::Shortcut => {
                 let activated = self.typed_event_values(element, "activated", &[])?;
                 let ambiguous = self.typed_event_values(element, "activated-ambiguously", &[])?;
                 out.extend(quote! {
@@ -78,7 +75,7 @@ impl<'a> Generator<'a> {
                     },
                 });
             }
-            ItemKind::MenuItem => {
+            B::MenuItem => {
                 let checked = self.control_value(element, "checked", Type::Bool)?;
                 let toggle = self.set_control(element, &quote!(__xr_next))?;
                 let receiver = quote!(self);
@@ -105,7 +102,7 @@ impl<'a> Generator<'a> {
                     },
                 });
             }
-            ItemKind::Dialog => {
+            B::Dialog => {
                 let open = self.control_value(element, "open", Type::Bool)?;
                 let close = self.set_control(element, &quote!(false))?;
                 let mut handlers = TokenStream::new();
@@ -127,7 +124,7 @@ impl<'a> Generator<'a> {
                     ),
                 });
             }
-            ItemKind::Drawer => {
+            B::Drawer => {
                 let open = self.control_value(element, "open", Type::Bool)?;
                 let set = self.set_control(element, &quote!(__xr_open))?;
                 let opened = self.typed_event_values(element, "opened", &[])?;
@@ -142,13 +139,13 @@ impl<'a> Generator<'a> {
                     },
                 });
             }
-            ItemKind::ComboPopup if scene_children(element).next().is_some() => {
+            B::ComboPopup if scene_children(element).next().is_some() => {
                 out.extend(quote! {
                     [#(#path),*] => action == ::xrack_runtime::ControlAction::Popup(false)
                         && node.dismiss_combo_surface(input),
                 });
             }
-            ItemKind::PopupWindow => {
+            B::Popup => {
                 let method = popup_method(element_key(element)?);
                 out.extend(quote! {
                     [#(#path),*] => {
@@ -157,7 +154,7 @@ impl<'a> Generator<'a> {
                     },
                 });
             }
-            ItemKind::SwipeDelegate => {
+            B::SwipeDelegate => {
                 let current = self.control_value(element, "open-side", Type::SwipeSide)?;
                 let set = self.set_control(element, &quote!(__xr_side))?;
                 let changed = self.typed_event(element, "changed", &quote!(__xr_side))?;
@@ -209,8 +206,8 @@ impl<'a> Generator<'a> {
                     },
                 });
             }
-            kind @ (ItemKind::SpinBox | ItemKind::DoubleSpinBox) => {
-                let (apply, ty) = if kind == ItemKind::DoubleSpinBox {
+            B::SpinBox | B::DoubleSpinBox => {
+                let (apply, ty) = if behavior == B::DoubleSpinBox {
                     (
                         quote!(::xrack_runtime::decimal_spin_value_after),
                         Type::Float,
@@ -249,11 +246,11 @@ impl<'a> Generator<'a> {
                     },
                 });
             }
-            ItemKind::TreeView => {
+            B::TreeView => {
                 let method = tree_input_method(element_key(element)?);
                 out.extend(quote!([#(#path),*] => self.#method(node, input),));
             }
-            ItemKind::TableView | ItemKind::StandardTableView => {
+            B::TableSelection => {
                 let key = element_key(element)?;
                 let field = table_sort_field(key);
                 let sort_table = table_sort_method(key);
@@ -318,7 +315,7 @@ impl<'a> Generator<'a> {
                     },
                 });
             }
-            kind @ (ItemKind::ListView | ItemKind::GridView | ItemKind::StandardListView) => {
+            B::ListSelection => {
                 let stamp = if has_list_visibility(element) {
                     let model = visible_list_model(element_key(element)?);
                     quote!(Some(self.#model().positions().stamp()))
@@ -372,12 +369,7 @@ impl<'a> Generator<'a> {
                     },
                 });
             }
-            kind @ (ItemKind::RadioButton
-            | ItemKind::Button
-            | ItemKind::ToolButton
-            | ItemKind::RoundButton)
-                if radio_group_ref(element).is_some() =>
-            {
+            B::RadioButton | B::PushButton if radio_group_ref(element).is_some() => {
                 let key = radio_group_ref(element).ok_or("missing ButtonGroup reference")?;
                 let group = *self.elements.get(key).ok_or("unknown ButtonGroup")?;
                 let (property, ty) =
@@ -421,8 +413,8 @@ impl<'a> Generator<'a> {
                     },
                 });
             }
-            ItemKind::RadioGroup | ItemKind::TabWidget | ItemKind::TabBar | ItemKind::SwipeView => {
-                let radio = element.require_item_kind()? == ItemKind::RadioGroup;
+            B::RadioGroup | B::TabGroup | B::SwipeView => {
+                let radio = behavior == B::RadioGroup;
                 let (model_current, read_option) = if radio
                     && scene_children(element)
                         .any(|child| child.children_of(OperationKind::Repeat).next().is_some())
@@ -488,23 +480,19 @@ impl<'a> Generator<'a> {
                 } else {
                     (TokenStream::new(), TokenStream::new())
                 };
-                let move_tab = if matches!(
-                    element.item_kind(),
-                    Some(ItemKind::TabBar | ItemKind::TabWidget)
-                ) && element
-                    .children_of(OperationKind::Bind)
-                    .any(|bind| bind.property_id() == Some(Prop::REORDERABLE))
+                let move_tab = if behavior == B::TabGroup
+                    && element
+                        .children_of(OperationKind::Bind)
+                        .any(|bind| bind.property_id() == Some(Prop::REORDERABLE))
                 {
                     self.tab_move_arm(element)?
                 } else {
                     TokenStream::new()
                 };
-                let close_tab = if matches!(
-                    element.item_kind(),
-                    Some(ItemKind::TabBar | ItemKind::TabWidget)
-                ) && element
-                    .children_of(OperationKind::Handler)
-                    .any(|handler| handler.attr("name") == Ok("tab-close-requested"))
+                let close_tab = if behavior == B::TabGroup
+                    && element
+                        .children_of(OperationKind::Handler)
+                        .any(|handler| handler.attr("name") == Ok("tab-close-requested"))
                 {
                     let read = self.group_option_reader(element, GroupOptionRead::Close)?;
                     let receiver = quote!(self);
@@ -548,11 +536,11 @@ impl<'a> Generator<'a> {
                     },
                 });
             }
-            ItemKind::SearchField => {
+            B::SearchField => {
                 let control = search_method(element_key(element)?, "control");
                 out.extend(quote!([#(#path),*] => self.#control(node, action, input),));
             }
-            ItemKind::DelayButton => {
+            B::DelayButton => {
                 let current = self.control_value(element, "checked", Type::Bool)?;
                 let set = self.set_control(element, &quote!(__xr_checked))?;
                 let activated = self.typed_event_values(element, "activated", &[])?;
@@ -584,7 +572,7 @@ impl<'a> Generator<'a> {
                     },
                 });
             }
-            ItemKind::Tumbler | ItemKind::PathView => {
+            B::WheelSelection => {
                 let receiver = quote!(self);
                 let projection = TableProjection::for_input(&receiver);
                 let available =
@@ -658,7 +646,7 @@ impl<'a> Generator<'a> {
                 });
                 }
             }
-            kind @ (ItemKind::Calendar | ItemKind::MonthGrid) => {
+            B::CalendarSelection => {
                 let set_date = self.set_control_property(element, "date", &quote!(__xr_date))?;
                 let set_month =
                     self.set_control_property(element, "display-month", &quote!(__xr_month))?;
@@ -701,7 +689,7 @@ impl<'a> Generator<'a> {
                     },
                 });
             }
-            ItemKind::TimePicker => {
+            B::TimePicker => {
                 let current = self.control_value(element, "time", Type::Time)?;
                 let options = self.time_picker_options(element)?;
                 let set = self.set_control(element, &quote!(__xr_time))?;
@@ -717,14 +705,11 @@ impl<'a> Generator<'a> {
                     },
                 });
             }
-            kind @ (ItemKind::TimePickerPopup
-            | ItemKind::DatePickerPopup
-            | ItemKind::ColorPickerPopup
-            | ItemKind::FontPickerPopup) => {
+            B::TimePickerPopup | B::DatePickerPopup | B::ColorPickerPopup | B::FontPickerPopup => {
                 let popup = picker_field(element_key(element)?);
                 let close = self.set_control_property(element, "open", &quote!(false))?;
                 let (property, _) = picker_value(kind).ok_or("missing picker value")?;
-                let assignment = if kind == ItemKind::FontPickerPopup {
+                let assignment = if behavior == B::FontPickerPopup {
                     quote!(__xr_value.clone())
                 } else {
                     quote!(__xr_value)
@@ -732,8 +717,8 @@ impl<'a> Generator<'a> {
                 let set = self.set_control_property(element, property, &assignment)?;
                 let accepted = self.typed_event(element, "accepted", &quote!(__xr_value))?;
                 let canceled = self.typed_event_values(element, "canceled", &[])?;
-                let finish = match kind {
-                    ItemKind::TimePickerPopup => {
+                let finish = match behavior {
+                    B::TimePickerPopup => {
                         let options = self.time_picker_options(element)?;
                         out.extend(quote! {
                             [#(#path,)* 0, slot] => {
@@ -742,7 +727,7 @@ impl<'a> Generator<'a> {
                         });
                         quote!(self.__state.#popup.finish_input(node, role, input, || #options))
                     }
-                    ItemKind::DatePickerPopup => {
+                    B::DatePickerPopup => {
                         let bounds = self.date_picker_bounds(element)?;
                         out.extend(quote! {
                             [#(#path,)* 0] => {
@@ -753,7 +738,7 @@ impl<'a> Generator<'a> {
                         });
                         quote!(self.__state.#popup.finish_input(node, role, input, || #bounds))
                     }
-                    ItemKind::FontPickerPopup => {
+                    B::FontPickerPopup => {
                         out.extend(quote! {
                             [#(#path,)* 0, 0, ..] => input.is_current() && self.__state.#popup.edit(node, action),
                         });
@@ -786,11 +771,11 @@ impl<'a> Generator<'a> {
                     },
                 });
             }
-            ItemKind::ComboBox => {
+            B::ComboBox => {
                 let body = self.combo_actions(element, path.is_empty())?;
                 out.extend(quote!([#(#path),*] => { #body },));
             }
-            ItemKind::PageIndicator => {
+            B::IndexedSelection => {
                 let value = quote!(__xr_index);
                 let set = self.set_control(element, &value)?;
                 let changed = self.typed_event(element, "changed", &value)?;
@@ -804,17 +789,15 @@ impl<'a> Generator<'a> {
                 out.extend(quote! {
                     [#(#path),*] => {
                         let ::xrack_runtime::ControlAction::Select(index) = action else { return false; };
-                        let ::core::option::Option::Some(__xr_index) = ::xrack_runtime::prepare_index_selection(
-                            index, || (#available) && (#interactive), |index| index < #count, || #current,
-                        ) else { return false; };
-                        if !input.is_current() { return false; }
-                        #set
-                        #changed
-                        true
+                        ::xrack_runtime::apply_index_selection(
+                            input, index, || (#available) && (#interactive), || #count, || #current,
+                            |__xr_index| { #set true },
+                            |__xr_index| { #changed },
+                        )
                     },
                 });
             }
-            ItemKind::StackView => {
+            B::StackView => {
                 let method = stack_navigate_method(element_key(element)?);
                 out.extend(quote! {
                     [#(#path),*] => {

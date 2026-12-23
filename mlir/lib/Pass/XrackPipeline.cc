@@ -6,11 +6,17 @@
 namespace xrack::dialect {
 using namespace ::mlir;
 
-void buildPipeline(OpPassManager &passes) {
+namespace {
+// Expose constant values and record projections before matching queries.
+void buildEarlySimplification(OpPassManager &passes) {
   passes.addPass(createXrCollapsePrivateAliases());
   passes.addPass(createXrFoldConstants());
   passes.addPass(createXrSimplifyExpressions());
   passes.addPass(createXrFoldRecordProjections());
+}
+
+// Specialize calls before pruning branches and canonicalizing SSA.
+void buildGameSpecialization(OpPassManager &passes) {
   passes.addPass(createXrSpecializeGameDispatch());
   passes.addPass(createXrPruneStaticActions());
   passes.addPass(createXrFuseGameLookups());
@@ -19,6 +25,10 @@ void buildPipeline(OpPassManager &passes) {
   passes.addPass(createXrFuseSpatialNorms());
   passes.addPass(createXrFuseSpatialGuards());
   passes.addPass(createXrSpecializeRotationTracks());
+}
+
+// Drop superseded operands before computing live loop dependencies.
+void buildStateSimplification(OpPassManager &passes) {
   passes.addPass(createXrSimplifyVisuals());
   passes.addPass(createCanonicalizerPass());
   passes.addPass(createCSEPass());
@@ -27,11 +37,17 @@ void buildPipeline(OpPassManager &passes) {
   passes.addPass(createXrMergeStateCases());
   passes.addPass(createXrMaterializeStaticStates());
   passes.addPass(createXrPruneExpressions());
-  // Inspect only live guard dependencies, after removing superseded
-  // list-valued physics queries and discarded branch operands.
+}
+
+// Hoist guarded queries only after pruning dead expressions.
+void buildLoopPlanning(OpPassManager &passes) {
   passes.addPass(createXrHoistSpatialGuards());
   passes.addPass(createXrBatchSpatialQueries());
   passes.addPass(createXrHoistGameInvariants());
+}
+
+// Plan effects and caches before hoisting repeat expressions.
+void buildVisualPlanning(OpPassManager &passes) {
   passes.addPass(createXrRemoveUnusedProperties());
   passes.addPass(createXrSpecializeHiddenVisuals());
 
@@ -51,8 +67,22 @@ void buildPipeline(OpPassManager &passes) {
   passes.addPass(createXrHoistRepeatInvariants());
   passes.addPass(createXrHoistRepeatSubexpressions());
   passes.addPass(createXrShareVisualBindings());
+}
 
+// Finish with dead expression elimination.
+void buildCleanup(OpPassManager &passes) {
   passes.addPass(createXrFuseStringConcats());
   passes.addPass(createXrPruneExpressions());
+}
+
+} // namespace
+
+void buildPipeline(OpPassManager &passes) {
+  buildEarlySimplification(passes);
+  buildGameSpecialization(passes);
+  buildStateSimplification(passes);
+  buildLoopPlanning(passes);
+  buildVisualPlanning(passes);
+  buildCleanup(passes);
 }
 } // namespace xrack::dialect

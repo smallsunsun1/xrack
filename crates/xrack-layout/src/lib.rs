@@ -59,8 +59,8 @@ pub use input::direct_pointer::{
 #[doc(hidden)]
 pub use input::scale_rotate_gestures;
 pub use input::{
-    ActivationKey, ControlInput, EditorSubmission, Interaction, NavigationKey, RangeInput,
-    ScrollBarUpdate, SliderKey, SplitResize, TableEditCommit, TableEditTarget,
+    ActivationKey, ControlInput, EditorSubmission, Interaction, NavigationAction, NavigationKey,
+    RangeInput, ScrollBarUpdate, SliderKey, SplitResize, TableEditCommit, TableEditTarget,
     TablePasteDestination, TableSelectionKey, Target, TextLinkTarget, WheelAdjustment, WheelRoute,
     WindowStackBack, swipe_view_selection,
 };
@@ -1529,7 +1529,7 @@ struct SiblingStacking {
 impl SiblingStacking {
     fn new(node: &Node, count: usize) -> Self {
         Self {
-            window: matches!(node.kind, ItemKind::Window | ItemKind::ApplicationWindow),
+            window: matches!(node.kind.behavior(), xrack_runtime::ControlBehavior::Window),
             drawing_start: xrack_runtime::canvas_drawing_start(node).filter(|&start| {
                 start < count && node.children[..start].iter().any(|child| child.z() >= 0.0)
             }),

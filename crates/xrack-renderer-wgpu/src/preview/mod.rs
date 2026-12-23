@@ -17,10 +17,9 @@ use xrack_layout::{
     ActivationKey, ButtonClick, ChoiceKey, ControlInput, DragUpdate, EditAction, EditSource,
     FileDragInput, FocusObservers, HoverObservers, Interaction, LayoutNode, MenuKey, MenuShortcut,
     NativeTextMenu, NavigationKey, Point, PreparedFrame, RangeInput, Rect, ScrollBarUpdate,
-    ScrollGestureKind, ShortcutKey, ShortcutModifiers, ShortcutOutcome, Size, SplitResize,
-    StackTransitions, TableEditCommit, TableEditTarget, TablePasteDestination, Target,
-    TextAreaMotion, TextEditContext, TextMeasurer, TextPosition, TumblerScroll, WheelAdjustment,
-    WindowStackBack,
+    ScrollGestureKind, ShortcutKey, ShortcutModifiers, ShortcutOutcome, Size, StackTransitions,
+    TableEditCommit, TableEditTarget, TablePasteDestination, Target, TextAreaMotion,
+    TextEditContext, TextMeasurer, TextPosition, TumblerScroll, WheelAdjustment, WindowStackBack,
     scale_rotate_gestures::{self, TouchPhase},
 };
 use xrack_layout::{DirectPointerCaptures as Captures, DirectPointerContext as PointerContext};
@@ -346,7 +345,8 @@ impl PreviewScene {
         let activation = activation_key(&event.key);
         if !pressed {
             return self.selection_key(event, false)
-                || self.range_key(&event.key, false)
+                || navigation_key(&event.key)
+                    .is_some_and(|key| self.navigation_control_key(key, event.modifiers, false))
                 || activation.is_some_and(|key| {
                     self.release_delay_key(key) || self.activate_key_target(key, false)
                 });
@@ -478,7 +478,7 @@ impl PreviewScene {
             self.component.control_at(scene, &path, action);
             return true;
         }
-        if self.range_key(&event.key, true) || self.spin_key(&event.key) {
+        if self.spin_key(&event.key) {
             return true;
         }
         if navigation_key(&event.key).is_some_and(|key| self.input.combo_completion_accepts(key))
@@ -527,46 +527,10 @@ impl PreviewScene {
             self.component.control_at(scene, &path, action);
             return true;
         }
-        if modifiers.primary
-            && modifiers.shift
-            && !modifiers.alt
-            && let Some(key) = navigation_key(&event.key)
-            && let Some((scene, layout)) = self.frame.as_ref().map(PreparedFrame::parts)
-            && let Some(action) = self.input.tab_move_key(scene, layout, key)
+        if navigation_key(&event.key)
+            .is_some_and(|key| self.navigation_control_key(key, modifiers, true))
+            || (!event.repeat && activation.is_some_and(|key| self.activate_key_target(key, true)))
         {
-            if let Some(ControlInput { path, action }) = action {
-                self.component.control_at(scene, &path, action);
-            }
-            return true;
-        }
-        if modifiers.alt
-            && !modifiers.shift
-            && !modifiers.control
-            && !modifiers.meta
-            && let Some(key) = navigation_key(&event.key)
-            && let Some((scene, layout)) = self.frame.as_ref().map(PreparedFrame::parts)
-            && let Some(ControlInput { path, action }) =
-                self.input.table_row_move_key(scene, layout, key)
-        {
-            self.component.control_at(scene, &path, action);
-            return true;
-        }
-        if navigation_key(&event.key).is_some_and(|key| {
-            self.navigation_control_key(key, RowSelection::from_modifiers(modifiers, true))
-        }) || (!event.repeat
-            && activation.is_some_and(|key| self.activate_key_target(key, true)))
-        {
-            return true;
-        }
-        if let Some(
-            key @ (NavigationKey::Up
-            | NavigationKey::Down
-            | NavigationKey::PageUp
-            | NavigationKey::PageDown),
-        ) = navigation_key(&event.key)
-            && (self.tree_navigation_enabled() || self.split_navigation_enabled())
-        {
-            self.navigate_tree_or_split(key, shift);
             return true;
         }
         if !event.repeat
@@ -575,10 +539,7 @@ impl PreviewScene {
         {
             return true;
         }
-        if self.input.editor.is_none()
-            && !self.focused_accepts_text()
-            && !self.split_navigation_enabled()
-        {
+        if self.input.editor.is_none() && !self.focused_accepts_text() {
             return false;
         }
         let action = match event.key.as_str() {
@@ -593,20 +554,6 @@ impl PreviewScene {
             _ => return false,
         };
         self.edit(action);
-        true
-    }
-
-    fn range_key(&mut self, key: &str, pressed: bool) -> bool {
-        let Some((scene, layout)) = self.frame.as_ref().map(PreparedFrame::parts) else {
-            return false;
-        };
-        let Some(input) =
-            navigation_key(key).and_then(|key| self.input.slider_key(scene, layout, key, pressed))
-        else {
-            return false;
-        };
-        self.component
-            .adjust_range_at(scene, &input.path, input.action);
         true
     }
 
@@ -663,39 +610,20 @@ impl PreviewScene {
         true
     }
 
-    fn navigation_control_key(&mut self, key: NavigationKey, selection: RowSelection) -> bool {
+    fn navigation_control_key(
+        &mut self,
+        key: NavigationKey,
+        modifiers: xrack_runtime::KeyModifiers,
+        pressed: bool,
+    ) -> bool {
         let Some((scene, layout)) = self.frame.as_ref().map(PreparedFrame::parts) else {
             return false;
         };
-        if let Some(update) = self.input.scroll_bar_key(scene, layout, key) {
-            apply_scroll_bar_update(&mut self.component, scene, update);
-            return true;
-        }
-        if self.input.calendar_page_key(scene, layout, key) {
-            return true;
-        }
-        let action = self
-            .input
-            .group_key(scene, layout, key)
-            .or_else(|| self.input.page_indicator_key(scene, layout, key))
-            .or_else(|| self.input.calendar_key(scene, layout, key))
-            .or_else(|| self.input.tumbler_key(scene, layout, key))
-            .or_else(|| self.input.swipe_key(scene, layout, key))
-            .or_else(|| self.input.swipe_delegate_key(scene, layout, key))
-            .or_else(|| {
-                self.input
-                    .tree_key_with_selection(scene, layout, key, selection)
-            })
-            .or_else(|| {
-                self.input
-                    .list_key_with_selection(scene, layout, key, selection)
-            });
-        if let Some(ControlInput { path, action }) = action {
-            self.component.control_at(scene, &path, action);
-            true
-        } else {
-            false
-        }
+        let Some(action) = self.input.navigate(scene, layout, key, modifiers, pressed) else {
+            return false;
+        };
+        action.apply(&mut self.component, scene);
+        true
     }
 
     fn activate_key_target(&mut self, key: ActivationKey, pressed: bool) -> bool {
@@ -760,43 +688,7 @@ impl PreviewScene {
     pub fn control_navigation_enabled(&self) -> bool {
         self.frame
             .as_ref()
-            .map(PreparedFrame::parts)
-            .is_some_and(|(scene, _)| {
-                self.input
-                    .focused
-                    .as_ref()
-                    .and_then(|target| scene.interactive_at_path(&target.path))
-                    .is_some_and(|node| {
-                        matches!(
-                            node.kind,
-                            ItemKind::Slider
-                                | ItemKind::RangeThumb
-                                | ItemKind::Dial
-                                | ItemKind::SpinBox
-                                | ItemKind::DoubleSpinBox
-                                | ItemKind::ComboBox
-                                | ItemKind::SearchField
-                                | ItemKind::Calendar
-                                | ItemKind::MonthGrid
-                                | ItemKind::Tumbler
-                                | ItemKind::PathView
-                                | ItemKind::RadioButton
-                                | ItemKind::Tab
-                                | ItemKind::TabButton
-                                | ItemKind::SwipeView
-                                | ItemKind::SwipeDelegate
-                                | ItemKind::PageIndicator
-                                | ItemKind::ScrollBar
-                                | ItemKind::ListView
-                                | ItemKind::StandardListView
-                                | ItemKind::GridView
-                                | ItemKind::TableView
-                                | ItemKind::TableCell
-                                | ItemKind::TextArea
-                                | ItemKind::TextEdit
-                        )
-                    })
-            })
+            .is_some_and(|frame| self.input.accepts_navigation(frame.scene(), frame.layout()))
     }
 
     fn focused_accepts_text(&self) -> bool {
@@ -1415,19 +1307,11 @@ impl PreviewScene {
                     EditAction::End(extend) => Some((NavigationKey::End, extend)),
                     _ => None,
                 };
-                if let Some((key, extend)) = navigation {
-                    if let Some(resize) = self.input.split_key(scene, layout, key) {
-                        apply_split_resize(&mut self.component, scene, resize);
-                        return;
-                    }
-                    if self.input.tree_has_focus(scene, layout) {
-                        if let Some(ControlInput { path, action }) =
-                            tree_navigation(&mut self.input, scene, layout, key, extend)
-                        {
-                            self.component.control_at(scene, &path, action);
-                        }
-                        return;
-                    }
+                if let Some((key, extend)) = navigation
+                    && self.input.focused_tree_or_split(scene, layout)
+                {
+                    self.navigate(key, extend);
+                    return;
                 }
                 if matches!(action, EditAction::Insert(" " | "\n"))
                     && let Some(ControlInput { path, action }) =
@@ -1538,38 +1422,16 @@ impl PreviewScene {
             .is_some_and(|target| self.input.table_cell_editing(&target.path))
     }
 
-    pub fn tree_navigation_enabled(&self) -> bool {
-        self.frame
-            .as_ref()
-            .map(PreparedFrame::parts)
-            .is_some_and(|(scene, layout)| self.input.tree_has_focus(scene, layout))
-    }
-
-    pub fn split_navigation_enabled(&self) -> bool {
-        self.frame
-            .as_ref()
-            .map(PreparedFrame::parts)
-            .is_some_and(|(scene, _)| {
-                self.input
-                    .focused
-                    .as_ref()
-                    .and_then(|target| scene.interactive_at_path(&target.path))
-                    .is_some_and(|node| node.kind == ItemKind::SplitHandle)
-            })
-    }
-
-    pub fn navigate_tree_or_split(&mut self, key: NavigationKey, extend: bool) {
-        let Some((scene, layout)) = self.frame.as_ref().map(PreparedFrame::parts) else {
-            return;
-        };
+    /// A complete key stroke from the editing protocol.
+    pub fn navigate(&mut self, key: NavigationKey, extend: bool) {
         let _scroll = self.scroll.enter();
         let _focus = self.focus.enter();
-        if let Some(resize) = self.input.split_key(scene, layout, key) {
-            apply_split_resize(&mut self.component, scene, resize);
-        } else if let Some(ControlInput { path, action }) =
-            tree_navigation(&mut self.input, scene, layout, key, extend)
-        {
-            self.component.control_at(scene, &path, action);
+        let modifiers = xrack_runtime::KeyModifiers {
+            shift: extend,
+            ..Default::default()
+        };
+        if self.navigation_control_key(key, modifiers, true) {
+            self.navigation_control_key(key, modifiers, false);
         }
     }
 
@@ -2265,7 +2127,7 @@ impl PreviewScene {
             self.input.scroll_bar_press(scene, layout)
         };
         if let Some(update) = scroll_bar {
-            apply_scroll_bar_update(&mut self.component, scene, update);
+            update.apply(&mut self.component, scene);
             self.pointer_capture = Some(PointerCapture::ScrollBar { touch });
             return true;
         }
@@ -2325,10 +2187,8 @@ impl PreviewScene {
             && !observed
             && !hovered.is_some_and(|node| {
                 (node.kind == ItemKind::DelayButton && !node.boolean("checked", false))
-                    || (matches!(
-                        node.kind,
-                        ItemKind::Button | ItemKind::ToolButton | ItemKind::RoundButton
-                    ) && (node.boolean("auto-repeat", false) || node.press_and_hold_handler))
+                    || (node.kind.is_push_button()
+                        && (node.boolean("auto-repeat", false) || node.press_and_hold_handler))
             })
         {
             return cancelled;
@@ -2395,9 +2255,7 @@ impl PreviewScene {
                     self.input.pointer_move(scene, layout, point);
                     self.input.scroll_bar_drag(scene, layout)
                 };
-                update.is_some_and(|update| {
-                    apply_scroll_bar_update(&mut self.component, scene, update)
-                })
+                update.is_some_and(|update| update.apply(&mut self.component, scene))
             }
             Some(PointerCapture::TableResize) => {
                 let Some((scene, layout)) = self.frame.as_ref().map(PreparedFrame::parts) else {
@@ -2536,7 +2394,7 @@ impl PreviewScene {
                 self.input.release_scroll_bar(scene, layout)
             };
             if let Some(update) = update {
-                apply_scroll_bar_update(&mut self.component, scene, update);
+                update.apply(&mut self.component, scene);
             }
             return true;
         }
@@ -2726,7 +2584,7 @@ impl PreviewScene {
         let _focus = self.focus.enter();
         self.input.pointer_move(scene, layout, point);
         if let Some(resize) = self.input.split_drag(scene, layout) {
-            apply_split_resize(&mut self.component, scene, resize);
+            resize.apply(&mut self.component, scene);
         }
         true
     }
@@ -5019,49 +4877,5 @@ fn activation_key(key: &str) -> Option<ActivationKey> {
         "Enter" => Some(ActivationKey::Enter),
         " " => Some(ActivationKey::Space),
         _ => None,
-    }
-}
-
-fn apply_split_resize(component: &mut impl Component, scene: &Node, resize: SplitResize) {
-    if let Some(sizes) = &resize.sizes {
-        component.resize_split_sizes_at(scene, &resize.path, sizes);
-    } else {
-        component.resize_split_at(scene, &resize.path, &resize.weights);
-    }
-}
-
-fn apply_scroll_bar_update(
-    component: &mut impl Component,
-    scene: &Node,
-    update: ScrollBarUpdate,
-) -> bool {
-    match update {
-        ScrollBarUpdate::ViewportMoved => true,
-        ScrollBarUpdate::Range(RangeInput { path, action }) => {
-            component.adjust_range_at(scene, &path, action)
-        }
-        ScrollBarUpdate::Unchanged => false,
-    }
-}
-
-fn tree_navigation(
-    input: &mut Interaction,
-    scene: &Node,
-    layout: &LayoutNode,
-    key: NavigationKey,
-    extend: bool,
-) -> Option<ControlInput> {
-    if !input.tree_has_focus(scene, layout) {
-        return None;
-    }
-    let operation = if extend {
-        RowSelection::Extend
-    } else {
-        RowSelection::Replace
-    };
-    if matches!(key, NavigationKey::Left | NavigationKey::Right) {
-        input.tree_key_with_selection(scene, layout, key, operation)
-    } else {
-        input.list_key_with_selection(scene, layout, key, operation)
     }
 }

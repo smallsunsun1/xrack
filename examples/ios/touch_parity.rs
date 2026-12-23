@@ -1733,7 +1733,7 @@ fn exercise_schedule<C: Component>(component: C, size: Size, wide: bool) {
     for month in [3, 4] {
         let scene = ui.scene().clone();
         let browse = input
-            .calendar_key(&scene, ui.layout(), NavigationKey::PageDown)
+            .focused_item_key(&scene, ui.layout(), NavigationKey::PageDown)
             .unwrap();
         ui.update(|app| assert!(app.control_at(&scene, &browse.path, browse.action)));
         input.reconcile(ui.scene(), ui.layout());
@@ -4962,7 +4962,7 @@ fn selection_marks_demo_keeps_touch_and_keyboard_selection_in_both_backends()
             ui.node("selection-status").text("text"),
             Some("Activity selected")
         );
-        assert!(ui.group_key(NavigationKey::Left));
+        assert!(ui.navigate(NavigationKey::Left));
         assert_eq!(
             ui.node("selection-status").text("text"),
             Some("Overview selected")

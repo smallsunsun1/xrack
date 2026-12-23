@@ -36,6 +36,9 @@ enum Task {
         ticks: u32,
         #[arg(long, value_name = "COMPONENT.FIELD")]
         watch: Vec<String>,
+        /// Trusted, separately installed actor trace analyzer.
+        #[arg(long)]
+        extension: Option<PathBuf>,
         #[arg(long)]
         stop_line: Option<usize>,
         #[arg(long, requires = "stop_line")]
@@ -125,6 +128,9 @@ enum Task {
         /// Refresh content identities after an intentional asset edit.
         #[arg(long, conflicts_with = "plan")]
         index: bool,
+        /// Include registered asset slots per scene, even for missing inputs.
+        #[arg(long)]
+        references: bool,
         /// JSON array of project-relative from/to paths. Set relink to true
         /// for a file that already moved outside Studio.
         #[arg(long)]
@@ -254,6 +260,9 @@ enum Task {
         /// Trusted XRack checkout for compiling a static WebAssembly release.
         #[arg(long)]
         web_sdk: Option<PathBuf>,
+        /// Trusted executable that checks each installed scene before publication.
+        #[arg(long = "extension")]
+        extensions: Vec<PathBuf>,
         /// Choose content, web, mobile-project, mobile-bundle or a local desktop player.
         #[arg(long)]
         target: Option<String>,
@@ -555,12 +564,18 @@ pub fn run(profile: studio::GameProfile, default_template: &str) -> Result<(), S
             actor,
             ticks,
             watch,
+            extension,
             stop_line,
             when_changed,
             replay,
             output,
         }) => {
-            let report = studio::trace_actor(
+            let analyzer = extension
+                .as_deref()
+                .map(studio::ProcessPlugin::extension)
+                .transpose()
+                .map_err(|e| e.to_string())?;
+            let report = studio::trace_actor_with_extension(
                 project,
                 profile,
                 studio::ActorTrace {
@@ -573,6 +588,7 @@ pub fn run(profile: studio::GameProfile, default_template: &str) -> Result<(), S
                     replay: replay.as_deref(),
                 },
                 output,
+                analyzer.as_ref(),
             )
             .map_err(|e| e.to_string())?;
             println!(
@@ -800,6 +816,7 @@ pub fn run(profile: studio::GameProfile, default_template: &str) -> Result<(), S
         Some(Task::AssetPaths {
             project,
             index,
+            references,
             plan,
             apply,
         }) => {
@@ -815,8 +832,13 @@ pub fn run(profile: studio::GameProfile, default_template: &str) -> Result<(), S
             } else {
                 Vec::new()
             };
-            let report =
-                studio::relocate_assets(project, &actions, *apply).map_err(|e| e.to_string())?;
+            let report = studio::relocate_assets_with_usage(
+                project,
+                &actions,
+                *apply,
+                references.then_some(profile),
+            )
+            .map_err(|e| e.to_string())?;
             println!(
                 "{}",
                 serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?
@@ -956,6 +978,7 @@ pub fn run(profile: studio::GameProfile, default_template: &str) -> Result<(), S
     if let Some(Task::Preflight {
         preset,
         web_sdk,
+        extensions,
         project,
         target,
         ticks,
@@ -999,7 +1022,15 @@ pub fn run(profile: studio::GameProfile, default_template: &str) -> Result<(), S
             snapshot::validate(png)?;
             Ok(())
         };
-        let report = studio::preflight_with_sdk(
+        if extensions.len() > 16 {
+            return Err("Choose at most 16 release extensions".into());
+        }
+        let extensions = extensions
+            .iter()
+            .map(|path| studio::ProcessPlugin::extension(path))
+            .collect::<std::io::Result<Vec<_>>>()
+            .map_err(|e| e.to_string())?;
+        let report = studio::preflight_with_tools(
             &project,
             profile,
             request,
@@ -1011,7 +1042,10 @@ pub fn run(profile: studio::GameProfile, default_template: &str) -> Result<(), S
                 None
             },
             preset,
-            web_sdk.as_deref(),
+            studio::ReleaseTools {
+                web_sdk: web_sdk.as_deref(),
+                extensions: &extensions,
+            },
         );
         println!("{}", report.json().map_err(|e| e.to_string())?);
         return if report.ready() {
