@@ -178,3 +178,101 @@ impl Allocation<'_> {
         }
     }
 }
+
+pub(super) type TransmissionPass<'a> = (
+    &'a transmission::Capture,
+    &'a mut supersampling::Supersampling,
+    usize,
+);
+
+/// The transmission filter and multisampled surfaces stay borrowed until
+/// the last color resolve. Only the retained depth can reach presentation.
+pub(super) struct Targets<'a> {
+    pub allocated: Allocated<'a>,
+    pub screen: Option<OpaqueSurfaces>,
+    pub capture: Option<TransmissionPass<'a>>,
+    pub defer_sprites: bool,
+    pub continue_opaque: bool,
+}
+
+impl<'a> Pool<'a> {
+    pub(super) fn acquire(
+        self,
+        ctx: &mut GpuPaintContext<'_>,
+        frame: &Frame<'a>,
+        surface: &surfaces::SurfacePlan,
+        output: ColorOutput<'_>,
+        buffers: Buffers<'a, '_>,
+        target: &wgpu::TextureView,
+    ) -> Targets<'a> {
+        let view = &frame.view;
+        let raster_size = view.raster_size;
+        let transmission = surface.transmission;
+        let blend = &surface.blend;
+        let depth_prepasses = surface.depth;
+        let soft_direct = surface.samples.soft_direct;
+        let depth_snapshot = &surface.samples.snapshot;
+        let plan = &frame.plan;
+        let load_color = frame.source.load_color();
+        let weighted_meshes = blend.weighted_meshes;
+        let surfaces = buffers.screen;
+        let mut capture = transmission.map(|spec| {
+            buffers
+                .transmission
+                .prepare(ctx.device, raster_size, output, spec.blur)
+        });
+        if load_color && let Some((frame, filter, _)) = capture.as_mut() {
+            filter.resolve(
+                ctx.device,
+                ctx.encoder,
+                (target, &frame.levels[0]),
+                raster_size,
+                output.format(),
+            );
+        }
+        let capturing = capture.is_some();
+        let defer_direct_sprites =
+            view.panels.is_empty() && soft_direct && !capturing && surfaces.is_none();
+        let continue_opaque = transmission.is_some_and(|spec| {
+            !weighted_meshes
+                || spec.writes_depth
+                || blend.has_custom_blend
+                || depth_prepasses.explicit[1]
+        });
+        let allocated = Allocation {
+            output,
+            size: raster_size,
+            retain_depth: plan.retain_depth,
+            opaque_prepass: depth_prepasses.opaque(),
+            capturing,
+            screen: surfaces.is_some(),
+            snapshot: depth_snapshot.is_some(),
+            defer_direct_sprites,
+            mode: TransparencyMode::select(blend.weighted, surface.linked),
+        }
+        .allocate(
+            self,
+            ctx,
+            frame,
+            buffers.pipelines,
+            buffers.stats,
+            buffers.transparency,
+        );
+
+        Targets {
+            allocated,
+            screen: surfaces,
+            capture,
+            defer_sprites: defer_direct_sprites,
+            continue_opaque,
+        }
+    }
+}
+
+pub(super) struct Buffers<'a, 'b> {
+    pub screen: Option<OpaqueSurfaces>,
+    pub transmission: &'a mut Transmission,
+    pub transparency: &'a mut Transparency,
+    pub pipelines: &'b mut Pipelines,
+    pub stats: &'b mut SceneDrawStats,
+}

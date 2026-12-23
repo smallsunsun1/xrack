@@ -1,0 +1,404 @@
+//! Prepare poses once for all consumers. The light and occlusion textures
+//! become bind groups here. Their mutable caches can then be released.
+use super::*;
+use xrack_runtime::{ImageIdentity, PhysicsDebugVertex, scene3d::SceneLight};
+
+pub(super) struct LightingInputs<'a> {
+    pub illumination: surfaces::Illumination,
+    pub augment_textures: Option<bindings::Augment>,
+    pub weight_scale: f32,
+    pub particles: &'a ParticleBatches,
+    pub shadow_cameras: &'a mut shadow_debug::FrozenCameras,
+    pub targets: &'a attachments::Targets<'a>,
+    #[cfg(all(xrg_experiment, xrg_live))]
+    pub controller: Option<&'a mut xrg_frame::Controller>,
+    #[cfg(all(xrg_experiment, xrg_live))]
+    pub trace: &'a mut xrg_frame::Stages,
+}
+
+pub(super) struct Shading<'a> {
+    pub poses: auxiliary::Poses,
+    pub early: Option<render_world::triangles::Draws>,
+    pub output: ColorOutput<'a>,
+    pub uniforms: wgpu::Buffer,
+    pub base: wgpu::BindGroup,
+    pub lightmaps: Option<HashMap<(ImageIdentity, bool), wgpu::BindGroup>>,
+    pub sky: Option<wgpu::BindGroup>,
+    pub screen_sky: bool,
+    pub transmitted: Option<wgpu::BindGroup>,
+    pub linked: Option<wgpu::BindGroup>,
+    pub replay: opaque::Replay,
+    pub ray_lights: Option<Vec<SceneLight>>,
+    pub guides: Option<Arc<[PhysicsDebugVertex]>>,
+}
+
+impl<'a> Passes<'_, 'a> {
+    pub(super) fn lighting(
+        &self,
+        ctx: &mut GpuPaintContext<'_>,
+        scene: &mut SceneGpu,
+        stats: &mut SceneDrawStats,
+        calibration: Option<&mut render_world::calibration::Calibration>,
+        input: LightingInputs<'_>,
+    ) -> Shading<'a> {
+        let LightingInputs {
+            illumination,
+            augment_textures,
+            weight_scale,
+            particles,
+            shadow_cameras,
+            targets,
+            #[cfg(all(xrg_experiment, xrg_live))]
+            controller,
+            #[cfg(all(xrg_experiment, xrg_live))]
+                trace: trace_stages,
+        } = input;
+        let frame = &*self.frame;
+        let queue = self.queue;
+        let output = self.output;
+        let source = frame.source;
+        let view = &frame.view;
+        let surroundings = &frame.surroundings;
+        let plan = &frame.plan;
+        let extensions = &frame.extensions;
+        let eligibility = &frame.eligibility;
+        let raster = view.raster;
+        let raster_size = view.raster_size;
+        let raster_camera = *view.raster_camera;
+        let objects = frame.objects();
+        let probes = surroundings.probes.as_ref();
+        let environment = surroundings.environment.as_ref();
+        let skybox = surroundings.sky.is_some();
+        let fog_background = !surroundings.fog_volumes.is_empty();
+        let named_geometry = source.named_geometry();
+        let known_inputs = self.known_inputs;
+        let keep_casters = self.keep_casters;
+        let depthless = view.depthless;
+        let lod_fade = self.lod_fade;
+        let rows = &self.rows;
+        let instances = rows.instances;
+        let shader_constants = rows.shader_constants;
+        let prepared_visibility = rows.masks.prepared();
+        let culled = &rows.masks.culled;
+        let color_plan = &rows.plans.color;
+        let depth_plan = &rows.plans.depth;
+        let mesh_replays = &rows.plans.replays;
+        let ao = rows.plans.ao;
+        let has_lightmaps = instances.is_some_and(|set| set.lightmap_parameters.is_some());
+        let capturing = targets.capture.is_some();
+        let blend = &self.surface.blend;
+        let lights = &illumination.lights;
+        let parameters = uniforms::CameraParameters::new(
+            frame,
+            &illumination,
+            output,
+            weight_scale,
+            ao,
+            augment_textures.as_ref(),
+        );
+        let (uniform_buffer, sky_uniform) = parameters.upload(
+            ctx,
+            &mut scene.camera_uploads,
+            &mut scene.uploads,
+            named_geometry.is_none() && (skybox || fog_background),
+        );
+
+        let request = frame.shadow_request(shadow_cameras, &illumination, particles);
+        let has_shadows = request.is_some();
+
+        let casters = auxiliary::Casters {
+            prepared: prepared_visibility,
+            eligible: eligibility.native.as_deref(),
+            shadows: has_shadows,
+        };
+        if let Some(geometry) = frame.geometry {
+            casters.prepare_blends(ctx, geometry, &mut scene.meshes, stats);
+        }
+
+        let reuse = auxiliary::PoseReuse::for_view(
+            frame,
+            &illumination,
+            blend,
+            ctx.device,
+            auxiliary::ReplayConditions {
+                has_shadows,
+                has_ao: ao.is_some(),
+                capturing,
+                screen: targets.screen.is_some(),
+                has_lightmaps,
+                raster,
+                known_inputs,
+                has_replays: !mesh_replays.is_empty(),
+            },
+        );
+        let shaded_replay = reuse.shaded;
+
+        let poses = casters.prepare_poses(
+            ctx,
+            queue,
+            (
+                &mut scene.deformations,
+                &mut scene.meshes,
+                &mut scene.uploads,
+            ),
+            objects.map_or(&[][..], Arc::as_ref),
+            raster,
+            reuse,
+        );
+
+        let geometry = poses.bindings(
+            &scene.instances,
+            instances.map(Arc::as_ref),
+            lod_fade,
+            shader_constants,
+        );
+        #[cfg(all(xrg_experiment, xrg_live))]
+        trace_stages.mark("instances");
+
+        let ao_frame = ao.and_then(|settings| {
+            let input = poses.occlusion_source(
+                frame,
+                instances?,
+                culled.as_ref(),
+                &scene.meshes.materials.items,
+                shader_constants,
+            )?;
+            Some(
+                scene
+                    .occlusion
+                    .prepare(ctx.device, raster_size, input, raster_camera, settings),
+            )
+        });
+
+        let draws = rows.draws(frame, geometry, ctx.size);
+        let mut triangles = self.triangle_pass(&mut scene.triangles, calibration);
+        // Only the planner can move geometry or occlusion ahead of shadows.
+        let joint = triangles.schedule(
+            scene
+                .planner
+                .as_mut()
+                .filter(|_| known_inputs && !capturing),
+            draws.as_ref(),
+            triangles::Schedule {
+                lights,
+                extensions: extensions.is_some(),
+                shadows: has_shadows,
+                occlusion: ao_frame.as_ref(),
+                samples: ao.map_or(0, |a| a.samples),
+                hdr: output.hdr,
+            },
+        );
+
+        #[cfg(all(xrg_experiment, xrg_live))]
+        let joint = if let Some(state) = controller {
+            state.view(
+                scene.planner.as_mut(),
+                joint,
+                (
+                    raster_size,
+                    lights.lights().len(),
+                    lights.lights().iter().all(|l| l.scope.packed() == 0),
+                    source.node.element_id(),
+                    ao.map(|settings| settings.samples),
+                    output.hdr,
+                    output.sample_count,
+                    output.light_ambient,
+                    objects.map_or(0, |v| v.len().next_power_of_two()),
+                ),
+            )
+        } else {
+            joint
+        };
+
+        let mut gpu = MeshEncoder {
+            device: ctx.device,
+            queue,
+            meshes: &mut scene.meshes,
+            pipelines: &mut scene.pipelines,
+            stats,
+        };
+
+        let early_triangles =
+            triangles.early(ctx, &mut gpu, joint, extensions.is_some(), draws.as_ref());
+
+        let occlusion = auxiliary::OcclusionPass {
+            view,
+            frame: ao_frame.as_ref().zip(ao),
+            draws: draws.as_ref(),
+            uniforms: &uniform_buffer,
+            depth_plan: depth_plan.as_deref(),
+            lod_fade,
+        };
+
+        if joint.ao_first {
+            occlusion.record(ctx, &mut gpu, &mut scene.occlusion);
+        }
+        let sampler = scene.shadows.sampler.clone();
+        let reuse = scene.planner.as_ref().is_some_and(|p| p.reuse);
+        let shadow = scene.shadows.prepare(
+            ctx,
+            queue,
+            gpu.meshes,
+            geometry,
+            request,
+            color_plan.as_deref().filter(|_| keep_casters),
+            if reuse && !capturing && known_inputs {
+                instances
+                    .filter(|set| set.buffer_offsets().is_empty())
+                    .map(|set| set.draw_ranges())
+            } else {
+                None
+            },
+            extensions.as_ref(),
+        );
+        let direct_lighting = illumination.directional
+            && environment.is_none()
+            && probes.is_none()
+            && !surroundings.has_material_probes
+            && mesh_replays.is_empty()
+            && ao_frame.is_none()
+            && illumination.fog.color_density[3] == 0.0
+            && illumination.specular_aa == 0.0
+            && shadow.atlas.slots.iter().all(|&slot| slot == 0);
+        let output = ColorOutput {
+            direct_lighting,
+            compact_view: illumination.compact_view,
+            receiver: joint.bind(lights.lights(), shadow.atlas, reuse),
+            global_directional_count: illumination.global_directional_count,
+            ..output
+        };
+        let ray_lights = plan.trace_rays.then(|| lights.lights().to_vec());
+        let auxiliary::Lighting {
+            lights,
+            shadow,
+            matrices,
+            guides,
+        } = auxiliary::Lighting::upload(
+            ctx,
+            gpu.stats,
+            (
+                &mut scene.lights,
+                &mut scene.shadow_uploads,
+                &mut scene.uploads,
+            ),
+            illumination.lights,
+            shadow,
+            shaded_replay,
+        );
+        if !joint.ao_first {
+            occlusion.record(ctx, &mut gpu, &mut scene.occlusion);
+        }
+
+        #[cfg(all(xrg_experiment, xrg_live))]
+        trace_stages.mark("auxiliary");
+
+        let depth = targets.allocated.depth;
+        let linked_frame = targets
+            .allocated
+            .transparency
+            .as_ref()
+            .and_then(|t| t.linked.as_ref());
+        let multisampling = self.surface.samples.count.multisampled();
+        let capture = &targets.capture;
+        let captured_depth = self
+            .surface
+            .samples
+            .snapshot
+            .as_ref()
+            .filter(|_| self.needs_volume_depth());
+        // All consumers below sample the same completed shadow and occlusion resources.
+        let globals = bindings::Globals {
+            device: ctx.device,
+            pipelines: &scene.pipelines,
+            uniforms: &uniform_buffer,
+            lights: &lights,
+            matrices: &matrices,
+            shadow,
+            sampler: &sampler,
+            occlusion: ao_frame
+                .as_ref()
+                .map_or(&scene.occlusion.fallback, |frame| &frame.map),
+            background: &scene.background,
+            texture_sampler: &scene.background_sampler,
+            fallback_depth: &scene.background_depth,
+            depth,
+            linked_frame,
+            augment_slots: scene.pipelines.capture_augment_slots,
+            multisampling,
+            augment: augment_textures
+                .as_ref()
+                .map(|a| (a.views.as_slice(), &a.projections)),
+        };
+        let bind_group = globals.base(
+            &mut scene.default_bindings,
+            shaded_replay,
+            has_shadows || ao_frame.is_some(),
+        );
+
+        let screen_sky = surroundings
+            .sky
+            .as_ref()
+            .filter(|_| named_geometry.is_none())
+            .and_then(SkyboxInput::screen)
+            .map(|input| {
+                scene.screen_sky.prepare(
+                    &mut scene.environment.sky_programs,
+                    (ctx.device, queue, ctx.encoder),
+                    raster_size,
+                    if sky_uniform.is_some() {
+                        *view.culling_camera
+                    } else {
+                        raster_camera
+                    },
+                    input,
+                )
+            });
+
+        let sky_bind_group = globals.sky(sky_uniform.as_ref(), screen_sky.as_ref());
+        let transmitted = capture.as_ref().map(|(frame, _, _)| &frame.sampled);
+        let transmitted_group =
+            transmitted.map(|image| globals.background_group(image, captured_depth, false));
+
+        let linked_group = linked_frame.map(|_| {
+            globals.background_group(
+                transmitted.unwrap_or(&scene.background),
+                transmitted.and(captured_depth),
+                true,
+            )
+        });
+        let lightmaps = draws.as_ref().and_then(|draws| {
+            globals.lightmaps(
+                &mut scene.lightmaps,
+                queue,
+                &bind_group,
+                draws,
+                mesh_replays,
+                depthless,
+            )
+        });
+
+        stats.lightmap_uploads = scene.lightmaps.uploads;
+        stats.shared_shadow_ranges = scene.shadows.partition_reuses;
+
+        Shading {
+            poses,
+            early: early_triangles,
+            output,
+            uniforms: uniform_buffer,
+            sky: sky_bind_group,
+            screen_sky: screen_sky.is_some(),
+            transmitted: transmitted_group,
+            linked: linked_group,
+            lightmaps: lightmaps.map(|l| l.mapped),
+            base: bind_group,
+            replay: opaque::Replay {
+                known_inputs,
+                shaded_replay,
+                has_shadows,
+                has_occlusion: ao_frame.is_some(),
+            },
+            guides,
+            ray_lights,
+        }
+    }
+}

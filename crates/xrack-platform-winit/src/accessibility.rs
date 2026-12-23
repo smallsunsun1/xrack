@@ -598,6 +598,37 @@ struct Builder<'a> {
     focus: NodeId,
 }
 
+/// One prepared node, shared by semantic projection and action routing.
+/// Its path and row identity must refer to the same layout snapshot.
+#[derive(Clone, Copy)]
+struct AccessibleItem<'a> {
+    node: &'a Node,
+    item: &'a LayoutNode,
+    path: &'a [usize],
+    row: Option<(RowKey, usize)>,
+    role: Role,
+    id: NodeId,
+    split: Option<SplitHandleRange>,
+}
+
+struct RoleInfo<'a> {
+    view: Option<ItemKind>,
+    heading: Option<(usize, &'a str)>,
+    description: Option<&'a str>,
+    page_count: Option<usize>,
+    primary_pane: Option<(&'a Node, Vec<usize>)>,
+}
+
+struct Actions<'a> {
+    accessible: &'a mut AccessibleNode,
+    children: &'a mut Vec<NodeId>,
+    siblings: &'a mut Vec<NodeId>,
+    text_editor: bool,
+    ios_container: bool,
+    ios_cell_editing: bool,
+    page_adjustments: [bool; 2],
+}
+
 impl Builder<'_> {
     fn focus_calendar_cancel_if_needed(&mut self) {
         let Some(target) = self.input.focused.as_ref() else {
@@ -1066,6 +1097,232 @@ impl Builder<'_> {
         ) {
             children.extend(self.calendar_labels(node, item, path, row));
         }
+
+        let element = AccessibleItem {
+            node,
+            item,
+            path,
+            row,
+            role,
+            split,
+            id,
+        };
+        let has_row_header = self.describe_role(
+            element,
+            RoleInfo {
+                view,
+                heading,
+                description,
+                page_count,
+                primary_pane,
+            },
+            &mut accessible,
+            &mut children,
+        );
+
+        let ios_cell_editing = self.ios && self.input.table_cell_editing(path);
+        if ios_cell_editing {
+            accessible.set_role(Role::TextInput);
+            accessible.set_value(self.input.editor_value(node).as_ref());
+            if self.input.table_cell_edit_invalid(node, path) {
+                accessible.set_invalid(Invalid::True);
+            }
+            if node.text("accessible-name").is_none() {
+                let column_title = if let [table @ .., _, 0, column] = path.as_slice() {
+                    self.scene
+                        .at_path(table)
+                        .and_then(|node| node.table_header.as_ref())
+                        .and_then(|header| header.columns.get(*column))
+                        .and_then(|column| column.text("title"))
+                        .filter(|title| !title.is_empty())
+                } else {
+                    None
+                };
+                accessible.set_label(
+                    column_title
+                        .map_or_else(|| "Cell editor".into(), |title| format!("{title} editor")),
+                );
+            }
+        }
+
+        let text_editor = if supports_ranges(node) || ios_cell_editing {
+            let editor = self.input.displayed_editor(node, path);
+            let scale = self.scale;
+            let text_system = self.text_system;
+            let input = self.input;
+            let allocate = |start, value: &str| {
+                let mut key = Key::element(node, path, row);
+                key.text_run = Some((start, value.into()));
+                self.id(key)
+            };
+            let (document, runs) = if node.selectable_styled_text() {
+                project_styled_text(node, item, path, scale, allocate)
+            } else {
+                project_text(
+                    node,
+                    item.bounds,
+                    path,
+                    input,
+                    (
+                        scale,
+                        item.world_transform(),
+                        item.layout_direction_override(),
+                        item.clip,
+                    ),
+                    text_system,
+                    allocate,
+                )
+            };
+            children.extend(runs.iter().map(|(id, _)| *id));
+            self.nodes.extend(runs);
+            let selection_available = if let Some(editor) = editor {
+                let text = accessible_text_value(node, input, path);
+                accessible.set_text_selection(document.selection(editor, &text));
+                editor.preedit.is_empty()
+                    || cfg!(target_os = "android") && editor.has_committed_suggestion(&text)
+            } else {
+                true
+            };
+            self.documents.insert(id, document);
+            selection_available
+        } else {
+            false
+        };
+        if node.group_checkable() || node.kind == ItemKind::Expander {
+            if self.ios {
+                // The header carries the group name and UIKit traverses the controls below it.
+                accessible.clear_label();
+                accessible.clear_description();
+            }
+            if let Some(toggle) = self.group_toggle(node, item, path, row) {
+                children.insert(0, toggle);
+            }
+        }
+        // UIKit traverses controls inside these containers individually.
+        let ios_container = self.ios
+            && (matches!(role, Role::Dialog | Role::Table | Role::TabList)
+                || matches!(
+                    node.kind,
+                    ItemKind::FocusScope
+                        | ItemKind::Loader
+                        | ItemKind::StackView
+                        | ItemKind::SwipeView
+                )
+                || is_calendar_control(node.kind)
+                || ios_context_container
+                || has_row_header)
+            && !children.is_empty();
+
+        self.register_actions(
+            element,
+            Actions {
+                accessible: &mut accessible,
+                children: &mut children,
+                siblings: &mut siblings,
+                text_editor,
+                ios_container,
+                ios_cell_editing,
+                page_adjustments,
+            },
+        );
+        if self.ios
+            && matches!(accessible.role(), Role::Slider | Role::SpinButton)
+            && !accessible.supports_action(Action::Increment)
+            && !accessible.supports_action(Action::Decrement)
+        {
+            // UIKit derives its Adjustable trait from the role. The element
+            // keeps its name, value and any independent editing actions.
+            accessible.set_role(Role::Group);
+        }
+        if self.ios && role == Role::TabList {
+            self.forward_tab_scroll(first_child_node, id, path, &accessible);
+        }
+        if let Some(close) = self.tab_close_button(node, item, path, row) {
+            children.insert(0, close);
+        }
+        if self.ios
+            && (matches!(role, Role::Table | Role::TabList | Role::Tab)
+                || role == Role::Row && view == Some(ItemKind::TableView) && !has_row_header
+                || ios_tree_controls)
+        {
+            // UIKit traverses the controls alongside their selectable container.
+            siblings.append(&mut children);
+        }
+        let spoken_label = match role {
+            Role::Label => accessible.value().or_else(|| accessible.label()),
+            _ => accessible.label(),
+        }
+        .map(str::trim);
+        if self.ios
+            && has_bounds
+            && accessible.description().is_none()
+            && (spoken_label.is_some_and(|label| !label.is_empty())
+                || accessible.supports_action(Action::Focus)
+                || accessible.supports_action(Action::Click))
+            && let Some(hint) = tooltip_text(node)
+            && spoken_label != Some(hint)
+        {
+            accessible.set_description(hint);
+        }
+        accessible.set_children(children);
+        if ios_list_kind(node.kind) && node.list.is_some() {
+            self.lists.push(id);
+        }
+        self.nodes.push((id, accessible));
+        let refresh = (self.ios && node.boolean("pull-to-refresh", false))
+            .then(|| self.input.refresh_viewport(self.scene, self.layout, path));
+        if siblings.is_empty() {
+            if let Some(refresh) = refresh {
+                self.refresh_viewports.insert(id, refresh);
+            }
+            return Some(id);
+        }
+        let mut key = Key::element(node, path, row);
+        key.kind = match role {
+            Role::Table => "TableGroup",
+            Role::Row => "TableRowGroup",
+            Role::TreeItem => "TreeRowGroup",
+            Role::TabList => "TabListGroup",
+            Role::Tab => "TabGroup",
+            Role::Button if node.kind == ItemKind::SwipeDelegate => "SwipeDelegateGroup",
+            _ => "SearchFieldGroup",
+        };
+        let group_id = self.id(key);
+        let mut group = AccessibleNode::new(Role::Group);
+        siblings.insert(0, id);
+        group.set_children(siblings);
+        self.nodes.push((group_id, group));
+        if let Some(refresh) = refresh {
+            self.refresh_viewports.insert(group_id, refresh);
+        }
+        Some(group_id)
+    }
+
+    /// Return whether a table row has a dedicated spoken header.
+    fn describe_role(
+        &mut self,
+        element: AccessibleItem<'_>,
+        info: RoleInfo<'_>,
+        accessible: &mut AccessibleNode,
+        children: &mut Vec<NodeId>,
+    ) -> bool {
+        let AccessibleItem {
+            node,
+            item,
+            path,
+            row,
+            role,
+            split,
+            ..
+        } = element;
+        let RoleInfo {
+            view,
+            heading,
+            description,
+            page_count,
+            primary_pane,
+        } = info;
+
         let mut has_row_header = false;
         if node.boolean("pull-to-refresh", false) && node.boolean("refreshing", false) {
             accessible.set_busy();
@@ -1139,7 +1396,7 @@ impl Builder<'_> {
                     let confirmation = self
                         .input
                         .delay_accessibility()
-                        .filter(|(target, _)| target.path == *path)
+                        .filter(|(target, _)| target.path.as_slice() == path)
                         .map(|(_, ready)| ready);
                     let hint = match (checked, confirmation) {
                         (true, _) => "Activate to reset.",
@@ -1258,7 +1515,7 @@ impl Builder<'_> {
                 }
             }
             Role::Cell if view == Some(ItemKind::TableView) => {
-                if let [table @ .., slot, 0, column] = path.as_slice()
+                if let [table @ .., slot, 0, column] = path
                     && let Some(list) = self.scene.at_path(table).and_then(|table| table.list)
                 {
                     accessible.set_row_index(list.first_row + slot);
@@ -1309,152 +1566,270 @@ impl Builder<'_> {
                     }
                 }
             }
-            _ => self.describe_control_value(role, node, item, path, &mut accessible),
+            _ => self.describe_control_value(role, node, item, path, accessible),
         }
 
-        let ios_cell_editing = self.ios && self.input.table_cell_editing(path);
-        if ios_cell_editing {
-            accessible.set_role(Role::TextInput);
-            accessible.set_value(self.input.editor_value(node).as_ref());
-            if self.input.table_cell_edit_invalid(node, path) {
-                accessible.set_invalid(Invalid::True);
-            }
-            if node.text("accessible-name").is_none() {
-                let column_title = if let [table @ .., _, 0, column] = path.as_slice() {
-                    self.scene
-                        .at_path(table)
-                        .and_then(|node| node.table_header.as_ref())
-                        .and_then(|header| header.columns.get(*column))
-                        .and_then(|column| column.text("title"))
-                        .filter(|title| !title.is_empty())
-                } else {
-                    None
-                };
-                accessible.set_label(
-                    column_title
-                        .map_or_else(|| "Cell editor".into(), |title| format!("{title} editor")),
-                );
-            }
-        }
+        has_row_header
+    }
 
-        let text_editor = if supports_ranges(node) || ios_cell_editing {
-            let editor = self.input.displayed_editor(node, path);
-            let scale = self.scale;
-            let text_system = self.text_system;
-            let input = self.input;
-            let allocate = |start, value: &str| {
-                let mut key = Key::element(node, path, row);
-                key.text_run = Some((start, value.into()));
-                self.id(key)
-            };
-            let (document, runs) = if node.selectable_styled_text() {
-                project_styled_text(node, item, path, scale, allocate)
-            } else {
-                project_text(
-                    node,
-                    item.bounds,
-                    path,
-                    input,
-                    (
-                        scale,
-                        item.world_transform(),
-                        item.layout_direction_override(),
-                        item.clip,
-                    ),
-                    text_system,
-                    allocate,
-                )
-            };
-            children.extend(runs.iter().map(|(id, _)| *id));
-            self.nodes.extend(runs);
-            let selection_available = if let Some(editor) = editor {
-                let text = accessible_text_value(node, input, path);
-                accessible.set_text_selection(document.selection(editor, &text));
-                editor.preedit.is_empty()
-                    || cfg!(target_os = "android") && editor.has_committed_suggestion(&text)
-            } else {
-                true
-            };
-            self.documents.insert(id, document);
-            selection_available
-        } else {
-            false
-        };
-        if node.group_checkable() || node.kind == ItemKind::Expander {
-            if self.ios {
-                // The header carries the group name and UIKit traverses the controls below it.
-                accessible.clear_label();
-                accessible.clear_description();
-            }
-            if let Some(toggle) = self.group_toggle(node, item, path, row) {
-                children.insert(0, toggle);
-            }
-        }
-        // UIKit traverses controls inside these containers individually.
-        let ios_container = self.ios
-            && (matches!(role, Role::Dialog | Role::Table | Role::TabList)
-                || matches!(
-                    node.kind,
-                    ItemKind::FocusScope
-                        | ItemKind::Loader
-                        | ItemKind::StackView
-                        | ItemKind::SwipeView
-                )
-                || is_calendar_control(node.kind)
-                || ios_context_container
-                || has_row_header)
-            && !children.is_empty();
-        if !matches!(node.kind, ItemKind::GroupBox | ItemKind::Expander)
-            && (!self.input.menu_open() || node.kind == ItemKind::Menu)
-            && let Some(target) = self
-                .input
-                .accessibility_target(self.scene, self.layout, path)
+    fn register_actions(&mut self, element: AccessibleItem<'_>, actions: Actions<'_>) {
+        let AccessibleItem {
+            node,
+            item,
+            path,
+            row,
+            role,
+            split,
+            id,
+        } = element;
+        let Actions {
+            accessible,
+            children,
+            siblings,
+            text_editor,
+            ios_container,
+            ios_cell_editing,
+            page_adjustments,
+        } = actions;
+        if matches!(node.kind, ItemKind::GroupBox | ItemKind::Expander)
+            || self.input.menu_open() && node.kind != ItemKind::Menu
         {
-            if target.focusable && !ios_container {
-                accessible.add_action(Action::Focus);
+            return;
+        }
+        let Some(target) = self
+            .input
+            .accessibility_target(self.scene, self.layout, path)
+        else {
+            return;
+        };
+        self.focus_actions(
+            element,
+            &target,
+            accessible,
+            ios_container,
+            ios_cell_editing,
+        );
+        self.expand_actions(element, &target, accessible, children, siblings);
+        if role == Role::Slider && split.is_none()
+            || supports_text_value(node)
+            || node.kind == ItemKind::DoubleSpinBox && spin_editable(node)
+        {
+            accessible.add_action(Action::SetValue);
+        }
+        if text_editor && target.focusable {
+            accessible.add_action(Action::SetTextSelection);
+        }
+        if role == Role::Slider && split.is_none()
+            || role == Role::SpinButton
+                && is_spin_box(node.kind)
+                && !node.boolean("read-only", false)
+        {
+            for (increase, action) in [(true, Action::Increment), (false, Action::Decrement)] {
+                if (!self.ios && node.kind != ItemKind::CustomItem)
+                    || self.ios_value_can_step(node, path, increase)
+                {
+                    accessible.add_action(action);
+                }
+            }
+        }
+        for (available, action) in page_adjustments
+            .into_iter()
+            .zip([Action::Increment, Action::Decrement])
+        {
+            if available {
+                accessible.add_action(action);
+            }
+        }
+        if role == Role::ScrollBar {
+            accessible.add_action(Action::SetValue);
+            if !self.ios {
+                accessible.add_action(Action::Increment);
+                accessible.add_action(Action::Decrement);
+            } else if let (Some(value), Some(maximum), Some(step)) = (
+                accessible.numeric_value(),
+                accessible.max_numeric_value(),
+                accessible.numeric_value_step(),
+            ) && maximum > 0.0
+                && step > 0.0
+                && !accessible.is_read_only()
+            {
+                // The slider role exposes UIKit's Adjustable trait.
+                accessible.set_role(Role::Slider);
+                accessible.set_role_description("scroll bar");
+                if value < maximum {
+                    accessible.add_action(Action::Increment);
+                }
+                if value > 0.0 {
+                    accessible.add_action(Action::Decrement);
+                }
+            }
+        }
+        scroll_actions(accessible, item, self.scale);
+        if self.ios && node.kind == ItemKind::SwipeView {
+            for action in SCROLL_DIRECTIONS {
+                if swipe_scroll_selection(action, node, item).is_some() {
+                    accessible.add_action(action);
+                }
+            }
+        }
+        if !ios_container && self.input.focused.as_ref() == Some(&target) {
+            self.focus = id;
+        }
+        if node.kind == ItemKind::SearchField {
+            let parts = self.search_parts(node, item, &target, row);
+            if self.ios && !parts.is_empty() {
+                // UIKit traverses the editor and its buttons as siblings.
+                let entry = SearchGeometry::for_layout(item).entry;
+                accessible.set_bounds(bounds(item.visible_window_bounds(entry), self.scale));
+                *siblings = parts;
+            } else {
+                children.extend(parts);
+            }
+        }
+        if let Some(wheel) = &item.tumbler {
+            let selection = Tumbler::from_node(node);
+            if let Some(index) = wheel.selected {
+                if selection.step(-1) != Some(index) {
+                    accessible.add_action(Action::Decrement);
+                }
+                if selection.step(1) != Some(index) {
+                    accessible.add_action(Action::Increment);
+                }
+            }
+            if !self.ios {
+                children.extend(self.tumbler_parts(node, item, &target, row));
+            }
+        }
+        if matches!(node.kind, ItemKind::ComboBox | ItemKind::SearchField)
+            && self.input.choice_is_open_for(path)
+            && let Some((options, highlight)) = self.choice_popup(node, &target, row)
+        {
+            if self.ios {
+                self.ios_overlay.extend(options.iter().copied());
+            } else {
+                children.extend(options.iter().copied());
+            }
+            accessible.set_controls(options);
+            if let Some(highlight) = highlight {
+                if node.kind == ItemKind::SearchField {
+                    accessible.set_active_descendant(highlight);
+                } else {
+                    self.focus = highlight;
+                }
+            }
+        }
+        let route = if let Some(split) = split {
+            accessible.add_action(Action::SetValue);
+            if split.can_increase() {
+                accessible.add_action(Action::Increment);
+            }
+            if split.can_decrease() {
+                accessible.add_action(Action::Decrement);
+            }
+            Route::SplitHandle {
+                target,
+                trailing_pane: split.trailing_pane,
+                orientation: split.orientation,
+            }
+        } else {
+            Route::Element {
+                target,
+                kind: node.kind,
+                standard_kind: node.standard_button_kind(),
+            }
+        };
+        self.routes.insert(id, route);
+    }
+
+    fn focus_actions(
+        &self,
+        element: AccessibleItem<'_>,
+        target: &Target,
+        accessible: &mut AccessibleNode,
+        ios_container: bool,
+        ios_cell_editing: bool,
+    ) {
+        let AccessibleItem { node, role, .. } = element;
+        if target.focusable && !ios_container {
+            accessible.add_action(Action::Focus);
+            if self
+                .input
+                .supports_context_menu(self.scene, self.layout, target)
+            {
+                accessible.add_action(Action::ShowContextMenu);
+            }
+        }
+        if self.ios && xrack_runtime::editable_table_cell(node) {
+            let actions: &[(i32, &str)] = if ios_cell_editing {
+                &[
+                    (SAVE_CELL_ACTION, "Save edit"),
+                    (CANCEL_CELL_ACTION, "Cancel edit"),
+                ]
+            } else if self
+                .input
+                .focused
+                .as_ref()
+                .is_some_and(|focus| self.input.table_cell_editing(&focus.path))
+            {
+                &[]
+            } else {
+                &[(EDIT_CELL_ACTION, "Edit cell")]
+            };
+            if !actions.is_empty() {
+                accessible.add_action(Action::CustomAction);
+                for &(id, description) in actions {
+                    accessible.push_custom_action(CustomAction {
+                        id,
+                        description: description.into(),
+                    });
+                }
+            }
+        }
+        if !ios_container
+            && (supports_click(node) || self.ios && supports_ios_edit_activation(node))
+        {
+            accessible.add_action(Action::Click);
+        }
+        if self.input.focused.as_ref() == Some(target)
+            && let Some(actions) = self.ios_text_actions
+        {
+            for (id, command, description) in IOS_TEXT_ACTIONS {
+                if actions.allows(command) {
+                    accessible.add_action(Action::CustomAction);
+                    accessible.push_custom_action(CustomAction {
+                        id,
+                        description: description.into(),
+                    });
+                }
+            }
+        }
+        if self.ios && role == Role::Tab {
+            for (id, direction, description) in TAB_MOVE_ACTIONS {
                 if self
                     .input
-                    .supports_context_menu(self.scene, self.layout, &target)
+                    .tab_move_target(self.scene, self.layout, target, direction)
+                    .flatten()
+                    .is_some()
                 {
-                    accessible.add_action(Action::ShowContextMenu);
-                }
-            }
-            if self.ios && xrack_runtime::editable_table_cell(node) {
-                let actions: &[(i32, &str)] = if ios_cell_editing {
-                    &[
-                        (SAVE_CELL_ACTION, "Save edit"),
-                        (CANCEL_CELL_ACTION, "Cancel edit"),
-                    ]
-                } else if self
-                    .input
-                    .focused
-                    .as_ref()
-                    .is_some_and(|focus| self.input.table_cell_editing(&focus.path))
-                {
-                    &[]
-                } else {
-                    &[(EDIT_CELL_ACTION, "Edit cell")]
-                };
-                if !actions.is_empty() {
                     accessible.add_action(Action::CustomAction);
-                    for &(id, description) in actions {
-                        accessible.push_custom_action(CustomAction {
-                            id,
-                            description: description.into(),
-                        });
-                    }
+                    accessible.push_custom_action(CustomAction {
+                        id,
+                        description: description.into(),
+                    });
                 }
             }
-            if !ios_container
-                && (supports_click(node) || self.ios && supports_ios_edit_activation(node))
-            {
-                accessible.add_action(Action::Click);
-            }
-            if self.input.focused.as_ref() == Some(&target)
-                && let Some(actions) = self.ios_text_actions
-            {
-                for (id, command, description) in IOS_TEXT_ACTIONS {
-                    if actions.allows(command) {
+        }
+        #[cfg(target_os = "android")]
+        if self.input.focused.as_ref() == Some(target)
+            && (self.input.is_text_editor(node, target) || spin_editable(node))
+            && let Some(editor) = self.input.editor.as_ref()
+        {
+            let value = self.input.editor_value(node);
+            let settled = editor.preedit.is_empty();
+            if settled || editor.has_committed_suggestion(&value) {
+                let selected = settled && !editor.selection(&value).is_empty();
+                for (id, command, description) in crate::android::accessibility::CLIPBOARD_ACTIONS {
+                    if xrack_layout::TextEditContext::clipboard_allowed(node, command, selected) {
                         accessible.add_action(Action::CustomAction);
                         accessible.push_custom_action(CustomAction {
                             id,
@@ -1463,12 +1838,54 @@ impl Builder<'_> {
                     }
                 }
             }
-            if self.ios && role == Role::Tab {
-                for (id, direction, description) in TAB_MOVE_ACTIONS {
+        }
+    }
+
+    fn expand_actions(
+        &mut self,
+        element: AccessibleItem<'_>,
+        target: &Target,
+        accessible: &mut AccessibleNode,
+        children: &mut Vec<NodeId>,
+        siblings: &mut Vec<NodeId>,
+    ) {
+        let AccessibleItem {
+            node,
+            role,
+            item,
+            path,
+            row,
+            ..
+        } = element;
+        if role == Role::TreeItem {
+            let expanded = node.boolean("tree-expanded", false);
+            if self
+                .input
+                .tree_row_expansion(self.scene, self.layout, target, !expanded)
+                .is_some()
+            {
+                accessible.add_action(if expanded {
+                    Action::Collapse
+                } else {
+                    Action::Expand
+                });
+            }
+        }
+        if let Some(swipe) = item.swipe_delegate.as_deref()
+            && (swipe.supports(SwipeSide::Left) || swipe.supports(SwipeSide::Right))
+        {
+            let expanded = swipe.side != SwipeSide::Closed;
+            accessible.set_expanded(expanded);
+            accessible.add_action(if expanded {
+                Action::Collapse
+            } else {
+                Action::Expand
+            });
+            if self.ios {
+                for (id, side, description) in SWIPE_DELEGATE_ACTIONS {
                     if self
                         .input
-                        .tab_move_target(self.scene, self.layout, &target, direction)
-                        .flatten()
+                        .swipe_delegate_accessibility_side(self.scene, self.layout, target, side)
                         .is_some()
                     {
                         accessible.add_action(Action::CustomAction);
@@ -1479,307 +1896,39 @@ impl Builder<'_> {
                     }
                 }
             }
-            #[cfg(target_os = "android")]
-            if self.input.focused.as_ref() == Some(&target)
-                && (self.input.is_text_editor(node, &target) || spin_editable(node))
-                && let Some(editor) = self.input.editor.as_ref()
+            if let Some((rect, action)) = swipe
+                .toggle()
+                .map(|(rect, action)| (rect.intersect(item.clip), action))
+                .filter(|(rect, _)| rect.width > 0.0 && rect.height > 0.0)
             {
-                let value = self.input.editor_value(node);
-                let settled = editor.preedit.is_empty();
-                if settled || editor.has_committed_suggestion(&value) {
-                    let selected = settled && !editor.selection(&value).is_empty();
-                    for (id, command, description) in
-                        crate::android::accessibility::CLIPBOARD_ACTIONS
-                    {
-                        if xrack_layout::TextEditContext::clipboard_allowed(node, command, selected)
-                        {
-                            accessible.add_action(Action::CustomAction);
-                            accessible.push_custom_action(CustomAction {
-                                id,
-                                description: description.into(),
-                            });
-                        }
-                    }
-                }
-            }
-            if role == Role::TreeItem {
-                let expanded = node.boolean("tree-expanded", false);
-                if self
-                    .input
-                    .tree_row_expansion(self.scene, self.layout, &target, !expanded)
-                    .is_some()
-                {
-                    accessible.add_action(if expanded {
-                        Action::Collapse
-                    } else {
-                        Action::Expand
-                    });
-                }
-            }
-            if let Some(swipe) = item.swipe_delegate.as_deref()
-                && (swipe.supports(SwipeSide::Left) || swipe.supports(SwipeSide::Right))
-            {
-                let expanded = swipe.side != SwipeSide::Closed;
-                accessible.set_expanded(expanded);
-                accessible.add_action(if expanded {
-                    Action::Collapse
+                let label = if expanded {
+                    "Hide actions"
                 } else {
-                    Action::Expand
-                });
+                    "Show actions"
+                };
+                let mut key = Key::element(node, path, row);
+                key.kind = "SwipeToggle";
+                key.option = Some((0, label.to_owned()));
+                let id = self.id(key);
+                let mut toggle = AccessibleNode::new(Role::Button);
+                toggle.set_label(label);
+                toggle.set_bounds(bounds(item.visible_window_bounds(rect), self.scale));
+                toggle.add_action(Action::Click);
+                self.routes.insert(
+                    id,
+                    Route::ControlPart {
+                        target: target.clone(),
+                        action,
+                    },
+                );
+                self.nodes.push((id, toggle));
                 if self.ios {
-                    for (id, side, description) in SWIPE_DELEGATE_ACTIONS {
-                        if self
-                            .input
-                            .swipe_delegate_accessibility_side(
-                                self.scene,
-                                self.layout,
-                                &target,
-                                side,
-                            )
-                            .is_some()
-                        {
-                            accessible.add_action(Action::CustomAction);
-                            accessible.push_custom_action(CustomAction {
-                                id,
-                                description: description.into(),
-                            });
-                        }
-                    }
-                }
-                if let Some((rect, action)) = swipe
-                    .toggle()
-                    .map(|(rect, action)| (rect.intersect(item.clip), action))
-                    .filter(|(rect, _)| rect.width > 0.0 && rect.height > 0.0)
-                {
-                    let label = if expanded {
-                        "Hide actions"
-                    } else {
-                        "Show actions"
-                    };
-                    let mut key = Key::element(node, path, row);
-                    key.kind = "SwipeToggle";
-                    key.option = Some((0, label.to_owned()));
-                    let id = self.id(key);
-                    let mut toggle = AccessibleNode::new(Role::Button);
-                    toggle.set_label(label);
-                    toggle.set_bounds(bounds(item.visible_window_bounds(rect), self.scale));
-                    toggle.add_action(Action::Click);
-                    self.routes.insert(
-                        id,
-                        Route::ControlPart {
-                            target: target.clone(),
-                            action,
-                        },
-                    );
-                    self.nodes.push((id, toggle));
-                    if self.ios {
-                        siblings.push(id);
-                    } else {
-                        children.push(id);
-                    }
-                }
-            }
-            if role == Role::Slider && split.is_none()
-                || supports_text_value(node)
-                || node.kind == ItemKind::DoubleSpinBox && spin_editable(node)
-            {
-                accessible.add_action(Action::SetValue);
-            }
-            if text_editor && target.focusable {
-                accessible.add_action(Action::SetTextSelection);
-            }
-            if role == Role::Slider && split.is_none()
-                || role == Role::SpinButton
-                    && is_spin_box(node.kind)
-                    && !node.boolean("read-only", false)
-            {
-                for (increase, action) in [(true, Action::Increment), (false, Action::Decrement)] {
-                    if (!self.ios && node.kind != ItemKind::CustomItem)
-                        || self.ios_value_can_step(node, path, increase)
-                    {
-                        accessible.add_action(action);
-                    }
-                }
-            }
-            for (available, action) in page_adjustments
-                .into_iter()
-                .zip([Action::Increment, Action::Decrement])
-            {
-                if available {
-                    accessible.add_action(action);
-                }
-            }
-            if role == Role::ScrollBar {
-                accessible.add_action(Action::SetValue);
-                if !self.ios {
-                    accessible.add_action(Action::Increment);
-                    accessible.add_action(Action::Decrement);
-                } else if let (Some(value), Some(maximum), Some(step)) = (
-                    accessible.numeric_value(),
-                    accessible.max_numeric_value(),
-                    accessible.numeric_value_step(),
-                ) && maximum > 0.0
-                    && step > 0.0
-                    && !accessible.is_read_only()
-                {
-                    // The slider role exposes UIKit's Adjustable trait.
-                    accessible.set_role(Role::Slider);
-                    accessible.set_role_description("scroll bar");
-                    if value < maximum {
-                        accessible.add_action(Action::Increment);
-                    }
-                    if value > 0.0 {
-                        accessible.add_action(Action::Decrement);
-                    }
-                }
-            }
-            scroll_actions(&mut accessible, item, self.scale);
-            if self.ios && node.kind == ItemKind::SwipeView {
-                for action in SCROLL_DIRECTIONS {
-                    if swipe_scroll_selection(action, node, item).is_some() {
-                        accessible.add_action(action);
-                    }
-                }
-            }
-            if !ios_container && self.input.focused.as_ref() == Some(&target) {
-                self.focus = id;
-            }
-            if node.kind == ItemKind::SearchField {
-                let parts = self.search_parts(node, item, &target, row);
-                if self.ios && !parts.is_empty() {
-                    // UIKit traverses the editor and its buttons as siblings.
-                    let entry = SearchGeometry::for_layout(item).entry;
-                    accessible.set_bounds(bounds(item.visible_window_bounds(entry), self.scale));
-                    siblings = parts;
+                    siblings.push(id);
                 } else {
-                    children.extend(parts);
+                    children.push(id);
                 }
             }
-            if let Some(wheel) = &item.tumbler {
-                let selection = Tumbler::from_node(node);
-                if let Some(index) = wheel.selected {
-                    if selection.step(-1) != Some(index) {
-                        accessible.add_action(Action::Decrement);
-                    }
-                    if selection.step(1) != Some(index) {
-                        accessible.add_action(Action::Increment);
-                    }
-                }
-                if !self.ios {
-                    children.extend(self.tumbler_parts(node, item, &target, row));
-                }
-            }
-            if matches!(node.kind, ItemKind::ComboBox | ItemKind::SearchField)
-                && self.input.choice_is_open_for(path)
-                && let Some((options, highlight)) = self.choice_popup(node, &target, row)
-            {
-                if self.ios {
-                    self.ios_overlay.extend(options.iter().copied());
-                } else {
-                    children.extend(options.iter().copied());
-                }
-                accessible.set_controls(options);
-                if let Some(highlight) = highlight {
-                    if node.kind == ItemKind::SearchField {
-                        accessible.set_active_descendant(highlight);
-                    } else {
-                        self.focus = highlight;
-                    }
-                }
-            }
-            let route = if let Some(split) = split {
-                accessible.add_action(Action::SetValue);
-                if split.can_increase() {
-                    accessible.add_action(Action::Increment);
-                }
-                if split.can_decrease() {
-                    accessible.add_action(Action::Decrement);
-                }
-                Route::SplitHandle {
-                    target,
-                    trailing_pane: split.trailing_pane,
-                    orientation: split.orientation,
-                }
-            } else {
-                Route::Element {
-                    target,
-                    kind: node.kind,
-                    standard_kind: node.standard_button_kind(),
-                }
-            };
-            self.routes.insert(id, route);
         }
-        if self.ios
-            && matches!(accessible.role(), Role::Slider | Role::SpinButton)
-            && !accessible.supports_action(Action::Increment)
-            && !accessible.supports_action(Action::Decrement)
-        {
-            // UIKit derives its Adjustable trait from the role. The element
-            // keeps its name, value and any independent editing actions.
-            accessible.set_role(Role::Group);
-        }
-        if self.ios && role == Role::TabList {
-            self.forward_tab_scroll(first_child_node, id, path, &accessible);
-        }
-        if let Some(close) = self.tab_close_button(node, item, path, row) {
-            children.insert(0, close);
-        }
-        if self.ios
-            && (matches!(role, Role::Table | Role::TabList | Role::Tab)
-                || role == Role::Row && view == Some(ItemKind::TableView) && !has_row_header
-                || ios_tree_controls)
-        {
-            // UIKit traverses the controls alongside their selectable container.
-            siblings.append(&mut children);
-        }
-        let spoken_label = match role {
-            Role::Label => accessible.value().or_else(|| accessible.label()),
-            _ => accessible.label(),
-        }
-        .map(str::trim);
-        if self.ios
-            && has_bounds
-            && accessible.description().is_none()
-            && (spoken_label.is_some_and(|label| !label.is_empty())
-                || accessible.supports_action(Action::Focus)
-                || accessible.supports_action(Action::Click))
-            && let Some(hint) = tooltip_text(node)
-            && spoken_label != Some(hint)
-        {
-            accessible.set_description(hint);
-        }
-        accessible.set_children(children);
-        if ios_list_kind(node.kind) && node.list.is_some() {
-            self.lists.push(id);
-        }
-        self.nodes.push((id, accessible));
-        let refresh = (self.ios && node.boolean("pull-to-refresh", false))
-            .then(|| self.input.refresh_viewport(self.scene, self.layout, path));
-        if siblings.is_empty() {
-            if let Some(refresh) = refresh {
-                self.refresh_viewports.insert(id, refresh);
-            }
-            return Some(id);
-        }
-        let mut key = Key::element(node, path, row);
-        key.kind = match role {
-            Role::Table => "TableGroup",
-            Role::Row => "TableRowGroup",
-            Role::TreeItem => "TreeRowGroup",
-            Role::TabList => "TabListGroup",
-            Role::Tab => "TabGroup",
-            Role::Button if node.kind == ItemKind::SwipeDelegate => "SwipeDelegateGroup",
-            _ => "SearchFieldGroup",
-        };
-        let group_id = self.id(key);
-        let mut group = AccessibleNode::new(Role::Group);
-        siblings.insert(0, id);
-        group.set_children(siblings);
-        self.nodes.push((group_id, group));
-        if let Some(refresh) = refresh {
-            self.refresh_viewports.insert(group_id, refresh);
-        }
-        Some(group_id)
     }
 
     // Keep value formatting independent from focus, routes and child order.

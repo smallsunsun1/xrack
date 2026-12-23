@@ -20,6 +20,12 @@ fn displayed_map<'a>(
     }
 }
 
+/// The marker pass projects all three lists from the same camera and play time.
+struct SceneRows {
+    markers: Vec<Marker>,
+    effects: Vec<crate::studio_ui::FxLayer>,
+    lamps: Vec<crate::studio_ui::SceneLamp>,
+}
 impl Editor {
     pub(super) fn draw(&mut self, ui: &mut Studio, simulation_only: bool) {
         if let Err(error) = self.show_project_hud(ui) {
@@ -419,6 +425,138 @@ impl Editor {
             ui.set_node_stats(e.to_string());
         }
         ui.set_texture_count(self.images.len() as i64);
+        self.publish_scene(ui, camera, region, film_time, simulation_only);
+    }
+
+    fn publish_scene(
+        &mut self,
+        ui: &mut Studio,
+        camera: super::OrbitRig,
+        region: district::Region,
+        film_time: Option<f64>,
+        simulation_only: bool,
+    ) {
+        let SceneRows {
+            mut markers,
+            effects,
+            mut lamps,
+        } = self.project_scene(ui, camera, region, film_time);
+        let map = displayed_map(
+            self.session.as_ref(),
+            self.drag.as_ref(),
+            self.doc.current(),
+        );
+        let time = self.session.as_ref().map_or(
+            xrack_game::FixedTime {
+                tick: 0,
+                delta: std::time::Duration::from_millis(20),
+            },
+            |session| session.runtime.app.time(),
+        );
+        if lamps.len() > 127 {
+            let eye = camera.center();
+            let near = |l: &crate::studio_ui::SceneLamp| {
+                (l.x - eye[0]).powi(2) + (l.y - eye[1]).powi(2) + (l.z - eye[2]).powi(2)
+            };
+            lamps.sort_by(|a, b| near(a).total_cmp(&near(b)));
+            lamps.truncate(127);
+        }
+        self.resident_view
+            .sync(ui, map, &mut markers, time, &lamps, camera.center());
+        if ui.get_scene_lamps() != lamps {
+            ui.set_scene_lamps(lamps);
+        }
+        if self.drag.is_none() {
+            self.pick_meshes = if self.preview && self.session.is_none() {
+                markers
+                    .iter()
+                    .filter_map(super::picking::Mesh::from_row)
+                    .collect()
+            } else {
+                Default::default()
+            };
+        }
+        let mut shapes = Vec::new();
+        if self.preview {
+            if self.colliders {
+                match super::tuning::collision::volumes::overlay(map, self.session.as_ref()) {
+                    Ok(overlay) => shapes = overlay,
+                    Err(e) => {
+                        ui.set_failed(true);
+                        ui.set_notice(e.to_string());
+                    }
+                }
+            }
+            self.detail_guides(ui, &markers, &mut shapes);
+        }
+        if ui.get_sensor_shapes() != shapes {
+            ui.set_sensor_shapes(shapes);
+        }
+        if !self.preview && self.colliders {
+            match super::tuning::collision::preview::overlay(
+                map,
+                self.inspector.registry(),
+                self.session.as_ref(),
+            ) {
+                Ok(lines) => ui.set_collision_lines(lines),
+                Err(err) => {
+                    ui.set_collision_lines(Default::default());
+                    ui.set_failed(true);
+                    ui.set_notice(err.to_string());
+                }
+            }
+        } else if !simulation_only {
+            ui.set_collision_lines(Default::default());
+        }
+        if !self.preview && ui.get_has_art() {
+            let [x, z, zoom] = self.session.as_ref().map_or([0.; 3], crate::board::focus);
+            ui.set_board_focus_x(x);
+            ui.set_board_focus_z(z);
+            ui.set_board_zoom(zoom);
+            self.board.update(time.tick);
+            let poses = markers.iter().map(|m| crate::board::Pose {
+                id: m.actor_key as u32,
+                position: [m.x, m.z],
+                tint: m.tint,
+                selected: m.chosen && self.session.is_none(),
+            });
+            let actors = self
+                .board
+                .actors(map, &self.images, self.session.as_ref(), poses);
+            #[cfg(not(feature = "studio_live"))]
+            {
+                let ids = actors
+                    .iter()
+                    .map(|s| (self.levels.index, s.actor.id))
+                    .collect();
+                if let Err(e) = self
+                    .stamps
+                    .update(ids, actors.into_iter().map(project_stamp).collect())
+                {
+                    ui.set_failed(true);
+                    ui.set_notice(e);
+                }
+            }
+            #[cfg(feature = "studio_live")]
+            ui.set_stamps(actors.into_iter().map(project_stamp).collect());
+        }
+        ui.set_points(markers);
+        if !effects.is_empty() || !ui.get_effects().is_empty() {
+            ui.set_effects(effects);
+        }
+    }
+    fn project_scene(
+        &mut self,
+        ui: &mut Studio,
+        camera: super::OrbitRig,
+        region: district::Region,
+        film_time: Option<f64>,
+    ) -> SceneRows {
+        let map = displayed_map(
+            self.session.as_ref(),
+            self.drag.as_ref(),
+            self.doc.current(),
+        );
         let mut effects = Vec::new();
         let mut lamps = vec![];
         let effect_time = self
@@ -438,7 +576,7 @@ impl Editor {
         if let Some(s) = &self.session {
             self.foot_locks.retain_live(s);
         }
-        let mut markers: Vec<Marker> = {
+        let markers: Vec<Marker> = {
             // Streamed rows have their own lightweight map. Budgets belong
             // to the enclosing level, even while a cell is mounted.
             let gpu_models = &map.scene.gpu_models;
@@ -848,103 +986,11 @@ impl Editor {
                 })
                 .collect()
         };
-        let time = self.session.as_ref().map_or(
-            xrack_game::FixedTime {
-                tick: 0,
-                delta: std::time::Duration::from_millis(20),
-            },
-            |session| session.runtime.app.time(),
-        );
-        if lamps.len() > 127 {
-            let eye = camera.center();
-            let near = |l: &crate::studio_ui::SceneLamp| {
-                (l.x - eye[0]).powi(2) + (l.y - eye[1]).powi(2) + (l.z - eye[2]).powi(2)
-            };
-            lamps.sort_by(|a, b| near(a).total_cmp(&near(b)));
-            lamps.truncate(127);
-        }
-        self.resident_view
-            .sync(ui, map, &mut markers, time, &lamps, camera.center());
-        if ui.get_scene_lamps() != lamps {
-            ui.set_scene_lamps(lamps);
-        }
-        if self.drag.is_none() {
-            self.pick_meshes = if self.preview && self.session.is_none() {
-                markers
-                    .iter()
-                    .filter_map(super::picking::Mesh::from_row)
-                    .collect()
-            } else {
-                Default::default()
-            };
-        }
-        let mut shapes = Vec::new();
-        if self.preview {
-            if self.colliders {
-                match super::tuning::collision::volumes::overlay(map, self.session.as_ref()) {
-                    Ok(overlay) => shapes = overlay,
-                    Err(e) => {
-                        ui.set_failed(true);
-                        ui.set_notice(e.to_string());
-                    }
-                }
-            }
-            self.detail_guides(ui, &markers, &mut shapes);
-        }
-        if ui.get_sensor_shapes() != shapes {
-            ui.set_sensor_shapes(shapes);
-        }
-        if !self.preview && self.colliders {
-            match super::tuning::collision::preview::overlay(
-                map,
-                self.inspector.registry(),
-                self.session.as_ref(),
-            ) {
-                Ok(lines) => ui.set_collision_lines(lines),
-                Err(err) => {
-                    ui.set_collision_lines(Default::default());
-                    ui.set_failed(true);
-                    ui.set_notice(err.to_string());
-                }
-            }
-        } else if !simulation_only {
-            ui.set_collision_lines(Default::default());
-        }
-        if !self.preview && ui.get_has_art() {
-            let [x, z, zoom] = self.session.as_ref().map_or([0.; 3], crate::board::focus);
-            ui.set_board_focus_x(x);
-            ui.set_board_focus_z(z);
-            ui.set_board_zoom(zoom);
-            self.board.update(time.tick);
-            let poses = markers.iter().map(|m| crate::board::Pose {
-                id: m.actor_key as u32,
-                position: [m.x, m.z],
-                tint: m.tint,
-                selected: m.chosen && self.session.is_none(),
-            });
-            let actors = self
-                .board
-                .actors(map, &self.images, self.session.as_ref(), poses);
-            #[cfg(not(feature = "studio_live"))]
-            {
-                let ids = actors
-                    .iter()
-                    .map(|s| (self.levels.index, s.actor.id))
-                    .collect();
-                if let Err(e) = self
-                    .stamps
-                    .update(ids, actors.into_iter().map(project_stamp).collect())
-                {
-                    ui.set_failed(true);
-                    ui.set_notice(e);
-                }
-            }
-            #[cfg(feature = "studio_live")]
-            ui.set_stamps(actors.into_iter().map(project_stamp).collect());
-        }
-        ui.set_points(markers);
-        if !effects.is_empty() || !ui.get_effects().is_empty() {
-            ui.set_effects(effects);
+
+        SceneRows {
+            markers,
+            effects,
+            lamps,
         }
     }
 

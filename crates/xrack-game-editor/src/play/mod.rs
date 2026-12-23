@@ -1881,19 +1881,13 @@ impl Session {
                     .map_err(|_| invalid("Invalid loot table"))?;
             }
             if let Some(g) = world.get::<xrack_game::graph::DecisionGraph>(e) {
-                g.graph
-                    .validate(xrack_game::graph::Domain::Behavior)
-                    .map_err(invalid)?;
+                super::nodes::check_graph(key, &g.graph, xrack_game::graph::Domain::Behavior)?;
             }
             if let Some(g) = world.get::<xrack_game::graph::MaterialGraph>(e) {
-                g.graph
-                    .validate(xrack_game::graph::Domain::Material)
-                    .map_err(invalid)?;
+                super::nodes::check_graph(key, &g.graph, xrack_game::graph::Domain::Material)?;
             }
             if let Some(g) = world.get::<xrack_game::graph::MotionGraph>(e) {
-                g.graph
-                    .validate(xrack_game::graph::Domain::Motion)
-                    .map_err(invalid)?;
+                super::nodes::check_graph(key, &g.graph, xrack_game::graph::Domain::Motion)?;
             }
             let parent = map.scene.parent_id(key);
             let local = poses.local(key)?;
@@ -2089,7 +2083,7 @@ impl Session {
         let mut groups = xrack_game::groups::GroupIndex::default();
         groups
             .rebuild(&mut app.world, &scene, &layer)
-            .map_err(io::Error::other)?;
+            .map_err(|error| groups::explain_index_error(&app.world, error))?;
         let mut actors = logic::host::Actors::load(&scene, reg)?;
         #[cfg(not(target_arch = "wasm32"))]
         actors.monitor.configure(plan, &scene, reg)?;

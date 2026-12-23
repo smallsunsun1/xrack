@@ -4,6 +4,8 @@ use crate::scene3d::render_world::draws::DrawTable;
 use crate::scene3d::render_world::triangles;
 use xrack_painter::renderer::programs::DevicePrograms as _;
 pub(super) mod cloth;
+mod commands;
+mod frame;
 mod index;
 pub(crate) mod lighting;
 pub(crate) mod meshlet;
@@ -12,6 +14,7 @@ mod particles;
 pub(crate) mod pick;
 pub mod resolve;
 pub(crate) mod shadow;
+mod upload;
 mod view;
 #[cfg(xrg_experiment)]
 pub(super) mod xrg;
@@ -1176,16 +1179,32 @@ impl Resources {
     }
     pub fn prepare(
         &mut self,
-        ctx: SceneExtensionPrepare<'_>,
+        mut ctx: SceneExtensionPrepare<'_>,
         inputs: Inputs<'_>,
         load: &mut ReadTile,
         stats: &mut Statistics,
     ) -> Result<()> {
-        let q = ctx.queue;
+        let residency = self.sync_assets(&ctx, &inputs, stats)?;
+        let frame = self.plan_frame(&mut ctx, &inputs, residency, stats)?;
+        let uploads = self.upload_frame(&mut ctx, &inputs, &frame, load, stats)?;
+        self.record_compute(&mut ctx, &inputs, &frame, &uploads, stats)?;
+        self.finish_frame(ctx, inputs, frame, uploads, stats);
+        Ok(())
+    }
 
-        let camera = ctx.frame.camera.clip_rows();
+    /// Publish history and transfer ownership to shared lighting only after
+    /// every command that reads this frame's parameter blocks has been encoded.
+    fn finish_frame(
+        &mut self,
+        ctx: SceneExtensionPrepare<'_>,
+        inputs: Inputs<'_>,
+        frame: frame::FramePlan,
+        uploads: upload::Uploads,
+        stats: &mut Statistics,
+    ) {
+        let t = &mut self.transfer;
         let Inputs {
-            batch: b,
+            batch: _,
             focus,
             frame: f,
             catalog,
@@ -1193,886 +1212,6 @@ impl Resources {
             changes,
             picks,
         } = inputs;
-        let first = !self.initialized;
-        if !first
-            && (changes.layers
-                || changes.material_layout
-                || changes.material_span.is_some()
-                || (catalog.native_shadows && !self.casting))
-        {
-            let reserved = WorldReservation::calculate(b, catalog).buffer_bytes;
-            #[cfg(not(xrg_experiment))]
-            let reserved =
-                reserved - b.volume.size.into_iter().map(u64::from).product::<u64>() * 48;
-            // Palette storage grows in place. Retain the maximum charge
-            // while the backing buffers outlive a shortened material list.
-            let shared = if catalog.arena.is_some() {
-                (catalog.vertices
-                    + catalog
-                        .stream
-                        .as_ref()
-                        .map_or(0, GeometryStream::vertex_capacity)) as u64
-                    * 112
-            } else {
-                0
-            };
-            self.lease.grow_batch(reserved - shared)?;
-        }
-        if first || changes.layers {
-            self.draw = None;
-            self.layers = (!catalog.palette.layers.is_empty()).then(|| {
-                let bytes = catalog.palette.layer_bytes();
-                stats.layer_bytes += bytes.len() as u64;
-                buffer(&self.device, "PBR layer palette", &bytes, Use::STORAGE)
-            });
-        }
-        if first || changes.material_layout {
-            self.indices = index::Indices::build(&self.device, b, catalog);
-            stats.indexed_vertices = self.indices.as_ref().map_or(0, |i| i.unique);
-            stats.index_bytes = self.indices.as_ref().map_or(0, |i| i.buffer.size());
-        }
-        if first {
-            if !catalog.palette.surfaces.is_empty() {
-                stats.material_uploads += 1;
-                stats.material_bytes += (1 + catalog.palette.surfaces.len() as u64) * 48;
-            }
-            stats.material_index_uploads += u64::from(!catalog.palette.triangles.is_empty());
-        } else {
-            let mut patch = |buf: &mut Buffer, offset: u64, data: Vec<u8>| {
-                if offset + data.len() as u64 > buf.size() {
-                    // Only replacing the entire table can increase capacity.
-                    debug_assert_eq!(offset, 0);
-                    *buf = buffer(
-                        ctx.device,
-                        "Expanded world material data",
-                        &data,
-                        Use::STORAGE | Use::COPY_DST,
-                    );
-                    self.draw = None;
-                } else {
-                    q.write_buffer(buf, offset, &data);
-                }
-            };
-            if let Some(span) = changes.material_span.clone() {
-                stats.material_uploads += 1;
-                stats.material_bytes += span.len() as u64 * 48;
-                patch(
-                    &mut self.surfaces,
-                    span.start as u64 * 48,
-                    catalog.palette.encode(span),
-                );
-            }
-            if changes.material_layout {
-                stats.material_index_uploads += 1;
-                patch(&mut self.material_ids, 0, catalog.palette.indices());
-            }
-        }
-        let casting = ctx.native_shadows && catalog.native_shadows && catalog.opacity == 1.;
-        if casting && (!self.casting || first || changes.material_layout) {
-            self.shadow_indices =
-                index::Indices::shadows(&self.device, b, catalog, self.indices.as_ref());
-            stats.shadow_vertices = self.shadow_indices.as_ref().map_or(0, |i| i.unique);
-            stats.shadow_index_bytes = self.shadow_indices.as_ref().map_or(0, |i| i.buffer.size());
-        } else if !catalog.native_shadows {
-            self.shadow_indices = None;
-            stats.shadow_vertices = 0;
-            stats.shadow_index_bytes = 0;
-        }
-        let residency_changed = if let Some(stream) = self.paging.as_mut() {
-            if self.reset_pages {
-                stream.retry();
-            }
-            stream.update(q, catalog, b, &self.mesh, &self.ranges, stats)?
-        } else {
-            false
-        };
-        let changed = first || changes.geometry || casting != self.casting;
-        let moved = changed
-            || ((changes.animated > 0 || catalog.response.windy()) && self.time != Some(f.seconds));
-        let levels = catalog.scene.light_levels;
-        let grid_origins = scene::grids(
-            b.volume,
-            focus.or_else(|| {
-                catalog
-                    .scene
-                    .follow_camera
-                    .then(|| ctx.frame.camera.eye_position())
-            }),
-        );
-        let mut shifted = 0u8;
-        for (i, &grid) in grid_origins.iter().take(levels as usize).enumerate() {
-            if !finite(grid) {
-                return Err("invalid grid origin".into());
-            }
-            if first || grid != stats.grid_origins[i] {
-                shifted |= 1 << i;
-            }
-        }
-        let classify = changed
-            || residency_changed
-            || shifted != 0
-            || self.camera != Some(camera)
-            || self.viewport != Some(ctx.frame.size);
-        let mut damage = changes.damage.clone();
-        if catalog.scene.voxelize && catalog.scene.include_view {
-            self.view_geometry.prepare(
-                &ctx,
-                &self.uniforms,
-                &self.voxels,
-                (&self.indirect, &self.damage_mask),
-                &mut damage,
-                stats,
-                &mut self.lease,
-            )?;
-        }
-        let eligible = !catalog.scene.occluders.is_empty() && ctx.single_sample;
-        let adaptive_hiz = catalog.cluster_occlusion == ClusterOcclusion::Adaptive;
-        let viewport_depth = eligible
-            && catalog.cluster_occlusion == ClusterOcclusion::Viewport
-            && ctx.frame.size != [1, 1];
-        let hiz = eligible
-            && (!adaptive_hiz
-                || if moved || classify {
-                    self.depth_history.schedule(stats.draws, &self.lease)
-                } else {
-                    self.last_hiz
-                });
-        let reverse = ctx.frame.camera.depth_clear() != 1.;
-        if let Some(pass) = &mut self.meshlets {
-            // Keep shared scratch hot between probes. Its contents are
-            // overwritten before the next batch consumes them.
-            pass.resize(
-                &self.device,
-                ctx.frame.size,
-                reverse,
-                eligible,
-                &mut self.lease,
-            )?;
-        }
-        let ordered = self.ordered.is_some()
-            && ctx.single_sample
-            && !catalog.single_sided
-            && catalog.opacity == 1.
-            && self.layers.is_none()
-            && ctx.frame.size.iter().all(|&v| v <= 65535);
-        let retest = self.meshlets.is_some()
-            && (moved || classify || self.last_hiz != hiz || ordered != self.use_ordered);
-        self.use_ordered = ordered;
-        self.depth_dirty = retest;
-        let enc = ctx.encoder;
-        if let (Some(panel), Some(step)) = (&self.cloth, &changes.cloth) {
-            panel.step(enc, q, step);
-            stats.cloth_steps += 1;
-        }
-        let all = (1u8 << levels) - 1;
-        let repair = if catalog.scene.voxelize {
-            if self.time != Some(f.seconds) {
-                damage.animate(b, f, bindings, changes.animated_voxels);
-            }
-            damage.plan(b.volume, &grid_origins, levels, shifted)
-        } else {
-            damage::Repair::default()
-        };
-        let voxel_levels = repair.layers;
-        let voxels = voxel_levels != 0;
-        // A changed list may enter the grid path even when every edited
-        // light is outside the probe volume (e.g. crossing 8 -> 9 lights).
-        let refresh_cache = catalog.shadow_acceleration()
-            && (first || changes.light_bounds || changes.disk_radius || shifted != 0);
-        let mut dirty_levels = if first || changes.integrate || refresh_cache {
-            all
-        } else {
-            shifted | voxel_levels
-        };
-        let mut regions = [scene::ProbeRegion {
-            low: [0; 3],
-            high: b.volume.size,
-        }; 4];
-        if let Some(area) = changes.footprint {
-            for i in 0..usize::from(levels) {
-                if dirty_levels & (1 << i) == 0 {
-                    regions[i] = area.region(b.volume, grid_origins[i]);
-                    if regions[i].cells() != 0 {
-                        dirty_levels |= 1 << i;
-                    }
-                }
-            }
-        }
-        let light = dirty_levels != 0;
-        if self.linked.is_some() {
-            // Other occupants may invalidate any probe, even on a static local frame.
-            regions.fill(scene::ProbeRegion {
-                low: [0; 3],
-                high: b.volume.size,
-            });
-        }
-        let clock = (f64::from(f.seconds).max(0.) * 120.).round() as u64;
-        let target_tick = self
-            .particles
-            .as_ref()
-            .map_or(0, |p| clock.min(p.last_tick));
-        let expired = self
-            .particles
-            .as_ref()
-            .is_some_and(|p| target_tick == p.last_tick);
-        let current = self.particles.as_ref().map_or(0, |p| p.tick);
-        let rewind = first || target_tick < current;
-        let tick = if rewind { 0 } else { current };
-        let steps = if expired {
-            0
-        } else {
-            (target_tick - tick).min(16)
-        };
-        let simulate = self.particles.is_some() && (rewind || current != target_tick);
-        let grid_enabled = catalog.use_light_grid(&f.lights);
-        let work = Work {
-            light_grid: grid_enabled && (changes.light_bounds || first),
-            // Reconstruct the unoccluded cut even for a static member. A
-            // moving or removed peer may have hidden it on the last frame.
-            meshlets: retest || viewport_depth,
-            hiz: hiz && retest && !viewport_depth,
-            classify,
-            pose: !catalog.rigid && (moved || classify),
-            rig: self.assemble.is_some(),
-            view: self.view_geometry.present(),
-            voxels,
-            bounces: if light && self.linked.is_none() {
-                b.volume.bounces
-            } else {
-                0
-            },
-            levels: dirty_levels,
-            particles: self.particles.is_some(),
-            simulate,
-            feedback: false,
-        };
-        let vt = &b.texture;
-        let v = b.volume;
-        let uploaded = self.ingest(q, vt, load, stats)?;
-        let mut data = Vec::new();
-        for row in camera {
-            floats(&mut data, row);
-        }
-        words(
-            &mut data,
-            [
-                f.actors.len() as u32,
-                b.skin.joints(),
-                f.lights.len() as u32,
-                f.solids.len() as u32,
-            ],
-        );
-        words(
-            &mut data,
-            [
-                vt.edge,
-                vt.side,
-                self.lease.slots,
-                vt.uploads_per_frame.min(self.lease.slots - 1),
-            ],
-        );
-        floats(&mut data, grid_origins[0]);
-        words(&mut data, v.size);
-        words(&mut data, [(vt.side * vt.side * 4 - 1) / 3]);
-        floats(
-            &mut data,
-            [
-                f.seconds,
-                if shifted & 1 != 0 { 0. } else { f.history },
-                v.reflectance,
-                f.indirect_gain,
-            ],
-        );
-        xyz(&mut data, f.ambient, catalog.opacity);
-        words(
-            &mut data,
-            [
-                b.capacity,
-                self.groups,
-                u32::from(catalog.scene.voxelize),
-                catalog.count(),
-            ],
-        );
-        floats(
-            &mut data,
-            [
-                ctx.frame.size[1] as f32 * 0.5 * catalog.lod_scale,
-                catalog.scene.hysteresis,
-                forces::STEP_SECONDS,
-                steps as f32,
-            ],
-        );
-        words(
-            &mut data,
-            [
-                ctx.frame.size[0],
-                ctx.frame.size[1],
-                u32::from(reverse),
-                u32::from(hiz),
-            ],
-        );
-        words(
-            &mut data,
-            [
-                self.meshlets.as_ref().map_or(0, |p| p.stride),
-                vt.feedback_lanes(),
-                catalog.coarse_hz,
-                u32::from(!catalog.palette.triangles.is_empty())
-                    | (u32::from(casting) << 1)
-                    | (u32::from(catalog.single_sided) << 2)
-                    | (u32::from(grid_enabled) << 3)
-                    | (u32::from(catalog.rigid) << 4)
-                    | (u32::from(catalog.cache_shadows && grid_enabled) << 5)
-                    | (u32::from(self.paging.as_ref().is_some_and(|p| p.clustered())) << 6)
-                    | (u32::from(catalog.uniform_stream_material) << 7)
-                    | (u32::from(catalog.voxel_lod) << 8),
-            ],
-        );
-        let max_radius = f.lights.iter().map(|l| l.radius).fold(0., f32::max);
-        if let Some(p) = &catalog.scene.particles {
-            xyz(&mut data, p.gravity, p.drag);
-            floats(
-                &mut data,
-                [
-                    p.restitution,
-                    if expired { 1. } else { 0. },
-                    f32::from(catalog.shadow_lod),
-                    max_radius,
-                ],
-            );
-        } else {
-            floats(&mut data, [0.; 6]);
-            floats(&mut data, [f32::from(catalog.shadow_lod), max_radius]);
-        }
-        const PARAMS: usize = lighting::PARAMS;
-        let cell_count = v.size.iter().product::<u32>();
-        let [x, y, z] = damage::edges(v.size).map(u32::ilog2);
-        let brick_shift = (x << 12) | (y << 14) | (z << 16);
-        words(
-            &mut data,
-            [
-                levels.into(),
-                0,
-                cell_count,
-                u32::from(voxel_levels) | (u32::from(repair.partial) << 8) | brick_shift,
-            ],
-        );
-        for origin in grid_origins {
-            floats(&mut data, origin);
-        }
-        let lens = ctx.frame.camera;
-        let viewer = lens.custom_world_viewer().unwrap_or_else(|| {
-            if lens.is_orthographic() {
-                let [x, y, z, _] = lens.depth_row();
-                [x, y, z, 0.]
-            } else {
-                let [x, y, z] = lens.eye_position();
-                [x, y, z, 1.]
-            }
-        });
-        let scale = crate::scene3d::transparency_weight_scale(&lens);
-        let depth = lens.depth_row().map(|x| x * scale);
-        let response = catalog.response;
-        let [x, z] = response.wind_xz;
-        xyz(&mut data, changes.actor_offset, x.hypot(z));
-        floats(&mut data, [x, z, response.bend_height, response.wind_hz]);
-        floats(
-            &mut data,
-            [
-                response.transmission,
-                response.sheen,
-                response.light_radius,
-                response.indirect_response,
-            ],
-        );
-        words(&mut data, regions[0].words(v));
-        floats(&mut data, viewer);
-        floats(&mut data, depth);
-        debug_assert_eq!(data.len(), PARAMS);
-        // One upload, with immutable per-level blocks. Command-ordered copies
-        // let all levels share the compute bindings and scratch buffers.
-        for (level, origin) in grid_origins
-            .iter()
-            .take(levels as usize)
-            .enumerate()
-            .skip(1)
-        {
-            let base = data.len();
-            data.extend_from_within(0..PARAMS - 64);
-            words(&mut data, regions[level].words(v));
-            floats(&mut data, viewer);
-            floats(&mut data, depth);
-            for (i, n) in origin.iter().enumerate() {
-                data[base + 96 + i * 4..base + 100 + i * 4].copy_from_slice(&n.to_le_bytes());
-            }
-            let mix = if shifted & (1 << level) != 0 {
-                0.
-            } else {
-                f.history
-            };
-            data[base + 132..base + 136].copy_from_slice(&mix.to_le_bytes());
-            data[base + 260..base + 264].copy_from_slice(&(level as u32).to_le_bytes());
-        }
-        let parameters = buffer(&self.device, "World frame upload", &data, Use::COPY_SRC);
-        let select_grid = |enc: &mut wgpu::CommandEncoder, i: u8| {
-            enc.copy_buffer_to_buffer(
-                &parameters,
-                u64::from(i) * PARAMS as u64,
-                &self.uniforms,
-                0,
-                PARAMS as u64,
-            );
-        };
-        select_grid(enc, 0);
-        let len = f.actors.len();
-        let entire = 0..len;
-        let dirty = if first {
-            std::slice::from_ref(&entire)
-        } else {
-            changes.actors.as_slice()
-        };
-        let pack = |data: &mut Vec<u8>, idx: usize| {
-            let a = &f.actors[idx];
-            let binding = bindings[idx];
-            let storage = std::array::from_fn(|i| a.position[i] - changes.actor_offset[i]);
-            xyz(data, storage, a.scale);
-            floats(data, a.orientation);
-            floats(data, [a.first as f32, a.samples as f32, a.fps, a.phase]);
-            let group = (catalog.roots[binding.mesh as usize] + 1) as f32;
-            xyz(
-                data,
-                binding.emission,
-                if binding.voxelize && catalog.opacity == 1. {
-                    group
-                } else {
-                    -group
-                },
-            );
-            xyz(data, a.tint, a.radius);
-        };
-        if !first && !changes.fragmented.is_empty() {
-            let pipeline = self
-                .scatter
-                .as_ref()
-                .ok_or("missing sparse instance pipeline")?;
-            // Each dispatch uploads a bounded immutable buffer. Reusing one
-            // queue-written staging area would overwrite earlier dispatches.
-            let scatter = |bytes: &[u8], enc: &mut wgpu::CommandEncoder, stats: &mut Statistics| {
-                let rows = (bytes.len() / 84) as u32;
-                let updates = buffer(&self.device, "Sparse instance updates", bytes, Use::STORAGE);
-                let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("World scatter"),
-                    layout: &pipeline.pipeline.get_bind_group_layout(0),
-                    entries: &[
-                        wgpu::BindGroupEntry {
-                            binding: 1,
-                            resource: updates.as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 2,
-                            resource: self.actors.as_entire_binding(),
-                        },
-                    ],
-                });
-                let mut pass = crate::viewport_gpu_timing::compute_pass(
-                    enc,
-                    &wgpu::ComputePassDescriptor {
-                        label: Some(pipeline.label),
-                        timestamp_writes: None,
-                    },
-                );
-                pass.set_pipeline(&pipeline.pipeline);
-                pass.set_bind_group(0, &group, &[]);
-                pass.dispatch_workgroups(rows.div_ceil(64), 1, 1);
-                stats.actor_uploads += 1;
-                stats.actor_bytes += u64::from(rows) * 80;
-                stats.actor_index_bytes += u64::from(rows) * 4;
-            };
-            data.clear();
-            let chunk = ((self.device.limits().max_storage_buffer_binding_size / 84) as usize)
-                .clamp(1, 4096);
-            for (word, &bits) in changes.fragmented.iter().enumerate() {
-                let mut bits = bits;
-                while bits != 0 {
-                    let idx = word * 64 + bits.trailing_zeros() as usize;
-                    if idx >= len {
-                        break;
-                    }
-                    bits &= bits - 1;
-                    words(&mut data, [idx as u32]);
-                    pack(&mut data, idx);
-                    if data.len() == chunk * 84 {
-                        scatter(&data, enc, stats);
-                        data.clear();
-                    }
-                }
-            }
-            if !data.is_empty() {
-                scatter(&data, enc, stats);
-            }
-        } else {
-            for span in dirty {
-                let end = span.end.min(len);
-                if span.start >= end {
-                    continue;
-                }
-                data.clear();
-                for idx in span.start..end {
-                    pack(&mut data, idx);
-                }
-                q.write_buffer(&self.actors, span.start as u64 * 80, &data);
-                stats.actor_uploads += 1;
-                stats.actor_bytes += data.len() as u64;
-            }
-        }
-        if changes.lights || first {
-            data.clear();
-            for l in &f.lights {
-                xyz(&mut data, l.position, l.radius);
-                xyz(&mut data, l.power, 0.);
-            }
-            if !data.is_empty() {
-                q.write_buffer(&self.lights, 0, &data);
-            }
-            data.clear();
-            for s in &f.solids {
-                xyz(&mut data, s.min, 0.);
-                xyz(&mut data, s.max, 0.);
-                xyz(&mut data, s.albedo, 0.);
-                xyz(&mut data, s.emission, 0.);
-            }
-            if !data.is_empty() {
-                q.write_buffer(&self.solids, 0, &data);
-            }
-        }
-        let work = Work {
-            feedback: (self.transfer.needed || adaptive_hiz && hiz && retest)
-                && self.transfer.result.is_none()
-                && self.transfer.waiting.is_empty(),
-            ..work
-        };
-        #[cfg(xrg_experiment)]
-        let plan_start = std::time::Instant::now();
-        let entry = self.plans.entry(work);
-        #[cfg(xrg_experiment)]
-        let missed = matches!(&entry, std::collections::btree_map::Entry::Vacant(_));
-        let plan = match entry {
-            std::collections::btree_map::Entry::Vacant(entry) => entry.insert(work.compile()?),
-            std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
-        };
-        #[cfg(xrg_experiment)]
-        let plan_ns = plan_start.elapsed().as_nanos();
-        self.plan = Some(work);
-        stats.passes.clear();
-        stats.passes.extend_from_slice(&plan.commands);
-        stats.passes.extend_from_slice(&plan.raster);
-        let count = f.actors.len() as u32;
-        let pose_grid = if self.assemble.is_some() {
-            [(count * b.skin.joints()).div_ceil(64), 1, 1]
-        } else {
-            [count, 1, 1]
-        };
-        let mut grid = v.size.map(|n| n.div_ceil(4));
-        let t = &mut self.transfer;
-        let mut level = 0u8;
-        #[cfg(xrg_experiment)]
-        let encode_start = {
-            let start = std::time::Instant::now();
-            // Multi-level shadows may depend on occupancy from another layer.
-            let invalid = if first || changes.lights || voxel_levels != 0 {
-                all
-            } else {
-                shifted
-            };
-            self.xrg_kernels
-                .begin(f.solids.len(), dirty_levels, invalid, &regions, v);
-            start
-        };
-        for &command in &plan.commands {
-            #[cfg(xrg_experiment)]
-            if let Some(schedule) = &plan.xrg
-                && matches!(command, ProbeGrid(_) | Inject | Bounce(_) | Accumulate)
-            {
-                if matches!(command, ProbeGrid(i) if u32::from(i) == work.levels.trailing_zeros()) {
-                    xrg::encode(
-                        schedule,
-                        enc,
-                        &select_grid,
-                        (
-                            [&self.inject, &self.bounce, &self.accumulate],
-                            &mut self.xrg_kernels,
-                        ),
-                        &regions,
-                        v,
-                        stats,
-                    )?;
-                }
-                continue;
-            }
-            match command {
-                BuildLightGrid => {
-                    enc.clear_buffer(&self.lights, 128 * 32, Some(LIGHT_GRID_BYTES));
-                    let grid = self.light_grid.get_or_insert_with(|| {
-                        Compute::new(
-                            &self.device,
-                            &shader(
-                                &self.device,
-                                "Point light coverage",
-                                concat!(
-                                    include_str!("../visibility.wgsl"),
-                                    "\n",
-                                    include_str!("../light_grid.wgsl")
-                                ),
-                            ),
-                            "build_light_grid",
-                            &[&[(0, &self.uniforms), (1, &self.lights)]],
-                        )
-                    });
-                    grid.dispatch(enc, 0, [f.lights.len() as u32, 1, 1]);
-                    stats.light_grid_updates += 1;
-                }
-                Classify => {
-                    enc.clear_buffer(&self.pose_map, 0, None);
-                    if let Some(stream) = self.paging.as_ref().filter(|p| !p.clustered()) {
-                        enc.clear_buffer(&stream.demand, 0, None);
-                    }
-                    self.classify.dispatch(enc, 0, [count.div_ceil(64), 1, 1]);
-                    if let Some(stream) = self.paging.as_mut().filter(|p| !p.clustered()) {
-                        stream.readback(enc);
-                    }
-                }
-                Animate => {
-                    if !classify {
-                        enc.clear_buffer(&self.pose_map, 0, Some(8));
-                    }
-                    self.pose.dispatch(enc, 0, pose_grid);
-                }
-                Compact => {
-                    enc.clear_buffer(&self.indirect, 4, Some(8));
-                    self.compact.dispatch(enc, 0, [self.groups, 1, 1]);
-                }
-                Assemble => self
-                    .assemble
-                    .as_ref()
-                    .ok_or("missing hierarchy pass")?
-                    .dispatch(enc, 0, pose_grid),
-                Occluders => {
-                    if let Some(stream) = self.paging.as_mut().filter(|p| p.clustered()) {
-                        let m = self
-                            .meshlets
-                            .as_ref()
-                            .ok_or("missing cluster depth resources")?;
-                        stream.select_clusters(enc, m, count, retest)?;
-                    }
-                    self.meshlets
-                        .as_mut()
-                        .ok_or("missing depth producer")?
-                        .depth(&self.device, enc, ctx.targets, &self.indirect, &[])?;
-                    stats.depth_builds += 1;
-                }
-                DepthPyramid => self.meshlets.as_mut().ok_or("missing Hi-Z")?.reduce(
-                    &self.device,
-                    enc,
-                    stats,
-                )?,
-                MeshletCull => {
-                    let m = self.meshlets.as_ref().ok_or("missing meshlet culling")?;
-                    if let Some(stream) = self.paging.as_mut().filter(|p| p.clustered()) {
-                        if hiz && !viewport_depth {
-                            m.occlude_cut(enc, count)?;
-                        } else {
-                            stream.select_clusters(enc, m, count, retest)?;
-                        }
-                    } else {
-                        m.cull(enc, count)?;
-                    }
-                    if !viewport_depth
-                        && self.use_ordered
-                        && let Some((pipelines, packet)) = &self.ordered
-                    {
-                        pipelines.record(
-                            &self.device,
-                            enc,
-                            packet,
-                            count * m.stride,
-                            &[
-                                (0, &self.uniforms),
-                                (1, &self.actors),
-                                (2, &self.mesh),
-                                (3, &self.poses),
-                                (14, &self.pose_map),
-                                (4, &m.clusters),
-                            ],
-                        );
-                        enc.copy_buffer_to_buffer(&packet.args, 20, &m.args, 40, 8);
-                    }
-                }
-                ProbeGrid(next) => {
-                    level = next;
-                    grid = regions[level as usize].groups(v);
-                    if level != 0 {
-                        select_grid(enc, level);
-                    }
-                }
-                ClearVoxels => {
-                    let bytes = u64::from(cell_count) * 4;
-                    let full = voxel_levels & !repair.partial;
-                    for layer in 0..levels {
-                        if full & (1 << layer) != 0 {
-                            enc.clear_buffer(&self.voxels, u64::from(layer) * bytes, Some(bytes));
-                        }
-                    }
-                    if full & 1 != 0 {
-                        enc.clear_buffer(&self.indirect, 0, Some(4));
-                    }
-                    if !repair.jobs.is_empty() {
-                        let mut upload = Vec::new();
-                        words(&mut upload, repair.bits);
-                        let offset = upload.len() as u64;
-                        words(&mut upload, repair.jobs.iter().copied());
-                        let staging =
-                            buffer(&self.device, "Voxel repair upload", &upload, Use::COPY_SRC);
-                        enc.copy_buffer_to_buffer(&staging, 0, &self.damage_mask, 0, offset);
-                        enc.copy_buffer_to_buffer(
-                            &staging,
-                            offset,
-                            &self.damage_jobs,
-                            0,
-                            (upload.len() as u64) - offset,
-                        );
-                        self.clear_bricks
-                            .as_ref()
-                            .ok_or("missing brick kernel")?
-                            .dispatch(enc, 0, [repair.jobs.len() as u32, 1, 1]);
-                        stats.partial_voxel_updates += 1;
-                        stats.cleared_voxel_tiles += repair.jobs.len() as u64;
-                    }
-                    stats.cleared_voxel_cells += u64::from(repair.cells);
-                }
-                Voxelize => {
-                    if count > 0 {
-                        let voxel = self.voxelizer.as_ref().ok_or("missing voxel pass")?;
-                        if repair.partial != 0 {
-                            enc.clear_buffer(&voxel.grid, 4, Some(4));
-                            voxel.select.dispatch(enc, 0, [count.div_ceil(64), 1, 1]);
-                            let mut pass = crate::viewport_gpu_timing::compute_pass(
-                                enc,
-                                &wgpu::ComputePassDescriptor {
-                                    label: Some("voxelize"),
-                                    timestamp_writes: None,
-                                },
-                            );
-                            pass.set_pipeline(&voxel.raster.pipeline);
-                            pass.set_bind_group(0, &voxel.raster.groups[1], &[]);
-                            pass.dispatch_workgroups_indirect(&voxel.grid, 0);
-                        } else if let Some(packed) = &voxel.packed {
-                            packed.dispatch(enc, 0, [1, count.div_ceil(8), 1]);
-                            stats.packed_voxel_updates += 1;
-                        } else {
-                            voxel.raster.dispatch(
-                                enc,
-                                0,
-                                [catalog.voxel_triangles.div_ceil(64), count, 1],
-                            );
-                        }
-                    }
-                    stats.voxel_updates += 1;
-                }
-                ViewGeometry => self.view_geometry.dispatch(enc),
-                Inject => self.inject.dispatch(enc, 0, grid),
-                Bounce(i) => self.bounce.dispatch(enc, (i % 2) as usize, grid),
-                Accumulate => {
-                    self.accumulate.dispatch(enc, 0, grid);
-                    stats.probe_updates += 1;
-                    stats.updated_probe_cells += u64::from(regions[level as usize].cells());
-                    stats.level_updates[level as usize] += 1;
-                    if level != 0 {
-                        select_grid(enc, 0);
-                    }
-                }
-                Particles => {
-                    let p = self.particles.as_mut().ok_or("missing simulation pass")?;
-                    if p.program != catalog.program {
-                        if p.program.kernel() != catalog.program.kernel() {
-                            p.step = Compute::new(
-                                &self.device,
-                                &p.module,
-                                catalog.program.kernel(),
-                                &[&[
-                                    (0, &self.uniforms),
-                                    (1, &p.state),
-                                    (2, &self.voxels),
-                                    (3, &self.solids),
-                                    (9, &p.force_table),
-                                ]],
-                            );
-                        }
-                        q.write_buffer(&p.force_table, 0, &catalog.program.pack());
-                        p.program = catalog.program.clone();
-                    }
-                    if rewind {
-                        enc.copy_buffer_to_buffer(&p.seed, 0, &p.state, 0, p.seed.size());
-                    }
-                    if expired || steps != 0 {
-                        p.step
-                            .dispatch(enc, 0, [catalog.count().div_ceil(64), 1, 1]);
-                    }
-                    stats.parallel_particle_pack = p.pack.dispatch(enc, catalog.count());
-                    stats.linear_particle_program = p.program.is_linear();
-                    p.tick = if expired { target_tick } else { tick + steps };
-                    stats.particle_steps += steps;
-                    if p.tick < target_tick {
-                        ctx.frame.request_redraw();
-                    }
-                }
-                Feedback => {
-                    self.resolve.dispatch(enc, 0, [1; 3]);
-                    enc.copy_buffer_to_buffer(
-                        &self.pose_map,
-                        0,
-                        &t.staging,
-                        t.staging.size() - 8,
-                        8,
-                    );
-                    enc.copy_buffer_to_buffer(&t.list, 0, &t.staging, 0, t.list.size());
-                    enc.copy_buffer_to_buffer(&self.indirect, 0, &t.staging, t.list.size(), 16);
-                    let bins = u64::from(self.groups) * 16;
-                    enc.copy_buffer_to_buffer(
-                        &self.indirect,
-                        16,
-                        &t.staging,
-                        t.staging.size() - 8 - bins,
-                        bins,
-                    );
-                    if !viewport_depth && let Some(pass) = &self.meshlets {
-                        enc.copy_buffer_to_buffer(
-                            &pass.args,
-                            0,
-                            &t.staging,
-                            t.list.size() + 16,
-                            48,
-                        );
-                    }
-                    let (tx, rx) = mpsc::sync_channel(1);
-                    enc.map_buffer_on_submit(&t.staging, wgpu::MapMode::Read, .., move |r| {
-                        let _ = tx.send(r);
-                    });
-                    t.measured_depth = adaptive_hiz && hiz && retest;
-                    t.result = Some(rx);
-                    t.needed = false;
-                }
-                ClearDemand => enc.clear_buffer(&self.demand, 0, None),
-                Opaque | ParticleDraw | MergeVoxels | ShareProbes => {
-                    return Err("unexpected raster pass in compute graph".into());
-                }
-            }
-        }
-        #[cfg(xrg_experiment)]
-        xrg::report(encode_start, &self.xrg_kernels, plan_ns, missed);
-        #[cfg(xrg_experiment)]
-        if stats.draws == 16 {
-            xrg::capture(&self.device, enc, &self.history);
-        }
         // Keep feedback for exactly the current view. An idle retained
         // frame must not pin a formerly popular page after a camera cut.
         if t.waiting.is_empty() {
@@ -2089,15 +1228,9 @@ impl Resources {
             }
         }
         stats.pending_tiles = t.waiting.len() as u32;
-        self.last_hiz = hiz;
-        t.needed |= retest
-            || moved
-            || classify
-            || simulate
-            || uploaded
-            || voxels
-            || changes.material_span.is_some()
-            || changes.material_layout;
+
+        self.last_hiz = frame.hiz;
+        t.needed |= frame.feedback_needed(changes, uploads.tiles_changed);
         if t.needed || t.result.is_some() || !t.waiting.is_empty() {
             ctx.frame.request_redraw();
         }
@@ -2107,11 +1240,13 @@ impl Resources {
                 ctx.frame.request_redraw();
             }
         }
-        if !viewport_depth {
-            self.pick(enc, count, picks);
+
+        if !frame.viewport_depth {
+            self.pick(ctx.encoder, f.actors.len() as u32, picks);
         }
+        let casting = frame.residency.casting;
         self.time = Some(f.seconds);
-        stats.grid_origins = grid_origins;
+        stats.grid_origins = frame.grid_origins;
         stats.voxel_lod = catalog.voxel_lod;
         stats.rigid = catalog.rigid;
         stats.lod_scale = catalog.lod_scale;
@@ -2123,8 +1258,8 @@ impl Resources {
             f,
             bindings,
             catalog,
-            moved || changes.material_layout || classify && catalog.coarse_hz != 0,
-            residency_changed,
+            frame.moved || changes.material_layout || frame.work.classify && catalog.coarse_hz != 0,
+            frame.residency.changed,
         ) {
             if catalog.virtual_shadows {
                 shadow.focus = focus.or_else(|| {
@@ -2138,13 +1273,19 @@ impl Resources {
             stats.native_shadow_casters = shadow.count;
             ctx.world_casters.push(shadow);
         }
+
         if let Some(link) = &mut self.linked {
-            link.stage(parameters, light, voxels, shifted, refresh_cache);
+            link.stage(
+                uploads.parameters,
+                frame.work.levels != 0,
+                frame.work.voxels,
+                frame.shifted,
+                frame.refresh_cache,
+            );
         }
         self.initialized = true;
         self.viewport = Some(ctx.frame.size);
-        self.camera = Some(camera);
-        Ok(())
+        self.camera = Some(frame.camera);
     }
     pub fn draw(
         &mut self,

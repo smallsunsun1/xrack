@@ -437,6 +437,88 @@ fn independent_studio_defaults_to_empty_and_diagnoses_native_requirements() -> i
 }
 
 #[test]
+fn preflight_locates_rejected_properties_and_preserves_broken_drafts() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let studio = PathBuf::from(std::env::var_os("XRACK_TEST_STUDIO").unwrap()).canonicalize()?;
+    let run = |args: &[&str]| {
+        Command::new(&studio)
+            .current_dir(temp.path())
+            .env("HOME", temp.path())
+            .args(args)
+            .output()
+    };
+    let create = run(&["new", "world.xrgame", "--template", "field-kit"])?;
+    assert!(
+        create.status.success(),
+        "{}",
+        String::from_utf8_lossy(&create.stderr)
+    );
+    let scene = temp.path().join("world.xrgame/arena.xrscene");
+    let original: serde_json::Value = serde_json::from_slice(&fs::read(&scene)?)?;
+    for (component, field, bad, required) in [
+        (
+            "MotionGraph",
+            "graph.wires[0].priority",
+            "0",
+            "InvalidValue",
+        ),
+        (
+            "MotionGraph",
+            "graph.wires[0].advance",
+            "Unknown",
+            "InvalidValue",
+        ),
+        (
+            "MotionGraph",
+            "graph.wires[0].to",
+            "98765",
+            "End point not found",
+        ),
+        ("Groups", "names[1]", "crew", "duplicates"),
+    ] {
+        let mut draft = original.clone();
+        let record = &mut draft["objects"][0]["components"][component];
+        if component == "Groups" {
+            record["names.len"] = "2".into();
+        }
+        record[field] = bad.into();
+        let damaged = serde_json::to_vec(&draft)?;
+        fs::write(&scene, &damaged)?;
+        let result = run(&[
+            "preflight",
+            "--project",
+            "world.xrgame",
+            "--target",
+            "content",
+            "--ticks",
+            "2",
+            "--export",
+            "installed",
+        ])?;
+        assert!(!result.status.success());
+        assert!(!temp.path().join("installed").exists());
+        assert_eq!(fs::read(&scene)?, damaged);
+        let report: serde_json::Value = serde_json::from_slice(&result.stdout)?;
+        assert_eq!(report["ready"], false);
+        let error = report["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find_map(|row| row["error"].as_str())
+            .unwrap();
+        for part in [
+            "arena.xrscene",
+            "object #1",
+            &format!("{component}.{field}"),
+            required,
+        ] {
+            assert!(error.contains(part), "Missing {part} in {error}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn preflight_checks_every_scene_then_publishes_without_overwrite() -> io::Result<()> {
     let temp = tempfile::tempdir()?;
     let root = temp.path();

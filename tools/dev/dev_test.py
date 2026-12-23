@@ -3,10 +3,21 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+import io
+from contextlib import redirect_stdout
 from unittest.mock import patch
 
 from scaffold import Plan, generate
-from xrack_dev import FILECHECK, PARITY, QUERIES, changed, checks, graph_tests
+from xrack_dev import (
+    CheckPlan,
+    main,
+    FILECHECK,
+    PARITY,
+    QUERIES,
+    changed,
+    checks,
+    graph_tests,
+)
 
 
 class DeveloperCommands(unittest.TestCase):
@@ -57,6 +68,73 @@ class DeveloperCommands(unittest.TestCase):
         self.assertIn(QUERIES, reasons)
         self.assertIn(PARITY, reasons)
         self.assertEqual(checks([]), {})
+
+    def test_scene_changes_recommend_manual_gpu_checks_without_running_them(
+        self,
+    ) -> None:
+        path = "crates/xrack-renderer-wgpu/src/scene3d/draw/lighting.rs"
+        plan = CheckPlan.for_files([path, path])
+        self.assertEqual(plan.gpu["//tests:scene3d_test"], [path])
+        self.assertIn("//tests:engine_test", plan.gpu)
+        self.assertIn("//tests:custom_render_test", plan.gpu)
+        self.assertEqual(
+            plan.commands(False)[0], ["bazel", "run", "//tools/ci:function_length"]
+        )
+        self.assertFalse(
+            any("//tests:scene3d_test" in cmd for cmd in plan.commands(False))
+        )
+        self.assertIn("//tests:scene3d_test", plan.commands(True)[-1])
+        self.assertEqual(plan.unmatched, [])
+
+    def test_recommendations_for_editor_runtime_and_tools(self) -> None:
+        for path, target in [
+            (
+                "crates/xrack-lsp/vscode/media/preview-client.js",
+                "//crates/xrack-lsp/vscode:preview_test",
+            ),
+            (
+                "crates/xrack-platform-winit/src/application/user_events/input.rs",
+                "//tests:ui_interaction_test",
+            ),
+            ("tools/ci/function_length.py", "//tools/ci:function_length_test"),
+            ("examples/slots/slots.xr", "//tests:slots_test"),
+            ("templates/field-kit/crew.xr", "//templates:project_parity_test"),
+            ("crates/xrack-ecs/src/reflect/calls.rs", "//crates/xrack-ecs:ecs_test"),
+            (
+                "crates/xrack-game-editor/src/desktop/bindings.rs",
+                "//crates/xrack-game-editor:studio_live_test",
+            ),
+            (
+                "examples/agent-workbench/render_test.rs",
+                "//examples/agent-workbench:workbench_parity_test",
+            ),
+            ("tests/mlir_pass_test.rs", "//tests:mlir_pass_test"),
+            ("examples/ironwood/lib.rs", "//examples/ironwood:interaction_test"),
+        ]:
+            with self.subTest(path=path):
+                self.assertEqual(checks([path])[target], [path])
+        self.assertEqual(
+            CheckPlan.for_files(["new-feature.rs"]).unmatched, ["new-feature.rs"]
+        )
+        self.assertEqual(CheckPlan.for_files([]).commands(True), [])
+
+    def test_run_stops_before_tests_on_policy_failure(self) -> None:
+        with TemporaryDirectory() as folder:
+            (Path(folder) / "MODULE.bazel").touch()
+            with (
+                patch.dict("os.environ", {"BUILD_WORKSPACE_DIRECTORY": folder}),
+                patch(
+                    "sys.argv", ["xrack_dev", "check", "--changed", "--run", "--gpu"]
+                ),
+                patch("xrack_dev.changed", return_value=["tests/scene3d_test.rs"]),
+                patch("subprocess.call", return_value=7) as command,
+                redirect_stdout(io.StringIO()),
+            ):
+                self.assertEqual(main(), 7)
+                command.assert_called_once_with(
+                    ["bazel", "run", "//tools/ci:function_length"],
+                    cwd=Path(folder).resolve(),
+                )
 
     def test_graph_uses_nearest_package_and_omits_manual_targets(self) -> None:
         with TemporaryDirectory() as tmp:

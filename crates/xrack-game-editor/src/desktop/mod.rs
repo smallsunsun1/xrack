@@ -588,7 +588,13 @@ impl Editor {
         };
         let doc = match loaded {
             Ok(map) => {
-                map.validate_components(registry)?;
+                map.validate_components(registry).map_err(|e| {
+                    let file = path
+                        .file_name()
+                        .unwrap_or(path.as_os_str())
+                        .to_string_lossy();
+                    io::Error::new(e.kind(), format!("{file}: {e}"))
+                })?;
                 let mut h = History::new(map, 64);
                 h.mark_saved();
                 h

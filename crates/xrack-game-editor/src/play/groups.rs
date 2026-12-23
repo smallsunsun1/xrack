@@ -50,6 +50,28 @@ pub(super) fn register(r: &mut Registry) -> Result<(), EditError> {
     )
 }
 
+/// Only inspect the individual memberships on a rejected index rebuild.
+/// Never include user-defined message contents in a diagnostic.
+pub(super) fn explain_index_error(world: &xrack_ecs::World, error: EditError) -> io::Error {
+    for (entity, groups) in world.query::<Groups>() {
+        let Some(placement) = world.get::<Placement>(entity) else {
+            continue;
+        };
+        if groups.validate().is_ok() {
+            continue;
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        if let Some(index) = groups.names().position(|name| !seen.insert(name)) {
+            return invalid(&format!(
+                "object #{}: Groups.names[{index}] duplicates an earlier membership",
+                placement.id
+            ));
+        }
+        return invalid(&format!("object #{}: Groups ({error:?})", placement.id));
+    }
+    io::Error::other(error)
+}
+
 impl Session {
     /// Placement IDs in the scene's preorder. Detached generations never
     /// appear, even between a tree recycle and the next fixed step.

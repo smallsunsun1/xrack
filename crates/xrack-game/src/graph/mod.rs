@@ -321,6 +321,28 @@ impl Default for MotionGraph {
         }
     }
 }
+/// A validation failure in the graph's own reflected coordinate system.
+/// Stable IDs belong to the graph. A field path locates the authored row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GraphError {
+    pub path: String,
+    pub reason: &'static str,
+}
+impl GraphError {
+    fn at(path: impl Into<String>, reason: &'static str) -> Self {
+        Self {
+            path: path.into(),
+            reason,
+        }
+    }
+}
+impl std::fmt::Display for GraphError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.path, self.reason)
+    }
+}
+impl std::error::Error for GraphError {}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Domain {
     Material,
@@ -491,18 +513,30 @@ impl Graph {
         self.compile(domain).map(|_| ())
     }
     pub fn compile(&self, domain: Domain) -> Result<Plan, &'static str> {
+        self.compile_detailed(domain).map_err(|err| err.reason)
+    }
+    pub fn validate_detailed(&self, domain: Domain) -> Result<(), GraphError> {
+        self.compile_detailed(domain).map(drop)
+    }
+    fn compile_detailed(&self, domain: Domain) -> Result<Plan, GraphError> {
         let (nodes, wires) = if domain == Domain::Motion {
             (motion::MAX_STATES, motion::MAX_TRANSITIONS)
         } else {
             (64, 64)
         };
-        if self.nodes.len() > nodes || self.wires.len() > wires {
-            return Err("Too many nodes or links");
+        if self.nodes.len() > nodes {
+            return Err(GraphError::at("nodes.len", "Too many nodes or links"));
+        }
+        if self.wires.len() > wires {
+            return Err(GraphError::at("wires.len", "Too many nodes or links"));
         }
         let mut slots = BTreeMap::new();
         for (i, n) in self.nodes.iter().enumerate() {
             if n.id == 0 || slots.insert(n.id, i).is_some() {
-                return Err("Node IDs must be nonzero and unique");
+                return Err(GraphError::at(
+                    format!("nodes[{i}].id"),
+                    "Node IDs must be nonzero and unique",
+                ));
             }
             let expected = match &n.kind {
                 NodeKind::State { .. } => Domain::Motion,
@@ -510,44 +544,75 @@ impl Graph {
                 _ => Domain::Behavior,
             };
             if domain != expected {
-                return Err("Node type does not match graph");
+                return Err(GraphError::at(
+                    format!("nodes[{i}].kind"),
+                    "Node type does not match graph",
+                ));
             }
             if let NodeKind::State { clip, .. } = &n.kind
                 && (clip.trim().is_empty() || clip.len() > 256)
             {
-                return Err("Expected a nonempty animation clip name up to 256 bytes");
+                return Err(GraphError::at(
+                    format!("nodes[{i}].kind.State.clip"),
+                    "Expected a nonempty animation clip name up to 256 bytes",
+                ));
             }
         }
-        let root = *slots.get(&self.entry).ok_or("Entry node not found")?;
+        let root = *slots
+            .get(&self.entry)
+            .ok_or_else(|| GraphError::at("entry", "Entry node not found"))?;
         if matches!(
             self.nodes[root].kind,
             NodeKind::PackedOrm | NodeKind::Emission
         ) {
-            return Err("Connect the channel to the surface output");
+            return Err(GraphError::at(
+                "entry",
+                "Connect the channel to the surface output",
+            ));
         }
         if matches!(self.nodes[root].kind, NodeKind::NormalMap { .. }) {
-            return Err("A normal map cannot be the material output");
+            return Err(GraphError::at(
+                "entry",
+                "A normal map cannot be the material output",
+            ));
         }
         let mut next = vec![Vec::<usize>::new(); self.nodes.len()];
         let mut degree = vec![0usize; self.nodes.len()];
         let mut pairs = BTreeSet::new();
-        for w in &self.wires {
-            if domain == Domain::Motion
-                && (w.blend > 500 || matches!(w.guard, Guard::After(t) if t > 60000))
-            {
-                return Err("Invalid motion transition timing");
+        for (i, w) in self.wires.iter().enumerate() {
+            let wire_error = |field: &str, reason: &'static str| {
+                GraphError::at(format!("wires[{i}].{field}"), reason)
+            };
+            if domain == Domain::Motion && w.blend > 500 {
+                return Err(wire_error("blend", "Invalid motion transition timing"));
+            }
+            if domain == Domain::Motion && matches!(w.guard, Guard::After(t) if t > 60000) {
+                return Err(wire_error(
+                    "guard.After.0",
+                    "Invalid motion transition timing",
+                ));
             }
             if domain == Domain::Motion && !(1..=999).contains(&w.priority) {
-                return Err("Motion priority must be between 1 and 999");
+                return Err(wire_error(
+                    "priority",
+                    "Motion priority must be between 1 and 999",
+                ));
             }
-            let a = *slots.get(&w.from).ok_or("Start point not found")?;
-            let b = *slots.get(&w.to).ok_or("End point not found")?;
+            let a = *slots
+                .get(&w.from)
+                .ok_or_else(|| wire_error("from", "Start point not found"))?;
+            let b = *slots
+                .get(&w.to)
+                .ok_or_else(|| wire_error("to", "End point not found"))?;
             if a == b || !pairs.insert((a, b)) {
-                return Err("Self-links and duplicate links are invalid");
+                return Err(wire_error(
+                    "to",
+                    "Self-links and duplicate links are invalid",
+                ));
             }
             if let Some(inputs) = self.nodes[a].kind.material_inputs() {
                 if next[a].len() >= inputs {
-                    return Err("All material inputs are connected");
+                    return Err(wire_error("from", "All material inputs are connected"));
                 }
                 let channel = |i: usize| match self.nodes[i].kind {
                     NodeKind::NormalMap { .. } => 1,
@@ -557,25 +622,35 @@ impl Graph {
                 };
                 if matches!(self.nodes[a].kind, NodeKind::Finish { .. }) {
                     if next[a].iter().any(|&other| channel(other) == channel(b)) {
-                        return Err(
+                        return Err(wire_error(
+                            "to",
                             "Surface color, normal, ORM and emission accept one input each",
-                        );
+                        ));
                     }
                 } else if channel(b) != 0 {
-                    return Err("Dedicated channels can only connect to the surface output");
+                    return Err(wire_error(
+                        "to",
+                        "Dedicated channels can only connect to the surface output",
+                    ));
                 }
                 if matches!(self.nodes[b].kind, NodeKind::Finish { .. }) {
-                    return Err("A surface output cannot supply a color");
+                    return Err(wire_error("to", "A surface output cannot supply a color"));
                 }
             }
             if matches!(self.nodes[a].kind, NodeKind::Act(_)) {
-                return Err("Action nodes have no outputs");
+                return Err(wire_error("from", "Action nodes have no outputs"));
             }
             if matches!(self.nodes[a].kind, NodeKind::Check(_)) && next[a].len() >= 2 {
-                return Err("Condition nodes support at most two outputs");
+                return Err(wire_error(
+                    "from",
+                    "Condition nodes support at most two outputs",
+                ));
             }
             if domain != Domain::Motion && w.guard != Guard::Match {
-                return Err("Behavior links cannot use animation triggers");
+                return Err(wire_error(
+                    "guard",
+                    "Behavior links cannot use animation triggers",
+                ));
             }
             next[a].push(b);
             degree[b] += 1;
@@ -592,7 +667,10 @@ impl Graph {
             }
         }
         if domain != Domain::Motion && order.len() != self.nodes.len() {
-            return Err("Behavior and material graphs cannot contain cycles");
+            return Err(GraphError::at(
+                "wires",
+                "Behavior and material graphs cannot contain cycles",
+            ));
         }
         if domain == Domain::Material {
             let mut live = BTreeSet::from([root]);
@@ -609,7 +687,10 @@ impl Graph {
                 }
             }
             if textures.len() > xrack_runtime::material_shader::MAX_TEXTURES {
-                return Err("Too many color textures for this shader");
+                return Err(GraphError::at(
+                    "nodes",
+                    "Too many color textures for this shader",
+                ));
             }
         }
         Ok(Plan {

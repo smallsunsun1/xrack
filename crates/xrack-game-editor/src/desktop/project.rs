@@ -156,12 +156,12 @@ impl Editor {
                 crate::board::validate(map, &textures)?;
                 crate::play::validate_audio(map, &audio)?;
                 super::workbench::motion::validate(map, &exported)?;
-                self.inspector.profile().start_level(
-                    &self.levels.catalog.names()[index],
-                    map,
-                    Default::default(),
-                )?;
-                let target = output.join(self.levels.catalog.file(index)?);
+                let file = self.levels.catalog.file(index)?;
+                self.inspector
+                    .profile()
+                    .start_level(&self.levels.catalog.names()[index], map, Default::default())
+                    .map_err(|e| io::Error::new(e.kind(), format!("{file}: {e}")))?;
+                let target = output.join(file);
                 if let Some(parent) = target.parent() {
                     fs::create_dir_all(parent)?;
                 }
@@ -632,12 +632,12 @@ pub(super) fn cook_content(
         }
         editor.inspector.validate(map)?;
         super::workbench::motion::validate(map, &editor.assets)?;
-        editor.inspector.profile().start_level(
-            &editor.levels.catalog.names()[i],
-            map,
-            Default::default(),
-        )?;
         let name = editor.levels.catalog.file(i)?;
+        editor
+            .inspector
+            .profile()
+            .start_level(&editor.levels.catalog.names()[i], map, Default::default())
+            .map_err(|e| io::Error::new(e.kind(), format!("{name}: {e}")))?;
         add(&name)?;
         if mobile
             && let Some((core, archive)) =

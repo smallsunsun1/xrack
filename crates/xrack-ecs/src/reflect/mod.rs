@@ -55,6 +55,29 @@ impl fmt::Display for EditError {
 }
 impl std::error::Error for EditError {}
 
+/// The authored location of a rejected component. Do not include the raw
+/// property value in diagnostics because fields can contain scripts or data.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ComponentValidationError {
+    pub component: String,
+    pub field: Option<String>,
+    pub reason: EditError,
+}
+impl fmt::Display for ComponentValidationError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.component)?;
+        if let Some(field) = &self.field {
+            write!(f, ".{field}")?;
+        }
+        write!(f, " ({:?})", self.reason)
+    }
+}
+impl std::error::Error for ComponentValidationError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.reason)
+    }
+}
+
 /// String is the stable boundary used by text fields and authored scenes.
 /// Implementations choose parsing and validation for domain-specific types.
 pub trait PropertyValue: Sized + fmt::Display {
@@ -178,6 +201,7 @@ fn edit_value<T: Reflect>(value: &mut T, edits: &[FieldEdit<'_>]) -> Result<(), 
     }
     Ok(())
 }
+type Validate = fn(&Fields) -> Result<(), (Option<String>, EditError)>;
 type Inspect = fn(Option<&Fields>, &[FieldEdit<'_>]) -> Result<Inspection, EditError>;
 type Patch = fn(&World, Entity, &[FieldEdit<'_>], &mut Commands) -> Result<(), EditError>;
 #[derive(Clone)]
@@ -187,6 +211,7 @@ struct Entry {
     version: usize,
     capture: fn(&World, Entity) -> Option<Fields>,
     inspect: Inspect,
+    validate: Validate,
     ty: TypeId,
     present: fn(&World, Entity) -> bool,
     receiver: calls::Make,
@@ -261,6 +286,18 @@ impl Registry {
                 ty: TypeId::of::<T>(),
                 present: World::has::<T>,
                 receiver: calls::receiver::<T>,
+                // Validate once without constructing inspector rows. A custom
+                // decoder owns the whole record, so never replay its setters
+                // after failure in an attempt to identify a single key.
+                validate: |fields| {
+                    if T::USES_FIELD_DECODER {
+                        crate::value::decode_properties::<T>(fields)
+                            .map(drop)
+                            .map_err(|(key, reason)| (Some(key.to_owned()), reason))
+                    } else {
+                        T::from_fields(fields).map(drop).map_err(|e| (None, e))
+                    }
+                },
                 inspect: |fields, edit| {
                     let mut value = fields.map(T::from_fields).transpose()?.unwrap_or_default();
                     edit_value(&mut value, edit)?;
@@ -316,11 +353,31 @@ impl Registry {
     /// Validate the registered portion of a snapshot without rewriting it.
     /// Hosts can carry opaque records owned by other modules.
     pub fn validate_data(&self, data: &ComponentData) -> Result<(), EditError> {
+        self.validate_data_detailed(data).map_err(|e| e.reason)
+    }
+
+    /// Validate without materializing an inspector. Unknown components remain
+    /// opaque. The first error follows the document's deterministic key order.
+    pub fn validate_data_detailed(
+        &self,
+        data: &ComponentData,
+    ) -> Result<(), ComponentValidationError> {
         for (name, fields) in data {
-            if let Some(entry) = self.0.get(name) {
-                let prepared = entry.prepare(fields)?;
-                (entry.inspect)(Some(&prepared), &[])?;
-            }
+            let Some(entry) = self.0.get(name) else {
+                continue;
+            };
+            let prepared = entry
+                .prepare(fields)
+                .map_err(|reason| ComponentValidationError {
+                    component: name.clone(),
+                    field: Some(VERSION.into()),
+                    reason,
+                })?;
+            (entry.validate)(&prepared).map_err(|(field, reason)| ComponentValidationError {
+                component: name.clone(),
+                field,
+                reason,
+            })?;
         }
         Ok(())
     }

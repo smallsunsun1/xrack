@@ -17,11 +17,14 @@ Use a new ASCII identifier. Add `--dry-run` to print the proposed files and comm
 bazel run //tools/dev:xrack_dev -- check --changed
 bazel run //tools/dev:xrack_dev -- check --changed --base origin/main --graph
 bazel run //tools/dev:xrack_dev -- check --changed --run
+bazel run //tools/dev:xrack_dev -- check --changed --gpu --run
 ```
 
-The default compares the working tree to HEAD and includes staged, deleted and untracked files. The command prints the files responsible for each recommendation. `--run` executes the resulting Bazel test command and returns its exit code.
+The default compares the working tree to HEAD and includes staged, deleted and untracked files. The command prints the files responsible for each recommendation. For source changes, `--run` runs the 1,000-line check first. It stops on the first failed command and propagates its exit status.
 
-`--graph` also reads the first-party Bazel rule graph across configurations, including tool dependencies. A deleted source falls back to its package. A change to a shared build macro can select all non-manual tests. The graph omits external rules, implicit edges and dynamic runtime file access. Review unmatched files and run manual GPU or device checks separately. This is a local aid. CI still uses [explicit suites](../../tests/ci_suites.bzl).
+GPU tests appear in a separate group. Use `--gpu` to include them in the plan and `--gpu --run` to run them on a machine with a graphics adapter. For example, changing the 3D forward pass recommends `//tests:scene3d_test`, `//tests:custom_render_test` and `//tests:engine_test` in addition to the general GPU checks. Changes to preview JavaScript select the extension tests. Studio browser checks require the [web player setup](../../bindings/web/studio/README.md).
+
+`--graph` also reads the first-party Bazel rule graph across configurations, including tool dependencies. A deleted source falls back to its package. A change to a shared build macro can select all non-manual tests. The graph omits external rules, implicit edges and dynamic runtime file access. Review unmatched files and run device checks separately. This is a local aid. CI still uses [explicit suites](../../tests/ci_suites.bzl).
 
 ## Maintain the generators
 

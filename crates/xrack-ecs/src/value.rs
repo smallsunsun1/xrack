@@ -49,6 +49,10 @@ pub enum ListEdit {
 }
 pub const MAX_LIST_ITEMS: usize = 64;
 pub trait Reflect: Sized {
+    // The derive explicitly opts into the standard ordered decoder. Handwritten
+    // implementations may validate the entire record in from_fields.
+    #[doc(hidden)]
+    const USES_FIELD_DECODER: bool = false;
     const KIND: FieldKind = FieldKind::Group;
     const PROPERTIES: &'static [Property] = &[];
     fn read_field(&self, name: &str) -> Option<String>;
@@ -94,22 +98,29 @@ pub trait Reflect: Sized {
     where
         Self: Default,
     {
-        let mut value = Self::default();
-        // A top-level enum stores its selector under "value". Nested
-        // selectors already sort before their own children.
-        let selector = matches!(Self::KIND, FieldKind::Choice(_));
-        if selector && let Some(text) = fields.get("value") {
-            value.write_field("", text)?;
-        }
-        // BTreeMap visits each list's .len before its [index] entries.
-        for (key, text) in fields {
-            if selector && key == "value" {
-                continue;
-            }
-            value.write_field(document_key::<Self>(key), text)?;
-        }
-        Ok(value)
+        decode_properties(fields).map_err(|(_, error)| error)
     }
+}
+
+/// The stock field decoder preserves the path for editor diagnostics. Keep
+/// the selector before enum payloads and the list length before its items.
+pub(crate) fn decode_properties<T: Reflect + Default>(
+    fields: &Fields,
+) -> Result<T, (&str, EditError)> {
+    let mut value = T::default();
+    let selector = matches!(T::KIND, FieldKind::Choice(_));
+    if selector && let Some(text) = fields.get("value") {
+        value.write_field("", text).map_err(|e| ("value", e))?;
+    }
+    for (key, text) in fields {
+        if selector && key == "value" {
+            continue;
+        }
+        value
+            .write_field(document_key::<T>(key), text)
+            .map_err(|e| (key.as_str(), e))?;
+    }
+    Ok(value)
 }
 pub(crate) fn document_key<T: Reflect>(key: &str) -> &str {
     if key == "value" && T::KIND != FieldKind::Group {

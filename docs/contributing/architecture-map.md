@@ -35,14 +35,32 @@ Use the same element ID in both backends. The AOT path emits Rust statements at 
 
 Start at [`SceneRenderer::draw_target`](../../crates/xrack-renderer-wgpu/src/scene3d/draw/mod.rs). The [destination](../../crates/xrack-renderer-wgpu/src/scene3d/target.rs) can be a viewport, a named capture or a reflection. An empty view can clear its target and return early. For a missing object, check [source geometry](../../crates/xrack-renderer-wgpu/src/scene3d/draw/setup.rs) before debugging the GPU.
 
+Follow `record_view` in submission order. Both AOT and interpreter scenes use this path.
+
+1. [Prepare](../../crates/xrack-renderer-wgpu/src/scene3d/draw/prepare.rs) resolves extensions, instances, visibility and surface requirements. [Attachment allocation](../../crates/xrack-renderer-wgpu/src/scene3d/draw/attachments.rs) uses the final sample count.
+2. [Batch planning](../../crates/xrack-renderer-wgpu/src/scene3d/draw/visibility.rs) borrows the masks for the entire view. Depth, color and motion consume the same row ranges.
+3. [Lighting](../../crates/xrack-renderer-wgpu/src/scene3d/draw/lighting.rs) prepares poses, the occlusion map, shadows and bind groups. The existing planner can place occlusion before or after shadows and prepare independent triangles early.
+4. [Forward recording](../../crates/xrack-renderer-wgpu/src/scene3d/draw/forward.rs) handles geometry captures, material depth and color. A named capture ends here. The final color write precedes extension submission and motion history.
+5. [Display](../../crates/xrack-renderer-wgpu/src/scene3d/draw/display.rs) receives only the outputs that survive forward recording. Reconstruction, effects and overlays run after the temporary color attachments have been released for reuse.
+
+For streamed worlds, start at [`Resources::prepare`](../../crates/xrack-renderer-wgpu/src/scene3d/world/gpu/mod.rs). [Frame planning](../../crates/xrack-renderer-wgpu/src/scene3d/world/gpu/frame.rs) computes residency changes and dirty regions. [Uploads](../../crates/xrack-renderer-wgpu/src/scene3d/world/gpu/upload.rs) can request page feedback. [Compute recording](../../crates/xrack-renderer-wgpu/src/scene3d/world/gpu/commands.rs) finalizes the cache key after ingestion and uses the existing [graph](../../crates/xrack-renderer-wgpu/src/scene3d/world/graph/mod.rs). Keep camera matrices and per-level buffers out of the cache key.
+
 | Symptom | Where to look | What to check |
 | --- | --- | --- |
 | Geometry disappears near a clipped edge | [Visibility](../../crates/xrack-renderer-wgpu/src/scene3d/draw/visibility.rs) | Frustum culling uses the camera before the raster crop. Extensions can take over rows that still need pose uploads. |
 | A moving caster loses its shadow | [Shadow and occlusion inputs](../../crates/xrack-renderer-wgpu/src/scene3d/draw/auxiliary.rs) | A caster outside the camera frustum can affect a visible receiver. Check both eligibility and the prepared rows. |
-| Transparent objects or panels hide each other | [Depth lifetime](../../crates/xrack-renderer-wgpu/src/scene3d/draw/depth.rs) and [color resolve](../../crates/xrack-renderer-wgpu/src/scene3d/draw/blending.rs) | Trace consumers in draw order. When adding a depth consumer, update `LastUse::discard_at` in reverse order and test the new combination. |
+| Transparent objects or panels hide each other | [Depth lifetime](../../crates/xrack-renderer-wgpu/src/scene3d/draw/depth.rs) and [color resolve](../../crates/xrack-renderer-wgpu/src/scene3d/draw/blending.rs) | Add the step to the ordered sequence in [forward recording](../../crates/xrack-renderer-wgpu/src/scene3d/draw/forward.rs) and specify its depth access in `Sequence::discard_at`. The same sequence records the commands. |
 | A capture differs from the viewport | [Geometry passes](../../crates/xrack-renderer-wgpu/src/scene3d/draw/capture.rs) | A named target finishes after geometry and optional panels. An effect surface feeds the remaining color and display stages. |
 | The right objects appear in unexpected batches | [Opaque recording](../../crates/xrack-renderer-wgpu/src/scene3d/draw/opaque.rs) and [mesh replay](../../crates/xrack-renderer-wgpu/src/scene3d/mesh_pass.rs) | Check the visible row ranges, then compare cached and direct submission. |
 
 For example, follow `weighted_transparency_is_order_independent_and_reuses_opaque_depth` in the [3D tests](../../tests/scene3d_test.rs). Run the renderer unit tests and the 3D suite together with `bazel test --config=fast-ui //crates/xrack-renderer-wgpu:texture_budget_test //tests:scene3d_test`.
+
+## Follow an event
+
+Start at the [exhaustive event match](../../crates/xrack-platform-winit/src/application/user_events/mod.rs). Platform handlers own their redraw requests. Ready tasks and completed dialogs can trigger the shared model refresh. Keep input cancellation and stale Android token checks with [input handling](../../crates/xrack-platform-winit/src/application/user_events/input.rs).
+
+For an accessibility issue, compare the same row key and scene path at [child placement](../../crates/xrack-layout/src/lib.rs) and [accessibility projection](../../crates/xrack-platform-winit/src/accessibility.rs). `describe_role` fills in semantics and row headers before `register_actions` decides which controls can receive focus and input.
+
+For Studio, [`mount_session`](../../crates/xrack-game-editor/src/desktop/bindings.rs) registers signals in one scene scope. Follow `Issue::dispatch` through playback, workspace and terrain before the document command. Each handler that consumes the command stops dispatch. [`project_scene`](../../crates/xrack-game-editor/src/desktop/presentation.rs) builds markers, effects and lamps for one view.
 
 [Detailed architecture](../architecture.md) · [Contributor guide](../../CONTRIBUTING.md)

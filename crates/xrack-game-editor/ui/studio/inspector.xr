@@ -214,6 +214,7 @@ export component FieldRow inherits Rectangle {
     in property <string> motion-ref;
     private property <bool> motion <- root.entry.component-name=="MotionGraph" && root.motion-scope!="";
     private property <string> field-title <- !root.motion ? "" :
+        root.entry.key==root.motion-scope+"kind" ? @tr("motion-field-kind") :
         root.entry.key==root.motion-scope+"guard" ? @tr("motion-field-guard") :
         root.entry.key==root.motion-scope+"blend" ? @tr("transition-frames") :
         root.entry.key==root.motion-scope+"advance" ? @tr("motion-field-mode") :
@@ -277,7 +278,8 @@ export component FieldRow inherits Rectangle {
         active <- !root.entry.mixed && (root.entry.choice!="" || root.entry.value=="true");run=>{root.adjust.emit(1);}}
     Text {visible <- root.entry.locked;x <- root.start;y <- root.line;width <- root.room;height:34px;
         max-lines:1;overflow <- elide;vertical-alignment:center;font-size:13px;color:#aec4d8;
-        text <- root.entry.mixed ? @tr("multiple-values") : root.entry.value;}
+        text <- root.entry.mixed ? @tr("multiple-values") :
+            root.motion && root.entry.key==root.motion-scope+"kind" && root.entry.value=="State" ? @tr("motion-field-state") : root.entry.value;}
     field-picker := Tool {visible <- !root.running && !root.entry.locked && root.entry.choice!="";x <- root.span - 31px;y <- root.line;
         width:31px;title:"⌕";description <- @tr("search-field",field:root.caption);run=>{root.browse.emit();}}
     value-input := LineEdit { visible <- !root.entry.toggle && !root.entry.locked;

@@ -142,6 +142,10 @@ Use `#[inspect(label = "Yaw", min = -360, max = 360, step = 15)]` to describe an
 
 `Registry::apply` decodes all listed components from defaults before publishing changes. Unlisted components are retained. A failed decode leaves the world untouched. `WorldMap::set_components` and `WorldMap::instantiate_world` use the same keyed data for Tiled points. See [the editor preview](../crates/xrack-game-editor/src/play/mod.rs) for an example of converting authored world positions into local transforms.
 
+### Validate an authored record
+
+Use `registry.validate_data_detailed(&components)` when a tool needs the component name, rejected field path and `EditError`. For example, a bad nested value may identify `MotionGraph.graph.wires[2].priority`. A missing or incompatible schema tag identifies `$version`. A custom decoder can reject a complete record without attributing the error to one field. Unknown components remain opaque. Validation does not collect inspector rows or rewrite the input. `validate_data` still returns the underlying `EditError` for callers that only need the reason.
+
 ### Nested values, lists and component versions
 
 A nested type needs `Reflect` only. A type registered on the world also needs `Component + Default + Clone`. Derive reflection on named or tuple structs and on enums with unit, tuple or named variants. Each enum payload field must implement Default so a new branch can be initialized. Use `#[inspect(name = "...")]` for a stable storage key and `label` for the human-readable text. Changing a label does not change a document. Keep dots, brackets and a leading dollar sign out of field keys.

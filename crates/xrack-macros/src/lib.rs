@@ -363,6 +363,7 @@ fn derive_reflect(mut input: DeriveInput) -> syn::Result<TokenStream> {
     let (params, args, bounds) = input.generics.split_for_impl();
     Ok(quote!{
         impl #params #path::Reflect for #name #args #bounds{
+            const USES_FIELD_DECODER: ::core::primitive::bool = true;
             #kind
             const PROPERTIES:&'static [#path::Property]=&[#(#schema),*];
             fn visit(&self,prefix:&str,parent:#path::Property,visitor:&mut dyn FnMut(&str,#path::Property,::std::string::String)){

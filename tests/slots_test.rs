@@ -18,6 +18,19 @@ fn supplied_content_uses_caller_bindings_and_keeps_control_interaction() {
     let program = xrack_interpreter::Program::from_module(&ir).unwrap();
     let mut ui = slots_ui::SlotDemo::new();
     let mut interpreted = program.create("SlotDemo").unwrap();
+    fn apply_label(button: &xrack_runtime::Node) -> Option<&str> {
+        let content = button.control_part(ItemKind::ButtonContent)?;
+        let layout = content
+            .children
+            .iter()
+            .find(|child| child.kind == ItemKind::HorizontalLayout)?;
+        let label = layout
+            .children
+            .iter()
+            .find(|child| child.kind == ItemKind::Label)?;
+        label.text("text")
+    }
+
     for component in [&mut ui as &mut dyn Component, &mut interpreted] {
         let mut input = Interaction::default();
         let scene = component.render();
@@ -25,10 +38,15 @@ fn supplied_content_uses_caller_bindings_and_keeps_control_interaction() {
         assert_eq!(panel.children[0].text("text"), Some("Audio settings"));
         let body = &panel.children[1];
         assert_eq!(body.children[0].text("text"), Some("Volume 40"));
-        assert_eq!(body.children[1].kind, ItemKind::Button);
-        assert_eq!(body.children[1].children[0].kind, ItemKind::ButtonContent);
-        assert_eq!(body.children[2].kind, ItemKind::Slider);
-        assert_eq!(body.children[2].children[0].kind, ItemKind::SliderHandle);
+        let button = &body.children[1];
+        assert_eq!(button.kind, ItemKind::Button);
+        assert!(button.control_part(ItemKind::ControlBackground).is_some());
+        assert_eq!(apply_label(button), Some("Apply • 0"));
+        let slider = &body.children[2];
+        assert_eq!(slider.kind, ItemKind::Slider);
+        let (handle, _) = slider
+            .control_part_entry(ItemKind::SliderHandle)
+            .expect("volume slider handle");
         let frame = layout(&scene, Size::new(480.0, 270.0), &mut Text);
         input.focus_next(&scene, &frame, false);
         assert_eq!(input.focused.as_ref().unwrap().element_id(), Some("apply"));
@@ -38,6 +56,7 @@ fn supplied_content_uses_caller_bindings_and_keeps_control_interaction() {
             .unwrap();
         assert!(component.dispatch_at(&scene, &target.path, "clicked"));
         let scene = component.render();
+        assert_eq!(apply_label(scene.find("apply").unwrap()), Some("Apply • 1"));
         let frame = layout(&scene, Size::new(480.0, 270.0), &mut Text);
         input.reconcile(&scene, &frame);
         input.focus_next(&scene, &frame, false);
@@ -46,7 +65,7 @@ fn supplied_content_uses_caller_bindings_and_keeps_control_interaction() {
         let thumb_before = frame
             .at_path(&target.path)
             .unwrap()
-            .child_at(0)
+            .child_at(handle)
             .unwrap()
             .bounds;
         let adjust = input
@@ -58,7 +77,7 @@ fn supplied_content_uses_caller_bindings_and_keeps_control_interaction() {
         let thumb_after = frame
             .at_path(&target.path)
             .unwrap()
-            .child_at(0)
+            .child_at(handle)
             .unwrap()
             .bounds;
         assert!(thumb_after.x > thumb_before.x);

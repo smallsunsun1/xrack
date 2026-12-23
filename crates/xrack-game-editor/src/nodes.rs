@@ -40,19 +40,29 @@ pub fn locked(name: &str, path: &str) -> bool {
 
 use super::{invalid, play};
 use xrack_game::{
-    graph::{DecisionGraph, Domain, MotionGraph},
+    graph::{DecisionGraph, Domain, Graph, MotionGraph},
     map::WorldMap,
 };
+pub(crate) fn check_graph(id: u32, graph: &Graph, domain: Domain) -> std::io::Result<()> {
+    graph.validate_detailed(domain).map_err(|error| {
+        let name = match domain {
+            Domain::Motion => "MotionGraph",
+            Domain::Behavior => "DecisionGraph",
+            Domain::Material => "MaterialGraph",
+        };
+        invalid(&format!("object #{id}: {name}.graph.{error}"))
+    })
+}
 pub fn validate(map: &WorldMap, id: u32, component: &str) -> std::io::Result<()> {
     match component {
         "MotionGraph" => {
             if let Some(g) = play::read::<MotionGraph>(map, id, component) {
-                g.graph.validate(Domain::Motion).map_err(invalid)?;
+                check_graph(id, &g.graph, Domain::Motion)?;
             }
         }
         "DecisionGraph" => {
             if let Some(g) = play::read::<DecisionGraph>(map, id, component) {
-                g.graph.validate(Domain::Behavior).map_err(invalid)?;
+                check_graph(id, &g.graph, Domain::Behavior)?;
             }
         }
         _ => return Err(invalid("Unsupported live graph")),

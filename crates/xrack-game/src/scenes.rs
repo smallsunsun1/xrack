@@ -188,17 +188,30 @@ impl SceneCatalog {
         Ok(())
     }
     fn validate(&self) -> io::Result<()> {
-        if self.groups.len() > 512
-            || self.groups.iter().any(|(name, description)| {
-                !crate::groups::Groups::valid_name(name)
-                    || description.len() > 256
-                    || description.chars().any(char::is_control)
-            })
-        {
+        if self.groups.len() > 512 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "Expected up to 512 valid group names with single-line descriptions of up to 256 bytes",
+                "scenes.json groups supports up to 512 declarations",
             ));
+        }
+        for (name, description) in &self.groups {
+            if !crate::groups::Groups::valid_name(name) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!(
+                        "scenes.json groups: invalid name {:?}. Use 1 to 96 bytes without surrounding whitespace or control characters",
+                        name.chars().take(96).collect::<String>()
+                    ),
+                ));
+            }
+            if description.len() > 256 || description.chars().any(char::is_control) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!(
+                        "scenes.json groups[{name:?}]: expected a single-line description of up to 256 bytes"
+                    ),
+                ));
+            }
         }
         let mut modules = BTreeSet::new();
         if self.modules.len() > 64

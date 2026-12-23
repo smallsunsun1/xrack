@@ -349,7 +349,9 @@ impl MotionSet {
             return Err(invalid("Unused region in motion library"));
         }
         graph.entry = self.regions[&self.root].entry;
-        graph.validate(Domain::Motion).map_err(invalid)?;
+        graph
+            .validate_detailed(Domain::Motion)
+            .map_err(|e| invalid(format!("Motion library {}: {e}", self.key)))?;
         Ok(MotionGraph { graph })
     }
 }

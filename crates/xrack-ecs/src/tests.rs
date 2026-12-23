@@ -1554,3 +1554,83 @@ fn list_limits_are_local_to_the_declared_field() -> Result<(), EditError> {
     assert_eq!(Board::from_fields(&record.stored)?.rows[95], [7]);
     Ok(())
 }
+
+#[test]
+fn validation_reports_the_exact_path_without_collecting_inspector_rows() -> Result<(), EditError> {
+    #[derive(Clone, Default, Component, Reflect)]
+    struct Table {
+        rows: Vec<Vec<u16>>,
+    }
+    let mut reg = Registry::default();
+    reg.register_versioned::<Table>("Table", 2)?;
+    let mut data = ComponentData::from([
+        (
+            "Opaque".into(),
+            Fields::from([("bad".into(), "ignored".into())]),
+        ),
+        (
+            "Table".into(),
+            Fields::from([
+                ("$version".into(), "2".into()),
+                ("rows.len".into(), "1".into()),
+                ("rows[0].len".into(), "1".into()),
+                ("rows[0][0]".into(), "do-not-show".into()),
+            ]),
+        ),
+    ]);
+    let before = data.clone();
+    let err = reg.validate_data_detailed(&data).unwrap_err();
+    assert_eq!(err.component, "Table");
+    assert_eq!(err.field.as_deref(), Some("rows[0][0]"));
+    assert_eq!(err.reason, EditError::InvalidValue);
+    assert!(!err.to_string().contains("do-not-show"));
+    assert_eq!(reg.validate_data(&data), Err(err.reason));
+    assert_eq!(data, before);
+    data.get_mut("Table")
+        .unwrap()
+        .insert("$version".into(), "3".into());
+    let err = reg.validate_data_detailed(&data).unwrap_err();
+    assert_eq!(err.field.as_deref(), Some("$version"));
+    assert_eq!(err.reason, EditError::FutureVersion);
+    data.insert(
+        "Table".into(),
+        Fields::from([("$version".into(), "2".into())]),
+    );
+    reg.validate_data(&data)?;
+    Ok(())
+}
+
+#[test]
+fn component_validation_does_not_read_back_properties_or_swallow_custom_errors()
+-> Result<(), EditError> {
+    #[derive(Clone, Default, Component)]
+    struct Checked;
+    impl Reflect for Checked {
+        fn read_field(&self, _: &str) -> Option<String> {
+            panic!("validation must not materialize an inspection")
+        }
+        fn write_field(&mut self, _: &str, _: &str) -> Result<(), EditError> {
+            panic!("do not retry custom decoding with individual field writes")
+        }
+        fn from_fields(fields: &Fields) -> Result<Self, EditError> {
+            if fields.contains_key("conflict") {
+                Err(EditError::InvalidValue)
+            } else {
+                Ok(Checked)
+            }
+        }
+    }
+    let mut reg = Registry::default();
+    reg.register::<Checked>("Custom")?;
+    let mut data = ComponentData::from([("Custom".into(), Fields::new())]);
+    reg.validate_data(&data)?;
+    data.get_mut("Custom")
+        .unwrap()
+        .insert("conflict".into(), "".into());
+    let err = reg.validate_data_detailed(&data).unwrap_err();
+    assert_eq!(
+        (err.component.as_str(), err.field, err.reason),
+        ("Custom", None, EditError::InvalidValue)
+    );
+    Ok(())
+}

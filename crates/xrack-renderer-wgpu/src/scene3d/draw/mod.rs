@@ -13,6 +13,8 @@ mod capture;
 mod color;
 mod depth;
 mod display;
+mod forward;
+mod lighting;
 mod opaque;
 mod prepare;
 mod presentation;
@@ -100,6 +102,7 @@ struct ColorPasses<'a> {
     blend: Blending,
 }
 
+#[derive(Clone, Copy)]
 struct Blending {
     has_custom_blend: bool,
     ordered_material: bool,
@@ -142,6 +145,49 @@ struct Frame<'a> {
     extensions: Option<PreparedExtensions<'a>>,
     surroundings: presentation::Surroundings<'a>,
     plan: presentation::Plan<'a>,
+}
+
+/// Inputs shared by the auxiliary and forward passes. A single view owns
+/// the extension callbacks. Forward submission consumes them exactly once.
+struct Passes<'a, 'f> {
+    frame: &'a mut Frame<'f>,
+    queue: &'a wgpu::Queue,
+    rows: visibility::Batches<'a>,
+    output: ColorOutput<'f>,
+    surface: &'a surfaces::SurfacePlan,
+    known_inputs: bool,
+    lod_fade: bool,
+    keep_casters: bool,
+    storage_geometry: bool,
+    triangle_path: world::TrianglePath,
+    light_class: u32,
+}
+
+impl Passes<'_, '_> {
+    fn needs_volume_depth(&self) -> bool {
+        self.surface.transmission.is_some_and(|t| t.needs_depth)
+    }
+    fn triangle_pass<'a>(
+        &'a self,
+        native: &'a mut render_world::triangles::Native,
+        calibration: Option<&'a mut render_world::calibration::Calibration>,
+    ) -> triangles::TrianglePass<'a> {
+        let view = &self.frame.view;
+        triangles::TrianglePass {
+            view,
+            eligible: view.supports_triangles(self.output)
+                && self.storage_geometry
+                && self.known_inputs
+                && self.surface.transmission.is_none()
+                && !self.surface.effects.active(),
+            scene_depth: self.surface.depth.hiz && self.surface.depth.scene,
+            path: self.triangle_path,
+            calibration,
+            light_class: self.light_class,
+            samples: self.output.samples(),
+            native,
+        }
+    }
 }
 
 impl SceneRenderer {
@@ -359,70 +405,17 @@ impl SceneRenderer {
             output,
             surface,
         } = ready;
-        let source = frame.source;
+        // The surface plan is frozen before allocation. All downstream
+        // decisions share the same sample count, depth policy and visibility.
+        let effects = surface.effects;
+        let raster_size = frame.view.raster_size;
+        let sample_count = surface.samples.count;
         let view = &frame.view;
-        let surroundings = &frame.surroundings;
-        let plan = &frame.plan;
-        let extensions = &frame.extensions;
-        let eligibility = &frame.eligibility;
-        let node = source.node;
-        let model = source.model;
-
+        let weighted = surface.blend.weighted;
         let camera = *view.camera;
         let raster_camera = *view.raster_camera;
-
-        let raster = view.raster;
-        let raster_size = view.raster_size;
-        let region = view.region;
-        let captured_particles = source.captured_particles();
-
-        let has_particles = captured_particles.is_some() || frame.particle_draw.is_some();
-        let lod_fade = frame.geometry.is_some_and(|g| g.lod_fade);
-        let objects = frame.objects();
-        let probes = surroundings.probes.as_ref();
-        let environment = surroundings.environment.as_ref();
-
-        let skybox = surroundings.sky.is_some();
-        let fog_background = !surroundings.fog_volumes.is_empty();
-
-        let supersampled = raster_size != ctx.size;
-        let scissor = source.viewport.and_then(|v| v.scissor);
-        let named_geometry = source.named_geometry();
-
-        let load_color = source.load_color();
-        let depthless = view.depthless;
-
-        let eligible_count = eligibility.count;
-        let has_geometry = eligible_count != 0;
-        let known_inputs = extensions.as_ref().is_none_or(|e| e.managed_world());
-        let keep_casters = node.boolean("shadows", false);
-
-        let culled = &masks.culled;
-        let mesh_draws = &masks.mesh_draws;
-        let visibility = masks.visible();
-        let prepared_visibility = masks.prepared();
-
-        let surfaces::SurfacePlan {
-            blend,
-            depth: depth_prepasses,
-            effects,
-            transmission,
-            samples,
-            linked,
-        } = surface;
-        let weighted = blend.weighted;
-        let weighted_meshes = blend.weighted_meshes;
-        let needs_volume_depth = transmission.is_some_and(|t| t.needs_depth);
-
-        let surfaces::Sampling {
-            count: sample_count,
-            snapshot: depth_snapshot,
-            soft_direct,
-            soft_depth,
-        } = samples;
-        let multisampling = sample_count.multisampled();
-
-        // The actual sample count determines which intermediate targets can be shared.
+        let keep_casters = frame.source.node.boolean("shadows", false);
+        let captured_particles = frame.source.captured_particles();
         let surfaces = effects.active().then(|| {
             self.screen_lighting.surfaces(
                 ctx.device,
@@ -431,41 +424,13 @@ impl SceneRenderer {
                 effects.indirect.is_some(),
             )
         });
-
-        let lights = &illumination.lights;
-
-        let post_target = plan.post_target(
-            source,
+        let post_target = frame.plan.post_target(
+            frame.source,
             &ctx,
             &mut self.reconstruction,
             &mut self.postprocess,
         );
         let target = post_target.as_ref().unwrap_or(ctx.target);
-
-        let mut capture = transmission.map(|spec| {
-            self.transmission
-                .prepare(ctx.device, raster_size, output, spec.blur)
-        });
-        if load_color && let Some((frame, filter, _)) = capture.as_mut() {
-            filter.resolve(
-                ctx.device,
-                ctx.encoder,
-                (target, &frame.levels[0]),
-                raster_size,
-                output.format(),
-            );
-        }
-        let capturing = capture.is_some();
-        let defer_direct_sprites =
-            view.panels.is_empty() && soft_direct && !capturing && surfaces.is_none();
-        let continue_opaque = transmission.is_some_and(|spec| {
-            !weighted_meshes
-                || spec.writes_depth
-                || blend.has_custom_blend
-                || depth_prepasses.explicit[1]
-        });
-        let captured_depth = depth_snapshot.as_ref().filter(|_| needs_volume_depth);
-
         let pool = attachments::Pool {
             inline_depth: &mut self.inline_depth,
             depth: &mut self.depth,
@@ -473,97 +438,40 @@ impl SceneRenderer {
             continued_color: &mut self.continued_color,
             multisampled_color: &mut self.multisampled_color,
         };
-        let attachments::Allocated {
-            transparency,
-            depth,
-            multisampled,
-            focus_depth,
-        } = attachments::Allocation {
-            output,
-            size: raster_size,
-            retain_depth: plan.retain_depth,
-            opaque_prepass: depth_prepasses.opaque(),
-            capturing,
-            screen: surfaces.is_some(),
-            snapshot: depth_snapshot.is_some(),
-            defer_direct_sprites,
-            mode: attachments::TransparencyMode::select(weighted, linked),
-        }
-        .allocate(
-            pool,
+
+        let targets = pool.acquire(
             &mut ctx,
             &frame,
-            &mut scene.pipelines,
-            &mut self.stats,
-            &mut self.transparency,
+            &surface,
+            output,
+            attachments::Buffers {
+                screen: surfaces,
+                transmission: &mut self.transmission,
+                transparency: &mut self.transparency,
+                pipelines: &mut scene.pipelines,
+                stats: &mut self.stats,
+            },
+            target,
         );
-        let linked_frame = transparency
-            .as_ref()
-            .and_then(|frame| frame.linked.as_ref());
-        self.stats.culled_instances = self
-            .stats
-            .culled_instances
-            .saturating_add((eligible_count - visibility.visible_count()) as u64);
-
-        // Lightmaps and reflection probes partition the visible rows into binding groups.
-        let probe_slots = probes
-            .zip(objects)
-            .filter(|_| has_geometry || !mesh_draws.is_empty())
-            .and_then(|(probes, objects)| {
-                scene
-                    .environment
-                    .assignments(probes, objects, camera.layer_mask())
-            });
-        let has_lightmaps = instances
-            .as_ref()
-            .is_some_and(|set| set.lightmap_parameters.is_some());
-        let partition = probe_slots.is_some() || has_lightmaps;
-        let gpu_plan = gpu_plan.or_else(|| {
-            if partition || capturing || weighted_meshes {
-                return None;
-            }
-            eligibility.culling(view, source, objects).mixed(
-                scene,
-                &mut ctx,
-                queue,
-                &mut self.stats,
-                instances.as_ref(),
-                culled.as_ref()?,
-            )
-        });
-
-        #[cfg(all(xrg_experiment, xrg_live))]
-        trace_stages.mark("setup");
-
-        let visibility::DrawPlans {
-            color: color_plan,
-            depth: depth_plan,
-            ao,
-            replays: mesh_replays,
-        } = masks.plan(
+        let rows = visibility::Batches::prepare(
+            visibility::Rows {
+                masks: &masks,
+                instances: instances.as_ref(),
+                shader_constants,
+            },
+            &frame,
             &mut ctx,
             queue,
             scene,
             &mut self.stats,
-            gpu_plan,
-            visibility::PlanInputs {
-                node,
-                instances: instances.as_ref(),
-                objects,
-                probe_slots: &probe_slots,
-                partition,
-                depthless,
-                weighted_meshes,
-                renderables: view.renderables,
-                effects,
-                diagnostic: source.diagnostic,
-                lights,
-                environment,
-                has_material_probes: surroundings.has_material_probes,
+            visibility::BatchPlan {
+                surface: &surface,
+                gpu_plan,
+                lights: &illumination.lights,
+                #[cfg(all(xrg_experiment, xrg_live))]
+                trace: &mut trace_stages,
             },
         );
-
-        let sections = raster_camera.sections();
         let weight_scale = if weighted {
             transparency_weight_scale(&camera)
         } else {
@@ -592,667 +500,71 @@ impl SceneRenderer {
             );
             (&viewport_particles.0, viewport_particles.1.as_ref())
         };
-        // Sprite shaders use the output before the shadow receiver specialization.
-        let sprites = Sprites {
-            view: particle_view,
-            batches: particles,
-            output,
-            linked: linked_frame,
-            depth,
-            section: !sections.is_empty(),
-            soft_depth: soft_depth.as_ref(),
-            has_particles,
-        };
 
-        let parameters = uniforms::CameraParameters::new(
-            &frame,
-            &illumination,
+        let passes = Passes {
+            queue,
+            rows,
             output,
-            weight_scale,
-            ao,
-            augment_textures.as_ref(),
-        );
-        let (uniform_buffer, sky_uniform) = parameters.upload(
+            surface: &surface,
+            known_inputs: frame.extensions.as_ref().is_none_or(|e| e.managed_world()),
+            lod_fade: frame.geometry.is_some_and(|g| g.lod_fade),
+            keep_casters,
+            storage_geometry: self.storage_geometry,
+            triangle_path: self.triangle_path,
+            light_class: illumination.lights.lights().len().next_power_of_two() as u32,
+            frame: &mut frame,
+        };
+        let shading = passes.lighting(
             &mut ctx,
-            &mut scene.camera_uploads,
-            &mut scene.uploads,
-            named_geometry.is_none() && (skybox || fog_background),
-        );
-
-        let request = frame.shadow_request(&mut self.shadow_cameras, &illumination, particles);
-        let has_shadows = request.is_some();
-
-        let casters = auxiliary::Casters {
-            prepared: prepared_visibility,
-            eligible: eligibility.native.as_deref(),
-            shadows: has_shadows,
-        };
-        if let Some(geometry) = frame.geometry {
-            casters.prepare_blends(&mut ctx, geometry, &mut scene.meshes, &mut self.stats);
-        }
-
-        let reuse = auxiliary::PoseReuse::for_view(
-            &frame,
-            &illumination,
-            &blend,
-            ctx.device,
-            auxiliary::ReplayConditions {
-                has_shadows,
-                has_ao: ao.is_some(),
-                capturing,
-                screen: surfaces.is_some(),
-                has_lightmaps,
-                raster,
-                known_inputs,
-                has_replays: !mesh_replays.is_empty(),
+            scene,
+            &mut self.stats,
+            self.triangle_calibration.as_mut(),
+            lighting::LightingInputs {
+                illumination,
+                augment_textures,
+                weight_scale,
+                particles,
+                shadow_cameras: &mut self.shadow_cameras,
+                targets: &targets,
+                #[cfg(all(xrg_experiment, xrg_live))]
+                controller: self.frame_controller.as_deref_mut(),
+                #[cfg(all(xrg_experiment, xrg_live))]
+                trace: &mut trace_stages,
             },
         );
-        let shaded_replay = reuse.shaded;
-
-        let poses = casters.prepare_poses(
+        let completed = passes.forward(
             &mut ctx,
-            queue,
-            (
-                &mut scene.deformations,
-                &mut scene.meshes,
-                &mut scene.uploads,
-            ),
-            objects.map_or(&[][..], Arc::as_ref),
-            raster,
-            reuse,
-        );
-
-        let geometry = poses.bindings(
-            &scene.instances,
-            instances.as_deref(),
-            lod_fade,
-            shader_constants,
-        );
-        #[cfg(all(xrg_experiment, xrg_live))]
-        trace_stages.mark("instances");
-
-        let ao_frame = ao.and_then(|settings| {
-            let input = poses.occlusion_source(
-                &frame,
-                instances.as_ref()?,
-                culled.as_ref(),
-                &scene.meshes.materials.items,
-                shader_constants,
-            )?;
-            Some(
-                scene
-                    .occlusion
-                    .prepare(ctx.device, raster_size, input, raster_camera, settings),
-            )
-        });
-
-        let draws = instances
-            .as_deref()
-            .zip(objects)
-            .map(|(set, objects)| MeshColorDraws {
-                triangles: None,
-                set,
-                objects,
-                visibility,
-                geometry,
-                plan: color_plan.as_deref(),
-                region,
-                inline_rect: view.inline_origin.map(|origin| (origin, ctx.size)),
-                point_extent: raster_size,
-                material_override: None,
-            });
-        let light_class = lights.lights().len().next_power_of_two() as u32;
-        let triangle_eligible = view.supports_triangles(output)
-            && self.storage_geometry
-            && known_inputs
-            && !capturing
-            && surfaces.is_none();
-        let mut triangles = triangles::TrianglePass {
-            view,
-            eligible: triangle_eligible,
-            scene_depth: depth_prepasses.hiz && depth_prepasses.scene,
-            path: self.triangle_path,
-            calibration: self.triangle_calibration.as_mut(),
-            light_class,
-            samples: output.samples(),
-            native: &mut scene.triangles,
-        };
-
-        // Only the planner can move geometry or occlusion ahead of shadows.
-        let joint = triangles.schedule(
-            scene
-                .planner
-                .as_mut()
-                .filter(|_| known_inputs && !capturing),
-            draws.as_ref(),
-            triangles::Schedule {
-                lights,
-                extensions: extensions.is_some(),
-                shadows: has_shadows,
-                occlusion: ao_frame.as_ref(),
-                samples: ao.map_or(0, |a| a.samples),
-                hdr: output.hdr,
-            },
-        );
-
-        #[cfg(all(xrg_experiment, xrg_live))]
-        let joint = if let Some(state) = self.frame_controller.as_mut() {
-            state.view(
-                scene.planner.as_mut(),
-                joint,
-                (
-                    raster_size,
-                    lights.lights().len(),
-                    lights.lights().iter().all(|l| l.scope.packed() == 0),
-                    node.element_id(),
-                    ao.map(|settings| settings.samples),
-                    output.hdr,
-                    output.sample_count,
-                    output.light_ambient,
-                    objects.map_or(0, |v| v.len().next_power_of_two()),
-                ),
-            )
-        } else {
-            joint
-        };
-
-        let mut gpu = MeshEncoder {
-            device: ctx.device,
-            queue,
-            meshes: &mut scene.meshes,
-            pipelines: &mut scene.pipelines,
-            stats: &mut self.stats,
-        };
-
-        let early_triangles = triangles.early(
-            &mut ctx,
-            &mut gpu,
-            joint,
-            extensions.is_some(),
-            draws.as_ref(),
-        );
-
-        let occlusion = auxiliary::OcclusionPass {
-            view,
-            frame: ao_frame.as_ref().zip(ao),
-            draws: draws.as_ref(),
-            uniforms: &uniform_buffer,
-            depth_plan: depth_plan.as_deref(),
-            lod_fade,
-        };
-
-        if joint.ao_first {
-            occlusion.record(&mut ctx, &mut gpu, &mut scene.occlusion);
-        }
-        let sampler = scene.shadows.sampler.clone();
-        let reuse = scene.planner.as_ref().is_some_and(|p| p.reuse);
-        let shadow = scene.shadows.prepare(
-            &mut ctx,
-            queue,
-            gpu.meshes,
-            geometry,
-            request,
-            color_plan.as_deref().filter(|_| keep_casters),
-            if reuse && !capturing && known_inputs {
-                instances
-                    .as_deref()
-                    .filter(|set| set.buffer_offsets().is_empty())
-                    .map(|set| set.draw_ranges())
-            } else {
-                None
-            },
-            extensions.as_ref(),
-        );
-        let direct_lighting = illumination.directional
-            && environment.is_none()
-            && probes.is_none()
-            && !surroundings.has_material_probes
-            && mesh_replays.is_empty()
-            && ao_frame.is_none()
-            && illumination.fog.color_density[3] == 0.0
-            && illumination.specular_aa == 0.0
-            && shadow.atlas.slots.iter().all(|&slot| slot == 0);
-        let output = ColorOutput {
-            direct_lighting,
-            compact_view: illumination.compact_view,
-            receiver: joint.bind(lights.lights(), shadow.atlas, reuse),
-            global_directional_count: illumination.global_directional_count,
-            ..output
-        };
-        let ray_lights = plan.trace_rays.then(|| lights.lights().to_vec());
-        let auxiliary::Lighting {
-            lights,
-            shadow,
-            matrices,
-            guides,
-        } = auxiliary::Lighting::upload(
-            &mut ctx,
-            gpu.stats,
-            (
-                &mut scene.lights,
-                &mut scene.shadow_uploads,
-                &mut scene.uploads,
-            ),
-            illumination.lights,
-            shadow,
-            shaded_replay,
-        );
-        if !joint.ao_first {
-            occlusion.record(&mut ctx, &mut gpu, &mut scene.occlusion);
-        }
-
-        #[cfg(all(xrg_experiment, xrg_live))]
-        trace_stages.mark("auxiliary");
-
-        // All consumers below sample the same completed shadow and occlusion resources.
-        let globals = bindings::Globals {
-            device: ctx.device,
-            pipelines: &scene.pipelines,
-            uniforms: &uniform_buffer,
-            lights: &lights,
-            matrices: &matrices,
-            shadow,
-            sampler: &sampler,
-            occlusion: ao_frame
-                .as_ref()
-                .map_or(&scene.occlusion.fallback, |frame| &frame.map),
-            background: &scene.background,
-            texture_sampler: &scene.background_sampler,
-            fallback_depth: &scene.background_depth,
-            depth,
-            linked_frame,
-            augment_slots: scene.pipelines.capture_augment_slots,
-            multisampling,
-            augment: augment_textures
-                .as_ref()
-                .map(|a| (a.views.as_slice(), &a.projections)),
-        };
-        let bind_group = globals.base(
-            &mut scene.default_bindings,
-            shaded_replay,
-            has_shadows || ao_frame.is_some(),
-        );
-
-        let screen_sky = surroundings
-            .sky
-            .as_ref()
-            .filter(|_| named_geometry.is_none())
-            .and_then(SkyboxInput::screen)
-            .map(|input| {
-                scene.screen_sky.prepare(
-                    &mut scene.environment.sky_programs,
-                    (ctx.device, queue, ctx.encoder),
-                    raster_size,
-                    if sky_uniform.is_some() {
-                        *view.culling_camera
-                    } else {
-                        raster_camera
-                    },
-                    input,
-                )
-            });
-
-        let sky_bind_group = globals.sky(sky_uniform.as_ref(), screen_sky.as_ref());
-        let transmitted = capture.as_ref().map(|(frame, _, _)| &frame.sampled);
-        let transmitted_group =
-            transmitted.map(|image| globals.background_group(image, captured_depth, false));
-        let resumed_group = transmitted_group.as_ref().unwrap_or(&bind_group);
-        let linked_group = linked_frame.map(|_| {
-            globals.background_group(
-                transmitted.unwrap_or(&scene.background),
-                transmitted.and(captured_depth),
-                true,
-            )
-        });
-        let lightmaps = draws.as_ref().and_then(|draws| {
-            globals.lightmaps(
-                &mut scene.lightmaps,
-                queue,
-                &bind_group,
-                draws,
-                &mesh_replays,
-                depthless,
-            )
-        });
-
-        self.stats.lightmap_uploads = scene.lightmaps.uploads;
-        self.stats.shared_shadow_ranges = scene.shadows.partition_reuses;
-
-        let environment_bindings =
-            scene
-                .environment
-                .bind(ctx.device, queue, ctx.encoder, environment);
-        let local_bindings = probe_slots.as_ref().zip(probes).map(|(slots, probes)| {
-            scene.environment.local_bindings(
-                (ctx.device, queue, ctx.encoder),
-                environment,
-                probes,
-                slots,
-                (prepared_visibility, camera.layer_mask()),
-                source.target.cubes,
-            )
-        });
-        let local = probe_slots
-            .as_deref()
-            .zip(local_bindings.as_deref())
-            .map(|(slots, bindings)| LocalReflections { slots, bindings });
-        let material_probes =
-            frame.material_probes(&mut ctx, queue, &mut scene.environment, &masks);
-        let panoramas =
-            MaterialReflections::new(ctx.device, scene.pipelines.panorama.clone(), environment);
-        let reflections = ColorEnvironments {
-            fallback: &environment_bindings,
-            local: local.as_ref(),
-            material: &panoramas,
-            probes: &material_probes,
-        };
-        let global_reflections = ColorEnvironments {
-            local: None,
-            ..reflections
-        };
-        let geometry_pass = capture::GeometryPass {
-            view,
-            output,
-            draws: draws.as_ref(),
-            globals: &bind_group,
-            environment: &environment_bindings,
-            reflections,
-            global_reflections,
-            lightmaps: lightmaps.as_ref(),
-            particles,
-            zero_data: geometry.zero_data,
-        };
-        let mut gpu = MeshEncoder {
-            device: ctx.device,
-            queue,
-            meshes: &mut scene.meshes,
-            pipelines: &mut scene.pipelines,
-            stats: &mut self.stats,
-        };
-        // Named geometry is a terminal destination. An effect surface is an input to color.
-        if let Some(named) = named_geometry {
-            geometry_pass.named(
-                &mut ctx,
-                &mut gpu,
-                &mut self.composite_inputs,
-                &mut self.spatial_capture,
-                capture::NamedTarget {
-                    geometry: named,
-                    source,
-                    clear: surroundings.clear,
-                    composite: frame.composite,
-                    depth,
-                    replays: &mesh_replays,
-                },
-            );
-            return None;
-        }
-        let skybox_bindings = scene.environment.bind_skybox(
-            ctx.device,
-            queue,
-            ctx.encoder,
-            surroundings.sky.as_ref(),
-        );
-
-        let ray_surface = plan.trace_rays && ray::needs_surface();
-        let effect_surface = geometry_pass.effect_surface(
-            &mut ctx,
-            &mut gpu,
-            &mut self.postprocess,
-            &plan.post,
-            ray_surface,
-            scissor,
-        );
-        if multisampled.is_some() {
-            gpu.stats.multisample_resolves = gpu.stats.multisample_resolves.saturating_add(1);
-        }
-
-        let opaque = capture
-            .as_ref()
-            .map_or(target, |(frame, _, _)| &frame.levels[0]);
-
-        let mut material_depth = depth::MaterialDepth::new(
-            view,
-            &mut scene.material_depth,
-            &gpu,
-            source.depth.format,
-            &uniform_buffer,
-            output,
-            depth_prepasses,
-        );
-        if depth_prepasses.opaque() {
-            material_depth.record(
-                &mut ctx,
-                &mut gpu,
-                draws.as_ref(),
-                depth::Stage::Opaque(source.depth.initial),
-                depth,
-            );
-        }
-        let depth_load = depth_prepasses.color_load(source.depth.initial);
-        let blend_after_panels =
-            !capturing && (blend.sorted_meshes || blend.direct_models || has_particles);
-        let discard_pass = depth::LastUse {
-            screen: surfaces.is_some(),
-            transparency: transparency.is_some(),
-            linked,
-            transmission: capturing && continue_opaque,
-            panels: !view.panels.is_empty(),
-            blend_after_panels,
-            deferred_sprites: defer_direct_sprites,
-            snapshot: depth_snapshot.is_some(),
-        }
-        .discard_at(source.depth.discard);
-        if discard_pass.is_some() {
-            record_capture_depth_discard(gpu.stats, view.stencil);
-        }
-
-        let native_triangles = triangles.finish(
-            &mut ctx,
-            &mut gpu,
-            early_triangles,
-            draws.as_ref(),
-            triangles::DepthInputs {
-                pyramid: &mut scene.depth_pyramid,
-                texture: depth,
-                receiver: extensions.as_ref().and_then(|e| e.receiver_depth.as_ref()),
-                indirect: color_plan.as_ref().is_some_and(|p| p.indirect.is_some()),
-                lightmapped: lightmaps.is_some(),
-            },
-        );
-
-        let draws = draws.map(|mut batch| {
-            batch.triangles = (!native_triangles.is_empty()).then_some(&native_triangles);
-            batch
-        });
-
-        let targets = ColorTargets {
-            color: target,
-            opaque,
-            depth,
-            multisampled,
-            snapshot: depth_snapshot.as_ref(),
-            discard: discard_pass,
-            keep_samples: source.keep_samples(),
-            retain_depth: plan.retain_depth,
-            capturing,
-            defer_sprites: defer_direct_sprites,
-            continue_opaque,
-            blend_after_panels,
-        };
-        let color = ColorPasses {
-            view,
-            output,
-            draws: draws.as_ref(),
-            globals: &bind_group,
-            environment: &environment_bindings,
-            reflections,
-            global_reflections,
-            lightmaps: lightmaps.as_ref(),
-            extensions: extensions.as_ref(),
-            sprites,
-            zero_data: geometry.zero_data,
-            targets,
-            blend,
-        };
-
-        let background = opaque::Background {
-            ordered: surroundings.ordered_skybox,
-            skybox,
-            fog: fog_background,
-            custom_clear: source.depth.custom_clear,
-            depth_clear: source.depth.clear,
-            load_color,
-            screen_sky: screen_sky.is_some(),
-            sky_group: sky_bind_group.as_ref(),
-            skybox_bindings: skybox_bindings.as_ref(),
-            composite: frame.composite,
-            ground_grid: source.ground_grid,
-        };
-        let has_composites = background.has_composites(color.extensions);
-        let mut opaque_stage = opaque::OpaqueStage {
-            color: &color,
-            background,
-            surfaces: surfaces.as_ref(),
-            has_composites,
-            composites: &mut self.composite_inputs,
-            grid: &mut self.grid,
-        };
-        let (mut pass, opaque_output) = opaque_stage.begin(
-            ctx.encoder,
-            ctx.size,
-            surroundings.clear,
-            depth_load,
-            source.load_shared(),
-            effects,
-        );
-        opaque_stage.before_meshes(&mut gpu, &mut pass, opaque_output, &mesh_replays);
-        #[cfg(all(xrg_experiment, xrg_live))]
-        trace_stages.mark("bindings");
-        let mut cache = opaque::MeshCacheState {
-            planner: scene.planner.as_mut(),
-            opaque: &mut scene.opaque_bundles,
-            transparent: &mut scene.transparent_bundles,
-            #[cfg(any(target_os = "ios", all(test, not(target_arch = "wasm32"))))]
-            first_draw: self.first_draw.as_mut(),
-        };
-        opaque_stage.record_meshes(
-            &mut gpu,
-            &mut pass,
-            opaque_output,
-            &mut cache,
-            &mut self.particles,
-            opaque::Replay {
-                known_inputs,
-                shaded_replay,
-                has_shadows,
-                has_occlusion: ao_frame.is_some(),
-            },
-        );
-        drop(pass);
-
-        color.resolve(
-            &mut gpu,
-            &mut ctx,
-            &mut material_depth,
-            blending::Resolve {
-                opaque_depth: &mut self.opaque_depth,
+            scene,
+            &mut self.stats,
+            shading,
+            forward::ColorInputs {
                 particles: &mut self.particles,
-                lighting: &mut self.screen_lighting,
-                spatial: &mut self.spatial_capture,
-                surfaces: surfaces.as_ref(),
-                effects,
-                volume_depth: needs_volume_depth,
-                transmission: capture,
-                transparency: transparency.as_ref(),
-                resumed: resumed_group,
-                linked: linked_group.as_ref(),
-                multisample: source.multisample,
+                batches: particles,
+                particle_view,
+                target,
+                targets,
+                calibration: self.triangle_calibration.as_mut(),
+                composite_inputs: &mut self.composite_inputs,
+                spatial_capture: &mut self.spatial_capture,
+                postprocess: &mut self.postprocess,
+                opaque_depth: &mut self.opaque_depth,
+                screen_lighting: &mut self.screen_lighting,
+                motion: &mut self.motion,
+                grid: &mut self.grid,
+                #[cfg(any(target_os = "ios", all(test, not(target_arch = "wasm32"))))]
+                first_draw: self.first_draw.as_mut(),
+                #[cfg(all(xrg_experiment, xrg_live))]
+                trace: &mut trace_stages,
             },
-        );
-
-        if let Some(extensions) = frame.extensions {
-            extensions.render(&mut ctx, queue, (target, output.format()), depth);
-        }
-        #[cfg(all(xrg_experiment, xrg_live))]
-        trace_stages.mark("color");
-        #[cfg(all(xrg_experiment, xrg_live))]
-        if trace_stages.enabled() {
-            trace_stages.pipelines(gpu.pipelines.cached_draw_pipelines());
-        }
-
-        // Leave the scene caches behind before resolving the display and its overlays.
-        let plan = frame.plan;
-        let motion_history =
-            presentation::motion_history(source.sample(), plan.reconstruction.as_ref());
-        let motion = motion_history.and_then(|history| {
-            view.record_motion(
-                &mut gpu,
-                &mut ctx,
-                &mut self.motion,
-                &mut history.borrow_mut(),
-                draws.as_ref().zip(objects),
-                plan.reconstruction.is_some(),
-            )
-        });
-        #[cfg(all(xrg_experiment, xrg_live))]
-        trace_stages.mark("motion");
-
-        let mut display = display::Display {
-            view,
-            source: post_target.as_ref(),
-            depth: focus_depth.as_ref(),
-            surface: effect_surface.as_ref(),
-            captures: Some(source.target.captures),
-            motion: motion.as_ref(),
-            post: plan.post,
-            sample: source.sample(),
-            owner: source.owner(),
-            retain_display: plan.retain_display,
-            clear: surroundings.clear,
-        };
-        let composited = skybox
-            || fog_background
-            || weighted
-            || capturing
-            || !view.panels.is_empty()
-            || has_composites
-            || has_particles
-            || source.ground_grid.is_some();
-        display.set_identity_region(load_color, supersampled, effects, composited);
-        if plan.trace_rays
-            && let Some(objects) = objects
-        {
-            display.trace(
-                self,
-                &mut ctx,
-                queue,
-                display::RayScene {
-                    path: frame.path,
-                    model: model.map(Arc::as_ref),
-                    objects,
-                    models: source.models,
-                    source_filter: source.source_filter,
-                    lod_fade,
-                    lights: ray_lights.as_deref().unwrap_or_default(),
-                    ray_surface,
-                },
-            );
-        }
-        let prepared = display.resolve(self, &mut ctx, queue, plan.reconstruction);
-        #[cfg(all(xrg_experiment, xrg_live))]
-        trace_stages.mark("display");
-        view.debug_overlays(
+        )?;
+        completed.present(
             self,
             &mut ctx,
-            surroundings
-                .debug_probes
-                .then_some(probes)
-                .flatten()
-                .map(Arc::as_ref),
-            focus_depth.as_ref(),
-            guides.as_ref(),
-        );
-        prepared
+            queue,
+            frame,
+            post_target,
+            #[cfg(all(xrg_experiment, xrg_live))]
+            &mut trace_stages,
+        )
     }
 }

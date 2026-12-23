@@ -93,41 +93,32 @@ impl<'a> MaterialDepth<'a> {
     }
 }
 
-#[derive(Default)]
-pub(super) struct LastUse {
-    pub screen: bool,
-    pub transparency: bool,
-    pub linked: bool,
-    pub transmission: bool,
-    pub panels: bool,
-    pub blend_after_panels: bool,
-    pub deferred_sprites: bool,
-    pub snapshot: bool,
+/// A snapshot reads depth but cannot discard it. A subsequent attachment
+/// can take that responsibility unless an external consumer retains depth.
+#[derive(Clone, Copy)]
+pub(super) enum Use {
+    Attachment(CaptureDepthPass),
+    Read,
+    Retain,
+    None,
 }
-
-impl LastUse {
-    /// Test consumers in reverse submission order. A later sampled read
-    /// without a writable attachment cannot be the discard pass.
-    pub(super) fn discard_at(&self, requested: bool) -> Option<CaptureDepthPass> {
-        use CaptureDepthPass::*;
-        if !requested || self.screen {
-            None
-        } else if self.transparency {
-            (!self.linked).then_some(Transparency)
-        } else if self.transmission {
-            Some(Transmission)
-        } else if self.panels {
-            Some(if self.blend_after_panels {
-                BlendingAfterPanels
-            } else {
-                Panels
-            })
-        } else if self.deferred_sprites {
-            Some(SoftParticles)
-        } else {
-            (!self.snapshot).then_some(Opaque)
+pub(super) fn discard_at(
+    requested: bool,
+    consumers: impl IntoIterator<Item = Use>,
+) -> Option<CaptureDepthPass> {
+    if !requested {
+        return None;
+    }
+    let mut last = Some(CaptureDepthPass::Opaque);
+    for consumer in consumers {
+        match consumer {
+            Use::Attachment(pass) => last = Some(pass),
+            Use::Read => last = None,
+            Use::Retain => return None,
+            Use::None => {}
         }
     }
+    last
 }
 
 impl Prepasses {
@@ -173,25 +164,28 @@ mod tests {
     #[test]
     fn discard_tracks_the_last_consumer() {
         use CaptureDepthPass::*;
-        let mut usage = LastUse::default();
-        assert!(usage.discard_at(false).is_none());
-        assert!(usage.discard_at(true) == Some(Opaque));
-        usage.snapshot = true;
-        assert!(usage.discard_at(true).is_none());
-        usage.deferred_sprites = true;
-        assert!(usage.discard_at(true) == Some(SoftParticles));
-        usage.panels = true;
-        assert!(usage.discard_at(true) == Some(Panels));
-        usage.blend_after_panels = true;
-        assert!(usage.discard_at(true) == Some(BlendingAfterPanels));
-        usage.transmission = true;
-        assert!(usage.discard_at(true) == Some(Transmission));
-        usage.transparency = true;
-        assert!(usage.discard_at(true) == Some(Transparency));
-        usage.linked = true;
-        assert!(usage.discard_at(true).is_none());
-        usage.linked = false;
-        usage.screen = true;
-        assert!(usage.discard_at(true).is_none());
+
+        let mut uses = Vec::new();
+        let last = |uses: &[Use]| discard_at(true, uses.iter().copied());
+        assert!(discard_at(false, []).is_none());
+        assert!(last(&uses) == Some(Opaque));
+        uses.push(Use::Read);
+        assert!(last(&uses).is_none());
+        for pass in [
+            SoftParticles,
+            Panels,
+            BlendingAfterPanels,
+            Transmission,
+            Transparency,
+        ] {
+            uses.push(Use::Attachment(pass));
+            assert!(last(&uses) == Some(pass));
+        }
+        // A linked resolve samples depth without binding it for stores.
+        uses.push(Use::Retain);
+        assert!(last(&uses).is_none());
+        // Screen lighting preserves depth even when panels follow it.
+        assert!(last(&[Use::Retain, Use::Attachment(Panels)]).is_none());
+        assert!(last(&[Use::Read, Use::None]).is_none());
     }
 }

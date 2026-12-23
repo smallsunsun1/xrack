@@ -397,3 +397,137 @@ impl Culling<'_> {
         }
     }
 }
+
+/// A draw list borrows the visibility masks that keep its replay rows alive.
+/// Occlusion, color and motion all use these same ranges.
+pub(super) struct Batches<'a> {
+    pub masks: &'a Masks,
+    pub instances: Option<&'a Arc<InstanceSet>>,
+    pub shader_constants: &'a CaptureShaderConstants,
+    pub probe_slots: Option<Arc<[u8]>>,
+    pub plans: DrawPlans<'a>,
+}
+
+impl<'a> Batches<'a> {
+    pub(super) fn prepare(
+        rows: Rows<'a>,
+        frame: &Frame<'_>,
+        ctx: &mut GpuPaintContext<'_>,
+        queue: &wgpu::Queue,
+        scene: &mut SceneGpu,
+        stats: &mut SceneDrawStats,
+        input: BatchPlan<'_>,
+    ) -> Self {
+        let source = frame.source;
+        let view = &frame.view;
+        let surroundings = &frame.surroundings;
+        let probes = surroundings.probes.as_ref();
+        let eligibility = &frame.eligibility;
+        let objects = frame.objects();
+        let masks = rows.masks;
+        let instances = rows.instances;
+        let mesh_draws = &masks.mesh_draws;
+        let culled = &masks.culled;
+        let weighted_meshes = input.surface.blend.weighted_meshes;
+        let capturing = input.surface.transmission.is_some();
+        let gpu_plan = input.gpu_plan;
+        let camera = view.camera;
+        let has_geometry = eligibility.count != 0;
+        stats.culled_instances = stats
+            .culled_instances
+            .saturating_add((eligibility.count - masks.visible().visible_count()) as u64);
+        // Lightmaps and reflection probes partition the visible rows into binding groups.
+        let probe_slots = probes
+            .zip(objects)
+            .filter(|_| has_geometry || !mesh_draws.is_empty())
+            .and_then(|(probes, objects)| {
+                scene
+                    .environment
+                    .assignments(probes, objects, camera.layer_mask())
+            });
+        let has_lightmaps = instances
+            .as_ref()
+            .is_some_and(|set| set.lightmap_parameters.is_some());
+        let partition = probe_slots.is_some() || has_lightmaps;
+        let gpu_plan = gpu_plan.or_else(|| {
+            if partition || capturing || weighted_meshes {
+                return None;
+            }
+            eligibility.culling(view, source, objects).mixed(
+                scene,
+                ctx,
+                queue,
+                stats,
+                instances,
+                culled.as_ref()?,
+            )
+        });
+
+        #[cfg(all(xrg_experiment, xrg_live))]
+        input.trace.mark("setup");
+        let plans = masks.plan(
+            ctx,
+            queue,
+            scene,
+            stats,
+            gpu_plan,
+            visibility::PlanInputs {
+                node: source.node,
+                instances,
+                objects,
+                probe_slots: &probe_slots,
+                partition,
+                depthless: view.depthless,
+                weighted_meshes,
+                renderables: view.renderables,
+                effects: input.surface.effects,
+                diagnostic: source.diagnostic,
+                lights: input.lights,
+                environment: surroundings.environment.as_ref(),
+                has_material_probes: surroundings.has_material_probes,
+            },
+        );
+
+        Self {
+            masks,
+            instances,
+            shader_constants: rows.shader_constants,
+            probe_slots,
+            plans,
+        }
+    }
+
+    pub(super) fn draws<'b>(
+        &'b self,
+        frame: &Frame<'b>,
+        geometry: GeometryBindings<'b>,
+        size: [u32; 2],
+    ) -> Option<MeshColorDraws<'b>> {
+        Some(MeshColorDraws {
+            triangles: None,
+            set: self.instances?.as_ref(),
+            objects: frame.objects()?,
+            visibility: self.masks.visible(),
+            geometry,
+            plan: self.plans.color.as_deref(),
+            region: frame.view.region,
+            inline_rect: frame.view.inline_origin.map(|origin| (origin, size)),
+            point_extent: frame.view.raster_size,
+            material_override: None,
+        })
+    }
+}
+
+pub(super) struct BatchPlan<'a> {
+    pub surface: &'a surfaces::SurfacePlan,
+    pub gpu_plan: Option<Arc<ColorPlan>>,
+    pub lights: &'a LightSet,
+    #[cfg(all(xrg_experiment, xrg_live))]
+    pub trace: &'a mut xrg_frame::Stages,
+}
+
+pub(super) struct Rows<'a> {
+    pub masks: &'a Masks,
+    pub instances: Option<&'a Arc<InstanceSet>>,
+    pub shader_constants: &'a CaptureShaderConstants,
+}

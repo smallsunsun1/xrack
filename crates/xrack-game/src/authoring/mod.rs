@@ -675,18 +675,18 @@ impl WorldMap {
     pub fn validate_components(&self, registry: &xrack_ecs::Registry) -> io::Result<()> {
         for (&id, data) in &self.scene.components {
             registry
-                .validate_data(data)
+                .validate_data_detailed(data)
                 .map_err(|e| invalid(&format!("object #{id}: {e}")))?;
         }
         for record in self.scene.generated.values() {
             registry
-                .validate_data(&record.components)
-                .map_err(io::Error::other)?;
+                .validate_data_detailed(&record.components)
+                .map_err(|e| invalid(&format!("generated object #{}: {e}", record.point.id)))?;
         }
         for prefab in &self.scene.prefabs {
             for (i, part) in prefab.parts.iter().enumerate() {
                 registry
-                    .validate_data(&part.components)
+                    .validate_data_detailed(&part.components)
                     .map_err(|e| invalid(&format!("prefab {} part {i}: {e}", prefab.name)))?;
             }
         }

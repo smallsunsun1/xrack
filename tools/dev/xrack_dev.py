@@ -1,6 +1,7 @@
 """Generate framework contributions and explain the checks for a local diff."""
 
 import argparse
+from dataclasses import dataclass
 import os
 from pathlib import Path
 import re
@@ -20,7 +21,65 @@ LSP = "//crates/xrack-lsp:xrack_lsp_test"
 LAYOUT = "//crates/xrack-layout:layout_test"
 PREVIEW = "//crates/xrack-preview:preview_test"
 NATIVE = "//crates/xrack-platform-winit:async_test"
-RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
+Rules = tuple[tuple[str, tuple[str, ...]], ...]
+Reasons = dict[str, list[str]]
+VSCODE = "//crates/xrack-lsp/vscode:"
+RULES: Rules = (
+    (r"crates/xrack-ecs/", ("//crates/xrack-ecs:ecs_test",)),
+    (r"crates/xrack-macros/", ("//crates/xrack-ecs:ecs_test", COMPILER, PARITY)),
+    (
+        r"crates/xrack-lsp/vscode/(?:media/)?preview(?:[.-]|$)",
+        (
+            VSCODE + "preview_test",
+            VSCODE + "preview_queue_test",
+            VSCODE + "scene_translation_test",
+        ),
+    ),
+    (
+        r"crates/xrack-lsp/vscode/(?:media/)?preview-gamepad",
+        (VSCODE + "preview_gamepad_test",),
+    ),
+    (
+        r"crates/xrack-lsp/vscode/(?:media/)?scene-translation",
+        (VSCODE + "scene_translation_test", VSCODE + "preview_test"),
+    ),
+    (r"crates/xrack-platform-winit/src/(?:application/|accessibility)", (INTERACTION,)),
+    (
+        r"crates/xrack-game-editor/(?:src/desktop/|app/|ui/)",
+        (
+            "//crates/xrack-game-editor:studio_panel_test",
+            "//crates/xrack-game-editor:studio_live_test",
+        ),
+    ),
+    (
+        r"(?:crates/xrack-game-editor/src/state_channel|examples/game-editor/secure_state_test)",
+        ("//examples/game-editor:secure_state_test",),
+    ),
+    (
+        r"examples/agent-workbench/render_test",
+        ("//examples/agent-workbench:workbench_parity_test",),
+    ),
+    (
+        r"examples/ironwood/",
+        ("//examples/ironwood:simulation_test", "//examples/ironwood:interaction_test"),
+    ),
+    (r"templates/", ("//templates:templates_test", "//templates:project_parity_test")),
+    (r"tests/mlir_pass_test", ("//tests:mlir_pass_test", FILECHECK)),
+    (r"tests/web/studio\.cjs$", ("//templates:project_parity_test",)),
+    (
+        r"tools/ci/(?:BUILD\.bazel|function_|README)|\.github/workflows/ci\.yml$",
+        ("//tools/ci:function_length_test",),
+    ),
+    (r"tools/release/test_vscode\.py$", ("//tools:vscode_vsix_test",)),
+    (r"docs/ecs\.md$", ("//crates/xrack-ecs:ecs_test",)),
+    (
+        r"docs/game-workflows\.md$",
+        ("//crates/xrack-game:game_test", "//crates/xrack-game-editor:editor_test"),
+    ),
+    (
+        r"(?:(?:AGENTS|CONTRIBUTING)\.md|docs/(?:contributing/.*|development\.md))$",
+        ("//tools/dev:dev_test",),
+    ),
     ("crates/xrack-(syntax|ir|parser)/|grammar/", (COMPILER, LSP, PARITY)),
     ("crates/xrack-lsp/", (LSP,)),
     ("crates/xrack-(codegen|resources|compiler)/", (COMPILER, PARITY)),
@@ -53,6 +112,10 @@ RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("tests/(interpreter_|parity_|contrib_)", (PARITY,)),
     ("tests/compiler_", (COMPILER,)),
     ("tests/ui_interaction_test", (INTERACTION,)),
+    (
+        r"(?:examples/slots/|tests/slots_test|crates/xrack-syntax/src/item_schema/parts\.rs$)",
+        ("//tests:slots_test",),
+    ),
     ("examples/ios/touch_parity", ("//examples/ios:touch_parity_test",)),
     (
         "examples/agent-workbench/workbench_test",
@@ -81,14 +144,106 @@ def changed(root: Path, base: str) -> list[str]:
     )
 
 
-def checks(files: list[str]) -> dict[str, list[str]]:
-    reasons: dict[str, list[str]] = {}
-    for path in files:
-        for pattern, labels in RULES:
-            if re.match(pattern, path):
-                for label in labels:
-                    reasons.setdefault(label, []).append(path)
+# GPU suites are recommendations even on a headless checkout. Only an
+# explicit --gpu opts into running them. Graph expansion keeps its own policy.
+GPU_RULES: Rules = (
+    (r"(?:tests/gpu_|crates/xrack-renderer-wgpu/)", ("//tests:gpu_test",)),
+    (
+        r"(?:tests/scene3d_test|crates/xrack-(?:renderer-wgpu|runtime)/src/scene3d/)",
+        ("//tests:scene3d_test",),
+    ),
+    (
+        r"(?:tests/(?:engine|custom_render)_test|crates/xrack-renderer-wgpu/src/scene3d/(?:world/|render_world/|draw/|extensions))",
+        ("//tests:custom_render_test", "//tests:engine_test"),
+    ),
+    (
+        r"crates/xrack-renderer-wgpu/src/scene3d/",
+        ("//crates/xrack-renderer-wgpu:texture_budget_test",),
+    ),
+    (
+        r"examples/agent-workbench/",
+        ("//examples/agent-workbench:workbench_render_test",),
+    ),
+    (r"examples/ironwood/", ("//examples/ironwood:gpu_test",)),
+    (
+        r"(?:crates/xrack-game-editor/(?:src/desktop/|ui/)|examples/game-editor/)",
+        ("//examples/game-editor:gpu_test",),
+    ),
+)
+
+
+def checks(files: list[str], rules: Rules = RULES) -> Reasons:
+    reasons: Reasons = {}
+    for path in sorted(set(files)):
+        labels = {
+            label
+            for pattern, targets in rules
+            if re.match(pattern, path)
+            for label in targets
+        }
+        for label in sorted(labels):
+            reasons.setdefault(label, []).append(path)
     return reasons
+
+
+@dataclass
+class CheckPlan:
+    tests: Reasons
+    gpu: Reasons
+    unmatched: list[str]
+    check_length: bool
+
+    @classmethod
+    def for_files(cls, files: list[str]) -> "CheckPlan":
+        tests = checks(files)
+        gpu = checks(files, GPU_RULES)
+        covered = {
+            p for group in (tests, gpu) for paths in group.values() for p in paths
+        }
+        return cls(
+            tests,
+            gpu,
+            sorted(set(files) - covered),
+            any(
+                Path(path).suffix
+                in {
+                    ".rs",
+                    ".c",
+                    ".cc",
+                    ".cpp",
+                    ".cxx",
+                    ".h",
+                    ".hpp",
+                    ".hxx",
+                    ".py",
+                    ".js",
+                    ".mjs",
+                    ".cjs",
+                }
+                for path in files
+            ),
+        )
+
+    def commands(self, include_gpu: bool) -> list[list[str]]:
+        commands: list[list[str]] = []
+        if self.check_length:
+            commands.append(["bazel", "run", "//tools/ci:function_length"])
+        if self.tests:
+            commands.append(["bazel", "test", *sorted(self.tests)])
+        if self.gpu and include_gpu:
+            commands.append(["bazel", "test", *sorted(self.gpu)])
+        return commands
+
+    def explain(self, include_gpu: bool) -> None:
+        for target, paths in sorted(self.tests.items()):
+            print(f"{target} <- {', '.join(paths)}")
+        for target, paths in sorted(self.gpu.items()):
+            print(f"GPU {target} <- {', '.join(paths)}")
+        if self.gpu and not include_gpu:
+            print("Use --gpu with a graphics adapter, or run separately")
+            print(shlex.join(["bazel", "test", *sorted(self.gpu)]))
+        for path in self.unmatched:
+            print(f"No focused rule for {path}. Use --graph or review manually.")
 
 
 def graph_tests(root: Path, files: list[str]) -> list[str]:
@@ -110,6 +265,11 @@ def main() -> int:
         action="store_true",
         help="Also include non-manual reverse test dependencies",
     )
+    check.add_argument(
+        "--gpu",
+        action="store_true",
+        help="Include suggested GPU tests in the execution plan",
+    )
     check.add_argument("--run", action="store_true", help="Execute the listed targets")
     args = parser.parse_args()
     root = Path(os.environ.get("BUILD_WORKSPACE_DIRECTORY", Path.cwd())).resolve()
@@ -126,25 +286,22 @@ def main() -> int:
     if args.base.startswith("-"):
         parser.error("Expected a Git revision")
     files = changed(root, args.base)
-    reasons = checks(files)
+    plan = CheckPlan.for_files(files)
     if args.graph:
         for target in graph_tests(root, files):
-            reasons.setdefault(target, []).append("Bazel reverse dependency")
-    covered = {path for paths in reasons.values() for path in paths}
-    for target, paths in sorted(reasons.items()):
-        print(f"{target} <- {', '.join(paths)}")
-    for path in sorted(set(files) - covered):
-        print(f"No focused rule for {path}. Use --graph or review manually.")
-    if any(re.match(r"tests/gpu_|crates/xrack-renderer-wgpu/", path) for path in files):
-        print(
-            "GPU checks require a graphics device. Run bazel test //tests:gpu_test separately."
-        )
-    if not reasons:
+            if target not in plan.gpu:
+                plan.tests.setdefault(target, []).append("Bazel reverse dependency")
+    plan.explain(args.gpu)
+    for command in plan.commands(args.gpu):
+        print(shlex.join(command), flush=True)
+        if args.run:
+            status = subprocess.call(command, cwd=root)
+            if status:
+                return status
+    if not plan.tests and not (args.gpu and plan.gpu):
         print("No tests selected.")
         return 1 if args.run and files else 0
-    command = ["bazel", "test", *sorted(reasons)]
-    print(shlex.join(command), flush=True)
-    return subprocess.call(command, cwd=root) if args.run else 0
+    return 0
 
 
 if __name__ == "__main__":

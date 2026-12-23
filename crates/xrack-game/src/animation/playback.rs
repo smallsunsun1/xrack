@@ -322,7 +322,20 @@ mod tests {
         for invalid in [0, 1000] {
             motion.graph.wires[0].priority = invalid;
             assert!(path(&motion).is_err());
+            assert_eq!(
+                motion
+                    .graph
+                    .validate_detailed(Domain::Motion)
+                    .unwrap_err()
+                    .path,
+                "wires[0].priority"
+            );
         }
+        motion.graph.wires[0].priority = 1;
+        motion.graph.wires[2].to = 500;
+        let issue = motion.graph.validate_detailed(Domain::Motion).unwrap_err();
+        assert_eq!(issue.path, "wires[2].to");
+        assert_eq!(motion.graph.validate(Domain::Motion), Err(issue.reason));
         Ok(())
     }
     #[test]

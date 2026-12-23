@@ -242,3 +242,96 @@ impl Display<'_> {
         }
     }
 }
+
+/// Only these outputs outlive color recording. GPU leases for MSAA,
+/// transmission, shadow uploads and mesh replay end before presentation.
+pub(super) struct Completed {
+    pub focus_depth: Option<FocusDepth>,
+    pub effect_surface: Option<EffectSurface>,
+    pub motion: Option<MotionInputs>,
+    pub composited: bool,
+    pub ray_surface: bool,
+    pub ray_lights: Option<Vec<SceneLight>>,
+    pub guides: Option<Arc<[PhysicsDebugVertex]>>,
+    pub effects: ScreenSettings,
+}
+impl Completed {
+    pub(super) fn present(
+        self,
+        renderer: &mut SceneRenderer,
+        ctx: &mut GpuPaintContext<'_>,
+        queue: &wgpu::Queue,
+        frame: Frame<'_>,
+        post_target: Option<wgpu::TextureView>,
+        #[cfg(all(xrg_experiment, xrg_live))] trace_stages: &mut xrg_frame::Stages,
+    ) -> Option<Rc<DisplayFrame>> {
+        let Self {
+            focus_depth,
+            effect_surface,
+            motion,
+            composited,
+            ray_surface,
+            ray_lights,
+            guides,
+            effects,
+        } = self;
+        let objects = frame.objects();
+        let view = &frame.view;
+        let source = frame.source;
+        let surroundings = &frame.surroundings;
+        let probes = surroundings.probes.as_ref();
+        let model = source.model;
+        let load_color = source.load_color();
+        let supersampled = view.raster_size != ctx.size;
+        let lod_fade = frame.geometry.is_some_and(|g| g.lod_fade);
+        let plan = frame.plan;
+        let mut display = display::Display {
+            view,
+            source: post_target.as_ref(),
+            depth: focus_depth.as_ref(),
+            surface: effect_surface.as_ref(),
+            captures: Some(source.target.captures),
+            motion: motion.as_ref(),
+            post: plan.post,
+            sample: source.sample(),
+            owner: source.owner(),
+            retain_display: plan.retain_display,
+            clear: surroundings.clear,
+        };
+        display.set_identity_region(load_color, supersampled, effects, composited);
+        if plan.trace_rays
+            && let Some(objects) = objects
+        {
+            display.trace(
+                renderer,
+                ctx,
+                queue,
+                display::RayScene {
+                    path: frame.path,
+                    model: model.map(Arc::as_ref),
+                    objects,
+                    models: source.models,
+                    source_filter: source.source_filter,
+                    lod_fade,
+                    lights: ray_lights.as_deref().unwrap_or_default(),
+                    ray_surface,
+                },
+            );
+        }
+        let prepared = display.resolve(renderer, ctx, queue, plan.reconstruction);
+        #[cfg(all(xrg_experiment, xrg_live))]
+        trace_stages.mark("display");
+        view.debug_overlays(
+            renderer,
+            ctx,
+            surroundings
+                .debug_probes
+                .then_some(probes)
+                .flatten()
+                .map(Arc::as_ref),
+            focus_depth.as_ref(),
+            guides.as_ref(),
+        );
+        prepared
+    }
+}

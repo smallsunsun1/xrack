@@ -338,6 +338,8 @@ Release extensions receive each installed scene's object and component counts. A
 
 ## Publish
 
+Run `preflight` before publishing. A rejected scene property reports its scene file, placement ID, component and field path. For example, `arena.xrscene: object #1: MotionGraph.graph.wires[0].priority (InvalidValue)` points at the first link on actor 1. The array index identifies a row in the source. Use the link's endpoints to locate its states on the canvas. Group membership errors name the duplicate row. Failed checks leave the source untouched and create no published directory.
+
 - [Desktop and mobile release checks](game-readiness.md#release-checks) verify every level and restore a checkpoint before publishing.
 - [Static browser releases](../bindings/web/studio/README.md) compile the native game simulation and actor scripts to WebAssembly. Test the resulting site with an actual browser and GPU.
 - [Full-quality queue comparisons](game-readiness.md#compare-frame-queues) distinguish render throughput, input age, GPU completion and window presentation.

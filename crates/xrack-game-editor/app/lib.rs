@@ -528,7 +528,7 @@ fn launch_host(folder: &str, host: &str) -> std::io::Result<std::process::Child>
 
 /// Run Studio with only the profiles and starters explicitly trusted by the launcher.
 pub fn run(profile: studio::GameProfile, default_template: &str) -> Result<(), String> {
-    let mut options = Options::parse();
+    let options = Options::parse();
     if let Some(mode) = options.ray_tracing.as_deref() {
         xrack_renderer_wgpu::configure_ray_tracing(
             mode,
@@ -544,6 +544,14 @@ pub fn run(profile: studio::GameProfile, default_template: &str) -> Result<(), S
             populate: xrack_templates::populate,
         }))
         .map_err(|e| e.to_string())?;
+    dispatch_task(options, profile, default_template)
+}
+
+fn dispatch_task(
+    mut options: Options,
+    profile: studio::GameProfile,
+    default_template: &str,
+) -> Result<(), String> {
     match &options.task {
         Some(Task::Soundtrack(request)) => return request.run(profile).map_err(|e| e.to_string()),
         Some(Task::DebugActor {
@@ -842,6 +850,15 @@ pub fn run(profile: studio::GameProfile, default_template: &str) -> Result<(), S
     if options.bundle {
         return Err("Build standalone players with the AOT studio target".into());
     }
+
+    run_project_tools(options, profile, default_template)
+}
+
+fn run_project_tools(
+    mut options: Options,
+    profile: studio::GameProfile,
+    default_template: &str,
+) -> Result<(), String> {
     if let Some(Task::GpuCheck {
         width,
         height,
@@ -943,7 +960,7 @@ pub fn run(profile: studio::GameProfile, default_template: &str) -> Result<(), S
         export,
         previous,
         base,
-    }) = options.task
+    }) = options.task.take()
     {
         let preset = preset
             .as_deref()
@@ -1019,81 +1036,90 @@ pub fn run(profile: studio::GameProfile, default_template: &str) -> Result<(), S
         );
         return Ok(());
     }
-    if let Some(exe) = options.game_host {
-        if options.install.is_some() || options.cook.is_some() || options.export.is_some() {
-            if options.watch_host
-                || options.level.is_some()
-                || options.surface.is_some()
-                || options.transport.is_some()
-            {
-                return Err(
-                    "Game publishing operates on every level without viewport options".into(),
-                );
-            }
-            let validate = |doc: &studio::ProjectDocument| connected::validate_game(doc, &exe);
-            if let Some(bundle) = &options.install {
-                let out = options
-                    .export
-                    .as_deref()
-                    .ok_or("Missing export destination")?;
-                let count =
-                    studio::install_game(bundle, options.base.as_deref(), out, None, validate)
-                        .map_err(|e| e.to_string())?;
-                println!("Installed {count} game files");
-                return Ok(());
-            }
-            let root = options.project.as_deref().ok_or("Missing game project")?;
-            if let Some(out) = &options.cook {
-                let count = studio::cook_game(
-                    root,
-                    options.profile.as_deref().unwrap_or("desktop"),
-                    options.previous.as_deref(),
-                    out,
-                    validate,
-                )
-                .map_err(|e| e.to_string())?;
-                println!("Cooked {count} game files");
-                return Ok(());
-            }
-            let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
-            let bundle = dir.path().join("full");
+
+    if let Some(exe) = options.game_host.take() {
+        return run_game_host(exe, options);
+    }
+    run_replay_and_extensions(options, profile, default_template)
+}
+
+fn run_game_host(exe: PathBuf, options: Options) -> Result<(), String> {
+    if options.install.is_some() || options.cook.is_some() || options.export.is_some() {
+        if options.watch_host
+            || options.level.is_some()
+            || options.surface.is_some()
+            || options.transport.is_some()
+        {
+            return Err("Game publishing operates on every level without viewport options".into());
+        }
+        let validate = |doc: &studio::ProjectDocument| connected::validate_game(doc, &exe);
+        if let Some(bundle) = &options.install {
             let out = options
                 .export
                 .as_deref()
                 .ok_or("Missing export destination")?;
-            studio::cook_game(root, "desktop", None, &bundle, validate)
+            let count = studio::install_game(bundle, options.base.as_deref(), out, None, validate)
                 .map_err(|e| e.to_string())?;
-            let count = studio::install_game(
-                &bundle,
-                None,
+            println!("Installed {count} game files");
+            return Ok(());
+        }
+        let root = options.project.as_deref().ok_or("Missing game project")?;
+        if let Some(out) = &options.cook {
+            let count = studio::cook_game(
+                root,
+                options.profile.as_deref().unwrap_or("desktop"),
+                options.previous.as_deref(),
                 out,
-                options.bundle.then_some(exe.as_path()),
                 validate,
             )
             .map_err(|e| e.to_string())?;
-            println!("Exported {count} game files");
+            println!("Cooked {count} game files");
             return Ok(());
         }
-        return connected::run(
-            options.project.as_deref().ok_or("Missing project")?,
-            options.level.as_deref(),
-            &exe,
-            options.transport.unwrap_or_default(),
-            connected::Launch {
-                surface: options.surface.unwrap_or_else(|| {
-                    if options.record_trial.is_some() {
-                        connected::Surface::Trial
-                    } else {
-                        Default::default()
-                    }
-                }),
-                record: options.record_trial,
-                check: options.check,
-                watch: options.watch_host,
-            },
+        let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let bundle = dir.path().join("full");
+        let out = options
+            .export
+            .as_deref()
+            .ok_or("Missing export destination")?;
+        studio::cook_game(root, "desktop", None, &bundle, validate).map_err(|e| e.to_string())?;
+        let count = studio::install_game(
+            &bundle,
+            None,
+            out,
+            options.bundle.then_some(exe.as_path()),
+            validate,
         )
-        .map_err(|e| e.to_string());
+        .map_err(|e| e.to_string())?;
+        println!("Exported {count} game files");
+        return Ok(());
     }
+    return connected::run(
+        options.project.as_deref().ok_or("Missing project")?,
+        options.level.as_deref(),
+        &exe,
+        options.transport.unwrap_or_default(),
+        connected::Launch {
+            surface: options.surface.unwrap_or_else(|| {
+                if options.record_trial.is_some() {
+                    connected::Surface::Trial
+                } else {
+                    Default::default()
+                }
+            }),
+            record: options.record_trial,
+            check: options.check,
+            watch: options.watch_host,
+        },
+    )
+    .map_err(|e| e.to_string());
+}
+
+fn run_replay_and_extensions(
+    options: Options,
+    profile: studio::GameProfile,
+    default_template: &str,
+) -> Result<(), String> {
     if (options.cook.is_some() || options.export.is_some())
         && options.project.as_ref().is_some_and(|p| {
             p.join("game.json").is_file()
@@ -1149,6 +1175,15 @@ pub fn run(profile: studio::GameProfile, default_template: &str) -> Result<(), S
         );
         return Ok(());
     }
+
+    run_network_or_open(options, profile, default_template)
+}
+
+fn run_network_or_open(
+    options: Options,
+    profile: studio::GameProfile,
+    default_template: &str,
+) -> Result<(), String> {
     if options.server_name.is_some() && options.join.is_none() && options.join_play.is_none() {
         return Err("--server-name Requires --join or --join-play".into());
     }
@@ -1297,6 +1332,15 @@ pub fn run(profile: studio::GameProfile, default_template: &str) -> Result<(), S
         studio::configure_desktop_language(&mut ui);
         return xrack_platform_winit::run(ui);
     }
+
+    open_project_or_map(options, profile, default_template)
+}
+
+fn open_project_or_map(
+    options: Options,
+    profile: studio::GameProfile,
+    default_template: &str,
+) -> Result<(), String> {
     if let Some(other) = &options.merge {
         return studio::merge(
             options.ancestor.as_deref().ok_or("Common base required")?,

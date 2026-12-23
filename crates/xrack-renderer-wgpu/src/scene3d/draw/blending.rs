@@ -316,28 +316,64 @@ impl ColorPasses<'_> {
     }
 }
 
+/// The same ordered steps drive both the depth store decision and recording.
+/// Each enabled step carries its resource, so a missing input cannot silently
+/// skip a pass that the lifetime calculation relied on.
+pub(super) enum Step<'a> {
+    Snapshot(&'a wgpu::Buffer),
+    SoftParticles,
+    Screen(&'a OpaqueSurfaces),
+    Panels,
+    Transmission(attachments::TransmissionPass<'a>),
+    Transparency(&'a TransparencyFrame<'a>),
+}
+
+pub(super) struct Sequence<'a> {
+    pub steps: [Option<Step<'a>>; 6],
+}
+impl Sequence<'_> {
+    pub(super) fn discard_at(
+        &self,
+        requested: bool,
+        blend_after_panels: bool,
+        continue_opaque: bool,
+    ) -> Option<CaptureDepthPass> {
+        use CaptureDepthPass as Pass;
+        use depth::Use;
+        depth::discard_at(
+            requested,
+            self.steps.iter().flatten().map(|step| match step {
+                Step::Snapshot(_) => Use::Read,
+                Step::SoftParticles => Use::Attachment(Pass::SoftParticles),
+                Step::Screen(_) => Use::Retain,
+                Step::Panels => Use::Attachment(if blend_after_panels {
+                    Pass::BlendingAfterPanels
+                } else {
+                    Pass::Panels
+                }),
+                Step::Transmission(_) if continue_opaque => Use::Attachment(Pass::Transmission),
+                Step::Transmission(_) => Use::None,
+                Step::Transparency(target) if target.linked.is_some() => Use::Retain,
+                Step::Transparency(_) => Use::Attachment(Pass::Transparency),
+            }),
+        )
+    }
+}
+
 pub(super) struct Resolve<'a> {
+    pub sequence: Sequence<'a>,
     pub opaque_depth: &'a mut OpaqueDepth,
     pub particles: &'a mut ParticlePipelines,
     pub lighting: &'a mut ScreenLighting,
     pub spatial: &'a mut spatial_capture::PanelDraws,
-    pub surfaces: Option<&'a OpaqueSurfaces>,
     pub effects: ScreenSettings,
     pub volume_depth: bool,
-    pub transmission: Option<(
-        &'a transmission::Capture,
-        &'a mut supersampling::Supersampling,
-        usize,
-    )>,
-    pub transparency: Option<&'a TransparencyFrame<'a>>,
     pub resumed: &'a wgpu::BindGroup,
     pub linked: Option<&'a wgpu::BindGroup>,
     pub multisample: Option<CaptureMultisample<'a>>,
 }
 
 impl ColorPasses<'_> {
-    /// Resume in dependency order. The depth snapshot precedes any stage that
-    /// samples it. The final transparency pass must see the transmitted color.
     pub(super) fn resolve(
         &self,
         gpu: &mut MeshEncoder<'_>,
@@ -345,50 +381,42 @@ impl ColorPasses<'_> {
         material: &mut depth::MaterialDepth<'_>,
         passes: Resolve<'_>,
     ) {
-        if let Some(snapshot) = self.targets.snapshot {
-            self.capture_depth(
-                gpu,
-                passes.opaque_depth,
-                ctx.encoder,
-                snapshot,
-                passes.volume_depth,
-            );
-        }
-        if self.targets.defer_sprites {
-            self.soft_particles(gpu, ctx.encoder, passes.particles);
-        }
-        if let Some(surfaces) = passes.surfaces {
-            self.resolve_screen(
-                gpu,
-                ctx.encoder,
-                passes.lighting,
-                surfaces,
-                passes.effects,
-                passes.particles,
-            );
-        }
-        if !self.view.panels.is_empty() {
-            self.draw_panels(gpu, ctx, passes.spatial, passes.particles);
-        }
-        if let Some(capture) = passes.transmission {
-            self.transmit(
-                gpu,
-                ctx,
-                capture,
-                material,
-                passes.resumed,
-                passes.particles,
-            );
-        }
-        if let Some(transparency) = passes.transparency {
-            self.composite_transparency(
-                gpu,
-                ctx.encoder,
-                transparency,
-                passes.linked.unwrap_or(passes.resumed),
-                passes.multisample,
-                passes.particles,
-            );
+        for step in passes.sequence.steps.into_iter().flatten() {
+            match step {
+                Step::Snapshot(snapshot) => self.capture_depth(
+                    gpu,
+                    passes.opaque_depth,
+                    ctx.encoder,
+                    snapshot,
+                    passes.volume_depth,
+                ),
+                Step::SoftParticles => self.soft_particles(gpu, ctx.encoder, passes.particles),
+                Step::Screen(surfaces) => self.resolve_screen(
+                    gpu,
+                    ctx.encoder,
+                    passes.lighting,
+                    surfaces,
+                    passes.effects,
+                    passes.particles,
+                ),
+                Step::Panels => self.draw_panels(gpu, ctx, passes.spatial, passes.particles),
+                Step::Transmission(capture) => self.transmit(
+                    gpu,
+                    ctx,
+                    capture,
+                    material,
+                    passes.resumed,
+                    passes.particles,
+                ),
+                Step::Transparency(transparency) => self.composite_transparency(
+                    gpu,
+                    ctx.encoder,
+                    transparency,
+                    passes.linked.unwrap_or(passes.resumed),
+                    passes.multisample,
+                    passes.particles,
+                ),
+            }
         }
     }
 }

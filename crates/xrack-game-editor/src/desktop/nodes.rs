@@ -95,18 +95,9 @@ pub(super) fn validate(map: &WorldMap, id: u32, component: &str) -> io::Result<(
     }
     match component {
         super::workbench::effects::NAME => super::workbench::effects::validate(map),
-        "MaterialGraph" => graph(map, id, 9)
-            .0
-            .validate(Domain::Material)
-            .map_err(invalid),
-        "DecisionGraph" => graph(map, id, 5)
-            .0
-            .validate(Domain::Behavior)
-            .map_err(invalid),
-        "MotionGraph" => graph(map, id, 6)
-            .0
-            .validate(Domain::Motion)
-            .map_err(invalid),
+        "MaterialGraph" => crate::nodes::check_graph(id, &graph(map, id, 9).0, Domain::Material),
+        "DecisionGraph" => crate::nodes::check_graph(id, &graph(map, id, 5).0, Domain::Behavior),
+        "MotionGraph" => crate::nodes::check_graph(id, &graph(map, id, 6).0, Domain::Motion),
         _ => Ok(()),
     }
 }
@@ -1261,7 +1252,7 @@ impl Editor {
         }
         .unwrap_or(0);
         if changed {
-            g.validate(domain(mode)).map_err(invalid)?;
+            crate::nodes::check_graph(id, &g, domain(mode))?;
             let registry = self.inspector.registry();
             self.doc.edit(|map| {
                 let mut fields = map.scene.components(id).cloned().unwrap_or_default();

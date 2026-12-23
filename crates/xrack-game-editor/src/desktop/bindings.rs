@@ -63,6 +63,32 @@ pub(super) fn mount_session(
     let editor = std::rc::Rc::new(std::cell::RefCell::new(editor));
     Editor::bind_gameplay(&editor, &mut ui)?;
     let link = LinkedStudio(editor.clone());
+    bind_player_input(&editor, &mut ui, &mut scope);
+    Editor::bind_documents(&editor, &mut ui, &mut scope);
+    super::tuning::bind(&editor, &mut ui, &mut scope);
+    bind_workspace(&editor, &mut ui, &mut scope);
+    bind_viewport_edits(&editor, &mut ui, &mut scope);
+    bind_asset_imports(&editor, &mut ui, &mut scope);
+    bind_inspector(&editor, &mut ui, &mut scope);
+    scope.keep(
+        ui.issue()
+            .connect_component(ui.as_weak(), move |ui, (action, a, b, c, d)| {
+                let issue = Issue {
+                    action: action.as_str(),
+                    args: [*a, *b, *c, *d],
+                };
+                if ui.get_player() && !issue.allowed_in_player() {
+                    return;
+                }
+                issue.dispatch(&mut editor.borrow_mut(), ui);
+            }),
+    );
+    Ok((ui, scope, link))
+}
+
+type SharedEditor = std::rc::Rc<std::cell::RefCell<Editor>>;
+
+fn bind_player_input(editor: &SharedEditor, ui: &mut Studio, scope: &mut SceneScope) {
     let recording = editor.clone();
     scope.keep(
         ui.recording_file()
@@ -111,8 +137,9 @@ pub(super) fn mount_session(
             session.release_inputs();
         }
     }));
-    Editor::bind_documents(&editor, &mut ui, &mut scope);
-    super::tuning::bind(&editor, &mut ui, &mut scope);
+}
+
+fn bind_workspace(editor: &SharedEditor, ui: &mut Studio, scope: &mut SceneScope) {
     let frames = editor.clone();
     scope.keep(
         ui.advance_preview()
@@ -183,6 +210,9 @@ pub(super) fn mount_session(
                 ui.set_notice(result.map(str::to_owned).unwrap_or_else(|e| e.to_string()));
             }),
     );
+}
+
+fn bind_viewport_edits(editor: &SharedEditor, ui: &mut Studio, scope: &mut SceneScope) {
     let navigation = editor.clone();
     scope.keep(ui.navigate_view().connect_component(
         ui.as_weak(),
@@ -244,6 +274,9 @@ pub(super) fn mount_session(
                 ui.set_notice(result.map(str::to_owned).unwrap_or_else(|e| e.to_string()));
             }),
     );
+}
+
+fn bind_asset_imports(editor: &SharedEditor, ui: &mut Studio, scope: &mut SceneScope) {
     let importer = editor.clone();
     scope.keep(
         ui.import_models()
@@ -289,6 +322,9 @@ pub(super) fn mount_session(
                 );
             }),
     );
+}
+
+fn bind_inspector(editor: &SharedEditor, ui: &mut Studio, scope: &mut SceneScope) {
     let hierarchy = editor.clone();
     scope.keep(
         ui.reparent()
@@ -339,592 +375,573 @@ pub(super) fn mount_session(
             );
         },
     ));
-    scope.keep(
-        ui.issue()
-            .connect_component(ui.as_weak(), move |ui, (action, a, b, c, d)| {
-                if ui.get_player()
-                    && !matches!(
-                        action.as_str(),
-                        "tick"
-                            | "travel-frame"
-                            | "play-present"
-                            | "seat-ground"
-                            | "seat-ray"
-                            | "world-poll"
-                            | "remote-export"
-                            | "remote-tape"
-                            | "remote-sync"
-                            | "remote-rollback"
-                            | "remote-predict"
-                            | "pause"
-                            | "restart"
-                            | "canvas"
-                            | "save-game"
-                            | "restore-game"
-                            | "scene-change"
-                            | "ally"
-                            | "choice-yes"
-                            | "choice-no"
-                            | "cast"
-                    )
-                {
-                    return;
+}
+
+#[derive(Clone, Copy)]
+struct Issue<'a> {
+    action: &'a str,
+    args: [f64; 4],
+}
+
+impl Issue<'_> {
+    fn allowed_in_player(self) -> bool {
+        matches!(
+            self.action,
+            "tick"
+                | "travel-frame"
+                | "play-present"
+                | "seat-ground"
+                | "seat-ray"
+                | "world-poll"
+                | "remote-export"
+                | "remote-tape"
+                | "remote-sync"
+                | "remote-rollback"
+                | "remote-predict"
+                | "pause"
+                | "restart"
+                | "canvas"
+                | "save-game"
+                | "restore-game"
+                | "scene-change"
+                | "ally"
+                | "choice-yes"
+                | "choice-no"
+                | "cast"
+        )
+    }
+    fn dispatch(self, editor: &mut Editor, ui: &mut Studio) {
+        if self.playback(editor, ui) || self.workspace(editor, ui) || self.terrain(editor, ui) {
+            return;
+        }
+        self.document(editor, ui);
+    }
+    fn playback(self, editor: &mut Editor, ui: &mut Studio) -> bool {
+        let action = self.action;
+        let [a, b, c, d] = self.args;
+        if action == "travel-frame" {
+            editor.advance_travel(ui);
+            return true;
+        }
+        if action == "play-present" {
+            editor.display_frame(ui, a);
+            return true;
+        }
+        if editor.gameplay.transitioning() && action != "stop" {
+            return true;
+        }
+        if matches!(action, "seat-ground" | "seat-ray") {
+            if let Some(s) = &mut editor.session
+                && let Err(e) = s.direct_view(a as u32, [720, 480], [b, c], action == "seat-ray")
+            {
+                ui.set_notice(e.to_string());
+                ui.set_failed(true);
+            }
+            return true;
+        }
+        if matches!(
+            action,
+            "input-seek" | "input-previous" | "input-next" | "input-cancel" | "input-poll"
+        ) {
+            editor.navigate_replay(ui, action, a);
+            return true;
+        }
+        if editor.seeking() {
+            if action == "tick" {
+                return true;
+            }
+            if matches!(
+                action,
+                "stop"
+                    | "cancel"
+                    | "restart"
+                    | "scene-change"
+                    | "open-scene"
+                    | "restore-game"
+                    | "input-live"
+                    | "input-replay"
+                    | "input-record"
+            ) {
+                editor.cancel_seek();
+            } else if matches!(
+                action,
+                "step"
+                    | "pause"
+                    | "cast"
+                    | "canvas"
+                    | "choice-yes"
+                    | "choice-no"
+                    | "live"
+                    | "reload-logic"
+                    | "spawn"
+                    | "keep-spawn"
+                    | "retire"
+                    | "ally"
+            ) {
+                return true;
+            }
+        }
+        if let Some(mut remote) = editor.remote.take() {
+            let result = remote.event(editor, ui, action, [c, d]);
+            editor.remote = Some(remote);
+            if let Err(error) = result {
+                ui.set_failed(true);
+                ui.set_notice(error.to_string());
+            } else if matches!(
+                action,
+                "canvas"
+                    | "cast"
+                    | "remote-export"
+                    | "remote-tape"
+                    | "remote-sync"
+                    | "remote-rollback"
+                    | "remote-predict"
+            ) {
+                ui.set_failed(false);
+            }
+            return true;
+        }
+        // Playback never edits the document or changes selection.
+        // Avoid evaluating draft, panel and import controls for every pose.
+        if matches!(action, "pie-tick" | "pie-present") {
+            editor.viewport_input(ui, action, [a, b, c, d], false);
+            return true;
+        }
+
+        false
+    }
+    fn workspace(self, editor: &mut Editor, ui: &mut Studio) -> bool {
+        let action = self.action;
+        let [a, b, c, _] = self.args;
+        if action.starts_with("lab-") {
+            let result = editor.lab_action(ui, action, a as i64);
+            ui.set_lab_failed(result.is_err());
+            if result.is_err() || !matches!(action, "lab-clock" | "lab-poll") {
+                ui.set_lab_message(
+                    result
+                        .map(|msg| {
+                            if action == "lab-export" {
+                                format!("{msg} · {}", ui.get_lab_capture())
+                            } else {
+                                String::from(msg)
+                            }
+                        })
+                        .unwrap_or_else(|e| e.to_string()),
+                );
+            }
+            return true;
+        }
+        if matches!(action, "play" | "world-preview") && editor.lab.is_some() {
+            let _ = editor.lab_action(ui, "lab-close", 0);
+        }
+        editor.work.helpers_hidden = ui.get_clean_view();
+        if action == "peer-follow" {
+            editor.next_peer(ui);
+            return true;
+        }
+        if action.starts_with("resolve-") {
+            let outcome = editor.conflict_action(ui, action);
+            ui.set_failed(outcome.is_err());
+            ui.set_notice(outcome.unwrap_or_else(|e| e.to_string()));
+            if action == "resolve-apply" {
+                editor.draw(ui, false);
+            }
+            return true;
+        }
+        if action == "sync-tick" || action == "accept-remote" {
+            if action == "sync-tick"
+                && let Err(e) = editor.cursor([a, b], c > 0.)
+            {
+                editor.offline = true;
+                editor.sync_label(ui);
+                ui.set_failed(true);
+                ui.set_notice(e.to_string());
+                return true;
+            }
+            let event = editor.sync_tick(ui, action == "accept-remote");
+            let focused = editor.follow_peer(ui);
+            editor.show_peers(ui);
+            if focused && matches!(event, Ok(None)) {
+                editor.draw(ui, false);
+            }
+            match event {
+                Ok(None) => return true,
+                Ok(Some(message)) => {
+                    editor.draw(ui, false);
+                    ui.set_notice(message);
+                    ui.set_failed(false);
                 }
-                let mut editor = editor.borrow_mut();
-                if action == "travel-frame" {
-                    editor.advance_travel(ui);
-                    return;
+                Err(e) => {
+                    editor.sync_label(ui);
+                    ui.set_failed(true);
+                    ui.set_notice(e.to_string());
                 }
-                if action == "play-present" {
-                    editor.display_frame(ui, *a);
-                    return;
+            }
+            return true;
+        }
+        if action == "xr-file-tick" || action == "play" && editor.session.is_none() {
+            let pending = editor.panels.mode == 10 && ui.get_xr_source() != ui.get_xr_buffer();
+            let changed = editor
+                .refresh_interface(ui)
+                .and_then(|hud| editor.refresh_scripts(pending).map(|actors| hud || actors));
+            match changed {
+                Ok(true) => {
+                    editor.draw(ui, false);
+                    ui.set_failed(false);
+                    ui.set_notice("External .xr changes applied".into());
                 }
-                if editor.gameplay.transitioning() && action != "stop" {
-                    return;
+                Ok(false) => (),
+                Err(error) => {
+                    ui.set_failed(true);
+                    ui.set_notice(error.to_string());
+                    return true;
                 }
-                if matches!(action.as_str(), "seat-ground" | "seat-ray") {
-                    if let Some(s) = &mut editor.session
-                        && let Err(e) =
-                            s.direct_view(*a as u32, [720, 480], [*b, *c], action == "seat-ray")
-                    {
-                        ui.set_notice(e.to_string());
-                        ui.set_failed(true);
-                    }
-                    return;
-                }
-                if matches!(
-                    action.as_str(),
-                    "input-seek" | "input-previous" | "input-next" | "input-cancel" | "input-poll"
-                ) {
-                    editor.navigate_replay(ui, action, *a);
-                    return;
-                }
-                if editor.seeking() {
-                    if action == "tick" {
-                        return;
-                    }
-                    if matches!(
-                        action.as_str(),
-                        "stop"
-                            | "cancel"
-                            | "restart"
-                            | "scene-change"
-                            | "open-scene"
-                            | "restore-game"
-                            | "input-live"
-                            | "input-replay"
-                            | "input-record"
-                    ) {
-                        editor.cancel_seek();
-                    } else if matches!(
-                        action.as_str(),
-                        "step"
-                            | "pause"
-                            | "cast"
-                            | "canvas"
-                            | "choice-yes"
-                            | "choice-no"
-                            | "live"
-                            | "reload-logic"
-                            | "spawn"
-                            | "keep-spawn"
-                            | "retire"
-                            | "ally"
-                    ) {
-                        return;
-                    }
-                }
-                if let Some(mut remote) = editor.remote.take() {
-                    let result = remote.event(&mut editor, ui, action, [*c, *d]);
-                    editor.remote = Some(remote);
-                    if let Err(error) = result {
-                        ui.set_failed(true);
-                        ui.set_notice(error.to_string());
-                    } else if matches!(
-                        action.as_str(),
-                        "canvas"
-                            | "cast"
-                            | "remote-export"
-                            | "remote-tape"
-                            | "remote-sync"
-                            | "remote-rollback"
-                            | "remote-predict"
-                    ) {
-                        ui.set_failed(false);
-                    }
-                    return;
-                }
-                // Playback never edits the document or changes selection.
-                // Avoid evaluating draft, panel and import controls for every pose.
-                if matches!(action.as_str(), "pie-tick" | "pie-present") {
-                    editor.viewport_input(ui, action, [*a, *b, *c, *d], false);
-                    return;
-                }
-                if action.starts_with("lab-") {
-                    let result = editor.lab_action(ui, action, *a as i64);
-                    ui.set_lab_failed(result.is_err());
-                    if result.is_err() || !matches!(action.as_str(), "lab-clock" | "lab-poll") {
-                        ui.set_lab_message(
-                            result
-                                .map(|msg| {
-                                    if action == "lab-export" {
-                                        format!("{msg} · {}", ui.get_lab_capture())
-                                    } else {
-                                        String::from(msg)
-                                    }
-                                })
-                                .unwrap_or_else(|e| e.to_string()),
-                        );
-                    }
-                    return;
-                }
-                if matches!(action.as_str(), "play" | "world-preview") && editor.lab.is_some() {
-                    let _ = editor.lab_action(ui, "lab-close", 0);
-                }
-                editor.work.helpers_hidden = ui.get_clean_view();
-                if action == "peer-follow" {
-                    editor.next_peer(ui);
-                    return;
-                }
-                if action.starts_with("resolve-") {
-                    let outcome = editor.conflict_action(ui, action);
+            }
+            if action == "xr-file-tick" {
+                return true;
+            }
+        }
+        if action == "watch-tick" {
+            match editor.changed_files() {
+                Ok(None) => return true,
+                Ok(Some(message)) => {
+                    editor.draw(ui, false);
+                    let outcome = editor.set_terrain(ui);
                     ui.set_failed(outcome.is_err());
-                    ui.set_notice(outcome.unwrap_or_else(|e| e.to_string()));
-                    if action == "resolve-apply" {
-                        editor.draw(ui, false);
-                    }
-                    return;
+                    ui.set_notice(
+                        outcome
+                            .map(|_| message.to_string())
+                            .unwrap_or_else(|e| e.to_string()),
+                    );
                 }
-                if action == "sync-tick" || action == "accept-remote" {
-                    if action == "sync-tick"
-                        && let Err(e) = editor.cursor([*a, *b], *c > 0.)
-                    {
-                        editor.offline = true;
-                        editor.sync_label(ui);
-                        ui.set_failed(true);
-                        ui.set_notice(e.to_string());
-                        return;
-                    }
-                    let event = editor.sync_tick(ui, action == "accept-remote");
-                    let focused = editor.follow_peer(ui);
-                    editor.show_peers(ui);
-                    if focused && matches!(event, Ok(None)) {
-                        editor.draw(ui, false);
-                    }
-                    match event {
-                        Ok(None) => return,
-                        Ok(Some(message)) => {
-                            editor.draw(ui, false);
-                            ui.set_notice(message);
-                            ui.set_failed(false);
-                        }
-                        Err(e) => {
-                            editor.sync_label(ui);
-                            ui.set_failed(true);
-                            ui.set_notice(e.to_string());
-                        }
-                    }
-                    return;
+                Err(e) => {
+                    ui.set_failed(true);
+                    ui.set_notice(format!("Hot reload failed · {e}"));
                 }
-                if action == "xr-file-tick" || action == "play" && editor.session.is_none() {
-                    let pending =
-                        editor.panels.mode == 10 && ui.get_xr_source() != ui.get_xr_buffer();
-                    let changed = editor.refresh_interface(ui).and_then(|hud| {
-                        editor.refresh_scripts(pending).map(|actors| hud || actors)
-                    });
-                    match changed {
-                        Ok(true) => {
-                            editor.draw(ui, false);
-                            ui.set_failed(false);
-                            ui.set_notice("External .xr changes applied".into());
-                        }
-                        Ok(false) => (),
-                        Err(error) => {
-                            ui.set_failed(true);
-                            ui.set_notice(error.to_string());
-                            return;
-                        }
-                    }
-                    if action == "xr-file-tick" {
-                        return;
-                    }
+            }
+            return true;
+        }
+        if action == "picker" {
+            let result = editor
+                .selected
+                .ok_or_else(|| invalid("No object selected"))
+                .and_then(|id| {
+                    let map = editor
+                        .session
+                        .as_ref()
+                        .map_or(editor.doc.current(), |s| &s.scene);
+                    editor.inspector.candidates(ui, map, id, a as usize)
+                });
+            if let Err(e) = result {
+                ui.set_candidates(vec![]);
+                ui.set_notice(e.to_string());
+            }
+            return true;
+        }
+        if matches!(action, "import-poll" | "cancel-import") {
+            editor.finish_import(ui, action == "cancel-import");
+            return true;
+        }
+
+        false
+    }
+    fn terrain(self, editor: &mut Editor, ui: &mut Studio) -> bool {
+        let action = self.action;
+        let [a, b, c, d] = self.args;
+        if matches!(action, "world-begin" | "world-trace" | "world-cancel") {
+            if (ui.get_landscape() && ui.get_ground_mode() != 2)
+                || (ui.get_tile_edit() && !ui.get_preview())
+            {
+                if action == "world-cancel" {
+                    editor.world_view.cancel_trace(ui)
+                } else {
+                    editor.world_view.trace(ui, [a, b], action == "world-begin");
                 }
-                if action == "watch-tick" {
-                    match editor.changed_files() {
-                        Ok(None) => return,
-                        Ok(Some(message)) => {
-                            editor.draw(ui, false);
-                            let outcome = editor.set_terrain(ui);
-                            ui.set_failed(outcome.is_err());
-                            ui.set_notice(
-                                outcome
-                                    .map(|_| message.to_string())
-                                    .unwrap_or_else(|e| e.to_string()),
-                            );
-                        }
-                        Err(e) => {
-                            ui.set_failed(true);
-                            ui.set_notice(format!("Hot reload failed · {e}"));
-                        }
-                    }
-                    return;
+            }
+            return true;
+        }
+        if action == "world-poll" {
+            if ui.get_world_pending() > 0
+                || ui.get_scenery_pending() > 0
+                || ui.get_mesh_pending()
+                || ui.get_mesh_instances() > 0
+            {
+                editor.draw(ui, true);
+            }
+            return true;
+        }
+        if action.starts_with("world-") || action == "paint-foliage" {
+            let result = editor.world_action(ui, action, [a, b], [c, d]);
+            editor.draw(ui, false);
+            ui.set_failed(result.is_err());
+            ui.set_notice(result.map(String::from).unwrap_or_else(|e| e.to_string()));
+            return true;
+        }
+        if action.starts_with("paint-layer-") {
+            let result = editor.paint_action(ui, action, a as i64);
+            editor.draw(ui, false);
+            ui.set_failed(result.is_err());
+            ui.set_notice(result.map(str::to_owned).unwrap_or_else(|e| e.to_string()));
+            return true;
+        }
+        if matches!(action, "sound-listen" | "sound-stop" | "sound-attach") {
+            let result = editor.sound_action(ui, action, a as usize);
+            editor.draw(ui, false);
+            ui.set_failed(result.is_err());
+            ui.set_notice(result.map(String::from).unwrap_or_else(|e| e.to_string()));
+            return true;
+        }
+        if matches!(action, "image-tiles" | "image-sprite") {
+            let result = (|| {
+                let name = ui.get_content_title();
+                if editor.image_slot(a as usize) != Some(&name) {
+                    return Err(invalid("Image selection changed"));
                 }
-                if action == "picker" {
-                    let result = editor
-                        .selected
-                        .ok_or_else(|| invalid("No object selected"))
-                        .and_then(|id| {
-                            let map = editor
-                                .session
-                                .as_ref()
-                                .map_or(editor.doc.current(), |s| &s.scene);
-                            editor.inspector.candidates(ui, map, id, *a as usize)
-                        });
-                    if let Err(e) = result {
-                        ui.set_candidates(vec![]);
-                        ui.set_notice(e.to_string());
-                    }
-                    return;
-                }
-                if matches!(action.as_str(), "import-poll" | "cancel-import") {
-                    editor.finish_import(ui, action == "cancel-import");
-                    return;
-                }
-                if matches!(
-                    action.as_str(),
-                    "world-begin" | "world-trace" | "world-cancel"
-                ) {
-                    if (ui.get_landscape() && ui.get_ground_mode() != 2)
-                        || (ui.get_tile_edit() && !ui.get_preview())
-                    {
-                        if action == "world-cancel" {
-                            editor.world_view.cancel_trace(ui)
-                        } else {
-                            editor
-                                .world_view
-                                .trace(ui, [*a, *b], action == "world-begin");
-                        }
-                    }
-                    return;
-                }
-                if action == "world-poll" {
-                    if ui.get_world_pending() > 0
-                        || ui.get_scenery_pending() > 0
-                        || ui.get_mesh_pending()
-                        || ui.get_mesh_instances() > 0
-                    {
-                        editor.draw(ui, true);
-                    }
-                    return;
-                }
-                if action.starts_with("world-") || action == "paint-foliage" {
-                    let result = editor.world_action(ui, action, [*a, *b], [*c, *d]);
-                    editor.draw(ui, false);
-                    ui.set_failed(result.is_err());
-                    ui.set_notice(result.map(String::from).unwrap_or_else(|e| e.to_string()));
-                    return;
-                }
-                if action.starts_with("paint-layer-") {
-                    let result = editor.paint_action(ui, action, *a as i64);
-                    editor.draw(ui, false);
-                    ui.set_failed(result.is_err());
-                    ui.set_notice(result.map(str::to_owned).unwrap_or_else(|e| e.to_string()));
-                    return;
-                }
-                if matches!(
-                    action.as_str(),
-                    "sound-listen" | "sound-stop" | "sound-attach"
-                ) {
-                    let result = editor.sound_action(ui, action, *a as usize);
-                    editor.draw(ui, false);
-                    ui.set_failed(result.is_err());
-                    ui.set_notice(result.map(String::from).unwrap_or_else(|e| e.to_string()));
-                    return;
-                }
-                if matches!(action.as_str(), "image-tiles" | "image-sprite") {
-                    let result = (|| {
-                        let name = ui.get_content_title();
-                        if editor.image_slot(*a as usize) != Some(&name) {
-                            return Err(invalid("Image selection changed"));
-                        }
-                        let actor = if action == "image-sprite" {
-                            Some(
-                                editor
-                                    .selected
-                                    .ok_or_else(|| invalid("Select a sprite actor"))?,
-                            )
-                        } else {
-                            None
-                        };
-                        editor.image_panel(ui, &name, actor)
-                    })();
-                    editor.draw(ui, false);
-                    ui.set_failed(result.is_err());
-                    ui.set_notice(result.map(str::to_owned).unwrap_or_else(|e| e.to_string()));
-                    return;
-                }
-                if action.starts_with("atlas-") {
-                    let result = editor.atlas_action(ui, action, *a, *b);
-                    if matches!(result, Ok(true)) {
-                        editor.plugin_event(PluginEvent::SceneChanged);
-                        editor.draw(ui, false);
-                    }
-                    ui.set_failed(result.is_err());
-                    ui.set_notice(result.err().map(|e| e.to_string()).unwrap_or_default());
-                    return;
-                }
-                if action == "tile-stroke" {
-                    let previous = editor.doc.cursor();
-                    let result = editor.tile_stroke(ui, [*a, *b], [*c, *d]);
-                    if previous != editor.doc.cursor() {
-                        editor.plugin_event(PluginEvent::SceneChanged);
-                    }
-                    editor.draw(ui, false);
-                    ui.set_failed(result.is_err());
-                    ui.set_notice(result.map(str::to_owned).unwrap_or_else(|e| e.to_string()));
-                    return;
-                }
-                if action == "paint-ground" {
-                    let result = editor.stroke_landscape(ui, [*a, *b], [*c, *d]);
-                    editor.draw(ui, false);
-                    ui.set_failed(result.is_err());
-                    ui.set_notice(result.map(str::to_owned).unwrap_or_else(|e| e.to_string()));
-                    return;
-                }
-                if action == "checkpoint" {
-                    if let Err(e) = editor.execute(workspace::Command::Checkpoint) {
-                        ui.set_failed(true);
-                        ui.set_notice(e.to_string());
-                    }
-                    return;
-                }
-                if matches!(
-                    action.as_str(),
-                    "step"
-                        | "pause"
-                        | "stop"
-                        | "play"
-                        | "restart"
-                        | "restore-game"
-                        | "reload-logic"
-                ) {
-                    editor.panels.xr.clear_trace();
-                }
-                let pending_xr =
-                    editor.panels.mode == 10 && ui.get_xr_source() != ui.get_xr_buffer();
-                if ui.get_film_open()
-                    && matches!(
-                        action.as_str(),
-                        "play"
-                            | "open-scene"
-                            | "scene-change"
-                            | "new-scene"
-                            | "duplicate-scene"
-                            | "flat"
-                            | "panel"
-                            | "xr-open"
-                            | "wb-open"
-                            | "plugin"
-                            | "load"
-                            | "recover"
+                let actor = if action == "image-sprite" {
+                    Some(
+                        editor
+                            .selected
+                            .ok_or_else(|| invalid("Select a sprite actor"))?,
                     )
-                {
-                    editor.leave_film(ui);
+                } else {
+                    None
+                };
+                editor.image_panel(ui, &name, actor)
+            })();
+            editor.draw(ui, false);
+            ui.set_failed(result.is_err());
+            ui.set_notice(result.map(str::to_owned).unwrap_or_else(|e| e.to_string()));
+            return true;
+        }
+        if action.starts_with("atlas-") {
+            let result = editor.atlas_action(ui, action, a, b);
+            if matches!(result, Ok(true)) {
+                editor.plugin_event(PluginEvent::SceneChanged);
+                editor.draw(ui, false);
+            }
+            ui.set_failed(result.is_err());
+            ui.set_notice(result.err().map(|e| e.to_string()).unwrap_or_default());
+            return true;
+        }
+        if action == "tile-stroke" {
+            let previous = editor.doc.cursor();
+            let result = editor.tile_stroke(ui, [a, b], [c, d]);
+            if previous != editor.doc.cursor() {
+                editor.plugin_event(PluginEvent::SceneChanged);
+            }
+            editor.draw(ui, false);
+            ui.set_failed(result.is_err());
+            ui.set_notice(result.map(str::to_owned).unwrap_or_else(|e| e.to_string()));
+            return true;
+        }
+        if action == "paint-ground" {
+            let result = editor.stroke_landscape(ui, [a, b], [c, d]);
+            editor.draw(ui, false);
+            ui.set_failed(result.is_err());
+            ui.set_notice(result.map(str::to_owned).unwrap_or_else(|e| e.to_string()));
+            return true;
+        }
+        if action == "checkpoint" {
+            if let Err(e) = editor.execute(workspace::Command::Checkpoint) {
+                ui.set_failed(true);
+                ui.set_notice(e.to_string());
+            }
+            return true;
+        }
+
+        false
+    }
+    fn document(self, editor: &mut Editor, ui: &mut Studio) {
+        let action = self.action;
+        let [a, b, c, d] = self.args;
+        if matches!(
+            action,
+            "step" | "pause" | "stop" | "play" | "restart" | "restore-game" | "reload-logic"
+        ) {
+            editor.panels.xr.clear_trace();
+        }
+        let pending_xr = editor.panels.mode == 10 && ui.get_xr_source() != ui.get_xr_buffer();
+        if ui.get_film_open()
+            && matches!(
+                action,
+                "play"
+                    | "open-scene"
+                    | "scene-change"
+                    | "new-scene"
+                    | "duplicate-scene"
+                    | "flat"
+                    | "panel"
+                    | "xr-open"
+                    | "wb-open"
+                    | "plugin"
+                    | "load"
+                    | "recover"
+            )
+        {
+            editor.leave_film(ui);
+        }
+        if matches!(
+            action,
+            "play" | "stop" | "restart" | "restore-game" | "select" | "open-scene" | "scene-change"
+        ) {
+            editor.motion_monitor.follow();
+        }
+        if editor.viewport_input(ui, action, [a, b, c, d], pending_xr) {
+            return;
+        }
+        let previous = editor.doc.cursor();
+        let result = match action {
+            verb if verb.starts_with("scene-file-") => editor.scene_file_action(ui, verb),
+            verb if verb.starts_with("motion-region-") => editor.region_command(ui, verb, a as i64),
+            verb if verb.starts_with("motion-library-") => editor.motion_library_action(ui, verb),
+            verb if verb.starts_with("details-") => editor.detail_command(ui, verb, a),
+            verb if verb.starts_with("groups-") => editor.group_action(ui, verb, a as i64),
+            verb if verb.starts_with("layer-") => editor.layer_action(ui, verb, a as i64),
+            verb if verb.starts_with("ext-") => editor.extension_action(ui, verb, a as i64),
+            verb if verb.starts_with("mf-") => editor.function_action(ui, verb, a as i64),
+            verb if verb.starts_with("history-")
+                || verb.starts_with("gizmo-")
+                || verb == "tools-open" =>
+            {
+                editor.tool_window_action(ui, verb, a as i64)
+            }
+            name if name.starts_with("plugin-") && name != "plugin-run" => {
+                editor.tool_action(action, a as i64)
+            }
+            name if name.starts_with("motion-") => editor.debug_motion(ui, name),
+            name if name.starts_with("profile-") => editor.profile_action(name, a as i64),
+            name if name.starts_with("film-") => editor.film_action(ui, name, [a, b, c]),
+            "play"
+            | "save"
+            | "save-all"
+            | "undo"
+            | "redo"
+            | "panel"
+            | "load"
+            | "close-panel"
+            | "review-native"
+            | "review-native-toggle"
+            | "review-commit"
+                if pending_xr =>
+            {
+                Err(invalid(
+                    "Apply or revert the .xr draft before leaving, saving or playing.",
+                ))
+            }
+            name if name.starts_with("package-") => editor.package_action(ui, name, a as usize),
+            name if name.starts_with("wb-") => {
+                if pending_xr {
+                    Err(invalid("Apply or revert blueprint source"))
+                } else {
+                    editor.work_action(ui, name, a as i64, [b, c])
                 }
-                if matches!(
-                    action.as_str(),
-                    "play"
-                        | "stop"
-                        | "restart"
-                        | "restore-game"
-                        | "select"
-                        | "open-scene"
-                        | "scene-change"
-                ) {
-                    editor.motion_monitor.follow();
+            }
+            name if name.starts_with("xr-") => editor.xr_action(ui, name, [a, b], [c, d]),
+            name if name.starts_with("review-") => editor.review_action(ui, name, a as usize),
+            "source-dependents" => editor.source_dependents(ui, a as usize),
+            "open-dependent" => editor.open_dependent(ui, a as usize),
+            verb if verb.starts_with("batch-") => editor.batch_content(ui, verb, a as i64),
+            "material-log" => Ok("Click WGSL Use the node number above to find the expression"),
+            "references" => editor.show_references(ui),
+            "jump-reference" if a.is_finite() && a >= 0. && a.fract() == 0. => {
+                editor.jump_reference(ui, a as usize)
+            }
+            _ => editor.handle(action, [a, b], [c, d]),
+        }
+        .and_then(|message| {
+            if !action.starts_with("details-")
+                && !action.starts_with("mf-")
+                && !matches!(
+                    action,
+                    "undo" | "redo" | "wb-undo" | "wb-redo" | "history-jump" | "history-group"
+                )
+            {
+                editor
+                    .doc
+                    .label_last_edit(previous, tool_windows::edit_name(action));
+            }
+            if let Some(event) = match action {
+                "select" | "canvas" => Some(PluginEvent::Selection),
+                "open-scene" | "scene-change" | "new-scene" | "duplicate-scene" => {
+                    Some(PluginEvent::SceneChanged)
                 }
-                if editor.viewport_input(ui, action, [*a, *b, *c, *d], pending_xr) {
-                    return;
+                "history-jump" if previous != editor.doc.cursor() => {
+                    Some(if previous > editor.doc.cursor() {
+                        PluginEvent::Undo
+                    } else {
+                        PluginEvent::Redo
+                    })
                 }
-                let previous = editor.doc.cursor();
-                let result = match action.as_str() {
-                    verb if verb.starts_with("scene-file-") => editor.scene_file_action(ui, verb),
-                    verb if verb.starts_with("motion-region-") => {
-                        editor.region_command(ui, verb, *a as i64)
-                    }
-                    verb if verb.starts_with("motion-library-") => {
-                        editor.motion_library_action(ui, verb)
-                    }
-                    verb if verb.starts_with("details-") => editor.detail_command(ui, verb, *a),
-                    verb if verb.starts_with("groups-") => editor.group_action(ui, verb, *a as i64),
-                    verb if verb.starts_with("layer-") => editor.layer_action(ui, verb, *a as i64),
-                    verb if verb.starts_with("ext-") => {
-                        editor.extension_action(ui, verb, *a as i64)
-                    }
-                    verb if verb.starts_with("mf-") => editor.function_action(ui, verb, *a as i64),
-                    verb if verb.starts_with("history-")
-                        || verb.starts_with("gizmo-")
-                        || verb == "tools-open" =>
-                    {
-                        editor.tool_window_action(ui, verb, *a as i64)
-                    }
-                    name if name.starts_with("plugin-") && name != "plugin-run" => {
-                        editor.tool_action(action, *a as i64)
-                    }
-                    name if name.starts_with("motion-") => editor.debug_motion(ui, name),
-                    name if name.starts_with("profile-") => editor.profile_action(name, *a as i64),
-                    name if name.starts_with("film-") => editor.film_action(ui, name, [*a, *b, *c]),
-                    "play"
-                    | "save"
-                    | "save-all"
+                "undo" | "wb-undo" => Some(PluginEvent::Undo),
+                "redo" | "wb-redo" => Some(PluginEvent::Redo),
+                "plugin-run" => Some(PluginEvent::CommandApplied),
+                "save" | "save-all" if editor.session.is_none() => Some(PluginEvent::Saved),
+                "play" | "restart" => Some(PluginEvent::PlayStarted),
+                "stop" => Some(PluginEvent::PlayStopped),
+                _ => None,
+            } {
+                editor.plugin_event(event);
+            }
+            if matches!(
+                action,
+                "play" | "restart" | "restore-game" | "open-scene" | "scene-change"
+            ) {
+                editor.panels.capture = Default::default();
+                editor.panels.last_view = None;
+            }
+            editor.sync_documents(ui, action)?;
+            if action == "open-scene" && ui.get_scene_groups_open() {
+                ui.set_group_project(false);
+                ui.set_scene_group_query(String::new());
+                ui.set_scene_group_only(false);
+            }
+            if ui.get_film_open() && matches!(action, "undo" | "redo" | "delete" | "history-jump") {
+                editor.show_film(ui);
+            }
+            if !matches!(action, "tick" | "drag" | "wb-rig-preview" | "wb-space-pad") {
+                editor.refresh_pins(ui);
+            }
+            if matches!(
+                action,
+                "load"
+                    | "recover"
+                    | "plugin-run"
+                    | "history-jump"
                     | "undo"
                     | "redo"
-                    | "panel"
-                    | "load"
-                    | "close-panel"
-                    | "review-native"
-                    | "review-native-toggle"
-                    | "review-commit"
-                        if pending_xr =>
-                    {
-                        Err(invalid(
-                            "Apply or revert the .xr draft before leaving, saving or playing.",
-                        ))
-                    }
-                    name if name.starts_with("package-") => {
-                        editor.package_action(ui, name, *a as usize)
-                    }
-                    name if name.starts_with("wb-") => {
-                        if pending_xr {
-                            Err(invalid("Apply or revert blueprint source"))
-                        } else {
-                            editor.work_action(ui, name, *a as i64, [*b, *c])
-                        }
-                    }
-                    name if name.starts_with("xr-") => {
-                        editor.xr_action(ui, name, [*a, *b], [*c, *d])
-                    }
-                    name if name.starts_with("review-") => {
-                        editor.review_action(ui, name, *a as usize)
-                    }
-                    "source-dependents" => editor.source_dependents(ui, *a as usize),
-                    "open-dependent" => editor.open_dependent(ui, *a as usize),
-                    verb if verb.starts_with("batch-") => editor.batch_content(ui, verb, *a as i64),
-                    "material-log" => {
-                        Ok("Click WGSL Use the node number above to find the expression")
-                    }
-                    "references" => editor.show_references(ui),
-                    "jump-reference" if a.is_finite() && *a >= 0. && a.fract() == 0. => {
-                        editor.jump_reference(ui, *a as usize)
-                    }
-                    _ => editor.handle(action, [*a, *b], [*c, *d]),
-                }
-                .and_then(|message| {
-                    if !action.starts_with("details-")
-                        && !action.starts_with("mf-")
-                        && !matches!(
-                            action.as_str(),
-                            "undo"
-                                | "redo"
-                                | "wb-undo"
-                                | "wb-redo"
-                                | "history-jump"
-                                | "history-group"
-                        )
-                    {
-                        editor
-                            .doc
-                            .label_last_edit(previous, tool_windows::edit_name(action));
-                    }
-                    if let Some(event) = match action.as_str() {
-                        "select" | "canvas" => Some(PluginEvent::Selection),
-                        "open-scene" | "scene-change" | "new-scene" | "duplicate-scene" => {
-                            Some(PluginEvent::SceneChanged)
-                        }
-                        "history-jump" if previous != editor.doc.cursor() => {
-                            Some(if previous > editor.doc.cursor() {
-                                PluginEvent::Undo
-                            } else {
-                                PluginEvent::Redo
-                            })
-                        }
-                        "undo" | "wb-undo" => Some(PluginEvent::Undo),
-                        "redo" | "wb-redo" => Some(PluginEvent::Redo),
-                        "plugin-run" => Some(PluginEvent::CommandApplied),
-                        "save" | "save-all" if editor.session.is_none() => Some(PluginEvent::Saved),
-                        "play" | "restart" => Some(PluginEvent::PlayStarted),
-                        "stop" => Some(PluginEvent::PlayStopped),
-                        _ => None,
-                    } {
-                        editor.plugin_event(event);
-                    }
-                    if matches!(
-                        action.as_str(),
-                        "play" | "restart" | "restore-game" | "open-scene" | "scene-change"
-                    ) {
-                        editor.panels.capture = Default::default();
-                        editor.panels.last_view = None;
-                    }
-                    editor.sync_documents(ui, action)?;
-                    if action == "open-scene" && ui.get_scene_groups_open() {
-                        ui.set_group_project(false);
-                        ui.set_scene_group_query(String::new());
-                        ui.set_scene_group_only(false);
-                    }
-                    if ui.get_film_open()
-                        && matches!(action.as_str(), "undo" | "redo" | "delete" | "history-jump")
-                    {
-                        editor.show_film(ui);
-                    }
-                    if !matches!(
-                        action.as_str(),
-                        "tick" | "drag" | "wb-rig-preview" | "wb-space-pad"
-                    ) {
-                        editor.refresh_pins(ui);
-                    }
-                    if matches!(
-                        action.as_str(),
-                        "load"
-                            | "recover"
-                            | "plugin-run"
-                            | "history-jump"
-                            | "undo"
-                            | "redo"
-                            | "open-scene"
-                            | "jump-reference"
-                            | "scene-change"
-                            | "new-scene"
-                            | "duplicate-scene"
-                    ) {
-                        editor.set_terrain(ui)?;
-                    }
-                    Ok(message)
-                });
-                editor.draw(
-                    ui,
-                    matches!(
-                        action.as_str(),
-                        "tick" | "step" | "drag" | "cancel-drag" | "film-step" | "film-seek"
-                    ),
-                );
-                if action != "tick" || result.is_err() || !ui.get_failed() {
-                    ui.set_failed(result.is_err());
-                    if result.is_ok()
-                        && matches!(action.as_str(), "tick" | "step" | "play" | "restart")
-                        && ui.get_paused()
-                        && ui.get_xr_hit()
-                        && editor.panels.mode == 10
-                    {
-                        ui.set_notice(format!(
-                            "Paused at end of simulation step    ·    {}    ·    {}",
-                            ui.get_xr_sample_name(),
-                            ui.get_xr_selection()
-                        ));
-                    } else {
-                        ui.set_notice(result.map(String::from).unwrap_or_else(|e| e.to_string()));
-                    }
-                }
-            }),
-    );
-    Ok((ui, scope, link))
+                    | "open-scene"
+                    | "jump-reference"
+                    | "scene-change"
+                    | "new-scene"
+                    | "duplicate-scene"
+            ) {
+                editor.set_terrain(ui)?;
+            }
+            Ok(message)
+        });
+        editor.draw(
+            ui,
+            matches!(
+                action,
+                "tick" | "step" | "drag" | "cancel-drag" | "film-step" | "film-seek"
+            ),
+        );
+        if action != "tick" || result.is_err() || !ui.get_failed() {
+            ui.set_failed(result.is_err());
+            if result.is_ok()
+                && matches!(action, "tick" | "step" | "play" | "restart")
+                && ui.get_paused()
+                && ui.get_xr_hit()
+                && editor.panels.mode == 10
+            {
+                ui.set_notice(format!(
+                    "Paused at end of simulation step    ·    {}    ·    {}",
+                    ui.get_xr_sample_name(),
+                    ui.get_xr_selection()
+                ));
+            } else {
+                ui.set_notice(result.map(String::from).unwrap_or_else(|e| e.to_string()));
+            }
+        }
+    }
 }

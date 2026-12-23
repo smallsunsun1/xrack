@@ -2372,6 +2372,69 @@ fn outside_clip(bounds: Rect, clip: Rect) -> bool {
     visible.width <= 0.0 || visible.height <= 0.0
 }
 
+/// Input inherited by a subtree, before its local overlay or camera projection.
+#[derive(Clone, Copy)]
+struct ParentBounds {
+    bounds: Rect,
+    clip: Rect,
+    visible: bool,
+    enabled: bool,
+}
+struct Container<'a> {
+    node: &'a Node,
+    item: &'static dyn item::Item,
+    layout: ItemLayout,
+    bounds: Rect,
+    visible: bool,
+    enabled: bool,
+    font_size: f32,
+    viewport: Rect,
+    table: Option<&'a TableGeometry>,
+    space: &'a Option<Rc<TransformSpace>>,
+    tree_parts: Option<(TreeRowGeometry, bool)>,
+}
+struct Arrangement {
+    placements: Vec<grid::Placement>,
+    absolute_content: Option<Rect>,
+    scroll: Option<ScrollLayout>,
+    horizontal_scroll: Option<ScrollLayout>,
+    horizontal_scroll_reversed: bool,
+    scroll_area: Option<Rect>,
+    scroll_rects: Option<ScrollPlacement>,
+    cached_scroll_children: bool,
+    list_section_headers: Option<Box<[ListSectionHeader]>>,
+    page: Option<page::Regions>,
+    split: Option<Box<SplitGeometry>>,
+    swipe_delegate: Option<Box<SwipeDelegateGeometry>>,
+    switch_position: Option<f32>,
+    custom_scroll: bool,
+    modal_title: Option<Box<label::TitleLayout>>,
+    group_title: Option<Box<label::TitleLayout>>,
+}
+
+/// Immutable parent state for a child. Both a newly materialized row and
+/// a gap in a partially reused scroll projection follow this path.
+struct ChildPlacement<'a> {
+    node: &'a Node,
+    bounds: Rect,
+    clip: Rect,
+    child_clip: Rect,
+    visible: bool,
+    enabled: bool,
+    page: Option<&'a page::Regions>,
+    tree: Option<(TreeRowGeometry, bool)>,
+    swipe: Option<&'a SwipeDelegateGeometry>,
+    split: Option<&'a SplitGeometry>,
+    headers: &'a [ListSectionHeader],
+    table_cells: bool,
+    custom_scroll: bool,
+    cached_scroll_projection: bool,
+    cached_scroll_children: bool,
+    replay: Option<usize>,
+    ancestor_shapes: &'a Option<Rc<ClipChain>>,
+    projection: Option<Transform2D<LayoutSpace, LayoutSpace>>,
+}
+
 /// Geometry inherited by tab, stack and swipe page containers.
 struct PagePlacement {
     bounds: Rect,
@@ -2869,10 +2932,12 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
         } else {
             self.place_node(
                 node,
-                bounds,
-                clip,
-                parent_visible,
-                parent_enabled,
+                ParentBounds {
+                    bounds,
+                    clip,
+                    visible: parent_visible,
+                    enabled: parent_enabled,
+                },
                 row_children,
                 camera_projection,
             )
@@ -3035,10 +3100,12 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
         {
             return self.place_node(
                 node,
-                bounds,
-                clip,
-                inputs.visible,
-                inputs.enabled,
+                ParentBounds {
+                    bounds,
+                    clip,
+                    visible: inputs.visible,
+                    enabled: inputs.enabled,
+                },
                 None,
                 None,
             );
@@ -3061,10 +3128,12 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
         if !row_layout::cacheable(node) {
             return self.place_node(
                 node,
-                bounds,
-                clip,
-                inputs.visible,
-                inputs.enabled,
+                ParentBounds {
+                    bounds,
+                    clip,
+                    visible: inputs.visible,
+                    enabled: inputs.enabled,
+                },
                 None,
                 None,
             );
@@ -3158,7 +3227,17 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
             .as_ref()
             .and_then(|cache| cache.local_layout_node_count(&self.path, node, kind))
         else {
-            return self.place_node(node, bounds, clip, visible, enabled, None, None);
+            return self.place_node(
+                node,
+                ParentBounds {
+                    bounds,
+                    clip,
+                    visible,
+                    enabled,
+                },
+                None,
+                None,
+            );
         };
         let inherited = self.space.take();
         let mut local = self.place_without_ancestor_clip(
@@ -3193,7 +3272,17 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
         // A local snapshot doesn't carry viewport coordinates. Projection
         // attaches the current ancestor shapes after moving it into place.
         let ancestor_shapes = self.ancestor_shapes.take();
-        let layout = self.place_node(node, bounds, clip, visible, enabled, None, None);
+        let layout = self.place_node(
+            node,
+            ParentBounds {
+                bounds,
+                clip,
+                visible,
+                enabled,
+            },
+            None,
+            None,
+        );
         self.ancestor_shapes = ancestor_shapes;
         layout
     }
@@ -3285,13 +3374,15 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
     fn place_node(
         &mut self,
         node: &Node,
-        bounds: Rect,
-        clip: Rect,
-        parent_visible: bool,
-        parent_enabled: bool,
+        parent: ParentBounds,
         row_children: Option<grid::RowPlacements>,
         camera_projection: Option<Transform2D<LayoutSpace, LayoutSpace>>,
     ) -> LayoutNode {
+        let ParentBounds {
+            visible: parent_visible,
+            enabled: parent_enabled,
+            ..
+        } = parent;
         let resolved_list_scroll = self.resolved_list_scroll.take();
         let resolved_table = self.resolved_table.take();
         let tree_parts = match &row_children {
@@ -3305,10 +3396,6 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
         let item_layout = item.layout();
         let flickable = item_layout == ItemLayout::Scroll(ScrollContainer::Flickable);
         let popup = item_layout == ItemLayout::Overlay(OverlayLayout::Popup);
-        let modal = matches!(
-            item_layout,
-            ItemLayout::Overlay(OverlayLayout::Modal | OverlayLayout::Drawer)
-        );
         let shortcut = item_layout == ItemLayout::Deferred(DeferredLayout::Shortcut);
         let font_size = self.text.font_size(node);
         let children_enabled = parent_enabled && node.enables_children();
@@ -3318,36 +3405,8 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
             && node.is_visible()
             && (!popup || enabled && self.anchor.is_some())
             && xrack_runtime::indicator_state(node) != Some(xrack_runtime::IndicatorState::Hidden);
-        let (bounds, clip) = if shortcut {
-            (Rect::new(bounds.x, bounds.y, 0.0, 0.0), clip)
-        } else if visible
-            && popup
-            && let Some(anchor) = self.anchor
-        {
-            (
-                popup::bounds(node, anchor, self.viewport, self.text),
-                self.viewport,
-            )
-        } else if visible && modal {
-            let panel = modal::bounds(node, self.viewport, self.text);
-            let reveal = (item_layout == ItemLayout::Overlay(OverlayLayout::Drawer))
-                .then(|| {
-                    self.input?.closing_drawer_reveal(
-                        node,
-                        &self.path,
-                        self.row_key,
-                        self.viewport,
-                        panel,
-                    )
-                })
-                .flatten();
-            let panel = reveal.map_or(panel, |reveal| {
-                modal::drawer_revealed_bounds(node.drawer_edge(), panel, reveal)
-            });
-            (panel, self.viewport)
-        } else {
-            (bounds, clip)
-        };
+        let (bounds, clip) =
+            self.overlay_bounds(node, item_layout, ParentBounds { visible, ..parent });
         if matches!(item_layout, ItemLayout::Overlay(_)) {
             self.ancestor_shapes = None;
             self.space = None;
@@ -3487,6 +3546,315 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
                 },
             );
         }
+        let table_cells = node.kind == ItemKind::TableRow && row_children.is_some();
+
+        let Arrangement {
+            placements,
+            absolute_content,
+            scroll,
+            horizontal_scroll,
+            horizontal_scroll_reversed,
+            scroll_area,
+            scroll_rects,
+            cached_scroll_children,
+            list_section_headers,
+            page,
+            split,
+            swipe_delegate,
+            switch_position,
+            custom_scroll,
+            modal_title,
+            group_title,
+        } = self.arrange_children(
+            Container {
+                node,
+                item,
+                layout: item_layout,
+                bounds,
+                visible,
+                enabled,
+                font_size,
+                viewport,
+                table: table.as_deref(),
+                space: &space,
+                tree_parts,
+            },
+            row_children,
+            resolved_list_scroll,
+        );
+        let camera2d = if visible && node.kind == ItemKind::Camera2D {
+            xrack_runtime::Camera2DMapping::for_view(
+                node,
+                [bounds.width, bounds.height].map(f64::from),
+            )
+        } else {
+            None
+        };
+        let child_projection = camera2d
+            .map(|map| {
+                let origin = xrack_runtime::Point2D::new(
+                    xrack_runtime::Length(f64::from(bounds.x)),
+                    xrack_runtime::Length(f64::from(bounds.y)),
+                );
+                Transform2D::from_coefficients(
+                    map.world_to_view()
+                        .around(origin)
+                        .coefficients()
+                        .map(|value| value as f32),
+                )
+            })
+            .filter(|transform| !transform.is_identity())
+            .or(repeat_projection);
+        let child_clip = scroll_area.map_or(child_clip, |area| child_clip.intersect(area));
+        let mut placements = placements.into_iter();
+        let mut scroll_rects = scroll_rects.as_ref().map(ScrollPlacement::rects);
+        let content_enabled = children_enabled && node.group_content_enabled();
+        let count = if node.expander_collapsed() {
+            0
+        } else if absolute_content.is_some() {
+            node.children.len()
+        } else {
+            let placed = scroll_rects
+                .as_ref()
+                .map_or_else(|| placements.len(), ExactSizeIterator::len);
+            node.children.len().min(placed)
+        };
+        let cached_scroll_projection = cached_scroll_children
+            && self.row_key.is_none()
+            && self.space.is_none()
+            && page.is_none()
+            && swipe_delegate.is_none()
+            && tree_parts.is_none()
+            && list_section_headers.is_none();
+        // Project cached scroll children together. The cache only contains
+        // ordinary child layouts and leaves special children for placement.
+        let projected = if cached_scroll_projection
+            && let Some(rects) = scroll_rects.as_ref().filter(|rects| rects.len() == count)
+            && let Some(cache) = self.row_layouts.as_deref_mut()
+        {
+            let defer = cache.defer_clipped_text;
+            let inputs = row_layout::RowInputs {
+                size: Size::default(),
+                visible,
+                enabled: content_enabled,
+                layout_direction: self.layout_direction,
+            };
+            cache
+                .scroll_geometry_for_projection(&self.path, node, count)
+                .and_then(|(geometry, reuse)| {
+                    geometry.project_children(
+                        rects.clone(),
+                        child_clip,
+                        inputs,
+                        self.ancestor_shapes.as_ref(),
+                        reuse,
+                        |slot, bounds, local| {
+                            if !defer || !outside_clip(bounds, child_clip) {
+                                local.resolve_text(self.text, &node.children[slot]);
+                            }
+                        },
+                    )
+                })
+        } else {
+            None
+        };
+        let canvas_replay_child = node
+            .int("__canvas-replay-child")
+            .and_then(|slot| usize::try_from(slot).ok());
+        let canvas_replay_overflows = canvas_replay_child.is_some()
+            && canvas_viewport_bounds(node, bounds).is_some_and(|viewport| {
+                viewport.width > bounds.width || viewport.height > bounds.height
+            });
+        let parent = ChildPlacement {
+            node,
+            bounds,
+            clip,
+            child_clip,
+            visible,
+            enabled: content_enabled,
+            page: page.as_ref(),
+            tree: tree_parts,
+            swipe: swipe_delegate.as_deref(),
+            split: split.as_deref(),
+            headers: list_section_headers.as_deref().unwrap_or_default(),
+            table_cells,
+            custom_scroll,
+            cached_scroll_projection,
+            cached_scroll_children,
+            replay: canvas_replay_child,
+            ancestor_shapes: &ancestor_shapes,
+            projection: child_projection,
+        };
+        let projected = match projected {
+            Some(row_layout::ScrollProjection::Complete(children)) => Some(children),
+            Some(row_layout::ScrollProjection::Partial(missing)) => {
+                let placed: Vec<_> = missing
+                    .into_iter()
+                    .map(|(slot, bounds)| {
+                        let index = node.table_column_window.logical_index(slot);
+                        let placement = grid::Placement::plain(bounds);
+                        (
+                            slot,
+                            self.place_materialized_child(
+                                &parent,
+                                index,
+                                &node.children[slot],
+                                placement,
+                            ),
+                        )
+                    })
+                    .collect();
+                self.row_layouts
+                    .as_deref_mut()
+                    .and_then(|cache| cache.take_projected_scroll_children(&self.path, count))
+                    .map(|mut children| {
+                        for (slot, child) in placed {
+                            children[slot] = child;
+                        }
+                        children
+                    })
+            }
+            None => None,
+        };
+        let children = projected.unwrap_or_else(|| {
+            let anchor_rects = absolute_content
+                .filter(|_| node.children.iter().take(count).any(anchors::has_anchors))
+                .map(|content| anchors::children(node, content, self.text));
+            let mut children = Vec::with_capacity(count);
+            let placed = node
+                .materialized_children()
+                .take(count)
+                .enumerate()
+                .map_while(|(slot, (index, child))| {
+                    let placement = if let Some(rects) = &anchor_rects {
+                        grid::Placement::plain(rects[slot])
+                    } else if let Some(content) = absolute_content {
+                        if child_projection.is_none()
+                            && canvas_replay_child != Some(index)
+                            && self.is_absolute_leaf(child)
+                        {
+                            return Some(self.place_absolute_leaf(
+                                child,
+                                content,
+                                child_clip,
+                                content_enabled,
+                            ));
+                        }
+                        grid::Placement::plain(self.absolute_child(child, content))
+                    } else if let Some(rects) = scroll_rects.as_mut() {
+                        grid::Placement::plain(rects.next()?)
+                    } else {
+                        placements.next()?
+                    };
+                    Some(self.place_materialized_child(&parent, index, child, placement))
+                });
+            children.extend(placed);
+            children
+        });
+        let tumbler = if visible && let ItemLayout::Wheel { path } = item_layout {
+            self.place_wheel(node, bounds, clip, enabled, path)
+        } else {
+            None
+        };
+        LayoutNode {
+            bounds,
+            clip,
+            visible,
+            enabled,
+            layout_direction: self.layout_direction.unwrap_or_default(),
+            direction_override: self.layout_direction,
+            details: LayoutDetails {
+                content_bounds: scroll_area.or_else(|| {
+                    page.filter(|_| node.application_window)
+                        .map(|page| page.body)
+                }),
+                list_section_headers,
+                horizontal_scroll,
+                horizontal_scroll_reversed,
+                nested_list: node
+                    .list_row_renderer()
+                    .filter(|_| self.row_key.is_some())
+                    .map(|renderer| renderer.downgrade()),
+                elastic: overscroll::ElasticOptions::from_node(node),
+                modal_title,
+                group_title,
+                paint_order: self.child_paint_order(node, children.len(), cached_scroll_children),
+                repeat_paint_order: repeat_paint_order(node, &children),
+                child_shape,
+                viewport_handle: node.viewport_target().cloned(),
+                transform,
+                camera2d,
+                ..LayoutDetails::default()
+            }
+            .into_shared(),
+            scroll,
+            missing_list_rows: false,
+            missing_descendant_list_rows: false,
+            mouse_drag_pan: node.boolean("mouse-drag-pan-enabled", flickable),
+            middle_mouse_pan: !flickable || node.boolean("mouse-drag-pan-enabled", true),
+            pan_axes: if flickable {
+                let direction = match node.properties.get("flick-direction") {
+                    Some(xrack_runtime::Value::FlickDirection(direction)) => *direction,
+                    _ => xrack_runtime::FlickDirection::Both,
+                };
+                [Orientation::Horizontal, Orientation::Vertical]
+                    .map(|axis| node.boolean("interactive", true) && direction.allows(axis))
+            } else {
+                [true; 2]
+            },
+            pull_to_refresh: node.boolean("pull-to-refresh", false),
+            table,
+            split,
+            tab_header: None,
+            tab_close: None,
+            tumbler,
+            switch_position,
+            swipe_delegate,
+            swipe_preview: None,
+            styled_text: if visible && node.kind == ItemKind::StyledText && !self.defer_styled_text
+            {
+                styled_text_at(node, bounds, self.layout_direction, |size| {
+                    self.text.shared_styled_text_layout(node, size)
+                })
+            } else {
+                None
+            },
+            font_size,
+            overflow: overflow || canvas_replay_overflows,
+            ancestor_shapes,
+            space,
+            table_column_window: node.table_column_window.clone(),
+            child_storage: children.into(),
+        }
+    }
+
+    /// Resolve the container's own geometry before placing its children.
+    /// Virtualized scroll views may produce a lazy rect sequence instead of
+    /// a placement for every child.
+    fn arrange_children(
+        &mut self,
+        container: Container<'_>,
+        row_children: Option<grid::RowPlacements>,
+        resolved_list_scroll: Option<ScrollLayout>,
+    ) -> Arrangement {
+        let Container {
+            node,
+            item,
+            layout: item_layout,
+            bounds,
+            visible,
+            enabled,
+            font_size,
+            viewport,
+            table,
+            space,
+            tree_parts,
+        } = container;
+        let modal = matches!(
+            item_layout,
+            ItemLayout::Overlay(OverlayLayout::Modal | OverlayLayout::Drawer)
+        );
+        let pane = item_layout == ItemLayout::Pane;
         let mut scroll = None;
         let mut horizontal_scroll = None;
         let mut list_section_headers = None;
@@ -3506,7 +3874,6 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
         } else {
             (None, None)
         };
-        let table_cells = node.kind == ItemKind::TableRow && row_children.is_some();
         let content_bounds = window_safe_area(node, bounds);
         let page = (visible && (item_layout == ItemLayout::Page || node.application_window))
             .then(|| page::Regions::new(node, content_bounds, self.text));
@@ -3593,7 +3960,7 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
             node,
             bounds,
             direction: self.layout_direction.unwrap_or_default(),
-            space: &space,
+            space,
             enabled,
             input: self.input,
             path: &self.path,
@@ -3614,8 +3981,8 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
                 offset: axis.offset,
                 direction: self.layout_direction.unwrap_or_default(),
                 grid: item_layout == ItemLayout::Rows(RowLayout::Grid),
-                table: table.as_deref(),
-                space: &space,
+                table,
+                space,
             }
             .arrange(list)
         } else if item_layout == ItemLayout::Rows(RowLayout::Row) {
@@ -3742,440 +4109,315 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
                 Vec::new()
             }
         };
-        let camera2d = if visible && node.kind == ItemKind::Camera2D {
-            xrack_runtime::Camera2DMapping::for_view(
-                node,
-                [bounds.width, bounds.height].map(f64::from),
-            )
-        } else {
-            None
-        };
-        let child_projection = camera2d
-            .map(|map| {
-                let origin = xrack_runtime::Point2D::new(
-                    xrack_runtime::Length(f64::from(bounds.x)),
-                    xrack_runtime::Length(f64::from(bounds.y)),
-                );
-                Transform2D::from_coefficients(
-                    map.world_to_view()
-                        .around(origin)
-                        .coefficients()
-                        .map(|value| value as f32),
-                )
-            })
-            .filter(|transform| !transform.is_identity())
-            .or(repeat_projection);
-        let child_clip = scroll_area.map_or(child_clip, |area| child_clip.intersect(area));
-        let mut placements = placements.into_iter();
-        let mut scroll_rects = scroll_rects.as_ref().map(ScrollPlacement::rects);
-        let content_enabled = children_enabled && node.group_content_enabled();
-        let count = if node.expander_collapsed() {
-            0
-        } else if absolute_content.is_some() {
-            node.children.len()
-        } else {
-            let placed = scroll_rects
-                .as_ref()
-                .map_or_else(|| placements.len(), ExactSizeIterator::len);
-            node.children.len().min(placed)
-        };
-        let cached_scroll_projection = cached_scroll_children
-            && self.row_key.is_none()
-            && self.space.is_none()
-            && page.is_none()
-            && swipe_delegate.is_none()
-            && tree_parts.is_none()
-            && list_section_headers.is_none();
-        // Project cached scroll children together. The cache only contains
-        // ordinary child layouts and leaves special children for placement.
-        let projected = if cached_scroll_projection
-            && let Some(rects) = scroll_rects.as_ref().filter(|rects| rects.len() == count)
-            && let Some(cache) = self.row_layouts.as_deref_mut()
-        {
-            let defer = cache.defer_clipped_text;
-            let inputs = row_layout::RowInputs {
-                size: Size::default(),
-                visible,
-                enabled: content_enabled,
-                layout_direction: self.layout_direction,
-            };
-            cache
-                .scroll_geometry_for_projection(&self.path, node, count)
-                .and_then(|(geometry, reuse)| {
-                    geometry.project_children(
-                        rects.clone(),
-                        child_clip,
-                        inputs,
-                        self.ancestor_shapes.as_ref(),
-                        reuse,
-                        |slot, bounds, local| {
-                            if !defer || !outside_clip(bounds, child_clip) {
-                                local.resolve_text(self.text, &node.children[slot]);
-                            }
-                        },
-                    )
-                })
-        } else {
-            None
-        };
-        let canvas_replay_child = node
-            .int("__canvas-replay-child")
-            .and_then(|slot| usize::try_from(slot).ok());
-        let canvas_replay_overflows = canvas_replay_child.is_some()
-            && canvas_viewport_bounds(node, bounds).is_some_and(|viewport| {
-                viewport.width > bounds.width || viewport.height > bounds.height
-            });
-        let place_child = |context: &mut Self, index, child: &Node, placement: grid::Placement| {
-            context.path.push(index);
-            if cached_scroll_projection
-                && child.kind == ItemKind::StyledText
-                && child.children.is_empty()
-                && placement.clip.is_none()
-            {
-                // Rich-text leaves use the viewport clip and inherited state.
-                let layout = context.place_scroll_child(
-                    node,
-                    child,
-                    placement.bounds,
-                    child_clip,
-                    visible,
-                    content_enabled,
-                );
-                context.path.pop();
-                return layout;
-            }
-            let is_handle = child.kind == ItemKind::SplitHandle;
-            let closable = xrack_runtime::tab_is_closable(node, child);
-            let saved_canvas_clip = canvas_replay_child == Some(index);
-            let clip = if saved_canvas_clip {
-                clip
-            } else {
-                page.as_ref().map_or(child_clip, |page| {
-                    child_clip.intersect(page.band(child).unwrap_or(page.body))
-                })
-            };
-            let clip = if child.boolean("__canvas-content", false)
-                && let Some(viewport) = canvas_viewport_bounds(node, bounds)
-            {
-                clip.intersect(viewport)
-            } else {
-                clip
-            };
-            let region = swipe_delegate
-                .as_ref()
-                .map(|geometry| geometry.region(child.kind));
-            let clip = region
-                .as_ref()
-                .map_or(clip, |region| clip.intersect(region.clip));
-            let clip = view_cells::list_body_clip(
-                clip,
-                list_section_headers.as_deref().unwrap_or_default(),
-            );
-            let (clip, visible) = match tree_parts {
-                Some((tree, has_children)) if child.kind == ItemKind::TreeDisclosure => {
-                    (clip.intersect(tree.indicator), visible && has_children)
-                }
-                Some((tree, _)) => (clip.intersect(tree.content), visible),
-                None => (clip, visible),
-            };
-            // The animated fill carries a local clip. Its moving viewport
-            // intersection is applied by the renderer.
-            let clip = if child.kind == ItemKind::ProgressFill {
-                placement.bounds
-            } else {
-                clip
-            };
-            let scroll_part = Node::SCROLL_PARTS.contains(&child.kind);
-            let clip = if scroll_part {
-                clip.intersect(placement.bounds)
-            } else {
-                clip
-            };
-            let visible = visible
-                && (!scroll_part || custom_scroll.is_some())
-                && child.kind != ItemKind::ComboPopup
-                && !(child.kind == ItemKind::ComboContent && xrack_runtime::combo_editable(node));
-            let outer_shapes = (saved_canvas_clip || placement.clip.is_some())
-                .then(|| context.ancestor_shapes.clone());
-            if saved_canvas_clip {
-                // The replay layer already owns the clip recorded with its drawing.
-                context.ancestor_shapes.clone_from(&ancestor_shapes);
-            }
-            let pane = placement.clip.as_ref().map(|pane| {
-                let table_world = pane
-                    .space
-                    .as_ref()
-                    .map_or(Transform2D::IDENTITY, |space| space.world);
-                let to_parent = context
-                    .space
-                    .as_deref()
-                    .and_then(|space| space.inverse)
-                    .map_or_else(
-                        || Transform2D::from_coefficients(table_world.coefficients()),
-                        |window_to_parent| table_world.then(window_to_parent),
-                    );
-                if !to_parent.is_identity() {
-                    context.ancestor_shapes = Some(Rc::new(ClipChain {
-                        shape: RoundedClip {
-                            bounds: pane.bounds,
-                            radii: [0.0; 4],
-                        },
-                        parent: context.ancestor_shapes.clone(),
-                        space: pane.space.clone(),
-                    }));
-                }
-                (pane.bounds, to_parent)
-            });
-            let clip = pane.map_or(clip, |(bounds, to_parent)| {
-                clip.intersect(to_parent.map_rect(bounds))
-            });
-            let visible = visible
-                && region
-                    .as_ref()
-                    .is_none_or(|_| clip.width > 0.0 && clip.height > 0.0);
-            let enabled = content_enabled && region.is_none_or(|region| region.enabled);
-            let mut child = if table_cells
-                && !child.children.is_empty()
-                && context.row_layouts.is_some()
-                && context.space.is_none()
-                && child.routing_row_key().is_none()
-                && row_layout::cacheable(child)
-                && let Some(row) = context.row_key
-            {
-                let outer_anchor = context.anchor;
-                let outer_direction = context.layout_direction;
-                context.layout_direction = child.layout_direction().or(outer_direction);
-                let inputs = row_layout::RowInputs {
-                    size: Size::new(placement.bounds.width, placement.bounds.height),
-                    visible,
-                    enabled,
-                    layout_direction: context.layout_direction,
-                };
-                let slot = row_layout::Slot {
-                    row,
-                    column: Some(index),
-                };
-                let child =
-                    context.place_cached_content(child, placement.bounds, clip, inputs, slot);
-                context.anchor = outer_anchor;
-                context.layout_direction = outer_direction;
-                child
-            } else if cached_scroll_children {
-                context.place_scroll_child(node, child, placement.bounds, clip, visible, enabled)
-            } else {
-                context.place_projected(
-                    child,
-                    placement.bounds,
-                    clip,
-                    visible,
-                    enabled,
-                    placement.row_children,
-                    child_projection,
-                )
-            };
-            if child.visible && closable {
-                child.tab_close = selection::tab_close_rect(
-                    placement.bounds,
-                    context.layout_direction.unwrap_or_default(),
-                    context.text.text_scale() > 1.0,
-                );
-            }
-            if let Some(shapes) = outer_shapes {
-                context.ancestor_shapes = shapes;
-            }
-            if let Some((bounds, to_parent)) = pane
-                && (!to_parent.is_identity() || !child.local_transform().is_identity())
-            {
-                child.details_mut().table_pane = Some((bounds, to_parent));
-            }
-            if is_handle {
-                child.enabled &= split
-                    .as_ref()
-                    .and_then(|geometry| geometry.handle(index))
-                    .is_some_and(SplitHandle::adjustable);
-            }
-            context.path.pop();
-            child
-        };
-        let projected = match projected {
-            Some(row_layout::ScrollProjection::Complete(children)) => Some(children),
-            Some(row_layout::ScrollProjection::Partial(missing)) => {
-                let placed: Vec<_> = missing
-                    .into_iter()
-                    .map(|(slot, bounds)| {
-                        let index = node.table_column_window.logical_index(slot);
-                        let placement = grid::Placement::plain(bounds);
-                        (
-                            slot,
-                            place_child(self, index, &node.children[slot], placement),
-                        )
-                    })
-                    .collect();
-                self.row_layouts
-                    .as_deref_mut()
-                    .and_then(|cache| cache.take_projected_scroll_children(&self.path, count))
-                    .map(|mut children| {
-                        for (slot, child) in placed {
-                            children[slot] = child;
-                        }
-                        children
-                    })
-            }
-            None => None,
-        };
-        let children = projected.unwrap_or_else(|| {
-            let anchor_rects = absolute_content
-                .filter(|_| node.children.iter().take(count).any(anchors::has_anchors))
-                .map(|content| anchors::children(node, content, self.text));
-            let mut children = Vec::with_capacity(count);
-            let placed = node
-                .materialized_children()
-                .take(count)
-                .enumerate()
-                .map_while(|(slot, (index, child))| {
-                    let placement = if let Some(rects) = &anchor_rects {
-                        grid::Placement::plain(rects[slot])
-                    } else if let Some(content) = absolute_content {
-                        if child_projection.is_none()
-                            && canvas_replay_child != Some(index)
-                            && self.is_absolute_leaf(child)
-                        {
-                            return Some(self.place_absolute_leaf(
-                                child,
-                                content,
-                                child_clip,
-                                content_enabled,
-                            ));
-                        }
-                        grid::Placement::plain(self.absolute_child(child, content))
-                    } else if let Some(rects) = scroll_rects.as_mut() {
-                        grid::Placement::plain(rects.next()?)
-                    } else {
-                        placements.next()?
-                    };
-                    Some(place_child(self, index, child, placement))
-                });
-            children.extend(placed);
-            children
-        });
-        let tumbler = if visible && let ItemLayout::Wheel { path } = item_layout {
-            (|| {
-                let wheel = xrack_runtime::Tumbler::from_node(node);
-                let offset = self
-                    .input
-                    .map_or(0.0, |input| input.tumbler_offset(&wheel, &self.path));
-                let mut geometry = if path {
-                    TumblerGeometry::along_path(
-                        node,
-                        &wheel,
-                        bounds,
-                        offset,
-                        self.layout_direction.unwrap_or_default(),
-                    )?
-                } else {
-                    TumblerGeometry::new(
-                        &wheel,
-                        bounds,
-                        offset,
-                        tumbler::scaled_row_height(node, self.text),
-                    )
-                };
-                if let Some(renderer) = node.combo_option_renderer() {
-                    let clip = clip.intersect(bounds);
-                    for row in &mut geometry.rows {
-                        let visible = clip.intersect(row.bounds);
-                        if visible.width <= 0.0 || visible.height <= 0.0 {
-                            continue;
-                        }
-                        let mut input = wheel.option_input(
-                            row.index,
-                            row.label.clone(),
-                            f64::from(row.displacement),
-                            enabled,
-                        );
-                        input.progress = f64::from(row.progress);
-                        if let Some(content) = renderer.render(input) {
-                            let layout =
-                                self.place(&content, row.bounds, visible, true, enabled, None);
-                            row.content = Some(Box::new((content, layout)));
-                        }
-                    }
-                }
-                Some(Box::new(geometry))
-            })()
-        } else {
-            None
-        };
-        LayoutNode {
+
+        Arrangement {
+            placements,
+            absolute_content,
+            scroll,
+            horizontal_scroll,
+            horizontal_scroll_reversed,
+            scroll_area,
+            scroll_rects,
+            cached_scroll_children,
+            list_section_headers,
+            page,
+            split,
+            swipe_delegate,
+            switch_position,
+            custom_scroll: custom_scroll.is_some(),
+            modal_title,
+            group_title,
+        }
+    }
+
+    fn overlay_bounds(
+        &mut self,
+        node: &Node,
+        item_layout: ItemLayout,
+        parent: ParentBounds,
+    ) -> (Rect, Rect) {
+        let ParentBounds {
             bounds,
             clip,
             visible,
-            enabled,
-            layout_direction: self.layout_direction.unwrap_or_default(),
-            direction_override: self.layout_direction,
-            details: LayoutDetails {
-                content_bounds: scroll_area.or_else(|| {
-                    page.filter(|_| node.application_window)
-                        .map(|page| page.body)
-                }),
-                list_section_headers,
-                horizontal_scroll,
-                horizontal_scroll_reversed,
-                nested_list: node
-                    .list_row_renderer()
-                    .filter(|_| self.row_key.is_some())
-                    .map(|renderer| renderer.downgrade()),
-                elastic: overscroll::ElasticOptions::from_node(node),
-                modal_title,
-                group_title,
-                paint_order: self.child_paint_order(node, children.len(), cached_scroll_children),
-                repeat_paint_order: repeat_paint_order(node, &children),
-                child_shape,
-                viewport_handle: node.viewport_target().cloned(),
-                transform,
-                camera2d,
-                ..LayoutDetails::default()
-            }
-            .into_shared(),
-            scroll,
-            missing_list_rows: false,
-            missing_descendant_list_rows: false,
-            mouse_drag_pan: node.boolean("mouse-drag-pan-enabled", flickable),
-            middle_mouse_pan: !flickable || node.boolean("mouse-drag-pan-enabled", true),
-            pan_axes: if flickable {
-                let direction = match node.properties.get("flick-direction") {
-                    Some(xrack_runtime::Value::FlickDirection(direction)) => *direction,
-                    _ => xrack_runtime::FlickDirection::Both,
-                };
-                [Orientation::Horizontal, Orientation::Vertical]
-                    .map(|axis| node.boolean("interactive", true) && direction.allows(axis))
-            } else {
-                [true; 2]
-            },
-            pull_to_refresh: node.boolean("pull-to-refresh", false),
-            table,
-            split,
-            tab_header: None,
-            tab_close: None,
-            tumbler,
-            switch_position,
-            swipe_delegate,
-            swipe_preview: None,
-            styled_text: if visible && node.kind == ItemKind::StyledText && !self.defer_styled_text
-            {
-                styled_text_at(node, bounds, self.layout_direction, |size| {
-                    self.text.shared_styled_text_layout(node, size)
+            ..
+        } = parent;
+        let shortcut = item_layout == ItemLayout::Deferred(DeferredLayout::Shortcut);
+        let popup = item_layout == ItemLayout::Overlay(OverlayLayout::Popup);
+        let modal = matches!(
+            item_layout,
+            ItemLayout::Overlay(OverlayLayout::Modal | OverlayLayout::Drawer)
+        );
+        if shortcut {
+            (Rect::new(bounds.x, bounds.y, 0.0, 0.0), clip)
+        } else if visible
+            && popup
+            && let Some(anchor) = self.anchor
+        {
+            (
+                popup::bounds(node, anchor, self.viewport, self.text),
+                self.viewport,
+            )
+        } else if visible && modal {
+            let panel = modal::bounds(node, self.viewport, self.text);
+            let reveal = (item_layout == ItemLayout::Overlay(OverlayLayout::Drawer))
+                .then(|| {
+                    self.input?.closing_drawer_reveal(
+                        node,
+                        &self.path,
+                        self.row_key,
+                        self.viewport,
+                        panel,
+                    )
                 })
-            } else {
-                None
-            },
-            font_size,
-            overflow: overflow || canvas_replay_overflows,
-            ancestor_shapes,
-            space,
-            table_column_window: node.table_column_window.clone(),
-            child_storage: children.into(),
+                .flatten();
+            let panel = reveal.map_or(panel, |reveal| {
+                modal::drawer_revealed_bounds(node.drawer_edge(), panel, reveal)
+            });
+            (panel, self.viewport)
+        } else {
+            (bounds, clip)
         }
+    }
+
+    fn place_materialized_child(
+        &mut self,
+        parent: &ChildPlacement<'_>,
+        index: usize,
+        child: &Node,
+        placement: grid::Placement,
+    ) -> LayoutNode {
+        self.path.push(index);
+        let placed = self.place_child_at_path(parent, index, child, placement);
+        self.path.pop();
+        placed
+    }
+
+    fn place_child_at_path(
+        &mut self,
+        parent: &ChildPlacement<'_>,
+        index: usize,
+        child: &Node,
+        placement: grid::Placement,
+    ) -> LayoutNode {
+        let node = parent.node;
+        let bounds = parent.bounds;
+        let child_clip = parent.child_clip;
+        let clip = parent.clip;
+        let visible = parent.visible;
+        let content_enabled = parent.enabled;
+        let saved_canvas_clip = parent.replay == Some(index);
+        if parent.cached_scroll_projection
+            && child.kind == ItemKind::StyledText
+            && child.children.is_empty()
+            && placement.clip.is_none()
+        {
+            return self.place_scroll_child(
+                node,
+                child,
+                placement.bounds,
+                child_clip,
+                visible,
+                content_enabled,
+            );
+        }
+        let is_handle = child.kind == ItemKind::SplitHandle;
+        let closable = xrack_runtime::tab_is_closable(node, child);
+        let clip = if saved_canvas_clip {
+            clip
+        } else {
+            parent.page.map_or(child_clip, |page| {
+                child_clip.intersect(page.band(child).unwrap_or(page.body))
+            })
+        };
+        let clip = if child.boolean("__canvas-content", false)
+            && let Some(viewport) = canvas_viewport_bounds(node, bounds)
+        {
+            clip.intersect(viewport)
+        } else {
+            clip
+        };
+        let region = parent.swipe.map(|geometry| geometry.region(child.kind));
+        let clip = region
+            .as_ref()
+            .map_or(clip, |region| clip.intersect(region.clip));
+        let clip = view_cells::list_body_clip(clip, parent.headers);
+        let (clip, visible) = match parent.tree {
+            Some((tree, has_children)) if child.kind == ItemKind::TreeDisclosure => {
+                (clip.intersect(tree.indicator), visible && has_children)
+            }
+            Some((tree, _)) => (clip.intersect(tree.content), visible),
+            None => (clip, visible),
+        };
+        // The animated fill carries a local clip. Its moving viewport
+        // intersection is applied by the renderer.
+        let clip = if child.kind == ItemKind::ProgressFill {
+            placement.bounds
+        } else {
+            clip
+        };
+        let scroll_part = Node::SCROLL_PARTS.contains(&child.kind);
+        let clip = if scroll_part {
+            clip.intersect(placement.bounds)
+        } else {
+            clip
+        };
+        let visible = visible
+            && (!scroll_part || parent.custom_scroll)
+            && child.kind != ItemKind::ComboPopup
+            && !(child.kind == ItemKind::ComboContent && xrack_runtime::combo_editable(node));
+        let outer_shapes =
+            (saved_canvas_clip || placement.clip.is_some()).then(|| self.ancestor_shapes.clone());
+        if saved_canvas_clip {
+            // The replay layer already owns the clip recorded with its drawing.
+            self.ancestor_shapes.clone_from(parent.ancestor_shapes);
+        }
+        let pane = placement.clip.as_ref().map(|pane| {
+            let table_world = pane
+                .space
+                .as_ref()
+                .map_or(Transform2D::IDENTITY, |space| space.world);
+            let to_parent = self
+                .space
+                .as_deref()
+                .and_then(|space| space.inverse)
+                .map_or_else(
+                    || Transform2D::from_coefficients(table_world.coefficients()),
+                    |window_to_parent| table_world.then(window_to_parent),
+                );
+            if !to_parent.is_identity() {
+                self.ancestor_shapes = Some(Rc::new(ClipChain {
+                    shape: RoundedClip {
+                        bounds: pane.bounds,
+                        radii: [0.0; 4],
+                    },
+                    parent: self.ancestor_shapes.clone(),
+                    space: pane.space.clone(),
+                }));
+            }
+            (pane.bounds, to_parent)
+        });
+        let clip = pane.map_or(clip, |(bounds, to_parent)| {
+            clip.intersect(to_parent.map_rect(bounds))
+        });
+        let visible = visible
+            && region
+                .as_ref()
+                .is_none_or(|_| clip.width > 0.0 && clip.height > 0.0);
+        let enabled = content_enabled && region.is_none_or(|region| region.enabled);
+        let mut child = if parent.table_cells
+            && !child.children.is_empty()
+            && self.row_layouts.is_some()
+            && self.space.is_none()
+            && child.routing_row_key().is_none()
+            && row_layout::cacheable(child)
+            && let Some(row) = self.row_key
+        {
+            let outer_anchor = self.anchor;
+            let outer_direction = self.layout_direction;
+            self.layout_direction = child.layout_direction().or(outer_direction);
+            let inputs = row_layout::RowInputs {
+                size: Size::new(placement.bounds.width, placement.bounds.height),
+                visible,
+                enabled,
+                layout_direction: self.layout_direction,
+            };
+            let slot = row_layout::Slot {
+                row,
+                column: Some(index),
+            };
+            let child = self.place_cached_content(child, placement.bounds, clip, inputs, slot);
+            self.anchor = outer_anchor;
+            self.layout_direction = outer_direction;
+            child
+        } else if parent.cached_scroll_children {
+            self.place_scroll_child(node, child, placement.bounds, clip, visible, enabled)
+        } else {
+            self.place_projected(
+                child,
+                placement.bounds,
+                clip,
+                visible,
+                enabled,
+                placement.row_children,
+                parent.projection,
+            )
+        };
+        if child.visible && closable {
+            child.tab_close = selection::tab_close_rect(
+                placement.bounds,
+                self.layout_direction.unwrap_or_default(),
+                self.text.text_scale() > 1.0,
+            );
+        }
+        if let Some(shapes) = outer_shapes {
+            self.ancestor_shapes = shapes;
+        }
+        if let Some((bounds, to_parent)) = pane
+            && (!to_parent.is_identity() || !child.local_transform().is_identity())
+        {
+            child.details_mut().table_pane = Some((bounds, to_parent));
+        }
+        if is_handle {
+            child.enabled &= parent
+                .split
+                .as_ref()
+                .and_then(|geometry| geometry.handle(index))
+                .is_some_and(SplitHandle::adjustable);
+        }
+
+        child
+    }
+
+    fn place_wheel(
+        &mut self,
+        node: &Node,
+        bounds: Rect,
+        clip: Rect,
+        enabled: bool,
+        path: bool,
+    ) -> Option<Box<TumblerGeometry>> {
+        let wheel = xrack_runtime::Tumbler::from_node(node);
+        let offset = self
+            .input
+            .map_or(0.0, |input| input.tumbler_offset(&wheel, &self.path));
+        let mut geometry = if path {
+            TumblerGeometry::along_path(
+                node,
+                &wheel,
+                bounds,
+                offset,
+                self.layout_direction.unwrap_or_default(),
+            )?
+        } else {
+            TumblerGeometry::new(
+                &wheel,
+                bounds,
+                offset,
+                tumbler::scaled_row_height(node, self.text),
+            )
+        };
+        if let Some(renderer) = node.combo_option_renderer() {
+            let clip = clip.intersect(bounds);
+            for row in &mut geometry.rows {
+                let visible = clip.intersect(row.bounds);
+                if visible.width <= 0.0 || visible.height <= 0.0 {
+                    continue;
+                }
+                let mut input = wheel.option_input(
+                    row.index,
+                    row.label.clone(),
+                    f64::from(row.displacement),
+                    enabled,
+                );
+                input.progress = f64::from(row.progress);
+                if let Some(content) = renderer.render(input) {
+                    let layout = self.place(&content, row.bounds, visible, true, enabled, None);
+                    row.content = Some(Box::new((content, layout)));
+                }
+            }
+        }
+        Some(Box::new(geometry))
     }
 
     fn place_pages(
