@@ -215,14 +215,23 @@ impl<'a> ButtonContent<'a> {
     }
 }
 
-pub(super) struct Button(pub(super) Size, pub(super) super::ButtonStyle);
+impl super::ButtonStyle {
+    fn content_layout(self, content: &ButtonContent<'_>) -> ControlContentLayout {
+        let minimum = match self {
+            Self::Tool => Size::new(34.0, 34.0),
+            Self::Round => Size::new(40.0, 40.0),
+            Self::Push | Self::Dialog | Self::Delay => Size::new(64.0, 40.0),
+        };
+        ControlContentLayout::uniform(content.padding, minimum)
+    }
+}
 
-impl Item for Button {
+impl Item for super::ButtonStyle {
     fn baseline(&self, node: &Node, size: Size, text: &mut dyn super::LayoutServices) -> f32 {
         let original = Rect::new(0.0, 0.0, size.width, size.height);
         let content = ButtonContent::new(node);
         let mut area = original.inset(content.padding);
-        if let Some(part) = node.control_part("ButtonContent") {
+        if let Some(part) = node.control_part(ItemKind::ButtonContent) {
             return area.y
                 + part.children.first().map_or(0.0, |child| {
                     super::baseline(child, Size::new(area.width, area.height), text)
@@ -264,7 +273,7 @@ impl Item for Button {
 
     fn contains(&self, item: super::ItemRef<'_, '_>, point: crate::Point) -> bool {
         let bounds = item.local_rect();
-        if self.1 == super::ButtonStyle::Round {
+        if *self == Self::Round {
             crate::RoundedClip {
                 bounds,
                 radii: crate::corner_radii(item.node, bounds),
@@ -280,12 +289,14 @@ impl Item for Button {
     }
 
     fn paint(&self, _node: &xrack_runtime::Node) -> super::ItemPaint {
-        super::ItemPaint::Button(self.1)
+        super::ItemPaint::Button(*self)
     }
 
     fn arrange(&self, cx: &mut ArrangeContext<'_>) -> Option<Vec<Placement>> {
-        cx.node.control_part("ButtonContent")?;
-        let layout = ControlContentLayout::uniform(ButtonContent::new(cx.node).padding, self.0);
+        if cx.node.children.is_empty() {
+            return None;
+        }
+        let layout = self.content_layout(&ButtonContent::new(cx.node));
         let content = layout.bounds(cx.bounds, cx.direction);
         Some(cx.control_children(|child| {
             (child.kind == ItemKind::ButtonContent).then_some(ControlPartPlacement::Plain(content))
@@ -294,9 +305,9 @@ impl Item for Button {
 
     fn measure(&self, cx: &mut MeasureContext<'_>) -> crate::linear::Metrics {
         let button = ButtonContent::new(cx.node);
-        let layout = ControlContentLayout::uniform(button.padding, self.0);
+        let layout = self.content_layout(&button);
         let available = layout.available(cx.available);
-        let content = if let Some(content) = cx.node.control_part("ButtonContent") {
+        let content = if let Some(content) = cx.node.control_part(ItemKind::ButtonContent) {
             cx.layout.measure_children(content, available)
         } else {
             let label = if button.label.is_empty() {

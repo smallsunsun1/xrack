@@ -87,7 +87,10 @@ pub struct Node {
     #[inspect(label = "Type")]
     pub kind: NodeKind,
 }
-#[derive(Clone, Copy, Default, Debug, Reflect, PartialEq, Eq)]
+#[derive(
+    Clone, Copy, Default, Debug, Reflect, PartialEq, Eq, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
 pub enum Guard {
     #[default]
     #[inspect(label = "Match target")]
@@ -265,6 +268,7 @@ impl Default for MaterialGraph {
     }
 }
 mod cache;
+pub mod motion;
 pub(crate) use cache::CompiledGraphs;
 mod material;
 pub use material::{MaterialCall, SurfaceProgram};

@@ -276,7 +276,7 @@ impl ComboGeometry {
     /// Measure the replacement artwork against the same bounds used by painting and input.
     pub fn for_control(node: &Node, bounds: Rect, direction: LayoutDirection) -> Self {
         let indicator = node
-            .control_part("ComboIndicator")
+            .control_part(ItemKind::ComboIndicator)
             .map(Self::indicator_size);
         Self::with_indicator(bounds, direction, indicator)
     }
@@ -294,7 +294,7 @@ impl ComboGeometry {
         text: &mut dyn crate::item::LayoutServices,
     ) -> Size {
         let indicator = node
-            .control_part("ComboIndicator")
+            .control_part(ItemKind::ComboIndicator)
             .map(Self::indicator_size);
         let trigger = Self::trigger_width(indicator);
         let (entry_width, vertical_padding) = if xrack_runtime::combo_editable(node) {
@@ -443,7 +443,7 @@ impl ChoiceMenu<'_> {
 
 fn popup_style(node: &Node) -> Option<&Node> {
     (node.kind == ItemKind::ComboBox)
-        .then(|| node.control_part("ComboPopup"))
+        .then(|| node.control_part(ItemKind::ComboPopup))
         .flatten()
 }
 

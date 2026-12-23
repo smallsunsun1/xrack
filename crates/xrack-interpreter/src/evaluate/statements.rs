@@ -143,11 +143,19 @@ impl Instance {
             }
             Statement::For {
                 model,
+                spatial_snapshot,
                 indexed,
                 body,
             } => {
-                let flow =
-                    self.execute_loop(self.evaluate(model, args)?, *indexed, body, locals)?;
+                let items = if *spatial_snapshot
+                    && let Expression::PhysicsFunction(kind, inputs, None) = model.as_ref()
+                {
+                    let inputs = self.arguments(inputs, args)?;
+                    physics::spatial_query(*kind, &inputs, self.program(), None)?.into_items()?
+                } else {
+                    Self::model_items(self.evaluate(model, args)?)?
+                };
+                let flow = self.execute_loop(items, *indexed, body, locals)?;
                 if !matches!(flow, Flow::Next) {
                     return Ok(flow);
                 }
@@ -415,13 +423,12 @@ impl Instance {
 
     fn execute_loop<'body>(
         &self,
-        model: Value,
+        items: Box<dyn Iterator<Item = Value>>,
         indexed: bool,
         body: &'body [Statement],
         locals: &mut std::borrow::Cow<'_, [Value]>,
     ) -> Result<Flow<'body>> {
         let base = locals.len();
-        let items = Self::model_items(model)?;
         for (index, item) in items.enumerate() {
             locals.to_mut().push(item);
             if indexed {

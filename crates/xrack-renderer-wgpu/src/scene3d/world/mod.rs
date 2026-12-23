@@ -318,6 +318,9 @@ pub struct Statistics {
     pub cleared_voxel_cells: u64,
     pub cleared_voxel_tiles: u64,
     pub particle_steps: u64,
+    /// Path used for the most recent particle update.
+    pub parallel_particle_pack: bool,
+    pub linear_particle_program: bool,
     pub passes: Vec<WorldPass>,
 }
 fn finite<const N: usize>(v: [f32; N]) -> bool {

@@ -18,6 +18,7 @@ type Imported = (
     BTreeMap<String, MeshAsset3D>,
     project::Images,
     project::Sounds,
+    Vec<Arc<tempfile::TempDir>>,
 );
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Kind {
@@ -74,7 +75,12 @@ fn check(token: &SceneToken) -> io::Result<()> {
         Err(io::ErrorKind::Interrupted.into())
     }
 }
-fn scan(root: &Path, token: &SceneToken, filter: Folder) -> io::Result<Vec<PathBuf>> {
+fn scan(
+    root: &Path,
+    token: &SceneToken,
+    filter: Folder,
+    converters: &[super::ModelConverter],
+) -> io::Result<Vec<PathBuf>> {
     let mut dirs = vec![root.to_owned()];
     let mut paths = Vec::new();
     while let Some(dir) = dirs.pop() {
@@ -93,7 +99,11 @@ fn scan(root: &Path, token: &SceneToken, filter: Folder) -> io::Result<Vec<PathB
                 && path
                     .extension()
                     .and_then(|s| s.to_str())
-                    .is_some_and(|ext| filter.accept(ext))
+                    .is_some_and(|ext| {
+                        filter.accept(ext)
+                            || matches!(filter, Folder::Models | Folder::All)
+                                && converters.iter().any(|c| c.accepts(&path))
+                    })
             {
                 paths.push(path);
             }
@@ -131,6 +141,11 @@ impl Editor {
         } else {
             None
         };
+        let converters = self
+            .plugins
+            .iter()
+            .filter_map(|p| p.model_converter())
+            .collect::<Vec<_>>();
         let request = impact.clone();
         let mut pool = AssetPool::new(usize::MAX, 1);
         let scope = SceneScope::new();
@@ -155,12 +170,18 @@ impl Editor {
                         );
                         stats.done.store(i + 1, Ordering::Relaxed);
                     }
-                    return Ok((sources, models, Default::default(), Default::default()));
+                    return Ok((
+                        sources,
+                        models,
+                        Default::default(),
+                        Default::default(),
+                        vec![],
+                    ));
                 }
-                let (models, png, wav) = match kind {
+                let (mut models, png, wav) = match kind {
                     Kind::Directory(filter) => {
                         let known: BTreeSet<_> = existing.iter().map(|(_, s)| &s.file).collect();
-                        let files = scan(&paths[0].canonicalize()?, &owner, filter)?;
+                        let files = scan(&paths[0].canonicalize()?, &owner, filter, &converters)?;
                         let mut lists = (vec![], vec![], vec![]);
                         for path in files {
                             if known.contains(&path) {
@@ -191,6 +212,18 @@ impl Editor {
                     stats.done.store(done, Ordering::Relaxed);
                     Ok(())
                 };
+                let mut staging = Vec::new();
+                for path in &mut models {
+                    let mut available = converters.iter().filter(|c| c.accepts(path));
+                    if let Some(tool) = available.next() {
+                        if available.next().is_some() {
+                            return Err(invalid("Multiple importers claim this model format"));
+                        }
+                        let tmp = Arc::new(tempfile::tempdir()?);
+                        *path = tool.convert(path, tmp.path(), || check(&owner))?;
+                        staging.push(tmp);
+                    }
+                }
                 let (mut db, assets) = project::decode(&models, &existing, progress)?;
                 let (textures, images) = project::import_single(
                     &png,
@@ -216,7 +249,7 @@ impl Editor {
                     db.register(key, source.file.clone(), source.inputs.clone())?;
                 }
                 progress(total)?;
-                Ok((db, assets, images, sounds))
+                Ok((db, assets, images, sounds, staging))
             };
             decode().map_err(|e| e.to_string())
         })
@@ -250,7 +283,7 @@ impl Editor {
         };
         let impact = pending.impact.take();
         self.pending_import = None;
-        let (db, assets, images, sounds) = batch.as_ref();
+        let (db, assets, images, sounds, staging) = batch.as_ref();
         let mut sources = self.sources.clone();
         if let Some(review) = impact {
             if !review.current(&self.sources) {
@@ -324,6 +357,7 @@ impl Editor {
         }
         self.inspector.images(self.images.keys().cloned());
         self.sources = sources;
+        self.converted_sources.extend(staging.iter().cloned());
         self.levels.imported = true;
         self.inspector.assets(self.assets.keys().cloned());
         if let Some(key) = assets.keys().next() {

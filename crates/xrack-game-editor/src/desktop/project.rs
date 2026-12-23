@@ -147,6 +147,11 @@ impl Editor {
             for (index, (_, map)) in self.documents().enumerate() {
                 let registry = self.inspector.registry();
                 self.validate_plugins(map)?;
+                for plugin in &self.plugins {
+                    plugin
+                        .check_export(map)
+                        .map_err(|e| io::Error::other(format!("{} · {e}", plugin.title())))?;
+                }
                 self.inspector.validate(map)?;
                 crate::board::validate(map, &textures)?;
                 crate::play::validate_audio(map, &audio)?;
@@ -157,6 +162,9 @@ impl Editor {
                     Default::default(),
                 )?;
                 let target = output.join(self.levels.catalog.file(index)?);
+                if let Some(parent) = target.parent() {
+                    fs::create_dir_all(parent)?;
+                }
                 let bytes = if stream {
                     let packed = stream_map(map, registry, &target)?;
                     packed.to_scene()?
@@ -370,6 +378,7 @@ impl crate::GameProfile {
         if let Some(starter) = self.starter(template) {
             (starter.populate)(dir, starter.id)?;
             if starter.scene {
+                super::fingerprints::index_asset_inputs(dir)?;
                 super::check_project_with_profile(dir, 1, self.clone())?;
             }
             return fs::rename(dir, output);
@@ -389,7 +398,10 @@ impl crate::GameProfile {
             (example.populate)(dir, &mut catalog, &mut db)?;
         }
         fs::write(dir.join("scenes.json"), catalog.encode()?)?;
-        fs::write(dir.join("assets.json"), db.manifest()?)?;
+        fs::write(
+            dir.join("assets.json"),
+            super::fingerprints::manifest(dir, &db)?,
+        )?;
         super::check_project_with_profile(dir, 1, self.clone())?;
         fs::rename(dir, output)
     }
@@ -521,7 +533,6 @@ pub(super) fn save_imports(
     let folder = destination(&root.join("import"), "models")?;
     let rel = folder.strip_prefix(root).map_err(io::Error::other)?;
     let copies = plan(sources, &mut db, rel, remapped)?;
-    let bytes = db.manifest()?;
     fs::create_dir(&folder)?;
     let result = (|| {
         copy_assets(root, copies)?;
@@ -529,6 +540,7 @@ pub(super) fn save_imports(
         models(&resolved)?;
         images(&resolved)?;
         sounds(&resolved)?;
+        let bytes = super::fingerprints::manifest(root, &db)?;
         let tmp = folder.join("pending.json");
         let mut file = fs::File::create_new(&tmp)?;
         file.write_all(&bytes)?;

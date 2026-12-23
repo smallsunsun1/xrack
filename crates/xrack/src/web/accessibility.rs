@@ -134,6 +134,8 @@ impl Tree {
             "activate" if route.activate => EmbeddedAccessAction::Activate,
             "focus" if route.target.focusable => EmbeddedAccessAction::Focus,
             "edit" if route.edit => EmbeddedAccessAction::Edit(value),
+            "increase" if route.range => EmbeddedAccessAction::Range(RangeAction::Increase),
+            "decrease" if route.range => EmbeddedAccessAction::Range(RangeAction::Decrease),
             "set" if route.range => {
                 let Some(number) = value.parse::<f64>().ok().filter(|n| n.is_finite()) else {
                     return false;
@@ -278,7 +280,7 @@ impl Builder<'_> {
                             self.root.at_path(parent).and_then(group_index) == Some(index)
                         })
                     } else {
-                        node.boolean("checked", false)
+                        node.check_state() == CheckState::Checked
                     };
                     set("checked", checked.into());
                 }
@@ -307,6 +309,12 @@ impl Builder<'_> {
                     }
                 }
                 Role::ComboBox => set("value", combo_text(node).into()),
+                Role::Slider if node.kind == ItemKind::CustomItem => {
+                    let range = xrack_runtime::SliderRange::from_node(node);
+                    set("min", range.minimum().into());
+                    set("max", range.maximum().into());
+                    set("now", range.value().into());
+                }
                 Role::Slider | Role::ProgressIndicator | Role::SpinButton | Role::ScrollBar => {
                     for (key, property, default) in [
                         ("min", "minimum", 0.),

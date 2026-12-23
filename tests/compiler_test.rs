@@ -1139,6 +1139,62 @@ fn button_appearance_bindings_have_paint_effects_and_accept_visual_states() {
 }
 
 #[test]
+fn table_heading_keeps_its_title_and_rejects_interactive_or_multiple_roots() {
+    let source = r#"export component App inherits Window {
+        TableView {
+            TableColumn { title: "ID"; HorizontalLayout { Label { text: "ID"; } } }
+            for row in 3 : TableRow { Text { text <- "" + row; } }
+        }
+    }"#;
+    let compiled = compile(source, "header.xr").unwrap();
+    for invalid in [
+        source.replace("Label", "Button"),
+        source.replace("Label", "label := Label"),
+        source.replace("HorizontalLayout", "Rectangle {} HorizontalLayout"),
+    ] {
+        assert!(compile(&invalid, "header.xr").is_err(), "{invalid}");
+    }
+    assert!(
+        mlir::process(
+            &compiled
+                .mlir
+                .replace("#xr.item_kind<Label>", "#xr.item_kind<Button>")
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn control_background_is_a_unique_owner_positioned_static_part() {
+    let source = r#"export component Template inherits Window {
+        Button { ControlBackground { background: #456789; Rectangle {} } }
+    }"#;
+    let compiled = compile(source, "part.xr").unwrap();
+    for kind in ["ToolButton", "RoundButton", "DelayButton", "ComboBox"] {
+        compile(&source.replace("Button", kind), "part.xr").unwrap();
+    }
+    for invalid in [
+        source.replace("Button", "Rectangle"),
+        source.replace(
+            "ControlBackground",
+            "ControlBackground {} ControlBackground",
+        ),
+        source.replace("ControlBackground", "if true: ControlBackground"),
+        source.replace("background:", "x: 10px; background:"),
+    ] {
+        assert!(compile(&invalid, "part.xr").is_err(), "{invalid}");
+    }
+    assert!(
+        mlir::process(
+            &compiled
+                .mlir
+                .replace("#xr.item_kind<Button>", "#xr.item_kind<Rectangle>")
+        )
+        .is_err()
+    );
+}
+
+#[test]
 fn button_display_and_replaceable_content_are_verified() {
     let source = r#"
         export component App inherits Window {
@@ -6898,7 +6954,7 @@ fn combo_popup_commands_and_state_are_checked_in_source_and_mlir() {
 }
 
 #[test]
-fn combo_popup_checks_its_dimensions_and_rejects_nested_elements() {
+fn combo_popup_checks_stock_rows_and_custom_content() {
     let source = r#"
         export component App inherits Window {
             ComboBox {
@@ -6928,8 +6984,8 @@ fn combo_popup_checks_its_dimensions_and_rejects_nested_elements() {
         ),
         (
             "ComboPopup {",
-            "ComboPopup { Rectangle {} ",
-            "only one-way property bindings",
+            "ComboPopup { SearchField {} ",
+            "owns its rows and scrolling",
         ),
         (
             "row-height <- 32px",
@@ -6942,6 +6998,20 @@ fn combo_popup_checks_its_dimensions_and_rejects_nested_elements() {
             .unwrap();
         assert!(error.contains(expected), "{error}");
     }
+    let custom = source.replace(
+        "row-height <- 32px; scroll-indicator <- true;",
+        "height: 118px; SearchField {}",
+    );
+    let custom = compile(&custom, "custom_combo.xr").unwrap();
+    assert!(custom.mlir.contains("kind = #xr.item_kind<ComboPopup>"));
+    assert!(
+        mlir::process(
+            &custom
+                .mlir
+                .replace("name = \"height\"", "name = \"row-height\"")
+        )
+        .is_err()
+    );
     let invalid = compiled
         .mlir
         .replace("name = \"row-height\"", "name = \"x\"");

@@ -169,3 +169,63 @@ impl Editor {
         Ok("Actual transition located, Simulation time unchanged")
     }
 }
+
+impl Editor {
+    pub(super) fn motion_library_action(
+        &mut self,
+        ui: &Studio,
+        action: &str,
+    ) -> io::Result<&'static str> {
+        use crate::motion::library;
+        use std::{fs, io::Write, path::PathBuf};
+        if self.session.is_some() || self.peer.is_some() || self.pending_import.is_some() {
+            return Err(invalid(
+                "Stop Play and finish pending edits before changing an animation library",
+            ));
+        }
+        let actor = self.selected.ok_or_else(|| invalid("Select an actor"))?;
+        let targets = self.targets(actor);
+        let path = PathBuf::from(ui.get_motion_file());
+        match action {
+            "motion-library-export" => {
+                let key = path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .ok_or_else(|| invalid("Select a .xrmotion destination"))?;
+                let asset = library::export(self.doc.current(), actor, key.to_owned())?;
+                let mut out = tempfile::NamedTempFile::new_in(
+                    path.parent()
+                        .ok_or_else(|| invalid("Missing parent directory"))?,
+                )?;
+                out.write_all(&asset.encode()?)?;
+                out.as_file().sync_all()?;
+                out.persist_noclobber(path).map_err(|e| e.error)?;
+                Ok("Animation library exported")
+            }
+            "motion-library-import" => {
+                let meta = path.symlink_metadata()?;
+                if !meta.is_file() || meta.len() > 512 * 1024 {
+                    return Err(invalid("Expected a local .xrmotion file up to 512 KiB"));
+                }
+                let source = xrack_game::graph::motion::MotionSet::decode(&fs::read(path)?)?;
+                self.doc.transaction("Link animation library", |map| {
+                    library::apply(map, &targets, source, self.inspector.registry())?;
+                    super::workbench::motion::validate(map, &self.assets)?;
+                    self.inspector.validate(map)?;
+                    Ok::<_, io::Error>(())
+                })?;
+                Ok("Linked animation library. Matching actors refreshed")
+            }
+            "motion-library-detach" => {
+                self.doc.transaction("Detach animation library", |map| {
+                    for key in targets {
+                        library::detach(map, key)?;
+                    }
+                    Ok::<_, io::Error>(())
+                })?;
+                Ok("Animation graph is now local")
+            }
+            _ => Err(invalid("Unknown animation library command")),
+        }
+    }
+}

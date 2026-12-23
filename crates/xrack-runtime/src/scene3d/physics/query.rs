@@ -1,6 +1,9 @@
 //! Spatial queries against the same collider geometry used by the solver.
 
-use std::{cmp::Ordering, collections::BTreeMap};
+use std::{
+    cmp::Ordering,
+    collections::{BTreeMap, HashSet},
+};
 
 use rapier3d::{
     parry::{
@@ -132,7 +135,13 @@ impl ShapeSweep {
         )
     }
 
-    fn visit(&self, query: QueryPipeline<'_>, mut hit: impl FnMut((PhysicsHit3D, u32)) -> f32) {
+    // A visitor can tighten the sweep distance or stop after enough distinct
+    // bodies. Use an explicit stop so contacts at time zero still tie correctly.
+    fn visit(
+        &self,
+        query: QueryPipeline<'_>,
+        mut hit: impl FnMut((PhysicsHit3D, u32)) -> Option<f32>,
+    ) {
         let mut limit = self.ray.max_distance;
         let shape = self.volume.shape.as_ref();
         query.bvh.traverse(|node| {
@@ -168,7 +177,10 @@ impl ShapeSweep {
                     pose.transform_point(contact.witness1),
                     pose.rotation * contact.normal1,
                 ) {
-                    limit = limit.min(hit((contact, leaf)));
+                    let Some(next) = hit((contact, leaf)) else {
+                        return TraversalAction::EarlyExit;
+                    };
+                    limit = limit.min(next);
                 }
             }
             TraversalAction::Continue
@@ -208,6 +220,15 @@ impl RaySegment {
             })
     }
 
+    fn at_origin(&self, origin: Point3D) -> Option<Self> {
+        let start = vector([origin.x, origin.y, origin.z])?;
+        let ray = Ray::new(start, self.ray.dir);
+        ray.point_at(self.max_distance).is_finite().then_some(Self {
+            ray,
+            max_distance: self.max_distance,
+        })
+    }
+
     fn hit(&self, collider: &Collider, intersection: RayIntersection) -> Option<PhysicsHit3D> {
         let distance = intersection.time_of_impact;
         let point = self.ray.point_at(distance);
@@ -244,7 +265,150 @@ impl RaySegment {
     }
 }
 
+/// Scalar queries count bodies, never individual colliders. A presence test
+/// stops on the first valid hit without allocating a set.
+struct BodyCount {
+    limit: i64,
+    count: i64,
+    seen: HashSet<i64>,
+}
+
+impl BodyCount {
+    fn new(limit: i64) -> Self {
+        Self {
+            limit,
+            count: 0,
+            seen: HashSet::new(),
+        }
+    }
+
+    fn reached(&mut self, body: i64) -> bool {
+        if self.limit <= 0 {
+            return true;
+        }
+        if self.limit == 1 || self.seen.insert(body) {
+            self.count += 1;
+        }
+        self.count >= self.limit
+    }
+
+    fn collect(limit: i64, bodies: impl Iterator<Item = i64>) -> i64 {
+        let mut result = Self::new(limit);
+        for body in bodies {
+            if result.reached(body) {
+                break;
+            }
+        }
+        result.count
+    }
+}
+
 impl PhysicsWorld3D {
+    /// Cast rays against a single snapshot. Position i always maps to hit i,
+    /// including invalid rays and misses. Do not call game code under the borrow.
+    pub fn ray_cast_batch(
+        &self,
+        origins: &[Point3D],
+        direction: Vector3D,
+        distance: f64,
+        filter: PhysicsQueryFilter3D,
+        hits: &mut [PhysicsHit3D],
+    ) -> bool {
+        if origins.len() != hits.len() {
+            return false;
+        }
+        let Some(template) = RaySegment::new(Point3D::default(), direction, distance) else {
+            hits.fill(PhysicsHit3D::default());
+            return true;
+        };
+        if !origins.is_empty()
+            && self
+                .with_query(filter, |query| {
+                    for (origin, out) in origins.iter().zip(hits.iter_mut()) {
+                        *out = template
+                            .at_origin(*origin)
+                            .map(|ray| ray.nearest_hit(&query))
+                            .unwrap_or_default();
+                    }
+                })
+                .is_none()
+        {
+            hits.fill(PhysicsHit3D::default());
+        }
+        true
+    }
+
+    /// Count agents that see at least one body, or no body for a negated test.
+    #[doc(hidden)]
+    pub fn agent_ray_count(
+        &self,
+        origins: &[Point3D],
+        direction: Vector3D,
+        distance: f64,
+        filter: PhysicsQueryFilter3D,
+        empty: bool,
+    ) -> i64 {
+        let Some(template) = RaySegment::new(Point3D::default(), direction, distance) else {
+            return if empty { origins.len() as i64 } else { 0 };
+        };
+        let matched = self
+            .with_query(filter, |query| {
+                origins
+                    .iter()
+                    .filter(|&&origin| {
+                        template.at_origin(origin).is_some_and(|ray| {
+                            query
+                                .intersect_ray(ray.ray, ray.max_distance, false)
+                                .any(|(_, collider, contact)| ray.hit(collider, contact).is_some())
+                        })
+                    })
+                    .count()
+            })
+            .unwrap_or_default();
+        if empty {
+            (origins.len() - matched) as i64
+        } else {
+            matched as i64
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn agent_overlap_count(
+        &self,
+        centers: &[Point3D],
+        rotation: Vector3D,
+        shapes: PhysicsCollider3D,
+        filter: PhysicsQueryFilter3D,
+        empty: bool,
+    ) -> i64 {
+        let matched = shapes
+            .into_convex_shape()
+            .and_then(|(shape, local)| {
+                let base = scene_pose(Point3D::default(), rotation)?;
+                self.with_query(filter, |query| {
+                    centers
+                        .iter()
+                        .filter(|&&center| {
+                            let Some(start) = vector([center.x, center.y, center.z]) else {
+                                return false;
+                            };
+                            let pose = Pose::from_parts(start, base.rotation) * local;
+                            let bounds = shape.compute_aabb(&pose);
+                            bounds.mins.is_finite()
+                                && bounds.maxs.is_finite()
+                                && query.intersect_shape(pose, shape.as_ref()).next().is_some()
+                        })
+                        .count()
+                })
+            })
+            .unwrap_or_default();
+        if empty {
+            (centers.len() - matched) as i64
+        } else {
+            matched as i64
+        }
+    }
+
     /// Find the nearest collider surface. Geometry is queried at its current pose.
     pub fn ray_cast(
         &self,
@@ -391,6 +555,32 @@ impl PhysicsWorld3D {
         .unwrap_or_default()
     }
 
+    /// Count valid ray hits in the same filtered world as ray_cast_all.
+    #[doc(hidden)]
+    pub fn ray_cast_count(
+        &self,
+        origin: Point3D,
+        direction: Vector3D,
+        max_distance: f64,
+        filter: PhysicsQueryFilter3D,
+        limit: i64,
+    ) -> i64 {
+        let Some(ray) = RaySegment::new(origin, direction, max_distance) else {
+            return 0;
+        };
+        self.with_query(filter, |query| {
+            BodyCount::collect(
+                limit,
+                query
+                    .intersect_ray(ray.ray, ray.max_distance, false)
+                    .filter_map(|(_, collider, contact)| {
+                        ray.hit(collider, contact).map(|h| h.body)
+                    }),
+            )
+        })
+        .unwrap_or_default()
+    }
+
     /// Move a convex or compound volume without rotation and return its nearest contact.
     pub fn shape_cast(
         &self,
@@ -415,7 +605,7 @@ impl PhysicsWorld3D {
                 {
                     best = Some(candidate);
                 }
-                candidate.0.distance as f32
+                Some(candidate.0.distance as f32)
             });
             best.map(|(hit, _)| hit).unwrap_or_default()
         })
@@ -441,9 +631,57 @@ impl PhysicsWorld3D {
             let mut per_body = BTreeMap::new();
             sweep.visit(query, |candidate| {
                 keep_nearest_for_body(&mut per_body, candidate);
-                sweep.ray.max_distance
+                Some(sweep.ray.max_distance)
             });
             sorted_hits(per_body)
+        })
+        .unwrap_or_default()
+    }
+
+    #[doc(hidden)]
+    pub fn shape_cast_count(
+        &self,
+        center: Point3D,
+        rotation: Vector3D,
+        shapes: PhysicsCollider3D,
+        travel: (Vector3D, f64),
+        filter: PhysicsQueryFilter3D,
+        limit: i64,
+    ) -> i64 {
+        let Some(sweep) = QueryVolume::new(center, rotation, shapes)
+            .and_then(|volume| ShapeSweep::new(volume, travel.0, travel.1))
+        else {
+            return 0;
+        };
+        self.with_query(filter, |query| {
+            let mut result = BodyCount::new(limit);
+            sweep.visit(query, |(hit, _)| {
+                (!result.reached(hit.body)).then_some(sweep.ray.max_distance)
+            });
+            result.count
+        })
+        .unwrap_or_default()
+    }
+
+    #[doc(hidden)]
+    pub fn shape_overlap_count(
+        &self,
+        center: Point3D,
+        rotation: Vector3D,
+        shapes: PhysicsCollider3D,
+        filter: PhysicsQueryFilter3D,
+        limit: i64,
+    ) -> i64 {
+        let Some(volume) = QueryVolume::new(center, rotation, shapes) else {
+            return 0;
+        };
+        self.with_query(filter, |query| {
+            BodyCount::collect(
+                limit,
+                query
+                    .intersect_shape(volume.pose, volume.shape.as_ref())
+                    .map(|(_, collider)| collider.user_data as i64),
+            )
         })
         .unwrap_or_default()
     }
@@ -857,6 +1095,25 @@ mod tests {
         assert_eq!(closest.position, Point3D::new(2.5, 0.0, 0.0));
         assert_eq!(closest.normal, Vector3D::new(-1.0, 0.0, 0.0));
         let hits = world.ray_cast_all(origin, direction, 9.0, ALL, 0, true);
+        for (mask, ignore, sensors) in [
+            (ALL, 0, true),
+            (ALL, first, false),
+            (8, 0, false),
+            (0, 0, true),
+        ] {
+            let filter = PhysicsQueryFilter3D::new(mask, ignore, sensors);
+            let all = world.ray_cast_all(origin, direction, 9.0, mask, ignore, sensors);
+            for limit in [1, 2, i64::MAX] {
+                assert_eq!(
+                    world.ray_cast_count(origin, direction, 9.0, filter, limit),
+                    limit.min(all.len() as i64)
+                );
+            }
+            assert_eq!(
+                world.ray_cast(origin, direction, 9.0, mask, ignore, sensors),
+                all.first().copied().unwrap_or_default()
+            );
+        }
         assert_eq!(
             hits.iter().map(|hit| hit.body).collect::<Vec<_>>(),
             [sensor, first, tied, last]
@@ -1121,6 +1378,31 @@ mod tests {
         assert!(world.set_collision_filter(sensor, 2, 0));
         let yaw = Vector3D::new(90.0, 0.0, 0.0);
         let all = PhysicsQueryFilter3D::new(ALL, 0, true);
+        for filter in [
+            all,
+            PhysicsQueryFilter3D::new(4, 0, true),
+            PhysicsQueryFilter3D::new(ALL, sensor, true),
+            PhysicsQueryFilter3D::new(ALL, body, false),
+        ] {
+            let overlaps = world.shape_overlap(origin, yaw, probe(), filter);
+            let start = Point3D::new(0., 0., -3.);
+            let dir = Vector3D::new(0., 0., 1.);
+            let sweeps = world.shape_cast_all(start, yaw, probe(), dir, 6., filter);
+            for limit in [1, 2, i64::MAX] {
+                assert_eq!(
+                    world.shape_overlap_count(origin, yaw, probe(), filter, limit),
+                    limit.min(overlaps.len() as i64)
+                );
+                assert_eq!(
+                    world.shape_cast_count(start, yaw, probe(), (dir, 6.), filter, limit),
+                    limit.min(sweeps.len() as i64)
+                );
+            }
+            assert_eq!(
+                world.shape_cast(start, yaw, probe(), dir, 6., filter),
+                sweeps.first().copied().unwrap_or_default()
+            );
+        }
         assert!(
             world
                 .shape_overlap(origin, rotation, probe(), all)
@@ -1236,6 +1518,31 @@ mod tests {
         let body = world.add_body(origin, rotation, shapes, 0.0, 0.0, 0.0);
         assert!(body > 0);
         let hits = world.ray_cast_all(origin, direction, 6.0, ALL, 0, false);
+        let filter = PhysicsQueryFilter3D::new(ALL, 0, false);
+        let probe = || {
+            PhysicsCollider3D::prepare(&centers, |center| {
+                PhysicsShape3D::new("box", *center, size, [0.0; 3])
+            })
+        };
+        assert_eq!(
+            world.ray_cast_count(origin, direction, 6., filter, i64::MAX),
+            1
+        );
+        assert_eq!(
+            world.shape_overlap_count(origin, rotation, probe(), filter, i64::MAX),
+            1
+        );
+        assert_eq!(
+            world.shape_cast_count(
+                Point3D::new(-4., 0., 0.),
+                rotation,
+                probe(),
+                (direction, 10.),
+                filter,
+                i64::MAX
+            ),
+            1
+        );
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].distance, 0.5);
         assert_eq!(hits[0].body, body);
@@ -1243,5 +1550,51 @@ mod tests {
             world.ray_cast(origin, direction, 6.0, ALL, 0, false),
             hits[0]
         );
+    }
+
+    #[test]
+    fn batch_rays_match_each_individual_probe_and_preserve_invalid_lanes() {
+        let world = PhysicsWorld3D::new(Vector3D::default(), 0.1);
+        let direction = Vector3D::new(1., 0., 0.);
+        let body = world.add_box(
+            Point3D::new(5., 0., 0.),
+            Vector3D::new(2., 2., 2.),
+            0.,
+            0.,
+            0.,
+        );
+        let origins = [
+            Point3D::default(),
+            Point3D::new(0., 3., 0.),
+            Point3D::new(f64::NAN, 0., 0.),
+            Point3D::default(),
+        ];
+        let mut hits = [PhysicsHit3D::default(); 4];
+        for (mask, ignore) in [(ALL, 0), (ALL, body), (0, 0)] {
+            let filter = PhysicsQueryFilter3D::new(mask, ignore, false);
+            let expected = origins.map(|o| world.ray_cast(o, direction, 8., mask, ignore, false));
+            assert!(world.ray_cast_batch(&origins, direction, 8., filter, &mut hits));
+            assert_eq!(hits, expected);
+            let n = hits.iter().filter(|hit| hit.body != 0).count() as i64;
+            assert_eq!(
+                world.agent_ray_count(&origins, direction, 8., filter, false),
+                n
+            );
+            assert_eq!(
+                world.agent_ray_count(&origins, direction, 8., filter, true),
+                4 - n
+            );
+            assert!(!world.ray_cast_batch(&origins, direction, 8., filter, &mut hits[..2]));
+        }
+    }
+
+    #[test]
+    fn bounded_counts_stop_at_distinct_body_thresholds() {
+        for (limit, count, visited) in [(1, 1, 1), (2, 2, 3), (3, 3, 5), (i64::MAX, 3, 6)] {
+            let mut steps = 0;
+            let bodies = [7, 7, 8, 7, 9, 9].into_iter().inspect(|_| steps += 1);
+            assert_eq!(BodyCount::collect(limit, bodies), count);
+            assert_eq!(steps, visited);
+        }
     }
 }

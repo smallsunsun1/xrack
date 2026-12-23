@@ -100,6 +100,7 @@ def verify_vsix(package, extension, target):
             "extension/xrack-mcp.js",
             "extension/debugger.js",
             "extension/ui-test.js",
+            "extension/optimization-report.js",
             "extension/preview-sdk/Cargo.toml",
             *(f"extension/preview-sdk/crates/{crate}/src/lib.rs" for crate in RUNTIME_CRATES),
         ):

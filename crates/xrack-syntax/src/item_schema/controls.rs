@@ -35,6 +35,17 @@ builtin_item!(
 );
 
 builtin_item!(
+    CONTROL_BACKGROUND,
+    [BORDER_CORNERS, BORDER, CONTROL_PART],
+    [],
+    properties {
+        "opacity": Float => Binding,
+        "visible": Bool => Binding,
+    }
+    events {}
+);
+
+builtin_item!(
     BUTTON_CONTENT,
     [CANVAS, ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, SURFACE, ITEM, ACCESSIBILITY, BORDER_CORNERS, BORDER, CONTROL_PART],
     [],

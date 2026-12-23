@@ -1,6 +1,10 @@
 //! A fixed-rate software submix for the game host or offline delivery.
 //! Voice clocks advance even when a bus is muted or a voice is virtualized.
-use super::*;
+use serde::{Deserialize, Serialize};
+use std::{collections::BTreeMap, io};
+fn bad(message: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message)
+}
 use std::sync::Arc;
 #[derive(Clone, Copy, Debug)]
 pub struct Bus {

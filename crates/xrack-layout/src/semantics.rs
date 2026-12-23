@@ -50,10 +50,10 @@ pub fn role(node: &Node, view: Option<ItemKind>) -> Role {
         return Role::RadioButton;
     }
     match node.kind {
-        ItemKind::CustomItem => match node
-            .custom_item()
-            .map(|item| item.role(node.custom_item_data()))
-        {
+        ItemKind::CustomItem => match node.custom_role() {
+            Some(xrack_runtime::CustomItemRole::Slider(_)) => Role::Slider,
+            Some(xrack_runtime::CustomItemRole::Switch(_)) => Role::Switch,
+            Some(xrack_runtime::CustomItemRole::CheckBox(_)) => Role::CheckBox,
             Some(xrack_runtime::CustomItemRole::Button) => Role::Button,
             Some(xrack_runtime::CustomItemRole::Image) => Role::Image,
             _ => Role::Group,
@@ -123,9 +123,9 @@ pub fn role(node: &Node, view: Option<ItemKind>) -> Role {
 
 pub fn supports_click(node: &Node) -> bool {
     if node.kind == ItemKind::CustomItem {
-        return node.custom_item().is_some_and(|item| {
-            item.role(node.custom_item_data()) == xrack_runtime::CustomItemRole::Button
-        });
+        return node
+            .custom_role()
+            .is_some_and(xrack_runtime::CustomItemRole::activatable);
     }
     matches!(
         node.kind,

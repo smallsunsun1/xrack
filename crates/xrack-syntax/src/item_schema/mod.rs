@@ -487,6 +487,8 @@ macro_rules! builtin_item {
 builtin_item!(INTERNAL, [], [], properties {} events {});
 
 mod groups;
+mod parts;
+pub use parts::ControlPart;
 pub mod methods;
 mod windows;
 pub(crate) use windows::*;

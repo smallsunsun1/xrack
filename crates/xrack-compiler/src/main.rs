@@ -52,6 +52,8 @@ enum Emit {
     MlirRaw,
     /// Report source-linked paint, binding and row cache decisions as JSON.
     UpdatePlan,
+    /// Report MLIR passes, operation counts and changed source locations as JSON.
+    OptimizationReport,
     /// Print the syntax tree for this file.
     Ast,
     /// Print the resolved and typed frontend representation.
@@ -97,6 +99,10 @@ struct Args {
     /// Output format.
     #[arg(long, value_enum, default_value_t)]
     emit: Emit,
+
+    /// Read the unsaved source and imported buffers as preview JSON from stdin.
+    #[arg(long, requires = "emit", conflicts_with = "check")]
+    editor_buffers: bool,
 
     #[command(flatten)]
     bake: bake_cli::Arguments,
@@ -341,7 +347,13 @@ fn run(args: Args) -> Result<(), CompilerError> {
         })?;
         return bake_cli::replay(std::path::Path::new(&args.input), &args.bake, output);
     }
-    if matches!(args.emit, Emit::Preview | Emit::LiveModule) && !args.check {
+    if args.editor_buffers && !matches!(args.emit, Emit::OptimizationReport) {
+        return Err(CompilerError::Codegen(
+            "--editor-buffers requires --emit optimization-report".into(),
+        ));
+    }
+    if (matches!(args.emit, Emit::Preview | Emit::LiveModule) || args.editor_buffers) && !args.check
+    {
         let input: serde_json::Value = serde_json::from_reader(io::stdin().lock())?;
         let text = input["text"].as_str().ok_or_else(|| CompilerError::Io {
             path: args.input.clone().into(),
@@ -353,6 +365,11 @@ fn run(args: Args) -> Result<(), CompilerError> {
             .map(serde_json::from_value)
             .transpose()?
             .unwrap_or_default();
+        if args.editor_buffers {
+            let report =
+                xrack_compiler::optimization_report_for_buffers(text, &args.input, buffers)?;
+            return write_output(args.output, serde_json::to_string(&report)?);
+        }
         if matches!(args.emit, Emit::LiveModule) {
             let module = xrack_compiler::prepare_preview(text, &args.input, buffers)?;
             return write_output(
@@ -479,6 +496,9 @@ fn run(args: Args) -> Result<(), CompilerError> {
         Emit::UpdatePlan => {
             serde_json::to_string_pretty(&xrack_compiler::lower(&doc, &args.input)?.update_plan())?
         }
+        Emit::OptimizationReport => serde_json::to_string_pretty(
+            &xrack_compiler::optimization_report(&doc, &args.input, assets, &Default::default())?,
+        )?,
         Emit::MlirRaw => mlir::lower(&doc, &args.input).map_err(diagnostic)?,
         Emit::Mlir => match args.output.as_deref() {
             Some(output) => export_mlir_to(&doc, &args.input, assets, output)?,

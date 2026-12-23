@@ -66,12 +66,17 @@ pub(super) fn validate_table(kind: &str, members: &[Member], span: Span) -> Resu
         match element.ty.as_str() {
             "EmptyState" | "SelectionStartHandle" | "SelectionEndHandle" => {}
             "TableColumn" if element.repeat.is_none() && element.condition.is_none() => {
+                // Header artwork is a single visual root. The table keeps
+                // ownership of selection, sorting and resize gestures.
+                validate_visual_template("TableColumn", &element.members)?;
                 if element
                     .members
                     .iter()
-                    .any(|member| !matches!(member, Member::Binding(_)))
+                    .filter(|member| matches!(member, Member::Element(_)))
+                    .count()
+                    > 1
                 {
-                    return fail(element.span, "TableColumn only supports property bindings");
+                    return fail(element.span, "TableColumn accepts one visual header root");
                 }
                 if !standard && element.members.iter().any(|member| {
                     matches!(member, Member::Binding(binding) if binding.name == "field")

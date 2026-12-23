@@ -12,21 +12,23 @@ publish = false
 desktop = ["dep:xrack-build", "dep:xrack-painter", "dep:tokio"]
 
 [dependencies]
+xrack-ecs.workspace = true
+xrack-game.workspace = true
+xrack-runtime.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 xrack = { path = "../xrack", features = ["game"] }
 xrack-assets.workspace = true
 xrack-compiler = { path = "../xrack-compiler" }
-xrack-ecs.workspace = true
-xrack-game.workspace = true
 xrack-media = { path = "../xrack-media", features = ["ffmpeg"] }
 xrack-interpreter.workspace = true
 xrack-painter = { workspace = true, optional = true }
 xrack-parser.workspace = true
 xrack-renderer-wgpu.workspace = true
 xrack-resources.workspace = true
-xrack-runtime.workspace = true
 xrack-scene-import.workspace = true
-serde.workspace = true
-serde_json.workspace = true
 tempfile = "=3.27.0"
 tokio = { workspace = true, features = ["rt", "time", "sync"], optional = true }
 wgpu.workspace = true

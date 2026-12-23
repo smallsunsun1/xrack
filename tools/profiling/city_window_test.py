@@ -19,6 +19,14 @@ from city_window import (
 
 
 class WindowClock(unittest.TestCase):
+    def test_quantized_frame_intervals_do_not_split_late_runs_incorrectly(self) -> None:
+        sample = intervals([0, 16667, 33667, 51667, 67667, 87667])
+        self.assertEqual(sample["longest_miss_run"], 2)
+        self.assertEqual(sample["first_miss_offset_of_longest_run"], 2)
+        self.assertIsNone(
+            intervals([0, 16667, 33333])["first_miss_offset_of_longest_run"]
+        )
+
     def test_overlapping_passes_use_submission_order_and_preserve_missing_samples(
         self,
     ) -> None:

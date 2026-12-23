@@ -18,9 +18,38 @@ pub enum PropertyControl {
     Meter { min: i32, max: i32 },
     Text,
 }
+#[derive(Clone, Copy)]
+struct FieldWidget<'a> {
+    component: &'a str,
+    path: &'a str,
+    title: &'a str,
+    control: PropertyControl,
+}
+fn widgets(plugin: &dyn EditorPlugin) -> impl Iterator<Item = FieldWidget<'_>> {
+    use crate::plugin_api::Widget;
+    plugin
+        .property_editors()
+        .iter()
+        .map(|p| FieldWidget {
+            component: p.component,
+            path: p.path,
+            title: p.title,
+            control: p.control,
+        })
+        .chain(plugin.external_inspectors().iter().map(|p| FieldWidget {
+            component: &p.component,
+            path: &p.path,
+            title: &p.title,
+            control: match p.widget {
+                Widget::Slider { min, max, step } => PropertyControl::Slider { min, max, step },
+                Widget::Meter { min, max } => PropertyControl::Meter { min, max },
+                Widget::Text => PropertyControl::Text,
+            },
+        }))
+}
 pub(super) fn validate(plugins: &[Box<dyn EditorPlugin>], reg: &Registry) -> io::Result<()> {
     let mut seen = BTreeSet::new();
-    for e in plugins.iter().flat_map(|p| p.property_editors()) {
+    for e in plugins.iter().flat_map(|p| widgets(p.as_ref())) {
         let field = reg
             .properties(e.component)
             .and_then(|ps| ps.iter().find(|p| p.name == e.path))
@@ -129,7 +158,7 @@ impl Editor {
                     let custom = self
                         .plugins
                         .iter()
-                        .flat_map(|p| p.property_editors())
+                        .flat_map(|p| widgets(p.as_ref()))
                         .find(|e| e.component == name && e.path == path);
                     let caption = custom.map_or(prop.label, |e| e.title);
                     let identity = format!("{name}.{path}");
@@ -396,7 +425,7 @@ impl Editor {
             && let Some(custom) = self
                 .plugins
                 .iter()
-                .flat_map(|p| p.property_editors())
+                .flat_map(|p| widgets(p.as_ref()))
                 .find(|c| c.component == name && c.path == path)
         {
             match custom.control {

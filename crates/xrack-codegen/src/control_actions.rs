@@ -142,6 +142,12 @@ impl<'a> Generator<'a> {
                     },
                 });
             }
+            ItemKind::ComboPopup if scene_children(element).next().is_some() => {
+                out.extend(quote! {
+                    [#(#path),*] => action == ::xrack_runtime::ControlAction::Popup(false)
+                        && node.dismiss_combo_surface(input),
+                });
+            }
             ItemKind::PopupWindow => {
                 let method = popup_method(element_key(element)?);
                 out.extend(quote! {

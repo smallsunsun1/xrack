@@ -3,6 +3,7 @@ use super::*;
 pub(super) fn physics_function(
     kind: xrack_syntax::builtins::PhysicsFunction,
     inputs: &[Value],
+    count_limit: Option<i64>,
     program: &Program,
     lifetime: &ComponentLifetime,
 ) -> Result<Value> {
@@ -98,9 +99,11 @@ pub(super) fn physics_function(
                 Value::String(group),
             ],
         ) => world.body_by_id_in_group(id, group).into(),
+        (RayCastAll | ShapeCastAll | ShapeOverlap, _) => {
+            spatial_query(kind, inputs, program, count_limit)?.into_value()
+        }
         (
-            kind @ (AddBody | AddKinematicBody | AddTrigger | ShapeCast | ShapeCastAll
-            | ShapeOverlap),
+            kind @ (AddBody | AddKinematicBody | AddTrigger | ShapeCast),
             [
                 Value::PhysicsWorld3D(world),
                 Value::Point3D(center),
@@ -129,7 +132,7 @@ pub(super) fn physics_function(
                     .into(),
                 (AddTrigger, []) => world.add_trigger(*center, *rotation, shapes).into(),
                 (
-                    ShapeCast | ShapeCastAll,
+                    ShapeCast,
                     [
                         Value::Vector3D(direction),
                         Value::Float(distance),
@@ -137,30 +140,16 @@ pub(super) fn physics_function(
                         Value::Int(ignore),
                         Value::Bool(sensors),
                     ],
-                ) => {
-                    let filter = xrack_runtime::PhysicsQueryFilter3D::new(*mask, *ignore, *sensors);
-                    if kind == ShapeCast {
-                        world
-                            .shape_cast(*center, *rotation, shapes, *direction, *distance, filter)
-                            .into()
-                    } else {
-                        Value::PhysicsHit3DList(
-                            world
-                                .shape_cast_all(
-                                    *center, *rotation, shapes, *direction, *distance, filter,
-                                )
-                                .into(),
-                        )
-                    }
-                }
-                (ShapeOverlap, [Value::Int(mask), Value::Int(ignore), Value::Bool(sensors)]) => {
-                    let filter = xrack_runtime::PhysicsQueryFilter3D::new(*mask, *ignore, *sensors);
-                    Value::IntModel(
-                        world
-                            .shape_overlap(*center, *rotation, shapes, filter)
-                            .into(),
+                ) => world
+                    .shape_cast(
+                        *center,
+                        *rotation,
+                        shapes,
+                        *direction,
+                        *distance,
+                        xrack_runtime::PhysicsQueryFilter3D::new(*mask, *ignore, *sensors),
                     )
-                }
+                    .into(),
                 _ => return Err(evaluation("invalid compound physics argument count")),
             }
         }
@@ -1115,7 +1104,7 @@ pub(super) fn physics_function(
             world.set_force_fields(fields).into()
         }
         (
-            RayCast | RayCastAll,
+            RayCast,
             [
                 Value::PhysicsWorld3D(world),
                 Value::Point3D(origin),
@@ -1125,23 +1114,107 @@ pub(super) fn physics_function(
                 Value::Int(ignore),
                 Value::Bool(sensors),
             ],
-        ) => {
-            if kind == RayCast {
-                world
-                    .ray_cast(*origin, *direction, *distance, *mask, *ignore, *sensors)
-                    .into()
-            } else {
-                Value::PhysicsHit3DList(
-                    world
-                        .ray_cast_all(*origin, *direction, *distance, *mask, *ignore, *sensors)
-                        .into(),
-                )
-            }
-        }
+        ) => world
+            .ray_cast(*origin, *direction, *distance, *mask, *ignore, *sensors)
+            .into(),
         (CharacterHits, [Value::PhysicsWorld3D(world), Value::Int(body)]) => {
             Value::PhysicsContact3DList(world.character_hits(*body).into())
         }
         _ => return Err(evaluation("invalid physics function arguments")),
     };
     Ok(value)
+}
+
+/// The query finishes and releases the physics world before an iteration
+/// starts. Only an escaping list needs a reactive model.
+pub(super) enum SpatialResult {
+    Count(i64),
+    Bodies(Vec<i64>),
+    Hits(Vec<xrack_runtime::PhysicsHit3D>),
+}
+
+impl SpatialResult {
+    fn into_value(self) -> Value {
+        match self {
+            Self::Count(n) => Value::Int(n),
+            Self::Bodies(rows) => Value::IntModel(rows.into()),
+            Self::Hits(rows) => Value::PhysicsHit3DList(rows.into()),
+        }
+    }
+
+    pub(super) fn into_items(self) -> Result<Box<dyn Iterator<Item = Value>>> {
+        match self {
+            Self::Bodies(rows) => Ok(Box::new(rows.into_iter().map(Value::Int))),
+            Self::Hits(rows) => Ok(Box::new(rows.into_iter().map(Value::PhysicsHit3D))),
+            Self::Count(_) => Err(evaluation("a count cannot be used as a spatial snapshot")),
+        }
+    }
+}
+
+pub(super) fn spatial_query(
+    kind: xrack_syntax::builtins::PhysicsFunction,
+    inputs: &[Value],
+    program: &Program,
+    limit: Option<i64>,
+) -> Result<SpatialResult> {
+    use SpatialResult::*;
+    use xrack_syntax::builtins::PhysicsFunction::*;
+    let [
+        Value::PhysicsWorld3D(world),
+        Value::Point3D(center),
+        args @ ..,
+        Value::Int(mask),
+        Value::Int(ignore),
+        Value::Bool(sensors),
+    ] = inputs
+    else {
+        return Err(evaluation("invalid spatial query arguments"));
+    };
+    let filter = xrack_runtime::PhysicsQueryFilter3D::new(*mask, *ignore, *sensors);
+    let collider = |shapes: &xrack_runtime::RecordList| {
+        xrack_runtime::PhysicsCollider3D::from_records_with_meshes(shapes, |key| {
+            program.scene_assets.meshes.get(key).cloned()
+        })
+    };
+    Ok(match (kind, args) {
+        (RayCastAll, [Value::Vector3D(direction), Value::Float(distance)]) => match limit {
+            Some(n) => Count(world.ray_cast_count(*center, *direction, *distance, filter, n)),
+            None => {
+                Hits(world.ray_cast_all(*center, *direction, *distance, *mask, *ignore, *sensors))
+            }
+        },
+        (
+            ShapeCastAll,
+            [
+                Value::Vector3D(rotation),
+                Value::RecordList(shapes),
+                Value::Vector3D(direction),
+                Value::Float(distance),
+            ],
+        ) => match limit {
+            Some(n) => Count(world.shape_cast_count(
+                *center,
+                *rotation,
+                collider(shapes),
+                (*direction, *distance),
+                filter,
+                n,
+            )),
+            None => Hits(world.shape_cast_all(
+                *center,
+                *rotation,
+                collider(shapes),
+                *direction,
+                *distance,
+                filter,
+            )),
+        },
+        (ShapeOverlap, [Value::Vector3D(rotation), Value::RecordList(shapes)]) => match limit {
+            Some(n) => {
+                Count(world.shape_overlap_count(*center, *rotation, collider(shapes), filter, n))
+            }
+            None => Bodies(world.shape_overlap(*center, *rotation, collider(shapes), filter)),
+        },
+        _ => return Err(evaluation("invalid spatial query shape or direction")),
+    })
 }

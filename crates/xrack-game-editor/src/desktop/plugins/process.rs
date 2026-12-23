@@ -14,6 +14,8 @@ use std::{
 pub struct ProcessPlugin {
     exe: PathBuf,
     name: String,
+    extension: Option<crate::plugin_api::Extension>,
+    importer: Option<super::super::ModelConverter>,
 }
 impl ProcessPlugin {
     pub fn new(path: &Path) -> io::Result<Self> {
@@ -26,18 +28,55 @@ impl ProcessPlugin {
             .and_then(|n| n.to_str())
             .ok_or_else(|| invalid("Invalid plugin name"))?
             .to_owned();
-        Ok(Self { exe, name })
+        Ok(Self {
+            exe,
+            name,
+            extension: None,
+            importer: None,
+        })
+    }
+    /// Resolve capabilities only on an explicitly authorized process.
+    pub fn extension(path: &Path) -> io::Result<Self> {
+        let mut tool = Self::new(path)?;
+        let info: crate::plugin_api::Extension = tool.exchange(Some("--xrack-describe"), &[])?;
+        if info.version != VERSION
+            || info.title.trim().is_empty()
+            || info.title.len() > 128
+            || info.inspectors.len() > 64
+            || info
+                .inspectors
+                .iter()
+                .any(|i| i.title.len() > 128 || i.component.len() > 96 || i.path.len() > 128)
+        {
+            return Err(invalid("Incompatible or oversized editor extension"));
+        }
+        if !info.imports.is_empty() {
+            tool.importer = Some(super::super::ModelConverter::external(
+                &tool.exe,
+                info.imports.clone(),
+            )?);
+        }
+        tool.name.clone_from(&info.title);
+        tool.extension = Some(info);
+        Ok(tool)
     }
     fn run_process(&self, request: &Request) -> io::Result<Reply> {
-        let bytes = serde_json::to_vec(request)?;
+        self.exchange(None, &serde_json::to_vec(request)?)
+    }
+    fn exchange<T: serde::de::DeserializeOwned>(
+        &self,
+        flag: Option<&str>,
+        bytes: &[u8],
+    ) -> io::Result<T> {
         if bytes.len() as u64 > MAX_BYTES {
             return Err(invalid("Plugin request exceeds budget"));
         }
         let mut input = tempfile::tempfile()?;
-        input.write_all(&bytes)?;
+        input.write_all(bytes)?;
         input.rewind()?;
         let mut output = tempfile::tempfile()?;
         let mut child = Command::new(&self.exe)
+            .args(flag)
             .stdin(input)
             .stdout(output.try_clone()?)
             .stderr(Stdio::null())
@@ -288,6 +327,44 @@ fn component_allowed(name: &str) -> bool {
         && !name.starts_with("studio.")
 }
 impl EditorPlugin for ProcessPlugin {
+    fn model_converter(&self) -> Option<super::super::ModelConverter> {
+        self.importer.clone()
+    }
+    fn external_inspectors(&self) -> &[crate::plugin_api::Inspector] {
+        self.extension
+            .as_ref()
+            .map_or(&[], |d| d.inspectors.as_slice())
+    }
+    fn check_export(&self, map: &WorldMap) -> io::Result<()> {
+        if !self.extension.as_ref().is_some_and(|d| d.check_export) {
+            return Ok(());
+        }
+        let mut summary = crate::plugin_api::ExportSummary {
+            version: VERSION,
+            objects: map.objects.len(),
+            kinds: Default::default(),
+            components: Default::default(),
+        };
+        for object in &map.objects {
+            *summary.kinds.entry(object.kind.clone()).or_default() += 1;
+            if let Some(data) = map.scene.components(object.id) {
+                for name in data.keys().filter(|name| component_allowed(name)) {
+                    *summary.components.entry(name.clone()).or_default() += 1;
+                }
+            }
+        }
+        let reply: crate::plugin_api::ExportDecision =
+            self.exchange(Some("--xrack-check-export"), &serde_json::to_vec(&summary)?)?;
+        if reply.version != VERSION {
+            return Err(invalid("Incompatible export response"));
+        }
+        if let Some(message) = reply.error {
+            return Err(io::Error::other(
+                message.chars().take(1024).collect::<String>(),
+            ));
+        }
+        Ok(())
+    }
     fn title(&self) -> &str {
         &self.name
     }

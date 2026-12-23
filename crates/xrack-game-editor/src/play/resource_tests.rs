@@ -1138,3 +1138,150 @@ fn changing_the_scene_during_a_contact_rebinds_members_and_delivers_a_pending_ex
     }
     Ok(())
 }
+
+#[test]
+fn xr_spawner_creates_a_complete_tree_and_recycles_after_restore()
+-> Result<(), Box<dyn std::error::Error>> {
+    use xrack_ecs::Inspection;
+    let profile = GameProfile::new()?;
+    let mut map = WorldMap::new([36, 24], [100, 100])?;
+    let root = map.place("gate", [500, 300])?;
+    let sensor = map.place("sensor", [525, 300])?;
+    let lamp = map.place("lamp", [535, 300])?;
+    map.reparent(sensor, Some(root))?;
+    map.reparent(lamp, Some(sensor))?;
+    let owner = map.place("switch", [100, 100])?;
+    let source = logic::ActorSource {
+        source: r#"export component ActorLogic inherits Object {
+            callback spawn-tree(x:int,y:int);
+            callback recycle-tree();
+            public function tick(frame:int,hp:int) {
+                if frame == 1 {root.spawn-tree(1000,500);}
+                if frame == 3 {root.recycle-tree();}
+            }
+        }"#
+        .into(),
+        ..Default::default()
+    };
+    let spawner = TreeSpawner::new(root);
+    map.set_components(
+        owner,
+        [
+            (
+                "TreeSpawner".to_owned(),
+                Inspection::collect(&spawner).stored,
+            ),
+            (logic::NAME.to_owned(), Inspection::collect(&source).stored),
+        ]
+        .into(),
+    )?;
+    let mut session = profile.start(&map, Default::default())?;
+    session.step()?;
+    let copy = session.spawned_tree(owner).unwrap();
+    let keys = session.scene.subtree_ids(copy)?;
+    assert_eq!(keys.len(), 3);
+    assert_eq!(session.prototype(keys[1]), Some(sensor));
+    assert_eq!(session.prototype(keys[2]), Some(lamp));
+    assert!(session.retire(keys[1]).is_err());
+    let mut restored = session.fork(&map)?;
+    for play in [&mut session, &mut restored] {
+        assert_eq!(play.spawned_tree(owner), Some(copy));
+        play.step()?;
+        play.step()?;
+        assert_eq!(play.spawned_tree(owner), None);
+        assert!(keys.iter().all(|&id| play.entity(id).is_none()));
+        assert_eq!(play.scene.subtree_ids(root)?, [root, sensor, lamp]);
+    }
+    Ok(())
+}
+
+#[test]
+fn portable_actor_contract_checks_capabilities_inside_read_only_source() {
+    use crate::logic::script::Script;
+    let source = |s: &str| {
+        format!(
+            "export component ActorLogic inherits Object {{public function tick(frame:int,hp:int){{{s}}}}}"
+        )
+    };
+    assert!(Script::parse(&source("for i in [1,2] { root.undeclared(); }")).is_err());
+    assert!(
+        Script::parse(&source(
+            "let a = [1,2]; for x in a {for y in a { let z=x+y; }}"
+        ))
+        .is_ok()
+    );
+    let hostile = format!(
+        "let a=[{}1]; for x in a {{ for y in a {{ let k=x+y; }} }}",
+        "1,".repeat(120)
+    );
+    assert!(Script::parse(&source(&hostile)).is_err());
+    assert!(Script::parse(&source("let v = root.read-int(\"Object\",\"value\");")).is_err());
+    assert!(Script::parse(&source("let v = @image-url(\"image.png\");")).is_err());
+    assert!(Script::parse(&source("").replace("frame:int", "frame:bool")).is_err());
+}
+
+#[test]
+fn pending_ready_is_durable_exactly_once_after_tree_checkout()
+-> Result<(), Box<dyn std::error::Error>> {
+    use xrack_ecs::Inspection;
+    let profile = GameProfile::new()?;
+    let mut map = WorldMap::new([36, 24], [100, 100])?;
+    let door = map.place("door", [400, 520])?;
+    let lamp = map.place("lamp", [410, 520])?;
+    map.reparent(lamp, Some(door))?;
+    let script = logic::ActorSource {
+        source: r#"export component ActorLogic inherits Object {
+        callback turn-by(degrees:int)->int;
+        public function tick(frame:int,hp:int) {}
+        signal ready(id:int);
+        on root.ready(id) => {let angle=root.turn-by(11);}
+    }"#
+        .into(),
+        ..Default::default()
+    };
+    for key in [door, lamp] {
+        map.set_components(
+            key,
+            [
+                (
+                    "Appearance".to_owned(),
+                    Inspection::collect(&Appearance::default()).stored,
+                ),
+                ("XRack".to_owned(), Inspection::collect(&script).stored),
+            ]
+            .into(),
+        )?;
+    }
+    let mut s = profile.start(&map, Default::default())?;
+    let instance = s.spawn_tree_at(door, [1500, 600])?;
+    let keys = s.scene.subtree_ids(instance)?;
+    let mut save = s.checkpoint(&map)?;
+    assert_eq!(save.pending_activation(), keys.as_slice());
+    assert!(
+        save.set_pending_activation(vec![instance, instance])
+            .is_err()
+    );
+    assert!(save.set_pending_activation(vec![u32::MAX]).is_err());
+    let save = SceneSave::decode(&save.encode()?)?;
+    let mut restored = profile.restore(&map, &save, Default::default())?;
+    for session in [&mut s, &mut restored] {
+        session.step()?;
+        assert!(session.checkpoint(&map)?.pending_activation().is_empty());
+        session.step()?;
+        for &key in &keys {
+            let e = session.entity(key).unwrap();
+            assert_eq!(
+                session.runtime.app.world.get::<Appearance>(e).unwrap().yaw,
+                11
+            );
+        }
+        let transient = session.spawn_tree_at(door, [2000, 700])?;
+        session.retire(transient)?;
+        assert!(session.checkpoint(&map)?.pending_activation().is_empty());
+    }
+    assert_eq!(
+        restored.checkpoint(&map)?.state_digest()?,
+        s.checkpoint(&map)?.state_digest()?
+    );
+    Ok(())
+}

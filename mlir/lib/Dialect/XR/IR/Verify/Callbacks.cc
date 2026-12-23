@@ -68,6 +68,13 @@ LogicalResult IfOp::verify() {
 LogicalResult ForOp::verify() {
   if (getItem().empty() || getItem() == getIndex())
     return emitOpError("requires a named item and a distinct optional index");
+  if (auto attr = (*this)->getAttr("xr.spatial_snapshot")) {
+    auto marker = dyn_cast<StringAttr>(attr);
+    auto query = getModel().getDefiningOp<PhysicsFunctionOp>();
+    if (!marker || marker.getValue() != "true" || !query ||
+        query->hasAttr("xr.count_limit") || !isSpatialListQuery(query.getValue()))
+      return emitOpError("xr.spatial_snapshot requires a direct spatial list query");
+  }
   return verifyStatementBlock(getBody(), false);
 }
 

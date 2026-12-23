@@ -7,6 +7,23 @@ use std::path::PathBuf;
 
 #[derive(clap::Subcommand)]
 enum Task {
+    /// Serve only fields selected in NetworkSync, on a local preview socket.
+    ServeState {
+        #[arg(long)]
+        project: PathBuf,
+        #[arg(long, default_value = "127.0.0.1:0")]
+        address: std::net::SocketAddr,
+        /// Stop after this many steps. Zero runs until the host exits.
+        #[arg(long, default_value_t = 0)]
+        ticks: u64,
+    },
+    /// Join a local state preview and print its current field projection.
+    ReadState {
+        #[arg(long)]
+        address: std::net::SocketAddr,
+        #[arg(long, default_value_t = 1)]
+        frames: u32,
+    },
     /// Record XRack interpreter stops, watches and signal results to JSONL.
     DebugActor {
         #[arg(long)]
@@ -73,10 +90,41 @@ enum Task {
         #[arg(long)]
         apply: bool,
     },
+    /// Convert a model with a trusted Blender or editor extension and install a GLB.
+    ImportModel {
+        #[arg(long)]
+        project: PathBuf,
+        #[arg(long)]
+        source: PathBuf,
+        #[arg(long)]
+        key: String,
+        #[arg(
+            long,
+            required_unless_present = "extension",
+            conflicts_with = "extension"
+        )]
+        blender: Option<PathBuf>,
+        #[arg(long, required_unless_present = "blender")]
+        extension: Option<PathBuf>,
+        #[arg(long)]
+        replace: bool,
+    },
+    /// Inspect or atomically change the order, entry and paths of stable scene IDs.
+    SceneFiles {
+        #[arg(long)]
+        project: PathBuf,
+        #[arg(long)]
+        plan: Option<PathBuf>,
+        #[arg(long, requires = "plan")]
+        apply: bool,
+    },
     /// Inspect source dependencies or validate a batch of input moves.
     AssetPaths {
         #[arg(long)]
         project: PathBuf,
+        /// Refresh content identities after an intentional asset edit.
+        #[arg(long, conflicts_with = "plan")]
+        index: bool,
         /// JSON array of project-relative from/to paths. Set relink to true
         /// for a file that already moved outside Studio.
         #[arg(long)]
@@ -203,7 +251,10 @@ enum Task {
         /// Reuse a JSON file containing release settings and input budgets.
         #[arg(long)]
         preset: Option<PathBuf>,
-        /// Choose content, mobile-project, mobile-bundle or a local desktop player.
+        /// Trusted XRack checkout for compiling a static WebAssembly release.
+        #[arg(long)]
+        web_sdk: Option<PathBuf>,
+        /// Choose content, web, mobile-project, mobile-bundle or a local desktop player.
         #[arg(long)]
         target: Option<String>,
         /// Simulation steps per level. Connected games also return a rendered frame.
@@ -363,6 +414,12 @@ struct Options {
     /// Explicitly trusted, separately built editor extension. Runs with your user permissions.
     #[arg(long="editor-plugin",requires="project",conflicts_with_all=["play","check","game_host","export","cook"])]
     editor_plugins: Vec<PathBuf>,
+    /// Trusted executable with typed inspector, importer and export hooks.
+    #[arg(long="editor-extension",requires="project",conflicts_with_all=["play","check","game_host","export","cook"])]
+    editor_extensions: Vec<PathBuf>,
+    /// Enable FBX and .blend imports with a trusted local Blender executable.
+    #[arg(long, requires="project", conflicts_with_all=["play","check","game_host","export","cook"])]
+    blender: Option<PathBuf>,
     /// Start the project in a disposable simulation world.
     #[arg(long, requires = "project", conflicts_with = "export")]
     play: bool,
@@ -645,11 +702,110 @@ pub fn run(profile: studio::GameProfile, default_template: &str) -> Result<(), S
             );
             return Ok(());
         }
-        Some(Task::AssetPaths {
+        Some(Task::ServeState {
+            project,
+            address,
+            ticks,
+        }) => {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|e| e.to_string())?;
+            return rt
+                .block_on(async {
+                    let mut server = studio::StateServer::open(project, *address, profile).await?;
+                    println!("{}", serde_json::json!({"address":server.address()?}));
+                    let mut time = tokio::time::interval(std::time::Duration::from_millis(20));
+                    time.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                    let mut n = 0;
+                    while *ticks == 0 || n < *ticks {
+                        time.tick().await;
+                        server.step()?;
+                        n += 1;
+                    }
+                    Ok::<_, std::io::Error>(())
+                })
+                .map_err(|e| e.to_string());
+        }
+        Some(Task::ReadState { address, frames }) => {
+            if !(1..=7200).contains(frames) {
+                return Err("Choose 1 to 7200 state frames".into());
+            }
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|e| e.to_string())?;
+            return rt.block_on(async{
+                let mut client=studio::StateClient::connect(*address).await?;
+                let mut remaining=*frames as usize;
+                let mut wait=std::time::Instant::now();
+                loop{
+                    let count=client.poll()?;
+                    remaining=remaining.saturating_sub(count);
+                    if count>0 {wait=std::time::Instant::now();}
+                    if remaining==0 {break;}
+                    if wait.elapsed()>std::time::Duration::from_secs(5){return Err(std::io::Error::other("No state received for 5 seconds"));}
+                    tokio::time::sleep(std::time::Duration::from_millis(3)).await;
+                }
+                let frame=client.state().ok_or_else(||std::io::Error::other("Missing state baseline"))?;
+                println!("{}",serde_json::json!({"owner":client.owner(),"tick":frame.tick(),"rows":frame.iter().collect::<Vec<_>>()}));
+                Ok::<_,std::io::Error>(())
+            }).map_err(|e|e.to_string());
+        }
+        Some(Task::ImportModel {
+            project,
+            source,
+            key,
+            blender,
+            extension,
+            replace,
+        }) => {
+            use studio::EditorPlugin;
+            let tool = if let Some(exe) = blender {
+                studio::ModelConverter::blender(exe).map_err(|e| e.to_string())?
+            } else {
+                let path = extension.as_deref().ok_or("Select a model converter")?;
+                studio::ProcessPlugin::extension(path)
+                    .map_err(|e| e.to_string())?
+                    .model_converter()
+                    .ok_or("Extension does not declare an importer")?
+            };
+            tool.import_project(project, source, key, *replace, profile)
+                .map_err(|e| e.to_string())?;
+            println!("{}", serde_json::json!({"key":key,"replaced":replace}));
+            return Ok(());
+        }
+        Some(Task::SceneFiles {
             project,
             plan,
             apply,
         }) => {
+            let actions: studio::ScenePlan = if let Some(path) = plan {
+                let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+                if file.metadata().map_err(|e| e.to_string())?.len() > 2 << 20 {
+                    return Err("Scene plan exceeds 2 MiB".into());
+                }
+                serde_json::from_reader(file).map_err(|e| e.to_string())?
+            } else {
+                Default::default()
+            };
+            let report =
+                studio::organize_scenes(project, &actions, *apply).map_err(|e| e.to_string())?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?
+            );
+            return Ok(());
+        }
+        Some(Task::AssetPaths {
+            project,
+            index,
+            plan,
+            apply,
+        }) => {
+            if *index {
+                studio::index_asset_inputs(project).map_err(|e| e.to_string())?;
+            }
             let actions: Vec<studio::AssetMove> = if let Some(path) = plan {
                 let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
                 if file.metadata().map_err(|e| e.to_string())?.len() > 2 << 20 {
@@ -799,6 +955,7 @@ pub fn run(profile: studio::GameProfile, default_template: &str) -> Result<(), S
     }
     if let Some(Task::Preflight {
         preset,
+        web_sdk,
         project,
         target,
         ticks,
@@ -842,7 +999,7 @@ pub fn run(profile: studio::GameProfile, default_template: &str) -> Result<(), S
             snapshot::validate(png)?;
             Ok(())
         };
-        let report = studio::preflight_with_preset(
+        let report = studio::preflight_with_sdk(
             &project,
             profile,
             request,
@@ -854,6 +1011,7 @@ pub fn run(profile: studio::GameProfile, default_template: &str) -> Result<(), S
                 None
             },
             preset,
+            web_sdk.as_deref(),
         );
         println!("{}", report.json().map_err(|e| e.to_string())?);
         return if report.ready() {
@@ -1207,8 +1365,12 @@ pub fn run(profile: studio::GameProfile, default_template: &str) -> Result<(), S
             return studio::build_project_with_profile(&dir, output, options.bundle, profile)
                 .map_err(|e| e.to_string());
         }
-        let (mut ui, mut scope) = if !options.editor_plugins.is_empty() && !player {
-            let plugins = options
+        let (mut ui, mut scope) = if (!options.editor_plugins.is_empty()
+            || !options.editor_extensions.is_empty()
+            || options.blender.is_some())
+            && !player
+        {
+            let mut plugins = options
                 .editor_plugins
                 .iter()
                 .map(|path| {
@@ -1217,6 +1379,16 @@ pub fn run(profile: studio::GameProfile, default_template: &str) -> Result<(), S
                 })
                 .collect::<std::io::Result<Vec<_>>>()
                 .map_err(|e| e.to_string())?;
+            for path in &options.editor_extensions {
+                plugins.push(Box::new(
+                    studio::ProcessPlugin::extension(path).map_err(|e| e.to_string())?,
+                ));
+            }
+            if let Some(path) = options.blender.as_deref() {
+                plugins.push(Box::new(
+                    studio::ModelConverter::blender(path).map_err(|e| e.to_string())?,
+                ));
+            }
             studio::open_project_with_extensions(&dir, profile, plugins)
         } else if player {
             studio::open_installed_project(&dir, profile, None)

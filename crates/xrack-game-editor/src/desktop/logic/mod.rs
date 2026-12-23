@@ -1,6 +1,7 @@
 //! Visual editing of an XRack Object. Source is the only serialized logic.
 pub(crate) mod assets;
 mod debug;
+mod optimization;
 pub(super) use crate::logic::fields;
 pub(crate) mod files;
 mod functions;
@@ -102,8 +103,11 @@ impl Canvas {
         };
         ui.set_xr_source(text.into());
         ui.set_xr_buffer(text.into());
-        let key = match Projection::parse(text) {
+        let key = match Projection::for_editor(text) {
             Ok(doc) => {
+                if let Some(reason) = &doc.source_only {
+                    ui.set_xr_result(format!("Source view · read-only graph · {reason}"));
+                }
                 let selected = key.min(doc.nodes.len() - 1);
                 self.doc = Some(doc);
                 selected
@@ -124,7 +128,7 @@ impl Canvas {
     }
 }
 pub(crate) fn validate_template(source: &str, registry: &xrack_ecs::Registry) -> io::Result<()> {
-    host::check(&Projection::parse(source)?, registry)
+    host::check(&Projection::for_editor(source)?, registry)
 }
 impl Editor {
     pub(super) fn debug_plan(&self) -> host::live::Plan {
@@ -176,6 +180,9 @@ impl Editor {
         let mut select = 0;
         let source = ui.get_xr_source();
         let draft = ui.get_xr_buffer();
+        if action == "xr-optimizations" {
+            return optimization::show(ui, &draft);
+        }
         if source != draft
             && !matches!(
                 action,
@@ -467,6 +474,11 @@ impl Editor {
                     .doc
                     .as_ref()
                     .ok_or_else(|| invalid("Fix first XRack Source"))?;
+                if let Some(reason) = &doc.source_only {
+                    return Err(io::Error::other(format!(
+                        "Edit this component in source view · {reason}"
+                    )));
+                }
                 let selected = canvas.selected;
                 match action {
                     "xr-pin" | "xr-data" => {
@@ -648,13 +660,18 @@ impl Editor {
                             "xr-drive" => "root.drive.emit(2, 0);".into(),
                             _ => "root.tilt.emit(15, 0);".into(),
                         };
-                        doc.add(anchor, port, &statement)?
+                        match action {
+                            "xr-pose" | "xr-tilt" | "xr-drive" => {
+                                doc.add_output(anchor, port, &action[3..], &statement)?
+                            }
+                            _ => doc.add(anchor, port, &statement)?,
+                        }
                     }
                     _ => return Err(invalid("Invalid blueprint action")),
                 }
             }
         };
-        let checked = Projection::parse(&next)?;
+        let checked = Projection::for_editor(&next)?;
         let instances = library::targets(self.doc.current(), id, &shared);
         for &target in &instances {
             library::check_member(

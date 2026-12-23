@@ -942,6 +942,11 @@ export component Studio inherits Window {
     in property <bool> follow-surface;
     in property <bool> vertex-snap;
     in property <bool> rotation-rings;
+    in-out property <string> motion-file;
+    load-motion-set := FileDialog {mode:open-file;title <- @tr("motion-import");name-filters:[@tr("motion-file-filter")];
+        accepted(paths)=>{root.motion-file=self.selected-file;root.action("motion-library-import");}}
+    save-motion-set := FileDialog {mode:save-file;title <- @tr("motion-export");file-name:"Movement.xrmotion";
+        accepted(paths)=>{root.motion-file=self.selected-file;root.action("motion-library-export");}}
     in property <string> prefab-conflict;
     in property <int> linked-sources;
     in property <string> cell-scope;
@@ -1126,6 +1131,10 @@ export component Studio inherits Window {
     in property <bool> xr-statement;
     in property <string> xr-source;
     in-out property <string> xr-buffer;
+    in-out property <bool> xr-report-open;
+    in property <string> xr-pass-summary;
+    in property <[Entry]> xr-pass-sites;
+    changed xr-buffer(previous,current) => { root.xr-report-open=false; }
     in-out property <string> xr-left;
     in-out property <string> xr-right;
     in-out property <string> xr-frame:"24";
@@ -1159,6 +1168,9 @@ export component Studio inherits Window {
     in property <int> panel;
     in property <string> scene-label;
     in property <bool> many-scenes;
+    in-out property <bool> organizing-scene;
+    in property <string> organizing-id;
+    in-out property <string> scene-destination;
     in property <string> scene-page;
     in property <[Entry]> levels;
     in property <string> browser-title;
@@ -1298,6 +1310,10 @@ export component Studio inherits Window {
     in property <bool> art-readonly;
     in-out property <string> art-name;
     in-out property <string> sprite-clip-name;
+    in property <[string]> scene-brushes;
+    in-out property <int> scene-brush;
+    in-out property <bool> scene-erase;
+    private property <bool> scene-paint <- root.scene-brush>0 && root.scene-brush<=Model.count(root.scene-brushes) && root.art-target=="" && !root.platform-paint;
     in-out property <int> tile-tool;
     in-out property <bool> tile-passability;
     in property <image> tile-colors;
@@ -1737,7 +1753,7 @@ export component Studio inherits Window {
                 platform-kind := Tool {visible <- root.paint-physics;x:3px;y:3px;width:89px;title <- Model.at(root.platform-labels,root.platform-brush,"");
                     play-action:true;run=>{root.platform-brush=(root.platform-brush+1)%7;}}
                 tile-kind := Tool {visible <- root.art-target=="" && !root.paint-physics;x:3px;y:3px;width:89px;title <- root.tile-surface==0?@tr("atlas-grass"):root.tile-surface==1?@tr("atlas-soil"):root.tile-surface==2?@tr("atlas-rock"):root.tile-surface==3?@tr("atlas-road"):root.tile-surface==4?@tr("atlas-water"):@tr("atlas-bridge");
-                    accent:true;run=>{root.tile-surface=(root.tile-surface+1)%6;}}
+                    accent:true;run=>{root.scene-brush=0;root.tile-surface=(root.tile-surface+1)%6;}}
                 art-kind := Tool {visible <- root.art-target!="";x:3px;y:3px;width:89px;accent:true;title <- root.art-erase?@tr("art-erase"):@tr("art-index",index:root.art-frame);
                     run=>{root.action("atlas-open");}}
                 tile-stroke-tool := Tool {x:96px;y:3px;width:61px;title <- @tr("paint");active <- root.tile-tool==0;run=>{root.tile-tool=0;}}
@@ -2161,6 +2177,9 @@ export component Studio inherits Window {
                         player <- root.player;
                         playing <- root.playing;
                         scene-page <- root.scene-page;
+                        organizing-scene <-> root.organizing-scene;
+                        organizing-id <- root.organizing-id;
+                        scene-destination <-> root.scene-destination;
                         issue(verb,a,b,c,d) => { root.send(verb,a,b,c,d); }
                         import-files(paths) => { root.import-files(paths); }
                     }
@@ -2208,6 +2227,9 @@ export component Studio inherits Window {
                         Path { x: 0px; y: 0px; width: 720px; height: 480px; viewbox-width: 720; viewbox-height: 480;
                             commands: "M190 211 H284 M278 206 L284 211 L278 216 M190 230 H284 M196 225 L190 230 L196 235 M360 245 V300 H129 V330 M360 300 V330 M360 300 H590 V330";
                             stroke: #5e8fa1; stroke-width: 2px; fill: #00000000; }
+                        motion-import := Tool {x:24px;y:122px;width:161px;visible <- !root.playing;title <- @tr("motion-import");run=>{load-motion-set.open();}}
+                        motion-export := Tool {x:193px;y:122px;width:151px;visible <- !root.playing;title <- @tr("motion-export");run=>{save-motion-set.open();}}
+                        motion-detach := Tool {x:352px;y:122px;width:129px;visible <- !root.playing;title <- @tr("motion-detach");run=>{root.action("motion-library-detach");}}
                         idle-clip := Tool { x: 45px; y: 188px; width: 145px; height: 60px; active <- root.pose == "Idle"; title <- (@tr("idle") + "   ") + Model.at(root.clips,0,""); run => {root.send("tune",4,0,0,0);} }
                         travel-clip := Tool { x: 284px; y: 188px; width: 151px; height: 60px; active <- root.pose == "Travel"; title <- (@tr("move") + "   ") + Model.at(root.clips,1,""); run => {root.send("tune",4,1,0,0);} }
                         cast-clip := Tool { x: 54px; y: 330px; width: 150px; height: 55px; active <- root.pose == "Cast"; title <- (@tr("cast-2") + "   ") + Model.at(root.clips,2,""); run => {root.send("tune",4,2,0,0);} }
@@ -2474,12 +2496,21 @@ export component Studio inherits Window {
             export-project := Tool { visible <- !root.painting-tiles && (!root.playing); x: 847px; y: 623px; width: 99px; title <- @tr("export-project"); run => {root.action("export");} }
             art-bar := Rectangle {visible <- root.painting-tiles;x:240px;y:614px;width:720px;height:50px;background:#0d1622;
                 art-choose := Tool {x:6px;y:8px;width:158px;title <- root.art-target==""?@tr("art-ground"):root.art-target;
-                    description <- @tr("art-cycle");active <- root.art-target!="";run=>{root.platform-paint=false;root.action("atlas-cycle");}}
+                    description <- @tr("art-cycle");active <- root.art-target!="";run=>{root.platform-paint=false;root.scene-brush=0;root.action("atlas-cycle");}}
                 art-manager := Tool {x:170px;y:8px;width:117px;title <- @tr("art-count",n:root.art-count);run=>{root.send("atlas-tab",2,0,0,0);}}
                 platform-toggle := Tool {visible <- root.art-target=="";x:295px;y:8px;width:118px;play-action <- root.paint-physics;
                     title <- @tr("platform-paint");description <- @tr("platform-help");
-                    run=>{root.platform-paint=!root.platform-paint;root.tile-passability=false;root.atlas-open=false;}}
-                Text {visible <- root.art-target=="" || root.art-readonly || root.tile-passability;x <- root.art-target==""?423px:305px;y:5px;width <- root.art-target==""?288px:398px;height:40px;
+                    run=>{root.scene-brush=0;root.platform-paint=!root.platform-paint;root.tile-passability=false;root.atlas-open=false;}}
+                scene-tile-cycle := Tool {
+                    visible <- root.art-target=="" && !root.platform-paint && Model.count(root.scene-brushes)>0;
+                    x:422px;y:8px;width:187px;active <- root.scene-paint;
+                    title <- root.scene-paint ? Model.at(root.scene-brushes,root.scene-brush - 1,"") : @tr("scene-tile-brush");
+                    description <- @tr("scene-tile-brush-tip");
+                    run=>{root.scene-brush=(root.scene-brush+1)%(Model.count(root.scene-brushes)+1);root.scene-erase=false;root.atlas-open=false;}
+                }
+                scene-tile-erase := Tool {visible <- root.scene-paint; x:616px;y:8px;width:95px;
+                    active <- root.scene-erase;title <- @tr("art-erase");run=>{root.scene-erase=!root.scene-erase;}}
+                Text {visible <- (root.art-target=="" && (root.platform-paint || Model.count(root.scene-brushes)==0)) || (root.art-target!="" && (root.art-readonly || root.tile-passability));x <- root.art-target==""?423px:305px;y:5px;width <- root.art-target==""?288px:398px;height:40px;
                     wrap:word-wrap;vertical-alignment:center;font-size:12px;color:#99bfce;
                     text <- root.paint-physics?@tr("platform-brush-hint"):root.art-target==""?@tr("art-ground-tip"):root.art-readonly?@tr("art-protected"):@tr("art-nav-tip");}
                 Rectangle {visible <- root.art-target!="" && !root.art-readonly && !root.tile-passability;x:300px;width:414px;height:50px;background:#00000000;
@@ -3013,11 +3044,25 @@ export component Studio inherits Window {
                             x:252px;y:10px;width:82px;title <- @tr("actor-push");accent <- root.xr-file-dirty;run=>{root.action("xr-file-write");}}
                         xr-file-unlink := Tool {visible <- root.xr-project && !root.playing && root.xr-linked-file!="";
                             x:340px;y:10px;width:80px;title <- @tr("actor-unlink");run=>{root.action("xr-unique");}}
-                        xr-source-locate := Tool {x:427px;y:10px;width:165px;title <- @tr("go-to-node-at-cursor");active:true;run=>{root.locate-xr-source();}}
+                        xr-source-locate := Tool {x:427px;y:10px;width:94px;title <- @tr("xr-pass-locate");active:true;run=>{root.xr-report-open=false;root.locate-xr-source();}}
+                        xr-optimizations := Tool {x:529px;y:10px;width:64px;title:"MLIR";active <- root.xr-report-open;description <- @tr("xr-pass-report");run=>{
+                            if root.xr-report-open {root.xr-report-open=false;} else {root.action("xr-optimizations");}
+                        }}
                         xr-reset := Tool {x:603px;y:10px;width:116px;title <- @tr("revert");run=>{root.xr-buffer=root.xr-source;} }
                         xr-commit := Tool {visible <- !root.playing;x:729px;y:10px;width:156px;title <- @tr("check-and-apply");accent:true;run=>{root.action("xr-apply");}}
-                        xr-editor := TextArea {x:16px;y:56px;width <- root.workspace-width - 313px;height <- root.workspace-height - 238px;accessible-name <- @tr("actorlogic-source");read-only <- root.playing;
+                        xr-editor := TextArea {visible <- !root.xr-report-open;x:16px;y:56px;width <- root.workspace-width - 313px;height <- root.workspace-height - 238px;accessible-name <- @tr("actorlogic-source");read-only <- root.playing;
                             persistent-selection:true; text <-> root.xr-buffer; font-family:"monospace";font-size:15px;padding:18px;wrap:char-wrap;background:#10141c;color:#d2e6f6; }
+                        Rectangle {visible <- root.xr-report-open;x:16px;y:56px;width <- root.workspace-width - 313px;height <- root.workspace-height - 238px;background:#10141c;
+                            Text {x:16px;y:14px;text <- root.xr-pass-summary;color:#83e0c6;font-family:"monospace";font-size:15px;}
+                            Text {x:16px;y:42px;text <- Model.is-empty(root.xr-pass-sites) ? @tr("xr-pass-none") : @tr("xr-pass-hint");color:#acbed2;font-size:13px;}
+                            xr-pass-list := ScrollView {x:12px;y:70px;width <- root.workspace-width - 337px;height <- root.workspace-height - 319px;
+                                content-width <- root.workspace-width - 352px;content-height <- Model.count(root.xr-pass-sites)*38px;
+                                for row[index] in root.xr-pass-sites : Tool {
+                                    y <- index*38px;width <- root.workspace-width - 365px;height:34px;title <- row.label;
+                                    run=>{root.xr-report-open=false;xr-editor.focus();xr-editor.set-selection-offsets(row.slot,row.key);}
+                                }
+                            }
+                        }
                     }
                 }
                 Rectangle { visible <- root.xr-debug && root.xr-attached && !root.xr-code && !root.xr-palette;

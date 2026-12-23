@@ -4446,6 +4446,24 @@ fn world_scene_lod_voxels_particles_and_sparse_updates() -> Result<(), Box<dyn s
         draw(&mut renderer, &app)?;
     }
     assert_eq!(world.statistics().live_particles, 0);
+    // Switching kernels must keep the simulation buffers. Replay the same
+    // ordered wind/drag program with an inactive upper speed bound.
+    let linear = [Force::Wind([0.6, 0., 0.]), Force::Drag(0.8)];
+    let mut bounded = linear.to_vec();
+    bounded.push(Force::SpeedLimit(1000.));
+    world.set_particle_program(ParticleProgram::compile(&bounded)?)?;
+    world.set_time(0.1)?;
+    let generic = draw(&mut renderer, &app)?;
+    assert!(!world.statistics().linear_particle_program);
+    world.set_time(0.)?;
+    draw(&mut renderer, &app)?;
+    world.set_particle_program(ParticleProgram::compile(&linear)?)?;
+    world.set_time(0.1)?;
+    let specialized = draw(&mut renderer, &app)?;
+    assert!(world.statistics().linear_particle_program);
+    assert!(!world.statistics().parallel_particle_pack);
+    assert_eq!(red_y(&specialized), red_y(&generic));
+    world.set_particle_program(ParticleProgram::default())?;
     // Removing a contributor must clear its old coverage. Once excluded,
     // both clock-only animation and resubmission should reuse the grids.
     let decoration = Instance {

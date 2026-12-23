@@ -16,6 +16,9 @@ export component ProjectBrowser inherits Rectangle {
     in property <int> panel;
     in property <bool> player;
     in property <bool> playing;
+    in-out property <bool> organizing-scene;
+    in property <string> organizing-id;
+    in-out property <string> scene-destination;
     in property <string> scene-page;
     signal issue(verb: string, a: float, b: float, c: float, d: float);
     function action(verb: string) { root.issue.emit(verb,0,0,0,0); }
@@ -27,8 +30,10 @@ export component ProjectBrowser inherits Rectangle {
         scene-prev := Tool { x: 124px; y: 8px; width: 37px; title: "‹"; run => {root.issue.emit("scene-page",-1,0,0,0);} }
         scene-next := Tool { x: 168px; y: 8px; width: 37px; title: "›"; run => {root.issue.emit("scene-page",1,0,0,0);} }
         for level in root.levels : RowItem { entry <- level; pick(inside,dx,dy) => {if inside {root.issue.emit("open-scene",level.key,0,0,0);}} }
-        start-level := Tool { visible <- !root.playing; x: 12px; y: 289px; width: 194px; title <- @tr("set-as-startup-scene"); run => {root.action("start-scene");} }
+        start-level := Tool { visible <- !root.playing; x: 12px; y: 289px; width: 112px; title <- @tr("scene-start");description <- @tr("set-as-startup-scene"); run => {root.action("start-scene");} }
     }
+    organize-level := Tool {visible <- !root.playing && !root.online; x:147px;y:364px;width:78px;title <- @tr("scene-files");
+        active <- root.organizing-scene;run=>{root.action("scene-file-open");}}
     asset-back := Tool { x: 258px; y: 76px; width: 37px; title: "‹"; run => {root.issue.emit("browse-asset",-1,0,0,0);} }
     Text { x: 298px; y: 84px; width: 350px; horizontal-alignment: center; font-weight: 620; font-size: 14px; color: #96ead2; text <- root.browser-title; }
     asset-forward := Tool { x: 665px; y: 76px; width: 37px; title: "›"; run => {root.issue.emit("browse-asset",1,0,0,0);} }
@@ -41,7 +46,7 @@ export component ProjectBrowser inherits Rectangle {
     Text { x: 482px; y: 125px; text <- @tr("files-and-animation"); font-size: 14px; color: #d6e3e7; font-weight: 700; }
     Text { x: 482px; y: 153px; width: 210px; height: 152px; font-size: 12px; color: #a7becb; text <- root.asset-details; wrap: word-wrap; }
     model-drop := DropArea { x: 258px; y: 319px; width: 444px; height: 83px; accept-files <- !root.playing;
-        file-extensions: ["gltf","glb","obj","png"];
+        file-extensions: ["gltf","glb","obj","png","fbx","blend","stl"];
         files-dropped(paths) => { root.import-files.emit(paths); }
         Rectangle { width: 100%; height: 100%; border-color: #4e8a88; border-width: 1px; border-radius: 7px; background: #1b343b;
             Text { width: 100%; y: 18px; horizontal-alignment: center; text <- root.playing ? @tr("stop-play-to-import") : @tr("drop-local-models"); font-size: 15px; color: #8fedcf; }
@@ -54,6 +59,20 @@ export component ProjectBrowser inherits Rectangle {
     lease := Tool { visible <- root.online && !root.playing; x:482px; y:424px; width:110px; title <- @tr("lock-60-s"); run => {root.action("lease");} }
     release := Tool { visible <- root.online && !root.playing; x:600px; y:424px; width:102px; title <- @tr("unlock"); run => {root.action("release");} }
     bundle := Tool { visible <- !root.playing && !root.online; x: 482px; y: 424px; width: 220px; title <- @tr("build-desktop-game"); active: true; run => {root.action("bundle");} }
+    if root.organizing-scene && !root.playing && !root.online : Rectangle {
+        x:245px;y:68px;width:468px;height:402px;background:#152331;border-radius:8px;border-width:1px;border-color:#354a5c;
+        TouchArea {width:100%;height:100%;}
+        Text {x:22px;y:20px;width:385px;color:#f1f5fb;font-weight:650;font-size:17px;text <- @tr("scene-heading",id:root.organizing-id);}
+        scene-file-dismiss := Tool {x:413px;y:14px;width:34px;title:"×";description <- @tr("close");run=>{root.organizing-scene=false;}}
+        Text {x:22px;y:75px;width:415px;color:#a8c2d6;font-size:13px;text <- @tr("scene-relative");}
+        scene-path := LineEdit {x:22px;y:103px;width:420px;height:36px;text <-> root.scene-destination;}
+        Text {x:22px;y:151px;width:419px;height:49px;wrap:word-wrap;color:#98afc2;font-size:12px;text <- @tr("scene-safe-path");}
+        scene-rename := Tool {x:22px;y:205px;width:171px;title <- @tr("scene-move");accent:true;run=>{root.action("scene-file-rename");}}
+        Rectangle {x:22px;y:261px;width:421px;height:1px;background:#334b60;}
+        Text {x:22px;y:285px;width:412px;color:#b7cede;font-size:13px;text <- @tr("scene-order");}
+        scene-up := Tool {x:22px;y:319px;width:146px;title <- @tr("scene-earlier");run=>{root.action("scene-file-up");}}
+        scene-down := Tool {x:178px;y:319px;width:147px;title <- @tr("scene-later");run=>{root.action("scene-file-down");}}
+    }
 }
 
 export component ExtensionManager inherits Rectangle {

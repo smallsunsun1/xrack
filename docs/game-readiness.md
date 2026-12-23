@@ -28,11 +28,12 @@ work="$(mktemp -d)"
 | `--project DIR --check 120` | Run saved Studio scenes in the host | The native profile can run the requested steps. |
 | `preflight --project DIR --target content` | Cook and reinstall in a temporary location | The content can be installed and opened with the selected host. No player is bundled. |
 | `preflight --project DIR --target desktop` | Stage a local development player and content | Its installed content passes the checks described below. |
+| `preflight --project DIR --target web` | Verify every installed scene and generate AOT modules for a static browser release | [Web publication](../bindings/web/studio/README.md) adds `--web-sdk` and `--export`. |
 | `preflight --project DIR --target mobile-project` | Export a new Bazel package with an embedded full bundle | Each level can suspend and restart. Build and test the player on the intended platform. |
 | `preflight --project DIR --target mobile-bundle` | Check a full or incremental content update | The reconstructed installation passes the portable player checks. |
 | `preflight … --export NEW_DIR` | Also publish the verified directory | Publication succeeded after all checks. Choose a new location outside the source project. |
 
-The default target is `desktop`. An explicit OS name such as `macos`, `windows` or `linux` must match the running desktop. Other targets fail before a host is started. The interpreted `//:studio-dev` distribution can verify `--target content`. Use the AOT `//:studio` distribution for desktop players. Building XRack's [mobile embedding SDK](mobile-sdk.md) is a separate operation. Desktop checks do not test a mobile build, store signing, remote delivery, GPU frame rate, or power consumption.
+The default target is `desktop`. An explicit OS name such as `macos`, `windows` or `linux` must match the running desktop. Unknown targets fail before a host is started. The interpreted `//:studio-dev` distribution can verify `--target content`. Use the AOT `//:studio` distribution for desktop players. Building XRack's [mobile embedding SDK](mobile-sdk.md) is a separate operation. Desktop checks do not test a mobile build, store signing, remote delivery, GPU frame rate, or power consumption.
 
 Use 1 to 7,200 steps per level. The default is 60. Omit `--export` for a disposable rehearsal. The command outputs a JSON report on stdout. Check both the exit code and `ready`. A failed stage includes an error and, when available, the level name. A failure loading shared input can prevent per-level checks. `published` distinguishes a verified build from a dry run. A recovery draft is reported separately. Save pending changes before testing a release.
 
@@ -352,6 +353,23 @@ The native drive normally samples as soon as one of its two slots is available. 
 Use `--window-speed 96` to match the native drive example. The harness accepts
 1 to 128 metres per second and defaults to 128. The speed is saved as
 `speed_mps` beside the route length. Match both values when comparing runs.
+
+## Compare frame queues
+
+Use the same fixed camera route, scene, quality settings and simulation when comparing submission strategies. Run on a quiet machine. This command launches three rounds of three offscreen runs. The first policy rotates between rounds.
+
+```sh
+work="$(mktemp -d)"
+python3 -B tools/profiling/game_acceptance.py --output "$work/trial" \
+  --frames 600 --agents 1024 --compare-queues 3 --queues-only \
+  --parallel-characters --overlap-simulation
+```
+
+The test uses a 3840 × 2160 target, 100,000 objects, 128 moving lights, three full shadow cascades, terrain and character motion. The 36 warmup frames are excluded. The policies are one submission in flight, two overlapping submissions, and two with late input sampling. The benchmark fixes camera position by frame number and measures the age of synthetic 120 Hz input. These latency numbers end at GPU completion. They do not include display scheduling or a physical input device.
+
+The `queues/` directory retains the command options, per-frame CSV, log, final image and JSON for every run. The summary in `comparison.json` requires the same adapter, run size and final image hash. The image check covers the last frame only. Compare the P95 and P99 for `interval`, `input_to_done` and `gpu`, along with timestamp coverage and the longest sequence of intervals over 1/60 second. The report leaves the lowest latency recommendation empty if every policy missed a deadline. For longer checks increase `--frames` to 3600 or more.
+
+Use the [window rehearsal](#add-a-native-window-to-the-rehearsal) separately to measure actual presentation. Verify surface size and presentation timestamp coverage before reporting a display rate. A 4K internal target may feed a smaller surface.
 
 ## Production acceptance
 

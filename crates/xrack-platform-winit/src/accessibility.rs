@@ -1116,7 +1116,7 @@ impl Builder<'_> {
                         self.scene.at_path(parent).and_then(group_index) == Some(index)
                     })
                 } else {
-                    node.boolean("checked", false)
+                    node.check_state() == CheckState::Checked
                 };
                 accessible.set_toggled(if checked {
                     Toggled::True
@@ -1424,6 +1424,13 @@ impl Builder<'_> {
                         accessible.set_controls(vec![id]);
                     }
                 }
+            }
+            Role::Slider if node.kind == ItemKind::CustomItem => {
+                let range = SliderRange::from_node(node);
+                accessible.set_min_numeric_value(range.minimum());
+                accessible.set_max_numeric_value(range.maximum());
+                accessible.set_numeric_value(range.value());
+                accessible.set_numeric_value_step(range.step());
             }
             Role::Slider => {
                 let range_node = if node.kind == ItemKind::RangeThumb {
@@ -1742,7 +1749,9 @@ impl Builder<'_> {
                     && !node.boolean("read-only", false)
             {
                 for (increase, action) in [(true, Action::Increment), (false, Action::Decrement)] {
-                    if !self.ios || self.ios_value_can_step(node, path, increase) {
+                    if (!self.ios && node.kind != ItemKind::CustomItem)
+                        || self.ios_value_can_step(node, path, increase)
+                    {
                         accessible.add_action(action);
                     }
                 }
@@ -3867,10 +3876,21 @@ mod tests {
             register_custom_item("native-a11y-button", Native(CustomItemRole::Button)).unwrap();
         let _image =
             register_custom_item("native-a11y-image", Native(CustomItemRole::Image)).unwrap();
+        let _slider = register_custom_item(
+            "native-a11y-slider",
+            Native(CustomItemRole::Slider(SliderRange::linear(
+                10.0, 80.0, 10.0, 2.5,
+            ))),
+        )
+        .unwrap();
         let mut window = Node::new("Window", None);
-        for (index, name) in ["native-a11y-button", "native-a11y-image"]
-            .into_iter()
-            .enumerate()
+        for (index, name) in [
+            "native-a11y-button",
+            "native-a11y-image",
+            "native-a11y-slider",
+        ]
+        .into_iter()
+        .enumerate()
         {
             let mut node = Node::new("CustomItem", None);
             node.properties
@@ -3894,6 +3914,16 @@ mod tests {
         let (_, image) = named(&update, "native-a11y-image");
         assert_eq!(image.role(), Role::Image);
         assert!(!image.supports_action(Action::Click));
+        let (_, slider) = named(&update, "native-a11y-slider");
+        assert_eq!(slider.role(), Role::Slider);
+        assert_eq!(slider.min_numeric_value(), Some(10.0));
+        assert_eq!(slider.max_numeric_value(), Some(80.0));
+        assert_eq!(slider.numeric_value_step(), Some(2.5));
+        assert_eq!(slider.numeric_value(), Some(10.0));
+        assert!(slider.supports_action(Action::SetValue));
+        assert!(slider.supports_action(Action::Increment));
+        assert!(!slider.supports_action(Action::Decrement));
+        assert!(!slider.supports_action(Action::Click));
     }
 
     #[test]

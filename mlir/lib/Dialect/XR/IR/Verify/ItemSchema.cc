@@ -186,6 +186,15 @@ LogicalResult badSignature(HandlerOp handler, const Interface &item,
 }
 } // namespace
 
+llvm::StringRef partParents(ItemKind part) {
+  // Use the short category name in diagnostics for the six virtual views.
+  return part == ItemKind::EmptyState ? llvm::StringRef("virtual view")
+                                      : ownerNames(part);
+}
+bool acceptsPart(ItemKind control, ItemKind part) {
+  return acceptsOwner(part, control);
+}
+
 bool supportsFixedChildren(ElementOp element) {
   const auto *item =
       findInterface(element.getItemKind(), element.getDelegate().value_or(""));

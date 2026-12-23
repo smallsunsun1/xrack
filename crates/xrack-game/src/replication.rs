@@ -73,6 +73,23 @@ fn validate(parents: &BTreeMap<NetId, Option<NetId>>) -> io::Result<()> {
 }
 
 impl<T> StateFrame<T> {
+    /// Build a frame for hosts whose stable IDs already live in a scene
+    /// catalog. Validate the projected hierarchy before encoding a packet.
+    pub fn from_rows(
+        stream: u64,
+        tick: u64,
+        entries: impl IntoIterator<Item = (NetId, Option<NetId>, T)>,
+    ) -> io::Result<Self> {
+        let mut rows = BTreeMap::new();
+        for (id, parent, value) in entries {
+            if rows.len() >= MAX_ENTITIES || rows.insert(id, Row { id, parent, value }).is_some() {
+                return Err(invalid("duplicate or oversized network roster"));
+            }
+        }
+        let frame = Self { stream, tick, rows };
+        validate(&frame.parents())?;
+        Ok(frame)
+    }
     /// Only entities with a NetId selected by the projection participate.
     /// A selected child needs its parent in the same projection.
     pub fn capture(

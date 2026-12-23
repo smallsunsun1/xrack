@@ -465,3 +465,21 @@ Add `--shadow-bins 8` to the city benchmark, native drive or acceptance
 script for a comparison with the default. Inspect the cost of both
 `build_shadow_bounds` and the viewport. A scene with few shaded pixels
 may cost more to classify than to trace directly.
+
+## Particle programs and ordered compaction
+
+GPU World advances particles at 120 Hz. Programs containing only wind and
+drag use precomputed increments and decay factors in `simulate_linear`.
+Attraction, vortices and speed limits select the general kernel. Changing
+the program keeps positions, velocities and the simulation clock intact.
+
+Below 16,384 particles one workgroup packs live IDs. Larger systems mark
+32 consecutive IDs per mask, compute exclusive offsets and scatter in
+source order. The scratch buffer takes eight bytes per mask. The indirect
+draw count and live particle feedback are produced on the GPU. Check
+`parallel_particle_pack` and `linear_particle_program` in world statistics.
+
+For adapter-side timing and readback validation run
+`bazel test //crates/xrack-renderer-wgpu:xrs_gpu_test --test_arg=stable_particle_compaction --test_arg=--nocapture --test_env=XRACK_PARTICLE_PROFILE=1 --test_output=all`.
+The test compares every live ID, including partially filled final groups.
+No GPU duration is reported for unavailable timestamp queries.

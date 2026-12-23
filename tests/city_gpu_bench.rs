@@ -59,6 +59,10 @@ struct Options {
     /// Simulate an independent, latest-state camera input stream.
     #[arg(long,value_parser=clap::value_parser!(u32).range(1..=8000))]
     input_hz: Option<u32>,
+    /// Drive the camera from frame number while measuring the latest input
+    /// timestamp independently. Useful for matched pixel and queue tests.
+    #[arg(long)]
+    fixed_route: bool,
     /// Fail if any warmed interval is longer than this many microseconds.
     #[arg(long,value_parser=clap::value_parser!(u32).range(1..))]
     max_interval_us: Option<u32>,
@@ -261,6 +265,11 @@ fn main() -> Result {
             _ => (0, 0.),
         };
         let t = opt.offset + i as f32 / 60.;
+        let motion = if opt.fixed_route {
+            (f64::from(t) * 2.).sin() * 0.75
+        } else {
+            motion
+        };
         let drain = i + 1 == opt.warmup + opt.frames;
         let (gameplay, simulation_start) = if let Some(simulation) = game.as_mut() {
             let (elapsed, at) = simulation.apply(&mut city)?;
@@ -485,6 +494,10 @@ fn main() -> Result {
         renderer.world_memory_usage(),
         rows.len(),
         opt.frames as f64 / seconds
+    );
+    println!(
+        "fixed_route={} offset={} warmup={} shadow_size={} simulation_agents={} input_clock=sampled",
+        opt.fixed_route, opt.offset, opt.warmup, opt.shadow_size, opt.gameplay_agents
     );
     if let Some(out) = &mut file {
         writeln!(

@@ -14,6 +14,8 @@ void buildPipeline(OpPassManager &passes) {
   passes.addPass(createXrSpecializeGameDispatch());
   passes.addPass(createXrPruneStaticActions());
   passes.addPass(createXrFuseGameLookups());
+  passes.addPass(createXrSpecializeSpatialQueries());
+  passes.addPass(createXrPlanSpatialLoops());
   passes.addPass(createXrFuseSpatialNorms());
   passes.addPass(createXrFuseSpatialGuards());
   passes.addPass(createXrSpecializeRotationTracks());
@@ -25,6 +27,11 @@ void buildPipeline(OpPassManager &passes) {
   passes.addPass(createXrMergeStateCases());
   passes.addPass(createXrMaterializeStaticStates());
   passes.addPass(createXrPruneExpressions());
+  // Inspect only live guard dependencies, after removing superseded
+  // list-valued physics queries and discarded branch operands.
+  passes.addPass(createXrHoistSpatialGuards());
+  passes.addPass(createXrBatchSpatialQueries());
+  passes.addPass(createXrHoistGameInvariants());
   passes.addPass(createXrRemoveUnusedProperties());
   passes.addPass(createXrSpecializeHiddenVisuals());
 

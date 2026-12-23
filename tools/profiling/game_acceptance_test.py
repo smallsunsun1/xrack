@@ -14,6 +14,49 @@ import game_acceptance as lab
 
 
 class Projects(unittest.TestCase):
+    def test_distinguishes_one_frame_misses_from_long_stalls(self) -> None:
+        timing = lab.cadence(
+            [10_000_000, 18_000_000, 19_000_000, 10_000_000, 37_000_000], 635
+        )
+        self.assertEqual(timing["first_frame_of_longest_run"], 636)
+        self.assertEqual(timing["longest_miss_run"], 2)
+        self.assertEqual(timing["over_33ms"], 1)
+        self.assertFalse(timing["meets_every_deadline"])
+        with self.assertRaises(ValueError):
+            lab.cadence([0, 0], 0)
+
+    def test_matched_pixels_and_worst_repeat_are_required(self) -> None:
+        runs: list[dict[str, Any]] = []
+        for policy in ["serial", "overlap", "late"]:
+            for n in range(2):
+                gap = 20_000_000 if policy == "late" and n else 12_000_000
+                runs.append(
+                    dict(
+                        policy=policy,
+                        frames=1,
+                        agents=64,
+                        adapter="A",
+                        fps=1e9 / gap,
+                        frame_hash="same",
+                        cadence=lab.cadence([gap], 0),
+                        interval=lab.timing_summary([gap]),
+                        input_to_done=lab.timing_summary(
+                            [
+                                {"serial": 16, "overlap": 22, "late": 12}[policy]
+                                * 1_000_000
+                            ]
+                        ),
+                    )
+                )
+        self.assertEqual(
+            lab.queue_summary(runs)["lowest_latency_with_no_misses"], "serial"
+        )
+        with self.assertRaises(ValueError):
+            lab.queue_summary(runs[:-1])
+        runs[0]["frame_hash"] = "different"
+        with self.assertRaises(ValueError):
+            lab.queue_summary(runs)
+
     def test_late_congestion_survives_window_aggregation(self) -> None:
         path = self.root / "mixed.csv"
         columns = "frame,interval_ns,gameplay_ns,input_to_done_ns,completed_ns,simulation_to_done_ns,gpu_ns,viewport_ns,shadow_ns,voxel_ns,gi_ns,pose_ns\n"

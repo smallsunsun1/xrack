@@ -159,7 +159,7 @@ impl GameProject {
             )?;
             for (_, map) in levels {
                 for (name, source) in crate::logic::files::groups(map)? {
-                    crate::logic::source::Projection::parse(&source)?;
+                    crate::logic::host::check_source(&source)?;
                     let file = crate::logic::files::path(&dir, &name, true)?;
                     if file.try_exists()? {
                         if crate::logic::files::read(&file)? != source {

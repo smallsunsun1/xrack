@@ -305,6 +305,18 @@ impl Editor {
 /// One texel per cell avoids creating scene items for individual tiles.
 pub(super) fn draw_tiles(ui: &mut Studio, map: &super::WorldMap, board: &mut crate::board::Board) {
     use xrack_runtime::Image;
+    let brushes: Vec<_> = map
+        .scene
+        .prefabs()
+        .iter()
+        .filter(|p| p.is_scene_tile())
+        .map(|p| p.name.clone())
+        .collect();
+    if ui.get_scene_brushes() != brushes {
+        ui.set_scene_brush(0);
+        ui.set_scene_erase(false);
+        ui.set_scene_brushes(brushes);
+    }
     let Some(t) = map.scene.terrain.as_ref() else {
         ui.set_tile_columns(i64::from(map.tiles[0]));
         ui.set_tile_rows(i64::from(map.tiles[1]));
@@ -360,13 +372,31 @@ impl Editor {
         let target = ui.get_art_target();
         let platform = target.is_empty() && ui.get_platform_paint();
         let needs_terrain = self.doc.current().scene.terrain.is_none();
+        let stamp = if target.is_empty() && !platform && ui.get_scene_brush() > 0 {
+            let (index, _) = self
+                .doc
+                .current()
+                .scene
+                .prefabs()
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| p.is_scene_tile())
+                .nth((ui.get_scene_brush() - 1) as usize)
+                .ok_or_else(|| invalid("Choose a scene tile"))?;
+            Some((!ui.get_scene_erase()).then_some(index))
+        } else {
+            None
+        };
+        let registry = self.inspector.registry();
         if !target.is_empty()
             && (ui.get_art_level() != self.levels.index as i64 || ui.get_tile_passability())
         {
             return Err(invalid("Select an artwork layer in the normal view"));
         }
         let changed = self.doc.transaction(
-            if platform {
+            if stamp.is_some() {
+                "Paint scene tiles"
+            } else if platform {
                 "Paint platform collision"
             } else if target.is_empty() {
                 "Paint terrain tiles"
@@ -395,6 +425,11 @@ impl Editor {
                         Ok([(u * cols as f64) as usize, (v * rows as f64) as usize])
                     })
                     .collect::<io::Result<Vec<_>>>()?;
+                if let Some(prefab) = stamp {
+                    map.paint_scene_tiles(prefab, &cells, tool, registry)?;
+                    map.to_scene()?;
+                    return Ok(());
+                }
                 if platform {
                     let kind = xrack_game::terrain::PlatformTile::ALL
                         .get(ui.get_platform_brush() as usize)
@@ -432,6 +467,9 @@ impl Editor {
                 Ok::<_, io::Error>(())
             },
         )?;
+        if changed && stamp.is_some() {
+            self.reconcile_selection();
+        }
         if changed && target.is_empty() && (!platform || needs_terrain) {
             self.set_terrain(ui)?;
         }

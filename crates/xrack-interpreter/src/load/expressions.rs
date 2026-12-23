@@ -354,10 +354,25 @@ impl<'m> Loader<'m> {
                     .ok_or_else(|| invalid(op, "unknown math function"))?;
                 Expression::MathFunction(kind, self.expression_arguments(op, parameters)?)
             }
+            OperationKind::SpatialBatch => Expression::SpatialBatch {
+                rows: argument(self, 0)?,
+                field: spelling()?.to_owned(),
+                empty: attribute(op, "predicate")? == "empty",
+                inputs: (1..op.operand_count())
+                    .map(|i| argument(self, i))
+                    .collect::<Result<_>>()?,
+            },
             OperationKind::PhysicsFunction => {
                 let kind = PhysicsFunction::parse(spelling()?)
                     .ok_or_else(|| invalid(op, "unknown physics function"))?;
-                Expression::PhysicsFunction(kind, self.expression_arguments(op, parameters)?)
+                Expression::PhysicsFunction(
+                    kind,
+                    self.expression_arguments(op, parameters)?,
+                    op.integer_attribute("xr.count_limit"),
+                )
+            }
+            OperationKind::PhysicsHitOr => {
+                Expression::PhysicsHitOr(argument(self, 0)?, argument(self, 1)?)
             }
             OperationKind::GeometryFunction => {
                 let kind = GeometryFunction::parse(spelling()?)

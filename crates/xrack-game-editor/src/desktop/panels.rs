@@ -259,7 +259,15 @@ impl Editor {
     }
 
     pub(super) fn draw_panel(&mut self, ui: &mut Studio) {
+        if self.panels.mode != 1 || self.session.is_some() {
+            ui.set_organizing_scene(false);
+        }
         if self.panels.mode == 1 {
+            let key = self.level_name();
+            if key != ui.get_organizing_id() {
+                ui.set_organizing_scene(false);
+                ui.set_organizing_id(key.into());
+            }
             ui.set_play_setup(self.play_setup());
         } else {
             self.panels.setup = None;

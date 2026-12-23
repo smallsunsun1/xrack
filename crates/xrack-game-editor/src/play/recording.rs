@@ -162,6 +162,7 @@ impl ActionReplay {
         f.take(MAX_BYTES as u64 + 1).read_to_end(&mut data)?;
         Self::decode(&data)
     }
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn write(&self, path: &Path) -> io::Result<()> {
         use std::io::Write;
         self.validate()?;

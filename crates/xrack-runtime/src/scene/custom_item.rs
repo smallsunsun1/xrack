@@ -1,4 +1,4 @@
-use crate::ItemKind;
+use crate::{CheckState, ItemKind, SliderRange};
 use crate::{Color, EventResult, FocusEvent, KeyEvent, KeyPhase, Node, PointerEvent, WheelEvent};
 use std::{
     cell::RefCell,
@@ -101,14 +101,26 @@ pub enum CustomItemEvent<'a> {
     Wheel(&'a WheelEvent),
     Focus(FocusEvent),
     Activate,
+    /// Requested value after applying the slider bounds and step.
+    SetValue(f64),
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum CustomItemRole {
     #[default]
     Button,
     Image,
     Group,
+    CheckBox(CheckState),
+    Switch(bool),
+    /// Publish a numeric value and handle SetValue in event or event_mut.
+    Slider(SliderRange),
+}
+
+impl CustomItemRole {
+    pub fn activatable(self) -> bool {
+        matches!(self, Self::Button | Self::CheckBox(_) | Self::Switch(_))
+    }
 }
 
 /// Drawing commands in the same local coordinates passed to contains().
@@ -196,7 +208,13 @@ pub trait CustomItem {
     }
 
     fn focusable(&self, data: CustomItemData<'_>) -> bool {
-        self.role(data) == CustomItemRole::Button
+        matches!(
+            self.role(data),
+            CustomItemRole::Button
+                | CustomItemRole::CheckBox(_)
+                | CustomItemRole::Switch(_)
+                | CustomItemRole::Slider(_)
+        )
     }
 }
 
@@ -412,6 +430,23 @@ impl Node {
                 .map(|target| CustomItemId(target.identity())),
             data: self.text("data").unwrap_or_default(),
             revision: self.int("revision").unwrap_or_default(),
+        }
+    }
+
+    /// Resolve the instance attached to this scene, including factory items.
+    #[doc(hidden)]
+    pub fn custom_role(&self) -> Option<CustomItemRole> {
+        if self.kind != ItemKind::CustomItem {
+            return None;
+        }
+        Some(self.custom_item()?.role(self.custom_item_data()))
+    }
+
+    #[doc(hidden)]
+    pub fn custom_range(&self) -> Option<SliderRange> {
+        match self.custom_role()? {
+            CustomItemRole::Slider(range) => Some(range),
+            _ => None,
         }
     }
 

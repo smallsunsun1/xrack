@@ -751,6 +751,17 @@ def XR_PhysicsFunctionOp : XR_ExpressionOp<"physics_function",
     (ins Variadic<AnyTypeOf<[XR_PhysicsWorld3D, XR_Point3D, XR_Vector3D, XR_Quaternion3D, XR_Int, XR_Float, XR_Bool, XR_String, XR_StringList, XR_RecordList]>>:$inputs),
     AnyTypeOf<[XR_PhysicsWorld3D, XR_Point3D, XR_Vector3D, XR_Quaternion3D, XR_Int, XR_Float, XR_Bool, XR_IntList, XR_StringList, XR_PhysicsContact3DList, XR_PhysicsHit3D, XR_PhysicsHit3DList]>,
     [DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> { let hasVerifier = 1; }
+// A nearest hit replaces row zero of an ordered cast. Only a miss evaluates
+// the fallback, just as xr.model_at would.
+// A single point3d column, one world and one filter. A shape list selects
+// overlap queries, a floating range selects rays. The result counts rows.
+def XR_SpatialBatchOp : XR_ExpressionOp<"spatial_batch",
+    (ins XR_RecordList:$rows, XR_PhysicsWorld3D:$world, XR_Vector3D:$axis,
+         AnyTypeOf<[XR_RecordList, XR_Float]>:$probe, XR_Int:$mask,
+         XR_Int:$ignore, XR_Bool:$sensors, StrAttr:$predicate),
+    XR_Int, [MemoryEffects<[MemRead]>]>;
+def XR_PhysicsHitOrOp : XR_ExpressionOp<"physics_hit_or",
+    (ins XR_PhysicsHit3D:$hit, XR_PhysicsHit3D:$fallback), XR_PhysicsHit3D, [Pure]>;
 def XR_PhysicsContact3DFieldOp : XR_ExpressionOp<"physics_contact3d_field", (ins XR_PhysicsContact3D:$input),
     AnyTypeOf<[XR_Int, XR_Float, XR_Point3D, XR_Vector3D]>, [Pure]> { let hasVerifier = 1; }
 def XR_PhysicsHit3DFieldOp : XR_ExpressionOp<"physics_hit3d_field", (ins XR_PhysicsHit3D:$input),

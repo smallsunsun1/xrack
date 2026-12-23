@@ -8,6 +8,14 @@ For a horizontal strip, import `RangeGestureHandler` from `xrack/ui/range_gestur
 
 ## Editing and navigation
 
+Run **XRack: Show MLIR Optimization Report** from an open `.xr` editor.
+Pick a pass to inspect its changes, then choose a location to jump to the
+source. **Retained expressions** shows examples of loops with calls or
+observable writes and queries that still require list ordering. The report
+includes unsaved imports. If you edit the source while inspecting the report,
+run the command again to refresh the locations. Use the bundled compiler or
+configure `xrack.preview.compilerPath` to a build with `--emit optimization-report`.
+
 The extension adds definition navigation, semantic highlighting, context-sensitive completions, diagnostics, a component outline, and live previews for `.xr` files. The Rust server reuses the XRack parser and semantic analyzer.
 
 Use **Go to Definition** (F12 or Ctrl/Cmd-click) on properties, component IDs, callbacks, signals, parameters, repeat bindings, record fields, and imported types. Hover for symbol information, or place the cursor on a symbol to highlight its occurrences in the current file. Semantic highlighting distinguishes declared components, records, built-in types, enum variants, properties, callbacks, and local bindings. The TextMate grammar provides highlighting while the server starts.

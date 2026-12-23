@@ -80,7 +80,7 @@ impl OptimizationCache {
             self.hit = true;
             return ir.clone().open();
         }
-        let optimized = module.run_pipeline(false)?;
+        let optimized = module.run_pipeline(false, None)?;
         self.entry = Some((key, optimized.prepare_transfer()?));
         Ok(optimized)
     }
@@ -299,10 +299,26 @@ impl Module {
 
     /// Consume the module before running mutating passes, invalidating old borrows.
     pub fn optimize(self) -> Result<Self, String> {
-        self.run_pipeline(true)
+        self.run_pipeline(true, None)
     }
 
-    fn run_pipeline(mut self, verify_each: bool) -> Result<Self, String> {
+    /// Opt-in only. The normal compiler, preview and runtime pay no snapshot cost.
+    pub fn optimize_with_report(self) -> Result<(Self, serde_json::Value), String> {
+        let mut output = Vec::new();
+        let module = self.run_pipeline(true, Some(&mut output))?;
+        let passes = serde_json::Deserializer::from_slice(&output)
+            .into_iter::<serde_json::Value>()
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("invalid MLIR report: {e}"))?;
+        let report = module.optimization_report(passes);
+        Ok((module, report))
+    }
+
+    fn run_pipeline(
+        mut self,
+        verify_each: bool,
+        report: Option<&mut Vec<u8>>,
+    ) -> Result<Self, String> {
         self.verify()?;
         self.verified.set(false);
         capture_diagnostics(&self.context, || {
@@ -311,6 +327,11 @@ impl Module {
             unsafe {
                 ffi::mlirPassManagerEnableVerifier(manager.0, verify_each);
                 ffi::xrackMlirAddPipeline(manager.0);
+                // The manager and its synchronous instrumentation are dropped
+                // before this exclusive output buffer leaves the closure.
+                if let Some(output) = report {
+                    ffi::xrackMlirEnablePassReport(manager.0, Some(append_bytes), data(output));
+                }
                 let result =
                     ffi::mlirPassManagerRunOnOp(manager.0, ffi::mlirModuleGetOperation(self.raw));
                 // Mirrors mlirLogicalResultIsSuccess, a static inline C helper.

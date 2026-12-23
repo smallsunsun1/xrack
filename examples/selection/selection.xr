@@ -338,6 +338,76 @@ export component ComboPopupStyleDemo inherits Window {
     }
 }
 
+// Supplying children replaces the option list. Ordinary controls in the
+// popup keep their own focus, bindings and handlers.
+export component SearchableComboDemo inherits Window {
+    title: "XRack · Search workspaces";
+    width: 420px;
+    height: 300px;
+    in-out property <int> workspace: 0;
+    in-out property <string> query: "";
+    out property <bool> expanded <- picker.popup-open;
+
+    private property <string> filter <- Strings.lowercase(Strings.trim(root.query));
+    private property <bool> show-design <- Strings.contains("design", root.filter);
+    private property <bool> show-engineering <- Strings.contains("engineering", root.filter);
+    private property <bool> show-research <- Strings.contains("research", root.filter);
+
+    picker := ComboBox {
+        x: 26px;
+        y: 32px;
+        width: 240px;
+        height: 38px;
+        accessible-name: "Workspace";
+        model <- ["Design", "Engineering", "Research"];
+        current-index <-> root.workspace;
+        ComboPopup {
+            width: 100%;
+            border-radius: 8px;
+            padding: 10px;
+            spacing: 6px;
+            search := SearchField {
+                height: 36px;
+                accessible-name: "Find a workspace";
+                placeholder-text: "Find a workspace";
+                text <-> root.query;
+            }
+            no-results := Label {
+                height: 36px;
+                text: "No matching workspace";
+                visible <- !root.show-design && !root.show-engineering && !root.show-research;
+                vertical-alignment: center;
+            }
+            design := Button {
+                height: 36px;
+                visible <- root.show-design;
+                text: "Design";
+                clicked => { root.workspace = 0; picker.close-popup(); }
+            }
+            engineering := Button {
+                height: 36px;
+                visible <- root.show-engineering;
+                text: "Engineering";
+                clicked => { root.workspace = 1; picker.close-popup(); }
+            }
+            research := Button {
+                height: 36px;
+                visible <- root.show-research;
+                text: "Research";
+                clicked => { root.workspace = 2; picker.close-popup(); }
+            }
+        }
+    }
+    reset := Button {
+        x: 278px;
+        y: 32px;
+        width: 112px;
+        height: 38px;
+        text: "Find…";
+        clicked => { root.query = ""; picker.open-popup(); }
+    }
+}
+
 export component ComboPopupControlDemo inherits Window {
     title <- "XRack · Toggle dropdown from code";
     width <- 440px;

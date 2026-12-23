@@ -40,7 +40,7 @@ impl Item for Slider {
         if self.interval {
             return Some(arrange_interval(cx));
         }
-        cx.node.control_part("SliderHandle")?;
+        cx.node.control_part(ItemKind::SliderHandle)?;
         let geometry = SliderGeometry::with_layout_direction(cx.bounds, cx.node, cx.direction);
         let range = SliderRange::from_node(cx.node);
         let preview = cx
@@ -153,7 +153,7 @@ impl Item for ColorPlane {
     }
 }
 
-fn range_key(
+pub(super) fn range_key(
     key: NavigationKey,
     horizontal: bool,
     vertical: bool,

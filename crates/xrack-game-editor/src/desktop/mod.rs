@@ -25,11 +25,13 @@ pub use distribution::{
 pub use documents::inspect_project;
 mod online;
 mod play_lab;
+mod state_channel;
 pub use play_lab::remote::{
     PlayServer, check_play, check_play_recording, check_play_with_profile, join_play,
     join_play_with_profile, record_replay, record_replay_with_profile, verify_replay,
     verify_replay_with_profile,
 };
+pub use state_channel::{StateClient, StateServer};
 mod property_tools;
 mod tool_windows;
 mod tuning;
@@ -39,6 +41,8 @@ pub use online::{Authority, join, join_scene, join_scene_with_profile, join_with
 mod gameplay;
 mod play_settings;
 pub use gameplay::open_installed_project;
+mod conversion;
+pub use conversion::ModelConverter;
 mod imports;
 mod inspector;
 mod landscape;
@@ -71,7 +75,7 @@ mod preflight;
 mod profiler;
 pub use preflight::{
     Preflight, PreflightReport, ReleasePreset, TrialBatch, preflight_project,
-    preflight_with_frames, preflight_with_preset,
+    preflight_with_frames, preflight_with_preset, preflight_with_sdk,
 };
 mod actor_trace;
 mod asset_pack;
@@ -79,8 +83,12 @@ pub use actor_trace::{ActorTrace, TraceReport, trace_actor};
 mod picking;
 mod project;
 pub use asset_pack::{PackReport, export_asset_pack, import_asset_pack};
+mod fingerprints;
 mod relocate;
+pub use fingerprints::index_asset_inputs;
+mod scene_files;
 pub use relocate::{AssetChanges, AssetImpact, AssetMove, relocate_assets};
+pub use scene_files::{SceneFiles, ScenePlan, organize_scenes};
 mod review;
 mod sequencer;
 mod spatial;
@@ -169,6 +177,7 @@ struct Editor {
     copied_material: Option<xrack_game::graph::Graph>,
     copied_parent: Option<(usize, u32)>,
     pending_import: Option<imports::Pending>,
+    converted_sources: Vec<std::sync::Arc<tempfile::TempDir>>,
     impact: Option<watch::Impact>,
     prefs: preferences::Preferences,
     nav: documents::Navigation,
@@ -624,6 +633,7 @@ impl Editor {
         Ok(Self {
             links: Default::default(),
             pending_import: None,
+            converted_sources: Vec::new(),
             impact: None,
             surfaces: Default::default(),
             images,

@@ -119,6 +119,22 @@ function compilerFor(context, document, checkout) {
     return fs.existsSync(bundled) ? bundled : executable;
 }
 
+function compilerSetup(context, document) {
+    const checkout = findCheckout(path.dirname(document.uri.fsPath))
+        ?? findCheckout(context.asAbsolutePath('preview-sdk'));
+    const compiler = compilerFor(context, document, checkout);
+    const sdk = checkout ?? (path.isAbsolute(compiler) && findCheckout(path.dirname(compiler)));
+    const cwd = sdk || path.dirname(document.uri.fsPath);
+    const importRoots = [
+        sdk && path.join(sdk, 'crates'),
+        context.asAbsolutePath('share'),
+    ].filter(root => root && fs.existsSync(path.join(root, 'xrack/ui')));
+    const importPath = [process.env.XRACK_IMPORT_PATH, ...importRoots]
+        .filter(Boolean).join(path.delimiter);
+    const env = importPath ? { ...process.env, XRACK_IMPORT_PATH: importPath } : undefined;
+    return { checkout, compiler, sdk, cwd, env };
+}
+
 function interpreterFor(context, checkout) {
     const executable = process.platform === 'win32' ? 'xrack-preview.exe' : 'xrack-preview';
     const built = checkout && path.join(checkout, 'bazel-bin/crates/xrack-preview', executable);
@@ -2169,18 +2185,7 @@ function registerPreview(context, sceneObjectSource) {
                     return;
                 }
                 post({ status: 'Compiling preview…', phase: 'busy' });
-                const checkout = findCheckout(path.dirname(document.uri.fsPath))
-                    ?? findCheckout(context.asAbsolutePath('preview-sdk'));
-                const compiler = compilerFor(context, document, checkout);
-                const sdk = checkout ?? (path.isAbsolute(compiler) && findCheckout(path.dirname(compiler)));
-                const cwd = sdk || path.dirname(document.uri.fsPath);
-                const importRoots = [
-                    sdk && path.join(sdk, 'crates'),
-                    context.asAbsolutePath('share'),
-                ].filter(root => root && fs.existsSync(path.join(root, 'xrack/ui')));
-                const importPath = [process.env.XRACK_IMPORT_PATH, ...importRoots]
-                    .filter(Boolean).join(path.delimiter);
-                const env = importPath ? { ...process.env, XRACK_IMPORT_PATH: importPath } : undefined;
+                const { checkout, compiler, sdk, cwd, env } = compilerSetup(context, document);
                 const sources = vscode.workspace.textDocuments
                     .filter(doc => doc.uri.scheme === 'file' && doc !== document && doc.isDirty
                         && (dependencies?.has(canonical(doc.uri.fsPath)) ||
@@ -2897,4 +2902,4 @@ function registerPreview(context, sceneObjectSource) {
     return openPreview;
 }
 
-module.exports = { compilerFor, findCheckout, interpreterFor, presentNativeDialog, registerPreview, stagePreview };
+module.exports = { compilerFor, compilerSetup, run, findCheckout, interpreterFor, presentNativeDialog, registerPreview, stagePreview };

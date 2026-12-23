@@ -14,7 +14,7 @@ use std::{
 mod cache;
 pub mod geometry;
 pub mod hlod;
-pub mod mix;
+pub use crate::audio::mix;
 mod release;
 pub mod studio;
 pub use cache::{Artifact, Cache, CacheStats, PixelFormat, SharedAccess, Texture};
@@ -27,6 +27,18 @@ fn bad(message: &str) -> io::Error {
 /// Stable fingerprint for comparing content or decoded frame buffers.
 pub fn digest(bytes: &[u8]) -> String {
     hex(&Sha256::digest(bytes))
+}
+/// Compute the same identity as digest without buffering a complete asset.
+pub fn digest_reader(mut input: impl Read) -> io::Result<String> {
+    let mut state = Sha256::new();
+    let mut block = [0u8; 64 * 1024];
+    loop {
+        let count = input.read(&mut block)?;
+        if count == 0 {
+            return Ok(hex(&state.finalize()));
+        }
+        state.update(&block[..count]);
+    }
 }
 fn hex(bytes: &[u8]) -> String {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";

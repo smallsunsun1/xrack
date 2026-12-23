@@ -326,6 +326,13 @@ LogicalResult PhysicsFunctionOp::verify() {
   } else {
     return emitOpError("unknown physics function");
   }
+  if (auto attr = (*this)->getAttr("xr.count_limit")) {
+    auto limit = dyn_cast<IntegerAttr>(attr);
+    if (!limit || !limit.getType().isSignlessInteger(64) || limit.getInt() <= 0 ||
+        !isSpatialListQuery(operation))
+      return emitOpError("xr.count_limit requires a positive i64 on a spatial list query");
+    result = integer;
+  }
   if (writesPhysics(operation)) {
     auto callback = (*this)->getParentOfType<CallbackOp>();
     if ((callback && callback.getPure().value_or("false") == "true") ||

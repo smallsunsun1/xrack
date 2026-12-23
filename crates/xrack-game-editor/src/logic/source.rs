@@ -60,6 +60,7 @@ impl Node {
     }
 }
 pub struct Projection {
+    pub source_only: Option<String>,
     pub text: String,
     pub nodes: Vec<Node>,
     pub anchors: Vec<String>,
@@ -71,16 +72,16 @@ pub struct Projection {
     pub defs: BTreeMap<String, super::functions::Definition>,
 }
 
-fn error(d: Vec<ast::Diagnostic>) -> io::Error {
+pub(super) fn error(d: Vec<ast::Diagnostic>) -> io::Error {
     io::Error::other(xrack_compiler::format_diagnostics(FILE, &d))
 }
 
-// Maps may come from other users. Check the host contract *before* doing any
-// module/resource resolution. No imports, asset URLs, arbitrary host calls or loops.
-fn contract(doc: &ast::Document) -> io::Result<(Vec<&ast::Handler>, Ports)> {
+// The host contract is independent of graph editability. Never resolve imports
+// or resource URLs from a map before checking the actor boundary.
+pub(super) fn contract(doc: &ast::Document) -> io::Result<(Vec<&ast::Handler>, Ports)> {
     let bad = || {
         invalid(
-            "Requires a separate ActorLogic inherits Object, includes pose, tilt, drive signals and tick(frame: int, hp: int)",
+            "Expected one exported ActorLogic inherits Object with public function tick(frame: int, hp: int)",
         )
     };
     let [c] = doc.components.as_slice() else {
@@ -89,7 +90,7 @@ fn contract(doc: &ast::Document) -> io::Result<(Vec<&ast::Handler>, Ports)> {
     if !doc.imports.is_empty()
         || !doc.fonts.is_empty()
         || !doc.translations.is_empty()
-        || !doc.records.is_empty()
+        || doc.records.len() > 32
         || !c.exported
         || c.global
         || c.name != "ActorLogic"
@@ -104,8 +105,27 @@ fn contract(doc: &ast::Document) -> io::Result<(Vec<&ast::Handler>, Ports)> {
     let mut ports = Ports::new();
     let mut members = c.members.iter();
     while let Some(member) = members.next() {
+        if matches!(member, Member::Property(_)) {
+            continue;
+        }
         let Member::Callback(cb) = member else {
-            return Err(bad());
+            return Err(io::Error::other(format!(
+                "L{} · Unsupported actor declaration",
+                member.span().line
+            )));
+        };
+        let bad = || {
+            io::Error::other(format!(
+                "L{}:{} · Invalid actor signature for {} · expected {}",
+                cb.span.line,
+                cb.span.column,
+                cb.name,
+                if cb.name == "tick" {
+                    "public function tick(frame: int, hp: int)"
+                } else {
+                    "a unique, typed actor port. Pose, tilt and drive signals require two integers"
+                }
+            ))
         };
         if !channels.insert(&cb.name) {
             return Err(bad());
@@ -177,13 +197,13 @@ fn contract(doc: &ast::Document) -> io::Result<(Vec<&ast::Handler>, Ports)> {
         }
         ports.insert(cb.name.clone(), port);
     }
-    if found != 15 {
+    if found & 4 == 0 {
         return Err(bad());
     }
     Ok((handlers, ports))
 }
 type Names = BTreeMap<String, (usize, usize)>;
-fn scalar_builtin(call: &ast::Call) -> bool {
+pub(super) fn scalar_builtin(call: &ast::Call) -> bool {
     // The XRack type checker owns overload resolution and signatures.
     call.callee == "Vector3D.new" || call.callee.starts_with("Math.")
 }
@@ -555,6 +575,74 @@ impl Ranges<'_> {
 }
 
 impl Projection {
+    /// A valid component need not round-trip through the visual subset.
+    /// Keep exact source offsets and event roots so debugging still works.
+    pub fn for_editor(text: &str) -> io::Result<Self> {
+        let reason = match Self::parse(text) {
+            Ok(doc) => return Ok(doc),
+            Err(e) => e.to_string(),
+        };
+        let script = super::script::Script::parse(text)?;
+        super::host::check_source(text)?;
+        let mut starts = vec![0];
+        starts.extend(text.match_indices('\n').map(|(i, _)| i + 1));
+        let mut nodes = Vec::new();
+        for entry in script.entries {
+            let root = nodes.len();
+            for (index, span) in std::iter::once(entry.span).chain(entry.lines).enumerate() {
+                let start = starts
+                    .get(span.line.saturating_sub(1))
+                    .copied()
+                    .unwrap_or(text.len());
+                let end = starts.get(span.line).copied().unwrap_or(text.len());
+                let label = if index == 0 {
+                    entry.name.clone()
+                } else {
+                    text[start..end].trim().chars().take(48).collect()
+                };
+                nodes.push(Node {
+                    span,
+                    access: None,
+                    port: (index == 0 && entry.name != "tick").then(|| entry.name.clone()),
+                    label: format!("L{} · {label}", span.line),
+                    inputs: vec![],
+                    outputs: if index == 0 {
+                        entry.parameters.clone()
+                    } else {
+                        vec![]
+                    },
+                    binding: None,
+                    mutable: false,
+                    assignment: None,
+                    range: start..end,
+                    ends: vec![end],
+                    inline_else: None,
+                    parent: if index == 0 {
+                        None
+                    } else {
+                        Some((nodes.len() - 1, 0))
+                    },
+                    depth: if index == 0 { 1 } else { 2 },
+                    column: index,
+                    row: root,
+                });
+            }
+        }
+        let mut result = Self {
+            text: script.text,
+            nodes,
+            requests: script.requests,
+            declarations: vec![],
+            header: 0,
+            end: text.len(),
+            ports: script.ports,
+            defs: BTreeMap::new(),
+            anchors: vec![],
+            source_only: Some(reason),
+        };
+        result.anchors = super::marks::anchors(&result);
+        Ok(result)
+    }
     pub fn parse(text: &str) -> io::Result<Self> {
         if text.len() > LIMIT
             || text.matches(['{', '(']).count() > 128
@@ -566,6 +654,16 @@ impl Projection {
             return Err(invalid("Source exceeds 32 KiB or expression too complex"));
         }
         let doc = xrack_parser::parse(text).map_err(error)?;
+        if !doc.records.is_empty()
+            || doc
+                .components
+                .iter()
+                .any(|c| c.members.iter().any(|m| matches!(m, Member::Property(_))))
+        {
+            return Err(invalid(
+                "Use source view for record or property declarations",
+            ));
+        }
         let (handlers, ports) = contract(&doc)?;
         let tokens = xrack_parser::format_tokens(text).map_err(error)?;
         let mut view = Ranges {
@@ -653,7 +751,9 @@ impl Projection {
             .members
             .iter()
             .filter_map(|member| match member {
-                Member::Callback(cb) if fields::valid_declaration(cb) => Some(cb.name.clone()),
+                Member::Callback(cb) if fields::valid_declaration(cb) || cb.signal => {
+                    Some(cb.name.clone())
+                }
                 _ => None,
             })
             .collect();
@@ -677,6 +777,7 @@ impl Projection {
             }
         }
         let mut doc = Self {
+            source_only: None,
             anchors: Vec::new(),
             text: text.into(),
             nodes: view.nodes,
@@ -806,6 +907,9 @@ fn expression_edits_distinguish_text_punctuation_from_argument_boundaries() -> i
 
 impl Projection {
     pub fn replace(&self, key: usize, changes: &[(usize, &str)]) -> io::Result<String> {
+        if self.source_only.is_some() {
+            return Err(invalid("Edit this component in source view"));
+        }
         let mut text = self.text.clone();
         let node = self.node(key)?;
         let mut edits = changes.to_vec();
@@ -825,6 +929,9 @@ impl Projection {
         Ok(text)
     }
     pub fn insertion(&self, key: usize, pin: usize) -> io::Result<(usize, usize)> {
+        if self.source_only.is_some() {
+            return Err(invalid("Edit this component in source view"));
+        }
         let n = self.node(key)?;
         let (mut at, indent) = n.insert(pin)?;
         // The entry output inserts before the first statement. A branch
@@ -860,7 +967,29 @@ impl Projection {
         text.insert_str(child.range.start, &format!("{{\n{indent}    "));
         Self::parse(&text).map(Some)
     }
+    pub fn add_output(
+        &self,
+        key: usize,
+        pin: usize,
+        channel: &str,
+        statement: &str,
+    ) -> io::Result<String> {
+        let fields = match channel {
+            "pose" => "yaw: int, scale: int",
+            "tilt" => "pitch: int, roll: int",
+            "drive" => "vx: int, vz: int",
+            _ => return Err(invalid("Unknown actor output")),
+        };
+        let mut text = self.add(key, pin, statement)?;
+        if !self.declarations.iter().any(|name| name == channel) {
+            text.insert_str(self.header, &format!("\n    signal {channel}({fields});"));
+        }
+        Ok(text)
+    }
     pub fn add(&self, key: usize, pin: usize, body: &str) -> io::Result<String> {
+        if self.source_only.is_some() {
+            return Err(invalid("Edit this component in source view"));
+        }
         if let Some(doc) = self.braced(key, pin)? {
             return doc.add(key, pin, body);
         }
@@ -896,6 +1025,9 @@ impl Projection {
     /// local definition needs a fresh name in its enclosing scope. Never
     /// replace matching identifiers in the initializer or in comments.
     pub fn duplicate(&self, key: usize) -> io::Result<(String, usize)> {
+        if self.source_only.is_some() {
+            return Err(invalid("Edit this component in source view"));
+        }
         if let Some(doc) = self.braced(key, 0)? {
             return doc.duplicate(key);
         }
@@ -920,6 +1052,9 @@ impl Projection {
         Ok((text, copy))
     }
     pub fn guard(&self, key: usize) -> io::Result<String> {
+        if self.source_only.is_some() {
+            return Err(invalid("Edit this component in source view"));
+        }
         if let Some(doc) = self.braced(key, 0)? {
             return doc.guard(key);
         }
@@ -937,6 +1072,9 @@ impl Projection {
         Ok(text)
     }
     pub fn remove(&self, key: usize, destination: Option<(usize, usize)>) -> io::Result<String> {
+        if self.source_only.is_some() {
+            return Err(invalid("Edit this component in source view"));
+        }
         if let Some(doc) = self.braced(key, 0)? {
             return doc.remove(key, destination);
         }

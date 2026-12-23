@@ -647,7 +647,15 @@ export component KeyedTableDemo inherits Window {
                 row-key-field <- "id"; row-visible-field <- "shown";
                 multi-select <- true; row-height <- 36px;
                 TableColumn { title <- "Business key"; width <- 90px; }
-                TableColumn { title <- "Task"; width <- 170px; }
+                TableColumn {
+                    title <- "Task";
+                    width <- 170px;
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Rectangle { width: 5px; background: #29ad91; }
+                        Label { text: "Task"; vertical-alignment: center; }
+                    }
+                }
                 for row in root.records : TableRow {
                     TableCell { text <- "" + row.id; }
                     TableCell { text <- row.label; }

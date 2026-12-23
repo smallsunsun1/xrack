@@ -1,0 +1,58 @@
+// A row selection shared by views that expose the same business keys.
+// Each view owns its own sort order, filters, current cell and scroll offset.
+export component SelectionModel inherits Object {
+    out property <[int]> selected-keys: [];
+    out property <int> count <- Model.count(root.selected-keys);
+    out property <bool> has-selection <- root.count > 0;
+    signal changed(keys: [int]);
+    private property <bool> publishing: false;
+
+    // Views return sorted keys. Copy the snapshot once so later edits of the
+    // caller's model cannot silently change this selection. Reject stale input
+    // as a unit. Never overwrite a selection from a synchronous echo.
+    public function replace(keys: [int]) -> bool {
+        if root.publishing || keys == root.selected-keys { return false; }
+        let mut next: [int] = [];
+        let mut last = -1;
+        for key in keys {
+            if key < 0 || key < last { return false; }
+            if key != last {
+                Model.append(next, key);
+                last = key;
+            }
+        }
+        if next == root.selected-keys { return false; }
+        root.publishing = true;
+        root.selected-keys = next;
+        root.changed.emit(root.selected-keys);
+        root.publishing = false;
+        return true;
+    }
+
+    public function clear() {
+        root.replace([]);
+    }
+
+    public pure function contains(key: int) -> bool {
+        for current in root.selected-keys {
+            if current == key { return true; }
+            if current > key { return false; }
+        }
+        return false;
+    }
+
+    public function toggle(key: int) {
+        if root.publishing || key < 0 { return; }
+        let mut next: [int] = [];
+        let mut pending = true;
+        for current in root.selected-keys {
+            if pending && key <= current {
+                if key < current { Model.append(next, key); }
+                pending = false;
+            }
+            if current != key { Model.append(next, current); }
+        }
+        if pending { Model.append(next, key); }
+        root.replace(next);
+    }
+}

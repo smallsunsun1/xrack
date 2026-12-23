@@ -48,6 +48,179 @@ def timing_summary(values: list[int]) -> dict[str, int | float] | None:
     }
 
 
+def cadence(durations_ns: list[int], start: int) -> dict[str, Any]:
+    """Sequential deadline runs, including runs that cross report windows."""
+    if not durations_ns or min(durations_ns) < 0 or not sum(durations_ns):
+        raise ValueError("Invalid frame intervals")
+    longest = current = 0
+    first: int | None = None
+    for offset, duration in enumerate(durations_ns):
+        current = current + 1 if duration * 60 > 1_000_000_000 else 0
+        if current > longest:
+            first = start + offset + 1 - current
+            longest = current
+    return {
+        "longest_miss_run": longest,
+        "first_frame_of_longest_run": first,
+        "excess_ms": sum(max(0, t * 60 - 1_000_000_000) for t in durations_ns) / 60e6,
+        "over_33ms": sum(t * 30 > 1_000_000_000 for t in durations_ns),
+        "meets_every_deadline": longest == 0,
+    }
+
+
+def queue_summary(runs: list[dict[str, Any]]) -> dict[str, Any]:
+    """Recommend only configurations with a complete, pixel-equivalent run."""
+    if not runs or len({r["frame_hash"] for r in runs}) != 1:
+        raise ValueError("Queue runs produced different final 4K images")
+    if len({(r["adapter"], r["agents"], r["frames"]) for r in runs}) != 1:
+        raise ValueError("Cannot compare different adapters or workloads")
+    strategies: dict[str, list[dict[str, Any]]] = {}
+    for run_info in runs:
+        strategies.setdefault(run_info["policy"], []).append(run_info)
+    expected = {"serial", "overlap", "late"}
+    if (
+        set(strategies) != expected
+        or len({len(group) for group in strategies.values()}) != 1
+    ):
+        raise ValueError("Incomplete queue comparison")
+    summary: dict[str, Any] = {}
+    for name, group in strategies.items():
+        if any(
+            r["input_to_done"]["samples"] != r["frames"]
+            or r["interval"]["samples"] != r["frames"]
+            for r in group
+        ):
+            raise ValueError("Incomplete latency or cadence coverage")
+        summary[name] = {
+            "worst_p95_input_to_gpu_ms": max(
+                r["input_to_done"]["p95_ms"] for r in group
+            ),
+            "worst_p99_input_to_gpu_ms": max(
+                r["input_to_done"]["p99_ms"] for r in group
+            ),
+            "worst_p99_interval_ms": max(r["interval"]["p99_ms"] for r in group),
+            "lowest_fps": min(r["fps"] for r in group),
+            "misses": sum(r["interval"]["over_60hz"] for r in group),
+            "longest_miss_run": max(r["cadence"]["longest_miss_run"] for r in group),
+        }
+    passing = [name for name in sorted(summary) if not summary[name]["misses"]]
+    best = min(
+        passing,
+        key=lambda name: summary[name]["worst_p95_input_to_gpu_ms"],
+        default=None,
+    )
+    return {
+        "matched_final_image": runs[0]["frame_hash"],
+        "endpoint": "offscreen_gpu_retirement",
+        "presentation": None,
+        "policies": summary,
+        "lowest_latency_with_no_misses": best,
+    }
+
+
+def compare_queues(
+    executable: Path,
+    output: Path,
+    frames: int,
+    agents: int,
+    repeats: int,
+    *,
+    parallel: bool = False,
+    pipeline: bool = False,
+) -> dict[str, Any]:
+    """Round-robin the same camera and simulation with one or two submissions."""
+    if not 1 <= repeats <= 12 or not 1 <= frames <= 36000 or not 1 <= agents <= 1024:
+        raise ValueError("Invalid queue benchmark parameters")
+    output.mkdir(parents=True, exist_ok=False)
+    policies = [
+        ("serial", ["--in-flight", "1"]),
+        ("overlap", ["--in-flight", "2"]),
+        ("late", ["--in-flight", "2", "--late-input"]),
+    ]
+    shared = [
+        "--enhanced",
+        "--fixed-route",
+        "--input-hz",
+        "120",
+        "--frames",
+        str(frames),
+        "--warmup",
+        "36",
+        "--shadow-size",
+        "2048",
+        "--lights",
+        "128",
+        "--gameplay-agents",
+        str(agents),
+        "--drop-every",
+        "7",
+        "--terrain",
+        "--supported-stairs",
+    ]
+    if parallel:
+        shared.append("--parallel-characters")
+    if pipeline:
+        shared.append("--overlap-simulation")
+    runs: list[dict[str, Any]] = []
+    for i in range(repeats):
+        offset = i % len(policies)
+        for policy, options in policies[offset:] + policies[:offset]:
+            tag = output / f"{i + 1:02d}-{policy}"
+            image = tag.with_suffix(".png")
+            data = tag.with_suffix(".csv")
+            args = shared + options
+            log = run(executable, *args, "--csv", data, "--png", image)
+            tag.with_suffix(".log").write_text(log, encoding="utf-8")
+            adapter = re.search(
+                r'^adapter="(.*?)" output=3840x2160 population=100000 lights=128 ',
+                log,
+                re.MULTILINE,
+            )
+            if (
+                not adapter
+                or "fixed_route=true" not in log
+                or "shadow_proxy=false probe_shadows=false lod_scale=1" not in log
+                or f"shadow_casters=100000 shadow_passes={3 * frames}" not in log
+                or f"simulation_agents={agents}" not in log
+            ):
+                raise ValueError(
+                    f"{tag} did not execute the full geometry and shadow workload"
+                )
+            pixels = image.read_bytes()
+            if (
+                pixels[:8] != b"\x89PNG\r\n\x1a\n"
+                or int.from_bytes(pixels[16:20], "big") != 3840
+                or int.from_bytes(pixels[20:24], "big") != 2160
+            ):
+                raise ValueError(f"{tag} did not produce a native 4K image")
+            metrics = frame_metrics(data, frames)
+            metrics.update(
+                policy=policy,
+                repeat=i + 1,
+                frames=frames,
+                agents=agents,
+                adapter=adapter[1],
+                arguments=args,
+                frame_hash=hashlib.sha256(pixels).hexdigest(),
+            )
+            runs.append(metrics)
+            tag.with_suffix(".json").write_text(
+                json.dumps(metrics, indent=2) + "\n", encoding="utf-8"
+            )
+            print(tag.name, metrics["interval"], flush=True)
+    summary = queue_summary(runs)
+    summary.update(
+        adapter=runs[0]["adapter"],
+        frames_per_run=frames,
+        repeats=repeats,
+        arguments=shared,
+    )
+    (output / "comparison.json").write_text(
+        json.dumps(summary, indent=2) + "\n", encoding="utf-8"
+    )
+    return summary
+
+
 def frame_metrics(path: Path, frames: int) -> dict[str, Any]:
     with path.open(encoding="utf-8", newline="") as data:
         rows = list(csv.DictReader(data))
@@ -56,6 +229,15 @@ def frame_metrics(path: Path, frames: int) -> dict[str, Any]:
     ):
         raise ValueError(f"Missing or reordered frame in {path}")
     result: dict[str, Any] = {}
+    result["cadence"] = cadence([int(r["interval_ns"]) for r in rows], 36)
+    for extra in ("update", "encode", "wait", "pacing", "input_age"):
+        values = [int(s) for r in rows if (s := r.get(extra + "_ns"))]
+        result[extra] = timing_summary(values)
+    if "gpu_frame" in rows[0]:
+        stamps = [int(v) for r in rows if (v := r["gpu_frame"])]
+        if any(b <= a for a, b in zip(stamps, stamps[1:])):
+            raise ValueError("Duplicate or reordered GPU timing samples")
+        result["gpu_coverage"] = len(stamps) / frames
     for name in (
         "interval",
         "completed",
@@ -954,6 +1136,18 @@ def main() -> None:
         default=32,
         help="Run N TCP replicas with 18–30 ms of delay per direction at 60 Hz.",
     )
+    parser.add_argument(
+        "--compare-queues",
+        type=int,
+        choices=range(1, 13),
+        metavar="REPEATS",
+        help="Compare serial, overlap and late input on the same full-quality 4K route.",
+    )
+    parser.add_argument(
+        "--queues-only",
+        action="store_true",
+        help="Only build and run the matched queue comparison. Requires --compare-queues.",
+    )
     parser.add_argument("--frames", type=int, default=600)
     parser.add_argument("--agents", type=int, default=1024)
     parser.add_argument(
@@ -991,7 +1185,19 @@ def main() -> None:
         parser.error(
             "--require-4k60 requires --window-span and --window-quality enhanced"
         )
-    targets = [*TARGETS]
+    if opts.queues_only and (
+        not opts.compare_queues
+        or opts.require_4k60
+        or opts.window_span is not None
+        or opts.studio_project
+        or opts.studio_replay
+        or opts.compare_lighting
+        or opts.compare_stairs
+    ):
+        parser.error(
+            "Specify --compare-queues and omit other project or window tests with --queues-only"
+        )
+    targets = ["//tests:city_gpu_bench"] if opts.queues_only else [*TARGETS]
     if opts.window_span is not None:
         targets.append("//tests:city_window")
     out = opts.output.resolve()
@@ -1017,6 +1223,18 @@ def main() -> None:
             ["bazel", "info", "bazel-bin"], cwd=ROOT, text=True
         ).strip()
     )
+    if opts.compare_queues:
+        compare_queues(
+            bin_dir / "tests/city_gpu_bench",
+            out / "queues",
+            opts.frames,
+            opts.agents,
+            opts.compare_queues,
+            parallel=opts.parallel_characters,
+            pipeline=opts.overlap_simulation,
+        )
+    if opts.queues_only:
+        return
     with tempfile.TemporaryDirectory(prefix="xrack-release-") as tmp:
         projects(bin_dir, out, Path(tmp), project, replay)
         field_kit(bin_dir, out, Path(tmp))

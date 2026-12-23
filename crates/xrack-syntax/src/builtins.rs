@@ -276,6 +276,7 @@ item_kinds! {
         TileMap2D = 179 => TILE_MAP_2D,
         Camera2D = 180 => CAMERA_2D,
         Area2D = 181 => AREA_2D,
+        ControlBackground = 182 => CONTROL_BACKGROUND,
     ],
     internal [
         CalendarCells,

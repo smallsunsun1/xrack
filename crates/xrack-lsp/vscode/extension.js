@@ -10,7 +10,8 @@ const { registerCurves } = require('./curve-editor');
 const { registerClips } = require('./clip-editor');
 const { registerWorld } = require('./world');
 const { registerAnimationGraph } = require('./animation-graph');
-const { registerPreview } = require('./preview');
+const { registerPreview, compilerSetup, run } = require('./preview');
+const { registerOptimizationReport } = require('./optimization-report');
 const { registerStageGrid } = require('./stage-grid');
 const { registerStageLinks } = require('./stage-link');
 const { registerTiledImport } = require('./tiled-import');
@@ -70,6 +71,7 @@ async function activate(context) {
     registerTiledImport(context, openPreview);
     registerAttach(context);
     registerUiTests(context);
+    registerOptimizationReport(context, vscode, compilerSetup, run);
     const command = serverCommand(context);
     const watcher = vscode.workspace.createFileSystemWatcher('**/{*.xr,*.wgsl,xrack-module.json}');
     context.subscriptions.push(watcher);

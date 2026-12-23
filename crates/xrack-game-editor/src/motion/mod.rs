@@ -4,6 +4,7 @@ use super::{WorldMap, invalid, play};
 pub mod blend;
 pub mod compose;
 pub mod constraints;
+pub mod library;
 use std::{collections::BTreeMap, io, sync::Arc};
 use xrack_ecs::{Component, Fields, Reflect};
 use xrack_runtime::scene3d::{

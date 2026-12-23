@@ -394,6 +394,49 @@ impl Program {
         self.create_with_initial_locale(name, None)
     }
 
+    /// Create a fresh instance and grant its owner a capability to checkpoint
+    /// selected scalar storage. Existing instances never confer this access.
+    /// This does not make private properties part of the public interface.
+    pub fn create_with_storage(
+        &self,
+        name: &str,
+        fields: &[&str],
+    ) -> Result<(Instance, Vec<StoredScalar>)> {
+        let instance = self.create(name)?;
+        let mut storage = Vec::with_capacity(fields.len());
+        for field in fields {
+            let member = Member::root(field);
+            let property = instance
+                .definition()
+                .properties
+                .get(&member)
+                .filter(|p| {
+                    matches!(
+                        p.mode,
+                        xrack_syntax::ast::PropertyMode::Stored
+                            | xrack_syntax::ast::PropertyMode::Once
+                    ) && matches!(p.source, PropertySource::Initial(_))
+                        && matches!(
+                            p.ty,
+                            ValueType::Bool
+                                | ValueType::Int
+                                | ValueType::Float
+                                | ValueType::String
+                                | ValueType::Vector3D
+                        )
+                })
+                .ok_or_else(|| {
+                    Error::Invalid(format!("{field} is not a stored scalar property"))
+                })?;
+            storage.push(StoredScalar {
+                instance: instance.clone(),
+                member,
+                ty: property.ty.clone(),
+            });
+        }
+        Ok((instance, storage))
+    }
+
     fn create_with_initial_locale(
         &self,
         name: &str,
@@ -660,7 +703,18 @@ enum Expression {
     SpatialNorm(&'static [usize], Expr, Option<Expr>),
     SpatialFinite(&'static [usize], Expr),
     GeometryFunction(xrack_syntax::builtins::GeometryFunction, Vec<Expr>),
-    PhysicsFunction(xrack_syntax::builtins::PhysicsFunction, Vec<Expr>),
+    PhysicsFunction(
+        xrack_syntax::builtins::PhysicsFunction,
+        Vec<Expr>,
+        Option<i64>,
+    ),
+    SpatialBatch {
+        rows: Expr,
+        field: String,
+        empty: bool,
+        inputs: Vec<Expr>,
+    },
+    PhysicsHitOr(Expr, Expr),
     StringFunction(xrack_syntax::builtins::StringFunction, Vec<Expr>),
     SceneMeasurePath(Expr, Expr),
     ModelProjection {
@@ -850,6 +904,7 @@ enum Statement {
     },
     For {
         model: Expr,
+        spatial_snapshot: bool,
         indexed: bool,
         body: Vec<Statement>,
     },
@@ -1178,6 +1233,28 @@ pub type Callback = Rc<dyn Fn(&[Value]) -> std::result::Result<Option<Value>, St
 
 #[derive(Clone)]
 pub struct Instance(Rc<evaluate::State>, Option<Rc<evaluate::Globals>>);
+
+/// A storage slot owned by the creator of an instance. The owner must keep
+/// the handle private and serialize only values, never callbacks or models.
+pub struct StoredScalar {
+    instance: Instance,
+    member: Member,
+    ty: ValueType,
+}
+
+impl StoredScalar {
+    pub fn capture(&self) -> Result<Value> {
+        self.instance.read(&self.member)
+    }
+    pub fn restore(&self, value: Value) -> Result<()> {
+        self.instance.program().validate_host_value(
+            &self.ty,
+            &value,
+            format_args!("saved property {}", self.member.name),
+        )?;
+        self.instance.write(&self.member, value)
+    }
+}
 
 impl Instance {
     /// Capture this instance in a callback without keeping the component alive.

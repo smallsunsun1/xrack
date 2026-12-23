@@ -221,7 +221,28 @@ fn getter(owner: &str, name: &str, value_type: &Type) -> Ident {
     }
 }
 
-fn trace_location((file, line, column): (&str, usize, usize)) -> TokenStream {
+fn trace_location(entry: &str, (file, line, column): (&str, usize, usize)) -> TokenStream {
+    // Trace paths are literal .xr strings, outside rustc's path remapping.
+    // Desktop tools need the physical file. A browser needs a portable label.
+    let path = std::path::Path::new(file);
+    let file = if path.is_absolute() {
+        let label = std::path::Path::new(entry)
+            .parent()
+            .filter(|base| base.is_absolute() && base.parent().is_some())
+            .and_then(|base| path.strip_prefix(base).ok())
+            .and_then(std::path::Path::to_str)
+            .or_else(|| path.file_name()?.to_str())
+            .unwrap_or("<source>");
+        quote!({
+            #[cfg(target_arch = "wasm32")]
+            let source = #label;
+            #[cfg(not(target_arch = "wasm32"))]
+            let source = #file;
+            source
+        })
+    } else {
+        quote!(#file)
+    };
     quote!(::xrack_runtime::action_trace::SourceLocation {
         file: ::std::borrow::Cow::Borrowed(#file),
         line: #line,
@@ -788,6 +809,7 @@ fn uses_scene_meshes(op: OperationRef<'_>) -> bool {
                                 | GeometryFunction::QuaternionTrack
                         )
                 })
+        || op.kind() == OperationKind::SpatialBatch
         || op.kind() == OperationKind::PhysicsFunction
             && op
                 .attribute("value")
@@ -844,7 +866,7 @@ fn generate_with_resources(
     let with_appearance = module.operations().any(uses_system_appearance);
     let mut out = quote! {
         const _: () = assert!(
-            ::xrack_runtime::CODEGEN_ABI_VERSION == 124,
+            ::xrack_runtime::CODEGEN_ABI_VERSION == 125,
             "xrackc and xrack-runtime have incompatible code generation interfaces"
         );
     };

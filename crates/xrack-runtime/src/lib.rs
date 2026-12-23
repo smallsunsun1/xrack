@@ -2,7 +2,7 @@
 
 /// Compatibility level expected by the Rust code emitted by xrackc.
 #[doc(hidden)]
-pub const CODEGEN_ABI_VERSION: u32 = 124;
+pub const CODEGEN_ABI_VERSION: u32 = 125;
 
 #[doc(hidden)]
 pub use xrack_syntax::builtins::{
@@ -1199,6 +1199,13 @@ impl RoutedEvent<'_> {
                 }
                 node = child;
                 path = tail;
+            }
+            if let Self::Range(action) = self
+                && let Some(range) = node.custom_range()
+            {
+                return range.apply(*action).is_some_and(|next| {
+                    node.custom_item_event(CustomItemEvent::SetValue(next)) == EventResult::Accept
+                });
             }
             let native = match self {
                 Self::Pointer(event) => Some(CustomItemEvent::Pointer(event)),
@@ -2675,6 +2682,11 @@ impl Node {
                 ))
     }
     pub fn check_state(&self) -> CheckState {
+        match self.custom_role() {
+            Some(CustomItemRole::CheckBox(state)) => return state,
+            Some(CustomItemRole::Switch(checked)) => return checked.into(),
+            _ => {}
+        }
         match self.properties.get(PropertyId::CHECK_STATE) {
             Some(Value::CheckState(state)) if self.kind == ItemKind::CheckBox => *state,
             _ => self.boolean(PropertyId::CHECKED, false).into(),
@@ -4126,8 +4138,15 @@ impl Node {
 
     #[doc(hidden)]
     pub fn control_part(&self, kind: impl Into<ItemKind>) -> Option<&Self> {
-        let kind = kind.into();
-        self.children.iter().find(|child| child.kind == kind)
+        self.control_part_entry(kind.into()).map(|(_, part)| part)
+    }
+
+    #[doc(hidden)]
+    pub fn control_part_entry(&self, kind: ItemKind) -> Option<(usize, &Self)> {
+        self.children
+            .iter()
+            .enumerate()
+            .find(|(_, child)| child.kind == kind)
     }
 
     #[doc(hidden)]
@@ -4135,33 +4154,13 @@ impl Node {
         if combo_editable(self) {
             return None;
         }
-        self.control_part("ComboContent")
+        self.control_part(ItemKind::ComboContent)
             .filter(|part| part.is_visible())
     }
 
     #[doc(hidden)]
     pub fn is_control_part(&self) -> bool {
-        matches!(
-            self.kind,
-            ItemKind::ButtonContent
-                | ItemKind::SliderHandle
-                | ItemKind::RangeLowerHandle
-                | ItemKind::RangeUpperHandle
-                | ItemKind::ProgressTrack
-                | ItemKind::ProgressFill
-                | ItemKind::ScrollTrack
-                | ItemKind::ScrollThumb
-                | ItemKind::ToggleIndicator
-                | ItemKind::SwitchThumb
-                | ItemKind::SpinUpIndicator
-                | ItemKind::SpinDownIndicator
-                | ItemKind::ComboContent
-                | ItemKind::ComboIndicator
-                | ItemKind::ComboPopup
-                | ItemKind::TreeDisclosure
-                | ItemKind::SelectionStartHandle
-                | ItemKind::SelectionEndHandle
-        )
+        self.kind.control_part().is_some_and(|part| part.artwork)
     }
 
     #[doc(hidden)]
@@ -4206,8 +4205,18 @@ impl Node {
         checked: impl FnOnce() -> Result<bool, E>,
         swipe_side: impl FnOnce() -> Result<SwipeSide, E>,
     ) -> Result<bool, E> {
-        if is_window_overlay(self.kind) && !open()? {
-            return Ok(false);
+        if is_window_overlay(self.kind) {
+            // A ComboPopup with content is presented as a PopupWindow but its
+            // open state belongs to the ComboBox, not a writable popup binding.
+            let active = match self.combo_popup_handle() {
+                Some(surface) => {
+                    surface.is_current_surface() && self.boolean(PropertyId::OPEN, false)
+                }
+                None => open()?,
+            };
+            if !active {
+                return Ok(false);
+            }
         }
         let Some(child) = child else {
             return Ok(true);

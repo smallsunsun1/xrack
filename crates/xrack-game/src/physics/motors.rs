@@ -254,17 +254,22 @@ impl Vehicle {
         let drive = self.throttle.clamp(-1., 1.) * self.torque * ratio / self.radius / driven
             * (1. - (state.rpm - 6000.).max(0.) / 900.).max(0.);
         let mut loads = Vec::new();
-        for wheel in &self.wheels {
+        let mut mounts = [Point3D::default(); 32];
+        let mut hits = [xrack_runtime::PhysicsHit3D::default(); 32];
+        let n = self.wheels.len();
+        for (mount, wheel) in mounts.iter_mut().zip(&self.wheels) {
             let [x, y, z] = wheel.mount;
-            let mount = pose.map_point(Point3D::new(x, y, z));
-            let hit = p.ray_cast(
-                mount,
-                down,
-                self.travel + self.radius,
-                u32::MAX.into(),
-                id,
-                false,
-            );
+            *mount = pose.map_point(Point3D::new(x, y, z));
+        }
+        p.ray_cast_batch(
+            &mounts[..n],
+            down,
+            self.travel + self.radius,
+            xrack_runtime::PhysicsQueryFilter3D::new(u32::MAX.into(), id, false),
+            &mut hits[..n],
+        );
+        for (wheel, &hit) in self.wheels.iter().zip(&hits) {
+            let [x, _, z] = wheel.mount;
             if hit.body <= 0 || hit.normal.dot(down) > -0.25 {
                 state.compression.push(0.);
                 continue;

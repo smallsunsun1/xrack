@@ -5,6 +5,28 @@
 
 @implementation StudioPlayerUITest
 
+- (void)rotateAndResume:(XCUIApplication *)app elements:(XCUIElementQuery *)all {
+  // A paused viewport stops producing animation frames. An element can
+  // exist in both orientations before UIKit publishes the resized tree.
+  [XCUIDevice sharedDevice].orientation = UIDeviceOrientationLandscapeLeft;
+  NSPredicate *landscape = [NSPredicate predicateWithBlock:^BOOL(XCUIApplication *host,
+                                                                  NSDictionary *bindings) {
+    CGRect bounds = host.frame;
+    if (CGRectGetWidth(bounds) <= CGRectGetHeight(bounds)) return NO;
+    XCUIElement *button = all[@"Resume"];
+    if (!button.exists || !button.enabled) return NO;
+    CGRect frame = button.frame;
+    return !CGRectIsEmpty(frame) && CGRectContainsRect(bounds, frame);
+  }];
+  [self expectationForPredicate:landscape evaluatedWithObject:app handler:nil];
+  [self waitForExpectationsWithTimeout:15 handler:nil];
+  XCUIElement *button = all[@"Resume"];
+  NSLog(@"Rotated playback controls %@", app.debugDescription);
+  [[button coordinateWithNormalizedOffset:CGVectorMake(0.5, 0.5)] tap];
+  XCTAssertTrue([all[@"Pause"] waitForExistenceWithTimeout:8], @"%@", app.debugDescription);
+}
+
+
 - (void)checkFieldKit:(XCUIApplication *)app elements:(XCUIElementQuery *)all {
   [all[@"Enter the board"] tap];
   XCTAssertTrue([all[@"Equipment"] waitForExistenceWithTimeout:15], @"%@", app.debugDescription);
@@ -18,10 +40,7 @@
   [all[@"Close"] tap];
   [all[@"Pause"] tap];
   XCTAssertTrue([all[@"Resume"] waitForExistenceWithTimeout:8]);
-  [XCUIDevice sharedDevice].orientation = UIDeviceOrientationLandscapeLeft;
-  XCTAssertTrue([all[@"Resume"] waitForExistenceWithTimeout:10]);
-  [all[@"Resume"] tap];
-  XCTAssertTrue([all[@"Pause"] waitForExistenceWithTimeout:8]);
+  [self rotateAndResume:app elements:all];
   [app terminate];
   [XCUIDevice sharedDevice].orientation = UIDeviceOrientationPortrait;
   [app launch];
@@ -54,10 +73,7 @@
   XCTAssertTrue([all[@"Resume"] waitForExistenceWithTimeout:8]);
   // Test background transitions in ios_lifecycle_test without XCTest's
   // injected logger. Keep rotation and the manual pause independent here.
-  [XCUIDevice sharedDevice].orientation = UIDeviceOrientationLandscapeLeft;
-  XCTAssertTrue([all[@"Resume"] waitForExistenceWithTimeout:10]);
-  [all[@"Resume"] tap];
-  XCTAssertTrue([all[@"Pause"] waitForExistenceWithTimeout:8]);
+  [self rotateAndResume:app elements:all];
   if (all[@"Next"].exists && all[@"Next"].enabled) {
     [all[@"Next"] tap];
     NSPredicate *changed = [NSPredicate predicateWithFormat:@"label != %@", initial];

@@ -489,9 +489,68 @@ impl Instance {
                 }
                 Ok(Value::Float(norm))
             }
-            PhysicsFunction(kind, inputs) => physics_function(
+            SpatialBatch {
+                rows,
+                field,
+                empty,
+                inputs,
+            } => {
+                let Value::RecordList(rows) = self.evaluate(rows, args)? else {
+                    return Err(evaluation("expected agent records"));
+                };
+                let centers = rows
+                    .into_snapshot()
+                    .1
+                    .into_iter()
+                    .map(|row| match row.field(field) {
+                        Some(Value::Point3D(point)) => Ok(*point),
+                        _ => Err(evaluation("invalid agent point field")),
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                if centers.is_empty() {
+                    return Ok(Value::Int(0));
+                }
+                let inputs = self.arguments(inputs, args)?;
+                let [
+                    Value::PhysicsWorld3D(world),
+                    Value::Vector3D(axis),
+                    probe,
+                    Value::Int(mask),
+                    Value::Int(ignore),
+                    Value::Bool(sensors),
+                ] = inputs.as_slice()
+                else {
+                    return Err(evaluation("invalid agent query inputs"));
+                };
+                let filter = xrack_runtime::PhysicsQueryFilter3D::new(*mask, *ignore, *sensors);
+                Ok(Value::Int(match probe {
+                    Value::Float(distance) => {
+                        world.agent_ray_count(&centers, *axis, *distance, filter, *empty)
+                    }
+                    Value::RecordList(rows) => {
+                        let collider = xrack_runtime::PhysicsCollider3D::from_records_with_meshes(
+                            rows,
+                            |key| self.program().scene_assets.meshes.get(key).cloned(),
+                        );
+                        world.agent_overlap_count(&centers, *axis, collider, filter, *empty)
+                    }
+                    _ => return Err(evaluation("invalid agent query probe")),
+                }))
+            }
+            PhysicsHitOr(hit, fallback) => {
+                let Value::PhysicsHit3D(hit) = self.evaluate(hit, args)? else {
+                    return Err(evaluation("expected a physics hit"));
+                };
+                if hit.body == 0 {
+                    self.evaluate(fallback, args)
+                } else {
+                    Ok(Value::PhysicsHit3D(hit))
+                }
+            }
+            PhysicsFunction(kind, inputs, limit) => physics_function(
                 *kind,
                 &self.arguments(inputs, args)?,
+                *limit,
                 self.program(),
                 &self.0.binding_lifetime,
             ),

@@ -432,10 +432,15 @@ impl ArrangeContext<'_> {
         self.node
             .children
             .iter()
-            .map(|child| match part(child) {
-                Some(ControlPartPlacement::Plain(bounds)) => Placement::plain(bounds),
-                Some(ControlPartPlacement::Clipped(bounds)) => self.clipped_child(bounds),
-                None => Placement::plain(self.layout.absolute_child(child, self.bounds)),
+            .map(|child| {
+                if child.kind == xrack_runtime::ItemKind::ControlBackground {
+                    return self.clipped_child(self.bounds);
+                }
+                match part(child) {
+                    Some(ControlPartPlacement::Plain(bounds)) => Placement::plain(bounds),
+                    Some(ControlPartPlacement::Clipped(bounds)) => self.clipped_child(bounds),
+                    None => Placement::plain(self.layout.absolute_child(child, self.bounds)),
+                }
             })
             .collect()
     }

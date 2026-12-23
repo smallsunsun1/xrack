@@ -31,6 +31,15 @@ export component SlotDemo inherits Window {
             text <- "Apply settings";
             enabled <- root.controls-enabled;
             clicked => { root.applied += 1; }
+            ControlBackground {
+                background <- apply.pressed ? #13554c : #26675a;
+                border-radius: 9px;
+                Rectangle {
+                    width: 4px;
+                    height: 100%;
+                    background: #6ddac5;
+                }
+            }
             ButtonContent {
                 HorizontalLayout {
                     alignment <- center;

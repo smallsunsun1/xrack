@@ -306,7 +306,10 @@ impl Editor {
         let (stem, path) = (1..=1024)
             .find_map(|n| {
                 let stem = format!("level-{n:02}");
-                let path = self.file.path().with_file_name(format!("{stem}.xrscene"));
+                let path = self.levels.directory.as_ref().map_or_else(
+                    || self.file.path().with_file_name(format!("{stem}.xrscene")),
+                    |root| root.join(format!("{stem}.xrscene")),
+                );
                 (!path.exists()
                     && !self
                         .levels
@@ -355,6 +358,7 @@ impl Editor {
                 &mut self.levels.asset_manifest,
                 &self.levels.remapped,
             )?;
+            self.converted_sources.clear();
             self.levels.remapped.clear();
             self.levels.imported = false;
             if self.watch.is_some() {

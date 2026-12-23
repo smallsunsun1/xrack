@@ -116,6 +116,7 @@ rust_test(
         "//crates/xrack:ui/capsule_vault.xr",
         "//crates/xrack:ui/capsule_stance.xr",
         "//crates/xrack:ui/ladder_motion.xr",
+        "//crates/xrack:ui/selection_model.xr",
         "//crates/xrack:ui/scene_transition.xr",
         "//crates/xrack:ui/room_travel.xr",
         "//crates/xrack:ui/spawn_pool.xr",

@@ -1,5 +1,8 @@
 # A game project from Studio to the player
 
+See [Studio workflows](game-workflows.md) for stateful actors, scene tiles, shared animation graphs, asset recovery, field synchronization and browser releases.
+
+
 A Studio project has one scene catalog, a database of logical assets and an optional [play.json](../templates/field-kit/play.json). The latter selects a project HUD, local players and which state travels with them. Use the existing XRack language and signal connections for game logic. The Rust host owns simulation, storage and external I/O.
 
 ## Start with the Field kit

@@ -1244,6 +1244,16 @@ pub fn scene_children(op: OperationRef<'_>) -> impl Iterator<Item = OperationRef
     })
 }
 
+/// A popup with authored content replaces the stock option list. Its owner
+/// needs a reactive open handle even if no binding reads popup-open.
+pub fn has_combo_popup_content(element: OperationRef<'_>) -> bool {
+    element.item_kind() == Some(ItemKind::ComboBox)
+        && scene_children(element).any(|child| {
+            child.item_kind() == Some(ItemKind::ComboPopup)
+                && scene_children(child).next().is_some()
+        })
+}
+
 /// Ordinary push buttons allocate check state only when the declaration opts in.
 pub fn has_button_check_state(element: OperationRef<'_>) -> bool {
     element.item_kind().is_some_and(ItemKind::is_push_button)

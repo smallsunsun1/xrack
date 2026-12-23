@@ -67,7 +67,7 @@ fn apply(
     name: &str,
     text: &str,
 ) -> io::Result<()> {
-    let doc = Projection::parse(text)?;
+    let doc = Projection::for_editor(text)?;
     host::check(&doc, reg)?;
     for &id in ids {
         library::check_member(reg, map, id, &doc)
@@ -354,5 +354,14 @@ impl Links {
             .as_deref()
             .ok_or_else(|| invalid("Missing project"))?;
         read(&path(root, name, false)?).map_err(|e| io::Error::other(format!("{name} · {e}")))
+    }
+}
+
+impl Links {
+    pub(crate) fn remap(&mut self, indices: &[usize]) {
+        self.base = std::mem::take(&mut self.base)
+            .into_iter()
+            .filter_map(|((index, name), data)| Some(((*indices.get(index)?, name), data)))
+            .collect();
     }
 }

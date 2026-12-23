@@ -104,7 +104,7 @@ pub(crate) fn slider(
     } else {
         capsule(canvas, track(start, thumb, thickness, orientation), fill);
     }
-    if node.control_part("SliderHandle").is_none() {
+    if node.control_part(ItemKind::SliderHandle).is_none() {
         knob(canvas, theme, thumb, geometry.radius, enabled, pressed);
     }
 }

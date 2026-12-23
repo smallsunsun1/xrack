@@ -250,6 +250,7 @@ impl Node {
     pub fn range_target(&self, path: &[usize]) -> Option<&Self> {
         let target = self.interactive_at_path(path)?;
         match target.kind {
+            ItemKind::CustomItem if target.custom_range().is_some() => Some(target),
             ItemKind::Slider | ItemKind::Dial | ItemKind::ScrollBar | ItemKind::ColorPlane => {
                 Some(target)
             }
@@ -334,7 +335,27 @@ pub struct SliderRange {
 }
 
 impl SliderRange {
+    /// Numeric semantics for a custom slider, dial or other adjustable item.
+    pub fn linear(minimum: f64, maximum: f64, value: f64, step: f64) -> Self {
+        Self::new(minimum, maximum, value, step, false, ScrollSnapMode::None)
+    }
+
+    pub fn minimum(self) -> f64 {
+        self.min
+    }
+    pub fn maximum(self) -> f64 {
+        self.max
+    }
+    pub fn step(self) -> f64 {
+        self.step
+    }
+}
+
+impl SliderRange {
     pub fn from_node(node: &Node) -> Self {
+        if let Some(range) = node.custom_range() {
+            return range;
+        }
         Self::new(
             node.number(Prop::MINIMUM).unwrap_or(0.0),
             node.number(Prop::MAXIMUM).unwrap_or(100.0),

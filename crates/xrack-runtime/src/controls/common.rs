@@ -1091,14 +1091,7 @@ pub fn dialog_button_action(node: &Node) -> Option<ControlAction> {
 }
 
 pub fn is_button(kind: ItemKind) -> bool {
-    matches!(
-        kind,
-        ItemKind::Button
-            | ItemKind::ToolButton
-            | ItemKind::RoundButton
-            | ItemKind::DialogButton
-            | ItemKind::DelayButton
-    )
+    kind.is_push_button() || matches!(kind, ItemKind::DialogButton | ItemKind::DelayButton)
 }
 
 pub fn delay_millis(node: &Node) -> u64 {

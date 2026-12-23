@@ -1,7 +1,7 @@
-//! Thread-local cache of immutable interpreter programs for property-free
+//! Thread-local cache of immutable interpreter programs for
 //! ActorLogic. Runtime instances, reflected endpoints and debug hooks always
 //! belong to a session. A changed source cannot hit a previous revision.
-use super::{Binding, Program, Projection, Registry, WorldMap};
+use super::{Binding, Program, Registry, Script, WorldMap};
 use std::{cell::RefCell, collections::BTreeMap, io, rc::Rc, time::Instant};
 
 const MAX_PROGRAMS: usize = 256;
@@ -18,7 +18,7 @@ pub struct ScriptCacheStats {
     pub compile_ns: u64,
 }
 pub(super) struct Compiled {
-    pub doc: Projection,
+    pub doc: Script,
     pub program: Program,
 }
 #[derive(Default)]
@@ -49,7 +49,7 @@ pub(super) fn program(source: &str) -> io::Result<Rc<Compiled>> {
         return Ok(entry);
     }
     let started = Instant::now();
-    let doc = Projection::parse(source)?;
+    let doc = Script::parse(source)?;
     let program = Binding::compile(&doc, None)?;
     let entry = Rc::new(Compiled { doc, program });
     let elapsed = started.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64;

@@ -53,6 +53,10 @@ pub struct SceneSave {
     resources: ComponentData,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     progress: Option<Box<crate::campaign::Progress>>,
+    /// Stable placement IDs awaiting their first activation. A newly spawned
+    /// subtree can be saved before the next fixed step.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pending_activation: Vec<u32>,
     rows: Vec<State>,
 }
 pub struct RestoredScene {
@@ -71,6 +75,22 @@ fn numbers<const N: usize>(bits: [u64; N]) -> io::Result<[f64; N]> {
 }
 impl SceneSave {
     /// A named scene and its cross-scene player state share a commit boundary.
+    pub fn pending_activation(&self) -> &[u32] {
+        &self.pending_activation
+    }
+    pub fn set_pending_activation(&mut self, ids: Vec<u32>) -> io::Result<()> {
+        let keys = self.rows.iter().map(|row| row.id).collect::<BTreeSet<_>>();
+        Self::check_pending(&ids, &keys)?;
+        self.pending_activation = ids;
+        Ok(())
+    }
+    fn check_pending(ids: &[u32], keys: &BTreeSet<u32>) -> io::Result<()> {
+        let mut seen = BTreeSet::new();
+        if ids.len() > keys.len() || ids.iter().any(|id| !keys.contains(id) || !seen.insert(id)) {
+            return Err(invalid("Unknown or duplicate actor awaiting activation"));
+        }
+        Ok(())
+    }
     pub fn progress(&self) -> Option<&crate::campaign::Progress> {
         self.progress.as_deref()
     }
@@ -174,6 +194,7 @@ impl SceneSave {
             layout: None,
             resources: ComponentData::new(),
             progress: None,
+            pending_activation: vec![],
             rows,
         };
         save.validate(map)?;
@@ -215,6 +236,7 @@ impl SceneSave {
             return Err(invalid("checkpoint object count mismatch"));
         }
         let mut ids: BTreeSet<_> = map.objects.iter().map(|p| p.id).collect();
+        Self::check_pending(&self.pending_activation, &ids)?;
         for row in &self.rows {
             if !ids.remove(&row.id) {
                 return Err(invalid("duplicate or missing object ID"));

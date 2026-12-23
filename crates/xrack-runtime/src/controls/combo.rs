@@ -12,34 +12,94 @@ use std::{
 
 #[derive(Clone, Default)]
 #[doc(hidden)]
-pub struct ComboPopupHandle(Rc<ComboPopupState>);
+pub struct ComboPopupHandle {
+    state: Rc<ComboPopupState>,
+    // Only an authored popup surface captures a session. A queued outside
+    // click from an older frame must never close a subsequently opened view.
+    session: Option<u64>,
+}
 
 #[derive(Default)]
 struct ComboPopupState {
+    session: Cell<u64>,
     open: Property<bool>,
     highlighted: Property<i64>,
 }
 
 impl ComboPopupHandle {
     pub fn popup_open(&self) -> bool {
-        self.0.open.get(|| false)
+        self.state.open.get(|| false)
     }
 
     pub fn highlighted_index(&self) -> i64 {
-        self.0.highlighted.get(|| -1)
+        self.state.highlighted.get(|| -1)
     }
 
     pub fn publish(&self, open: bool, highlighted: Option<usize>) {
-        self.0.open.set_if_changed(open);
-        self.0
+        self.state.open.set_if_changed(open);
+        self.state
             .highlighted
             .set_if_changed(highlighted.map_or(-1, |index| index as i64));
+    }
+
+    /// Use the regular window overlay for user content. It handles clipping,
+    /// keyboard focus, outside presses and accessibility exactly once.
+    pub fn surface(&self, content: Option<Node>) -> Node {
+        let open = content.is_some();
+        let mut node = content.unwrap_or_else(|| Node::new(ItemKind::PopupWindow, None));
+        node.kind = ItemKind::PopupWindow;
+        node.properties.insert(Prop::OPEN, Value::Bool(open));
+        node.properties.insert(Prop::FOCUS, Value::Bool(true));
+        node.set_combo_popup_handle(Some(Self {
+            state: self.state.clone(),
+            session: Some(self.state.session.get()),
+        }));
+        node
+    }
+
+    pub(crate) fn is_current_surface(&self) -> bool {
+        self.session == Some(self.state.session.get())
+    }
+
+    pub fn set_content_open(&self, open: bool) -> bool {
+        if !self.is_current_surface() || self.popup_open() == open {
+            return false;
+        }
+        self.state
+            .session
+            .set(self.state.session.get().wrapping_add(1));
+        self.publish(open, None);
+        true
+    }
+}
+
+impl Node {
+    #[doc(hidden)]
+    pub fn combo_surface(&self) -> Option<ComboPopupHandle> {
+        if self.kind != ItemKind::ComboBox {
+            return None;
+        }
+        self.children.iter().find_map(|child| {
+            (child.kind == ItemKind::PopupWindow)
+                .then(|| child.combo_popup_handle())
+                .flatten()
+        })
+    }
+
+    #[doc(hidden)]
+    pub fn dismiss_combo_surface(&self, input: InputRoute<'_>) -> bool {
+        self.kind == ItemKind::PopupWindow
+            && self.is_visible()
+            && input.is_current()
+            && self
+                .combo_popup_handle()
+                .is_some_and(|handle| handle.set_content_open(false))
     }
 }
 
 impl PartialEq for ComboPopupHandle {
     fn eq(&self, other: &Self) -> bool {
-        Rc::ptr_eq(&self.0, &other.0)
+        Rc::ptr_eq(&self.state, &other.state) && self.session == other.session
     }
 }
 

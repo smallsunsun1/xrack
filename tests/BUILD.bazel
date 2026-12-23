@@ -46,6 +46,11 @@ rust_test(
 )
 
 xr_ui_library(
+    name = "batch_queries_ui",
+    src = "pass_cases/batch_queries.xr",
+)
+
+xr_ui_library(
     name = "game_dispatch_ui",
     src = "pass_cases/game_dispatch.xr",
 )
@@ -55,18 +60,31 @@ xr_ui_library(
     src = "pass_cases/game_queries.xr",
 )
 
+xr_ui_library(
+    name = "spatial_queries_ui",
+    src = "pass_cases/spatial_queries.xr",
+)
+
 rust_test(
     name = "game_queries_test",
     size = "small",
-    srcs = ["game_queries_test.rs"],
+    srcs = [
+        "game_queries_test.rs",
+        "spatial_queries_test.rs",
+    ],
+    crate_root = "game_queries_test.rs",
     compile_data = [
+        "pass_cases/batch_queries.xr",
         "pass_cases/game_dispatch.xr",
         "pass_cases/game_queries.xr",
+        "pass_cases/spatial_queries.xr",
     ],
     edition = "2024",
     deps = [
+        ":batch_queries_ui",
         ":game_dispatch_ui",
         ":game_queries_ui",
+        ":spatial_queries_ui",
         "//crates/xrack-compiler:xrack_compiler",
         "//crates/xrack-interpreter:xrack_interpreter",
         "//crates/xrack-runtime:xrack_runtime",

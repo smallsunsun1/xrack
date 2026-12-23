@@ -1,5 +1,5 @@
 pub fn locked(name: &str, path: &str) -> bool {
-    if matches!(name, "RootMotion" | "MotionMatching") {
+    if matches!(name, "MotionSource" | "RootMotion" | "MotionMatching") {
         return true;
     }
     if name == "ClipEdits" && path.starts_with("pages") {

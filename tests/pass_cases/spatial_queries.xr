@@ -1,0 +1,186 @@
+// RAW: "xr.physics_function"{{.*}}value = "shape-overlap"{{.*}} -> !xr.intlist
+// RAW: "xr.model_is_empty"
+// RAW: "xr.model_count"
+// RAW: "xr.model_at"
+// CHECK: "xr.physics_function"{{.*}}value = "shape-overlap"{{.*}}xr.count_limit = 1 : i64{{.*}} -> !xr.int
+// CHECK-NOT: "xr.model_is_empty"
+// CHECK: "xr.physics_function"{{.*}}value = "shape-overlap"{{.*}}xr.count_limit = 9223372036854775807 : i64
+// CHECK: "xr.callback"{{.*}}name = "collect"
+// CHECK: "xr.for"
+// CHECK: xr.spatial_snapshot = "true"
+// CHECK: "xr.callback"{{.*}}name = "drain"
+// CHECK: "xr.for"
+// CHECK: "xr.physics_function"{{.*}}value = "clear"
+// CHECK: xr.spatial_snapshot = "true"
+// CHECK: "xr.callback"{{.*}}name = "enough"
+// CHECK: "xr.physics_function"{{.*}}value = "ray-cast-all"{{.*}}xr.count_limit = 2 : i64
+// CHECK: "xr.callback"{{.*}}name = "exact"
+// CHECK: "xr.physics_function"{{.*}}value = "shape-overlap"{{.*}}xr.count_limit = 3 : i64
+// CHECK: "xr.callback"{{.*}}name = "nearest"
+// CHECK-NOT: "xr.model_at"
+// CHECK: "xr.physics_function"{{.*}}value = "ray-cast"
+// CHECK: "xr.physics_hit_or"
+// CHECK: "xr.callback"{{.*}}name = "scan"
+// CHECK-NOT: "xr.for"
+// CHECK: "xr.physics_function"{{.*}}value = "shape-overlap"{{.*}}xr.count_limit = 1 : i64
+// CHECK: "xr.binary"{{.*}}value = "&&"
+// CHECK: "xr.if"
+// CHECK: "xr.for"
+// CHECK: "xr.callback"{{.*}}name = "scan-callback"
+// CHECK: "xr.for"
+// CHECK: "xr.call"{{.*}}value = "sample"
+// CHECK: "xr.callback"{{.*}}name = "scan-moving"
+// CHECK: "xr.for"
+// CHECK: "xr.physics_function"{{.*}}value = "shape-overlap"{{.*}}xr.count_limit = 1 : i64
+// CHECK: "xr.callback"{{.*}}name = "scan-write"
+// CHECK: "xr.for"
+// CHECK: "xr.physics_function"{{.*}}value = "shape-overlap"
+// CHECK: "xr.physics_function"{{.*}}value = "clear"
+// CHECK: "xr.callback"{{.*}}name = "second"
+// CHECK: "xr.physics_function"{{.*}}value = "ray-cast-all"{{.*}} -> !xr.physicshit3dlist
+// CHECK: "xr.model_at"
+// CHECK: "xr.callback"{{.*}}name = "snapshot"
+// CHECK: "xr.physics_function"{{.*}}value = "shape-overlap"{{.*}} -> !xr.intlist
+// CHECK: "xr.physics_function"{{.*}}value = "remove"
+// CHECK: "xr.model_count"
+// CHECK: "xr.callback"{{.*}}name = "sweep"
+// CHECK: "xr.physics_function"{{.*}}value = "shape-cast"
+// CHECK: "xr.physics_hit_or"
+// CHECK: "xr.callback"{{.*}}name = "sweeps"
+// CHECK: "xr.physics_function"{{.*}}value = "shape-cast-all"{{.*}}xr.count_limit = 9223372036854775807 : i64
+// CHECK: "xr.callback"{{.*}}name = "visit"
+// CHECK: "xr.for"
+// CHECK: xr.spatial_snapshot = "true"
+
+struct QueryShape { shape: string, size: vector3d }
+export component SpatialQueries inherits Window {
+    private property <physicsworld3d> world: Physics3D.new(Vector3D.new(0, 0, 0), 0.016);
+    private property <point3d> origin: Point3D.new(0, 0, 0);
+    private property <vector3d> zero: Vector3D.new(0, 0, 0);
+    private property <vector3d> direction: Vector3D.new(1, 0, 0);
+    private property <[QueryShape]> volume: [QueryShape { shape: "box", size: Vector3D.new(10000, 4, 4) }];
+    private property <[QueryShape]> probe: [QueryShape { shape: "sphere", size: Vector3D.new(0.25, 0.25, 0.25) }];
+    private property <physicshit3d> missing;
+    out property <int> fallbacks: 0;
+    out property <int> samples: 0;
+    out property <int> sensor: 0;
+    out property <int> first: 0;
+    out property <bool> occupied <- !Model.is-empty(
+        Physics3D.shape-overlap(root.world, root.origin, root.zero, root.volume));
+    out property <int> count <- Model.count(
+        Physics3D.shape-overlap(root.world, root.origin, root.zero, root.volume));
+    callback populate(int);
+    populate(n) => {
+        root.sensor = Physics3D.add-box-trigger(root.world, Point3D.new(1, 0, 0), Vector3D.new(1, 1, 1), root.zero);
+        for i in n {
+            let body = Physics3D.add-box(root.world, Point3D.new(3 + i * 2, 0, 0), Vector3D.new(1, 1, 1), 0, 0, 0);
+            if i == 0 { root.first = body; }
+        }
+    }
+    callback fallback() -> physicshit3d;
+    fallback => { root.fallbacks += 1; root.missing }
+    callback sample() -> point3d;
+    sample => { root.samples += 1; root.origin }
+    callback exact() -> bool;
+    exact => {
+        Model.count(Physics3D.shape-overlap(root.world, root.origin, root.zero, root.volume, 1, 0, false)) == 2
+    }
+    callback enough() -> bool;
+    enough => {
+        2 <= Model.count(Physics3D.ray-cast-all(root.world, root.origin, root.direction, 5000, 1, 0, false))
+    }
+    callback nearest(bool) -> int;
+    nearest(enabled) => {
+        let hit = Model.at(Physics3D.ray-cast-all(root.world, root.sample(), root.direction, 5000, 1, 0, enabled), 0, root.fallback());
+        hit.body
+    }
+    callback ray-count() -> int;
+    ray-count => { Model.count(Physics3D.ray-cast-all(root.world, root.origin, root.direction, 5000, 1, root.sensor, true)) }
+    callback scan(int) -> int;
+    scan(rounds) => {
+        let mut total = 0;
+        for i in rounds {
+            if Model.count(Physics3D.shape-overlap(root.world, root.origin, root.zero, root.volume)) > 0 {
+                total += 1;
+            }
+        }
+        total
+    }
+    callback scan-moving(int) -> int;
+    scan-moving(rounds) => {
+        let mut total = 0;
+        for i in rounds {
+            let center = Point3D.new(i % 2, 0, 0);
+            if Model.count(Physics3D.shape-overlap(root.world, center, root.zero, root.volume)) > 0 {
+                total += 1;
+            }
+        }
+        total
+    }
+    callback scan-callback(int) -> int;
+    scan-callback(rounds) => {
+        let mut total = 0;
+        for i in rounds {
+            if !Model.is-empty(Physics3D.shape-overlap(root.world, root.sample(), root.zero, root.volume)) {
+                total += 1;
+            }
+        }
+        total
+    }
+    callback scan-write(int) -> int;
+    scan-write(rounds) => {
+        let mut total = 0;
+        for i in rounds {
+            if !Model.is-empty(Physics3D.shape-overlap(root.world, root.origin, root.zero, root.volume)) {
+                Physics3D.clear(root.world);
+                total += 1;
+            }
+        }
+        total
+    }
+    callback second() -> int;
+    second => {
+        let hit = Model.at(Physics3D.ray-cast-all(root.world, root.origin, root.direction, 5000, 1, 0, true), 1, root.fallback());
+        hit.body
+    }
+    callback snapshot() -> int;
+    snapshot => {
+        let before = Physics3D.shape-overlap(root.world, root.origin, root.zero, root.volume, 1, 0, false);
+        Physics3D.remove(root.world, root.first);
+        Model.count(before) * 10 + Model.count(Physics3D.shape-overlap(root.world, root.origin, root.zero, root.volume, 1, 0, false))
+    }
+    callback sweep() -> int;
+    sweep => {
+        let hit = Model.at(Physics3D.shape-cast-all(root.world, root.origin, root.zero, root.probe, root.direction, 5000, 1, 0, false), 0, root.fallback());
+        hit.body
+    }
+    callback sweeps() -> int;
+    sweeps => { Model.count(Physics3D.shape-cast-all(root.world, root.origin, root.zero, root.probe, root.direction, 5000, 1, 0, false)) }
+    callback collect() -> int;
+    collect => {
+        let mut sum = 0;
+        for body[index] in Physics3D.shape-overlap(root.world, root.origin, root.zero, root.volume) {
+            sum += (index + 1) * body;
+        }
+        sum
+    }
+    callback visit() -> int;
+    visit => {
+        let mut sum = 0;
+        for hit[index] in Physics3D.ray-cast-all(root.world, root.sample(), root.direction, 5000, 1, 0, false) {
+            if index == 0 { continue; }
+            if index == 3 { break; }
+            sum += hit.body;
+        }
+        sum
+    }
+    callback drain() -> int;
+    drain => {
+        let mut sum = 0;
+        for hit[index] in Physics3D.shape-cast-all(root.world, root.origin, root.zero, root.probe, root.direction, 5000, 1, 0, false) {
+            if index == 0 { Physics3D.clear(root.world); }
+            sum += (index + 1) * hit.body;
+        }
+        sum
+    }
+}

@@ -218,17 +218,23 @@ impl<'a> Generator<'a> {
                 OperationKind::For => {
                     let model = self.operand(statement, 0)?;
                     let model_type = value_type(model)?;
-                    let values = expression(model)?;
-                    let values = if model_type == Type::Int {
-                        quote!(0..(#values))
-                    } else if model_type == Type::InstanceTable3D {
-                        quote!((#values).into_instances())
+                    let values = if statement.attribute("xr.spatial_snapshot") == Some("true") {
+                        let rows =
+                            self.emit_physics_function(model, context, model.attr("value")?, true)?;
+                        quote!((#rows).into_iter())
                     } else {
-                        let model_type = ty(&model_type);
-                        quote!({
-                            let __xr_model: #model_type = #values;
-                            __xr_model.into_snapshot().into_iter()
-                        })
+                        let values = expression(model)?;
+                        if model_type == Type::Int {
+                            quote!(0..(#values))
+                        } else if model_type == Type::InstanceTable3D {
+                            quote!((#values).into_instances())
+                        } else {
+                            let model_type = ty(&model_type);
+                            quote!({
+                                let __xr_model: #model_type = #values;
+                                __xr_model.into_snapshot().into_iter()
+                            })
+                        }
                     };
                     let body =
                         self.statement_block(&mut statement.children(), context, before_result)?;

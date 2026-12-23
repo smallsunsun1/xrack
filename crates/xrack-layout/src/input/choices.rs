@@ -103,6 +103,14 @@ impl Interaction {
         {
             return false;
         }
+        if let Some(handle) =
+            valid_item(&target, scene, layout).and_then(|item| item.node.combo_surface())
+        {
+            self.set_focus(Some(target));
+            self.cancel_shortcut_sequence();
+            self.dismiss_choice();
+            return handle.set_content_open(true);
+        }
         let Some(mut popup) = ChoicePopup::open(target.clone(), scene, layout) else {
             return false;
         };
@@ -136,6 +144,11 @@ impl Interaction {
         };
         if placed.event(event) != Some(ItemAction::OpenChoice) {
             return false;
+        }
+        if let Some(handle) = placed.node.combo_surface()
+            && handle.popup_open()
+        {
+            return handle.set_content_open(false);
         }
         self.open_choice(scene, layout, target)
     }

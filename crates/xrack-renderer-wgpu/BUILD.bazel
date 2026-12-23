@@ -211,8 +211,10 @@ rust_test(
 
 rust_test(
     name = "xrs_gpu_test",
-    srcs = ["xrs_gpu_test.rs"],
+    srcs = ["xrs_gpu_test.rs", "particle_scan_test.rs"],
+    crate_root = "xrs_gpu_test.rs",
     compile_data = [
+        "src/scene3d/world/particle.wgsl",
         "src/scene3d/world/radiance.wgsl",
         "src/scene3d/world/shared.wgsl",
         "src/scene3d/world/visibility.wgsl",

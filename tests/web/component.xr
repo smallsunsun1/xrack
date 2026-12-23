@@ -36,7 +36,7 @@ export component Sample inherits Window {
 
     in-out property <bool> allow: false;
     in-out property <int> presses: 0;
-    in-out property <float> amount: 10;
+    in-out property <float> amount: 10.25;
     VerticalLayout {
         CheckBox { text: "Allow changes"; checked <-> root.allow; }
         apply := Button {
@@ -44,7 +44,7 @@ export component Sample inherits Window {
             enabled <- root.allow;
             clicked => { root.presses += 1; }
         }
-        Slider { accessible-name: "Level"; value <-> root.amount; maximum: 100; }
+        Slider { accessible-name: "Level"; value <-> root.amount; step: 0.5; maximum: 100; }
         Label { text <- "Applied " + root.presses; accessible-live: polite; }
         LineEdit { accessible-name: "Passcode"; text: "not-for-dom"; input-type: password; }
     }

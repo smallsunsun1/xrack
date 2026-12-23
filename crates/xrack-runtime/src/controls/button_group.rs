@@ -272,10 +272,7 @@ pub fn radio_value(node: &Node) -> &str {
 }
 
 fn push_button(node: &Node) -> bool {
-    matches!(
-        node.kind,
-        ItemKind::Button | ItemKind::ToolButton | ItemKind::RoundButton
-    )
+    node.kind.is_push_button()
 }
 
 #[doc(hidden)]

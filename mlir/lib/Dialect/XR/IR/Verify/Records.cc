@@ -1600,6 +1600,18 @@ static LogicalResult verifyRecords(ModuleOp module, const Records &records,
   auto verified = module.walk([&](Operation *op) -> WalkResult {
     if (failed(verifyEnumOperations(op, enums)))
       return WalkResult::interrupt();
+    if (auto batch = dyn_cast<SpatialBatchOp>(op)) {
+      auto rows = cast<RecordListType>(batch.getRows().getType());
+      if ((batch.getPredicate() != "any" && batch.getPredicate() != "empty") ||
+          batch.getValue().contains('.') ||
+          recordFieldType(records, enums, rows.getName(), batch.getValue()) != "point3d") {
+        op->emitOpError("expected a point3d column and an any or empty predicate");
+        return WalkResult::interrupt();
+      }
+      if (auto shapes = dyn_cast<RecordListType>(batch.getProbe().getType());
+          shapes && failed(verifyCollisionShapes(op, shapes.getName(), records, enums)))
+        return WalkResult::interrupt();
+    }
     if (auto physics = dyn_cast<PhysicsFunctionOp>(op)) {
       auto inputs = physics.getInputs();
       if (physicsUsesShapeList(physics.getValue()) && inputs.size() >= 4) {

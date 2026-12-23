@@ -1,4 +1,5 @@
 //! Portable, reflected settings shared by scene components and the mixer.
+pub mod mix;
 mod source;
 mod wave;
 pub use source::{
@@ -64,15 +65,13 @@ impl AudioMix {
         }
         Ok(())
     }
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn mixer(&self, rate: u32, voices: usize) -> std::io::Result<crate::content::mix::Mixer> {
-        let mut mix = crate::content::mix::Mixer::new(rate, self.buses.len(), voices)?;
+    pub fn mixer(&self, rate: u32, voices: usize) -> std::io::Result<mix::Mixer> {
+        let mut mix = mix::Mixer::new(rate, self.buses.len(), voices)?;
         self.apply(&mut mix)?;
         Ok(mix)
     }
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn apply(&self, mix: &mut crate::content::mix::Mixer) -> std::io::Result<()> {
-        use crate::content::mix::{Bus, BusEffects};
+    pub(crate) fn apply(&self, mix: &mut mix::Mixer) -> std::io::Result<()> {
+        use mix::{Bus, BusEffects};
         self.validate().map_err(std::io::Error::other)?;
         for (i, b) in self.buses.iter().enumerate() {
             mix.bus(

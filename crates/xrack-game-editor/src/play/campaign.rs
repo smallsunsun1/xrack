@@ -2,7 +2,9 @@ use super::{
     Facts, GameProfile, GlobalTransform, Inventory, LocalTransform, Placement, Session, invalid,
     recording::Order,
 };
-use crate::interface::{HudAction, ProjectInterface};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::interface::ProjectInterface;
+use crate::play::HudAction;
 use std::io;
 use xrack_ecs::Entity;
 use xrack_game::{
@@ -29,8 +31,18 @@ impl GameProfile {
     pub fn can_carry(&self, component: &str) -> bool {
         self.portable.contains(component)
     }
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn configure_play(&mut self, catalog: &SceneCatalog, ui: &ProjectInterface) {
         self.settings = ui.settings().map(|s| (s.clone(), catalog.clone()));
+    }
+    pub fn configure_settings(
+        &mut self,
+        catalog: &SceneCatalog,
+        settings: xrack_game::campaign::GameSettings,
+    ) -> io::Result<()> {
+        settings.validate(catalog)?;
+        self.settings = Some((std::sync::Arc::new(settings), catalog.clone()));
+        Ok(())
     }
     pub fn start_level(
         &self,

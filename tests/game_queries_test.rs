@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+mod spatial_queries_test;
+
 use game_queries_ui::GameQueries;
 use xrack_compiler::{mlir, parse};
 use xrack_interpreter::{Instance, Program};

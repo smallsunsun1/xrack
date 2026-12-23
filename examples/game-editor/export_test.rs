@@ -672,3 +672,60 @@ fn balance_sheet_rejects_stale_or_invalid_edits_before_creating_a_project() -> i
     assert!(!apply(&sheet)?.status.success());
     Ok(())
 }
+
+#[test]
+fn browser_preflight_compiles_linked_actors_and_hud_before_publishing() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let studio = PathBuf::from(std::env::var_os("XRACK_TEST_STUDIO").unwrap()).canonicalize()?;
+    let run = |args: &[&str]| {
+        Command::new(&studio)
+            .current_dir(tmp.path())
+            .env("HOME", tmp.path())
+            .args(args)
+            .output()
+    };
+    let make = run(&["new", "kit", "--template", "field-kit"])?;
+    assert!(
+        make.status.success(),
+        "{}",
+        String::from_utf8_lossy(&make.stderr)
+    );
+    let base = [
+        "preflight",
+        "--project",
+        "kit",
+        "--ticks",
+        "4",
+        "--target",
+        "web",
+    ];
+    let result = run(&base)?;
+    assert!(
+        result.status.success(),
+        "{} {}",
+        String::from_utf8_lossy(&result.stderr),
+        String::from_utf8_lossy(&result.stdout)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&result.stdout)?;
+    assert_eq!(report["levels"].as_array().unwrap().len(), 4);
+    assert!(
+        report["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["stage"] == "web_aot")
+    );
+    assert_eq!(report["published"], false);
+    let mut publish = base.to_vec();
+    publish.extend(["--export", "web-out"]);
+    let blocked = run(&publish)?;
+    assert!(!blocked.status.success());
+    assert!(!tmp.path().join("web-out").exists());
+    fs::write(
+        tmp.path().join("kit/scripts/gate.xr"),
+        b"export component Broken inherits Object {}",
+    )?;
+    let bad = run(&base)?;
+    assert!(!bad.status.success());
+    Ok(())
+}

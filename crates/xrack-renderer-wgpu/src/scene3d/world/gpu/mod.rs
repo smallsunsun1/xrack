@@ -8,6 +8,7 @@ mod index;
 pub(crate) mod lighting;
 pub(crate) mod meshlet;
 mod paging;
+mod particles;
 pub(crate) mod pick;
 pub mod resolve;
 pub(crate) mod shadow;
@@ -40,7 +41,7 @@ struct ParticleBuffers {
     alive: Buffer,
     indirect: Buffer,
     step: Compute,
-    pack: Compute,
+    pack: particles::Compaction,
     module: wgpu::ShaderModule,
     draw: Option<Draw>,
     tick: u64,
@@ -73,15 +74,22 @@ fn shader(device: &Device, label: &str, body: &str) -> wgpu::ShaderModule {
 }
 #[cfg(not(target_arch = "wasm32"))]
 pub(in crate::scene3d) fn precompile(device: &Device, particles: bool) {
-    let (module, entries) = if particles {
+    let (module, entries): (_, &[&str]) = if particles {
         (
             shader(device, "World particles", include_str!("../particle.wgsl")),
-            ["simulate", "pack_particles"],
+            &[
+                "simulate",
+                "simulate_linear",
+                "pack_particles",
+                "particle_masks",
+                "particle_offsets",
+                "scatter_particles",
+            ],
         )
     } else {
         (
             shader(device, "Crowd", include_str!("../pose.wgsl")),
-            ["classify", "classify_streamed"],
+            &["classify", "classify_streamed"],
         )
     };
     for entry in entries {
@@ -750,7 +758,7 @@ impl Resources {
             let step = Compute::new(
                 d,
                 &module,
-                "simulate",
+                catalog.program.kernel(),
                 &[&[
                     (0, &uniforms),
                     (1, &state),
@@ -759,17 +767,11 @@ impl Resources {
                     (9, &force_table),
                 ]],
             );
-            let pack = Compute::new(
+            let pack = particles::Compaction::new(
                 d,
                 &module,
-                "pack_particles",
-                &[&[
-                    (0, &uniforms),
-                    (1, &state),
-                    (4, &alive),
-                    (5, &args),
-                    (6, &indirect),
-                ]],
+                catalog.count(),
+                [&uniforms, &state, &alive, &args, &indirect],
             );
             Some(ParticleBuffers {
                 force_table,
@@ -1496,7 +1498,7 @@ impl Resources {
             [
                 ctx.frame.size[1] as f32 * 0.5 * catalog.lod_scale,
                 catalog.scene.hysteresis,
-                1. / 120.,
+                forces::STEP_SECONDS,
                 steps as f32,
             ],
         );
@@ -1991,6 +1993,20 @@ impl Resources {
                 Particles => {
                     let p = self.particles.as_mut().ok_or("missing simulation pass")?;
                     if p.program != catalog.program {
+                        if p.program.kernel() != catalog.program.kernel() {
+                            p.step = Compute::new(
+                                &self.device,
+                                &p.module,
+                                catalog.program.kernel(),
+                                &[&[
+                                    (0, &self.uniforms),
+                                    (1, &p.state),
+                                    (2, &self.voxels),
+                                    (3, &self.solids),
+                                    (9, &p.force_table),
+                                ]],
+                            );
+                        }
                         q.write_buffer(&p.force_table, 0, &catalog.program.pack());
                         p.program = catalog.program.clone();
                     }
@@ -2001,7 +2017,8 @@ impl Resources {
                         p.step
                             .dispatch(enc, 0, [catalog.count().div_ceil(64), 1, 1]);
                     }
-                    p.pack.dispatch(enc, 0, [1; 3]);
+                    stats.parallel_particle_pack = p.pack.dispatch(enc, catalog.count());
+                    stats.linear_particle_program = p.program.is_linear();
                     p.tick = if expired { target_tick } else { tick + steps };
                     stats.particle_steps += steps;
                     if p.tick < target_tick {

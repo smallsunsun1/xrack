@@ -1,6 +1,6 @@
 use xrack_runtime::{
     Color, CustomItem, CustomItemContext, CustomItemData, CustomItemDrawing, CustomItemEvent,
-    CustomItemRect, CustomItemUpdate, EventResult, KeyPhase,
+    CustomItemRect, CustomItemRole, CustomItemUpdate, EventResult, SliderRange,
 };
 
 pub struct Meter {
@@ -14,6 +14,10 @@ impl Default for Meter {
 }
 
 impl CustomItem for Meter {
+    fn role(&self, _: CustomItemData<'_>) -> CustomItemRole {
+        CustomItemRole::Slider(SliderRange::linear(0.0, 1.0, f64::from(self.level), 0.1))
+    }
+
     fn measure(&self, _: CustomItemData<'_>, _: [f32; 2]) -> [f32; 2] {
         [100.0, 36.0]
     }
@@ -47,12 +51,7 @@ impl CustomItem for Meter {
                     (self.level + 0.25).min(1.0)
                 };
             }
-            CustomItemEvent::Key(KeyPhase::Pressed, event) if event.key == "ArrowLeft" => {
-                self.level = (self.level - 0.1).max(0.0);
-            }
-            CustomItemEvent::Key(KeyPhase::Pressed, event) if event.key == "ArrowRight" => {
-                self.level = (self.level + 0.1).min(1.0);
-            }
+            CustomItemEvent::SetValue(value) => self.level = value as f32,
             _ => return EventResult::Reject,
         }
         context.request_update(CustomItemUpdate::Paint);

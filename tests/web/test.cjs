@@ -73,6 +73,18 @@ async function main() {
         await button.evaluate(el => el.click());
         await page.waitForFunction(() => document.querySelector('[aria-live="polite"]')?.textContent === "Applied 1");
         const slider = page.getByRole("slider", {name:"Level"});
+        assert.equal(await slider.inputValue(), "10.25");
+        await slider.evaluate(el => el.dispatchEvent(new KeyboardEvent("keydown",
+            {key:"ArrowUp", bubbles:true, cancelable:true})));
+        // The handler commits the property synchronously. The DOM mirror
+        // receives the corresponding frame on the next animation callback.
+        await page.waitForFunction(() => contract.amount === 10.75 &&
+            document.querySelector('[role="slider"]').valueAsNumber === contract.amount);
+        assert.equal(await slider.getAttribute("aria-valuenow"), "10.75");
+        await slider.evaluate(el => el.dispatchEvent(new KeyboardEvent("keydown",
+            {key:"ArrowDown", bubbles:true, cancelable:true})));
+        await page.waitForFunction(() => contract.amount === 10.25 &&
+            document.querySelector('[role="slider"]').valueAsNumber === contract.amount);
         await slider.evaluate(el => {
             el.value = "37";
             el.dispatchEvent(new Event("input",{bubbles:true}));

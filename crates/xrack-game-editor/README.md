@@ -523,6 +523,17 @@ Use the Bazel profile to see which Rust crates were rebuilt.
 
 ## Gameplay authoring
 
+Follow [Studio workflows](../../docs/game-workflows.md) for stateful XRack actor
+sources, independent hierarchy copies, scene files, tile painting, motion
+libraries, per-peer field visibility, process extensions and WebAssembly releases.
+
+In the actor blueprint's source view, select **MLIR** to analyze the current
+draft without applying it. The report shows the operation count before and
+after compilation, the number of passes with changes and compiler time.
+Each source row shows its pass-wide additions, removals and modifications.
+Select a row to return to the corresponding source line. Editing the draft
+closes the previous report.
+
 The [level guide](../../examples/game-editor/README.md#paint-a-map-in-2d)
 covers image import, autotiling, sprite playback, camera framing and touch picking.
 [Game data](../../examples/game-editor/README.md#edit-gameplay-data) opens

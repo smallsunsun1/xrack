@@ -1,6 +1,7 @@
 //! The editor owns only authoring data. Each preview has its own ECS and physics world.
 mod audio;
 mod campaign;
+pub mod hud;
 mod views;
 pub use views::PlayerView;
 mod character;
@@ -9,12 +10,33 @@ mod detection;
 mod platform;
 mod recording;
 mod sprite;
+pub mod sync;
+mod trees;
 use super::{dimensions, invalid, logic};
 pub use audio::{AudioMode, validate_audio};
+#[cfg(not(target_arch = "wasm32"))]
 use logic::host::live::Plan;
+#[cfg(target_arch = "wasm32")]
+pub type Plan = ();
 pub use recording::ActionReplay;
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HudAction {
+    Navigate(xrack_game::campaign::Destination),
+    Pause(bool),
+    Save,
+    Load,
+    Buy(i64),
+    Equip(i64, bool),
+    Choose(bool),
+    Cast,
+    Input(String, bool),
+    Setting(String, i64),
+    Bind(String, String, String),
+}
+
 use std::path::Path;
 use std::{collections::BTreeMap, io, time::Duration};
+pub use trees::TreeSpawner;
 use xrack_ecs::EntityRef;
 use xrack_ecs::Optional;
 use xrack_ecs::Resource;
@@ -557,7 +579,14 @@ fn builtin_registry() -> io::Result<Registry> {
     r.register::<xrack_game::physics::Cabin>("Cabin")
         .map_err(io::Error::other)?;
     r.require("Cabin", "Vehicle").map_err(io::Error::other)?;
+    trees::expose(&mut r).map_err(io::Error::other)?;
+    r.register::<sync::NetworkSync>("NetworkSync")
+        .map_err(io::Error::other)?;
+    r.register::<logic::host::ActorInputs>("ActorInputs")
+        .map_err(io::Error::other)?;
     r.register::<logic::ActorSource>(logic::NAME)
+        .map_err(io::Error::other)?;
+    r.require("ActorInputs", logic::NAME)
         .map_err(io::Error::other)?;
     r.register::<Motion>(NAME).map_err(io::Error::other)?;
     r.register::<xrack_game::scene::SceneTransform>(xrack_game::scene::TRANSFORM)
@@ -657,6 +686,10 @@ fn builtin_registry() -> io::Result<Registry> {
         .map_err(io::Error::other)?;
     r.require("StateBlends", "MotionGraph")
         .map_err(io::Error::other)?;
+    r.register::<xrack_game::graph::motion::MotionSource>("MotionSource")
+        .map_err(io::Error::other)?;
+    r.require("MotionSource", "MotionGraph")
+        .map_err(io::Error::other)?;
     r.require("MotionGraph", "Animator")
         .map_err(io::Error::other)?;
     r.require("Behavior", "Motion").map_err(io::Error::other)?;
@@ -682,6 +715,10 @@ fn runtime_registry(reg: &Registry) -> io::Result<Registry> {
     r.register::<xrack_game::physics::Rider>("studio.rider")
         .map_err(io::Error::other)?;
     r.register::<SquadGoal>("studio.squad")
+        .map_err(io::Error::other)?;
+    r.register::<trees::Ownership>("studio.tree-owner")
+        .map_err(io::Error::other)?;
+    r.register::<logic::host::Memory>("studio.actor-state")
         .map_err(io::Error::other)?;
     r.register::<Spawned>("studio.spawned")
         .map_err(io::Error::other)?;
@@ -1548,6 +1585,7 @@ impl GameProfile {
     /// Reuse the editor's live migration rules on an explicit pair
     /// of levels. A game-specific importer must resolve removed identities or
     /// a runtime roster that differs from its authored level.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn upgrade_save(
         &self,
         previous: &WorldMap,
@@ -1628,12 +1666,13 @@ impl GameProfile {
             original.validate_components(self)?;
             session.scene = original;
         }
+        session.restore_pending(save.pending_activation());
         session.resume_campaign(save.progress())?;
         Ok(session)
     }
 }
 
-#[cfg(feature = "bazel_headless")]
+#[cfg(any(feature = "bazel_headless", target_arch = "wasm32"))]
 pub struct FixedRuntime {
     pub app: GameApp<PhysicsBridge>,
 }
@@ -1657,14 +1696,15 @@ pub struct Session {
     >,
     pub transient_marks: logic::SceneMarks,
     pub actors: logic::host::Actors,
+    #[cfg(not(target_arch = "wasm32"))]
     pub preview_dir: Option<std::sync::Arc<tempfile::TempDir>>,
     pub pool: SpawnPool,
     navigation: Option<SquadNavigation>,
-    #[cfg(feature = "bazel_headless")]
+    #[cfg(any(feature = "bazel_headless", target_arch = "wasm32"))]
     pub runtime: FixedRuntime,
-    #[cfg(not(feature = "bazel_headless"))]
+    #[cfg(not(any(feature = "bazel_headless", target_arch = "wasm32")))]
     pub runtime: xrack::engine::GameRuntime<PhysicsBridge>,
-    #[cfg(not(feature = "bazel_headless"))]
+    #[cfg(not(any(feature = "bazel_headless", target_arch = "wasm32")))]
     pub sample: Option<xrack::engine::FrameSample>,
     layer: ObjectLayer,
     pub scene: WorldMap,
@@ -1701,10 +1741,10 @@ impl Session {
     pub fn save(&self, source: &WorldMap, path: &Path) -> io::Result<()> {
         self.checkpoint(source)?.write(path)
     }
-    pub(crate) fn pending_actors(&self) -> Vec<u32> {
+    fn pending_actors(&self) -> Vec<u32> {
         self.pending_ready.iter().map(|r| r.1).collect()
     }
-    pub(crate) fn restore_pending(&mut self, ids: &[u32]) {
+    fn restore_pending(&mut self, ids: &[u32]) {
         self.pending_ready = ids
             .iter()
             .filter_map(|&id| Some(Ready(self.entity(id)?, id)))
@@ -1722,6 +1762,9 @@ impl Session {
         save.capture_resource::<SessionStats>(&self.runtime.app.world, "session")?;
         save.capture_resource::<Facts>(&self.runtime.app.world, "facts")?;
         save.capture_registered(&self.runtime.app.world, &self.profile.resources)?;
+        if !self.pending_ready.is_empty() {
+            save.set_pending_activation(self.pending_actors())?;
+        }
         save.set_progress(self.capture_progress()?);
         Ok(save)
     }
@@ -1770,6 +1813,8 @@ impl Session {
         plan: Plan,
         migration: Option<(&Self, &WorldMap)>,
     ) -> io::Result<Self> {
+        #[cfg(target_arch = "wasm32")]
+        let _ = plan;
         let mut pending_ready = Vec::new();
         let same_ground = migration.is_none_or(|(_, source)| {
             source.tiles == map.tiles
@@ -1881,6 +1926,7 @@ impl Session {
                         .capture_checked(old_world, old)
                         .map_err(io::Error::other)?;
                     records.retain(|name, _| match name.as_str() {
+                        "studio.actor-state" => same(logic::NAME) && same("ActorInputs"),
                         "studio.motion-cursor" => {
                             same("MotionMatching") && same("Animator") && same("MotionGraph")
                         }
@@ -2030,7 +2076,9 @@ impl Session {
             configure_joint(&mut app.world, &layer, entity)?;
         }
         let scene = map.capture_world_components(reg, &app.world, &layer)?;
+        sync::validate(&app.world, reg, &layer)?;
         let mut actors = logic::host::Actors::load(&scene, reg)?;
+        #[cfg(not(target_arch = "wasm32"))]
         actors.monitor.configure(plan, &scene, reg)?;
         let frame = app.time().tick;
         if restore.is_none() && actors.listens("ready") {
@@ -2047,6 +2095,7 @@ impl Session {
             scene_cues(&mut app.world, &scene, &layer, frame, true)?;
         }
         actors.update(&mut app.world, frame, reg, restore.is_none(), &layer)?;
+        #[cfg(not(target_arch = "wasm32"))]
         if actors.monitor.hit.is_some() {
             app.pause(true);
         }
@@ -2063,14 +2112,15 @@ impl Session {
             transitions: Default::default(),
             transient_marks: Default::default(),
             actors,
+            #[cfg(not(target_arch = "wasm32"))]
             preview_dir: None,
             pool: SpawnPool::new(128),
             navigation: None,
-            #[cfg(feature = "bazel_headless")]
+            #[cfg(any(feature = "bazel_headless", target_arch = "wasm32"))]
             runtime: FixedRuntime { app },
-            #[cfg(not(feature = "bazel_headless"))]
+            #[cfg(not(any(feature = "bazel_headless", target_arch = "wasm32")))]
             runtime: xrack::engine::GameRuntime::new(app),
-            #[cfg(not(feature = "bazel_headless"))]
+            #[cfg(not(any(feature = "bazel_headless", target_arch = "wasm32")))]
             sample: None,
             layer,
             pivots,
@@ -2079,6 +2129,7 @@ impl Session {
             live: false,
             log: Default::default(),
         };
+        session.flush_tree_commands()?;
         session.sample_boom();
         Ok(session)
     }
@@ -2098,6 +2149,14 @@ impl Session {
                 .round()
                 .clamp(0., h - 1.) as u32,
         ];
+        if self
+            .scene
+            .objects
+            .iter()
+            .any(|o| self.scene.scene.parent_id(o.id) == Some(prototype))
+        {
+            return self.spawn_tree_at(prototype, at);
+        }
         let (key, id) = self.pool.spawn(
             &mut self.runtime.app.world,
             &mut self.layer,
@@ -2158,6 +2217,7 @@ impl Session {
     /// Promote a pooled instance into an independent authoring draft. Use
     /// only the authoring registry. Spawn handles, physics bodies, runtime
     /// counters and transient components must never enter prefab defaults.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn keep_spawn(
         &self,
         draft: &WorldMap,
@@ -2192,6 +2252,17 @@ impl Session {
         ];
         if !(0.0..width).contains(&at[0]) || !(0.0..height).contains(&at[1]) {
             return Err(invalid("Move the object inside the scene first"));
+        }
+        if self.scene.scene.parent_id(id).is_some() {
+            return Err(invalid("Keep the root of the spawned hierarchy"));
+        }
+        if self
+            .scene
+            .objects
+            .iter()
+            .any(|o| self.scene.scene.parent_id(o.id) == Some(id))
+        {
+            return self.keep_tree(draft, id, prototype, at.map(|v| v as u32), prefab);
         }
         let mut next = draft.clone();
         let key = next.place(&original.kind, at.map(|v| v as u32))?;
@@ -2264,6 +2335,17 @@ impl Session {
         Ok(())
     }
     pub fn retire(&mut self, id: u32) -> io::Result<u32> {
+        if self.scene.scene.parent_id(id).is_some() {
+            return Err(invalid("Recycle the root of the spawned hierarchy"));
+        }
+        if self
+            .scene
+            .objects
+            .iter()
+            .any(|o| self.scene.scene.parent_id(o.id) == Some(id))
+        {
+            return self.discard_tree(id);
+        }
         let prototype = self
             .layer
             .entity(id)
@@ -2277,8 +2359,11 @@ impl Session {
             &self.profile,
             id,
         )?;
+        self.pending_ready.retain(|event| event.1 != id);
         self.pivots.remove(&id);
+        #[cfg(not(target_arch = "wasm32"))]
         self.actors.monitor.forget(id);
+        self.actors.outputs.remove(&id);
         self.transient_marks.remove(&id);
         if let Some(s) = self.runtime.app.world.resource_mut::<SessionStats>() {
             s.retired = s.retired.saturating_add(1);
@@ -2316,9 +2401,9 @@ impl Session {
                     .map_err(|s| xrack_game::GameError::Host(s.into()))?;
             }
         }
-        #[cfg(feature = "bazel_headless")]
+        #[cfg(any(feature = "bazel_headless", target_arch = "wasm32"))]
         self.runtime.app.step()?;
-        #[cfg(not(feature = "bazel_headless"))]
+        #[cfg(not(any(feature = "bazel_headless", target_arch = "wasm32")))]
         {
             self.sample = Some(self.runtime.step()?);
         }
@@ -2354,6 +2439,8 @@ impl Session {
                 true,
                 &self.layer,
             )
+            .map_err(|e| xrack_game::GameError::Host(e.to_string()))?;
+        self.flush_tree_commands()
             .map_err(|e| xrack_game::GameError::Host(e.to_string()))?;
         let events = self.runtime.app.world.current_events::<CombatEvent>();
         let casts = self
@@ -2429,6 +2516,7 @@ impl Session {
             self.pause(true);
             return Err(xrack_game::GameError::Host(error.to_string()));
         }
+        #[cfg(not(target_arch = "wasm32"))]
         if self.actors.monitor.hit.is_some() {
             self.pause_after_step();
         }
@@ -2688,11 +2776,13 @@ impl Session {
     }
     /// Replace authored logic only. Preserve transient commands, combat,
     /// animation cursors, body bindings, current tick and the live roster.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn reload_logic(&mut self, source: &WorldMap, next: &WorldMap) -> io::Result<()> {
         self.reload_watching(source, next, self.actors.monitor.plan.clone())
     }
     /// Validate a new graph and its breakpoint plan on detached actor
     /// instances before the live ECS accepts any replacement records.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn reload_watching(
         &mut self,
         source: &WorldMap,
@@ -2795,7 +2885,7 @@ impl Session {
         live.validate_references(reg)?;
         let mut actors = logic::host::Actors::load(&live, reg)?;
         actors.monitor.configure(plan, &live, reg)?;
-        actors.reload(
+        let mut storage = actors.reload(
             &self.runtime.app.world,
             self.runtime.app.time().tick,
             reg,
@@ -2808,6 +2898,7 @@ impl Session {
                 updates.iter().map(|(id, data)| (*id, data)),
             )
             .map_err(io::Error::other)?;
+        storage.apply(&mut self.runtime.app.world);
         actors.apply_motion(&mut self.runtime.app.world);
         self.actors = actors;
         self.scene = live;
@@ -2823,7 +2914,11 @@ impl Session {
             return false;
         };
         match name {
-            xrack_game::scene::TRANSFORM
+            "NetworkSync"
+            | "TreeSpawner"
+            | "ActorInputs"
+            | "MotionSource"
+            | xrack_game::scene::TRANSFORM
             | logic::NAME
             | "Retarget"
             | "ClipEdits"

@@ -5,11 +5,44 @@ use crate::{
     physics_shape_fields, quote, scene_field, value_type,
 };
 impl<'a> Generator<'a> {
-    pub(super) fn emit_physics_function(
+    pub(super) fn emit_spatial_batch(
         &self,
         op: OperationRef<'a>,
         context: ExpressionContext<'_>,
         value: &str,
+    ) -> Result<TokenStream, String> {
+        let arg = |i| self.expr_in(self.operand(op, i)?, context);
+        let (rows, world, axis, probe) = (arg(0)?, arg(1)?, arg(2)?, arg(3)?);
+        let (mask, ignore, sensors) = (arg(4)?, arg(5)?, arg(6)?);
+        let empty = op.attr("predicate")? == "empty";
+        let field = ident(value);
+        let filter = quote!(::xrack_runtime::PhysicsQueryFilter3D::new(#mask,#ignore,#sensors));
+        let ty = value_type(self.operand(op, 3)?)?;
+        let call = if ty == crate::Type::Float {
+            quote!((#world).agent_ray_count(&__xr_centers,#axis,#probe,#filter,#empty))
+        } else {
+            let [position, size, angles, mesh] =
+                physics_shape_fields(self.scene_record_fields(&ty));
+            quote!((#world).agent_overlap_count(&__xr_centers,#axis,
+                ::xrack_runtime::PhysicsCollider3D::prepare(&(#probe), |shape| {
+                    ::xrack_runtime::PhysicsShape3D::new_with_mesh(
+                        &shape.shape, #position, #size, #angles, &#mesh, __xr_scene_mesh,
+                    )
+                }),#filter,#empty))
+        };
+        Ok(quote!({
+            let __xr_centers: ::std::vec::Vec<::xrack_runtime::Point3D> =
+                (#rows).into_snapshot().into_iter().map(|row|row.#field).collect();
+            if __xr_centers.is_empty() {0i64} else {#call}
+        }))
+    }
+
+    pub(crate) fn emit_physics_function(
+        &self,
+        op: OperationRef<'a>,
+        context: ExpressionContext<'_>,
+        value: &str,
+        snapshot: bool,
     ) -> Result<TokenStream, String> {
         let receiver = context.receiver;
         let arg = |i| self.expr_in(self.operand(op, i)?, context);
@@ -159,6 +192,27 @@ impl<'a> Generator<'a> {
                 args.push(quote!(::xrack_runtime::PhysicsQueryFilter3D::new(#(#filter_args),*)));
             }
         }
+        if let Some(limit) = op.integer_attribute("xr.count_limit") {
+            return match (kind, args.as_slice()) {
+                (PhysicsFunction::ShapeOverlap, [world, center, rotation, shapes, filter]) => Ok(
+                    quote!((#world).shape_overlap_count(#center, #rotation, #shapes, #filter, #limit)),
+                ),
+                (
+                    PhysicsFunction::ShapeCastAll,
+                    [world, center, rotation, shapes, direction, distance, filter],
+                ) => Ok(
+                    quote!((#world).shape_cast_count(#center, #rotation, #shapes, (#direction, #distance), #filter, #limit)),
+                ),
+                (
+                    PhysicsFunction::RayCastAll,
+                    [world, origin, direction, distance, mask, ignore, sensors],
+                ) => Ok(
+                    quote!((#world).ray_cast_count(#origin, #direction, #distance,
+                        ::xrack_runtime::PhysicsQueryFilter3D::new(#mask, #ignore, #sensors), #limit)),
+                ),
+                _ => Err("invalid spatial count operation".into()),
+            };
+        }
         Ok(if kind == PhysicsFunction::SightExposure {
             let [
                 world,
@@ -279,7 +333,7 @@ impl<'a> Generator<'a> {
                 ident(&kind.name().replace('-', "_"))
             };
             let call = quote!((#world).#method(#(#inputs),*));
-            if kind.result().list_item().is_some() {
+            if !snapshot && kind.result().list_item().is_some() {
                 quote!(::xrack_runtime::VecModel::from(#call))
             } else {
                 call

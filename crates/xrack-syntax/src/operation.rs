@@ -268,6 +268,8 @@ operations! {
         GeometryFunction => "geometry_function",
         PhysicsFunction => "physics_function",
         PhysicsContact3DField => "physics_contact3d_field",
+        SpatialBatch => "spatial_batch",
+        PhysicsHitOr => "physics_hit_or",
         PhysicsHit3DField => "physics_hit3d_field",
         Point2DField => "point2d_field",
         Point3DField => "point3d_field",

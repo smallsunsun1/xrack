@@ -303,6 +303,8 @@ function semanticTree(canvas, input, session, listen, schedule, syncEditor) {
                 el.type = "range";
                 el.min = item.min;
                 el.max = item.max;
+                // A valid value need not lie on the step grid. Let Rust apply
+                // discrete adjustments without HTML rounding the live value.
                 el.step = "any";
                 el.value = item.now;
             } else if (edit) {
@@ -332,6 +334,14 @@ function semanticTree(canvas, input, session, listen, schedule, syncEditor) {
     listen(root, "click", e => action(e, "activate"));
     listen(root, "input", e => action(e, e.target.type === "range" ? "set" : "edit"));
     listen(root, "keydown", e => {
+        if (e.target.type === "range" && !e.altKey && !e.ctrlKey && !e.metaKey) {
+            const up = e.key === "ArrowUp" || e.key === "ArrowRight";
+            if (up || e.key === "ArrowDown" || e.key === "ArrowLeft") {
+                e.preventDefault();
+                action(e, up ? "increase" : "decrease");
+                return;
+            }
+        }
         if ((e.key === " " || e.key === "Enter") && !e.target.matches("input")) {
             e.preventDefault();
             action(e, "activate");

@@ -413,7 +413,17 @@ impl<'a> Generator<'a> {
                 let arg = arg(0)?;
                 quote!((#arg as ::core::primitive::f64))
             }
-            OperationKind::PhysicsFunction => self.emit_physics_function(op, context, value)?,
+            OperationKind::SpatialBatch => self.emit_spatial_batch(op, context, value)?,
+            OperationKind::PhysicsFunction => {
+                self.emit_physics_function(op, context, value, false)?
+            }
+            OperationKind::PhysicsHitOr => {
+                let (hit, fallback) = (arg(0)?, arg(1)?);
+                quote!({
+                    let __xr_hit = #hit;
+                    if __xr_hit.body == 0 { #fallback } else { __xr_hit }
+                })
+            }
             OperationKind::GeometryFunction => self.emit_geometry(op, context, value)?,
             OperationKind::MathFunction => self.emit_math_function(op, context, value)?,
             OperationKind::SpatialNorm | OperationKind::SpatialFinite => {

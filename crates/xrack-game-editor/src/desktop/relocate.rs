@@ -27,17 +27,20 @@ pub struct AssetImpact {
     pub destination: PathBuf,
     pub keys: Vec<String>,
     pub existing: bool,
+    /// Same extension, size and content. Multiple matches need a choice.
+    pub candidates: Vec<PathBuf>,
     pub relink: bool,
 }
 #[derive(Serialize)]
 pub struct AssetChanges {
+    pub suggested: Vec<AssetMove>,
     pub inputs: Vec<AssetImpact>,
     pub affected: Vec<String>,
     pub applied: bool,
     /// Nonfatal removals that could not be completed after publication.
     pub retained: Vec<PathBuf>,
 }
-fn portable(p: &Path) -> bool {
+pub(super) fn portable(p: &Path) -> bool {
     p.to_str().is_some_and(|s| {
         !s.is_empty()
             && !s.contains([':', '\\', '\0'])
@@ -46,7 +49,7 @@ fn portable(p: &Path) -> bool {
         .components()
         .all(|part| matches!(part, Component::Normal(_)))
 }
-fn check_source(root: &Path, relative: &Path) -> io::Result<PathBuf> {
+pub(super) fn check_source(root: &Path, relative: &Path) -> io::Result<PathBuf> {
     let file = root.join(relative);
     if !file.symlink_metadata()?.is_file()
         || file.canonicalize()? != file
@@ -58,7 +61,7 @@ fn check_source(root: &Path, relative: &Path) -> io::Result<PathBuf> {
     }
     Ok(file)
 }
-fn destination(root: &Path, relative: &Path, create: bool) -> io::Result<PathBuf> {
+pub(super) fn destination(root: &Path, relative: &Path, create: bool) -> io::Result<PathBuf> {
     let parent = relative
         .parent()
         .ok_or_else(|| invalid("Invalid asset path"))?;
@@ -154,17 +157,20 @@ pub fn relocate_assets(
             file: file.into(),
             destination: to,
             existing,
+            candidates: vec![],
             relink,
             keys: owners.into_iter().map(str::to_owned).collect(),
         });
     }
     let mut report = AssetChanges {
+        suggested: vec![],
         inputs,
         affected: keys.into_iter().collect(),
         applied: false,
         retained: vec![],
     };
     if operations.is_empty() {
+        super::fingerprints::suggest(&root, &original, &mut report)?;
         return Ok(report);
     }
     // Re-import the proposed paths, including sibling files referenced by
@@ -200,7 +206,7 @@ pub fn relocate_assets(
         return Ok(report);
     }
     let mut guard = project::ManifestLock::acquire(&manifest, &original)?;
-    let new = updated.manifest()?;
+    let new = super::fingerprints::manifest(stage.path(), &updated)?;
     let mut pending = tempfile::NamedTempFile::new_in(&root)?;
     pending.write_all(&new)?;
     pending.as_file().sync_all()?;

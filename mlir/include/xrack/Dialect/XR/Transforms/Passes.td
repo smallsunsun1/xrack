@@ -20,6 +20,26 @@ def XrFuseGameLookups : Pass<"xr-fuse-game-lookups", "::mlir::ModuleOp"> {
   let summary = "Fuse first-match entity lookups and plan reusable string indexes";
 }
 
+def XrSpecializeSpatialQueries : Pass<"xr-specialize-spatial-queries", "::mlir::ModuleOp"> {
+  let summary = "Select bounded distinct-body counts or nearest hits from spatial list uses";
+}
+
+def XrPlanSpatialLoops : Pass<"xr-plan-spatial-loops", "::mlir::ModuleOp"> {
+  let summary = "Iterate a direct spatial query snapshot without a temporary model";
+}
+
+def XrBatchSpatialQueries : Pass<"xr-batch-spatial-queries", "::mlir::ModuleOp"> {
+  let summary = "Batch compatible per-agent ray and overlap predicates in counting loops";
+}
+
+def XrHoistGameInvariants : Pass<"xr-hoist-game-invariants", "::mlir::ModuleOp"> {
+  let summary = "Evaluate stable scalar math and model queries once per nonempty game loop";
+}
+
+def XrHoistSpatialGuards : Pass<"xr-hoist-spatial-guards", "::mlir::ModuleOp"> {
+  let summary = "Evaluate stable spatial guards once for nonempty counting loops";
+}
+
 def XrFuseSpatialNorms : Pass<"xr-fuse-spatial-norms", "::mlir::ModuleOp"> {
   let summary = "Evaluate each stable spatial operand once for a magnitude or distance";
 }

@@ -33,6 +33,12 @@ llvm::StringRef scopedOwnerKey(::mlir::Operation *op);
 /// XR expressions evaluate at their use sites. Standalone actions are separate operations.
 bool isExpression(::mlir::Operation &op);
 
+/// Spatial queries that return an ordered snapshot of distinct bodies.
+inline bool isSpatialListQuery(llvm::StringRef name) {
+  return name == "shape-overlap" || name == "shape-cast-all" ||
+         name == "ray-cast-all";
+}
+
 /// Decode a finite XR float, length or percentage literal.
 std::optional<double> parseFloatLiteral(llvm::StringRef spelling);
 std::optional<llvm::SmallVector<double, 6>>

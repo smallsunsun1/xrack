@@ -1310,7 +1310,16 @@ impl Instance {
                 continue;
             }
             let page = node.kind == ItemKind::TabWidget;
-            let child_node = if matches!(child.visual, Visual::Builtin(ItemKind::ComboContent))
+            let child_node = if matches!(child.visual, Visual::Builtin(ItemKind::ComboPopup))
+                && !child.children.is_empty()
+            {
+                let handle = &self.0.combo_popups[&element.key];
+                let content = handle
+                    .popup_open()
+                    .then(|| self.render_element(child))
+                    .transpose()?;
+                handle.surface(content)
+            } else if matches!(child.visual, Visual::Builtin(ItemKind::ComboContent))
                 && xrack_runtime::combo_editable(node)
             {
                 Node::hidden()

@@ -1404,6 +1404,23 @@ fn interpreted_and_generated_editor_commands_agree() -> Result<(), Box<dyn std::
     assert_eq!(live.get("tile-passability")?, Value::Bool(false));
     a.click("platform-toggle");
     b.click("platform-toggle");
+    a.update(|ui| ui.set_scene_brushes(vec!["Gate".into()]));
+    b.update(|ui| {
+        ui.set("scene-brushes", Value::StringList(vec!["Gate".into()]))
+            .unwrap()
+    });
+    for (tool, n, erase) in [
+        ("scene-tile-cycle", 1, false),
+        ("scene-tile-erase", 1, true),
+        ("scene-tile-cycle", 0, false),
+    ] {
+        a.click(tool);
+        b.click(tool);
+        assert_eq!(a.component().get_scene_brush(), n);
+        assert_eq!(live.get("scene-brush")?, Value::Int(n));
+        assert_eq!(a.component().get_scene_erase(), erase);
+        assert_eq!(live.get("scene-erase")?, Value::Bool(erase));
+    }
     a.click("atlas-launch");
     b.click("atlas-launch");
     assert_eq!(a.component().get_command(), "atlas-open");
@@ -1610,6 +1627,25 @@ fn interpreted_and_generated_editor_commands_agree() -> Result<(), Box<dyn std::
     assert_eq!(live.take_error(), None);
     a.update(|app| app.set_panel(1));
     b.update(|app| app.set("panel", Value::Int(1)).unwrap());
+    for (id, command) in [
+        ("organize-level", "scene-file-open"),
+        ("scene-up", "scene-file-up"),
+        ("scene-down", "scene-file-down"),
+        ("scene-rename", "scene-file-rename"),
+    ] {
+        if id == "scene-up" {
+            a.update(|ui| ui.set_organizing_scene(true));
+            b.update(|ui| ui.set("organizing-scene", Value::Bool(true)).unwrap());
+        }
+        a.click(id);
+        b.click(id);
+        assert_eq!(a.component().get_command(), command);
+        assert_eq!(live.get("command")?, Value::String(command.into()));
+    }
+    a.click("scene-file-dismiss");
+    b.click("scene-file-dismiss");
+    assert!(!a.component().get_organizing_scene());
+    assert_eq!(live.get("organizing-scene")?, Value::Bool(false));
     let native_imports = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
     let live_imports = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
     let listener = native_imports.clone();
@@ -14568,5 +14604,292 @@ fn local_play_recording_survives_scene_switch_and_rejects_bad_input_atomically()
     assert!(!ui.component().get_action_replaying());
     assert!(!ui.component().get_dirty());
     assert_eq!(std::fs::read(&path)?, before);
+    Ok(())
+}
+
+#[test]
+fn stored_actor_scalars_and_bounded_loops_match_aot_and_play()
+-> Result<(), Box<dyn std::error::Error>> {
+    use std::{cell::RefCell, rc::Rc};
+    use studio::logic::{
+        ActorSource,
+        host::{ActorDefault, ActorInputs, live::Plan},
+        source::Projection,
+    };
+    use xrack_ecs::Inspection;
+    let text = include_str!("samples/stateful.xr");
+    let doc = Projection::for_editor(text)?;
+    assert!(doc.source_only.is_some());
+    assert_eq!(doc.text, text);
+    assert!(doc.nodes.iter().any(|n| n.span.line == 11));
+    let document = xrack_compiler::parse_document(text, "stateful.xr", None)?;
+    let (module, _) = xrack_compiler::prepare_runtime_module(&document, "stateful.xr", Some(&[]))?;
+    let program = xrack_interpreter::Program::from_module(&module)?;
+    let instance = program.create("ActorLogic")?;
+    assert!(instance.get("visits").is_err());
+    assert!(instance.set("visits", Value::Int(9)).is_err());
+    let mut native = stateful_ui::ActorLogic::new();
+    let a = Rc::new(RefCell::new(vec![]));
+    let output = a.clone();
+    let _a = native.pose().connect(move |v| output.borrow_mut().push(*v));
+    let b = Rc::new(RefCell::new(vec![]));
+    let output = b.clone();
+    let _b = instance.connect("pose", move |args| {
+        if let [Value::Int(a), Value::Int(b)] = args {
+            output.borrow_mut().push((*a, *b));
+        }
+    })?;
+    let profile = studio::GameProfile::new()?;
+    let mut map = xrack_game::map::WorldMap::new([36, 24], [100, 100])?;
+    let mut ids = vec![];
+    for n in 1..=2 {
+        let id = map.place("actor", [n * 500, 100])?;
+        let actor = ActorSource {
+            source: text.into(),
+            ..Default::default()
+        };
+        let inputs = ActorInputs {
+            values: vec![ActorDefault {
+                name: "stride".into(),
+                value: n.to_string(),
+            }],
+        };
+        map.set_components(
+            id,
+            [
+                ("ActorInputs".into(), Inspection::collect(&inputs).stored),
+                ("XRack".into(), Inspection::collect(&actor).stored),
+                (
+                    "Appearance".into(),
+                    Inspection::collect(&studio::play::Appearance::default()).stored,
+                ),
+            ]
+            .into(),
+        )?;
+        ids.push(id);
+    }
+    let mut session = profile.start(&map, Plan::new(None, Some(ids[0])))?;
+    assert_eq!(session.actors.preparation.sources, 1);
+    for frame in 0..=3 {
+        native.invoke_tick(frame, 100);
+        instance.invoke("tick", &[Value::Int(frame), Value::Int(100)])?;
+        if frame > 0 {
+            session.step()?;
+        }
+        let pair = session.actors.get(ids[0]).unwrap().pose.unwrap();
+        assert_eq!((pair.0 as i64, pair.1 as i64), *a.borrow().last().unwrap());
+        assert_eq!(
+            session.actors.get(ids[1]).unwrap().pose,
+            Some((pair.0, 100 + 2 * (frame as i32 + 1)))
+        );
+    }
+    assert_eq!(*a.borrow(), *b.borrow());
+    assert_eq!(a.borrow()[3], (12, 104));
+    let mut restored = session.fork(&map)?;
+    assert_eq!(restored.actors.get(ids[1]).unwrap().pose, Some((12, 108)));
+    let mut next = map.clone();
+    for &id in &ids {
+        let mut data = next.scene.components(id).unwrap().clone();
+        data.get_mut("XRack").unwrap().insert(
+            "source".into(),
+            text.replace("100 + root.total", "110 + root.total"),
+        );
+        next.set_components(id, data)?;
+    }
+    session.reload_logic(&map, &next)?;
+    session.step()?;
+    restored.step()?;
+    assert_eq!(restored.actors.get(ids[0]).unwrap().pose, Some((15, 105)));
+    assert_eq!(session.actors.get(ids[0]).unwrap().pose, Some((15, 115)));
+    let copy = restored.spawn(ids[0])?;
+    restored.step()?;
+    assert_eq!(restored.actors.get(copy).unwrap().pose, Some((3, 101)));
+    restored.retire(copy)?;
+    let next = restored.spawn(ids[0])?;
+    restored.step()?;
+    assert_eq!(restored.actors.get(next).unwrap().pose, Some((3, 101)));
+    Ok(())
+}
+
+#[test]
+fn external_extension_supplies_inspector_cancellable_import_and_export_gate()
+-> Result<(), Box<dyn std::error::Error>> {
+    use studio::EditorPlugin;
+    let root = tempfile::tempdir()?;
+    let project = root.path().join("Actors.xrgame");
+    projects::create(&project, "arena")?;
+    let plugin =
+        studio::ProcessPlugin::extension(std::path::Path::new(&std::env::var("XRACK_TEST_LIFT")?))?;
+    let mut map = xrack_game::map::WorldMap::new_scene()?;
+    assert!(plugin.check_export(&map).is_err());
+    map.place("actor", [1, 1])?;
+    plugin.check_export(&map)?;
+    let import = plugin.model_converter().unwrap();
+    let input = root.path().join("sources");
+    std::fs::create_dir(&input)?;
+    let path = input.join("marker.stl");
+    let mut bytes = vec![0; 80];
+    bytes.extend_from_slice(&1u32.to_le_bytes());
+    for value in [0f32, 0., 1., 0., 0., 0., 1., 0., 0., 0., 1., 0.] {
+        bytes.extend_from_slice(&value.to_le_bytes());
+    }
+    bytes.extend_from_slice(&[0, 0]);
+    std::fs::write(&path, &bytes)?;
+    assert!(import.accepts(&path));
+    let (mut app, _scope) = studio::open_project_with_plugins(&project, vec![Box::new(plugin)])?;
+    app.invoke_send("select".into(), 1., 0., 0., 0.);
+    app.set_details_search("Bearing".into());
+    app.invoke_action("details-open".into());
+    assert_eq!(app.get_details_step(), 15);
+    app.invoke_action("details-close".into());
+    let mut ui = UiDriver::headless(app, Size::new(1200., 740.));
+    let begin = |ui: &mut Studio| ui.invoke_import_folder(input.to_string_lossy().into_owned());
+    ui.update(begin);
+    ui.click("cancel-import");
+    assert!(!ui.component().get_import_busy());
+    assert!(
+        !ui.component()
+            .get_library()
+            .iter()
+            .any(|e| e.label.ends_with("marker.glb"))
+    );
+    ui.update(begin);
+    wait_for_import(&mut ui)?;
+    assert!(
+        !ui.component().get_failed(),
+        "{}",
+        ui.component().get_notice()
+    );
+    assert!(
+        ui.component()
+            .get_library()
+            .iter()
+            .any(|e| e.label.ends_with("marker.glb"))
+    );
+    ui.update(|app| app.invoke_action("save".into()));
+    assert!(std::fs::read_to_string(project.join("assets.json"))?.contains("marker.glb"));
+    Ok(())
+}
+
+#[test]
+fn mlir_report_reads_only_the_actor_draft() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = std::env::temp_dir().join(format!("xr-pass-report-{}", std::process::id()));
+    std::fs::create_dir_all(&dir)?;
+    let (mut app, _scope) = studio::open(&dir.join("report.xrscene"), &[])?;
+    app.invoke_action("model".into());
+    app.invoke_send("select".into(), 1., 0., 0., 0.);
+    app.invoke_action("xr-open".into());
+    app.invoke_action("xr-create".into());
+    let source = app.get_xr_source();
+    let draft = format!(
+        "// 中文\n{}",
+        source.replace("frame * 2", "frame * (1 + 1)")
+    );
+    app.set_xr_code(true);
+    app.set_xr_buffer(draft.clone());
+    app.invoke_action("xr-optimizations".into());
+    assert!(app.get_xr_report_open(), "{}", app.get_notice());
+    assert!(app.get_xr_pass_summary().contains("MLIR"));
+    assert!(app.get_xr_pass_sites().iter().any(|site| {
+        site.label.contains("xr-fold-constants")
+            && draft
+                .get(site.slot as usize..site.key as usize)
+                .is_some_and(|s| s.contains("1 + 1"))
+    }));
+    assert_eq!(app.get_xr_source(), source);
+    assert_eq!(app.get_xr_buffer(), draft);
+    app.set_xr_buffer("export component Invalid".into());
+    app.invoke_action("xr-optimizations".into());
+    assert!(!app.get_xr_report_open());
+    assert_eq!(app.get_xr_source(), source);
+    Ok(())
+}
+
+#[test]
+fn organize_current_scene_from_project_panel_and_keep_save_identity()
+-> Result<(), Box<dyn std::error::Error>> {
+    use xrack_game::scenes::SceneCatalog;
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().join("Scenes.xrgame");
+    projects::create(&root, "arena")?;
+    let (app, _scope) = studio::open_project(&root, false)?;
+    let mut ui = UiDriver::headless(app, Size::new(1200., 740.));
+    ui.click("project-tab");
+    ui.click("organize-level");
+    assert!(
+        ui.component().get_organizing_scene(),
+        "{}",
+        ui.component().get_notice()
+    );
+    assert_eq!(ui.component().get_scene_destination(), "arena.xrscene");
+    ui.update(|app| app.set_scene_destination("../escape.xrscene".into()));
+    ui.click("scene-rename");
+    assert!(ui.component().get_failed());
+    assert!(root.join("arena.xrscene").is_file());
+    ui.update(|app| app.set_scene_destination("acts/forest.xrscene".into()));
+    ui.click("scene-rename");
+    assert!(
+        !ui.component().get_failed(),
+        "{}",
+        ui.component().get_notice()
+    );
+    assert!(root.join("acts/forest.xrscene").is_file());
+    ui.click("scene-up");
+    assert!(
+        !ui.component().get_failed(),
+        "{}",
+        ui.component().get_notice()
+    );
+    let catalog = SceneCatalog::decode(&std::fs::read(root.join("scenes.json"))?)?;
+    assert_eq!(catalog.names()[0], "arena");
+    assert_eq!(catalog.entry(), 0);
+    assert_eq!(catalog.file(0)?, "acts/forest.xrscene");
+    ui.click("scene-file-dismiss");
+    ui.click("project-tab");
+    ui.click("right");
+    ui.update(|app| app.invoke_action("save".into()));
+    assert!(
+        !ui.component().get_failed(),
+        "{}",
+        ui.component().get_notice()
+    );
+    assert!(!root.join("arena.xrscene").exists());
+    assert!(studio::open_project(&root, false).is_ok());
+    Ok(())
+}
+
+#[test]
+fn motion_library_actions_are_undoable_and_export_an_independent_graph()
+-> Result<(), Box<dyn std::error::Error>> {
+    use xrack_game::graph::motion::MotionSet;
+    let tmp = tempfile::tempdir()?;
+    let project = tmp.path().join("Actions.xrgame");
+    projects::create(&project, "arena")?;
+    let (mut ui, _scope) = studio::open_project(&project, false)?;
+    ui.invoke_send("select".into(), 1., 0., 0., 0.);
+    let asset = tmp.path().join("Movement.xrmotion");
+    ui.set_motion_file(asset.to_string_lossy().into_owned());
+    ui.invoke_action("motion-library-export".into());
+    assert!(!ui.get_failed(), "{}", ui.get_notice());
+    let mut library = MotionSet::decode(&std::fs::read(&asset)?)?;
+    assert!(!ui.get_dirty());
+    library.group("main", "move", 1, &[1, 2])?;
+    std::fs::write(&asset, library.encode()?)?;
+    ui.invoke_action("motion-library-import".into());
+    assert!(!ui.get_failed(), "{}", ui.get_notice());
+    assert!(ui.get_dirty());
+    ui.invoke_action("save".into());
+    assert!(!ui.get_failed(), "{}", ui.get_notice());
+    ui.invoke_action("motion-library-detach".into());
+    assert!(ui.get_dirty());
+    ui.invoke_action("undo".into());
+    assert!(!ui.get_dirty());
+    let map =
+        xrack_game::map::WorldMap::from_scene(&std::fs::read(project.join("arena.xrscene"))?)?;
+    assert_eq!(&map.scene.motion_sets["Movement"], &library);
+    let source =
+        studio::play::read::<xrack_game::graph::motion::MotionSource>(&map, 1, "MotionSource")
+            .unwrap();
+    assert_eq!(source.key, "Movement");
     Ok(())
 }

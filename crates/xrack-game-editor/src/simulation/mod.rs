@@ -1,16 +1,14 @@
 //! Fixed-step gameplay for independent hosts. The editor uses this same
 //! Session implementation for ECS, XRack actors, graphs and physics.
 use super::play::GameProfile;
-use super::{
-    assets::Assets,
-    dimensions, invalid,
-    logic::{self, host::live::Plan},
-    materials, motion, play,
-};
+use super::{assets::Assets, dimensions, invalid, materials, motion, play};
 use std::{collections::BTreeMap, io, rc::Rc, time::Duration};
 use xrack_game::{map::WorldMap, presentation::AuthoredPose};
 use xrack_runtime::{Color, MeshMaterial3D};
 
+#[cfg(not(target_arch = "wasm32"))]
+use super::logic::{self, host::live::Plan};
+#[cfg(not(target_arch = "wasm32"))]
 pub mod player;
 
 enum Build<'a> {
@@ -20,13 +18,14 @@ enum Build<'a> {
 }
 /// A frame boundary in a running trial. Actor signal outputs and debugger
 /// counters are transient and are deliberately excluded from disk saves.
+#[cfg(not(target_arch = "wasm32"))]
 pub struct Checkpoint {
     scene: Vec<u8>,
     inputs: BTreeMap<u32, i64>,
     outputs: BTreeMap<u32, logic::host::Output>,
     cursor: logic::host::live::DebugCursor,
-    ready: Vec<u32>,
 }
+#[cfg(not(target_arch = "wasm32"))]
 impl Checkpoint {
     pub fn scene_bytes(&self) -> usize {
         self.scene.len()
@@ -94,7 +93,12 @@ impl Simulation {
                 );
             }
         }
+        #[cfg(not(target_arch = "wasm32"))]
         let plan = Plan::new(debug.then_some(&assets.marks), None);
+        #[cfg(target_arch = "wasm32")]
+        let plan = if debug {
+            return Err(invalid("Actor debugging requires the Studio host"));
+        };
         let health = play::HostHealth(health);
         let mut session = match build {
             Build::Initial => profile.start_with_health(&source, plan, health)?,
@@ -116,6 +120,39 @@ impl Simulation {
         Ok(result)
     }
     /// Validate and stage a replacement without touching the running world.
+    #[cfg(target_arch = "wasm32")]
+    pub fn open_portable(
+        source: WorldMap,
+        assets: Rc<Assets>,
+        profile: &GameProfile,
+        scene: &str,
+        save: Option<&xrack_game::save::SceneSave>,
+    ) -> io::Result<Self> {
+        let mut game = Self::construct(
+            source,
+            assets,
+            false,
+            Default::default(),
+            save.map_or(Build::Initial, Build::Restore),
+            profile,
+        )?;
+        if save.is_none() {
+            game.session.enter_level(scene, None)?;
+        }
+        Ok(game)
+    }
+    pub fn assets(&self) -> &Assets {
+        &self.assets
+    }
+    pub fn move_to(&mut self, point: [f64; 2]) -> io::Result<()> {
+        self.session.direct_ground(&self.source, point, None)
+    }
+    pub fn source(&self) -> &WorldMap {
+        &self.source
+    }
+    pub fn resample(&mut self) {
+        self.sample()
+    }
     pub fn reconfigured(
         &self,
         source: WorldMap,
@@ -134,6 +171,7 @@ impl Simulation {
             self.session.profile(),
         )
     }
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn checkpoint(&self) -> io::Result<Checkpoint> {
         let session = &self.session;
         Ok(Checkpoint {
@@ -147,9 +185,9 @@ impl Simulation {
                 .unwrap_or_default(),
             outputs: session.actors.outputs.clone(),
             cursor: session.actors.monitor.cursor(),
-            ready: session.pending_actors(),
         })
     }
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn restored(&self, point: &Checkpoint) -> io::Result<Self> {
         let save = xrack_game::save::SceneSave::decode(&point.scene)?;
         let mut next = Self::construct(
@@ -160,7 +198,6 @@ impl Simulation {
             Build::Restore(&save),
             self.session.profile(),
         )?;
-        next.session.restore_pending(&point.ready);
         next.session.actors.outputs.clone_from(&point.outputs);
         next.session
             .actors
@@ -179,11 +216,13 @@ impl Simulation {
     pub fn tick(&self) -> u64 {
         self.session.runtime.app.time().tick
     }
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn hit(&self) -> Option<&logic::host::live::Hit> {
         self.session.actors.monitor.hit.as_ref()
     }
     /// Diagnostics for paired clients. Use stable placement order and explicit
     /// scalar fields so native graphics handles and entity slots stay local.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn pose_digest(&self) -> u64 {
         let mut digest = 0xcbf29ce484222325u64;
         let mut mix = |v: u64| {
@@ -228,6 +267,7 @@ impl Simulation {
     }
     /// An existing script or its breakpoints can change without rebuilding
     /// colliders, animation cursors or entity handles.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn logic_only(&self, next: &WorldMap) -> bool {
         let mut normalized = next.clone();
         for point in &next.objects {
@@ -247,6 +287,7 @@ impl Simulation {
         }
         normalized == self.source
     }
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn reload_scripts(&mut self, next: WorldMap, assets: Rc<Assets>) -> io::Result<()> {
         if assets.identity != self.assets.identity || !self.logic_only(&next) {
             return Err(invalid("Expected an existing script revision"));
@@ -270,7 +311,10 @@ impl Simulation {
         if target.saturating_sub(self.tick()) > 6000 {
             return Err(invalid("Excessive simulation catch-up"));
         }
-        self.session.actors.monitor.hit = None;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.session.actors.monitor.hit = None;
+        }
         self.session.set_paused(false);
         self.session
             .drive_to(target, 6000)
@@ -278,6 +322,7 @@ impl Simulation {
         self.sample();
         Ok(())
     }
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn reload(&mut self, next: WorldMap, marks: logic::SceneMarks) -> io::Result<()> {
         next.validate_components(self.session.profile())?;
         let plan = Plan::new(Some(&marks), None);

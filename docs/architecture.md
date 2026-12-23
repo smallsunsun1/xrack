@@ -163,11 +163,13 @@ Generated Rust Live bindings retain the compiled host interface for the lifetime
     → xr-collapse-private-aliases → xr-fold-constants → xr-simplify-expressions
     → xr-fold-record-projections → xr-specialize-game-dispatch
     → xr-prune-static-actions → xr-fuse-game-lookups
+    → xr-specialize-spatial-queries → xr-plan-spatial-loops
     → xr-fuse-spatial-norms → xr-fuse-spatial-guards
     → xr-specialize-rotation-tracks → xr-simplify-visuals → canonicalize → CSE
     → xr-prune-constant-states → xr-simplify-state-transitions
     → xr-merge-state-cases → xr-materialize-static-states
-    → xr-prune-expressions → xr-remove-unused-properties
+    → xr-prune-expressions → xr-hoist-spatial-guards
+    → xr-batch-spatial-queries → xr-hoist-game-invariants → xr-remove-unused-properties
     → xr-specialize-hidden-visuals → xr-specialize-empty-repeats
     → xr-precompile-static-paths → xr-plan-static-grid
     → xr-cache-static-gradients
@@ -196,6 +198,11 @@ Both backends use signed 64-bit wrapping addition, subtraction, multiplication a
 | `xr-specialize-game-dispatch` | Select a known enum arm, recognize exact event equality and expose immutable results to MLIR common subexpression elimination. |
 | `xr-prune-static-actions` | Inline the selected branch of a constant `if` and remove loops over zero or empty literal arrays. |
 | `xr-fuse-game-lookups` | Replace a first-match lookup on the same stored model with `xr.model_find`. Mark eligible standalone index queries with `xr.indexed`. |
+| `xr-specialize-spatial-queries` | Select bounded distinct-body counts and nearest hits when the consumer can discard the full list. |
+| `xr-plan-spatial-loops` | Feed an owned physics snapshot directly to a loop, preserving order and iteration indices. |
+| `xr-hoist-spatial-guards` | Test an invariant spatial condition once before a nonempty integer loop with only local scalar updates. |
+| `xr-batch-spatial-queries` | Count matching agents with one physics query pipeline and one shared filter. |
+| `xr-hoist-game-invariants` | Compute invariant scalar math and model queries once in eligible counting loops. |
 | `xr-fuse-spatial-norms` | Combine repeated projections of stable points and vectors into `xr.spatial_norm`. Preserve the subtraction order and left-associated `hypot` calls. |
 | `xr-fuse-spatial-guards` | Combine adjacent coordinate checks into `xr.spatial_finite` while retaining any preceding short-circuit condition. |
 | `xr-collapse-private-aliases` | Collapse eligible alias chains within one component while preserving the target of writes. |
@@ -254,6 +261,86 @@ Use the default optimized build for AOT measurements. The benchmark checks
 the sum of hit points for a fixed target and two alternating targets. It
 reports the first 16 lookups, the next 256 (including possible index
 construction), and a warm median separately. These times exclude rendering.
+
+### Spatial queries in game logic
+
+Both backends accept the ordinary `.xr` model operations. The optimizer
+looks at the consumer of a direct `Physics3D.shape-overlap`,
+`Physics3D.ray-cast-all` or `Physics3D.shape-cast-all` expression.
+
+| Consumer | Execution |
+| --- | --- |
+| `Model.is-empty(hits)` or `Model.count(hits) > 0` | Stop at the first valid body. |
+| `Model.count(hits) >= 3` | Stop after three distinct bodies. |
+| `Model.count(hits) == 3` | Stop after four distinct bodies, since the fourth disproves equality. |
+| A count used as an integer | Count distinct handles without sorting or storing contact records. |
+| `Model.at(hits, 0, fallback)` on ordered casts | Use the nearest cast and evaluate the fallback only on a miss. Overlap order is by handle and is not a distance ordering. |
+| `for hit[index] in ...` | Finish the query before entering the body and consume its snapshot without a temporary reactive model. |
+
+Here `hits` stands for the direct query expression. Explicit list locals,
+returned models and nonzero row indices keep their list semantics.
+The verifier checks the positive `xr.count_limit` on scalar physics queries
+and the direct source of a loop marked `xr.spatial_snapshot`.
+
+For a counting loop with one invariant spatial guard and no else branch,
+the compiler can move the guard outside the loop. A positive trip-count
+test keeps zero-trip loops lazy. The pass excludes callbacks, loop-dependent
+queries, mutable guard inputs, world changes and writes to UI properties.
+It does not cache hits across simulation steps.
+
+See the [shared fixture](../tests/pass_cases/spatial_queries.xr) and
+[backend tests](../tests/spatial_queries_test.rs). Run
+`bazel test //tests:game_queries_test --test_arg=--ignored --test_arg=benchmark_spatial_presence --test_output=all`
+to measure repeated queries with a moving probe. The benchmark checks each
+batch's result, excludes setup and rendering, and reports median nanoseconds
+per iteration. Use an optimized build for AOT measurements.
+
+### Batch queries and scalar loops
+
+The [agent fixture](../tests/pass_cases/batch_queries.xr) contains both
+ray and overlap reductions. An eligible loop has one conditional increment
+of an integer accumulator. The query reads a point column from the current
+row. Its world, direction or rotation, extent, mask and sensor settings are
+stable for the entire operation.
+
+```xr
+let mut blocked = 0;
+for agent in root.agents {
+    if !Model.is-empty(Physics3D.shape-overlap(
+        root.world, agent.position, root.zero, root.boxes)) {
+        blocked += 1;
+    }
+}
+```
+
+`xr.spatial_batch` counts rows, so two agents at the same position count
+twice. The runtime takes the row snapshot before borrowing the world. An
+empty input skips evaluating query arguments. Per-agent callbacks, additional
+writes and early exits keep ordinary iteration. Vehicle suspension also
+batches its rays against the same pre-step geometry before applying loads.
+
+For strict integer loops, scalar math, model counts and text key lookups
+that are independent of the induction variable and mutable locals can become
+guarded `xr.local` values. The guard protects zero and negative trip counts.
+The pass skips loops with calls, model edits, short circuits and potentially
+trapping division. Run the manual benchmark with
+`bazel test //tests:game_queries_test --test_arg=--ignored --test_arg=benchmark_agent_batches --test_output=all`.
+
+### Inspecting the pass pipeline
+
+Run `xrackc path/to/file.xr --emit optimization-report`. This command enables
+MLIR pass instrumentation for this invocation. The JSON includes the operation
+counts of each pass, elapsed microseconds, source-linked changes, remaining
+calls or writes of interest and the visual update plan. The timer excludes
+the two operation snapshots. Timings describe compilation. An operation delta
+alone cannot predict application performance. Some passes add a guard and a
+local to reduce work at runtime.
+
+The report limits source changes to 128 per pass and 1,024 overall, with
+omission counts. Retained-expression examples are capped at 128. For an
+unsaved editor buffer, append `--editor-buffers` and send the preview JSON
+object with `text` and an optional `buffers` map of absolute paths to contents
+on standard input. The compiler does not save or execute the draft.
 
 ### Visual planning
 

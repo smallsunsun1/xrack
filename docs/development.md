@@ -156,6 +156,10 @@ In an `xr_ui_library` with images, declare each resource with `assets = ["assets
 
 Generated ABI 124 uses field projections for direct scalar reads in ordinary record repeaters. Generated visual bindings and the interpreter track the fields actually read on the current branch. Whole-record arguments and event routing still observe their original inputs. Inline repeats can retain their scene container, while virtual views resolve their visible range and mounted delegates keep their lifecycle. Regenerate external Rust sources with the matching compiler before linking this runtime.
 
+Generated ABI 125 uses the runtime's bounded physics query methods for
+overlap, ray and shape counts. Regenerate AOT sources with the matching
+`xrackc` when updating the runtime. Existing `.xr` files need no edits.
+
 ### Independent AOT groups
 
 Ordinary UI rules use `//crates/xrack-compiler:xrack_codegen_driver`. It shares the Rust emitter with `xrackc`. UI test execution, preview and lightmap baking stay in the full CLI. The `compiler` override remains available for an external toolchain.

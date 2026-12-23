@@ -5,8 +5,8 @@ use super::{
 };
 use crate::assets::Sounds;
 use xrack_game::{
+    audio::mix::{SceneMixer, SceneVoice},
     audio::{AudioMix, SAMPLE_RATE, SoundFinished, SoundListener, SoundSource, sound_frames},
-    content::mix::{SceneMixer, SceneVoice},
 };
 use xrack_runtime::Vector3D;
 
@@ -76,6 +76,7 @@ pub(super) struct Playback {
     mode: AudioMode,
     mix: Option<SceneMixer>,
     pcm: Vec<[f32; 2]>,
+    #[cfg(not(target_arch = "wasm32"))]
     device: Option<xrack_media::StereoStream>,
     error: Option<String>,
     tail: u32,
@@ -109,6 +110,7 @@ impl Session {
     pub fn audio_error(&self) -> Option<&str> {
         self.audio.error.as_deref()
     }
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn audio_stats(&self) -> Option<xrack_media::StreamStats> {
         self.audio.device.as_ref().map(|v| v.stats())
     }
@@ -123,6 +125,7 @@ impl Session {
         }
     }
     pub fn clear_audio(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
         if let Some(output) = self.audio.device.as_mut() {
             output.clear();
         }
@@ -225,6 +228,7 @@ impl Playback {
             if self.mode == AudioMode::Capture {
                 self.pcm.resize(n as usize, [0.; 2]);
             }
+            #[cfg(not(target_arch = "wasm32"))]
             if self
                 .device
                 .as_ref()
@@ -248,6 +252,7 @@ impl Playback {
         let (position, right) = listener(world);
         self.pcm.resize(n as usize, [0.; 2]);
         stage.render(settings, active, position, right, &mut self.pcm)?;
+        #[cfg(not(target_arch = "wasm32"))]
         if self.mode == AudioMode::Device && self.error.is_none() {
             let result = match self.device.as_mut() {
                 Some(stream) => stream.write(&self.pcm),

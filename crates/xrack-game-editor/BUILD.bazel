@@ -314,7 +314,7 @@ objc_library(
     name = "player_ios_smoke",
     testonly = True,
     srcs = ["player/ios_smoke.m"],
-    sdk_frameworks = ["XCTest", "UIKit"],
+    sdk_frameworks = ["CoreGraphics", "XCTest", "UIKit"],
     target_compatible_with = ["@platforms//os:ios"],
 )
 
@@ -335,7 +335,7 @@ xr_ui_library(
 
 rust_library(
     name = "studio_player",
-    srcs = ["player/host.rs"],
+    srcs = ["player/host.rs", "player/display.rs"],
     crate_root = "player/host.rs",
     edition = "2024",
     deps = [

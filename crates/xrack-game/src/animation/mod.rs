@@ -12,7 +12,10 @@ pub use space::{
 };
 use xrack_ecs::{Component, Entity, Reflect, Schedule, Stage, System, World};
 
-#[derive(Clone, Copy, Default, Reflect, Debug, PartialEq, Eq)]
+#[derive(
+    Clone, Copy, Default, Reflect, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
 pub enum Pose {
     #[default]
     Idle,

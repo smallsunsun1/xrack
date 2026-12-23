@@ -4759,6 +4759,65 @@ fn string_combo_rejects_input_from_a_changed_model_snapshot() {
 }
 
 #[test]
+fn combo_surface_uses_real_editors_and_restores_focus_in_both_backends() {
+    fn exercise<C: Component>(component: C) {
+        let mut ui =
+            ui_driver::UiDriver::headless(component, xrack_layout::Size::new(420.0, 300.0));
+        assert!(ui.scene().find("search").is_none());
+        ui.click("picker");
+        assert_eq!(ui.focused(), Some("search"));
+        assert!(ui.bounds("search").y >= ui.bounds("picker").y + ui.bounds("picker").height);
+        let original = ui.layout_at(&[0, 0]).unwrap().bounds.height;
+        ui.fill_focused("does not exist");
+        assert!(ui.node("no-results").is_visible());
+        assert!(!ui.node("engineering").is_visible());
+        ui.fill_focused("  EnG  ");
+        assert!(!ui.node("no-results").is_visible());
+        assert!(ui.layout_at(&[0, 0]).unwrap().bounds.height < original);
+        let previous = ui.scene().clone();
+        let editor = ui.path("search");
+        assert!(!ui.scene().find("design").unwrap().is_visible());
+        ui.click("engineering");
+        assert!(ui.scene().find("search").is_none());
+        assert_eq!(ui.focused(), Some("picker"));
+        assert_eq!(
+            xrack_runtime::combo_index(ui.scene().find("picker").unwrap()),
+            Some(1)
+        );
+        ui.click("reset");
+        assert_eq!(ui.focused(), Some("search"));
+        ui.update(|component| {
+            assert!(!component.edit_at(&previous, &editor, "stale".into()));
+            assert!(!component.control_at(
+                &previous,
+                &editor[..editor.len() - 1],
+                xrack_runtime::ControlAction::Popup(false)
+            ));
+        });
+        assert!(ui.scene().find("design").unwrap().is_visible());
+        ui.escape();
+        assert_eq!(ui.focused(), Some("picker"));
+        assert!(ui.scene().find("search").is_none());
+        ui.click("picker");
+        assert_eq!(ui.focused(), Some("search"));
+        ui.escape();
+        assert_eq!(
+            xrack_runtime::combo_index(ui.scene().find("picker").unwrap()),
+            Some(1)
+        );
+    }
+    let preview = xrack_compiler::prepare_preview(
+        include_str!("../examples/selection/selection.xr"),
+        "selection.xr",
+        Default::default(),
+    )
+    .unwrap();
+    let program = Program::from_module(&preview.module).unwrap();
+    exercise(selection_ui::SearchableComboDemo::new());
+    exercise(program.create("SearchableComboDemo").unwrap());
+}
+
+#[test]
 fn programmatic_combo_popup_and_highlight_share_the_live_keyboard_state() {
     use xrack_layout::{ChoiceKey, Interaction, Size};
     use xrack_runtime::FocusRequests;
@@ -35859,6 +35918,76 @@ fn native_item_shares_geometry_state_input_and_lifecycle_in_both_backends() {
             .count(),
         2
     );
+}
+
+#[test]
+fn native_item_range_actions_use_the_live_instance_and_clamp_before_dispatch() {
+    use xrack_runtime::{
+        CustomItem, CustomItemContext, CustomItemData, CustomItemDrawing, CustomItemEvent,
+        CustomItemRole, CustomItemUpdate, EventResult, RangeAction, SliderRange,
+        register_custom_item_factory,
+    };
+
+    struct Volume(f64);
+    impl CustomItem for Volume {
+        fn paint(&self, _: CustomItemContext<'_>, _: &mut Vec<CustomItemDrawing>) {}
+        fn role(&self, _: CustomItemData<'_>) -> CustomItemRole {
+            CustomItemRole::Slider(SliderRange::linear(1.0, 5.0, self.0, 0.5))
+        }
+        fn event_mut(
+            &mut self,
+            cx: CustomItemContext<'_>,
+            event: CustomItemEvent<'_>,
+        ) -> EventResult {
+            let CustomItemEvent::SetValue(next) = event else {
+                return EventResult::Reject;
+            };
+            self.0 = next;
+            cx.request_update(CustomItemUpdate::Paint);
+            EventResult::Accept
+        }
+    }
+    let _registration = register_custom_item_factory("level-meter", || Volume(2.0)).unwrap();
+    fn exercise<C: Component>(ui: &mut ui_driver::UiDriver<C>) {
+        let path = ui.path("meter");
+        let scene = ui.scene().clone();
+        let adjust = |ui: &mut ui_driver::UiDriver<C>, action| {
+            ui.batch(|batch| batch.update(|c| c.adjust_range_at(&scene, &path, action)))
+        };
+        assert_eq!(ui.node("meter").custom_range().unwrap().value(), 2.0);
+        assert!(adjust(ui, RangeAction::Increase));
+        assert_eq!(ui.node("meter").custom_range().unwrap().value(), 2.5);
+        assert!(adjust(ui, RangeAction::SetValue(18.0)));
+        assert_eq!(ui.node("meter").custom_range().unwrap().value(), 5.0);
+        assert!(!adjust(ui, RangeAction::Increase));
+        assert!(!adjust(ui, RangeAction::SetValue(f64::NAN)));
+        let mut disabled = scene.clone();
+        disabled.properties.insert("enabled", false.into());
+        assert!(!ui.batch(|batch| batch.update(|c| c.adjust_range_at(
+            &disabled,
+            &path,
+            RangeAction::Decrease
+        ))));
+        assert!(adjust(ui, RangeAction::Decrease));
+        assert_eq!(ui.node("meter").custom_range().unwrap().value(), 4.5);
+    }
+    let preview = xrack_compiler::prepare_preview(
+        include_str!("../examples/layout/layout.xr"),
+        "layout.xr",
+        Default::default(),
+    )
+    .unwrap();
+    let size = xrack_layout::Size::new(280.0, 170.0);
+    let mut aot = ui_driver::UiDriver::headless(layout_ui::NativeControlDemo::new(), size);
+    let mut interpreted = ui_driver::UiDriver::headless(
+        Program::from_module(&preview.module)
+            .unwrap()
+            .create("NativeControlDemo")
+            .unwrap(),
+        size,
+    );
+    exercise(&mut aot);
+    exercise(&mut interpreted);
 }
 
 #[test]

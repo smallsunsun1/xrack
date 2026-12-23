@@ -288,10 +288,10 @@ impl<'a> Generator<'a> {
                 && let Some(location) = element.source_location()
             {
                 let component = self.component_name;
-                let location = trace_location(location);
+                let location = trace_location(self.entry_file, location);
                 let handler = handler
                     .and_then(OperationRef::source_location)
-                    .map(trace_location)
+                    .map(|at| trace_location(self.entry_file, at))
                     .map_or_else(
                         || quote!(::core::option::Option::None),
                         |location| quote!(::core::option::Option::Some(#location)),
@@ -1510,6 +1510,21 @@ impl<'a> Generator<'a> {
                     next,
                     RenderContent::Deferred(mount),
                 )?
+            } else if child.item_kind() == Some(ItemKind::ComboPopup)
+                && scene_children(child).next().is_some()
+            {
+                let handle = combo_popup_handle(element_key(element)?);
+                let mut display = TokenStream::new();
+                let child = self.render(child, scope, &mut display, next)?;
+                content.extend(quote! {
+                    let #child = self.__state.#handle.surface(if self.__state.#handle.popup_open() {
+                        #display
+                        ::core::option::Option::Some(#child)
+                    } else {
+                        ::core::option::Option::None
+                    });
+                });
+                child
             } else if child.item_kind() == Some(ItemKind::ComboContent) {
                 let mut display = TokenStream::new();
                 let child = self.render(child, scope, &mut display, next)?;

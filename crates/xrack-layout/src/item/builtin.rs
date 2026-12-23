@@ -245,8 +245,8 @@ impl Item for Toggle {
     }
 
     fn arrange(&self, cx: &mut ArrangeContext<'_>) -> Option<Vec<Placement>> {
-        if cx.node.control_part("ToggleIndicator").is_none()
-            && cx.node.control_part("SwitchThumb").is_none()
+        if cx.node.control_part(ItemKind::ToggleIndicator).is_none()
+            && cx.node.control_part(ItemKind::SwitchThumb).is_none()
         {
             return None;
         }
@@ -605,7 +605,7 @@ pub(crate) fn item(kind: ItemKind) -> &'static dyn Item {
         ItemKind::TabButton => &FocusItem(ItemPaint::TabButton, HitBehavior::Normal),
         ItemKind::TableCell => &FocusItem(ItemPaint::Cell { tree: false }, HitBehavior::Normal),
         ItemKind::TreeCell => &FocusItem(ItemPaint::Cell { tree: true }, HitBehavior::Normal),
-        ItemKind::Rectangle => &Draw(ItemPaint::Rectangle),
+        ItemKind::Rectangle | ItemKind::ControlBackground => &Draw(ItemPaint::Rectangle),
         ItemKind::TableRow => &views::TableRow,
         ItemKind::TableColumn
         | ItemKind::TreeRow
@@ -633,21 +633,11 @@ pub(crate) fn item(kind: ItemKind) -> &'static dyn Item {
         ItemKind::Text => &Text(ItemPaint::Text),
         ItemKind::Label => &Text(ItemPaint::Label),
         ItemKind::StyledText => &Text(ItemPaint::StyledText),
-        ItemKind::Button => {
-            &const { super::button::Button(Size::new(64.0, 40.0), ButtonStyle::Push) }
-        }
-        ItemKind::DialogButton => {
-            &const { super::button::Button(Size::new(64.0, 40.0), ButtonStyle::Dialog) }
-        }
-        ItemKind::DelayButton => {
-            &const { super::button::Button(Size::new(64.0, 40.0), ButtonStyle::Delay) }
-        }
-        ItemKind::ToolButton => {
-            &const { super::button::Button(Size::new(34.0, 34.0), ButtonStyle::Tool) }
-        }
-        ItemKind::RoundButton => {
-            &const { super::button::Button(Size::new(40.0, 40.0), ButtonStyle::Round) }
-        }
+        ItemKind::Button => &ButtonStyle::Push,
+        ItemKind::DialogButton => &ButtonStyle::Dialog,
+        ItemKind::DelayButton => &ButtonStyle::Delay,
+        ItemKind::ToolButton => &ButtonStyle::Tool,
+        ItemKind::RoundButton => &ButtonStyle::Round,
         ItemKind::CheckBox => &Toggle {
             decoration: 30.0,
             style: ToggleStyle::Check,

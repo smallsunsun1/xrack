@@ -54,7 +54,13 @@ fn button_display_completes_members_and_enum_values() {
     for kind in ["Button", "ToolButton", "RoundButton", "DelayButton"] {
         let source = format!("component App inherits Window {{ {kind} {{ | }} }}");
         let members = complete_at(&source);
-        for property in ["display", "spacing", "colorize-icon", "ButtonContent"] {
+        for property in [
+            "display",
+            "spacing",
+            "colorize-icon",
+            "ButtonContent",
+            "ControlBackground",
+        ] {
             assert!(
                 members.iter().any(|item| item["label"] == property),
                 "{kind}.{property}"
@@ -424,6 +430,20 @@ fn combo_popup_commands_and_state_complete_on_the_receiver() {
 }
 
 #[test]
+fn table_heading_offers_passive_artwork_and_combo_popup_accepts_editors() {
+    let header = complete_at("component App inherits Window { TableView { TableColumn { |");
+    assert!(header.iter().any(|item| item["label"] == "Label"));
+    assert!(
+        header
+            .iter()
+            .any(|item| item["label"] == "HorizontalLayout")
+    );
+    assert!(!header.iter().any(|item| item["label"] == "Button"));
+    let popup = complete_at("component App inherits Window { ComboBox { ComboPopup { Sea|");
+    assert!(popup.iter().any(|item| item["label"] == "SearchField"));
+}
+
+#[test]
 fn combo_popup_completes_only_supported_properties() {
     assert!(
         complete_at("component App inherits Window { ComboBox { ComboPop|")
@@ -431,7 +451,16 @@ fn combo_popup_completes_only_supported_properties() {
             .any(|item| item["label"] == "ComboPopup")
     );
     let inside = complete_at("component App inherits Window { ComboBox { ComboPopup { |");
-    for property in ["row-height", "max-height", "padding", "scroll-indicator"] {
+    for property in [
+        "row-height",
+        "max-height",
+        "padding",
+        "scroll-indicator",
+        "height",
+        "spacing",
+        "close-on-escape",
+        "close-on-outside",
+    ] {
         assert!(
             inside.iter().any(|item| item["label"] == property),
             "{property}"

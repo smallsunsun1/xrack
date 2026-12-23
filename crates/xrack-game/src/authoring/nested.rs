@@ -226,6 +226,7 @@ impl WorldMap {
                 ));
             }
             draft.scene.instances.push(super::Instance {
+                tile_root: None,
                 translation,
                 prefab: index,
                 origin: at,

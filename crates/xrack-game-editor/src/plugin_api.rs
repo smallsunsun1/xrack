@@ -182,3 +182,95 @@ pub fn serve_io(
     writer.write_all(&output)?;
     Ok(())
 }
+
+/// Capabilities of a separately installed process. The host asks for these
+/// only when explicitly launched with --editor-extension.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Extension {
+    pub version: u32,
+    pub title: String,
+    #[serde(default)]
+    pub imports: Vec<String>,
+    #[serde(default)]
+    pub inspectors: Vec<Inspector>,
+    #[serde(default)]
+    pub check_export: bool,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Inspector {
+    pub component: String,
+    pub path: String,
+    pub title: String,
+    pub widget: Widget,
+}
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Widget {
+    Slider { min: i32, max: i32, step: i32 },
+    Meter { min: i32, max: i32 },
+    Text,
+}
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExportSummary {
+    pub version: u32,
+    pub objects: usize,
+    pub kinds: std::collections::BTreeMap<String, usize>,
+    pub components: std::collections::BTreeMap<String, usize>,
+}
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExportDecision {
+    pub version: u32,
+    pub error: Option<String>,
+}
+
+/// A fresh process is used for each action. Conversion writes a standalone
+/// GLB at the supplied staging destination. Returning Err aborts publication.
+pub trait ExtensionHost {
+    fn describe(&self) -> Extension;
+    fn command(&self, selection: &[Selection]) -> io::Result<Vec<Change>>;
+    fn convert(&self, _input: &std::path::Path, _output: &std::path::Path) -> io::Result<()> {
+        Err(io::Error::other("No importer registered"))
+    }
+    fn check_export(&self, _summary: &ExportSummary) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+pub fn serve_extension(host: &impl ExtensionHost) -> io::Result<()> {
+    let args = std::env::args_os().skip(1).collect::<Vec<_>>();
+    match args.as_slice() {
+        [] => serve(|rows| host.command(rows)),
+        [flag] if flag == "--xrack-describe" => {
+            serde_json::to_writer(io::stdout().lock(), &host.describe())?;
+            Ok(())
+        }
+        [flag, source, out] if flag == "--xrack-import" => {
+            host.convert(source.as_ref(), out.as_ref())
+        }
+        [flag] if flag == "--xrack-check-export" => {
+            let mut input = vec![];
+            io::stdin()
+                .lock()
+                .take(MAX_BYTES + 1)
+                .read_to_end(&mut input)?;
+            if input.len() as u64 > MAX_BYTES {
+                return Err(io::Error::other("Export summary too large"));
+            }
+            let data: ExportSummary = serde_json::from_slice(&input)?;
+            if data.version != VERSION {
+                return Err(io::Error::other("Incompatible export summary"));
+            }
+            let reply = ExportDecision {
+                version: VERSION,
+                error: host.check_export(&data).err().map(|e| e.to_string()),
+            };
+            serde_json::to_writer(io::stdout().lock(), &reply)?;
+            Ok(())
+        }
+        _ => Err(io::Error::other("Unsupported editor extension command")),
+    }
+}

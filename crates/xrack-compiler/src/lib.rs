@@ -617,6 +617,37 @@ fn prepare(
     .map_err(prepare_error)
 }
 
+/// Collect pass changes with the same source and import resolution as live preview.
+pub fn optimization_report_for_buffers(
+    source: &str,
+    filename: &str,
+    buffers: BTreeMap<PathBuf, String>,
+) -> Result<serde_json::Value, CompilerError> {
+    let buffers = buffers
+        .into_iter()
+        .map(|(path, text)| (ir::modules::normalize_source_path(&path), text))
+        .collect();
+    let (doc, _) = modules::parse_document_with_overrides(source, filename, None, &buffers, None)?;
+    optimization_report(&doc, filename, None, &buffers)
+}
+
+pub fn optimization_report(
+    doc: &ast::Document,
+    filename: &str,
+    assets: Option<&[PathBuf]>,
+    buffers: &BTreeMap<PathBuf, String>,
+) -> Result<serde_json::Value, CompilerError> {
+    let (module, _) = embed_text_assets(
+        lower_raw(doc, filename)?,
+        Path::new(filename),
+        assets,
+        buffers,
+    )
+    .map_err(CompilerError::Resources)?;
+    let (_, report) = module.optimize_with_report().map_err(CompilerError::Mlir)?;
+    Ok(report)
+}
+
 /// Validate the source and run the native MLIR pass pipeline.
 pub fn lower(doc: &ast::Document, filename: &str) -> Result<mlir::Module, CompilerError> {
     let (module, _) = embed_text_assets(

@@ -29,9 +29,18 @@ def intervals(times: list[int]) -> dict[str, float | int | None]:
     # Metal stamps are integer microseconds. Keep the old strict count
     # but account for the last fractional microsecond in the deadline test.
     late = [gap for gap in gaps if gap > 16667]
+    longest = length = 0
+    start: int | None = None
+    for index, gap in enumerate(gaps, 1):
+        length = length + 1 if gap > 16667 else 0
+        if length > longest:
+            longest = length
+            start = index - length + 1
     return {
         "samples": len(gaps),
         "missed_deadlines": len(late),
+        "longest_miss_run": longest,
+        "first_miss_offset_of_longest_run": start,
         "worst_frame_offset": 1 + gaps.index(max(gaps)),
         "hz": len(gaps) * 1e6 / (times[-1] - times[0]),
         "p50_ms": median(gaps) / 1000,

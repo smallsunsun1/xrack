@@ -71,7 +71,7 @@ pub fn trace_actor(
     let map = editor.doc.current();
     let source = play::read::<ActorSource>(map, id, NAME)
         .ok_or_else(|| invalid("Select an actor with an XRack component"))?;
-    let projection = Projection::parse(&source.source)?;
+    let projection = Projection::for_editor(&source.source)?;
     let profile = editor.inspector.profile();
     let available = fields::catalog(profile, map, id, None)?;
     let mut marks = Marks::default();

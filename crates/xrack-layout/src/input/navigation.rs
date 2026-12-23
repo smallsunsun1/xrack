@@ -23,7 +23,10 @@ impl Interaction {
         if !valid(target, scene, layout) {
             return None;
         }
-        let (path, node) = slider_target(target, scene, layout)?;
+        let (path, node) = slider_target(target, scene, layout).or_else(|| {
+            let node = scene.at_path(&target.path)?;
+            (node.kind == ItemKind::CustomItem).then_some((target.path.as_slice(), node))
+        })?;
         let placed = ItemRef {
             node,
             layout: layout.at_path(path)?,
@@ -31,7 +34,9 @@ impl Interaction {
         let ItemAction::Range(action) = placed.event(ItemEvent::Navigate(key))? else {
             return None;
         };
-        self.range_keys.entry(key).or_insert_with(|| target.clone());
+        if node.kind != ItemKind::CustomItem {
+            self.range_keys.entry(key).or_insert_with(|| target.clone());
+        }
         Some(RangeInput {
             path: target.path.clone(),
             action,

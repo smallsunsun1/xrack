@@ -1,5 +1,6 @@
 //! Compare every lane of the mixed-precision-sensitive propagation arithmetic.
 use wgpu::{BufferUsages as Usage, util::DeviceExt};
+mod particle_scan_test;
 
 #[test]
 fn generated_stencil_preserves_fp32_order() -> Result<(), Box<dyn std::error::Error>> {

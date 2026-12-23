@@ -90,15 +90,42 @@ pub(super) fn element<'a>(
     if kind == "TreeDisclosure" {
         validate_visual_template(kind, members)?;
     }
-    if kind == "ComboPopup"
-        && let Some(member) = members
+    if kind == "ComboPopup" {
+        let custom = members
             .iter()
-            .find(|member| !matches!(member, Member::Binding(binding) if !binding.two_way))
-    {
-        return fail(
-            member.span(),
-            "ComboPopup accepts only one-way property bindings",
-        );
+            .any(|member| matches!(member, Member::Element(_)));
+        if custom && scope.containing_repeat(owner).is_some() {
+            return fail(
+                span,
+                "A custom ComboPopup in a repeated control requires a component delegate",
+            );
+        }
+        for member in members {
+            match member {
+                Member::Element(_) => {}
+                Member::Binding(binding) if !binding.two_way => match binding.name.as_str() {
+                    "row-height" | "scroll-indicator" if custom => {
+                        return fail(
+                            binding.span,
+                            "Custom ComboPopup content owns its rows and scrolling",
+                        );
+                    }
+                    "height" | "spacing" | "close-on-escape" | "close-on-outside" if !custom => {
+                        return fail(
+                            binding.span,
+                            "This ComboPopup property requires custom content",
+                        );
+                    }
+                    _ => {}
+                },
+                _ => {
+                    return fail(
+                        member.span(),
+                        "ComboPopup accepts only one-way property bindings and visual children",
+                    );
+                }
+            }
+        }
     }
     let visual_template_scope;
     let scope = if let Some(inputs) = visual_template_inputs(kind) {

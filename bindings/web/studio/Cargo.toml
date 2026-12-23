@@ -1,0 +1,37 @@
+[package]
+name = "xrack-studio-web"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[lib]
+path = "../../../crates/xrack-game-editor/player/browser.rs"
+crate-type = ["cdylib"]
+
+[dependencies]
+xrack-game-editor = { path = "../../../crates/xrack-game-editor", default-features = false }
+xrack-game = { path = "../../../crates/xrack-game" }
+xrack-ecs = { path = "../../../crates/xrack-ecs", features = ["derive"] }
+xrack-runtime = { path = "../../../crates/xrack-runtime" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+wasm-bindgen = "=0.2.130"
+wasm-bindgen-futures = "=0.4.80"
+console_error_panic_hook = "0.1.7"
+web-sys = { version = "=0.3.107", features = ["HtmlCanvasElement", "Window", "Storage", "Location", "console"] }
+xrack = { path = "../../../crates/xrack", default-features=false,features=["web-3d","webgl"] }
+epaint_default_fonts = "=0.31.1"
+
+[profile.dev]
+debug = 0
+incremental = false
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+panic = "abort"
+
+[build-dependencies]
+xrack-build = { path = "../../../crates/xrack-build", default-features = false }

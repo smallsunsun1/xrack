@@ -1,8 +1,12 @@
 use super::play;
+#[cfg(target_arch = "wasm32")]
+use std::io;
+#[cfg(not(target_arch = "wasm32"))]
 use std::{
     io::{self, Read, Write},
     path::Path,
 };
+#[cfg(not(target_arch = "wasm32"))]
 use xrack_ecs::{Fields, Inspection, Reflect};
 use xrack_game::{
     graph::{MaterialGraph, MaterialInstance},
@@ -45,6 +49,7 @@ pub fn validate(map: &WorldMap) -> io::Result<()> {
         };
         let program = graph.surface_program().map_err(super::invalid)?;
         if checked.insert(program.source.clone()) {
+            #[cfg(not(target_arch = "wasm32"))]
             xrack_resources::prepare_material_shader(&program.source).map_err(|e| {
                 let node = e
                     .lines()
@@ -73,11 +78,14 @@ pub fn validate(map: &WorldMap) -> io::Result<()> {
 /// overrides against the selected parent before replacing a preview draft.
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg(not(target_arch = "wasm32"))]
 struct InstancePreset {
     version: u32,
     parameters: Fields,
 }
+#[cfg(not(target_arch = "wasm32"))]
 const PRESET_LIMIT: u64 = 1 << 20;
+#[cfg(not(target_arch = "wasm32"))]
 pub fn save_preset(path: &Path, instance: &MaterialInstance) -> io::Result<()> {
     if path.extension().is_none_or(|s| s != "xrmi") {
         return Err(super::invalid("Choose an .xrmi preset file"));
@@ -102,6 +110,7 @@ pub fn save_preset(path: &Path, instance: &MaterialInstance) -> io::Result<()> {
     Ok(())
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn load_preset(path: &Path, map: &WorldMap, parent: u32) -> io::Result<MaterialInstance> {
     let file = std::fs::File::open(path)?;
     if path.extension().is_none_or(|s| s != "xrmi") || !file.metadata()?.is_file() {

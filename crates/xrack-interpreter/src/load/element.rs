@@ -164,6 +164,9 @@ impl<'m> Loader<'m> {
         let key = op
             .attribute("key")
             .unwrap_or(if id.is_empty() { "root" } else { id });
+        if xrack_mlir::has_combo_popup_content(op) {
+            self.combo_popup_targets.insert(key.into());
+        }
         let is_instance = op.kind() == OperationKind::Instance;
         match op.item_kind() {
             Some(kind @ (ItemKind::Timer | ItemKind::FrameAnimation | ItemKind::GameClock)) => {

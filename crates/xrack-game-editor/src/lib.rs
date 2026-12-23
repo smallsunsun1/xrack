@@ -2,9 +2,13 @@
 //! No window, editor model or application-specific types are required.
 #[cfg(feature = "desktop")]
 pub mod desktop;
+#[cfg(not(target_arch = "wasm32"))]
 mod game_project;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod ipc;
+#[cfg(not(target_arch = "wasm32"))]
 pub use game_project::{GameProject, ProjectDocument, cook_game, install_game};
+#[cfg(not(target_arch = "wasm32"))]
 pub mod interface;
 pub mod logic;
 #[cfg(feature = "desktop")]
@@ -15,11 +19,17 @@ pub extern crate studio_ui;
 pub mod studio_ui {
     xrack::include_modules!("studio");
 }
+#[cfg(target_arch = "wasm32")]
+pub mod portable;
+#[cfg(target_arch = "wasm32")]
+pub use portable::assets;
 pub mod materials;
 pub mod motion;
 pub mod nodes;
 pub mod play;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod plugin_api;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod resources;
 pub mod transfer;
 use std::io;
@@ -31,10 +41,14 @@ pub fn dimensions(map: &WorldMap) -> (f64, f64, f64) {
     map.scene_units()
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub mod assets;
 pub mod board;
 pub mod scenery;
 mod simulation;
 pub use play::{GameModule, GameProfile};
+#[cfg(not(target_arch = "wasm32"))]
+pub use simulation::Checkpoint;
+pub use simulation::Simulation;
+#[cfg(not(target_arch = "wasm32"))]
 pub use simulation::player;
-pub use simulation::{Checkpoint, Simulation};

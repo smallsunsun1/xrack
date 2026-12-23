@@ -19,6 +19,7 @@ mod assets;
 pub use assets::ModelChanges;
 mod library;
 mod nested;
+mod tiles;
 pub use library::{MAX_PREFAB_BYTES, PrefabResolution};
 mod overrides;
 mod variant;
@@ -117,6 +118,8 @@ pub struct Scene {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub material_calls: BTreeMap<u32, Vec<crate::graph::MaterialCall>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub motion_sets: BTreeMap<String, crate::graph::motion::MotionSet>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub layers: BTreeMap<String, DataLayer>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cinematic: Option<crate::view::cinematic::Cinematic>,
@@ -179,6 +182,8 @@ struct Part {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Instance {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tile_root: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     translation: Option<InstanceOffset>,
     prefab: usize,
@@ -285,6 +290,9 @@ impl Instance {
     }
 }
 impl Prefab {
+    pub fn is_scene_tile(&self) -> bool {
+        !self.is_spatial() && self.links.len() + 1 == self.parts.len()
+    }
     pub fn is_spatial(&self) -> bool {
         self.parts
             .first()
@@ -424,6 +432,13 @@ impl Scene {
     }
     pub fn detach(&mut self, id: u32) -> bool {
         let old = self.instances.len();
+        if let Some(key) = self.parent(id).and_then(|g| g.tile_root) {
+            for group in &mut self.instances {
+                if group.tile_root == Some(key) {
+                    group.tile_root = None;
+                }
+            }
+        }
         self.instances.retain(|g| !g.members.contains(&id));
         old != self.instances.len()
     }
@@ -452,6 +467,15 @@ impl Scene {
             crate::atlas::validate_layers(&self.tile_layers, size)?;
         }
         self.validate_layers(map)?;
+        if self.motion_sets.len() > 128 {
+            return Err(invalid("Too many motion libraries"));
+        }
+        for (key, library) in &self.motion_sets {
+            if key != &library.key {
+                return Err(invalid("Motion library key mismatch"));
+            }
+            library.compile()?;
+        }
         for (&id, calls) in &self.material_calls {
             if calls.len() > 64
                 || !self
@@ -893,6 +917,7 @@ impl WorldMap {
             nested: vec![],
         });
         draft.scene.instances.push(Instance {
+            tile_root: None,
             translation: draft.scene.prefabs[prefab]
                 .spatial_origin
                 .map(|_| InstanceOffset([0.; 3])),

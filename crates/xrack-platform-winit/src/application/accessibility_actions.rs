@@ -924,7 +924,7 @@ impl<C: Component> Application<C> {
                     if matches!(
                         kind,
                         ItemKind::Slider | ItemKind::Dial | ItemKind::RangeThumb
-                    ) =>
+                    ) || node.custom_range().is_some() =>
                 {
                     let value = match request.data {
                         Some(ActionData::NumericValue(value)) => Some(value),
@@ -942,7 +942,7 @@ impl<C: Component> Application<C> {
                     if matches!(
                         kind,
                         ItemKind::Slider | ItemKind::Dial | ItemKind::RangeThumb
-                    ) =>
+                    ) || node.custom_range().is_some() =>
                 {
                     self.adjust_range(RangeInput {
                         path: target.path,

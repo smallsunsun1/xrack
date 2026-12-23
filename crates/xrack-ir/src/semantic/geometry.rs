@@ -294,6 +294,7 @@ pub fn anchor_placement_allowed(parent: &str, child: &str) -> bool {
     ) && !matches!(
         child,
         "ButtonContent"
+            | "ControlBackground"
             | "ComboContent"
             | "ComboIndicator"
             | "ProgressTrack"

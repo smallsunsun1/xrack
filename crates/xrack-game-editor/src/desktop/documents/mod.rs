@@ -310,6 +310,7 @@ pub fn inspect_project(root: &Path, profile: &crate::GameProfile) -> io::Result<
             .map(|e| e.to_string());
         json!({
             "type":"studio","levels":catalog.names(),"entry":catalog.names()[catalog.entry()],
+            "scene_files":(0..catalog.names().len()).map(|i|catalog.file(i)).collect::<io::Result<Vec<_>>>()?,
             "modules":catalog.modules(),"module_error":reason,"missing_scenes":missing,
             "recovery":root.join(".xrack-recovery").is_file(),
             "compatible":reason.is_none() && missing.is_empty()

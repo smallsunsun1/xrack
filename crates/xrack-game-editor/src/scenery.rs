@@ -67,6 +67,7 @@ pub fn terrain_mesh(map: &WorldMap) -> io::Result<MeshAsset3D> {
     let Some(t) = map.scene.terrain.as_ref() else {
         return Ok(Default::default());
     };
+    #[cfg(not(target_arch = "wasm32"))]
     if map.scene.scenery.is_some() {
         return Ok(Default::default());
     }

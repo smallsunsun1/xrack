@@ -101,6 +101,10 @@ builtin_item!(
     [BORDER],
     [],
     properties {
+        "height": Length => Binding,
+        "spacing": Length => Binding,
+        "close-on-escape": Bool => Binding,
+        "close-on-outside": Bool => Binding,
         "background": Brush => Binding,
         "max-height": Length => Binding,
         "padding": Length => Binding,

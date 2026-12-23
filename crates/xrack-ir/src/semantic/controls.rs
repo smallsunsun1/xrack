@@ -352,42 +352,7 @@ pub fn control_part_parents(kind: &str) -> &'static [&'static str] {
 }
 
 pub fn item_control_part_parents(kind: ItemKind) -> &'static [&'static str] {
-    match kind {
-        ItemKind::ButtonContent => &[
-            "Button",
-            "ToolButton",
-            "RoundButton",
-            "DelayButton",
-            "TabButton",
-        ],
-        ItemKind::EmptyState => &[
-            "ListView",
-            "GridView",
-            "StandardListView",
-            "TableView",
-            "StandardTableView",
-            "TreeView",
-        ],
-        ItemKind::SliderHandle => &["Slider"],
-        ItemKind::RangeLowerHandle | ItemKind::RangeUpperHandle => &["RangeSlider"],
-        ItemKind::ProgressTrack | ItemKind::ProgressFill => &["ProgressIndicator"],
-        ItemKind::ScrollTrack | ItemKind::ScrollThumb => &["ScrollBar", "ScrollIndicator"],
-        ItemKind::ToggleIndicator => &["CheckBox", "RadioButton", "Switch"],
-        ItemKind::SwitchThumb => &["Switch"],
-        ItemKind::SpinUpIndicator | ItemKind::SpinDownIndicator => &["SpinBox", "DoubleSpinBox"],
-        ItemKind::ComboContent
-        | ItemKind::ComboIndicator
-        | ItemKind::ComboOption
-        | ItemKind::ComboPopup => &["ComboBox"],
-        ItemKind::TumblerOption => &["Tumbler"],
-        ItemKind::PathViewOption => &["PathView"],
-        ItemKind::TreeDisclosure => &["TreeRow"],
-        ItemKind::SectionHeader => &["ListView", "StandardListView"],
-        ItemKind::SelectionStartHandle | ItemKind::SelectionEndHandle => {
-            &["TableView", "StandardTableView"]
-        }
-        _ => &[],
-    }
+    kind.part_owner_names()
 }
 
 pub fn delegate_base(kind: &str) -> Option<&'static str> {

@@ -36,6 +36,7 @@ ElementOp verification::enclosingVisualTemplate(Operation *op) {
   for (auto element = op->getParentOfType<ElementOp>(); element;
        element = element->getParentOfType<ElementOp>())
     if (element.getItemKind() == ItemKind::DayCell ||
+        element.getItemKind() == ItemKind::TableColumn ||
         element.getItemKind() == ItemKind::SplitHandle ||
         element.getItemKind() == ItemKind::TreeDisclosure ||
         element.getItemKind() == ItemKind::SectionHeader ||
@@ -344,100 +345,6 @@ LogicalResult ElementOp::verify() {
   return ElementVerifier(*this, parent, parentKind, root).verify();
 }
 
-static llvm::StringRef partParents(ItemKind part) {
-  switch (part) {
-  case ItemKind::ButtonContent:
-    return "Button, ToolButton, RoundButton, DelayButton or TabButton";
-  case ItemKind::EmptyState:
-    return "virtual view";
-  case ItemKind::SliderHandle:
-    return "Slider";
-  case ItemKind::RangeLowerHandle:
-  case ItemKind::RangeUpperHandle:
-    return "RangeSlider";
-  case ItemKind::ProgressTrack:
-  case ItemKind::ProgressFill:
-    return "ProgressIndicator";
-  case ItemKind::ScrollTrack:
-  case ItemKind::ScrollThumb:
-    return "ScrollBar or ScrollIndicator";
-  case ItemKind::ToggleIndicator:
-    return "CheckBox or RadioButton or Switch";
-  case ItemKind::SwitchThumb:
-    return "Switch";
-  case ItemKind::SpinUpIndicator:
-  case ItemKind::SpinDownIndicator:
-    return "SpinBox or DoubleSpinBox";
-  case ItemKind::ComboContent:
-  case ItemKind::ComboIndicator:
-  case ItemKind::ComboOption:
-  case ItemKind::ComboPopup:
-    return "ComboBox";
-  case ItemKind::TumblerOption:
-    return "Tumbler";
-  case ItemKind::PathViewOption:
-    return "PathView";
-  case ItemKind::TreeDisclosure:
-    return "TreeRow";
-  case ItemKind::SectionHeader:
-    return "ListView or StandardListView";
-  case ItemKind::SelectionStartHandle:
-  case ItemKind::SelectionEndHandle:
-    return "TableView or StandardTableView";
-  default:
-    return "";
-  }
-}
-static bool acceptsPart(ItemKind control, ItemKind part) {
-  if (part == ItemKind::EmptyState)
-    return isVirtualView(control);
-  switch (control) {
-  case ItemKind::Button:
-  case ItemKind::ToolButton:
-  case ItemKind::RoundButton:
-  case ItemKind::DelayButton:
-  case ItemKind::TabButton:
-    return part == ItemKind::ButtonContent;
-  case ItemKind::Slider:
-    return part == ItemKind::SliderHandle;
-  case ItemKind::RangeSlider:
-    return part == ItemKind::RangeLowerHandle ||
-           part == ItemKind::RangeUpperHandle;
-  case ItemKind::ProgressIndicator:
-    return part == ItemKind::ProgressTrack || part == ItemKind::ProgressFill;
-  case ItemKind::ScrollBar:
-  case ItemKind::ScrollIndicator:
-    return part == ItemKind::ScrollTrack || part == ItemKind::ScrollThumb;
-  case ItemKind::CheckBox:
-  case ItemKind::RadioButton:
-    return part == ItemKind::ToggleIndicator;
-  case ItemKind::Switch:
-    return part == ItemKind::ToggleIndicator || part == ItemKind::SwitchThumb;
-  case ItemKind::SpinBox:
-  case ItemKind::DoubleSpinBox:
-    return part == ItemKind::SpinUpIndicator ||
-           part == ItemKind::SpinDownIndicator;
-  case ItemKind::ComboBox:
-    return part == ItemKind::ComboContent || part == ItemKind::ComboIndicator ||
-           part == ItemKind::ComboOption || part == ItemKind::ComboPopup;
-  case ItemKind::Tumbler:
-    return part == ItemKind::TumblerOption;
-  case ItemKind::PathView:
-    return part == ItemKind::PathViewOption;
-  case ItemKind::TreeRow:
-    return part == ItemKind::TreeDisclosure;
-  case ItemKind::ListView:
-  case ItemKind::StandardListView:
-    return part == ItemKind::SectionHeader;
-  case ItemKind::TableView:
-  case ItemKind::StandardTableView:
-    return part == ItemKind::SelectionStartHandle ||
-           part == ItemKind::SelectionEndHandle;
-  default:
-    return false;
-  }
-}
-
 LogicalResult ElementVerifier::verify() {
   if (failed(verifyParts()))
     return failure();
@@ -553,6 +460,11 @@ LogicalResult ElementVerifier::verifyParts() {
     return ownerOp.emitOpError()
            << kind << " in a repeated control requires a component delegate";
   if (kind == ItemKind::ComboPopup) {
+    bool custom = !body.getOps<ElementOp>().empty() ||
+                  !body.getOps<InstanceOp>().empty();
+    if (custom && !staticPropertyOwner(ownerOp.getOperation()))
+      return ownerOp.emitOpError(
+          "custom ComboPopup in a repeated control requires a component delegate");
     for (auto &child : body) {
       if (auto bind = dyn_cast<BindOp>(child)) {
         auto name = bind.getName();
@@ -560,6 +472,10 @@ LogicalResult ElementVerifier::verifyParts() {
         bool valid = llvm::StringSwitch<bool>(name)
                          .Cases({"width", "max-height"},
                                 isa<LengthType, PercentType>(type))
+                         .Case("height", custom && isa<LengthType, PercentType>(type))
+                         .Case("spacing", custom && isa<LengthType>(type))
+                         .Cases({"close-on-escape", "close-on-outside"},
+                                custom && isa<BoolType>(type))
                          .Cases({"row-height", "padding", "border-width",
                                  "border-radius"},
                                 isa<LengthType>(type))
@@ -567,11 +483,11 @@ LogicalResult ElementVerifier::verifyParts() {
                                 isa<BrushType, ColorType>(type))
                          .Case("scroll-indicator", isa<BoolType>(type))
                          .Default(false);
-        if (!valid)
+        if (!valid || (custom && (name == "row-height" || name == "scroll-indicator")))
           return bind.emitOpError("invalid ComboPopup property or type");
-      } else if (!isa<EndOp>(child) && !isExpression(child)) {
+      } else if (!isa<EndOp, ElementOp, InstanceOp>(child) && !isExpression(child)) {
         return child.emitOpError(
-            "ComboPopup accepts only one-way property bindings");
+            "ComboPopup accepts only one-way property bindings and visual children");
       }
     }
   }
@@ -602,8 +518,9 @@ LogicalResult ElementVerifier::verifyParts() {
 }
 
 LogicalResult ElementVerifier::verifyTemplates() {
+  bool header = kind == ItemKind::TableColumn;
   bool templateRoot =
-      kind == ItemKind::DayCell || kind == ItemKind::SplitHandle ||
+      header || kind == ItemKind::DayCell || kind == ItemKind::SplitHandle ||
       kind == ItemKind::TreeDisclosure || kind == ItemKind::SectionHeader ||
       kind == ItemKind::ComboOption || kind == ItemKind::TumblerOption ||
       kind == ItemKind::PathViewOption;
@@ -618,7 +535,7 @@ LogicalResult ElementVerifier::verifyTemplates() {
              << kind << " requires a "
              << (kind == ItemKind::DayCell ? "MonthGrid" : "SplitView")
              << " parent";
-    if (!ownerOp.getId().empty())
+    if (!header && !ownerOp.getId().empty())
       return ownerOp.emitOpError()
              << visualTemplate << " templates are anonymous";
     for (auto &child : body) {
@@ -640,7 +557,7 @@ LogicalResult ElementVerifier::verifyTemplates() {
                << " accepts visual elements and read-only bindings";
       if (templateRoot && isa<ShowIfOp>(child))
         return child.emitOpError() << kind << " cannot be conditional";
-      if (templateRoot)
+      if (templateRoot && !header)
         if (auto bind = dyn_cast<BindOp>(child)) {
           auto type = bind.getInput().getType();
           auto name = bind.getName();
@@ -1325,9 +1242,9 @@ LogicalResult ElementVerifier::verifyMemberRules(Operation &child) {
     if (isa<RowLinkOp>(child))
       ++cellTextBindings;
   }
-  if (kind == ItemKind::TableColumn && !isa<BindOp, EndOp>(child) &&
-      !isExpression(child))
-    return child.emitOpError("TableColumn only supports property bindings");
+  if (kind == ItemKind::TableColumn && isa<ElementOp>(child) &&
+      !llvm::hasSingleElement(body.getOps<ElementOp>()))
+    return child.emitOpError("TableColumn accepts one visual header root");
   if (kind == ItemKind::SplitView && isa<RepeatOp>(child))
     return child.emitOpError("SplitView cannot be a repeated template");
   if (kind == ItemKind::Tooltip && isa<RepeatOp>(child))

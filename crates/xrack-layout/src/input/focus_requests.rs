@@ -173,6 +173,9 @@ impl Interaction {
                 xrack_runtime::FocusAction::CloseChoice => {
                     if self.choice_is_open_for(&target.path) {
                         self.dismiss_choice();
+                    } else if let Some(handle) = target.node_in(scene).and_then(Node::combo_surface)
+                    {
+                        handle.set_content_open(false);
                     }
                 }
                 xrack_runtime::FocusAction::Text(command) => {

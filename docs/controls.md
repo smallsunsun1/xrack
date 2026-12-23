@@ -112,6 +112,30 @@ Run `bazel run //examples/layout:layout -- --anchors`, resize the window to obse
 
 ## Customize control parts
 
+Use a control part to replace a single piece of a control. A part must be a
+direct, non-repeated child of its owner. To change appearance conditionally,
+bind its properties or place conditional elements inside it.
+
+`ControlBackground` fills the control's bounds, underneath the default label,
+icon and focus feedback. It works on `Button`, `ToolButton`, `RoundButton`,
+`DelayButton`, `DialogButton` and `ComboBox`. Its contents are decorative.
+The parent owns sizing, keyboard input, pointer hits and accessibility.
+Keep the control's accessible text and normal event handlers on the parent.
+
+```xr
+apply := Button {
+    text: "Apply";
+    ControlBackground {
+        background <- apply.pressed ? #13554c : #26675a;
+        border-radius: 8px;
+        Rectangle { width: 4px; height: 100%; background: #6ddac5; }
+    }
+}
+```
+
+Combine this with `ButtonContent` to replace the label and icon independently.
+See [the settings panel](../examples/slots/slots.xr).
+
 Declares a `ButtonContent` under `Button` to replace the default text and icon with any visual subtree. Declares a `SliderHandle` under `Slider` that customises the colour, border and size of the handle. Keys, focus, pointers and accessibility operations are handled by parent controls and do not create additional focus targets within the widgets. Custom buttons can still provide a name for the assistive technology by `text` or `accessible-name`.
 
 `CheckBox`, `RadioButton` and `Switch` can each declare one `ToggleIndicator`. The widget is configured by the parent control and can be sized `width` and `height`, and the label will automatically leave space for it. Inside you you can place the same custom visual component and bind the style to the selected or tri-state value. Clicking and keyboarding are still accepted by the parent control, and assistive technology reads the role and state of the original control. Run `bazel run //examples/slots -- --toggle-indicators` an example of three controls sharing visual components.
@@ -666,6 +690,54 @@ Adds an anonymous `ComboOption` sub-item to `ComboBox` to customise the look of 
 Template `option-data` to retain the model line type. String models can show it directly, and log models can read `option-data.notes` or `option-data.access.available` phrases. Fields are verified by the compiler. Changes to a description or icon will update the layer of shell that is displaying the data.
 
 `ComboContent` is a single direct sub-item `ComboBox` to replace the selected tab when it is unedited. You can combine text, numbering and icons with `choice.current-text` and `choice.current-value`. The content layout is within the text area and adapts to RTL with the lower pull arrow. Sets to be invisible will restore the default tag. Switch to edit mode to suspend the value custom content and the input area is taken over by the attached editor. Click, keyboard and accessibility still use `ComboBox` semantics.
+
+#### Replace the ComboBox dropdown
+
+An empty `ComboPopup` customizes the built-in list. Put visual children inside
+it to replace the list with an interactive column. Use this for a search field,
+a command palette or an application-specific chooser. The content is evaluated
+when opened. It uses the same placement, clipping, dismissal and focus routing
+as `PopupWindow`. Set `height` and `spacing` for the column. `row-height` and
+`scroll-indicator` belong to the stock list only.
+
+```xr
+export component Choose inherits Window {
+    in-out property <int> index: 0;
+    in-out property <string> query: "";
+    picker := ComboBox {
+        model: ["Design", "Review"];
+        current-index <-> root.index;
+        ComboPopup {
+            width: 100%;
+            height: 160px;
+            SearchField { text <-> root.query; placeholder-text: "Filter"; }
+            design := Button {
+                text: "Design";
+                visible <- Strings.contains("design", Strings.lowercase(root.query));
+                clicked => { root.index = 0; picker.close-popup(); }
+            }
+            review := Button {
+                text: "Review";
+                visible <- Strings.contains("review", Strings.lowercase(root.query));
+                clicked => { root.index = 1; picker.close-popup(); }
+            }
+        }
+    }
+}
+```
+
+The replacement owns filtering, navigation and committing the selection.
+Assigning `index` here is a programmatic write. Forward a separate callback
+if the application needs a selection notification. Use `open-popup()`,
+`close-popup()` and `popup-open` on the combo. Escape and outside presses
+dismiss the panel by default. Use `close-on-escape` and `close-on-outside` to
+change that behavior. In repeated rows, encapsulate the combo in a component
+delegate so each row owns a distinct popup session.
+
+Run `bazel run //examples/selection:selection -- --searchable` for the
+[searchable example](../examples/selection/selection.xr).
+
+#### Style the built-in option list
 
 Declares in `ComboBox` one `ComboPopup` to bind `width`, `max-height`, `row-height`, `padding`, `background`, `border-color`, `border-width` and `border-radius`. `max-height` contains the inner margin, which is extended upward or downward according to the remaining space of the window. The percentage `width` relative to the width of the control, and the percentage `max-height` relative to the height of the window. The default line height is 28px, with the default display of up to eight lines, and the default width capture control width is the larger of 96px. After setting `scroll-indicator: true`, the scroll position is shown at the end of the logic when the content spills, and the wheel and keyboard are still used for browsing options. Run `bazel run //examples/selection -- --popup-style` experience.
 
@@ -1647,7 +1719,7 @@ Bars3D {
 
 ### CustomItem
 
-Register a tectonic function `register_custom_item_factory` in Rust when applying initialization and keep the registration object on the UI thread. The corresponding `CustomItem` is then declared in `.xr`. Rust AOT and the interpreter create an independent Rust object by element, and the scene and layout update will follow the object. No status realization can also register a shared object by `register_custom_item`.
+Register an instance factory with `register_custom_item_factory` and keep the registration alive on the UI thread. The corresponding `CustomItem` is then declared in `.xr`. Rust AOT and the interpreter create an independent Rust object by element, and the scene and layout update will follow the object. No status realization can also register a shared object by `register_custom_item`.
 
 ```xr
 meter := CustomItem {
@@ -1689,6 +1761,15 @@ let _meter = register_custom_item_factory("level-meter", || LevelMeter)?;
 - Draws commands that use rectangles, circuits, polygons, images and text. The context of the example provides a partial visible range, a set of boundaries and an example ID. In `changed` observed mount, location or visible range changes and unmounting. Lists use named components as delegate to create examples of their own controls for each line.
 - Rust `event_mut` handles pointer, keyboard, wheel, focus and activated event on a stand-alone instance, `changed_mut` updates Rust field in a life cycle callback. Share objects continue `event` and `changed`. Components can be used `pointer-event`, `key-pressed`, `scroll-event` and `clicked` to bind themselves. Focused button roles also support keyboard and accessibility activation. `role` Can declare images or group roles.
 - Data and `revision` can be updated by binding `.xr`. `update_effects` Declare whether this change in attribute needs a layout and default a new layout. When Rust states change, use `ctx.request_update(CustomItemUpdate::Paint)` to request only repainting, and use `Layout` to request remeasurement and placement. You can keep `ctx.updater()` schedule updates later from the same UI thread.
+
+For a custom toggle, return `CustomItemRole::Switch(checked)` or
+`CustomItemRole::CheckBox(state)` and handle `CustomItemEvent::Activate`.
+For an adjustable value, return
+`CustomItemRole::Slider(SliderRange::linear(min, max, value, step))`. The
+runtime clamps requests and sends `CustomItemEvent::SetValue(next)` only for
+a changed value. Update your instance, call
+`context.request_update(CustomItemUpdate::Paint)` and return `EventResult::Accept`.
+The [level meter](../examples/layout/native_item.rs) shows the complete implementation.
 
 Runs `bazel run //examples/layout:layout -- --native-item` the raw control registered by Rust, clicks or uses the keyboard to adjust the reading.
 

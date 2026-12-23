@@ -22,7 +22,7 @@ pub(crate) fn read_catalog(root: &Path) -> io::Result<(SceneCatalog, Option<Vec<
     let original = if manifest.try_exists()? {
         if manifest.canonicalize()? != manifest
             || !manifest.is_file()
-            || manifest.metadata()?.len() > 16384
+            || manifest.metadata()?.len() > xrack_game::scenes::MAX_CATALOG_BYTES as u64
         {
             return Err(invalid("Invalid scene directory"));
         }

@@ -681,7 +681,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "distribute_occupancy",
                 "resolve_occupancy",
             ]);
-            let sim = sum(&["simulate", "pack_particles"]);
+            let sim = sum(&[
+                "simulate",
+                "simulate_linear",
+                "pack_particles",
+                "particle_masks",
+                "particle_offsets",
+                "scatter_particles",
+            ]);
             voxel.push(vox);
             particle.push(sim);
             let gi = sum(&["inject", "propagate", "accumulate"]);

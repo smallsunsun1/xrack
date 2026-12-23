@@ -446,6 +446,19 @@ impl MapFile {
         }
         Ok(())
     }
+    /// Follow a published project move only when the new file has the exact
+    /// baseline of this document. Preserve undo history outside MapFile.
+    pub fn follow_move(&mut self, path: PathBuf) -> io::Result<()> {
+        if self.partial.is_some()
+            || self.baseline().is_none_or(|_| !path.is_file())
+            || self.baseline() != Some(read(&path)?.as_slice())
+            || path.canonicalize()? != path
+        {
+            return Err(invalid("Moved scene differs from the open revision"));
+        }
+        self.path = path;
+        Ok(())
+    }
     pub fn is_scene(&self) -> bool {
         self.path.extension().is_some_and(|ext| ext == "xrscene")
     }

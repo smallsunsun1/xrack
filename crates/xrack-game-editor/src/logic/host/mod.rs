@@ -1,15 +1,30 @@
-//! The game supplies two integers and consumes ordinary XRack signals. Only the
-//! interpreter executes expressions and branches. A shared instance is safe for
-//! this property-free, synchronous subset, with fresh outputs on every call.
+//! The interpreter executes actor expressions and branches. Compiled programs
+//! are reusable. Stored values live with the owning entity across debug sessions.
+#[cfg(not(target_arch = "wasm32"))]
 mod cache;
+mod storage;
+#[cfg(not(target_arch = "wasm32"))]
+use super::{
+    script::Script,
+    source::{FILE, Projection},
+};
+pub(crate) use storage::Memory;
+#[cfg(target_arch = "wasm32")]
+pub mod portable;
+#[cfg(target_arch = "wasm32")]
+use portable::{Instance, Script};
+#[cfg(target_arch = "wasm32")]
+const FILE: &str = "actor.xr";
+pub use storage::{ActorDefault, ActorInputs};
+#[cfg(not(target_arch = "wasm32"))]
 pub mod live;
 use super::{
     ActorSource, NAME,
     fields::{self, Access, Change, Frame},
     invalid,
     ports::Endpoint,
-    source::{FILE, Projection},
 };
+#[cfg(not(target_arch = "wasm32"))]
 pub use cache::{
     ScriptCacheStats, ScriptPreparation, clear_script_cache, prepare_scripts, script_cache_stats,
 };
@@ -24,13 +39,15 @@ use xrack_game::{
     combat::Vitals,
     map::{Placement, WorldMap},
 };
+#[cfg(not(target_arch = "wasm32"))]
 use xrack_interpreter::{
     Instance, Program,
     debugger::{Action, Debugger},
 };
 use xrack_runtime::{Connection, Value};
 
-#[derive(Clone, Copy, Default, Debug, serde::Serialize)]
+#[derive(Clone, Copy, Default, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Output {
     pub drive: Option<[i32; 2]>,
     pub pose: Option<(i32, i32)>,
@@ -51,6 +68,7 @@ impl Output {
     }
 }
 #[derive(serde::Serialize)]
+#[cfg(not(target_arch = "wasm32"))]
 pub struct Stop {
     pub line: usize,
     pub column: usize,
@@ -58,6 +76,7 @@ pub struct Stop {
     pub callers: Vec<(usize, usize)>,
     pub locals: Vec<(String, String)>,
 }
+#[cfg(not(target_arch = "wasm32"))]
 impl Stop {
     pub fn matches(&self, node: &super::source::Node) -> bool {
         self.line == node.span.line && self.column == node.span.column
@@ -67,6 +86,7 @@ impl Stop {
     }
 }
 #[derive(Default)]
+#[cfg(not(target_arch = "wasm32"))]
 pub struct Trace {
     pub entry: Option<String>,
     pub steps: Vec<Stop>,
@@ -75,6 +95,7 @@ pub struct Trace {
 }
 
 struct Binding {
+    storage: Vec<storage::Slot>,
     instance: Instance,
     _slots: Vec<Connection>,
     requests: Vec<Access>,
@@ -84,6 +105,7 @@ struct Binding {
     signals: Rc<Cell<Output>>,
 }
 impl Binding {
+    #[cfg(not(target_arch = "wasm32"))]
     fn new(
         doc: &Projection,
         reg: &Registry,
@@ -92,14 +114,17 @@ impl Binding {
         if trace.is_none() {
             return Self::cached(&doc.text, reg);
         }
-        let program = Self::compile(doc, trace)?;
-        Self::bind(doc, reg, &program)
+        let script = Script::parse(&doc.text)?;
+        let program = Self::compile(&script, trace)?;
+        Self::bind(&script, reg, &program)
     }
+    #[cfg(not(target_arch = "wasm32"))]
     fn cached(source: &str, reg: &Registry) -> io::Result<Self> {
         let prepared = cache::program(source)?;
         Self::bind(&prepared.doc, reg, &prepared.program)
     }
-    fn compile(doc: &Projection, trace: Option<Rc<RefCell<Trace>>>) -> io::Result<Program> {
+    #[cfg(not(target_arch = "wasm32"))]
+    fn compile(doc: &Script, trace: Option<Rc<RefCell<Trace>>>) -> io::Result<Program> {
         let ast =
             xrack_compiler::parse_document(&doc.text, FILE, Some(&[])).map_err(io::Error::other)?;
         let (module, _) = xrack_compiler::prepare_runtime_module(&ast, FILE, Some(&[]))
@@ -162,45 +187,75 @@ impl Binding {
         };
         Ok(program)
     }
-    fn bind(doc: &Projection, reg: &Registry, program: &Program) -> io::Result<Self> {
-        let instance = program.create("ActorLogic").map_err(io::Error::other)?;
+    #[cfg(not(target_arch = "wasm32"))]
+    fn bind(doc: &Script, reg: &Registry, program: &Program) -> io::Result<Self> {
+        let names: Vec<_> = doc.properties.iter().map(|p| p.name.as_str()).collect();
+        let (instance, slots) = program
+            .create_with_storage("ActorLogic", &names)
+            .map_err(io::Error::other)?;
+        Self::attach(doc, reg, instance, slots)
+    }
+    #[cfg(target_arch = "wasm32")]
+    fn cached(source: &str, reg: &Registry) -> io::Result<Self> {
+        let (doc, instance, slots) = portable::instantiate(source)?;
+        Self::attach(&doc, reg, instance, slots)
+    }
+    fn attach(
+        doc: &Script,
+        reg: &Registry,
+        instance: Instance,
+        slots: Vec<storage::StoredScalar>,
+    ) -> io::Result<Self> {
+        let storage = storage::Slot::bind(doc, slots)?;
         let signals = Rc::new(Cell::new(Output::default()));
         let out = signals.clone();
-        let pose = instance
-            .connect("pose", move |args| {
-                if let [Value::Int(yaw), Value::Int(scale)] = args {
-                    let mut value = out.get();
-                    value.pose = Some(((yaw % 360) as i32, (*scale).clamp(25, 300) as i32));
-                    out.set(value);
-                }
-            })
-            .map_err(io::Error::other)?;
+        let mut slots = Vec::new();
+        if doc.outputs.contains("pose") {
+            slots.push(
+                instance
+                    .connect("pose", move |args| {
+                        if let [Value::Int(yaw), Value::Int(scale)] = args {
+                            let mut value = out.get();
+                            value.pose = Some(((yaw % 360) as i32, (*scale).clamp(25, 300) as i32));
+                            out.set(value);
+                        }
+                    })
+                    .map_err(io::Error::other)?,
+            );
+        }
         let out = signals.clone();
-        let tilt = instance
-            .connect("tilt", move |args| {
-                if let [Value::Int(pitch), Value::Int(roll)] = args {
-                    let mut value = out.get();
-                    value.tilt = Some((
-                        (*pitch).clamp(-180, 180) as i32,
-                        (*roll).clamp(-180, 180) as i32,
-                    ));
-                    out.set(value);
-                }
-            })
-            .map_err(io::Error::other)?;
+        if doc.outputs.contains("tilt") {
+            slots.push(
+                instance
+                    .connect("tilt", move |args| {
+                        if let [Value::Int(pitch), Value::Int(roll)] = args {
+                            let mut value = out.get();
+                            value.tilt = Some((
+                                (*pitch).clamp(-180, 180) as i32,
+                                (*roll).clamp(-180, 180) as i32,
+                            ));
+                            out.set(value);
+                        }
+                    })
+                    .map_err(io::Error::other)?,
+            );
+        }
         let out = signals.clone();
-        let drive = instance
-            .connect("drive", move |args| {
-                if let [Value::Int(vx), Value::Int(vz)] = args {
-                    let mut value = out.get();
-                    value.drive = Some([*vx, *vz].map(|v| v.clamp(-8, 8) as i32));
-                    out.set(value);
-                }
-            })
-            .map_err(io::Error::other)?;
+        if doc.outputs.contains("drive") {
+            slots.push(
+                instance
+                    .connect("drive", move |args| {
+                        if let [Value::Int(vx), Value::Int(vz)] = args {
+                            let mut value = out.get();
+                            value.drive = Some([*vx, *vz].map(|v| v.clamp(-8, 8) as i32));
+                            out.set(value);
+                        }
+                    })
+                    .map_err(io::Error::other)?,
+            );
+        }
         let fields = Rc::new(RefCell::new(Frame::default()));
-        let mut slots = fields::bind(&instance, &doc.requests, &fields)?;
-        slots.extend([pose, tilt, drive]);
+        slots.extend(fields::bind(&instance, &doc.requests, &fields)?);
         let mut methods = Vec::new();
         let mut events = Vec::new();
         for port in doc.ports.values().filter(|p| !p.pure) {
@@ -214,6 +269,7 @@ impl Binding {
         }
         Ok(Self {
             instance,
+            storage,
             signals,
             fields,
             requests: doc.requests.clone(),
@@ -267,6 +323,7 @@ impl Binding {
 }
 
 type Delivery = (String, Vec<Value>);
+#[cfg(not(target_arch = "wasm32"))]
 pub fn preview(
     doc: &Projection,
     selected: usize,
@@ -279,6 +336,13 @@ pub fn preview(
     let trace = Rc::new(RefCell::new(Trace::default()));
     super::ports::validate(doc, reg, map, id)?;
     let binding = Binding::new(doc, reg, Some(trace.clone()))?;
+    let live_entity = live.and_then(|s| s.entity(id).map(|e| (&s.runtime.app.world, e)));
+    let inputs = crate::play::read::<ActorInputs>(map, id, "ActorInputs");
+    binding.restore_storage(
+        live_entity.and_then(|(w, e)| w.get::<Memory>(e)),
+        inputs.as_ref(),
+        true,
+    )?;
     let rows = if doc.requests.is_empty() {
         Vec::new()
     } else {
@@ -348,6 +412,8 @@ pub fn preview(
 }
 
 struct Evaluation {
+    storage: xrack_ecs::Commands,
+    #[cfg(not(target_arch = "wasm32"))]
     samples: Vec<(u32, Entity, live::Sample)>,
     outputs: BTreeMap<u32, Output>,
     edits: Vec<(Entity, Change)>,
@@ -355,7 +421,9 @@ struct Evaluation {
 }
 #[derive(Default)]
 pub struct Actors {
+    #[cfg(not(target_arch = "wasm32"))]
     pub preparation: ScriptPreparation,
+    #[cfg(not(target_arch = "wasm32"))]
     pub monitor: live::Monitor,
     bindings: BTreeMap<String, Binding>,
     events: BTreeMap<String, xrack_ecs::Callable>,
@@ -363,6 +431,7 @@ pub struct Actors {
 }
 impl Actors {
     pub fn load(map: &WorldMap, reg: &Registry) -> io::Result<Self> {
+        #[cfg(not(target_arch = "wasm32"))]
         let before = script_cache_stats();
         let mut actors = Self::default();
         let mut shared = BTreeMap::new();
@@ -374,7 +443,10 @@ impl Actors {
             {
                 let asset = crate::play::read::<ActorSource>(map, obj.id, NAME)
                     .ok_or_else(|| invalid("Cannot read XRack Source"))?;
-                actors.preparation.actors += 1;
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    actors.preparation.actors += 1;
+                }
                 if !asset.shared.is_empty() {
                     let first = shared
                         .entry(asset.shared.clone())
@@ -402,6 +474,15 @@ impl Actors {
                     actors.bindings.insert(asset.source.clone(), binding);
                 }
                 let binding = &actors.bindings[&asset.source];
+                if map
+                    .scene
+                    .components(obj.id)
+                    .is_some_and(|d| d.contains_key("ActorInputs"))
+                {
+                    let inputs = crate::play::read::<ActorInputs>(map, obj.id, "ActorInputs")
+                        .ok_or_else(|| invalid("Invalid ActorInputs"))?;
+                    binding.restore_storage(None, Some(&inputs), false)?;
+                }
                 for endpoint in binding.methods.iter().chain(&binding.events) {
                     endpoint.target(reg, map, obj.id)?;
                 }
@@ -415,11 +496,14 @@ impl Actors {
                 }
             }
         }
-        let after = script_cache_stats();
-        actors.preparation.sources = actors.bindings.len();
-        actors.preparation.compiled = after.compilations - before.compilations;
-        actors.preparation.reused = after.hits - before.hits;
-        actors.preparation.compile_ns = after.compile_ns - before.compile_ns;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let after = script_cache_stats();
+            actors.preparation.sources = actors.bindings.len();
+            actors.preparation.compiled = after.compilations - before.compilations;
+            actors.preparation.reused = after.hits - before.hits;
+            actors.preparation.compile_ns = after.compile_ns - before.compile_ns;
+        }
         Ok(actors)
     }
     pub fn listens(&self, name: &str) -> bool {
@@ -440,6 +524,8 @@ impl Actors {
             outputs,
             edits,
             mut pending,
+            mut storage,
+            #[cfg(not(target_arch = "wasm32"))]
             samples,
         } = self.evaluate(world, frame, reg, None, commit, layer)?;
         if commit && !edits.is_empty() {
@@ -455,6 +541,8 @@ impl Actors {
         }
         if commit {
             pending.apply(world);
+            storage.apply(world);
+            #[cfg(not(target_arch = "wasm32"))]
             self.monitor.publish(samples, world, reg);
         }
         self.outputs = outputs;
@@ -470,11 +558,10 @@ impl Actors {
         reg: &Registry,
         staged: &WorldMap,
         layer: &xrack_game::map::ObjectLayer,
-    ) -> io::Result<()> {
-        self.outputs = self
-            .evaluate(world, frame, reg, Some(staged), false, layer)?
-            .outputs;
-        Ok(())
+    ) -> io::Result<xrack_ecs::Commands> {
+        let next = self.evaluate(world, frame, reg, Some(staged), false, layer)?;
+        self.outputs = next.outputs;
+        Ok(next.storage)
     }
     fn evaluate(
         &self,
@@ -574,6 +661,8 @@ impl Actors {
             }
         }
         let mut pending = xrack_ecs::Commands::default();
+        let mut storage = xrack_ecs::Commands::default();
+        #[cfg(not(target_arch = "wasm32"))]
         let mut samples = Vec::new();
         let mut outputs = BTreeMap::new();
         let mut changes = Vec::new();
@@ -595,7 +684,34 @@ impl Actors {
                 });
             let events = messages.get(&entity).map(Vec::as_slice).unwrap_or_default();
             let tick = Some((frame as i64, hp));
-            let (output, fields) = if deliver && let Some(track) = self.monitor.track(id) {
+            #[cfg(not(target_arch = "wasm32"))]
+            let track = self.monitor.track(id).filter(|_| deliver);
+            #[cfg(not(target_arch = "wasm32"))]
+            let active = track.map_or(binding, |track| &track.program.binding);
+            #[cfg(target_arch = "wasm32")]
+            let active = binding;
+            let prior = world.get::<Memory>(entity);
+            let overrides = world.get::<ActorInputs>(entity);
+            active.restore_storage(prior, overrides, staged.is_some())?;
+            // A checkpoint already includes the final commands for this tick.
+            // Re-evaluation could advance the actor twice during restore.
+            if !deliver
+                && staged.is_none()
+                && let Some(memory) = prior
+            {
+                outputs.insert(id, memory.output());
+                receivers = input.receivers;
+                continue;
+            }
+            // Capture the migrated values before previewing the current tick.
+            // Publish them only with a successful reload and its new outputs.
+            let migrated = if staged.is_some() && !active.storage.is_empty() {
+                Some(active.checkpoint_storage(Output::default())?)
+            } else {
+                None
+            };
+            #[cfg(not(target_arch = "wasm32"))]
+            let (output, fields) = if let Some(track) = track {
                 track.begin(&mut input);
                 track
                     .program
@@ -604,8 +720,21 @@ impl Actors {
                         samples.push((id, entity, track.capture(frame, name, args)));
                     })?
             } else {
-                binding.invoke(tick, events, input)?
+                active.invoke(tick, events, input)?
             };
+            #[cfg(target_arch = "wasm32")]
+            let (output, fields) = active.invoke(tick, events, input)?;
+            if let Some(mut memory) = migrated {
+                memory.update_output(output);
+                storage.insert(entity, memory);
+            } else if staged.is_some() && prior.is_some() {
+                storage.remove::<Memory>(entity);
+            } else if deliver && !active.storage.is_empty() {
+                let snapshot = active.checkpoint_storage(output)?;
+                if Some(&snapshot) != prior {
+                    storage.insert(entity, snapshot);
+                }
+            }
             receivers = fields.receivers;
             changes.extend(fields.changes.into_iter().map(|change| (entity, change)));
             if output.drive.is_some() && !world.has::<crate::play::Drive>(entity) {
@@ -620,6 +749,8 @@ impl Actors {
             receiver.stage(&mut pending);
         }
         Ok(Evaluation {
+            storage,
+            #[cfg(not(target_arch = "wasm32"))]
             samples,
             outputs,
             edits: changes,
@@ -643,6 +774,12 @@ impl Actors {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn check_source(source: &str) -> io::Result<()> {
+    cache::program(source).map(drop)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub fn check(doc: &Projection, reg: &Registry) -> io::Result<()> {
     Binding::new(doc, reg, None).map(drop)
 }

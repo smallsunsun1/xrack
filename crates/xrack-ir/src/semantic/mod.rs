@@ -137,7 +137,7 @@ use templates::{
 };
 pub use templates::{
     combo_option_inputs, day_cell_inputs, item_visual_template_inputs, section_header_inputs,
-    split_handle_inputs, tumbler_option_inputs, visual_template_inputs,
+    split_handle_inputs, tumbler_option_inputs, visual_template_inputs, visual_template_item,
 };
 use validation::{
     check_element_type, contains_element, exclusive_binding, key, named_binding, native_dialog,

@@ -2,6 +2,7 @@
 //! editor session. Publish only the directory that was actually verified.
 mod inputs;
 mod mobile;
+mod web;
 use super::{Editor, GameProfile, invalid, project, workbench};
 use crate::ProjectDocument;
 pub use inputs::ReleasePreset;
@@ -208,10 +209,25 @@ pub fn preflight_with_preset(
     root: &Path,
     profile: GameProfile,
     request: Preflight<'_>,
+    validate: impl FnMut(&ProjectDocument, &Path, u32) -> io::Result<()>,
+    renderer: Option<&mut dyn FnMut(super::Studio) -> io::Result<()>>,
+    trial: Option<(TrialCheck, Option<&Path>)>,
+    preset: ReleasePreset,
+) -> PreflightReport {
+    preflight_with_sdk(
+        root, profile, request, validate, renderer, trial, preset, None,
+    )
+}
+
+pub fn preflight_with_sdk(
+    root: &Path,
+    profile: GameProfile,
+    request: Preflight<'_>,
     mut validate: impl FnMut(&ProjectDocument, &Path, u32) -> io::Result<()>,
     renderer: Option<&mut dyn FnMut(super::Studio) -> io::Result<()>>,
     trial: Option<(TrialCheck, Option<&Path>)>,
     preset: ReleasePreset,
+    web_sdk: Option<&Path>,
 ) -> PreflightReport {
     let mut report = PreflightReport {
         schema: 1,
@@ -236,7 +252,15 @@ pub fn preflight_with_preset(
         published: false,
         ready: false,
     };
-    match report.run(root, profile, request, &mut validate, renderer, trial) {
+    match report.run(
+        root,
+        profile,
+        request,
+        &mut validate,
+        renderer,
+        trial,
+        web_sdk,
+    ) {
         Ok(()) => report.ready = true,
         Err(e) if report.checks.iter().all(|c| c.error.is_none()) => {
             let _ = report.check::<()>("staging", None, Err(e));
@@ -255,15 +279,20 @@ impl PreflightReport {
         validate: &mut impl FnMut(&ProjectDocument, &Path, u32) -> io::Result<()>,
         mut renderer: Option<&mut dyn FnMut(super::Studio) -> io::Result<()>>,
         trial: Option<(TrialCheck, Option<&Path>)>,
+        web_sdk: Option<&Path>,
     ) -> io::Result<()> {
+        let web = request.target == "web";
+        if web_sdk.is_some() && !web {
+            return Err(invalid("Use --web-sdk with --target web"));
+        }
         let generate = request.target == "mobile-project";
         let mobile = generate || request.target == "mobile-bundle";
-        let desktop = request.target != "content" && !mobile;
+        let desktop = request.target != "content" && !mobile && !web;
         let supported = matches!(self.platform, "macos" | "linux" | "windows")
             && (request.target == "desktop" || request.target == self.platform);
         let support = if desktop && !supported {
             Err(io::Error::other(format!(
-                "Cannot build for {} on {}. Choose content, mobile-project, mobile-bundle or a local desktop build. Mobile SDK packaging is separate.",
+                "Cannot build for {} on {}. Choose content, web, mobile-project, mobile-bundle or a local desktop build. Mobile SDK packaging is separate.",
                 request.target, self.platform
             )))
         } else if desktop && cfg!(feature = "studio_live") {
@@ -300,6 +329,22 @@ impl PreflightReport {
         let cooked = directory.path().join("cooked");
         let installed = directory.path().join("installed");
         let artifact = directory.path().join("verified");
+        if web {
+            self.check(
+                "web_host",
+                None,
+                if connected || request.patch.is_some() {
+                    Err(invalid(
+                        "Web requires a standalone Studio project and a full release",
+                    ))
+                } else {
+                    Ok(())
+                },
+            )?;
+            self.warnings.push(if request.output.is_none(){
+                "Web preflight generated the AOT sources. Supply --web-sdk and --export to build the WebAssembly player."
+            }else{"Static WebAssembly export. Browser GPU presentation and persistence require browser tests."});
+        }
         let previous = request.patch.map(|p| p.0);
         let base = request.patch.map(|p| p.1);
         if mobile {
@@ -468,7 +513,7 @@ impl PreflightReport {
                     mobile,
                 ),
             )?;
-            let dest = if desktop || mobile {
+            let dest = if desktop || mobile || web {
                 &installed
             } else {
                 &artifact
@@ -542,6 +587,14 @@ impl PreflightReport {
             }
             if failed {
                 return Err(invalid("Scene verification failed"));
+            }
+            if web {
+                let staged = directory.path().join("web-source");
+                self.check("web_aot", None, web::prepare(&editor, &content, &staged))?;
+                if request.output.is_some() {
+                    let sdk=web_sdk.ok_or_else(||invalid("Select a trusted XRack checkout with --web-sdk to publish a WebAssembly release"))?;
+                    self.check("web_assembly", None, web::publish(sdk, &staged, &artifact))?;
+                }
             }
         }
         if let Some(out) = request.output {

@@ -150,5 +150,40 @@ fn main() -> io::Result<()> {
         }
     }
     writeln!(out, "    default: return nullptr;\n  }}\n}}")?;
+    writeln!(
+        out,
+        "static llvm::StringRef ownerNames(ItemKind kind) {{\n  switch (kind) {{"
+    )?;
+    for &part in ItemKind::BUILTINS {
+        if part.control_part().is_some() {
+            writeln!(
+                out,
+                "    case ItemKind::{}: return {:?};",
+                part.name(),
+                part.part_owner_names().join(" or ")
+            )?;
+        }
+    }
+    writeln!(out, "    default: return {{}};\n  }}\n}}")?;
+    writeln!(
+        out,
+        "static bool acceptsOwner(ItemKind part, ItemKind owner) {{\n  switch (part) {{"
+    )?;
+    for &part in ItemKind::BUILTINS {
+        if let Some(spec) = part.control_part() {
+            let owners = spec
+                .owners
+                .iter()
+                .map(|kind| format!("owner == ItemKind::{}", kind.name()))
+                .collect::<Vec<_>>();
+            writeln!(
+                out,
+                "    case ItemKind::{}: return {};",
+                part.name(),
+                owners.join(" || ")
+            )?;
+        }
+    }
+    writeln!(out, "    default: return false;\n  }}\n}}")?;
     out.flush()
 }

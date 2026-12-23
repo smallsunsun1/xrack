@@ -1261,3 +1261,45 @@ test('transfers game files through the preview file picker and guards stale or d
         await fs.rm(directory, { recursive: true, force: true });
     }
 });
+
+test('MLIR reports send unsaved imports and navigate to Unicode source columns', async () => {
+    const { showReport } = require('./optimization-report');
+    const doc = (name, text) => ({
+        languageId: 'xrack', uri: { fsPath: path.resolve(name), scheme: 'file' },
+        version: 3, isDirty: true, getText: () => text, lineAt: () => ({ text }),
+    });
+    const main = doc('main.xr', '// unsaved');
+    const child = doc('actor.xr', '⚡🧭x + 0');
+    const picks = [];
+    let selection;
+    const vscode = {
+        window: {
+            activeTextEditor: { document: main },
+            showQuickPick: async items => { picks.push(items); return items[0]; },
+            showTextDocument: (file, options) => { assert.equal(file, child); selection = options.selection; },
+        },
+        workspace: {
+            textDocuments: [main, child],
+            openTextDocument: async file => { assert.equal(file, child.uri.fsPath); return child; },
+        },
+        Uri: { file: p => p },
+        Range: class { constructor(...args) { this.args = args; } },
+    };
+    const site = { file: child.uri.fsPath, line: 1, column: 3, operation: 'xr.binary', change: 'removed' };
+    const run = async (_, args, cwd, input) => {
+        assert.deepEqual(args, [main.uri.fsPath, '--emit', 'optimization-report', '--editor-buffers']);
+        assert.deepEqual(JSON.parse(input), { text: '// unsaved', buffers: { [child.uri.fsPath]: child.getText() } });
+        return JSON.stringify({ version: 1, before: 3, after: 2, passes: [
+            { pass: 'cse', before: 3, after: 3, added: 0, changed: 0, removed: 0, sites: [] },
+            { pass: 'xr-simplify-expressions', before: 3, after: 2, added: 0, changed: 0, removed: 1, sites: [site, site] },
+        ] });
+    };
+    await showReport({}, vscode, () => ({}), run);
+    assert.equal(picks[0][0].label, 'xr-simplify-expressions');
+    assert.equal(picks[1].length, 1);
+    assert.deepEqual(selection.args, [0, 3, 0, child.getText().length]);
+    await assert.rejects(() => showReport({}, vscode, () => ({}), async (...args) => {
+        child.version++;
+        return run(...args);
+    }), /source changed/);
+});

@@ -185,7 +185,7 @@ pub(crate) fn arrange_row(
         .map(|child| {
             if let Some(geometry) = tree
                 && child.kind == ItemKind::TreeRow
-                && child.control_part("TreeDisclosure").is_some()
+                && child.control_part(ItemKind::TreeDisclosure).is_some()
             {
                 Placement {
                     bounds,

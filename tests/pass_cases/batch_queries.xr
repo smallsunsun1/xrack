@@ -1,0 +1,95 @@
+// RAW: "xr.for"
+// RAW: "xr.physics_function"{{.*}}value = "ray-cast-all"
+// CHECK: "xr.callback"{{.*}}name = "clear-rays"
+// CHECK: "xr.spatial_batch"{{.*}}predicate = "empty"{{.*}}value = "position"
+// CHECK: "xr.callback"{{.*}}name = "cost"
+// CHECK: xr.loop_invariant = "xr.math_function"
+// CHECK: xr.loop_invariant = "xr.model_count"
+// CHECK: "xr.for"
+// CHECK-NOT: "xr.math_function"
+// CHECK-NOT: "xr.model_count"
+// CHECK: "xr.store_local"
+// CHECK: "xr.callback"{{.*}}name = "overlap"
+// CHECK: "xr.spatial_batch"{{.*}}predicate = "any"
+// CHECK: "xr.callback"{{.*}}name = "per-agent"
+// CHECK: "xr.for"
+// CHECK-NOT: "xr.spatial_batch"
+// CHECK: "xr.call"{{.*}}value = "position"
+// CHECK: "xr.callback"{{.*}}name = "visible-agents"
+// CHECK: "xr.spatial_batch"{{.*}}predicate = "any"
+// CHECK: "xr.callback"{{.*}}name = "volatile-cost"
+// CHECK: "xr.for"
+// CHECK: "xr.model_count"
+
+export struct ProbeAgent { position: point3d, active: bool }
+export component BatchQueries inherits Window {
+    private property <physicsworld3d> world: Physics3D.new(Vector3D.new(0,0,0),0.016);
+    private property <[ProbeAgent]> agents;
+    private property <vector3d> zero: Vector3D.new(0,0,0);
+    private property <vector3d> direction: Vector3D.new(1,0,0);
+    private property <[ScanBox]> boxes: [ScanBox { shape:"box", size:Vector3D.new(0.5,0.5,0.5) }];
+    private property <int> body: 0;
+    out property <int> calls: 0;
+    callback setup(int);
+    setup(n) => {
+        root.agents = [];
+        if root.body == 0 {
+            root.body = Physics3D.add-box(root.world,root.start,Vector3D.new(2,2,2),0,0,0);
+        }
+        for i in n {
+            Model.append(root.agents,ProbeAgent { position:Point3D.new((i % 3 - 1) * 0.25, i % 2 * 6, 0),active:i%2==0 });
+        }
+    }
+    private property <point3d> start: Point3D.new(0,0,0);
+    callback overlap() -> int;
+    overlap => {
+        let mut total=5;
+        for unit in root.agents {
+            if !Model.is-empty(Physics3D.shape-overlap(root.world,unit.position,root.zero,root.boxes)) { total+=1; }
+        }
+        total
+    }
+    callback clear-rays() -> int;
+    clear-rays => {
+        let mut total=0;
+        for unit in root.agents {
+            if Model.is-empty(Physics3D.ray-cast-all(root.world,unit.position,root.direction,10)) { total+=1; }
+        }
+        total
+    }
+    callback cost(int,float,float) -> float;
+    cost(n,x,y) => {
+        let mut total=0.0;
+        for i in n { total += Math.hypot(x,y) + Model.count(root.agents) + i; }
+        total
+    }
+    callback position(point3d) -> point3d;
+    position(p) => { root.calls += 1; p }
+    callback per-agent() -> int;
+    per-agent => {
+        let mut total=0;
+        for unit in root.agents {
+            if !Model.is-empty(Physics3D.shape-overlap(root.world,root.position(unit.position),root.zero,root.boxes)) { total+=1; }
+        }
+        total
+    }
+    callback volatile-cost(int) -> int;
+    volatile-cost(n) => {
+        let mut total=0;
+        for i in n {
+            total += Model.count(root.agents);
+            Model.append(root.agents,ProbeAgent { position: root.start, active:false });
+        }
+        total
+    }
+    callback visible-agents() -> int;
+    visible-agents => {
+        let mut total=0;
+        for unit in root.agents {
+            let hit = Physics3D.ray-cast(root.world,unit.position,root.direction,10);
+            if hit.body > 0 { total += 1; }
+        }
+        total
+    }
+}
+struct ScanBox { shape:string, size:vector3d }

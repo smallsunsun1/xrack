@@ -1,12 +1,17 @@
 //! Mirror declared XRack callback and signal signatures in the Rust registry.
 //! Source cannot supply a function address or look up arbitrary world data.
-use super::{invalid, source::Projection};
+#[cfg(not(target_arch = "wasm32"))]
+use super::invalid;
+#[cfg(not(target_arch = "wasm32"))]
+use super::source::Projection;
 use std::{collections::BTreeMap, io};
 use xrack_ecs::{Callable, Registry, Scalar, ScalarType};
 use xrack_game::map::WorldMap;
+#[cfg(not(target_arch = "wasm32"))]
 use xrack_parser::ast::{Callback, Type};
 use xrack_runtime::Value;
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn kind(ty: &Type) -> Option<ScalarType> {
     match ty {
         Type::Int => Some(ScalarType::Int),
@@ -90,6 +95,7 @@ pub struct Port {
     pub result: Option<ScalarType>,
 }
 impl Port {
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn parse(cb: &Callback) -> io::Result<Self> {
         let bad = || {
             io::Error::other(format!(
@@ -163,6 +169,7 @@ impl Port {
             .collect::<Vec<_>>()
             .join(", ")
     }
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn arguments(&self, text: [String; 2]) -> io::Result<Vec<Value>> {
         self.parameters
             .iter()
@@ -343,6 +350,7 @@ pub fn attached(reg: &Registry, map: &WorldMap, id: u32) -> impl Iterator<Item =
     }
     list.into_iter()
 }
+#[cfg(not(target_arch = "wasm32"))]
 pub fn validate(doc: &Projection, reg: &Registry, map: &WorldMap, id: u32) -> io::Result<()> {
     for port in doc.ports.values().filter(|p| !p.pure) {
         Endpoint::resolve(reg, port)?.target(reg, map, id)?;
@@ -350,6 +358,7 @@ pub fn validate(doc: &Projection, reg: &Registry, map: &WorldMap, id: u32) -> io
     Ok(())
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Projection {
     pub fn event(&self, selected: usize) -> Option<&Port> {
         self.nodes

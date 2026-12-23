@@ -1,0 +1,17 @@
+export struct GateState { visits: int }
+
+export component ActorLogic inherits Object {
+    in property <int> stride: 1;
+    private property <int> visits: 0;
+    in-out property <int> total: 0;
+    signal pose(yaw: int, scale: int);
+
+    public function tick(frame: int, hp: int) {
+        // The editor should preserve this loop verbatim when viewing the graph.
+        for step in [1, 2] {
+            root.visits += step;
+        }
+        root.total += root.stride;
+        root.pose.emit(root.visits, 100 + root.total);
+    }
+}

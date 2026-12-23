@@ -1,0 +1,70 @@
+import { SelectionModel } from "../../crates/xrack/ui/selection_model.xr";
+
+struct Task { id: int, name: string }
+
+export component SharedSelectionDemo inherits Window {
+    title: "XRack · Shared selection";
+    width: 620px;
+    height: 318px;
+    private property <[Task]> tasks: [
+        Task { id: 10, name: "Design" },
+        Task { id: 30, name: "Implementation" },
+        Task { id: 20, name: "Review" },
+    ];
+    in-out property <string> query: "";
+    out property <int> updates: 0;
+    out property <[int]> chosen <- shared.selected-keys;
+    out property <bool> synchronized <- source.selected-keys == root.chosen && report.selected-keys == root.chosen;
+    out property <bool> review <- shared.contains(20);
+    callback replace([int]);
+    replace(keys) => { shared.replace(keys); }
+
+    shared := SelectionModel {
+        changed(keys) => {
+            root.updates += 1;
+            source.select-keys(keys);
+            report.select-keys(keys);
+        }
+    }
+
+    VerticalLayout {
+        padding: 16px;
+        spacing: 8px;
+        HorizontalLayout {
+            height: 40px;
+            spacing: 8px;
+            toggle := Button { text: "Toggle review"; clicked => { shared.toggle(20); } }
+            clear := Button { text: "Clear"; clicked => { shared.clear(); } }
+            filter := SearchField { text <-> root.query; placeholder-text: "Filter report"; }
+        }
+        HorizontalLayout {
+            spacing: 12px;
+            source := StandardTableView {
+                model <- root.tasks;
+                row-key-field: "id";
+                multi-select: true;
+                TableColumn { title: "Tasks"; field: "name"; }
+                selection-changed(count) => { shared.replace(source.selected-keys); }
+            }
+            report := StandardTableView {
+                model <- root.tasks;
+                row-key-field: "id";
+                multi-select: true;
+                auto-sort: true;
+                filter-field: "name";
+                filter-text <- root.query;
+                TableColumn {
+                    title: "Report";
+                    field: "name";
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Rectangle { width: 4px; background: #16a588; }
+                        Label { text <- "Report · " + shared.count; vertical-alignment: center; }
+                    }
+                }
+                selection-changed(count) => { shared.replace(report.selected-keys); }
+            }
+        }
+        summary := Label { text <- "Selected " + shared.count + " · Updates " + root.updates; }
+    }
+}

@@ -1,4 +1,5 @@
 use super::*;
+pub(super) const STEP_SECONDS: f32 = 1. / 120.;
 pub(super) const BYTES: u64 = 16 + 16 * 32;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -42,10 +43,28 @@ impl ParticleProgram {
         {
             return Err("invalid GPU particle program".into());
         }
-        Ok(Self(ops.into()))
+        let active = ops.iter().copied().filter(|op| match op {
+            Force::Wind(w) => *w != [0.; 3],
+            Force::Drag(d) => *d != 0.,
+            Force::Attract { strength, .. } | Force::Vortex { strength, .. } => *strength != 0.,
+            Force::SpeedLimit(_) => true,
+        });
+        Ok(Self(active.collect()))
     }
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
+    }
+    pub(super) fn is_linear(&self) -> bool {
+        self.0
+            .iter()
+            .all(|op| matches!(op, Force::Wind(_) | Force::Drag(_)))
+    }
+    pub(super) fn kernel(&self) -> &'static str {
+        if self.is_linear() {
+            "simulate_linear"
+        } else {
+            "simulate"
+        }
     }
     pub(super) fn pack(&self) -> Vec<u8> {
         let mut bytes = Vec::with_capacity(BYTES as usize);
@@ -67,7 +86,14 @@ impl ParticleProgram {
                 Force::SpeedLimit(v) => (4., [0.; 3], v, 0.),
             };
             gpu::xyz(&mut bytes, p, code);
-            gpu::floats(&mut bytes, [a, b, 0., 0.]);
+            let extra = match op {
+                Force::Wind([x, y, z]) => {
+                    [x * STEP_SECONDS, y * STEP_SECONDS, z * STEP_SECONDS, 0.]
+                }
+                Force::Drag(d) => [d, 0., (-d * STEP_SECONDS).exp(), 0.],
+                _ => [a, b, 0., 0.],
+            };
+            gpu::floats(&mut bytes, extra);
         }
         bytes.resize(BYTES as usize, 0);
         bytes

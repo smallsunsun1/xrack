@@ -26,6 +26,9 @@ MlirOperation xrackMlirBuildOp(MlirBlock block, MlirLocation location,
 bool xrackMlirVerifyModule(MlirModule module);
 bool xrackMlirParseFloatLiteral(MlirStringRef spelling, double *result);
 void xrackMlirAddPipeline(MlirPassManager manager);
+// Synchronously stream one JSON record per top-level XR pipeline pass.
+void xrackMlirEnablePassReport(MlirPassManager manager, MlirStringCallback callback,
+                               void *userData);
 
 #ifdef __cplusplus
 }

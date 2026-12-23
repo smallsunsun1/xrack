@@ -363,6 +363,12 @@ fn slotted_content_and_replacement_controls_paint_identically_in_both_backends()
             .chunks_exact(4)
             .any(|pixel| pixel == [0xfd, 0x9f, 0x58, 0xff])
     );
+    for color in [[0x26, 0x67, 0x5a, 0xff], [0x6d, 0xda, 0xc5, 0xff]] {
+        assert!(
+            aot.rgba.chunks_exact(4).any(|pixel| pixel == color),
+            "{color:?}"
+        );
+    }
 }
 
 #[test]
@@ -6237,6 +6243,44 @@ fn hiding_a_frozen_column_repaints_the_next_visible_column_at_the_left_edge() {
             .any(|x| before.pixel(x, y) != after.pixel(x, y))
     });
     assert!(changed);
+}
+
+#[test]
+fn table_heading_artwork_uses_the_column_slot_and_keeps_the_semantic_title() {
+    use xrack_runtime::Component;
+
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))
+    .unwrap();
+    let ui = table_ui::KeyedTableDemo::new();
+    let interpreted = interpret_example("examples/table/table.xr")
+        .create("KeyedTableDemo")
+        .unwrap();
+    let input = Interaction::default();
+    let size = Size::new(720.0, 320.0);
+    let (scene, _) = renderer.prepare_scene(&ui, ui.render_shared(), size, &input);
+    let column = &scene
+        .find("source-table")
+        .unwrap()
+        .table_header
+        .as_ref()
+        .unwrap()
+        .columns[1];
+    assert_eq!(column.text("title"), Some("Task"));
+    assert_eq!(column.children.len(), 1);
+    let compiled = renderer.snapshot(&scene, 720, 320, 1.0, &input).unwrap();
+    let (scene, _) =
+        renderer.prepare_scene(&interpreted, interpreted.render_shared(), size, &input);
+    let other = renderer.snapshot(&scene, 720, 320, 1.0, &input).unwrap();
+    assert_same_pixels(&compiled, &other);
+    assert!(
+        compiled
+            .rgba
+            .chunks_exact(4)
+            .any(|pixel| pixel == [0x29, 0xad, 0x91, 0xff])
+    );
 }
 
 #[test]

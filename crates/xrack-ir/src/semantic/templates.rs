@@ -532,6 +532,30 @@ pub fn item_visual_template_inputs(kind: ItemKind) -> Option<Vec<(&'static str, 
     })
 }
 
+/// Passive subtrees used as artwork in controls and table headings.
+pub fn visual_template_item(kind: &str) -> bool {
+    matches!(
+        ItemKind::from_name(kind),
+        Some(
+            ItemKind::Rectangle
+                | ItemKind::Text
+                | ItemKind::Label
+                | ItemKind::Image
+                | ItemKind::Sprite2D
+                | ItemKind::Path
+                | ItemKind::StyledText
+                | ItemKind::GridLayout
+                | ItemKind::Row
+                | ItemKind::FlowLayout
+                | ItemKind::FlexboxLayout
+                | ItemKind::VerticalBox
+                | ItemKind::HorizontalBox
+                | ItemKind::VerticalLayout
+                | ItemKind::HorizontalLayout
+        )
+    )
+}
+
 pub(super) fn validate_visual_template(kind: &str, members: &[Member]) -> Result<()> {
     for member in members {
         match member {
@@ -539,24 +563,7 @@ pub(super) fn validate_visual_template(kind: &str, members: &[Member]) -> Result
             Member::Element(element)
                 if element.id.is_none()
                     && element.repeat.is_none()
-                    && matches!(
-                        element.ty.as_str(),
-                        "Rectangle"
-                            | "Text"
-                            | "Label"
-                            | "Image"
-                            | "Sprite2D"
-                            | "Path"
-                            | "StyledText"
-                            | "GridLayout"
-                            | "Row"
-                            | "FlowLayout"
-                            | "FlexboxLayout"
-                            | "VerticalBox"
-                            | "HorizontalBox"
-                            | "VerticalLayout"
-                            | "HorizontalLayout"
-                    ) =>
+                    && visual_template_item(&element.ty) =>
             {
                 validate_visual_template(kind, &element.members)?;
             }

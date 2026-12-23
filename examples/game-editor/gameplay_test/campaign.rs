@@ -856,3 +856,104 @@ fn setup_creates_a_game_document_only_when_the_draft_is_applied()
     );
     Ok(())
 }
+
+#[test]
+fn move_and_reorder_a_hundred_scenes_without_changing_save_or_player_identity()
+-> Result<(), Box<dyn std::error::Error>> {
+    use studio::{ScenePlan, organize_scenes};
+    let scratch = tempfile::tempdir()?;
+    let root = scratch.path().join("campaign.xrgame");
+    let saves = scratch.path().join("progress");
+    fs::create_dir(&saves)?;
+    setup(&root, false)?;
+    let catalog_path = root.join("scenes.json");
+    let mut catalog = SceneCatalog::decode(&fs::read(&catalog_path)?)?;
+    for index in 4..100 {
+        let key = catalog.add(&format!("level_{index}"))?;
+        fs::copy(root.join("scene.xrscene"), root.join(catalog.file(key)?))?;
+    }
+    catalog.set_entry(1)?;
+    fs::write(&catalog_path, catalog.encode()?)?;
+    let old = PlayerProject::open(&root, GameProfile::new()?)?;
+    let mut run = old.start(1, &saves)?;
+    run.simulation.session.step()?;
+    run.save()?;
+    let tick = run.simulation.session.runtime.app.time().tick;
+    drop(run);
+    let mut plan = ScenePlan {
+        order: catalog.names().iter().cloned().rev().collect(),
+        ..Default::default()
+    };
+    for (i, key) in catalog.names().iter().enumerate() {
+        plan.paths.insert(
+            key.clone(),
+            format!("chapters/c{}/stage{i}.xrscene", i / 12),
+        );
+    }
+    let snapshot = fs::read(&catalog_path)?;
+    let preview = organize_scenes(&root, &plan, false)?;
+    assert!(!preview.applied);
+    assert!(!root.join("chapters").exists());
+    assert_eq!(fs::read(&catalog_path)?, snapshot);
+    let mut collision = ScenePlan::default();
+    collision
+        .paths
+        .insert("board".into(), "scene.xrscene".into());
+    assert!(organize_scenes(&root, &collision, true).is_err());
+    assert_eq!(fs::read(&catalog_path)?, snapshot);
+    let result = organize_scenes(&root, &plan, true)?;
+    assert!(result.applied && result.retained.is_empty());
+    assert_eq!(result.catalog.entry.as_deref(), Some("board"));
+    assert!(root.join("chapters/c0/stage1.xrscene").is_file());
+    assert!(!root.join("board.xrscene").exists());
+    let game = PlayerProject::open(&root, GameProfile::new()?)?;
+    assert_eq!(game.catalog().entry(), 98);
+    assert_eq!(game.last_level(&saves)?, 98);
+    let run = game.start(98, &saves)?;
+    assert_eq!(run.simulation.session.runtime.app.time().tick, tick);
+    let session = &run.simulation.session;
+    assert_eq!(session.campaign().unwrap().progress.route.current, "board");
+    assert_eq!(session.local_actor(), session.entity(1));
+    assert!(session.local_actor().is_some());
+    Ok(())
+}
+
+#[test]
+fn input_fingerprints_report_ambiguity_without_guessing_or_mutating() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().join("repair");
+    projects::create(&root, "patrol")?;
+    assert_eq!(studio::index_asset_inputs(&root)?, 2);
+    let manifest = fs::read(root.join("assets.json"))?;
+    let old = root.join("assets/beacon.obj");
+    let renamed = root.join("assets/moved.obj");
+    let duplicate = root.join("assets/another.obj");
+    fs::rename(&old, &renamed)?;
+    fs::copy(&renamed, &duplicate)?;
+    let report = studio::relocate_assets(&root, &[], false)?;
+    assert!(report.suggested.is_empty());
+    assert_eq!(
+        report
+            .inputs
+            .iter()
+            .find(|i| !i.existing)
+            .unwrap()
+            .candidates
+            .len(),
+        2
+    );
+    fs::write(&duplicate, b"no match")?;
+    let report = studio::relocate_assets(&root, &[], false)?;
+    assert_eq!(report.suggested.len(), 1);
+    assert_eq!(report.suggested[0].to, Path::new("assets/moved.obj"));
+    assert!(report.suggested[0].relink);
+    assert_eq!(fs::read(root.join("assets.json"))?, manifest);
+    studio::relocate_assets(&root, &report.suggested, true)?;
+    assert!(
+        studio::relocate_assets(&root, &[], false)?
+            .inputs
+            .iter()
+            .all(|i| i.existing)
+    );
+    Ok(())
+}

@@ -1,10 +1,14 @@
 //! Field nodes are ordinary typed XRack callbacks and signals. Only literal
 //! paths on the actor or one declared EntityRef may cross the boundary.
+#[cfg(target_arch = "wasm32")]
+use super::host::portable::Instance;
 use crate::{invalid, play};
 use std::{cell::RefCell, collections::BTreeSet, io, rc::Rc};
 use xrack_ecs::{Entity, FieldEdit, FieldKind, Property, Registry, World};
 use xrack_game::map::WorldMap;
+#[cfg(not(target_arch = "wasm32"))]
 use xrack_interpreter::Instance;
+#[cfg(not(target_arch = "wasm32"))]
 use xrack_parser::ast::{Call, Callback, Expr, ExprKind, Type};
 use xrack_runtime::{Connection, Value};
 
@@ -23,6 +27,7 @@ impl Kind {
             _ => None,
         }
     }
+    #[cfg(not(target_arch = "wasm32"))]
     fn ty(self) -> Type {
         match self {
             Self::Int => Type::Int,
@@ -52,6 +57,7 @@ impl Kind {
     fn channel(self, write: bool) -> String {
         format!("{}-{}", if write { "write" } else { "read" }, self.name())
     }
+    #[cfg(not(target_arch = "wasm32"))]
     fn from_channel(name: &str, write: bool) -> Option<Self> {
         [Self::Int, Self::Float, Self::Bool]
             .into_iter()
@@ -59,6 +65,7 @@ impl Kind {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn valid_declaration(cb: &Callback) -> bool {
     let linked = cb.name.starts_with("linked-");
     if linked && cb.signal {
@@ -122,6 +129,7 @@ impl Access {
             format!("callback {channel}(owner: string, path: string) -> {ty};")
         }
     }
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn parse(call: &Call, write: bool) -> io::Result<Self> {
         let bad = || {
             io::Error::other(format!(

@@ -1632,7 +1632,7 @@ fn default_toggle_indicator_size(node: &Node) -> Size {
 }
 
 fn toggle_indicator_size(node: &Node) -> Option<Size> {
-    let indicator = node.control_part("ToggleIndicator")?;
+    let indicator = node.control_part(ItemKind::ToggleIndicator)?;
     let default = default_toggle_indicator_size(node);
     Some(Size::new(
         dimension(indicator, "width").unwrap_or(default.width),
@@ -1675,7 +1675,7 @@ impl ToggleGeometry {
             (x + width + 7.0, bounds.x + bounds.width)
         };
         let label = Rect::new(left, bounds.y, (right - left).max(0.0), bounds.height);
-        let thumb = node.control_part("SwitchThumb");
+        let thumb = node.control_part(ItemKind::SwitchThumb);
         let diameter = (width.min(height) - 4.0).max(0.0);
         let dimension = |name, available| {
             thumb
@@ -1716,7 +1716,7 @@ impl ToggleGeometry {
 /// Bounds of a supplied replacement indicator.
 #[doc(hidden)]
 pub fn toggle_indicator_rect(node: &Node, bounds: Rect) -> Option<Rect> {
-    node.control_part("ToggleIndicator")?;
+    node.control_part(ItemKind::ToggleIndicator)?;
     Some(ToggleGeometry::new(node, bounds, node.layout_direction().unwrap_or_default()).indicator)
 }
 
@@ -2073,9 +2073,13 @@ fn window_safe_area(node: &Node, bounds: Rect) -> Rect {
     )
 }
 
-/// Place replacement artwork in the already resolved popup row.
 #[doc(hidden)]
-pub fn layout_choice_option(
+pub use layout_control_artwork as layout_choice_option;
+
+/// Place passive artwork inside a resolved control slot without changing
+/// the owning control's geometry or interaction tree.
+#[doc(hidden)]
+pub fn layout_control_artwork(
     node: &Node,
     bounds: Rect,
     direction: LayoutDirection,
@@ -2114,7 +2118,7 @@ pub fn layout_drawer_opening(
     let mut shell = node.clone();
     shell.properties.insert("open", true.into());
     shell.children.clear();
-    let item = layout_choice_option(
+    let item = layout_control_artwork(
         &shell,
         viewport,
         node.layout_direction().unwrap_or_default(),

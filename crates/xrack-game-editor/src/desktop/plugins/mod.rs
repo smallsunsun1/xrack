@@ -13,6 +13,14 @@ use std::{
 /// for this operation and validates one candidate before committing history.
 pub trait EditorPlugin {
     fn title(&self) -> &str;
+    /// Process plugins can provide owned inspector descriptions without
+    /// leaking their strings into static storage.
+    fn external_inspectors(&self) -> &[crate::plugin_api::Inspector] {
+        &[]
+    }
+    fn check_export(&self, _: &WorldMap) -> io::Result<()> {
+        Ok(())
+    }
     fn property_editors(&self) -> &'static [super::PropertyEditor] {
         &[]
     }
@@ -82,6 +90,9 @@ pub trait EditorPlugin {
     }
     /// Return a local converted source with dependencies beneath its directory.
     /// None passes the original path to the next importer.
+    fn model_converter(&self) -> Option<super::ModelConverter> {
+        None
+    }
     fn import(&self, _source: &Path) -> io::Result<Option<PathBuf>> {
         Ok(None)
     }
@@ -101,7 +112,15 @@ pub fn open_project_with_extensions(
 ) -> io::Result<(Studio, SceneScope)> {
     let mut names = std::collections::BTreeSet::new();
     let mut ids = std::collections::BTreeSet::new();
+    let mut importers = std::collections::BTreeSet::new();
     for p in &plugins {
+        if let Some(converter) = p.model_converter() {
+            for extension in converter.formats() {
+                if !importers.insert(extension.to_owned()) {
+                    return Err(invalid("Two extensions claim the same file format"));
+                }
+            }
+        }
         if p.id().trim().is_empty()
             || !ids.insert(p.id())
             || p.title().trim().is_empty()

@@ -17,6 +17,9 @@ fn main() -> std::process::ExitCode {
         Some("--row-field") => run_row_field(),
         Some("--row-visibility") => run_row_visibility(),
         Some("--sorted-views") => run_sorted_views(),
+        Some("--shared-selection") => {
+            xrack_platform_winit::run(shared_selection_ui::SharedSelectionDemo::new())
+        }
         Some("--keyed-selection") => xrack_platform_winit::run(table_ui::KeyedTableDemo::new()),
         Some("--selection-handles") => {
             xrack_platform_winit::run(table_ui::SelectionHandlesDemo::new())

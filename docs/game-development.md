@@ -27,6 +27,9 @@ link an XRack script and build a consistent snapshot.
 
 ### Find a familiar Godot workflow
 
+Try [the Field Kit workflow](game-workflows.md) to use scene IDs, paint interactive
+prefabs, link a state machine and publish the same project on the Web.
+
 These are starting points for authoring an XRack project. The on-disk
 formats remain `.xrscene`, `.xrgame` and `.xr`. A Godot scene or script
 requires adaptation. In Studio, select a placement, attach the components

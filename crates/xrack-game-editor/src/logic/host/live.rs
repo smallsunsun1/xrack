@@ -219,7 +219,7 @@ impl Monitor {
             } else if let Some(p) = programs.get(&asset.source) {
                 p.clone()
             } else {
-                Rc::new(Program::new(Projection::parse(&asset.source)?, reg)?)
+                Rc::new(Program::new(Projection::for_editor(&asset.source)?, reg)?)
             };
             let stops: BTreeSet<_> = program
                 .doc

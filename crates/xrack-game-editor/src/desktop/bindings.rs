@@ -748,6 +748,10 @@ pub(super) fn mount_session(
                 }
                 let previous = editor.doc.cursor();
                 let result = match action.as_str() {
+                    verb if verb.starts_with("scene-file-") => editor.scene_file_action(ui, verb),
+                    verb if verb.starts_with("motion-library-") => {
+                        editor.motion_library_action(ui, verb)
+                    }
                     verb if verb.starts_with("details-") => editor.detail_command(ui, verb, *a),
                     verb if verb.starts_with("layer-") => editor.layer_action(ui, verb, *a as i64),
                     verb if verb.starts_with("ext-") => {

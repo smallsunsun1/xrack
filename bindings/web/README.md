@@ -6,6 +6,9 @@ Swift and Kotlin. The compiler emits Rust adapters that call generated
 accessors. wasm-bindgen generates the JS module and the matching TypeScript
 declarations. No LLVM or MLIR library runs in Chrome.
 
+For standalone Studio games, follow the [WebAssembly player guide](studio/README.md).
+It uses the existing project HUD, actor sources and the native release viewport.
+
 ## Add a component
 
 Use a Rust `cdylib` with `xrack`, `wasm-bindgen` and `wasm-bindgen-futures`.

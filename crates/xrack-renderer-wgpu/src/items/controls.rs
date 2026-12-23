@@ -11,7 +11,8 @@ use xrack_layout::{
 };
 use xrack_painter::{Align, Canvas, Paint, Path, renderer::WGPURenderer};
 use xrack_runtime::{
-    Color, LayoutDirection, Node, Orientation, RowKey, TableHeader, combo_editable, combo_text,
+    Color, ItemKind, LayoutDirection, Node, Orientation, RowKey, TableHeader, combo_editable,
+    combo_text,
 };
 
 fn fill(canvas: &mut Canvas<WGPURenderer>, rect: Rect, radius: f32, tint: Color) {
@@ -642,6 +643,7 @@ impl Renderer {
         let clip = layout.clip.intersect(layout.bounds);
         let mut dividers = DisplayList::new(self, clip, scale);
         let mut captions = DisplayList::new(self, clip, scale);
+        let mut artwork = Vec::new();
         let batch_dividers = self.display_batching
             && !self.rectangle_batches.disabled
             && self.can_cache_on_main_canvas()
@@ -701,6 +703,7 @@ impl Renderer {
             }
             let title_width = (bounds.width - if sort.is_some() { 32.0 } else { 16.0 }).max(0.0);
             let title = geometry.content_bounds(*bounds, 8.0, title_width);
+            let slot = title;
             let origin = if mirrored {
                 title.x + title.width
             } else {
@@ -709,7 +712,11 @@ impl Renderer {
             let title = title.intersect(visible);
             let caption = column.text("title").unwrap_or("");
             let y = bounds.y + (bounds.height - size * 1.4).max(0.0) * 0.5;
-            if title.width > 0.0 && title.height > 0.0 && !caption.is_empty() {
+            if let Some(child) = column.children.first().filter(|child| child.is_visible()) {
+                if title.width > 0.0 && title.height > 0.0 {
+                    artwork.push((child, slot, title));
+                }
+            } else if title.width > 0.0 && title.height > 0.0 && !caption.is_empty() {
                 if batch_captions {
                     // Highlights are confined to their column. Titles stay
                     // inset from the sort indicator and resize separator,
@@ -773,6 +780,30 @@ impl Renderer {
             }
         }
         captions.submit(self)?;
+        if !artwork.is_empty() {
+            let input = xrack_layout::Interaction::default();
+            let frame = PaintFrame {
+                input: &input,
+                transitions: None,
+                damage: None,
+                prepared_layout: None,
+                ..frame
+            };
+            for (child, slot, clip) in artwork {
+                // Size in the full column, then clip to the frozen/scrolling
+                // pane. Partly scrolled labels must not reflow at its edge.
+                let placed = xrack_layout::layout_control_artwork(
+                    child,
+                    slot,
+                    layout.layout_direction,
+                    layout.enabled,
+                    &mut self.text,
+                );
+                self.paint_group(clip, 1.0, |renderer| {
+                    renderer.paint(child, &placed, &mut Vec::new(), frame, false)
+                })?;
+            }
+        }
         dividers.submit(self)
     }
 }
@@ -947,7 +978,7 @@ pub(crate) fn combo(
     } else {
         theme.disabled_text
     };
-    if node.control_part("ComboIndicator").is_none() {
+    if node.control_part(ItemKind::ComboIndicator).is_none() {
         let trigger = geometry.trigger;
         chevron(
             canvas,
@@ -1500,7 +1531,7 @@ pub(crate) fn tab(
     if matches!(
         xrack_layout::item::paint(node),
         xrack_layout::item::ItemPaint::TabButton
-    ) && node.control_part("ButtonContent").is_some()
+    ) && node.control_part(ItemKind::ButtonContent).is_some()
     {
         return Ok(());
     }

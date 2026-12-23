@@ -127,6 +127,19 @@ impl Item for Native {
                 .is_some_and(|item| item.focusable(node.custom_item_data()))
     }
 
+    fn event(&self, item: ItemRef<'_, '_>, event: super::ItemEvent) -> Option<super::ItemAction> {
+        let super::ItemEvent::Navigate(key) = event else {
+            return None;
+        };
+        item.node.custom_range()?;
+        super::slider::range_key(
+            key,
+            true,
+            true,
+            item.layout.layout_direction == xrack_runtime::LayoutDirection::RightToLeft,
+        )
+    }
+
     fn contains(&self, item: ItemRef<'_, '_>, point: Point) -> bool {
         item.node.custom_item().is_some_and(|definition| {
             definition.contains(

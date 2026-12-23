@@ -1,5 +1,5 @@
 //! Bounded, project-relative script resolution for every native host.
-use super::{ActorSource, NAME, source, source::Projection};
+use super::{ActorSource, NAME, source};
 use crate::{invalid, play};
 use std::{
     collections::BTreeMap,
@@ -109,7 +109,7 @@ fn update_sources(
         if text == local {
             continue;
         }
-        Projection::parse(&text).map_err(source_error)?;
+        super::host::check_source(&text).map_err(source_error)?;
         for id in members(map, &name) {
             let mut data = map
                 .scene

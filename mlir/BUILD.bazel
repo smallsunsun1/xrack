@@ -86,7 +86,7 @@ cc_binary(
 
 cc_library(
     name = "xrack_c_api",
-    srcs = ["lib/CAPI/Xrack.cc"],
+    srcs = ["lib/CAPI/PassReport.cc", "lib/CAPI/Xrack.cc"],
     hdrs = ["include/xrack-c/Xrack.h"],
     includes = ["include"],
     linkstatic = True,

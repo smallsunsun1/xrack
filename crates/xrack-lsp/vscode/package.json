@@ -156,6 +156,11 @@
         "title": "XRack: Open Joint Map"
       },
       {
+        "command": "xrack.showOptimizationReport",
+        "title": "XRack: Show MLIR Optimization Report",
+        "enablement": "resourceScheme == file && editorLangId == xrack"
+      },
+      {
         "command": "xrack.openPreview",
         "title": "XRack: Open Live Preview",
         "icon": {
@@ -216,6 +221,11 @@
           "command": "xrack.openJointMap",
           "when": "resourceScheme == file && editorLangId == xrack",
           "group": "xrack@2"
+        },
+        {
+          "command": "xrack.showOptimizationReport",
+          "when": "resourceScheme == file && editorLangId == xrack",
+          "group": "xrack@10"
         },
         {
           "command": "xrack.openPreview",

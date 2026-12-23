@@ -137,7 +137,7 @@ pub(crate) fn tab_bar(
                     0.0
                 };
             let size = explicit.unwrap_or_else(|| {
-                if let Some(content) = tab.control_part("ButtonContent") {
+                if let Some(content) = tab.control_part(ItemKind::ButtonContent) {
                     let padding = 2.0 * ButtonContent::new(tab).padding;
                     let inner_cross = (cross_extent - padding).max(0.0);
                     let (available, lower_limit) = match axis {

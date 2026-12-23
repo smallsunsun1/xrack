@@ -45,6 +45,9 @@ impl<'a> Generator<'a> {
                 if repeat.is_some() && op.item_kind().is_some_and(ItemKind::is_push_button) {
                     self.repeated_buttons.insert(key);
                 }
+                if xrack_mlir::has_combo_popup_content(op) {
+                    self.combo_popup_targets.insert(key);
+                }
                 self.elements.insert(key, op);
                 if navigation_selects_by_value(op)
                     || repeated_navigation_page(op).is_some()

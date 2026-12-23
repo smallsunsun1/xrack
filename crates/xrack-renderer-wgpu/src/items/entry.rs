@@ -1657,7 +1657,7 @@ pub(crate) fn toggle(
     let direction = layout.layout_direction;
     let enabled = layout.enabled;
     let geometry = ToggleGeometry::new(node, bounds, direction);
-    if node.control_part("ToggleIndicator").is_none() {
+    if node.control_part(ItemKind::ToggleIndicator).is_none() {
         if node.kind == ItemKind::RadioButton {
             crate::controls::radio_indicator(canvas, theme, node, geometry.indicator, enabled);
         } else {
@@ -1737,7 +1737,7 @@ fn toggle_indicator(
         if theme.switch_labels {
             switch_label(canvas, bounds, layout.layout_direction, checked, background);
         }
-        if node.control_part("SwitchThumb").is_some() {
+        if node.control_part(ItemKind::SwitchThumb).is_some() {
             return;
         }
         let thumb = geometry.switch_thumb(checked, layout.switch_position);

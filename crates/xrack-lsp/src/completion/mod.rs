@@ -1657,6 +1657,11 @@ impl<'a> Items<'a> {
     }
 
     fn elements(&mut self, index: &Index<'a>, allowed: impl Fn(&str) -> bool) {
+        self.builtin_elements(allowed);
+        self.components(index);
+    }
+
+    fn builtin_elements(&mut self, allowed: impl Fn(&str) -> bool) {
         let prefix = self.prefix;
         for kind in builtins::ItemKind::language_items()
             .map(builtins::ItemKind::name)
@@ -1672,7 +1677,6 @@ impl<'a> Items<'a> {
         {
             self.add(kind, CLASS, "built-in element");
         }
-        self.components(index);
     }
 
     fn spatial_child_items(&mut self, parent: &str) {
@@ -2801,6 +2805,10 @@ fn child_types<'a>(
         _ => "",
     };
     match (kind, clause) {
+        ("TableColumn", None) if !named => {
+            items.builtin_elements(xrack_ir::semantic::visual_template_item)
+        }
+        ("TableColumn", _) => {}
         ("TreeView", Some(ViewClause::Repeated)) => {
             items.add("TreeRow", CLASS, "TreeView row template")
         }
@@ -3227,7 +3235,13 @@ fn suggest<'a>(
             items.components(index);
             return;
         }
-        if matches!(kind, "SoundEffect" | "ComboPopup") {
+        if kind == "SoundEffect" {
+            return;
+        }
+        if matches!(kind, "ComboPopup" | "TableColumn") {
+            if !animation {
+                child_types(index, scope, items, false, None);
+            }
             return;
         }
         if spec.is_some_and(|spec| spec.kind.is_timer()) {
@@ -3293,38 +3307,11 @@ fn suggest<'a>(
                 items.elements(index, |kind| !nonvisual_element(kind));
                 return;
             }
-            for part in builtins::ItemKind::language_items().map(builtins::ItemKind::name) {
-                if xrack_ir::semantic::control_part_parents(part)
-                    .contains(&xrack_ir::semantic::delegate_base(kind).unwrap_or(kind))
-                {
-                    let detail = match part {
-                        "EmptyState" => "content shown when the view has no rows",
-                        "SwitchThumb" => "switch thumb laid out at the current drag position",
-                        "ComboIndicator" => "dropdown artwork at the trailing edge of a ComboBox",
-                        "ComboContent" => {
-                            "replacement content for the selected value of a ComboBox"
-                        }
-                        "ComboOption" => "visual template for a visible option in a ComboBox",
-                        "TumblerOption" => "visual template for a visible row in a Tumbler",
-                        "PathViewOption" => "visual template for an item on a PathView",
-                        "ComboPopup" => {
-                            "size, appearance and scrolling indicator of a ComboBox popup"
-                        }
-                        "ProgressTrack" => "artwork laid out over the whole progress track",
-                        "ProgressFill" => "artwork resized and positioned by the current progress",
-                        "ScrollTrack" => "artwork covering the resolved scrollbar track",
-                        "ScrollThumb" => "artwork following the actual scrollbar thumb",
-                        "TreeDisclosure" => "branch disclosure artwork driven by the TreeView",
-                        "SectionHeader" => "visual template for each section heading in a list",
-                        "SelectionStartHandle" => {
-                            "artwork at the leading corner of a table selection"
-                        }
-                        "SelectionEndHandle" => {
-                            "artwork at the trailing corner of a table selection"
-                        }
-                        _ => "replacement control part",
-                    };
-                    items.add(part, CLASS, detail);
+            if let Some(owner) = builtins::ItemKind::from_name(kind) {
+                for part in builtins::ItemKind::BUILTINS {
+                    if let Some(spec) = part.control_part().filter(|part| part.accepts(owner)) {
+                        items.add(part.name(), CLASS, spec.description);
+                    }
                 }
             }
             items.add("@children", KEYWORD, catalog::CHILDREN_DOC);

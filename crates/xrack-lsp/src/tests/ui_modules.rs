@@ -557,3 +557,30 @@ fn adaptive_list_detail_completes_imported_slots_and_navigation() {
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn selection_model_completes_public_members_in_an_unsaved_consumer() {
+    let dir = workspace_fixture("shared-selection");
+    std::fs::write(
+        dir.join("selection_model.xr"),
+        include_str!("../../../xrack/ui/selection_model.xr"),
+    )
+    .unwrap();
+    let uri = workspace_file_uri(&dir.join("app.xr"));
+    let workspace = completion::Workspace::new(&uri, std::iter::empty()).unwrap();
+    let header = "import { SelectionModel } from \"selection_model.xr\";";
+    for (body, label) in [
+        (
+            "component App inherits Window { shared := SelectionModel {} out property <[int]> keys <- shared.sel|; }",
+            "selected-keys",
+        ),
+        (
+            "component App inherits Window { shared := SelectionModel {} clear := Button { clicked => { shared.tog| } } }",
+            "toggle",
+        ),
+    ] {
+        let items = complete_in(&format!("{header} {body}"), Some(&workspace));
+        assert!(items.iter().any(|item| item["label"] == label), "{items:?}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

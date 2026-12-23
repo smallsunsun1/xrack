@@ -3047,7 +3047,20 @@ impl Renderer {
             })
         };
         let radii = corner_radii(node, bounds);
-        if let Some(background) = background {
+        // A replacement background participates in normal frame preparation
+        // and damage tracking, but paints before the label regardless of z/order.
+        let artwork = ItemKind::ControlBackground
+            .control_part()
+            .filter(|part| part.accepts(node.kind))
+            .and_then(|_| node.control_part_entry(ItemKind::ControlBackground));
+        if let Some((index, child)) = artwork {
+            if let Some(placed) = layout.child_at(index).filter(|placed| placed.visible) {
+                path.push(index);
+                let result = self.paint(child, placed, path, frame, false);
+                path.pop();
+                result?;
+            }
+        } else if let Some(background) = background {
             if radii == [0.0; 4] {
                 rectangle::fill_surface(&mut self.canvas, bounds, radii, background);
             } else {
@@ -3567,7 +3580,7 @@ impl Renderer {
                 scale,
             )?;
         } else if matches!(item_paint, ItemPaint::Text)
-            || is_button && node.control_part("ButtonContent").is_none()
+            || is_button && node.control_part(ItemKind::ButtonContent).is_none()
         {
             let button = is_button.then(|| ButtonContent::new(node));
             let text = button
@@ -3977,7 +3990,8 @@ impl Renderer {
                         path.in_layout(node),
                         child.flush_before,
                     ))
-                }));
+                }))
+                .filter(|(_, child, _, _, _)| child.kind != ItemKind::ControlBackground);
         // The color-atlas shader does not inherit the canvas's global alpha.
         let transform = canvas_transform(&self.canvas);
         let fractional_canvas_capture = self
@@ -4597,7 +4611,7 @@ impl Renderer {
                 && node
                     .children
                     .first()
-                    .is_none_or(|row| row.control_part("TreeDisclosure").is_none())
+                    .is_none_or(|row| row.control_part(ItemKind::TreeDisclosure).is_none())
                 && let Some(tree) = TreeRowGeometry::for_layout(node, layout)
             {
                 controls::tree_indicator(

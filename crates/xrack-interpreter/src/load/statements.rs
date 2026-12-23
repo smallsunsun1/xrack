@@ -92,6 +92,8 @@ impl<'m> Loader<'m> {
                     }
                     body.push(Statement::For {
                         model,
+                        spatial_snapshot: statement.attribute("xr.spatial_snapshot")
+                            == Some("true"),
                         indexed,
                         body: self.statement_block(&mut statement.children(), &locals)?,
                     });

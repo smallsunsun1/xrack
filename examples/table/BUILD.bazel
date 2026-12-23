@@ -47,6 +47,29 @@ rust_test(
     ],
 )
 
+xr_ui_library(
+    name = "shared_selection_ui",
+    src = "shared_selection.xr",
+    sources = ["//crates/xrack:ui/selection_model.xr"],
+)
+
+rust_test(
+    name = "shared_selection_test",
+    size = "small",
+    srcs = ["shared_selection_test.rs"],
+    compile_data = ["shared_selection.xr"],
+    data = ["//crates/xrack:ui/selection_model.xr"],
+    edition = "2024",
+    deps = [
+        ":shared_selection_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-layout:xrack_layout",
+        "//crates/xrack-runtime:xrack_runtime",
+        "//crates/xrack-testing:xrack_testing",
+    ],
+)
+
 rust_binary(
     name = "table",
     srcs = ["main.rs"],
@@ -54,6 +77,7 @@ rust_binary(
     deps = [
         ":dynamic_columns_ui",
         ":table_ui",
+        ":shared_selection_ui",
         "//crates/xrack-platform-winit:xrack_platform_winit",
         "//crates/xrack-runtime:xrack_runtime",
     ],

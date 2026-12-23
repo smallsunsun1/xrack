@@ -383,6 +383,11 @@ impl Instance {
                 Ok(true)
             })(
             ),
+            ControlAction::Popup(false)
+                if matches!(element.visual, Visual::Builtin(ItemKind::ComboPopup)) =>
+            {
+                Ok(node.dismiss_combo_surface(input))
+            }
             ControlAction::Popup(open) | ControlAction::Drawer(open)
                 if matches!(
                     (node.kind, action),

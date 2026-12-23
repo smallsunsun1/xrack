@@ -503,6 +503,7 @@ fn all_example_exports_match_generated_scenes_layout_and_input_routes() {
             SelectionDemo,
             RecordComboDemo,
             ComboPopupStyleDemo,
+            SearchableComboDemo,
             ComboPopupControlDemo,
             GroupedRadiosDemo,
             MixedRadioOptionsDemo,
