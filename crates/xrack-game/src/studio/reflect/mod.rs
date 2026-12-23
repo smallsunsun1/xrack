@@ -1,7 +1,7 @@
 //! Game-side adapter for the opt-in XRack registry. The transport and editor
 //! do not depend on the game, its component types or their memory layouts.
 mod group;
-use crate::ipc::{invalid, objects::*};
+use crate::studio::{invalid, objects::*};
 use std::{
     collections::{BTreeMap, BTreeSet},
     hash::{BuildHasher, RandomState},

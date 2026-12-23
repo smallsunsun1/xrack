@@ -1,4 +1,5 @@
 use xrack_game_editor as studio;
+mod cargo_project;
 mod connected;
 mod resources;
 mod snapshot;
@@ -8,6 +9,11 @@ use std::path::PathBuf;
 
 #[derive(clap::Subcommand)]
 enum Task {
+    /// Develop and package a standalone Cargo game. Inspect never executes the project.
+    Cargo {
+        #[command(subcommand)]
+        action: cargo_project::Action,
+    },
     /// Serve selected NetworkSync fields and player controls.
     ServeState(state::Serve),
     /// Read a state projection and optionally submit one player command.
@@ -408,6 +414,9 @@ struct Options {
     /// Open an exported project with its own declared assets.
     #[arg(long, conflicts_with_all = ["map", "assets"])]
     project: Option<PathBuf>,
+    /// Explicitly allow Cargo build scripts, macros and the game to execute.
+    #[arg(long,requires="project",conflicts_with_all=["game_host","cook","export","install","play"])]
+    trust_cargo: bool,
     /// Explicitly trusted, separately built editor extension. Runs with your user permissions.
     #[arg(long="editor-plugin",requires="project",conflicts_with_all=["play","check","game_host","export","cook"])]
     editor_plugins: Vec<PathBuf>,
@@ -529,6 +538,18 @@ fn launch_host(folder: &str, host: &str) -> std::io::Result<std::process::Child>
 /// Run Studio with only the profiles and starters explicitly trusted by the launcher.
 pub fn run(profile: studio::GameProfile, default_template: &str) -> Result<(), String> {
     let options = Options::parse();
+    if let Some(Task::Cargo { action }) = &options.task {
+        return action.execute().map_err(|e| e.to_string());
+    }
+    if options.task.is_none()
+        && options.game_host.is_none()
+        && let Some(path) = &options.project
+        && (path.file_name().is_some_and(|p| p == "Cargo.toml")
+            || path.join("Cargo.toml").is_file())
+    {
+        return cargo_project::open_path(path, options.trust_cargo, options.check)
+            .map_err(|e| e.to_string());
+    }
     if let Some(mode) = options.ray_tracing.as_deref() {
         xrack_renderer_wgpu::configure_ray_tracing(
             mode,

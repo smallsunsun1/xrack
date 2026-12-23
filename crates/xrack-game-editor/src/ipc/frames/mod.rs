@@ -196,21 +196,7 @@ impl PendingFrame {
     }
 }
 
-pub type Reader = Box<dyn io::Read + Send>;
-pub type Writer = Box<dyn io::Write + Send>;
-
-/// The normal transport is stdin/stdout. On Apple silicon the standard input
-/// descriptor can carry a private frame store and stdout a duplex socket.
-pub fn child_io() -> io::Result<(Reader, Writer, Option<File>)> {
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    if std::env::var_os("XRACK_FRAME_FD").as_deref() == Some(std::ffi::OsStr::new("stdin-v1")) {
-        use std::os::{fd::AsFd, unix::net::UnixStream};
-        let socket = UnixStream::from(std::io::stdout().as_fd().try_clone_to_owned()?);
-        let file = File::from(std::io::stdin().as_fd().try_clone_to_owned()?);
-        return Ok((Box::new(socket.try_clone()?), Box::new(socket), Some(file)));
-    }
-    Ok((Box::new(io::stdin()), Box::new(io::stdout()), None))
-}
+pub use xrack_game::studio::{Reader, Writer, child_io};
 
 pub fn spawn(
     exe: &std::path::Path,

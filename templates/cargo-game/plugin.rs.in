@@ -1,0 +1,33 @@
+use xrack_ecs::{Component, EditError, Reflect, Registry, Schedule, System, World, Write};
+use xrack_game::{GameModule, Plugin};
+
+#[derive(Clone, Default, Component, Reflect)]
+pub struct Orbit {
+    #[inspect(min = 0, max = 359)]
+    pub angle: i32,
+    #[inspect(min = -30, max = 30)]
+    pub speed: i32,
+}
+
+#[derive(Default)]
+pub struct OrbitModule;
+
+impl GameModule for OrbitModule {
+    const ID: &'static str = "example.orbit";
+
+    fn register(registry: &mut Registry) -> Result<(), EditError> {
+        registry.register::<Orbit>("Orbit")
+    }
+}
+
+impl Plugin for OrbitModule {
+    fn build(self, _: &mut World, schedule: &mut Schedule) {
+        schedule.system(
+            "orbit.advance",
+            &[],
+            System::each::<(Write<Orbit>,)>(|_, (mut state,), _| {
+                state.angle = (state.angle + state.speed).rem_euclid(360);
+            }),
+        );
+    }
+}

@@ -1,0 +1,13 @@
+translations "catalog.toml";
+
+export component PluginPanel inherits Rectangle {
+    in property <string> module-id;
+    in property <string> version;
+    in property <bool> active;
+    signal refresh();
+    background:#142033;
+    Text { x:18px; y:14px; color:#71e2bd; font-size:18px; text <- root.module-id; }
+    Text { x:18px; y:48px; color:#c1d3e6; font-size:14px;
+        text <- root.active ? @tr("orbit-active") : @tr("orbit-inactive"); }
+    reload := Button { x:18px; y:82px; width:152px; height:34px; text <- @tr("orbit-refresh"); clicked => {root.refresh.emit();} }
+}

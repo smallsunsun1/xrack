@@ -1,0 +1,41 @@
+export component OrbitView inherits Window {
+    width: 1280px;
+    height: 720px;
+    title: "Orbit";
+    background: #0b1324;
+    in property <int> angle;
+    in property <int> frame;
+    in property <bool> playing;
+    callback advance();
+    clock := GameClock {
+        steps-per-second: 20;
+        running <- root.playing;
+        step(delta, elapsed, tick) => { root.advance(); }
+    }
+    private property <length> cx <- root.content-width * 0.5;
+    private property <length> cy <- root.content-height * 0.5;
+    private property <length> radius <- Math.min(root.content-width,root.content-height) * 0.28;
+    private property <length> dot <- root.radius * 0.09;
+    private property <length> core <- root.radius * 0.26;
+    private property <length> edge <- Math.max(22px, root.radius * 0.29);
+    Text { x <- root.edge; y <- root.edge; color:#daeaff; font-size:20px; font-weight:650; text:"ORBIT   /   ECS"; }
+    Text { x <- root.edge; y <- root.edge + 30px; color:#95b4cf; font-size:15px; text <- "Frame " + root.frame; }
+    Rectangle {
+        x <- root.cx - root.radius; y <- root.cy - root.radius;
+        width <- root.radius * 2; height <- root.radius * 2; border-radius <- root.radius;
+        border-width:2px; border-color:#294d6b; background:#102036;
+    }
+    Rectangle {
+        x <- root.cx - root.core; y <- root.cy - root.core;
+        width <- root.core * 2; height <- root.core * 2; border-radius <- root.core; background:#ffbf74;
+    }
+    Rectangle {
+        x <- root.cx - root.dot + Math.sin(root.angle * 0.01745329252) * root.radius;
+        y <- root.cy - root.dot - Math.cos(root.angle * 0.01745329252) * root.radius;
+        width <- root.dot * 2; height <- root.dot * 2; border-radius <- root.dot; background:#78e5ce;
+    }
+    Text {
+        y <- root.cy + root.radius * 1.25; width:100%; color:#78e5ce;
+        horizontal-alignment:center; font-size:20px; text <- root.angle + "°";
+    }
+}

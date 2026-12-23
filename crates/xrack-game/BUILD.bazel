@@ -1,9 +1,12 @@
 load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
 
+exports_files(["src/studio/plugin_api.rs"], visibility = ["//crates/xrack-game-editor:__pkg__"])
+
 rust_library(
     name = "xrack_game",
     srcs = glob(["src/**/*.rs"]),
     crate_root = "src/lib.rs",
+    crate_features = ["studio"],
     edition = "2024",
     version = "0.15.0",
     visibility = ["//visibility:public"],
@@ -21,6 +24,7 @@ rust_library(
 
 rust_test(
     name = "game_test",
+    crate_features = ["studio"],
     size = "small",
     crate = ":xrack_game",
 )

@@ -78,6 +78,7 @@ enum Pending {
 }
 
 type LinkResult = io::Result<(Client, Reply)>;
+type Transfer = std::sync::mpsc::Receiver<(Client, LinkResult)>;
 pub struct Launch {
     pub surface: Surface,
     pub check: Option<u32>,
@@ -146,6 +147,8 @@ struct Workspace {
     outliner: scene::Outliner,
     reconnecting: Option<std::sync::mpsc::Receiver<LinkResult>>,
     watch: Option<HostWatch>,
+    transfer: Option<Transfer>,
+    cargo: Option<crate::cargo_project::Watch>,
     document: Document,
     exe: PathBuf,
     transport: Transport,
@@ -177,6 +180,8 @@ impl Workspace {
             outliner: scene::Outliner::new(&document),
             reconnecting: None,
             watch: None,
+            transfer: None,
+            cargo: None,
             document,
             exe: exe.to_owned(),
             transport,
@@ -276,6 +281,7 @@ impl Workspace {
         self.trial_draft = None;
         self.report = None;
         ui.set_trial(false);
+        self.transfer = None;
         self.client = None;
         self.staged = None;
         self.hide_tools(ui);
@@ -942,6 +948,33 @@ impl Workspace {
     // Keep the current process serving until a compatible replacement has
     // opened the same draft. Never reset a running trial or a paired client.
     fn poll_host(&mut self, ui: &mut ConnectedPlayer) -> io::Result<()> {
+        if let Some(rx) = &self.transfer {
+            let (previous, result) = match rx.try_recv() {
+                Ok(pair) => pair,
+                Err(std::sync::mpsc::TryRecvError::Empty) => return Ok(()),
+                Err(_) => {
+                    self.transfer = None;
+                    return Err(invalid("Game state transfer interrupted"));
+                }
+            };
+            self.transfer = None;
+            self.client = Some(previous);
+            let (candidate, reply) = result?;
+            return self.accept_build(ui, candidate, reply, true);
+        }
+        if let Some(result) = self
+            .cargo
+            .as_mut()
+            .and_then(crate::cargo_project::Watch::poll)
+        {
+            let path = result?;
+            self.exe = path;
+            if let Some(watch) = &mut self.watch {
+                watch.pending = None;
+                watch.poll = Instant::now();
+            }
+            ui.set_notice("Cargo build ready. Pause the game to switch.".into());
+        }
         let Some(watch) = self.watch.as_mut() else {
             return Ok(());
         };
@@ -951,7 +984,7 @@ impl Workspace {
             && self.events.is_empty()
             && self.single == 0
             && ui.get_paused()
-            && ui.get_tick() == 0
+            && (ui.get_tick() == 0 || self.client.as_ref().is_some_and(|c| c.handoff))
             && !ui.get_trial()
             && !ui.get_pair_open()
             && !ui.get_tools_open()
@@ -971,7 +1004,7 @@ impl Workspace {
                 Err(_) => Err(invalid("Host build failed to start")),
             };
             watch.pending = None;
-            let (candidate, reply) = result?;
+            let (mut candidate, reply) = result?;
             if self
                 .client
                 .as_ref()
@@ -981,14 +1014,63 @@ impl Workspace {
             {
                 return Err(invalid("Incompatible or superseded host build"));
             }
-            self.attach(ui, candidate, reply)?;
-            ui.set_notice("Game host rebuilt. Reopened the scene draft".into());
+            if self.client.as_ref().is_some_and(|c| c.handoff) {
+                let Reply::Opened { view } = reply else {
+                    return Err(invalid("Missing candidate world"));
+                };
+                let old = self.outliner.world;
+                let tick = ui.get_tick() as u64;
+                let (send, recv) = std::sync::mpsc::sync_channel::<Client>(1);
+                let (tx, rx) = std::sync::mpsc::sync_channel(1);
+                // Keep the old host until the new one has restored, validated,
+                // and acknowledged the checkpoint. IPC never blocks the UI.
+                std::thread::Builder::new()
+                    .name("studio-checkpoint".into())
+                    .spawn(move || {
+                        if let Ok(mut previous) = recv.recv() {
+                            let result = previous.handoff_to(old, tick, &mut candidate, view.world);
+                            let _ = tx.send((previous, result.map(|reply| (candidate, reply))));
+                        }
+                    })?;
+                let previous = self
+                    .client
+                    .take()
+                    .ok_or_else(|| invalid("Missing running game"))?;
+                if let Err(e) = send.send(previous) {
+                    self.client = Some(e.0);
+                    return Err(invalid("Cannot start game state transfer"));
+                }
+                self.transfer = Some(rx);
+            } else {
+                self.accept_build(ui, candidate, reply, false)?;
+            }
         } else if watch.changed(&self.exe, Instant::now()) {
             let rx = self.start_connection()?;
             if let Some(watch) = self.watch.as_mut() {
                 watch.pending = Some(rx);
             }
         }
+        Ok(())
+    }
+    fn accept_build(
+        &mut self,
+        ui: &mut ConnectedPlayer,
+        candidate: Client,
+        reply: Reply,
+        restored: bool,
+    ) -> io::Result<()> {
+        self.attach(ui, candidate, reply)?;
+        if let Some(cargo) = self.cargo.as_mut() {
+            self.exe = cargo.finish(true);
+        }
+        ui.set_notice(
+            if restored {
+                "Game host rebuilt. Restored the paused simulation."
+            } else {
+                "Game host rebuilt. Reopened the scene draft"
+            }
+            .into(),
+        );
         Ok(())
     }
     fn pump(&mut self, ui: &mut ConnectedPlayer) -> io::Result<()> {
@@ -1003,8 +1085,15 @@ impl Workspace {
             self.attach(ui, client, state)?;
         }
         if let Err(error) = self.poll_host(ui) {
+            if let Some(cargo) = self.cargo.as_mut() {
+                self.exe = cargo.finish(false);
+                self.watch = Some(HostWatch::new(&self.exe)?);
+            }
             ui.set_failed(true);
             ui.set_notice(format!("Could not switch game host · {error}"));
+        }
+        if self.transfer.is_some() {
+            return Ok(());
         }
         if self.pending.is_some() && !self.receive(ui, false)? {
             return Ok(());
@@ -1102,6 +1191,9 @@ impl Workspace {
                 ui.set_failed(true);
                 ui.set_notice(format!("Could not save language: {e}"));
             }
+            return Ok(());
+        }
+        if self.transfer.is_some() {
             return Ok(());
         }
         if cmd == "reconnect" && self.client.is_none() && self.reconnecting.is_none() {
@@ -1473,6 +1565,62 @@ pub(super) fn check_trial(
     client.close()
 }
 
+/// Exercise the same transfer used by a watched build, in independent processes.
+pub(super) fn cargo_probe(
+    doc: &Document,
+    exe: &Path,
+    steps: u32,
+    transfer: bool,
+) -> io::Result<wire::ModuleInfo> {
+    let (mut current, reply) = Client::connect(doc, exe, Transport::Png)?;
+    let Reply::Opened { view } = reply else {
+        return Err(invalid("Game did not open"));
+    };
+    let info = current.modules()?;
+    if info.game != doc.game {
+        return Err(invalid("Module catalog belongs to a different game"));
+    }
+    if transfer {
+        let steps = steps.clamp(1, wire::MAX_STEPS);
+        let step = |client: &mut Client, tick: u64| -> io::Result<()> {
+            let raster = wire::FrameSize::default();
+            client.submit(Request::Step {
+                seq: 1,
+                raster,
+                slot: 0,
+                steps,
+                events: vec![],
+                phase_micros: None,
+            })?;
+            let Some((
+                Reply::Rendered {
+                    seq: 1,
+                    slot: 0,
+                    view: sample,
+                },
+                bytes,
+            )) = client.poll(true)?
+            else {
+                return Err(invalid("Missing game preview frame"));
+            };
+            if sample.tick != tick {
+                return Err(invalid("Unexpected game clock after transfer"));
+            }
+            validate_frame(false, raster, &bytes)
+        };
+        step(&mut current, u64::from(steps))?;
+        let (mut candidate, reply) = Client::connect(doc, exe, Transport::Png)?;
+        let Reply::Opened { view: other } = reply else {
+            return Err(invalid("Missing candidate world"));
+        };
+        current.handoff_to(view.world, u64::from(steps), &mut candidate, other.world)?;
+        step(&mut candidate, u64::from(steps) * 2)?;
+        candidate.close()?;
+    }
+    current.close()?;
+    Ok(info)
+}
+
 pub fn validate_game(doc: &Document, exe: &Path) -> io::Result<()> {
     let (mut client, reply) = Client::connect(doc, exe, Transport::Png)?;
     if !matches!(reply,Reply::Opened{view} if view.can_export) {
@@ -1488,12 +1636,23 @@ pub fn run(
     transport: Transport,
     launch: Launch,
 ) -> io::Result<()> {
+    run_cargo(root, level, exe, transport, launch, None)
+}
+pub(crate) fn run_cargo(
+    root: &Path,
+    level: Option<&str>,
+    exe: &Path,
+    transport: Transport,
+    launch: Launch,
+    cargo: Option<crate::cargo_project::Watch>,
+) -> io::Result<()> {
     let Launch {
         surface,
         check,
         watch,
         record,
     } = launch;
+    let exe = cargo.as_ref().map_or(exe, |c| c.initial());
     let recording = record
         .map(recording::Capture::new)
         .transpose()?
@@ -1508,6 +1667,7 @@ pub fn run(
         state.watch = Some(HostWatch::new(exe)?);
     }
     let mut ui = ConnectedPlayer::new();
+    state.cargo = cargo;
     if check.is_none()
         && let Ok(Some(language)) = studio::desktop_language()
     {

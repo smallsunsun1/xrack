@@ -7,6 +7,9 @@ rust-version.workspace = true
 repository.workspace = true
 description = "XRack ECS integration for scene objects, animation and physics"
 
+[features]
+studio = []
+
 [dependencies]
 xrack-ecs.workspace = true
 xrack-runtime.workspace = true

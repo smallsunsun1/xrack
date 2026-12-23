@@ -1,0 +1,30 @@
+[package]
+name = "@NAME@"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+members = ["plugins/orbit"]
+
+[lib]
+name = "project_game"
+
+[features]
+studio = ["xrack/studio"]
+
+[dependencies]
+xrack = { version = "=@VERSION@", features = ["game"] }
+orbit-motion = { path = "plugins/orbit" }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "=0.2.130"
+wasm-bindgen-futures = "=0.4.80"
+web-sys = { version = "=0.3.107", features = ["HtmlCanvasElement"] }
+epaint_default_fonts = "=0.31.1"
+
+[build-dependencies]
+xrack-build = "=@VERSION@"
+
+[package.metadata.xrack]
+content = "world"

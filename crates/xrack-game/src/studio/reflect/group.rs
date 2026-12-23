@@ -1,6 +1,6 @@
 //! Atomic reflected selections and world-local history for a paused simulation.
 use super::*;
-use crate::ipc::scene::{Live, MAX_SELECTION, Timeline};
+use crate::studio::scene::{Live, MAX_SELECTION, Timeline};
 
 type Saved = Vec<(Target, Receiver)>;
 enum Entry {

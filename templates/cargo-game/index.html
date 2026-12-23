@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>XRack Game</title>
+<style>
+  body{margin:0;min-height:100dvh;display:grid;place-items:center;background:#0b1324;color:#c4d9ed;font:16px system-ui}
+  canvas{width:min(100vw,177.7778dvh);aspect-ratio:16/9;outline:none;touch-action:none}
+  output{position:fixed;inset:auto 2em 1.5em}
+</style>
+<canvas width="1280" height="720" tabindex="0" aria-label="Game"></canvas>
+<output role="status">Loading…</output>
+<script type="module">
+  import init, {start} from "./game.js";
+  const out=document.querySelector("output");
+  try {
+    await init();
+    const canvas=document.querySelector("canvas");
+    const player=await start(canvas);
+    document.title=document.title.replace("XRack Game","XRack");
+    canvas.dataset.backend=player.backend();
+    out.hidden=true;
+    canvas.focus();
+    window.addEventListener("pagehide", e => { if (!e.persisted) player.free(); });
+  } catch(error) {
+    out.textContent=String(error);
+    console.error(error);
+  }
+</script></html>

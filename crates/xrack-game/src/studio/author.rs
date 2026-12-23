@@ -1,14 +1,14 @@
 //! Shared WorldMap adapter. The game validates the candidate before publication.
-use crate::ipc::reflect::Server;
-use crate::ipc::{
+use crate::studio::reflect::Server;
+use crate::studio::{
     invalid,
     scene::{Action, MAX_SELECTION, Node, Tree},
 };
+use crate::{authoring::PlacementEdit, map::WorldMap};
 use std::{
     collections::{BTreeMap, BTreeSet},
     io,
 };
-use xrack_game::{authoring::PlacementEdit, map::WorldMap};
 
 pub fn tree(map: &WorldMap, server: &Server, palette: &[&str]) -> io::Result<Tree> {
     let docs: BTreeMap<_, _> = server.documents().collect();
@@ -302,7 +302,7 @@ mod tests {
     use super::*;
     #[test]
     fn remote_spatial_actions_preserve_local_poses_and_selection_identity() -> io::Result<()> {
-        use xrack_game::scene::SceneTransform;
+        use crate::scene::SceneTransform;
         let create = Action::CreateSpatial {
             kind: "unit".into(),
             parent: None,

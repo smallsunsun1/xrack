@@ -152,3 +152,8 @@ py_test(
     ],
     python_version = "3.11",
 )
+
+filegroup(
+    name = "cargo_game_scaffold",
+    srcs = glob(["cargo-game/*"]),
+)

@@ -201,6 +201,9 @@ fn edit_value<T: Reflect>(value: &mut T, edits: &[FieldEdit<'_>]) -> Result<(), 
     }
     Ok(())
 }
+/// Convert the fields of an older component directly to the registered version.
+/// The registry handles the version tag. Migration must be deterministic and pure.
+pub type ComponentMigration = fn(usize, &Fields) -> Result<Fields, EditError>;
 type Validate = fn(&Fields) -> Result<(), (Option<String>, EditError)>;
 type Inspect = fn(Option<&Fields>, &[FieldEdit<'_>]) -> Result<Inspection, EditError>;
 type Patch = fn(&World, Entity, &[FieldEdit<'_>], &mut Commands) -> Result<(), EditError>;
@@ -209,6 +212,7 @@ struct Entry {
     requires: Vec<String>,
     live: fn(&World, Entity) -> Option<Inspection>,
     version: usize,
+    migration: Option<ComponentMigration>,
     capture: fn(&World, Entity) -> Option<Fields>,
     inspect: Inspect,
     validate: Validate,
@@ -222,28 +226,35 @@ struct Entry {
     remove: fn(&mut World, Entity) -> bool,
 }
 impl Entry {
-    /// Decode only records that match the registered schema. Version one
-    /// uses an implicit tag so ordinary scalar components stay compact.
+    // Version one can omit its tag. Never call a migration on a future version.
     fn prepare<'a>(&self, input: &'a Fields) -> Result<Cow<'a, Fields>, EditError> {
-        let Some(tag) = input.get(VERSION) else {
-            return if self.version == 1 {
-                Ok(Cow::Borrowed(input))
-            } else {
-                Err(EditError::InvalidVersion)
-            };
+        let version = match input.get(VERSION) {
+            None => 1,
+            Some(tag) => tag
+                .parse::<usize>()
+                .ok()
+                .filter(|v| *v > 0 && v.to_string() == *tag)
+                .ok_or(EditError::InvalidVersion)?,
         };
-        let version = tag
-            .parse::<usize>()
-            .map_err(|_| EditError::InvalidVersion)?;
         if version > self.version {
             return Err(EditError::FutureVersion);
         }
-        if version != self.version {
+        let data = if input.contains_key(VERSION) {
+            let mut fields = input.clone();
+            fields.remove(VERSION);
+            Cow::Owned(fields)
+        } else {
+            Cow::Borrowed(input)
+        };
+        if version == self.version {
+            return Ok(data);
+        }
+        let upgrade = self.migration.ok_or(EditError::InvalidVersion)?;
+        let next = upgrade(version, &data)?;
+        if next.contains_key(VERSION) {
             return Err(EditError::InvalidVersion);
         }
-        let mut fields = input.clone();
-        fields.remove(VERSION);
-        Ok(Cow::Owned(fields))
+        Ok(Cow::Owned(next))
     }
     fn stamp(&self, fields: &mut Fields) {
         if self.version > 1 {
@@ -266,10 +277,31 @@ impl Registry {
         name: impl Into<String>,
         version: usize,
     ) -> Result<(), EditError> {
+        self.register_schema::<T>(name.into(), version, None)
+    }
+    pub fn register_migrating<T: Component + Reflect + Default + Clone>(
+        &mut self,
+        name: impl Into<String>,
+        version: usize,
+        migrate: ComponentMigration,
+    ) -> Result<(), EditError> {
+        self.register_schema::<T>(name.into(), version, Some(migrate))
+    }
+    pub fn accepts_version(&self, name: &str, version: usize) -> bool {
+        self.0.get(name).is_some_and(|entry| {
+            version == entry.version
+                || (version > 0 && version < entry.version && entry.migration.is_some())
+        })
+    }
+    fn register_schema<T: Component + Reflect + Default + Clone>(
+        &mut self,
+        name: String,
+        version: usize,
+        migration: Option<ComponentMigration>,
+    ) -> Result<(), EditError> {
         if version == 0 || version > u32::MAX as usize {
             return Err(EditError::InvalidVersion);
         }
-        let name = name.into();
         if name.trim().is_empty() {
             return Err(EditError::InvalidValue);
         }
@@ -282,6 +314,7 @@ impl Registry {
                 requires: Vec::new(),
                 live: |world, id| Some(Inspection::collect(world.get::<T>(id)?)),
                 version,
+                migration,
                 capture: |world, id| Some(Inspection::collect(world.get::<T>(id)?).stored),
                 ty: TypeId::of::<T>(),
                 present: World::has::<T>,

@@ -143,6 +143,7 @@ pub struct Client {
     pub session: Session,
     pub frames: Arc<Frames>,
     pub build: String,
+    pub(super) handoff: bool,
 }
 impl Client {
     pub fn wake_on_reply(&mut self, ui: Wake) {
@@ -157,6 +158,7 @@ impl Client {
         let frames = Arc::new(Frames::allocate()?);
         let metal = transport != Transport::Png && xrack_game_editor::ipc::frames::SUPPORTED;
         let mut offer = Hello::new(&doc.game, env!("CARGO_PKG_VERSION"), metal);
+        offer.capabilities.push(wire::HANDOFF.into());
         offer.requires.extend(doc.requires.iter().cloned());
         if transport == Transport::Metal {
             offer.requires.push(wire::METAL.into());
@@ -200,10 +202,74 @@ impl Client {
                 pipe,
                 session: selected,
                 frames,
+                handoff: host.capabilities.iter().any(|s| s == wire::HANDOFF),
                 build: host.build,
             },
             opened,
         ))
+    }
+    pub(super) fn modules(&mut self) -> io::Result<wire::ModuleInfo> {
+        if !self.handoff {
+            return Err(invalid("Game host does not publish its module catalog"));
+        }
+        let (Reply::ModuleCatalog, bytes) = self.pipe.call(Request::DescribeModules, vec![])?
+        else {
+            return Err(invalid("Missing game module catalog"));
+        };
+        Ok(serde_json::from_slice(&bytes)?)
+    }
+    pub(super) fn handoff_to(
+        &mut self,
+        old: u64,
+        tick: u64,
+        next: &mut Client,
+        world: u64,
+    ) -> io::Result<Reply> {
+        let previous = self.modules()?;
+        let incoming = next.modules()?;
+        if self.session != next.session || !incoming.compatible_with(&previous) {
+            return Err(invalid(
+                "Incompatible game module, component or resource schema",
+            ));
+        }
+        let (Reply::Checkpoint { tick: at }, snapshot) =
+            self.pipe.call(Request::Checkpoint { world: old }, vec![])?
+        else {
+            return Err(invalid("Game did not supply a checkpoint"));
+        };
+        if at != tick || snapshot.is_empty() {
+            return Err(invalid("Checkpoint clock changed"));
+        }
+        let unchanged = previous == incoming;
+        let expected = if unchanged {
+            Some(xrack_game::save::SceneSave::decode(&snapshot)?.state_digest()?)
+        } else {
+            None
+        };
+        let (reply, data) = next
+            .pipe
+            .call(Request::ResumeCheckpoint { world }, snapshot)?;
+        if !data.is_empty()
+            || !matches!(&reply,Reply::Opened{view} if view.tick==tick&&view.can_export&&view.world!=world)
+        {
+            return Err(invalid("Candidate failed to restore the paused world"));
+        }
+        if let Some(expected) = expected
+            && let Reply::Opened { view } = &reply
+        {
+            let (Reply::Checkpoint { tick: at }, saved) = next
+                .pipe
+                .call(Request::Checkpoint { world: view.world }, vec![])?
+            else {
+                return Err(invalid("Candidate did not confirm restored data"));
+            };
+            if at != tick
+                || xrack_game::save::SceneSave::decode(&saved)?.state_digest()? != expected
+            {
+                return Err(invalid("The rebuilt game changed the restored state"));
+            }
+        }
+        Ok(reply)
     }
     pub fn transfer(
         &mut self,

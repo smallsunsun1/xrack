@@ -159,7 +159,7 @@ pub struct Signature {
 }
 
 /// Use JSON quoting for commas, escaped quotes and significant spaces.
-pub(crate) fn text_argument(s: &str) -> Option<String> {
+pub fn text_argument(s: &str) -> Option<String> {
     let value = if s.starts_with('"') {
         serde_json::from_str::<String>(s).ok()?
     } else {
@@ -370,7 +370,7 @@ pub struct View {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub projection: Option<Vec<[u32; 3]>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub history: Option<crate::ipc::scene::Timeline>,
+    pub history: Option<crate::studio::scene::Timeline>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub change: Option<Change>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

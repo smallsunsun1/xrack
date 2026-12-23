@@ -1,5 +1,7 @@
 # Cargo integration
 
+Build a [Cargo game with Rust plugins and a Studio viewport](cargo-game.md).
+
 [Back to the project README](../README.md)
 
 ## Choosing a setup

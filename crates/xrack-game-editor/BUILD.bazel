@@ -139,6 +139,29 @@ xr_ui_library(
 )
 
 xr_ui_library(
+    name = "cargo_ui",
+    src = "ui/cargo.xr",
+    component = "CargoDesk",
+    sources = ["ui/studio/controls.xr"],
+    assets = _TRANSLATIONS,
+)
+
+rust_test(
+    name = "cargo_desk_test",
+    srcs = ["tests/cargo_desk.rs"],
+    crate_root = "tests/cargo_desk.rs",
+    edition = "2024",
+    data = ["ui/cargo.xr", "ui/studio/controls.xr", ":translations"],
+    deps = [
+        ":cargo_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-runtime:xrack_runtime",
+        "//crates/xrack-testing:xrack_testing",
+    ],
+)
+
+xr_ui_library(
     name = "connected_ui",
     src = "ui/connected.xr",
     assets = _TRANSLATIONS,
@@ -153,8 +176,8 @@ xr_ui_library(
 
 rust_library(
     name = "plugin_sdk",
-    srcs = ["src/plugin_api.rs"],
-    crate_root = "src/plugin_api.rs",
+    srcs = ["//crates/xrack-game:src/studio/plugin_api.rs"],
+    crate_root = "//crates/xrack-game:src/studio/plugin_api.rs",
     edition = "2024",
     deps = ["@crates//:serde", "@crates//:serde_json"],
 )
@@ -386,11 +409,19 @@ rust_test(
         crate_name = "studio_app",
         crate_features = ["studio_live"] if suffix == "_live" else [],
         version = "0.15.0",
-        srcs = ["app/lib.rs", "app/state.rs"] + glob(["app/connected/*.rs", "app/resources/*.rs", "app/snapshot/*.rs"]),
+        srcs = ["app/lib.rs", "app/state.rs"] + glob(["app/connected/*.rs", "app/resources/*.rs", "app/snapshot/*.rs", "app/cargo_project/*.rs"]),
+        compile_data = [
+            "//templates:cargo_game_scaffold",
+            "//bindings/c:host_headers",
+            "//platforms/ios:game_host_sources",
+        ],
         crate_root = "app/lib.rs",
         edition = "2024",
         deps = [
+            ":cargo_ui",
             ":connected_ui",
+            "//crates/xrack-compiler:xrack_compiler",
+            "//crates/xrack-interpreter:xrack_interpreter",
             ":material_ui",
             ":animation_ui",
             ":particles_ui",
@@ -406,7 +437,9 @@ rust_test(
             "//crates/xrack-runtime:xrack_runtime",
             "@crates//:clap",
             "@crates//:pollster",
+            "@crates//:serde",
             "@crates//:serde_json",
+            "@crates//:toml",
             "@crates//:tempfile",
             "@crates//:tokio",
             "@crates//:wgpu",

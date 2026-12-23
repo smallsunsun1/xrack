@@ -13,7 +13,7 @@ desktop = ["dep:xrack-build", "dep:xrack-painter", "dep:tokio"]
 
 [dependencies]
 xrack-ecs.workspace = true
-xrack-game.workspace = true
+xrack-game = { workspace = true, features = ["studio"] }
 xrack-runtime.workspace = true
 serde.workspace = true
 serde_json.workspace = true

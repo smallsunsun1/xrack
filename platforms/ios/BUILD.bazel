@@ -16,6 +16,12 @@ filegroup(
     visibility = ["//bindings/sdk:__pkg__"],
 )
 
+filegroup(
+    name = "game_host_sources",
+    srcs = ["host/start.c"] + glob(["services/*.m"]),
+    visibility = ["//crates/xrack-game-editor:__pkg__"],
+)
+
 exports_files(
     [
         "host/SceneInfo.plist",

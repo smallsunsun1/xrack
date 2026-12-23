@@ -1407,14 +1407,7 @@ pub use xrack_game::GameModule;
 #[cfg(test)]
 mod resource_tests;
 
-type Installer = fn(&mut GameApp<PhysicsBridge>) -> io::Result<()>;
-type Generator = fn(&str, &Registry) -> io::Result<Option<Vec<xrack_game::map::GeneratedObject>>>;
 type Factory = fn(GameProfile) -> io::Result<GameProfile>;
-#[derive(Clone)]
-struct NativeModule {
-    install: Installer,
-    generate: Generator,
-}
 #[derive(Clone)]
 pub struct GameProfile {
     portable: std::collections::BTreeSet<String>,
@@ -1429,16 +1422,13 @@ pub struct GameProfile {
     pub(crate) starters: Vec<crate::desktop::ProjectStarter>,
     #[cfg(feature = "desktop")]
     pub(crate) mobile: BTreeMap<&'static str, (&'static str, &'static str)>,
-    registry: Registry,
-    modules: Vec<xrack_game::scenes::ModuleRequirement>,
-    plugins: Vec<NativeModule>,
-    resources: xrack_game::save::ResourceSchema,
+    native: xrack_game::GameModules<PhysicsBridge>,
     available: BTreeMap<&'static str, (u32, Factory)>,
 }
 impl std::ops::Deref for GameProfile {
     type Target = Registry;
     fn deref(&self) -> &Registry {
-        &self.registry
+        self.native.registry()
     }
 }
 impl GameProfile {
@@ -1451,19 +1441,16 @@ impl GameProfile {
             #[cfg(feature = "desktop")]
             mobile: BTreeMap::new(),
             sounds: Default::default(),
-            registry: builtin_registry()?,
+            native: xrack_game::GameModules::new(builtin_registry()?),
             portable: ["Inventory".to_owned(), "QuestLog".to_owned()].into(),
             settings: None,
-            modules: Vec::new(),
-            plugins: Vec::new(),
-            resources: Default::default(),
             available: BTreeMap::new(),
         })
     }
 
     #[cfg(feature = "desktop")]
     pub(crate) fn registry_mut(&mut self) -> &mut Registry {
-        &mut self.registry
+        self.native.registry_mut()
     }
     /// Only trusted, compiled-in modules can be selected by project data.
     pub fn allow<M: GameModule>(mut self) -> io::Result<Self> {
@@ -1483,7 +1470,7 @@ impl GameProfile {
         Ok(())
     }
     pub fn resolve(self, catalog: &xrack_game::scenes::SceneCatalog) -> io::Result<Self> {
-        if self.available.is_empty() || self.modules == catalog.modules() {
+        if self.available.is_empty() || self.modules() == catalog.modules() {
             self.validate_catalog(catalog)?;
             return Ok(self);
         }
@@ -1516,44 +1503,30 @@ impl GameProfile {
         Ok(profile)
     }
     pub fn declarations(&self, scene: &str) -> io::Result<Vec<xrack_game::map::GeneratedObject>> {
-        let mut objects = Vec::new();
-        let mut managed = false;
-        for plugin in &self.plugins {
-            if let Some(rows) = (plugin.generate)(scene, self)? {
-                managed = true;
-                objects.extend(rows);
-            }
-        }
-        if !managed {
-            return Err(invalid("No native generator for this scene"));
-        }
-        Ok(objects)
+        self.native
+            .declarations(scene)?
+            .ok_or_else(|| invalid("No native generator for this scene"))
     }
-    pub fn with<M: GameModule>(mut self) -> io::Result<Self> {
-        self.modules.push(xrack_game::scenes::ModuleRequirement {
-            id: M::ID.into(),
-            version: M::VERSION,
-        });
-        xrack_game::scenes::SceneCatalog::default().set_modules(&self.modules)?;
-        M::register(&mut self.registry).map_err(io::Error::other)?;
-        self.resources.register::<M>()?;
-        if self.resources.contains::<SessionStats>() || self.resources.contains::<Facts>() {
+    pub fn with<M: GameModule>(self) -> io::Result<Self> {
+        self.configured(M::default)
+    }
+    pub fn configured<M: GameModule>(
+        mut self,
+        make: impl Fn() -> M + Send + Sync + 'static,
+    ) -> io::Result<Self> {
+        self.native = self.native.configured(make)?;
+        if self.resource_schema().contains::<SessionStats>()
+            || self.resource_schema().contains::<Facts>()
+        {
             return Err(invalid("Built-in session resources are already persisted"));
         }
-        self.plugins.push(NativeModule {
-            generate: M::generate,
-            install: |app| {
-                app.add_plugin(M::default()).map_err(io::Error::other)?;
-                Ok(())
-            },
-        });
         Ok(self)
     }
     pub fn resource_schema(&self) -> &xrack_game::save::ResourceSchema {
-        &self.resources
+        self.native.resources()
     }
     pub fn modules(&self) -> &[xrack_game::scenes::ModuleRequirement] {
-        &self.modules
+        self.native.requirements()
     }
     pub fn optional_modules(&self) -> BTreeMap<String, u32> {
         self.available
@@ -1562,7 +1535,7 @@ impl GameProfile {
             .collect()
     }
     pub fn validate_catalog(&self, catalog: &xrack_game::scenes::SceneCatalog) -> io::Result<()> {
-        if !catalog.modules().is_empty() && catalog.modules() != self.modules {
+        if !catalog.modules().is_empty() && catalog.modules() != self.modules() {
             let describe = |modules: &[xrack_game::scenes::ModuleRequirement]| {
                 modules
                     .iter()
@@ -1573,7 +1546,7 @@ impl GameProfile {
             return Err(io::Error::other(format!(
                 "Required game modules [{}], loaded [{}]. Choose a matching project host.",
                 describe(catalog.modules()),
-                describe(&self.modules)
+                describe(self.modules())
             )));
         }
         Ok(())
@@ -1766,7 +1739,7 @@ impl Session {
         )?;
         save.capture_resource::<SessionStats>(&self.runtime.app.world, "session")?;
         save.capture_resource::<Facts>(&self.runtime.app.world, "facts")?;
-        save.capture_registered(&self.runtime.app.world, &self.profile.resources)?;
+        save.capture_registered(&self.runtime.app.world, self.profile.resource_schema())?;
         if !self.pending_ready.is_empty() {
             save.set_pending_activation(self.pending_actors())?;
         }
@@ -1796,7 +1769,7 @@ impl Session {
         if let Some(facts) = previous.resource::<Facts>() {
             world.insert_resource(facts.clone());
         }
-        let resources = self.profile.resources.capture(previous)?;
+        let resources = self.profile.resource_schema().capture(previous)?;
         let mut migrated = Self::build(
             next,
             world,
@@ -2058,13 +2031,11 @@ impl Session {
             .map_err(io::Error::other)?;
         app.add_plugin(BrainPlugin).map_err(io::Error::other)?;
         app.add_plugin(AnimatorPlugin).map_err(io::Error::other)?;
-        for module in &reg.plugins {
-            (module.install)(&mut app)?;
-        }
+        reg.native.install(&mut app)?;
         // Plugin defaults must not overwrite checkpoint state. Restore before
         // any script observes the new world or a fixed-step system runs.
         if let Some((_, records)) = restore {
-            reg.resources.restore(&mut app.world, records)?;
+            reg.resource_schema().restore(&mut app.world, records)?;
         }
         app.propagate();
         xrack_game::physics::validate_planar_bodies(&app.world).map_err(io::Error::other)?;

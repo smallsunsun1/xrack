@@ -22,7 +22,7 @@ impl GameProfile {
     /// A registered component may opt into carrying state across worlds.
     /// Placement references are always resolved per scene and cannot travel.
     pub fn allow_carry(mut self, component: &str) -> io::Result<Self> {
-        if self.registry.version(component).is_none() {
+        if self.version(component).is_none() {
             return Err(invalid("Unknown portable component"));
         }
         self.portable.insert(component.into());

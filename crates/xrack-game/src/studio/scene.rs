@@ -1,5 +1,5 @@
 //! Authored object IDs survive a draft reload. Live handles are world-local.
-use crate::ipc::{invalid, objects::Object};
+use crate::studio::{invalid, objects::Object};
 use serde::{Deserialize, Serialize};
 use std::io;
 
@@ -13,7 +13,7 @@ pub struct Node {
     pub kind: String,
     pub at: [u32; 2],
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub local: Option<xrack_game::scene::SceneTransform>,
+    pub local: Option<crate::scene::SceneTransform>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub position: Option<[f64; 3]>,
     pub object: Option<Object>,
@@ -40,13 +40,13 @@ pub struct Tree {
 impl Tree {
     pub fn encode(&self) -> io::Result<Vec<u8>> {
         let bytes = serde_json::to_vec(self)?;
-        if bytes.len() > crate::ipc::MAX_SCENE || self.nodes.len() + self.live.len() > MAX_ROWS {
+        if bytes.len() > crate::studio::MAX_SCENE || self.nodes.len() + self.live.len() > MAX_ROWS {
             return Err(invalid("Scene tree exceeds protocol budget"));
         }
         Ok(bytes)
     }
     pub fn decode(bytes: &[u8], world: u64) -> io::Result<Self> {
-        if bytes.len() > crate::ipc::MAX_SCENE {
+        if bytes.len() > crate::studio::MAX_SCENE {
             return Err(invalid("Scene tree exceeds protocol budget"));
         }
         let tree: Self = serde_json::from_slice(bytes)?;
@@ -82,11 +82,11 @@ pub enum Action {
     },
     CreateSpatial {
         kind: String,
-        local: xrack_game::scene::SceneTransform,
+        local: crate::scene::SceneTransform,
         parent: Option<u32>,
     },
     SetLocal {
-        local: xrack_game::scene::SceneTransform,
+        local: crate::scene::SceneTransform,
     },
     TranslateSpatial {
         delta: [f64; 3],
@@ -152,7 +152,7 @@ pub enum Tool {
 /// name for every member would quickly exhaust the bounded control header.
 pub(crate) mod selection {
     use super::*;
-    use crate::ipc::objects::Target;
+    use crate::studio::objects::Target;
     #[derive(Serialize, Deserialize)]
     struct Group {
         world: u64,
@@ -169,7 +169,7 @@ pub(crate) mod selection {
             .first()
             .ok_or_else(|| S::Error::custom("Empty selection"))?;
         if !(2..=MAX_SELECTION).contains(&targets.len())
-            || first.component.len() > crate::ipc::objects::MAX_PATH
+            || first.component.len() > crate::studio::objects::MAX_PATH
             || targets.iter().any(|t| {
                 t.world != first.world
                     || t.component != first.component
@@ -191,7 +191,7 @@ pub(crate) mod selection {
     ) -> Result<Vec<Target>, D::Error> {
         let group = Group::deserialize(deserializer)?;
         if !(2..=MAX_SELECTION).contains(&group.objects.len())
-            || group.component.len() > crate::ipc::objects::MAX_PATH
+            || group.component.len() > crate::studio::objects::MAX_PATH
         {
             return Err(serde::de::Error::custom("Invalid remote selection"));
         }

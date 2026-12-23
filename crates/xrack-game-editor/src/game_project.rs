@@ -1,99 +1,15 @@
 //! Data-only game manifests shared by embedded and isolated players.
 //! Only the application chooses the executable, never a project file.
 use crate::ipc::{self as wire, invalid};
-use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeSet,
     fs::{self, File},
-    io::{self, Read, Write},
+    io::{self, Write},
     path::{Path, PathBuf},
 };
 use xrack_game::map::MapFile;
 use xrack_game::map::WorldMap;
 
-const FILE: &str = "game.json";
-const MAX_MANIFEST: usize = 16384;
-
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Manifest {
-    version: u32,
-    game: String,
-    entry: String,
-    levels: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    requires: Vec<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    scene_schema: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    workspace: Option<u32>,
-}
-
-fn read_file(path: &Path, max: usize) -> io::Result<Vec<u8>> {
-    if !fs::symlink_metadata(path)?.is_file() {
-        return Err(invalid("Expected a regular project file"));
-    }
-    let mut bytes = Vec::new();
-    File::open(path)?
-        .take(max as u64 + 1)
-        .read_to_end(&mut bytes)?;
-    if bytes.len() > max {
-        return Err(invalid("Project file is too large"));
-    }
-    Ok(bytes)
-}
-fn valid_id(s: &str) -> bool {
-    (1..=64).contains(&s.len())
-        && s.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
-}
-impl Manifest {
-    fn validate(&self) -> io::Result<()> {
-        if self.version != 1 {
-            return Err(invalid("Unsupported game manifest version"));
-        }
-        if !valid_id(&self.game) {
-            return Err(invalid("Invalid game ID"));
-        }
-        let mut ids = BTreeSet::new();
-        for name in &self.levels {
-            if !valid_id(name) || !ids.insert(name.to_ascii_lowercase()) {
-                return Err(invalid("Invalid or duplicate level ID"));
-            }
-        }
-        if !(1..=64).contains(&ids.len()) || !self.levels.contains(&self.entry) {
-            return Err(invalid("Invalid entry or level count in game.json"));
-        }
-        Ok(())
-    }
-    fn read(root: &Path) -> io::Result<Self> {
-        let data = read_file(&root.join(FILE), MAX_MANIFEST)?;
-        let manifest: Self = serde_json::from_slice(&data)?;
-        manifest.validate()?;
-        Ok(manifest)
-    }
-    fn level(&self, root: &Path, requested: Option<&str>) -> io::Result<(String, PathBuf)> {
-        let id = requested.unwrap_or(&self.entry);
-        if !self.levels.iter().any(|name| name == id) {
-            return Err(invalid("Unknown project level"));
-        }
-        let path = root.join(format!("{id}.tmj"));
-        if !path.symlink_metadata()?.is_file() {
-            return Err(invalid("Expected a regular level file"));
-        }
-        Ok((id.to_owned(), path))
-    }
-    fn write(&self, root: &Path) -> io::Result<()> {
-        self.validate()?;
-        let bytes = serde_json::to_vec_pretty(self)?;
-        if bytes.len() > MAX_MANIFEST {
-            return Err(invalid("Game manifest is too large"));
-        }
-        let mut file = File::create_new(root.join(FILE))?;
-        file.write_all(&bytes)?;
-        file.sync_all()
-    }
-}
+use xrack_game::project::{FILE, MAX_MANIFEST, Manifest, read_file};
 
 pub struct GameProject {
     pub game: &'static str,

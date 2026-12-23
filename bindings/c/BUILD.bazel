@@ -40,6 +40,7 @@ filegroup(
     visibility = [
         "//bindings/cpp:__pkg__",
         "//bindings/sdk:__pkg__",
+        "//crates/xrack-game-editor:__pkg__",
     ],
 )
 

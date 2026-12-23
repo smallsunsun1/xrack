@@ -1,0 +1,84 @@
+use orbit_motion::{Orbit, OrbitModule};
+use xrack::game::GameScreen;
+use xrack::game::{Game, RunningGame};
+
+xrack::include_modules!();
+
+impl GameScreen for OrbitView {
+    fn weak(&self) -> xrack::WeakComponent<Self> {
+        self.as_weak()
+    }
+
+    fn present(&mut self, game: &RunningGame) {
+        let angle = game
+            .app
+            .world
+            .query::<Orbit>()
+            .next()
+            .map_or(0, |(_, o)| o.angle);
+        self.set_angle(angle.into());
+        self.set_frame(game.app.time().tick as i64);
+    }
+
+    fn on_step(&mut self, advance: impl Fn() + 'static) {
+        self.set_playing(true);
+        self.on_advance(advance);
+    }
+}
+
+fn game() -> std::io::Result<Game> {
+    Game::new("@NAME@")?.module::<OrbitModule>()
+}
+
+#[cfg(not(any(target_family = "wasm", target_os = "android", target_os = "ios")))]
+pub fn desktop() -> std::io::Result<()> {
+    let world = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("world");
+    xrack::engine::run_game(game()?, &world, OrbitView::new)
+}
+
+#[cfg(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))]
+fn embedded() -> std::io::Result<OrbitView> {
+    let map = xrack::game::map::WorldMap::from_tiled(include_bytes!("../world/main.tmj"))?;
+    Ok(game()?.start(map)?.bind_screen(OrbitView::new()))
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+xrack::platform::mobile_main!(mobile);
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn mobile(desktop: &xrack::Desktop) -> Result<(), String> {
+    let view = embedded().map_err(|e| e.to_string())?;
+    desktop.open_game(view, xrack::platform::GameGpuBudget::mobile())?;
+    Ok(())
+}
+
+#[cfg(target_arch = "wasm32")]
+mod browser {
+    use wasm_bindgen::prelude::*;
+
+    #[wasm_bindgen]
+    pub struct Player {
+        app: xrack::web::WebApp,
+        view: xrack::WeakComponent<super::OrbitView>,
+    }
+    #[wasm_bindgen]
+    impl Player {
+        pub fn backend(&self) -> String {
+            self.app.backend()
+        }
+        pub fn frame(&self) -> f64 {
+            self.view.upgrade().map_or(0., |ui| ui.get_frame() as f64)
+        }
+    }
+    #[wasm_bindgen]
+    pub async fn start(canvas: web_sys::HtmlCanvasElement) -> Result<Player, JsValue> {
+        let ui = super::embedded().map_err(|e| JsValue::from_str(&e.to_string()))?;
+        let view = ui.as_weak();
+        let options = xrack::web::Options {
+            backend: xrack::web::Backend::WebGpu,
+            fonts: vec![(epaint_default_fonts::HACK_REGULAR.to_vec(), 0)],
+        };
+        let app = xrack::web::mount(canvas, ui, options).await?;
+        Ok(Player { app, view })
+    }
+}

@@ -13,6 +13,8 @@ use std::{
     collections::BTreeMap,
     time::{Duration, Instant},
 };
+mod launch;
+pub use launch::{GameScreen, run_game};
 mod content;
 mod diagnostics;
 mod grid;

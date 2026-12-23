@@ -35,7 +35,7 @@ pub use state_channel::{
     StateTraffic,
 };
 #[cfg(not(target_arch = "wasm32"))]
-pub mod plugin_api;
+pub use xrack_game::studio::plugin_api;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod resources;
 pub mod transfer;

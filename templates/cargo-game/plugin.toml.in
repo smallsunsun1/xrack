@@ -1,0 +1,16 @@
+[package]
+name = "orbit-motion"
+version = "0.1.0"
+edition = "2024"
+description = "A fixed-step rotation component for XRack"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+xrack-game = "=@VERSION@"
+xrack-ecs = "=@VERSION@"
+
+[package.metadata.xrack]
+module = "example.orbit"
+api = 1
+panel = "panel.xr"
+panel-assets = ["catalog.toml", "en-US.ftl", "zh-CN.ftl"]

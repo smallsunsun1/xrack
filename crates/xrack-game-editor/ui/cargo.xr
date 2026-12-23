@@ -1,0 +1,115 @@
+translations "i18n/catalog.toml";
+import { Tool } from "studio/controls.xr";
+
+export struct CargoPackage {
+    key: int, name: string, release: string, detail: string, active: bool, extension: bool
+}
+
+component CargoRow inherits Rectangle {
+    in property <CargoPackage> item;
+    in property <bool> selected;
+    signal choose(value:string);
+                width:311px;height:60px;border-radius:6px;
+                background <- root.selected ? #253e5f : #172536;
+                Rectangle {x:11px;y:14px;width:7px;height:7px;border-radius:4px;background <- root.item.active ? #68dfba : #7890aa;}
+                Text {x:28px;y:8px;width:196px;max-lines:1;overflow:elide;color:#e5effd;font-size:15px;font-weight:650;text <- root.item.name;}
+                Text {x:224px;y:10px;width:72px;horizontal-alignment:right;font-size:12px;color:#b7cce2;text <- root.item.release;}
+                Text {x:28px;y:33px;width:264px;max-lines:1;overflow:elide;color:#98b3d1;font-size:12px;text <- root.item.detail;}
+                select-row := TouchArea { width:100%;height:100%;accessible-name <- root.item.name;clicked=>{root.choose.emit(root.item.name);} }
+}
+
+export component CargoDesk inherits Window {
+    title <- @tr("cargo-title");
+    width: 940px; height: 614px;
+    background:#0e1520;
+    in property <string> project;
+    in property <string> review;
+    in property <string> status;
+    in property <bool> busy;
+    in property <bool> failed;
+    in property <int> feedback;
+    in property <bool> trusted;
+    in property <bool> allow-search: true;
+    in property <[CargoPackage]> entries;
+    in property <string> selected;
+    in property <string> summary;
+    in property <string> version;
+    in property <bool> installed;
+    in property <bool> module;
+    in property <bool> registered;
+    in property <bool> locked;
+    in property <bool> has-panel;
+    in-out property <string> query;
+    in-out property <bool> results;
+    private property <string> pending;
+    private property <bool> enabled-tools <- root.trusted && !root.busy;
+    signal request(verb:string, value:string);
+    function action(verb:string,value:string) {
+        if !root.busy {
+            root.pending = "";
+            root.request.emit(verb,value);
+        }
+    }
+    Rectangle { width:100%;height:78px;background:#141f2e;
+        Rectangle { x:24px; y:22px; width:4px; height:34px; border-radius:2px;background:#6ce3be;}
+        Text { x:43px;y:15px;font-size:21px;font-weight:680;color:#eef5ff;text <- @tr("cargo-title");}
+        Text { x:44px;y:44px;width:576px;max-lines:1;overflow:elide;color:#93abc7;font-size:13px;text <- root.project; }
+        cargo-language := Tool {x <- root.content-width - 288px; y:22px;width:76px; quiet:true;title <- @tr("cargo-language");
+            run=>{root.action("locale",I18n.locale()=="zh-CN"?"en-US":"zh-CN");}}
+        cargo-open := Tool { x <- root.content-width - 204px; y:22px; width:180px; title <- @tr("cargo-open"); accent:true;
+            available <- root.enabled-tools;run=>{root.action("open","");} }
+    }
+    Rectangle { visible <- !root.trusted; x:36px; y:118px; width <- root.content-width - 72px;height:358px;
+        background:#172335;border-radius:12px;
+        Text {x:32px;y:30px;color:#ecf4ff;font-size:22px;font-weight:650;text <- @tr("cargo-trust-title");}
+        Text {x:32px;y:84px;width <- root.content-width - 136px; height:120px;wrap:word-wrap;color:#b9cadd;font-size:16px;text <- @tr("cargo-trust-body");}
+        Text {x:32px;y:174px;width <- root.content-width - 136px; height:60px;wrap:word-wrap;max-lines:3;overflow:elide;color:#8ddcc8;font-size:14px;text <- root.review;}
+        cargo-trust := Tool {x:32px;y:258px;width:224px;accent:true;title <- @tr("cargo-trust"); available <- !root.busy;run=>{root.action("trust","");}}
+    }
+    Rectangle { visible <- root.trusted; x:20px; y:98px; width:336px; height <- root.content-height - 184px; background:#131e2c; border-radius:8px;
+        installed-tab := Tool {x:12px;y:12px;width:147px;title <- @tr("cargo-installed");active <- !root.results;available <- root.enabled-tools;
+            run=>{root.action("refresh","");}}
+        registry-tab := Tool {x:168px;y:12px;width:155px;title <- @tr("cargo-registry");active <- root.results;
+            available <- root.enabled-tools && root.allow-search;run=>{root.action("search",root.query==""?"xrack":root.query);}}
+        cargo-query := LineEdit { x:12px;y:57px;width:224px;height:34px;text <-> root.query;
+            accessible-name <- @tr("cargo-query");placeholder-text <- @tr("cargo-query"); }
+        cargo-search := Tool {x:245px;y:57px;width:78px;title <- @tr("cargo-search");available <- root.enabled-tools && root.allow-search && root.query!="";
+            run=>{root.action("search",root.query);}}
+        ListView { x:6px;y:105px;width:324px;height <- (root.content-height - 184px) - 117px;row-height:64px;row-key-field:"key";background:#131e2c;
+            for entry in root.entries : CargoRow {
+                item <- entry; selected <- root.selected==entry.name;
+                choose(value)=>{root.action("select",value);}
+            }
+        }
+        Text {visible <- !root.busy && Model.count(root.entries)==0; x:18px;y:134px;width:296px;wrap:word-wrap;color:#97adc3;text <- @tr("cargo-none");}
+    }
+    Rectangle {visible <- root.trusted;x:374px;y:98px;width <- root.content-width - 394px;height <- root.content-height - 184px;
+        background:#172333;border-radius:8px;
+        Text {x:22px;y:22px;width <- root.content-width - 568px;max-lines:1;overflow:elide;color:#f0f5ff;font-size:21px;font-weight:650;
+            text <- root.selected=="" ? @tr("cargo-project") : root.selected;}
+        Text {x <- root.content-width - 534px;y:25px;width:118px;horizontal-alignment:right;font-size:14px;color:#a3bcd6;text <- root.version;}
+        Text {x:22px;y:64px;width <- root.content-width - 438px;height:62px;wrap:word-wrap;max-lines:3;overflow:elide;color:#afc3da;font-size:14px;text <- root.summary;}
+        Text {visible <- root.selected!="";x:22px;y:132px;color <- root.registered ? #69d9b6 : #a3b9d5;font-size:13px;
+            text <- root.results ? @tr("cargo-listed") : root.registered ? @tr("cargo-active") : @tr("cargo-inactive");}
+        cargo-panel := DynamicContainer { visible <- root.has-panel; x:22px;y:166px;width <- root.content-width - 438px; height:136px;}
+        Text {visible <- !root.has-panel;x:22px;y:175px;width <- root.content-width - 438px;height:130px;wrap:word-wrap;font-size:14px;color:#9eb4ce;
+            text <- root.locked ? @tr("cargo-locked") : root.module || root.results ? @tr("cargo-activate-hint") : "";}
+        Rectangle {x:18px;y <- (root.content-height - 184px) - 98px; width <- root.content-width - 430px;height:1px;background:#32445c;}
+        Text {visible <- root.pending!="";x:22px;y <- (root.content-height - 184px) - 88px;font-size:13px;color:#ffce87;
+            text <- root.pending=="remove" ? @tr("cargo-confirm-remove",name:root.selected) : @tr("cargo-confirm",name:root.selected);}
+        cargo-check := Tool {x:22px;y <- (root.content-height - 184px) - 52px;title <- @tr("cargo-check");available <- root.enabled-tools;run=>{root.action("check","");}}
+        cargo-add := Tool {visible <- root.results && root.pending==""; x:132px;y <- (root.content-height - 184px) - 52px;title <- @tr("cargo-add");available <- root.enabled-tools && !root.locked && root.selected!="";run=>{root.pending="add";}}
+        cargo-update := Tool {visible <- root.installed && root.pending=="";x:132px;y <- (root.content-height - 184px) - 52px;title <- @tr("cargo-update");available <- root.enabled-tools && !root.locked;run=>{root.pending="update";}}
+        cargo-remove := Tool {visible <- root.installed && root.pending=="";x:243px;y <- (root.content-height - 184px) - 52px;title <- @tr("cargo-remove");danger:true;available <- root.enabled-tools && !root.locked;run=>{root.pending="remove";}}
+        cargo-apply := Tool {visible <- root.pending!="";x:132px;y <- (root.content-height - 184px) - 52px;title <- @tr("cargo-apply");accent:true;available <- root.enabled-tools;
+            run=>{root.action(root.pending,root.selected);}}
+        cargo-cancel := Tool {visible <- root.pending!="";x:243px;y <- (root.content-height - 184px) - 52px;title <- @tr("cargo-cancel");run=>{root.pending="";}}
+    }
+    Rectangle {x:20px;y <- root.content-height - 70px;width <- root.content-width - 40px;height:54px;background:#111e2b;border-radius:5px;
+        Text { x:14px;y:7px;width <- root.content-width - 68px;height:40px;max-lines:2;wrap:word-wrap;overflow:elide;
+            color <- root.failed ? #ffaf99 : #9bb6ce;font-size:13px;
+            text <- root.busy ? @tr("cargo-working") : root.status!="" ? root.status : root.feedback==1 ? @tr("cargo-opened") : root.feedback==2 ? @tr("cargo-checked") : root.trusted ? @tr("cargo-ready") : @tr("cargo-untrusted"); }
+    }
+    callback poll();
+    tasks := Timer { interval:125; running <- root.busy || root.has-panel; repeat:true; triggered=>{root.poll();} }
+}

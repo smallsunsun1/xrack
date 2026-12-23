@@ -1634,3 +1634,65 @@ fn component_validation_does_not_read_back_properties_or_swallow_custom_errors()
     );
     Ok(())
 }
+
+#[test]
+fn migration_is_explicit_pure_and_scoped_to_older_versions() -> Result<(), EditError> {
+    #[derive(Clone, Default, Component, Reflect)]
+    struct Health {
+        #[inspect(max = 100)]
+        hp: u32,
+    }
+    let mut registry = Registry::default();
+    registry.register_migrating::<Health>("Health", 3, |version, fields| {
+        if version != 1 {
+            return Err(EditError::InvalidVersion);
+        }
+        assert!(!fields.contains_key("$version"));
+        Ok(Fields::from([(
+            "hp".to_owned(),
+            fields.get("health").ok_or(EditError::UnknownField)?.clone(),
+        )]))
+    })?;
+    let fields = Fields::from([("health".into(), "81".into())]);
+    let next = registry.inspect_fields("Health", Some(&fields), None)?;
+    assert_eq!(next.stored["hp"], "81");
+    assert_eq!(next.stored["$version"], "3");
+    assert_eq!(fields.len(), 1);
+    assert_eq!(fields["health"], "81");
+    let mut w = World::new();
+    let id = w.spawn((Health { hp: 8 },));
+    for (tag, expected) in [
+        ("0", EditError::InvalidVersion),
+        ("2", EditError::InvalidVersion),
+        ("4", EditError::FutureVersion),
+    ] {
+        let mut invalid = fields.clone();
+        invalid.insert("$version".into(), tag.into());
+        assert_eq!(
+            registry.apply(
+                &mut w,
+                id,
+                &ComponentData::from([("Health".into(), invalid)])
+            ),
+            Err(expected)
+        );
+        assert_eq!(w.get::<Health>(id).unwrap().hp, 8);
+    }
+    let invalid = Fields::from([("health".into(), "101".into())]);
+    assert_eq!(
+        registry.apply(
+            &mut w,
+            id,
+            &ComponentData::from([("Health".into(), invalid)])
+        ),
+        Err(EditError::InvalidValue)
+    );
+    assert_eq!(w.get::<Health>(id).unwrap().hp, 8);
+    registry.apply(
+        &mut w,
+        id,
+        &ComponentData::from([("Health".into(), fields)]),
+    )?;
+    assert_eq!(w.get::<Health>(id).unwrap().hp, 81);
+    Ok(())
+}

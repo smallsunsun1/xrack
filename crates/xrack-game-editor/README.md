@@ -1,5 +1,7 @@
 # XRack game editor
 
+[Open an independent Cargo game](../../docs/cargo-game.md) to manage Rust dependencies and inspect the running ECS.
+
 XRack exposes two game packages. [xrack-game](../xrack-game/) owns world
 data, the ECS application, native module declarations and scene reconciliation.
 This package supplies the authored runtime, [IPC](IPC.md) and the optional
@@ -568,7 +570,7 @@ bin="$(bazel info bazel-bin)"
 
 Select a spatial root, open **File → Extensions**, preview the command and
 apply it. The example lifts the selection by 1.25 scene units. Undo reverts
-the transaction. The [SDK](src/plugin_api.rs) depends on Serde and JSON.
+the transaction. The [SDK](../xrack-game/src/studio/plugin_api.rs) depends on Serde and JSON.
 Each command launches a new process so rebuilding the executable does not
 require rebuilding Studio. A versioned JSON request contains up to 256
 selected objects. Version 4 supplies world positions, optional local transforms,

@@ -1,5 +1,7 @@
 # Studio player protocol
 
+[Cargo players](../../docs/cargo-game.md) use the same protocol through the optional `xrack-game/studio` feature. The `checkpoint-handoff-v1` capability adds `DescribeModules`, `Checkpoint` and `ResumeCheckpoint`. Resume applies only to a fresh matching world and invalidates its old handles. A failed transfer leaves the previous game running.
+
 The Studio executable can run a trusted, independently built player. The
 player owns the game schema, simulation, input semantics and renderer. The
 editor owns the window, draft lifetime, transport and generic controls. Rust
@@ -140,8 +142,8 @@ the inspector or the last applied delta. Preserve 64-bit integers exactly.
 
 ### Adding a game host
 
-Use [xrack_game_editor::ipc](src/ipc/mod.rs) for framing and [objects](src/ipc/objects.rs) for
-wire types. The player controls access through the [reflection adapter](src/ipc/reflect/mod.rs).
+Use [xrack_game::studio](../xrack-game/src/studio/mod.rs) for framing and [objects](../xrack-game/src/studio/objects.rs) for
+wire types. The player controls access through the [reflection adapter](../xrack-game/src/studio/reflect/mod.rs).
 Build an explicit `xrack_ecs::Registry` for the remote session. Register
 the components, methods and projected ECS events that may be exposed.
 Use `#[inspect(read_only)]` or `#[inspect(skip)]` for sensitive fields.
@@ -173,9 +175,9 @@ editor has no dependency on Ironwood's component definitions.
 
 ## Scene authoring
 
-The [scene wire types](src/ipc/scene.rs) describe a tree, placement operations,
+The [scene wire types](../xrack-game/src/studio/scene.rs) describe a tree, placement operations,
 viewport tools and a live history cursor. The editor still treats the
-scene document as opaque bytes. The [WorldMap adapter](src/ipc/author.rs) lives
+scene document as opaque bytes. The [WorldMap adapter](../xrack-game/src/studio/author.rs) lives
 on the player side. It uses the same parent graph, integer transforms,
 prefab operations and placement validation as the embedded editor.
 
@@ -225,7 +227,7 @@ unchanged operation preserves both history branches. One selection holds
 up to 256 nodes. The wire encodes the world, registered component name and
 version once per selection, followed by the ordered object IDs. The initial tree is limited to 8,192 rows and 2 MiB. The
 32 KiB request header limit also applies to target lists. Hosts with larger
-worlds should filter their exported set. The [reflection adapter](src/ipc/reflect/group.rs)
+worlds should filter their exported set. The [reflection adapter](../xrack-game/src/studio/reflect/group.rs)
 keeps individual page snapshots to detect stale edits even when two values
 already differ.
 

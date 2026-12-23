@@ -1,5 +1,7 @@
 # Rust game simulation with XRack
 
+For an external game, [register a game module](cargo-game.md#register-a-game-module) to share its schema, systems and persistent resources with Studio.
+
 [Ironwood](../examples/ironwood/README.md) runs at 20 ticks per second. Its match owns a [World](../crates/xrack-ecs/src/lib.rs). The UI receives visible transforms, animation clips and HUD values. The ordinary UI and interpreter targets keep their original dependency graphs.
 
 | Use case | Cargo in this checkout | Bazel |

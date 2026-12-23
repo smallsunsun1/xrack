@@ -1,5 +1,7 @@
 # From a Studio scene to a playable build
 
+For a project with its own Rust binary, follow the [Cargo game workflow](cargo-game.md).
+
 Use this guide with the existing Field Kit. It has a project-owned HUD, a top-down board, an arena and a platform scene. [Game sessions](game-sessions.md) describes controls, player seats and checkpoints. All the examples here use Studio's native scene format, Rust ECS components and ordinary XRack source.
 
 ```sh
@@ -322,7 +324,7 @@ tool="$(bazel info bazel-bin)/examples/game-editor/lift_plugin"
 "$studio" import-model --project "$game" --extension "$tool" --key part.glb --source "$binary_stl"
 ```
 
-[Mesh workshop](../examples/game-editor/lift_plugin.rs) adds a binary STL importer and a **Bearing** slider, checks exports and keeps the existing selection command. The [SDK](../crates/xrack-game-editor/src/plugin_api.rs) defines the typed process protocol. Only a launcher-supplied executable can register these capabilities. It has the permissions of the current user. Import and export checks stage their results. Inspector edits and selection commands use ordinary undo history. Cancel a running asset conversion before saving. Use `--editor-plugin` for a selection-only process.
+[Mesh workshop](../examples/game-editor/lift_plugin.rs) adds a binary STL importer and a **Bearing** slider, checks exports and keeps the existing selection command. The [SDK](../crates/xrack-game/src/studio/plugin_api.rs) defines the typed process protocol. Only a launcher-supplied executable can register these capabilities. It has the permissions of the current user. Import and export checks stage their results. Inspector edits and selection commands use ordinary undo history. Cancel a running asset conversion before saving. Use `--editor-plugin` for a selection-only process.
 
 Select an actor with **Appearance**, open **Details** and search for **Bearing** in the 3D viewport. The guide follows the selected scalar. Closing the window hides it immediately. Extensions can request heading, radius or height guides. They are non-pickable and absent from the standalone player. Studio draws them locally without calling an external process for every frame.
 

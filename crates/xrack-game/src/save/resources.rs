@@ -121,6 +121,11 @@ impl ResourceSchema {
     pub fn declarations(&self) -> impl Iterator<Item = (&str, u32)> {
         self.entries.iter().map(|(k, v)| (k.as_str(), v.version))
     }
+    pub fn migrations(&self) -> impl Iterator<Item = &str> {
+        self.entries
+            .iter()
+            .filter_map(|(key, entry)| entry.migrate.map(|_| key.as_str()))
+    }
     pub fn contains<T: Resource>(&self) -> bool {
         self.entries.values().any(|r| r.ty == TypeId::of::<T>())
     }

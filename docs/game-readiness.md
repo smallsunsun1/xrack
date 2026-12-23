@@ -69,7 +69,7 @@ To replay actual host inputs, add `--trial-input orders.json` alongside `--verif
 ]
 ```
 
-The input file holds at most 1 MiB and 14,400 batches totaling exactly `--ticks` (1 to 7,200). Each batch accepts 0 to 120 steps and up to 96 [IPC input events](../crates/xrack-game-editor/src/ipc/mod.rs). A zero-step batch requires input. This preserves commands made while paused. All installed levels use the same input file. Studio compares the observed state and image at each batch boundary, reports the first mismatching boundary and withholds the export on failure.
+The input file holds at most 1 MiB and 14,400 batches totaling exactly `--ticks` (1 to 7,200). Each batch accepts 0 to 120 steps and up to 96 [IPC input events](../crates/xrack-game/src/studio/mod.rs). A zero-step batch requires input. This preserves commands made while paused. All installed levels use the same input file. Studio compares the observed state and image at each batch boundary, reports the first mismatching boundary and withholds the export on failure.
 
 To record the first isolated trial, run the following command, give orders, then stop the trial or close the window normally. The terminal reports the recorded tick count. Use that value as `--ticks` in the preflight command. Capture includes only acknowledged steps. Seeking, reconfiguring or disconnecting invalidates the current recording. Existing files are never overwritten. The file contains input events, including keys and pointer positions, so review it before sharing it.
 
