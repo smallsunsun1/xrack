@@ -9,13 +9,13 @@
 #include <QQmlEngine>
 #include <QQuickItem>
 #include <QQuickWindow>
-#include <QTimer>
 #include <QThread>
+#include <QTimer>
 #import <QuartzCore/CAMetalLayer.h>
-#import <objc/runtime.h>
-#include <atomic>
 #include <array>
+#include <atomic>
 #include <iostream>
+#import <objc/runtime.h>
 
 namespace {
 struct Sample {
@@ -38,22 +38,24 @@ id<CAMetalDrawable> observe(CAMetalLayer *layer, SEL sel) {
 // acquisitions only in this single-window benchmark process, never in XRack.
 class AcquisitionProbe {
     Method method = class_getInstanceMethod([CAMetalLayer class], @selector(nextDrawable));
-public:
+
+  public:
     AcquisitionProbe() {
         original = reinterpret_cast<Acquire>(method_getImplementation(method));
         method_setImplementation(method, reinterpret_cast<IMP>(&observe));
     }
     ~AcquisitionProbe() { method_setImplementation(method, reinterpret_cast<IMP>(original)); }
 };
-}
+} // namespace
 
 extern "C" void startLocalClicks();
 
 class ScrollWindow final : public QQuickWindow {
-public:
+  public:
     std::function<void()> advance;
     void mouseReleaseEvent(QMouseEvent *event) override {
-        if (advance) advance();
+        if (advance)
+            advance();
         QQuickWindow::mouseReleaseEvent(event);
     }
 };
@@ -74,7 +76,8 @@ ListView {
         color: index % 2 === 0 ? "#263750" : "#304565"
         Text { x: 8; y: 2; color: "white"; font.pixelSize: 14; text: "History " + parent.index }
     }
-})", QUrl());
+})",
+                      QUrl());
     std::unique_ptr<QObject> root(component.create());
     if (!root) {
         std::cerr << component.errorString().toStdString();
@@ -92,7 +95,8 @@ ListView {
     std::atomic<bool> threaded{false};
     std::atomic<int> width{0}, height{0};
     auto advance = [&] {
-        if (update == target) return;
+        if (update == target)
+            return;
         frames[update].update = CACurrentMediaTime();
         root->setProperty("contentY", 24 * (update + int(input)));
         ++update;
@@ -103,31 +107,48 @@ ListView {
     } else {
         QObject::connect(&window, &QQuickWindow::afterAnimating, &window, advance);
     }
-    QObject::connect(&window, &QQuickWindow::beforeSynchronizing, &window, [&] {
-        // The GUI thread is blocked at the Qt scene graph synchronization point.
-        frame = update - 1;
-        if (frame>=0 && frames[frame].swapped!=0) frame=-1;
-        threaded = QThread::currentThread() != app.thread();
-    }, Qt::DirectConnection);
-    QObject::connect(&window, &QQuickWindow::afterRendering, &window, [&] {
-        if (frame < 0 || !drawable) return;
-        const int index = frame;
-        width = int(drawable.texture.width);
-        height = int(drawable.texture.height);
-        [drawable addPresentedHandler:^(id<MTLDrawable> d) {
-            frames[index].displayed = d.presentedTime;
-        }];
-        drawable = nil;
-    }, Qt::DirectConnection);
-    QObject::connect(&window, &QQuickWindow::frameSwapped, &window, [&] {
-        if (frame < 0) return;
-        frames[frame].swapped = CACurrentMediaTime();
-        ++swaps;
-    }, Qt::DirectConnection);
-    QObject::connect(&window, &QQuickWindow::frameSwapped, &window, [&] {
-        if (update == target) QTimer::singleShot(120, &app, &QCoreApplication::quit);
-        else if (!input) window.update();
-    }, Qt::QueuedConnection);
+    QObject::connect(
+        &window, &QQuickWindow::beforeSynchronizing, &window,
+        [&] {
+            // The GUI thread is blocked at the Qt scene graph synchronization point.
+            frame = update - 1;
+            if (frame >= 0 && frames[frame].swapped != 0)
+                frame = -1;
+            threaded = QThread::currentThread() != app.thread();
+        },
+        Qt::DirectConnection);
+    QObject::connect(
+        &window, &QQuickWindow::afterRendering, &window,
+        [&] {
+            if (frame < 0 || !drawable)
+                return;
+            const int index = frame;
+            width = int(drawable.texture.width);
+            height = int(drawable.texture.height);
+            [drawable addPresentedHandler:^(id<MTLDrawable> d) {
+              frames[index].displayed = d.presentedTime;
+            }];
+            drawable = nil;
+        },
+        Qt::DirectConnection);
+    QObject::connect(
+        &window, &QQuickWindow::frameSwapped, &window,
+        [&] {
+            if (frame < 0)
+                return;
+            frames[frame].swapped = CACurrentMediaTime();
+            ++swaps;
+        },
+        Qt::DirectConnection);
+    QObject::connect(
+        &window, &QQuickWindow::frameSwapped, &window,
+        [&] {
+            if (update == target)
+                QTimer::singleShot(120, &app, &QCoreApplication::quit);
+            else if (!input)
+                window.update();
+        },
+        Qt::QueuedConnection);
     QTimer::singleShot(15000, &app, &QCoreApplication::quit);
     window.show();
     window.requestActivate();
@@ -138,8 +159,9 @@ ListView {
         const auto &f = frames[i];
         samples.append(QJsonArray{f.update, f.swapped, f.displayed.load()});
     }
-    QJsonObject report{{"qt", qVersion()}, {"width", width.load()}, {"height", height.load()},
-                       {"swaps", swaps.load()}, {"threaded", threaded.load()}, {"frames", samples}};
+    QJsonObject report{
+        {"qt", qVersion()},      {"width", width.load()},       {"height", height.load()},
+        {"swaps", swaps.load()}, {"threaded", threaded.load()}, {"frames", samples}};
     std::cout << QJsonDocument(report).toJson(QJsonDocument::Compact).constData() << '\n';
     return 0;
 }

@@ -35,7 +35,23 @@ impl PipelineActivity {
             cell.set(s);
         });
     }
-    /// Cumulative totals for this calling thread.
+    /// Only a synchronous flush transfers its deltas back to the waiting
+    /// caller. An asynchronous window accounts them in the frame receipt.
+    #[cfg(not(target_family = "wasm"))]
+    pub(super) fn account_flush(self) {
+        ACTIVITY.with(|cell| {
+            let mut total = cell.get();
+            total.requests = total.requests.saturating_add(self.requests);
+            total.creations = total.creations.saturating_add(self.creations);
+            total.creation_ns = total.creation_ns.saturating_add(self.creation_ns);
+            total.request_ns = total.request_ns.saturating_add(self.request_ns);
+            total.ui_group_hits = total.ui_group_hits.saturating_add(self.ui_group_hits);
+            total.ui_group_builds = total.ui_group_builds.saturating_add(self.ui_group_builds);
+            cell.set(total);
+        });
+    }
+
+    /// Cumulative totals for this calling thread and its synchronous flushes.
     pub fn current() -> Self {
         ACTIVITY.with(std::cell::Cell::get)
     }

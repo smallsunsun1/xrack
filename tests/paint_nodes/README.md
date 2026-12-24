@@ -67,11 +67,14 @@ Direct offscreen draws default to inline encoding. The GPU test also compares th
 against the general painter on whole and fractional scroll steps, checks the
 window row cache, and verifies that stable text reuses immutable GPU storage.
 The vertex counter includes atlas masks and textured quads that share the
-painter's glyph pipeline. It counts whole streams whose bytes match exactly.
-Moving text can reuse its shaped run while still requiring a new GPU upload.
-The scrolling benchmark uses the headless driver's deterministic layout.
-The window cache test separately calls `Renderer::prepare_scene` and counts
-the overlapping row snapshots, including when scrolling backwards.
+painter's glyph pipeline. It covers identical streams and contiguous atlas
+runs verified vertex by vertex after a device-pixel translation. A changed
+glyph, UV or subpixel placement misses that run. The headless driver and
+window share the row layout cache. The headless driver keeps deterministic
+font metrics. Read `update` for scroll dispatch through refreshed layout,
+`rows` for new and reused placements, and `translated_rows` for retained
+paint records. The moving-row test compares generated and interpreted pixels
+to fresh, unbatched frames including fractional and backwards steps.
 
 ## Native window timing
 
@@ -154,3 +157,35 @@ python3 tests/paint_nodes/pipeline.py --baseline "$out/old-window" --check-defau
 python3 tests/paint_nodes/compare.py --baseline "$out/old-offscreen" --candidate bazel-bin/tests/window_damage_test --rounds 40 --output "$out/inline.json"
 python3 tests/paint_nodes/compare.py --baseline "$out/old-offscreen" --candidate bazel-bin/tests/window_damage_test --baseline-threaded --threaded --rounds 40 --output "$out/threaded.json"
 ```
+
+## Native Qt Quick comparison on macOS
+
+Build the Qt tools as above and both XRack targets in the same configuration.
+Run on an idle Mac with the windows visible on a single display. The optional
+baseline must be the previous optimized window_damage_test executable.
+
+```sh
+CARGO_BAZEL_ISOLATED=false bazel build --config=fast-ui //tests:paint_window //tests:window_damage_test
+python3 tests/paint_nodes/qt_compare.py --qt-dir "$out/qt" \
+    --baseline "$out/baseline" --output "$out/comparison" --pairs 4 --rounds 12
+```
+
+Set `--pairs 0` for offscreen only, `--rounds 0` for native only. Use
+`--qt-lib` if the Qt installation needs an additional library search path.
+`--worker` affects only synchronous offscreen encoding. The native probes
+use the default XRack desktop renderer and Qt's threaded render loop.
+
+* Both windows scroll 1,000 text rows in a 512 × 288 logical viewport. The
+  runner rejects different drawable sizes. The animation report uses frames
+  25–145. It matches XRack's presentation scheduling and Qt's frameSwapped to
+  Metal presentedTime. It never substitutes a scheduled swap for a receipt.
+* The Qt probe observes nextDrawable only inside the test process to attach
+  presentation feedback. No Qt library or system files are changed.
+* The click test uses identical local AppKit events every 60 ms. Each release
+  scrolls one row. It records dispatch to actual display for clicks 9–64,
+  excluding hardware input time. The host event boundaries differ slightly.
+  Both reports include missing samples. Missing feedback over 10% fails.
+* Offscreen runs alternate engine order, compare raw pixels with the prior
+  XRack executable, and compare non-text pixels with Qt. Text rendering can
+  differ between font engines. Each metric is the median of per-run percentiles.
+  Inspect the raw JSON for outliers and receipt counts.

@@ -1774,6 +1774,7 @@ pub(crate) fn cacheable(node: &Node) -> bool {
         && matches!(
             node.kind,
             ItemKind::ListRow
+                | ItemKind::Empty
                 | ItemKind::TableCell
                 | ItemKind::Row
                 | ItemKind::Column
@@ -1855,21 +1856,24 @@ fn on_translation_grid(value: f32) -> bool {
 }
 
 pub(crate) fn prepare_local_translation(layout: &mut LayoutNode) {
-    fn inside(rect: Rect, bounds: Rect) -> bool {
+    fn exact(rect: Rect) -> bool {
         [rect.x, rect.y, rect.width, rect.height]
             .into_iter()
             .all(on_translation_grid)
             && rect.width >= 0.0
             && rect.height >= 0.0
-            && rect.intersect(bounds) == rect
     }
 
     fn eligible(node: &LayoutNode, root: Rect) -> bool {
         node.ancestor_shapes.is_none()
             && node.space.is_none()
             && node.child_clip_shape().is_none()
-            && inside(node.bounds, root)
-            && inside(node.clip, root)
+            // Text may request the full row width plus an inset. Its
+            // effective clip, rather than its intrinsic width, must fit.
+            && exact(node.bounds)
+            && (node.bounds.intersect(root) == node.bounds || !node.allows_overflow())
+            && exact(node.clip)
+            && node.clip.intersect(root) == node.clip
             && node.children.iter().all(|child| eligible(child, root))
     }
 

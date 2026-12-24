@@ -8,7 +8,8 @@ pub use xrack_layout::{
 };
 use xrack_layout::{
     ChoiceKey, EditSource, FocusObservers, Interaction, LayoutNode, MenuKey, MenuPanel,
-    MenuShortcut, PreparedFrame, ScrollBarUpdate, WindowSession, RowLayoutCache, prepare_scene_with_row_cache,
+    MenuShortcut, PreparedFrame, RowLayoutCache, ScrollBarUpdate, WindowSession,
+    prepare_scene_with_row_cache,
 };
 use xrack_runtime::ItemKind;
 pub use xrack_runtime::{ApplicationState, RowKey, WindowGeometry};
@@ -109,7 +110,9 @@ impl<C: Component, T: TextMeasurer> UiDriver<C, T> {
             &input,
             text.typography_revision(),
             |scene, viewport, _| {
-                prepare_scene_with_row_cache(&component, scene, viewport, &mut text, &input, &mut rows)
+                prepare_scene_with_row_cache(
+                    &component, scene, viewport, &mut text, &input, &mut rows,
+                )
             },
         );
         input.reconcile_frame(&frame, None);
@@ -182,9 +185,26 @@ impl<C: Component, T: TextMeasurer> UiDriver<C, T> {
             &self.input,
             self.text.typography_revision(),
             |scene, viewport, previous| {
+                if self.text.typography_revision().is_none() {
+                    // A custom measurer without an identity can change its metrics
+                    // at any time. Never reuse placements across that boundary.
+                    self.rows = RowLayoutCache::default();
+                    return xrack_layout::prepare_scene_with_input(
+                        &self.component,
+                        scene,
+                        viewport,
+                        &mut self.text,
+                        &self.input,
+                    );
+                }
                 self.rows.use_recycled_layout(previous);
                 let frame = prepare_scene_with_row_cache(
-                    &self.component, scene, viewport, &mut self.text, &self.input, &mut self.rows,
+                    &self.component,
+                    scene,
+                    viewport,
+                    &mut self.text,
+                    &self.input,
+                    &mut self.rows,
                 );
                 self.rows.use_recycled_layout(None);
                 frame

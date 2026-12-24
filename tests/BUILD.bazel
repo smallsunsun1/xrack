@@ -244,7 +244,8 @@ rust_binary(
     deps = [
         ":window_damage_ui",
         "//crates/xrack-platform-winit:xrack_platform_winit",
-    ] + select({
+    ],
+    link_deps = select({
         "@platforms//os:macos": [":paint_input"],
         "//conditions:default": [],
     }),

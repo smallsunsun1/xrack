@@ -2,7 +2,7 @@
 //! painter data and owned GPU handles cross the synchronization boundary.
 //! Pipeline caches, stencils, render passes and encoders stay on their owner.
 use super::{Image, ImageStore, PendingCopy, WGPURenderOutput, WGPURenderer};
-use crate::renderer::{Command, Vertex, timing};
+use crate::renderer::{Command, Vertex, programs::PipelineActivity, timing};
 use std::{
     collections::HashMap,
     rc::Rc,
@@ -32,7 +32,7 @@ struct Queue {
     jobs: Option<mpsc::SyncSender<Job>>,
     handle: Option<thread::JoinHandle<()>>,
     next: std::cell::Cell<u64>,
-    replies: mpsc::Receiver<Reply>,
+    replies: mpsc::Receiver<(Reply, PipelineActivity)>,
 }
 
 impl Drop for Queue {
@@ -191,7 +191,10 @@ impl Worker {
                     match job {
                         Job::Window(run) => run(&mut backend),
                         Job::Immediate(packet) => {
-                            if reply.send(backend.render(*packet)).is_err() {
+                            let before = PipelineActivity::current();
+                            let encoded = backend.render(*packet);
+                            let activity = PipelineActivity::current().since(before);
+                            if reply.send((encoded, activity)).is_err() {
                                 break;
                             }
                         }
@@ -260,7 +263,10 @@ impl Worker {
         // reply channel and wait only when a caller needs a command buffer.
         self.send(Job::Immediate(Box::new(packet)));
         match self.queue.replies.recv() {
-            Ok(reply) => reply,
+            Ok((reply, activity)) => {
+                activity.account_flush();
+                reply
+            }
             Err(_) => panic!("XRack frame encoding failed"),
         }
     }

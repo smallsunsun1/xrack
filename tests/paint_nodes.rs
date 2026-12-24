@@ -199,6 +199,116 @@ fn adjacent_fills_join_the_parent_batch_and_preserve_pixels() -> TestResult {
 }
 
 #[test]
+fn translated_rows_reuse_moving_geometry_and_match_fresh_layout() -> TestResult {
+    let compiled =
+        xrack_compiler::compile(include_str!("window_damage.xr"), "tests/window_damage.xr")?;
+    let interpreted = xrack_interpreter::load_mlir(&compiled.mlir)?.create("PaintListBench")?;
+    interpreted.set("labels", true.into())?;
+    let mut generated = window_damage_ui::PaintListBench::new();
+    generated.set_labels(true);
+    let gpu = device()?;
+    let size = Size::new(512., 288.);
+    let mut aot = UiDriver::headless(generated, size);
+    let mut dynamic = UiDriver::headless(interpreted, size);
+    let mut cached = Renderer::with_device(gpu.clone())?;
+    let mut live = Renderer::with_device(gpu.clone())?;
+    let input = Interaction::default();
+    cached.set_render_thread(true)?;
+    live.set_render_thread(false)?;
+    for delta in [0., 24., 24., -24., 7.5, 16.5, 48., -24.] {
+        if delta != 0. {
+            let offset = Point { x: 0., y: delta };
+            assert!(aot.scroll("records", offset));
+            assert!(dynamic.scroll("records", offset));
+        }
+        let (fresh, layout) = xrack_layout::prepare_scene_with_input(
+            aot.component(),
+            aot.component().render_shared(),
+            size,
+            &mut xrack_testing::FixedText,
+            aot.input(),
+        );
+        assert_eq!(&layout, aot.layout());
+        // A fresh renderer has no earlier vertex page to hit.
+        let mut reference = Renderer::with_device(gpu.clone())?;
+        reference.set_render_thread(false)?;
+        reference.set_display_batching_enabled(false);
+        let expected = reference.snapshot_prepared(&fresh, layout, 512, 288, 1., &input)?;
+        let actual =
+            cached.snapshot_prepared(aot.scene(), aot.layout().clone(), 512, 288, 1., &input)?;
+        let interpreted = live.snapshot_prepared(
+            dynamic.scene(),
+            dynamic.layout().clone(),
+            512,
+            288,
+            1.,
+            &input,
+        )?;
+        assert!(actual.rgba == expected.rgba, "AOT mismatch after {delta}");
+        assert!(
+            interpreted.rgba == expected.rgba,
+            "interpreter mismatch after {delta}"
+        );
+        if delta == 24. {
+            assert!(aot.row_layout_stats().reused >= 11);
+            assert!(cached.display_batch_stats().translated_rows >= 11);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn long_atlas_runs_translate_without_reuploading_every_row() -> TestResult {
+    let gpu = device()?;
+    let mut component = window_damage_ui::PaintListBench::new();
+    component.set_labels(true);
+    // A list narrower than its window retains separate per-row scissors.
+    let mut ui = UiDriver::headless(component, Size::new(640., 288.));
+    let mut renderer = Renderer::with_device(gpu.clone())?;
+    renderer.set_render_thread(true)?;
+
+    let input = Interaction::default();
+    // The first draw can use fallback glyphs while the atlas is being
+    // prepared. Verify both cold frames, then require savings on every move.
+    for step in [0., 0., 24., 24., -24., 48.] {
+        if step != 0. {
+            assert!(ui.scroll("records", Point { x: 0., y: step }));
+        }
+        let mut scene = ui.scene().clone();
+        for row in &mut scene.children[0].children {
+            let label = &mut row.children[0].children[0];
+            let caption = format!(
+                "Long caption for {} in a scrolling row",
+                label.text("text").unwrap_or_default()
+            );
+            label.properties.insert("text", caption.into());
+        }
+        let mut reference = Renderer::with_device(gpu.clone())?;
+        reference.set_render_thread(false)?;
+        reference.set_display_batching_enabled(false);
+        let draw = |r: &mut Renderer| {
+            r.snapshot_prepared(&scene, ui.layout().clone(), 640, 288, 1., &input)
+        };
+        let before = renderer.retained_text_vertices();
+        let actual = draw(&mut renderer)?;
+        let expected = draw(&mut reference)?;
+        assert!(
+            actual.rgba == expected.rgba,
+            "moving glyphs diverged at {step}"
+        );
+        if step != 0. {
+            assert!(
+                renderer.retained_text_vertices().1 > before.1 + 16384,
+                "step {step}, before {before:?}, after {:?}, batches {:?}",
+                renderer.retained_text_vertices(),
+                renderer.display_batch_stats()
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn threaded_list_matches_inline_pixels_and_retains_glyphs() -> TestResult {
     let gpu = device()?;
     let mut renderer = Renderer::with_device(gpu.clone())?;
@@ -209,8 +319,8 @@ fn threaded_list_matches_inline_pixels_and_retains_glyphs() -> TestResult {
     let mut component = window_damage_ui::PaintListBench::new();
     component.set_labels(true);
     let mut ui = UiDriver::headless(component, Size::new(512., 288.));
-    // The headless driver supplies scroll input. Exercise the renderer's
-    // actual window row cache, which the deterministic layout driver omits.
+    // Also exercise the native text metrics and row cache independently
+    // of the headless driver's deterministic measurements.
     let mut previous: Option<Rc<Node>> = None;
 
     for step in [0, 24, 24, 7, 17, -24, 0, 0, 0, 0, 0, 0, 0, 0, 0] {
@@ -539,13 +649,8 @@ fn benchmark_nodes() -> TestResult {
                 if step != 0 {
                     assert!(ui.scroll("records", Point { x: 0., y: 24. }));
                 }
-                if step > 24 { updates.push(start.elapsed().as_secs_f64() * 1000.); }
-                if step==3 && std::env::var_os("XRACK_ROWS").is_some(){
-                    fn report(n:&Node,l:&xrack_layout::LayoutNode){
-                        eprintln!("NODE {:?} {:?} clip {:?} islocal={} shared={} {:?}",n.kind,l.bounds,l.clip,l.matches_local_translation(l),!n.owns_storage(),n.row_key);
-                        for (n,l) in n.children.iter().zip(&l.children){report(n,l)}
-                    }
-                    report(&ui.scene().children[0].children[1], &ui.layout().children[0].children[1]);
+                if step > 24 {
+                    updates.push(start.elapsed().as_secs_f64() * 1000.);
                 }
                 // The Qt reference moves contentY without a hovering pointer.
                 renderer.draw_with_layout(ui.scene(), ui.layout(), &target, 1., &input)?;
@@ -596,7 +701,8 @@ fn benchmark_nodes() -> TestResult {
         if list {
             println!(
                 "update={:?} rows={:?} display={:?} thread_passes={} vertices={:?}",
-                percentiles(updates), ui.row_layout_stats(),
+                percentiles(updates),
+                ui.row_layout_stats(),
                 renderer.display_batch_stats(),
                 renderer.threaded_passes(),
                 renderer.retained_text_vertices()

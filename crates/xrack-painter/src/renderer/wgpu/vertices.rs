@@ -89,90 +89,149 @@ impl Cache {
     }
 }
 
-// A scroll page is append-only. A returned command buffer may not yet have
-// been submitted, so a wrap allocates another buffer, never overwrites a slot.
-// The material, scissor, glyph texture and stencil still come from this frame.
+// Each block is immutable from creation. A returned command buffer may
+// still be waiting for submission when a later frame reuses its runs.
+// Initialize new blocks directly to avoid a separate queue transfer.
 use crate::renderer::{CommandType, Vertex};
 const PAGE_VERTICES: usize = 16384;
 const MAX_RUNS: usize = 128;
 
 #[derive(Default, Debug)]
 struct ScrollPage {
-    buffer: Option<wgpu::Buffer>,
-    vertices: Vec<Vertex>,
-    runs: std::collections::HashMap<[u32;4],(usize,usize)>,
+    vertices: usize,
+    runs: fnv::FnvHashMap<[u32; 4], (Vec<Vertex>, wgpu::Buffer)>,
 }
 
 pub(super) struct ScrollDraws {
-    pub first: usize,
     pub prefix: usize,
-    pub buffer: wgpu::Buffer,
-    pub draws: Vec<(u32,u32)>,
+    pub draws: Vec<(usize, wgpu::Buffer, u32)>,
 }
 
-fn signature(run: &[Vertex]) -> [u32;4] {
-    let last=run[run.len()-1];
-    [run.len() as u32,run[0].x.to_bits(),last.u.to_bits()^run[run.len()-7].u.to_bits().rotate_left(11),last.v.to_bits()^run[run.len()-7].v.to_bits().rotate_left(13)]
+fn signature(run: &[Vertex]) -> [u32; 4] {
+    // A changing value often sits between identical prefixes and suffixes.
+    // Probe the UVs of every quad and confirm all vertices before reuse.
+    let hash = run.iter().step_by(6).fold(0u64, |h, v| {
+        let uv = (u64::from(v.u.to_bits()) << 32) | u64::from(v.v.to_bits());
+        h.rotate_left(11).wrapping_add(uv)
+    });
+    [
+        run.len() as u32,
+        run[0].x.to_bits(),
+        hash as u32,
+        (hash >> 32) as u32,
+    ]
 }
 
 fn translation(old: &[Vertex], new: &[Vertex]) -> Option<u32> {
-    let dy=new[0].y-old[0].y;
-    if dy.abs()>16383. || dy.fract()!=0. || !old.iter().zip(new).all(|(a,b)|
-        a.x==b.x && a.y+dy==b.y && a.u==b.u && a.v==b.v) {return None}
+    let dy = new[0].y - old[0].y;
+    if dy.abs() > 16383.
+        || dy.fract() != 0.
+        || !old
+            .iter()
+            .zip(new)
+            .all(|(a, b)| a.x == b.x && a.y + dy == b.y && a.u == b.u && a.v == b.v)
+    {
+        return None;
+    }
     // Signed device-pixel translation in the low 16 bits of first_instance.
     Some(u32::from(dy as i16 as u16))
 }
 
 impl Cache {
-    pub(super) fn scroll(&mut self, device:&wgpu::Device, queue:&wgpu::Queue, commands:&[Command], verts:&[Vertex]) -> Option<ScrollDraws> {
-        let mut prefix=verts.len();
-        let mut first=commands.len();
-        for cmd in commands.iter().rev().take(MAX_RUNS) {
-            let CommandType::Triangles{params}= &cmd.cmd_type else {break};
-            let Some((start,count))=cmd.triangles_verts else {break};
-            if params.atlas_instances || cmd.glyph_texture.image_id().is_none() || count<12 || count%6!=0 || start+count!=prefix {break}
-            if first<commands.len() && commands[first].glyph_texture.image_id()!=cmd.glyph_texture.image_id(){break}
-            first-=1;
-            prefix=start;
+    pub(super) fn scroll(
+        &mut self,
+        device: &wgpu::Device,
+        commands: &[Command],
+        verts: &[Vertex],
+    ) -> Option<ScrollDraws> {
+        // Atlas preparation may interleave upload and target commands
+        // between lines. The worker packs the actual quad vertices at the
+        // end of the arena. Preserve the original command indices and order.
+        if verts.len() < 1024 || commands.len() < 3 {
+            return None;
         }
-        let count=commands.len()-first;
-        if count<3 || verts.len()-prefix>PAGE_VERTICES/4 || commands[..first].iter().any(|c|{
-            let outside=|(a,b):(usize,usize)|a+b>prefix;
-            c.triangles_verts.is_some_and(outside)||c.drawables.iter().any(|d|d.stroke_verts.is_some_and(outside)||d.fill_verts.is_some_and(outside))
-        }) {return None;}
-        let page=&mut self.page;
-        if page.vertices.len()+verts.len()-prefix>PAGE_VERTICES {
-            page.buffer=None;
-            page.runs.clear();
-            page.vertices.clear();
-        }
-        let uploaded=page.vertices.len();
-        let mut draws=Vec::with_capacity(count);
-        for cmd in &commands[first..] {
-            let (start,len)=cmd.triangles_verts?;
-            let run=&verts[start..start+len];
-            let key=signature(run);
-            if let Some(&(a,b))=page.runs.get(&key)
-                && let Some(offset)=translation(&page.vertices[a..b],run) {
-                draws.push((a as u32,offset));
-                self.hits+=1;
-                self.saved+=std::mem::size_of_val(run) as u64;
-            }else{
-                let a=page.vertices.len();
-                page.vertices.extend_from_slice(run);
-                page.runs.insert(key,(a,a+len));
-                draws.push((a as u32,0));
+        let mut prefix = verts.len();
+        let mut other_end = 0;
+        let mut count = 0;
+        let mut first = commands.len();
+        for (index, cmd) in commands.iter().enumerate().rev() {
+            if let Some((start, len)) = cmd.triangles_verts {
+                if start + len == prefix
+                    && count < MAX_RUNS
+                    && len > 0
+                    && len % 6 == 0
+                    && matches!(&cmd.cmd_type,CommandType::Triangles{params} if !params.atlas_instances)
+                    && cmd.glyph_texture.image_id().is_some()
+                {
+                    first = index;
+                    count += 1;
+                    prefix = start;
+                } else {
+                    other_end = other_end.max(start + len);
+                }
+            }
+            for d in &cmd.drawables {
+                for (a, b) in [d.stroke_verts, d.fill_verts].into_iter().flatten() {
+                    other_end = other_end.max(a + b);
+                }
+            }
+            if other_end >= prefix {
+                break;
             }
         }
-        let buffer=page.buffer.get_or_insert_with(||device.create_buffer(&wgpu::BufferDescriptor{
-            label:Some("XRack retained atlas runs"),
-            size:(PAGE_VERTICES*std::mem::size_of::<Vertex>()) as u64,
-            usage:wgpu::BufferUsages::VERTEX|wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation:false,
-        }));
-        if page.vertices.len()>uploaded {
-            queue.write_buffer(buffer,(uploaded*std::mem::size_of::<Vertex>()) as u64,rgb::bytemuck::cast_slice(&page.vertices[uploaded..]));
+        // Small runs stream more efficiently in a single staging copy.
+        if count < 3
+            || other_end > prefix
+            || !(1024..=PAGE_VERTICES / 4).contains(&(verts.len() - prefix))
+        {
+            return None;
         }
-        Some(ScrollDraws{first,prefix,buffer:buffer.clone(),draws})
+        if commands[..first].iter().any(|c| {
+            let beyond = |(a, b): (usize, usize)| a + b > prefix;
+            c.triangles_verts.is_some_and(beyond)
+                || c.drawables
+                    .iter()
+                    .any(|d| d.stroke_verts.is_some_and(beyond) || d.fill_verts.is_some_and(beyond))
+        }) {
+            return None;
+        }
+        let page = &mut self.page;
+        if page.vertices + verts.len() - prefix > PAGE_VERTICES || page.runs.len() + count > 512 {
+            page.runs.clear();
+            page.vertices = 0;
+        }
+        let mut draws = Vec::with_capacity(count);
+        for (index, cmd) in commands.iter().enumerate().skip(first).rev() {
+            let Some((start, len)) = cmd.triangles_verts else {
+                continue;
+            };
+            if start < prefix || len == 0 {
+                continue;
+            }
+            let run = &verts[start..start + len];
+            let key = signature(run);
+            if let Some((old, buffer)) = page.runs.get(&key)
+                && let Some(offset) = translation(old, run)
+            {
+                draws.push((index, buffer.clone(), offset));
+                self.hits += 1;
+                self.saved += std::mem::size_of_val(run) as u64;
+            } else {
+                let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("XRack retained glyph run"),
+                    usage: wgpu::BufferUsages::VERTEX,
+                    contents: rgb::bytemuck::cast_slice(run),
+                });
+                if page
+                    .runs
+                    .insert(key, (run.to_vec(), buffer.clone()))
+                    .is_none()
+                {
+                    page.vertices += len;
+                }
+                draws.push((index, buffer, 0));
+            }
+        }
+        Some(ScrollDraws { prefix, draws })
     }
 }

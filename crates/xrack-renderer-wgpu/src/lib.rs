@@ -3190,9 +3190,10 @@ impl Renderer {
         // Cropped glyph quads can replace a band scissor when its only
         // enclosing scissor is the full device-pixel viewport.
         display.viewport_label_masks = batch_images
-            && path.is_empty()
-            && matches!(paint, ItemPaint::Window)
-            && DisplayList::plain_window(node)
+            && ((path.is_empty()
+                && matches!(paint, ItemPaint::Window)
+                && DisplayList::plain_window(node))
+                || (batch_list_rows && plain_canvas))
             && damage.is_none()
             && layout.child_clip_shape().is_none()
             && batch_clip.scaled(scale)

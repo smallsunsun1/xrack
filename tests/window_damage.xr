@@ -230,7 +230,8 @@ export component PaintScrollWindow inherits Window {
     }
     in property <bool> input-probe: false;
     property <int> clicks: 0;
-    if root.input-probe : TouchArea {
+    click-probe := TouchArea {
+        visible <- root.input-probe;
         width <- 512px; height <- 288px;
         clicked => {
             root.clicks += 1;

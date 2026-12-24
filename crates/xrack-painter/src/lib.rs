@@ -2991,17 +2991,34 @@ where
             result?;
             GlyphDrawCommands::default()
         } else {
-            self.glyph_atlas.clone().render_atlas(
-                self,
-                font_id,
-                font,
-                &font_face,
-                non_color_glyphs.iter().map(scaled),
-                effective_font_size,
-                stroke.line_width,
-                render_mode,
-                normalized_coords,
-            )?
+            let atlas = self.glyph_atlas.clone();
+            let mut render = || {
+                atlas.render_atlas(
+                    self,
+                    font_id,
+                    font,
+                    &font_face,
+                    non_color_glyphs.iter().map(scaled),
+                    effective_font_size,
+                    stroke.line_width,
+                    render_mode,
+                    normalized_coords,
+                )
+            };
+            if render_mode == RenderMode::Fill
+                && normalized_coords.is_empty()
+                && color_glyphs.is_empty()
+            {
+                atlas.positioned_line(
+                    font_id,
+                    effective_font_size,
+                    effective_scale,
+                    &non_color_glyphs,
+                    render,
+                )?
+            } else {
+                render()?
+            }
         };
 
         if !color_glyphs.is_empty() {

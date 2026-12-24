@@ -508,7 +508,17 @@ impl PendingMask<'_> {
     }
 }
 
+// A line refers to one immutable page of this atlas. Horizontal positions
+// include subpixel rasterization phase. Vertical relocation uses the same
+// rounded baselines as render_atlas, including negative and fractional scroll.
+struct AtlasLine {
+    positions: Vec<PositionedGlyph>,
+    command: DrawCommand,
+}
+type LineKey = (FontId, u32, u32, usize, u64);
+
 pub struct GlyphAtlas {
+    lines: RefCell<FnvHashMap<LineKey, AtlasLine>>,
     pub rendered_glyphs: RefCell<FnvHashMap<RenderedGlyphId, Option<RenderedGlyph>>>,
     pub glyph_textures: RefCell<Vec<FontTexture>>,
     swash_scale_context: Rc<RefCell<swash::scale::ScaleContext>>,
@@ -517,6 +527,7 @@ pub struct GlyphAtlas {
 impl GlyphAtlas {
     pub(crate) fn new(_text_context: &Rc<RefCell<TextContextImpl>>) -> Self {
         Self {
+            lines: RefCell::default(),
             rendered_glyphs: RefCell::default(),
             glyph_textures: RefCell::default(),
             swash_scale_context: (**_text_context).borrow().swash_scale_context(),
@@ -534,6 +545,66 @@ impl std::fmt::Debug for GlyphAtlas {
 }
 
 impl GlyphAtlas {
+    pub(crate) fn positioned_line(
+        &self,
+        font: FontId,
+        size: f32,
+        scale: f32,
+        glyphs: &[PositionedGlyph],
+        render: impl FnOnce() -> Result<GlyphDrawCommands, ErrorKind>,
+    ) -> Result<GlyphDrawCommands, ErrorKind> {
+        if !(4..=96).contains(&glyphs.len()) {
+            return render();
+        }
+        let hash = glyphs.iter().fold(0_u64, |h, g| {
+            h.wrapping_mul(65599).wrapping_add(u64::from(g.glyph_id))
+        });
+        let key = (font, size.to_bits(), scale.to_bits(), glyphs.len(), hash);
+        if let Some(line) = self.lines.borrow().get(&key) {
+            let y = |g: &PositionedGlyph| (g.y * scale).round();
+            let offset = y(&glyphs[0]) - y(&line.positions[0]);
+            if offset.abs() <= 16384.
+                && line.positions.iter().zip(glyphs).all(|(a, b)| {
+                    a.glyph_id == b.glyph_id
+                        && a.x.to_bits() == b.x.to_bits()
+                        && y(a) + offset == y(b)
+                })
+            {
+                let mut command = line.command.clone();
+                for quad in &mut command.quads {
+                    quad.y0 += offset;
+                    quad.y1 += offset;
+                }
+                return Ok(GlyphDrawCommands {
+                    alpha_glyphs: vec![command],
+                    color_glyphs: Vec::new(),
+                });
+            }
+        }
+        let result = render()?;
+        if let [command] = result.alpha_glyphs.as_slice()
+            && result.color_glyphs.is_empty()
+            && command.quads.iter().all(|q| {
+                [q.y0, q.y1]
+                    .into_iter()
+                    .all(|y| y.fract() == 0. && y.abs() <= 16384.)
+            })
+        {
+            let mut lines = self.lines.borrow_mut();
+            if lines.len() >= 256 {
+                lines.clear();
+            }
+            lines.insert(
+                key,
+                AtlasLine {
+                    positions: glyphs.to_vec(),
+                    command: command.clone(),
+                },
+            );
+        }
+        Ok(result)
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn render_atlas<T: Renderer>(
         &self,
@@ -1022,6 +1093,7 @@ impl GlyphAtlas {
             .map(|font_texture| font_texture.image_id);
         image_ids.for_each(|id| canvas.delete_image(id));
 
+        self.lines.borrow_mut().clear();
         self.rendered_glyphs.borrow_mut().clear();
     }
 }

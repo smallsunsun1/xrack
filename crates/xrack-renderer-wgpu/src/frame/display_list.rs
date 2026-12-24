@@ -52,17 +52,22 @@ enum RowItem {
 impl RowPaintCache {
     pub(crate) fn begin_frame(&mut self) {
         self.frame = self.frame.wrapping_add(1);
-        self.entries.retain(|_, row| self.frame.wrapping_sub(row.frame) <= 2);
+        self.entries
+            .retain(|_, row| self.frame.wrapping_sub(row.frame) <= 2);
     }
 }
 
 impl RowItem {
     fn capture(row: &Node, item: &Primitive<'_>) -> Option<Self> {
         fn locate(root: &Node, target: &Node, path: &mut Vec<usize>) -> bool {
-            if std::ptr::eq(root, target) { return true; }
+            if std::ptr::eq(root, target) {
+                return true;
+            }
             for (i, child) in root.children.iter().enumerate() {
                 path.push(i);
-                if locate(child, target, path) {return true;}
+                if locate(child, target, path) {
+                    return true;
+                }
                 path.pop();
             }
             false
@@ -72,9 +77,24 @@ impl RowItem {
                 let (bounds, rgba) = solid.opaque_rect()?;
                 Some(Self::Fill(bounds, UiColor(rgba)))
             }
-            Primitive::Label {node,bounds,direction,clip,tint,rounded_clip:None,capture_slot:None,..} => {
+            Primitive::Label {
+                node,
+                bounds,
+                direction,
+                clip,
+                tint,
+                rounded_clip: None,
+                capture_slot: None,
+                ..
+            } => {
                 let mut path = Vec::new();
-                locate(row,node,&mut path).then_some(Self::Label {path,bounds:*bounds,direction:*direction,clip:*clip,tint:*tint})
+                locate(row, node, &mut path).then_some(Self::Label {
+                    path,
+                    bounds: *bounds,
+                    direction: *direction,
+                    clip: *clip,
+                    tint: *tint,
+                })
             }
             _ => None,
         }
@@ -82,24 +102,58 @@ impl RowItem {
 }
 
 impl RowPaint {
-    fn replay<'a>(&self, row: &'a Node, placed: &LayoutNode, theme: Palette, display: &mut DisplayList<'a>) -> bool {
-        if self.theme != theme || self.scale != display.scale || !self.source.matches(row)
-            || !self.layout.matches_local_translation(placed) {return false;}
-        let dx=placed.bounds.x-self.layout.bounds.x;
-        let dy=placed.bounds.y-self.layout.bounds.y;
-        if (dx*self.scale).fract()!=0. || (dy*self.scale).fract()!=0. {return false;}
-        let moved=|r:Rect| Rect::new(r.x+dx,r.y+dy,r.width,r.height);
+    fn replay<'a>(
+        &self,
+        row: &'a Node,
+        placed: &LayoutNode,
+        theme: Palette,
+        display: &mut DisplayList<'a>,
+    ) -> bool {
+        if self.theme != theme
+            || self.scale != display.scale
+            || !self.source.matches(row)
+            || !self.layout.matches_local_translation(placed)
+        {
+            return false;
+        }
+        let dx = placed.bounds.x - self.layout.bounds.x;
+        let dy = placed.bounds.y - self.layout.bounds.y;
+        if (dx * self.scale).fract() != 0. || (dy * self.scale).fract() != 0. {
+            return false;
+        }
+        let moved = |r: Rect| Rect::new(r.x + dx, r.y + dy, r.width, r.height);
         display.try_append(|display| {
             for item in &self.items {
                 display.push(match item {
-                    RowItem::Fill(rect,tint)=>{
-                        let bounds=moved(*rect);
-                        let Some(solid)=Solid::from_rect(bounds,bounds,*tint,self.scale) else {return false;};
+                    RowItem::Fill(rect, tint) => {
+                        let bounds = moved(*rect);
+                        let Some(solid) = Solid::from_rect(bounds, bounds, *tint, self.scale)
+                        else {
+                            return false;
+                        };
                         Primitive::Rectangle(solid)
-                    },
-                    RowItem::Label{path,bounds,clip,direction,tint}=>{
-                        let Some(node)=path.iter().try_fold(row,|n,&i|n.children.get(i)) else {return false;};
-                        Primitive::Label {node,bounds:moved(*bounds),clip:moved(*clip),direction:*direction,tint:*tint,scale:self.scale,rounded_clip:None,capture_slot:None}
+                    }
+                    RowItem::Label {
+                        path,
+                        bounds,
+                        clip,
+                        direction,
+                        tint,
+                    } => {
+                        let Some(node) = path.iter().try_fold(row, |n, &i| n.children.get(i))
+                        else {
+                            return false;
+                        };
+                        Primitive::Label {
+                            node,
+                            bounds: moved(*bounds),
+                            clip: moved(*clip),
+                            direction: *direction,
+                            tint: *tint,
+                            scale: self.scale,
+                            rounded_clip: None,
+                            capture_slot: None,
+                        }
                     }
                 });
             }
@@ -3057,22 +3111,45 @@ impl Renderer {
         display: &mut DisplayList<'a>,
         theme: Palette,
     ) -> bool {
-        let Some(key) = row.routing_row_key().filter(|_| display.collect_surfaces && placed.matches_local_translation(placed)) else {
+        let Some(key) = row
+            .routing_row_key()
+            .filter(|_| display.collect_surfaces && placed.matches_local_translation(placed))
+        else {
             return self.flatten_list_row(row, placed, display, theme);
         };
-        if let Some(plan)=self.row_paint.entries.get_mut(&key)
-            && plan.replay(row,placed,theme,display) {
-            plan.frame=self.row_paint.frame;
-            self.display_batch_stats.translated_rows+=1;
+        if let Some(plan) = self.row_paint.entries.get_mut(&key)
+            && plan.replay(row, placed, theme, display)
+        {
+            plan.frame = self.row_paint.frame;
+            self.display_batch_stats.translated_rows += 1;
             return true;
         }
-        let before=display.rest.len()+usize::from(display.first.is_some());
-        if !self.flatten_list_row(row,placed,display,theme) { return false; }
-        let added=display.rest.len()+usize::from(display.first.is_some())-before;
-        if (1..=32).contains(&added) && self.row_paint.entries.len()<512
-            && let Some(items)=display.first.iter().chain(&display.rest).skip(before)
-                .map(|primitive|RowItem::capture(row,primitive)).collect::<Option<Vec<_>>>() {
-            self.row_paint.entries.insert(key,RowPaint{source:row.snapshot_identity(),layout:placed.clone(),theme,scale:display.scale,frame:self.row_paint.frame,items});
+        let before = display.rest.len() + usize::from(display.first.is_some());
+        if !self.flatten_list_row(row, placed, display, theme) {
+            return false;
+        }
+        let added = display.rest.len() + usize::from(display.first.is_some()) - before;
+        if (1..=32).contains(&added)
+            && self.row_paint.entries.len() < 512
+            && let Some(items) = display
+                .first
+                .iter()
+                .chain(&display.rest)
+                .skip(before)
+                .map(|primitive| RowItem::capture(row, primitive))
+                .collect::<Option<Vec<_>>>()
+        {
+            self.row_paint.entries.insert(
+                key,
+                RowPaint {
+                    source: row.snapshot_identity(),
+                    layout: placed.clone(),
+                    theme,
+                    scale: display.scale,
+                    frame: self.row_paint.frame,
+                    items,
+                },
+            );
         }
         true
     }

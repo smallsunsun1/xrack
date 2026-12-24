@@ -4241,11 +4241,7 @@ impl<'a> RenderPassBuilder<'a> {
                 multiview_mask: None,
             },
         );
-        if let Some(scroll)=&self.scroll && self.command_index>=scroll.first {
-            rpass.set_vertex_buffer(0,scroll.buffer.slice(..));
-        }else{
-            rpass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
-        }
+        rpass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
         rpass.set_index_buffer(self.fan_indices.slice(..), wgpu::IndexFormat::Uint32);
         rpass.set_viewport(0., 0., self.viewport[0], self.viewport[1], 0., 0.);
         rpass.set_bind_group(0, &self.viewport_bind_group, &[]);
@@ -4311,14 +4307,21 @@ impl<'a> RenderPassBuilder<'a> {
     )]
     fn draw(&mut self, vertices: std::ops::Range<u32>) {
         self.ensure_pass();
-        let pass=self.rpass.as_mut().expect("A draw is recorded after the GPU render pass has begun.");
-        if let Some(scroll)=&self.scroll && self.command_index>=scroll.first {
-            if self.command_index==scroll.first {
-                pass.set_vertex_buffer(0,scroll.buffer.slice(..));
-            }
-            let (first,offset)=scroll.draws[self.command_index-scroll.first];
-            pass.draw(first..first+vertices.len() as u32,offset..offset+1);
-        }else{
+        let pass = self
+            .rpass
+            .as_mut()
+            .expect("A draw is recorded after the GPU render pass has begun.");
+        if let Some(scroll) = &mut self.scroll
+            && scroll
+                .draws
+                .last()
+                .is_some_and(|(index, _, _)| *index == self.command_index)
+            && let Some((_, buffer, offset)) = scroll.draws.pop()
+        {
+            pass.set_vertex_buffer(0, buffer.slice(..));
+            pass.draw(0..vertices.len() as u32, offset..offset + 1);
+            pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
+        } else {
             pass.draw(vertices, 0..1);
         }
     }
@@ -4700,12 +4703,13 @@ impl WGPURenderer {
 
         let texture_view = output.view.clone();
 
-        let scroll = if cfg!(target_family="wasm") || self.slicing.is_some() {
+        let scroll = if cfg!(target_family = "wasm") || self.slicing.is_some() {
             None
-        }else{
-            self.retained_vertices.scroll(&self.device,&self.queue,commands,verts)
+        } else {
+            self.retained_vertices.scroll(&self.device, commands, verts)
         };
-        let vertex_bytes: &[u8] = bytemuck::cast_slice(&verts[..scroll.as_ref().map_or(verts.len(),|s|s.prefix)]);
+        let vertex_bytes: &[u8] =
+            bytemuck::cast_slice(&verts[..scroll.as_ref().map_or(verts.len(), |s| s.prefix)]);
         let vertex_needed = (vertex_bytes.len() as u64).div_ceil(wgpu::COPY_BUFFER_ALIGNMENT)
             * wgpu::COPY_BUFFER_ALIGNMENT;
         grow_buffer(
@@ -4813,7 +4817,7 @@ impl WGPURenderer {
             self.fan_index_buffer.clone(),
         );
         // The screen is the target until a command sets another.
-        render_pass_builder.scroll=scroll;
+        render_pass_builder.scroll = scroll;
         render_pass_builder.set_render_target_screen();
 
         let mut pipeline_and_bindgroup_mapper = CommandToPipelineAndBindGroupMapper::new(
