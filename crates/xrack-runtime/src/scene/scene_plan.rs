@@ -165,3 +165,51 @@ impl GridPlanner {
         Some(result)
     }
 }
+
+/// Local declaration range and potential render dependencies from xr-plan-render-tree.
+/// A declaration can be instantiated more than once. Always scope it to its
+/// mounted parent/row and validate actual content before replaying draws.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub struct RenderPlan {
+    first: u32,
+    end: std::num::NonZeroU32,
+    local: u8,
+    subtree: u8,
+}
+
+impl RenderPlan {
+    pub const TRANSFORM: u8 = 1;
+    pub const PAINT: u8 = 2;
+    pub const LAYOUT: u8 = 4;
+    pub const TEXT: u8 = 8;
+    pub const CLIP: u8 = 16;
+    pub const STRUCTURE: u8 = 32;
+
+    #[doc(hidden)]
+    pub const fn new(first: u32, end: u32, local: u8, subtree: u8) -> Option<Self> {
+        if first >= end || subtree >= 64 || local & !subtree != 0 {
+            return None;
+        }
+        match std::num::NonZeroU32::new(end) {
+            Some(end) => Some(Self {
+                first,
+                end,
+                local,
+                subtree,
+            }),
+            None => None,
+        }
+    }
+
+    pub fn declarations(self) -> std::ops::Range<u32> {
+        self.first..self.end.get()
+    }
+
+    pub fn local(self) -> u8 {
+        self.local
+    }
+
+    pub fn subtree(self) -> u8 {
+        self.subtree
+    }
+}

@@ -343,8 +343,8 @@ pub use scene::widget::{
 };
 #[doc(hidden)]
 pub use scene_plan::{
-    GridCellPosition, GridCellSlot, GridPlanner, GridTrackInput, LoadedVectorPath, ScenePlanSlice,
-    StaticVectorPath, VectorSegment,
+    GridCellPosition, GridCellSlot, GridPlanner, GridTrackInput, LoadedVectorPath, RenderPlan,
+    ScenePlanSlice, StaticVectorPath, VectorSegment,
 };
 pub use scene_tracking::{SceneChanges, SceneIndex, SceneNodeId};
 pub use scene3d::Transform3D;
@@ -2146,6 +2146,7 @@ pub struct Node(Rc<NodeStorage>);
 
 #[derive(Clone, Debug)]
 struct NodeStorage {
+    render_plan: Option<RenderPlan>,
     data: NodeData,
     action_source: Option<action_trace::ActionSourceRef>,
     frozen: bool,
@@ -2697,6 +2698,7 @@ impl Node {
                 .unwrap_or_default(),
         };
         Self(Rc::new(NodeStorage {
+            render_plan: None,
             action_source: None,
             data,
             frozen: false,
@@ -3027,6 +3029,15 @@ impl Node {
         self.static_paint_order
             .as_deref()
             .is_some_and(<[usize]>::is_empty)
+    }
+
+    #[doc(hidden)]
+    pub fn set_render_plan(&mut self, plan: Option<RenderPlan>) {
+        Rc::make_mut(&mut self.0).render_plan = plan;
+    }
+
+    pub fn render_plan(&self) -> Option<RenderPlan> {
+        self.0.render_plan
     }
 
     #[doc(hidden)]

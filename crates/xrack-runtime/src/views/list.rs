@@ -71,7 +71,8 @@ pub(crate) fn try_render_stable_rows<M: ListModel, T, E>(
         }
     }
     crate::property::watch_reads(|items| {
-        let mut nodes = Vec::new();
+        let indices = indices.into_iter();
+        let mut nodes = Vec::with_capacity(indices.size_hint().0.min(4096));
         for index in indices {
             // Observe model rows while allowing delegates to synchronize their own caches.
             model.track_item(index);

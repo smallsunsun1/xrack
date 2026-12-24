@@ -150,6 +150,15 @@ impl Instance {
                 })
                 .clone();
         }
+        if include_children
+            && let Some(index) = element.render_slot
+            && let Some(slot) = self.0.render_slots.get(index)
+        {
+            return slot.try_get(|| {
+                self.render_element_or_repeat(element, true)
+                    .map(Node::into_shared)
+            });
+        }
         self.render_element_or_repeat(element, include_children)
     }
 

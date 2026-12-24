@@ -66,6 +66,22 @@ impl<'a> Generator<'a> {
             });
             return Ok(name);
         }
+        // The enclosing scene observes this property. Only a cache miss
+        // evaluates the branch and installs its actual read dependencies.
+        if self.use_visual_plan
+            && let Some(slot) = element.render_slot()
+        {
+            let mut body = TokenStream::new();
+            let name =
+                self.render_element(element, scope, &mut body, next, RenderContent::Inline)?;
+            out.extend(quote! {
+                let #name = self.__state.__render_slots[#slot].get(|| {
+                    #body
+                    #name.into_shared()
+                });
+            });
+            return Ok(name);
+        }
         if let Some(model) = element.children_of(OperationKind::Repeat).next() {
             let key = element_key(element)?;
             let repeat = &scope.repeats[key];

@@ -5,6 +5,7 @@ pub(crate) mod layer_compositor;
 pub(crate) mod mixed_tree;
 #[cfg(not(target_family = "wasm"))]
 pub(crate) mod offscreen;
+pub(crate) mod render_graph;
 pub(crate) mod retained_geometry;
 pub(crate) mod retained_layers;
 #[cfg(xrg_experiment)]

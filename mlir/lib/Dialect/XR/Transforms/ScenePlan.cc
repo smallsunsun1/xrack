@@ -20,6 +20,7 @@ namespace xrack::dialect {
 #define GEN_PASS_DEF_XRSPECIALIZEEMPTYREPEATS
 #define GEN_PASS_DEF_XRPLANFIXEDTEXTUPDATES
 #define GEN_PASS_DEF_XRPLANFIXEDIMAGEUPDATES
+#define GEN_PASS_DEF_XRPLANRENDERTREE
 #define GEN_PASS_DEF_XRPLANSTATICZORDER
 #define GEN_PASS_DEF_XRPLANREPEATROWS
 #define GEN_PASS_DEF_XRCACHESTATICSUBTREES
@@ -597,6 +598,208 @@ bool staticValue(Value value, llvm::DenseMap<Value, bool> &known) {
   known.try_emplace(value, result);
   return result;
 }
+
+// These are declaration spans, not live object identities. A repeat can mount
+// the same span many times. Keep the wire format in sync with RenderPlan.
+struct RenderTreeAnalysis {
+  enum Dependency : int64_t {
+    Transform = 1, Paint = 2, Layout = 4, Text = 8, Clip = 16, Structure = 32
+  };
+  // Bound the cost of unioning large expressions. An opaque input or
+  // unknown render side effect keeps this branch on the ordinary path.
+  struct Inputs {
+    llvm::SmallVector<StringRef, 4> names;
+    bool opaque = false;
+    bool formatsText = false;
+
+    void merge(const Inputs &other) {
+      opaque |= other.opaque;
+      for (auto name : other.names) {
+        if (llvm::is_contained(names, name))
+          continue;
+        if (names.size() == 16) {
+          opaque = true;
+          break;
+        }
+        names.push_back(name);
+      }
+    }
+  };
+
+  struct Span {
+    int64_t begin, end, local, subtree;
+    Inputs inputs;
+    int64_t slot = -1;
+  };
+  llvm::DenseMap<Operation *, int64_t> counts;
+
+  // Follow SSA producers, including shared operands outside the element.
+  // Never schedule a call, an untracked owner or a row/template parameter.
+  static Inputs sources(Value value, llvm::DenseMap<Value, Inputs> &memo) {
+    if (auto previous = memo.find(value); previous != memo.end())
+      return previous->second;
+    Inputs result;
+    auto *op = value.getDefiningOp();
+    if (auto read = dyn_cast_or_null<ReadOp>(op)) {
+      if (read.getOwner().value_or("root") == "root")
+        result.names.push_back(read.getValue());
+      else
+        result.opaque = true;
+    } else if (isa_and_nonnull<LiteralOp, UnaryOp, BinaryOp, CastOp, ToRatioOp,
+                              StringifyOp, SelectOp, GetFieldOp, SolidBrushOp,
+                              GradientStopOp, LinearGradientOp, RadialGradientOp,
+                              ConcatOp>(op)) {
+      for (auto operand : op->getOperands())
+        result.merge(sources(operand, memo));
+    } else {
+      result.opaque = true;
+    }
+    memo.try_emplace(value, result);
+    return result;
+  }
+
+  void schedule(ElementOp element, const Inputs *outer, int64_t &next) {
+    auto &span = spans.find(element)->second;
+    if (next >= 256)
+      return;
+    if (span.local & Structure) {
+      // An instance is its own mount. Keep visiting fixed siblings in
+      // this scope, but never enter a dynamically instantiated template.
+      for (auto &member : element.getBody().front())
+        if (isa<RepeatOp, ShowIfOp>(member))
+          return;
+      if (element.getItemKind() == ItemKind::Loader)
+        return;
+    }
+    const auto &inputs = span.inputs;
+    // A cache reading the exact same properties as its enclosing cache
+    // can never hit independently. Avoid a binding for every small leaf.
+    if (outer && !inputs.opaque && !inputs.names.empty() &&
+        (span.end - span.begin >= 2 ||
+         (inputs.formatsText && outer->opaque)) &&
+        (outer->opaque || inputs.names.size() < outer->names.size())) {
+      span.slot = next++;
+      outer = &inputs;
+    }
+    auto kind = element.getItemKind();
+    if (!passiveElement(kind) && kind != ItemKind::Window &&
+        kind != ItemKind::ApplicationWindow && kind != ItemKind::Pane &&
+        kind != ItemKind::ControlFrame)
+      return;
+    for (auto child : element.getBody().front().getOps<ElementOp>())
+      schedule(child, outer ? outer : &inputs, next);
+  }
+  llvm::DenseMap<Operation *, Span> spans;
+
+  explicit RenderTreeAnalysis(Operation *module) {
+    llvm::DenseMap<Value, bool> known;
+    llvm::DenseMap<Value, Inputs> sourcesByValue;
+    int64_t next = 0;
+    module->walk<WalkOrder::PreOrder>([&](ElementOp element) {
+      auto slot = next++;
+      auto kind = element.getItemKind();
+      int64_t local = kind == ItemKind::Loader ? Structure : 0;
+      Inputs inputs;
+      inputs.opaque = !passiveElement(kind) && kind != ItemKind::Button &&
+                      kind != ItemKind::Slider && kind != ItemKind::Window &&
+                      kind != ItemKind::BusyIndicator && kind != ItemKind::Spinner &&
+                      kind != ItemKind::ProgressIndicator && kind != ItemKind::Switch &&
+                      kind != ItemKind::ApplicationWindow;
+      for (auto &member : element.getBody().front()) {
+        if (!isa<ElementOp, BindOp, ControlLinkOp, EndOp>(member) &&
+            (member.getNumResults() != 1 || member.getNumRegions() != 0))
+          inputs.opaque = true;
+        if (auto binding = dyn_cast<BindOp>(member)) {
+          if (!staticValue(binding.getInput(), known)) {
+            local |= dependency(element, binding.getName());
+            inputs.merge(sources(binding.getInput(), sourcesByValue));
+            if (binding.getName() == "text" &&
+                isa_and_nonnull<ConcatOp, StringifyOp, BinaryOp>(
+                    binding.getInput().getDefiningOp()))
+              inputs.formatsText = true;
+          }
+        } else if (auto animation = dyn_cast<AnimateOp>(member)) {
+          local |= dependency(element, animation.getName());
+        } else if (isa<InstanceOp, ShowIfOp, RepeatOp>(member)) {
+          local |= Structure;
+        } else if (auto link = dyn_cast<ControlLinkOp>(member)) {
+          local |= Layout | Paint;
+          inputs.merge(sources(link.getInput(), sourcesByValue));
+        } else if (isa<StateSetOp, LayoutBindOp>(member)) {
+          local |= Layout | Paint;
+        }
+      }
+      spans.try_emplace(element, Span{slot, next, local, local, std::move(inputs)});
+    });
+    module->walk<WalkOrder::PostOrder>([&](ElementOp element) {
+      if (auto parent = element->getParentOfType<ElementOp>()) {
+        auto &outer = spans.find(parent)->second;
+        auto &inner = spans.find(element)->second;
+        outer.end = std::max(outer.end, inner.end);
+        outer.subtree |= inner.subtree;
+        outer.inputs.merge(inner.inputs);
+      }
+    });
+    module->walk([&](ComponentOp component) {
+      int64_t count = 0;
+      for (auto root : component.getBody().front().getOps<ElementOp>())
+        schedule(root, nullptr, count);
+      counts.try_emplace(component, count);
+    });
+  }
+
+  static int64_t dependency(ElementOp element, StringRef name) {
+    if (name == "x" || name == "y" || name == "transform" ||
+        name == "rotation" || name == "scale" || name == "rotation-angle")
+      return Transform;
+    if (name == "clip")
+      return Clip;
+    using verification::PropertyEffect;
+    auto effect = verification::intrinsicEffect(element, name);
+    if (effect == PropertyEffect::Accessibility)
+      return 0;
+    return (name == "text" ? Text : 0) |
+           (effect == PropertyEffect::Layout ? Layout : Paint);
+  }
+};
+
+struct PlanRenderTree : impl::XrPlanRenderTreeBase<PlanRenderTree> {
+  void runOnOperation() override {
+    MarkerChanges markers;
+    auto name = StringAttr::get(&getContext(), "xr.render_plan");
+    auto slot = StringAttr::get(&getContext(), "xr.render_slot");
+    auto inputs = StringAttr::get(&getContext(), "xr.render_inputs");
+    auto count = StringAttr::get(&getContext(), "xr.render_slots");
+    auto &analysis = getAnalysis<RenderTreeAnalysis>();
+    auto type = IntegerType::get(&getContext(), 64);
+    for (auto &entry : analysis.counts) {
+      if (entry.second)
+        markers.set(entry.first, count, IntegerAttr::get(type, entry.second));
+      else
+        markers.clear(entry.first, count);
+    }
+    for (auto &entry : analysis.spans) {
+      const auto &s = entry.second;
+      markers.set(entry.first, name,
+                  DenseI64ArrayAttr::get(&getContext(),
+                                         {s.begin, s.end, s.local, s.subtree}));
+      if (s.slot < 0) {
+        markers.clear(entry.first, slot);
+        markers.clear(entry.first, inputs);
+        continue;
+      }
+      llvm::SmallVector<Attribute> names;
+      for (auto source : s.inputs.names)
+        names.push_back(StringAttr::get(&getContext(), source));
+      markers.set(entry.first, slot, IntegerAttr::get(type, s.slot));
+      markers.set(entry.first, inputs, ArrayAttr::get(&getContext(), names));
+    }
+    if (markers.unchanged())
+      markAllAnalysesPreserved();
+    else
+      markAnalysesPreserved<RenderTreeAnalysis>();
+  }
+};
 
 class StaticSignatures {
 public:

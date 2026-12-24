@@ -6,7 +6,7 @@ mod paint_node;
 pub mod visual;
 pub(crate) use builtin::item;
 use paint_node::PaintUpdate;
-pub use paint_node::{ItemPaintCache, ItemPaintStyle};
+pub use paint_node::{ItemPaintCache, ItemPaintSlot, ItemPaintStyle};
 pub(crate) mod button;
 pub(crate) mod calendar;
 pub(crate) mod choice;
@@ -555,6 +555,13 @@ pub(crate) trait Item {
 
     fn arrange(&self, _cx: &mut ArrangeContext<'_>) -> Option<Vec<Placement>> {
         None
+    }
+
+    /// Opt in only for descriptors derived solely from this node's own
+    /// properties. The renderer still draws content using current resources
+    /// and layout. Delegates always consult the live interaction state.
+    fn node_only_descriptor(&self) -> bool {
+        false
     }
 
     /// Every family supplies a node. Use shared surfaces for structural

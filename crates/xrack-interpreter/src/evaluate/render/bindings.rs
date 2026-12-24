@@ -20,6 +20,9 @@ impl Instance {
     ) -> Result<DeferredBindings> {
         let mut pending = DeferredBindings::default();
         node.apply_update_plan(element.update_plan);
+        if element.render_plan.is_some() {
+            node.set_render_plan(element.render_plan);
+        }
         if let Some(literals) = &element.literal_properties {
             if node.properties.is_empty() {
                 node.properties.clone_from(literals);

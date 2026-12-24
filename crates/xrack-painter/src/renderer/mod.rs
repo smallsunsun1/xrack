@@ -637,3 +637,45 @@ pub(crate) fn gaussian_blur_coefficients(sigma: f32) -> ([f32; 3], f32) {
     let y = f32::exp(-0.5 / (sigma * sigma));
     ([x, y, y * y], sigma)
 }
+
+/// Sparse, sorted half-open intervals. When fragmented, conservatively include
+/// gaps rather than making command encoding proportional to the edit history.
+#[doc(hidden)]
+#[derive(Clone, Debug, Default)]
+pub struct DirtyRanges(Vec<std::ops::Range<usize>>);
+
+impl DirtyRanges {
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    pub fn intervals(&self) -> &[std::ops::Range<usize>] {
+        &self.0
+    }
+
+    pub fn mark(&mut self, mut span: std::ops::Range<usize>) {
+        if span.is_empty() {
+            return;
+        }
+        let start = self.0.partition_point(|r| r.end < span.start);
+        let mut end = start;
+        while let Some(old) = self.0.get(end) {
+            if old.start > span.end {
+                break;
+            }
+            span.start = span.start.min(old.start);
+            span.end = span.end.max(old.end);
+            end += 1;
+        }
+        if start == end {
+            self.0.insert(start, span);
+        } else {
+            self.0[start] = span;
+            self.0.drain(start + 1..end);
+        }
+        if self.0.len() > 32 {
+            self.0[0].end = self.0[32].end;
+            self.0.truncate(1);
+        }
+    }
+}

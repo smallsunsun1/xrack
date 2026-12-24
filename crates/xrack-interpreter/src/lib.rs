@@ -1030,6 +1030,7 @@ struct RecordSchema {
 type RecordSchemas = BTreeMap<String, RecordSchema>;
 
 struct Definition {
+    render_slots: usize,
     #[cfg(all(feature = "live-reload", unix))]
     source: Option<live_inspect::Source>,
     properties: BTreeMap<Member, Rc<PropertyDef>>,
@@ -1093,6 +1094,8 @@ struct Element {
     instance_handlers: BTreeMap<Vec<Member>, Vec<Function>>,
     visual: Visual,
     grid_plan: Option<Arc<[xrack_runtime::GridCellSlot]>>,
+    render_slot: Option<usize>,
+    render_plan: Option<xrack_runtime::RenderPlan>,
     paint_plan: Option<Arc<[usize]>>,
     static_subtree: Option<StaticCache<Node>>,
     fixed_instance_placement: bool,

@@ -75,6 +75,7 @@ pub use display_list::DisplayBatchStats;
 use display_list::DisplayList;
 #[doc(hidden)]
 pub use entry::{PointerCaret, TouchSelectionDrag, TouchSelectionHandle};
+pub use frame::render_graph::RenderGraphStats;
 /// The wgpu version used by Renderer and EmbeddedView texture handles.
 pub use wgpu;
 /// Low-level drawing and text types used by the renderer.
@@ -450,6 +451,7 @@ pub struct Renderer {
     cache_opaque_layers: bool,
     subtree_geometry: bool,
     flat_batches: frame::retained_geometry::FlatBatches,
+    render_graph: frame::render_graph::RenderGraph,
     paint_trees: frame::retained_geometry::PaintTrees,
     paint_node_stats: PaintNodeStats,
     #[cfg(not(target_family = "wasm"))]
@@ -920,6 +922,7 @@ impl Renderer {
             builtin_nodes: Default::default(),
             subtree_geometry: !cfg!(target_family = "wasm"),
             flat_batches: Default::default(),
+            render_graph: Default::default(),
             paint_trees: Default::default(),
             cache_opaque_layers: false,
             scene3d,
@@ -1024,6 +1027,7 @@ impl Renderer {
         self.glyph_masks.discard_texture(&mut self.canvas);
         self.canvas.renderer_mut().trim_text_vertices();
         self.flat_batches = Default::default();
+        self.render_graph = Default::default();
         self.paint_trees = Default::default();
         self.mixed_trees = Default::default();
         self.builtin_nodes = Default::default();
@@ -1268,11 +1272,22 @@ impl Renderer {
     /// Switching this off provides a fresh geometry reference for comparisons.
     pub fn set_subtree_geometry_enabled(&mut self, enabled: bool) {
         if !enabled {
+            self.render_graph = Default::default();
             self.paint_trees = Default::default();
             self.mixed_trees = Default::default();
             self.flat_batches = Default::default();
         }
         self.subtree_geometry = enabled;
+    }
+
+    /// Changes to scene inputs in the last recorded frame. Slot zero is
+    /// the mounted root, independent of the module's declaration offset.
+    pub fn render_dirty_ranges(&self) -> &[std::ops::Range<usize>] {
+        self.render_graph.dirty()
+    }
+
+    pub fn render_graph_stats(&self) -> RenderGraphStats {
+        self.render_graph.stats()
     }
 
     /// Cumulative geometry traffic for subtrees of the main canvas.
@@ -1433,6 +1448,7 @@ impl Renderer {
     #[doc(hidden)]
     pub fn set_scene_observation(&mut self, generation: u64, enabled: bool) {
         if self.scene_generation != generation {
+            self.render_graph = Default::default();
             self.paint_trees = Default::default();
             self.mixed_trees = Default::default();
             self.viewport_gpu_timing.invalidate();
@@ -1990,6 +2006,9 @@ impl Renderer {
         self.rectangle_batches.begin_frame(canvas_changed);
         self.flat_batches.begin_frame();
         self.paint_trees.begin_frame(frame.scale);
+        if self.subtree_geometry {
+            self.render_graph.synchronize(scene);
+        }
         self.mixed_trees.begin_frame(canvas_changed);
         self.row_paint.begin_frame();
         if self.cache_opaque_layers || self.inspect_scene {
@@ -2575,6 +2594,7 @@ impl Renderer {
             && !node.children.is_empty()
             && !path.is_empty()
             && (node.properties.has_transform()
+                || self.render_graph.boundary(node)
                 || node.animations.contains_key("x")
                 || node.animations.contains_key("y")
                 || (node.children.len() >= 4
@@ -3503,6 +3523,7 @@ impl Renderer {
                 }
             }
             if batch_groups
+                && !self.render_graph.requires_scope(node)
                 && display.try_append(|display| {
                     // Bound the repeated work when a deep group eventually
                     // contains an element that needs the general painter.

@@ -120,6 +120,10 @@ def XrPlanFixedImageUpdates : Pass<"xr-plan-fixed-image-updates", "::mlir::Modul
   let summary = "Keep layout valid when a fixed-size image changes source";
 }
 
+def XrPlanRenderTree : Pass<"xr-plan-render-tree", "::mlir::ModuleOp"> {
+  let summary = "Assign preorder spans and local and subtree render dependencies";
+}
+
 def XrPlanStaticZOrder : Pass<"xr-plan-static-z-order", "::mlir::ModuleOp"> {
   let summary = "Precompute the paint order of fixed sibling lists";
 }

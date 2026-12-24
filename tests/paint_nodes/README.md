@@ -359,6 +359,71 @@ pixel of horizontal overhang on each side of the label since Qt can draw
 outside the logical text box. Font rasterization and glyph placement
 can differ. A comparison of timings does not imply identical text output.
 
+### Incremental scene graph
+
+`xr-plan-render-tree` annotates each optimized element with
+`xr.render_plan = array<i64: first, end, local, subtree>`. Slots are half-open
+preorder ranges within the compiled module. The masks describe potential
+transform (1), paint (2), layout (4), text (8), clip (16) and structure (32)
+changes. They are hints for planning. Both backends read them only after
+optimization. Static declarations may still be modified by the host.
+
+The same pass traces SSA operands to root property reads. For example, in
+`IncrementalGraphProbe` the `actions` branch gets `xr.render_slot = 0` and
+`xr.render_inputs = ["changed", "caption"]`. A change to `shift` moves
+the outer panel while reusing the button, slider and text nodes. The update
+plan report exposes these decisions as `renderSlot` and `renderInputs`.
+
+Each AOT or interpreter instance owns a separate lazy `Property<Node>` per
+scheduled branch. A cache miss constructs and freezes its snapshot. The
+enclosing scene observes the slot and the slot tracks the actual reads,
+including transitive bindings. The names in MLIR guide partitioning and
+inspection. They do not replace runtime tracking or force evaluation of
+inactive expressions. A failed evaluation never publishes a new snapshot.
+Repeated templates, volatile operations and unsupported expressions stay
+outside the schedule. Limit each instance to 256 slots and the analysis of
+one group to 16 distinct inputs. A nested group must have independent work.
+A formatted text leaf can also get its own slot when the parent cannot be
+scheduled, for example when a slider in the same panel has event handlers.
+
+The UI thread indexes fixed branches relative to the mounted root. A shared
+copy-on-write node skips its whole span. Otherwise, compare the node's own
+paint inputs and reconcile children independently. Coalesced dirty intervals
+invalidate descriptors even when their draws are currently culled. Only items
+that explicitly declare node-only descriptors can skip resolution. Input,
+resource leases, timing, clipping and layout still use current frame data.
+Native items use their existing geometry handles and revision callbacks.
+During reconciliation, each fixed branch also records whether it contains
+an item requiring a separate paint scope. The display list can avoid trying
+to flatten the group and then discarding a partial batch. The count of these
+direct dispatches is available in `render_graph_stats().scoped_groups`.
+Dynamic mounts keep their runtime identity. A virtual view terminates a
+declaration span. Its materialized rows are keyed by the existing row cache
+and can change without evicting the fixed branches. The layout pass checks
+row feature flags before realizing child layouts for nested virtual views.
+For a contiguous projection the repeater keeps the overlap and trims the
+departing edges. Sparse, reordered and duplicate indices retain their
+original iteration order.
+
+Unexpected order, missing plans and trees above 4096 declarations can always
+take the general paint path.
+
+`Renderer::render_dirty_ranges()` reports changes to scene inputs in the
+last recorded frame. Pointer-only changes can redraw controls with empty
+ranges. `render_graph_stats()` reports the number of slots compared, skipped
+and marked dirty. The renderer still validates supported geometry against
+the GPU snapshot before reusing a moving scope.
+
+Use the same `IncrementalGraphProbe` and ignored benchmark in both binaries.
+Measure the entire AOT or interpreter update through submission and offscreen
+completion, with an additional CPU readback after the timing loop. The four
+cases pair translation with and without concurrent text, slider and color edits.
+
+```sh
+python3 tests/paint_nodes/compare.py --graph --baseline "$out/old-graph" \
+  --candidate bazel-bin/tests/window_damage_test --rounds 24 --output "$out/graph.json"
+```
+
 ### How a mixed run is retained
 
 * A screen-aligned panel with at least two ordinary static images and two
@@ -383,8 +448,11 @@ can differ. A comparison of timings does not imply identical text output.
   drawing. Width-limited line breaks use logical UTF-8 source order. The painter reuses the font's shaping plan only
   for matching script, direction and default variation coordinates. Line
   breaking still depends on width even when the words themselves are cached.
-* The encoder compares the current glyph instances with its last resident
-  snapshot. Consecutive changed slots share a copy into the retained buffer,
+* Each edit marks changed glyph slots, including padding cleared by shorter
+  labels. The encoder checks the identity of the last resident snapshot or
+  the previous one-slot overlay before narrowing comparisons to these ranges.
+  Dropped intermediate packets fall back to comparing the full run.
+  `incremental_runs` and `compared_glyphs` report the work at this stage. Consecutive changed slots share a copy into the retained buffer,
   before that frame's draws. Each slot contains two position/UV pairs (32 B).
   For repeated edits of the same slot, the encoder can draw it directly
   between the unchanged prefix and suffix. Undoing the edit may require no

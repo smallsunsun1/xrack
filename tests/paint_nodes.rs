@@ -249,6 +249,13 @@ fn translated_rows_reuse_moving_geometry_and_match_fresh_layout() -> TestResult 
             interpreted.rgba == expected.rgba,
             "interpreter mismatch after {delta}"
         );
+        // The fixed Window and ListView retain their declaration slots.
+        // Virtual rows are keyed independently of their viewport position.
+        for renderer in [&cached, &live] {
+            let graph = renderer.render_graph_stats();
+            assert_eq!(graph.slots, 4);
+            assert!(graph.compared <= 2);
+        }
         if delta == 24. {
             assert!(aot.row_layout_stats().reused >= 11);
             assert!(cached.display_batch_stats().translated_rows >= 11);
@@ -1756,6 +1763,10 @@ fn glyph_edits_upload_only_the_changed_slot_and_clear_removed_ink() -> TestResul
                     .position(|(a, b)| a != b)
             );
             let now = renderer.subtree_geometry_stats();
+            if matches!(step, 4 | 5 | 21 | 22) {
+                assert_eq!(now.incremental_runs - before.incremental_runs, 1);
+                assert_eq!(now.compared_glyphs - before.compared_glyphs, 1);
+            }
             if matches!(step, 4..=9 | 21 | 22) {
                 // At 2x, step 21 restores the value still resident in the
                 // buffer after step 20's directly streamed replacement.
@@ -2148,5 +2159,181 @@ fn window_tail_observes_the_final_drawable_in_submission_order() -> TestResult {
             "frame {step}"
         );
     }
+    Ok(())
+}
+
+#[test]
+#[ignore = "Compare nested AOT and interpreter render paths on the same adapter"]
+fn benchmark_incremental_graph() -> TestResult {
+    let gpu = device()?;
+    let input = Interaction::default();
+    let module =
+        xrack_compiler::compile(include_str!("window_damage.xr"), "tests/window_damage.xr")?;
+    let dynamic = xrack_interpreter::load_mlir(&module.mlir)?.create("IncrementalGraphProbe")?;
+    let mut aot = window_damage_ui::IncrementalGraphProbe::new();
+    for backend in ["aot", "interpreter"] {
+        for case in ["move", "edit"] {
+            let mut renderer = Renderer::with_device(gpu.clone())?;
+            let target = frame_target(&renderer);
+            let mut submissions = Vec::new();
+            let mut times = Vec::new();
+            let mut start_bytes = 0;
+            let mut start_mesh = 0;
+            for step in 0..=145 {
+                let start = Instant::now();
+                let shift = Length((step % 24) as f64);
+                let changed = case == "edit" && step % 2 == 1;
+                let caption = format!("Meter {:02}", if case == "edit" { step % 100 } else { 0 });
+                let scene = if backend == "aot" {
+                    aot.set_shift(shift);
+                    aot.set_changed(changed);
+                    aot.set_caption(caption);
+                    aot.render_shared()
+                } else {
+                    dynamic.set("shift", shift.into())?;
+                    dynamic.set("changed", changed.into())?;
+                    dynamic.set("caption", caption.into())?;
+                    dynamic.render_shared()
+                };
+                let layout = renderer.layout_with_input(&scene, Size::new(512., 288.), &input);
+                let fence = renderer.submit_with_layout(&scene, &layout, &target, 1., &input)?;
+                let submitted = start.elapsed().as_secs_f64() * 1000.;
+                renderer.device.poll(wgpu::PollType::Wait {
+                    submission_index: fence,
+                    timeout: Some(Duration::from_secs(10)),
+                })?;
+                if step == 24 {
+                    let u = renderer.stream_uploads();
+                    start_bytes = u.mapped_vertex_bytes + u.copied_vertex_bytes;
+                    start_mesh = renderer.subtree_geometry_stats().geometry_bytes;
+                } else if step > 24 {
+                    times.push(start.elapsed().as_secs_f64() * 1000.);
+                    submissions.push(submitted);
+                }
+            }
+            let u = renderer.stream_uploads();
+            if let Some(dir) = std::env::var_os("TEST_UNDECLARED_OUTPUTS_DIR") {
+                std::fs::write(
+                    std::path::PathBuf::from(dir).join(format!("{backend}-{case}.rgba")),
+                    gpu_readback::read_texture(&renderer, &target)?,
+                )?;
+            }
+            println!(
+                "graph {backend}-{case} submit={:?} total={:?} stream={} mesh={} graph={:?}",
+                percentiles(submissions),
+                percentiles(times),
+                u.mapped_vertex_bytes + u.copied_vertex_bytes - start_bytes,
+                renderer.subtree_geometry_stats().geometry_bytes - start_mesh,
+                renderer.render_graph_stats(),
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn compiled_render_graph_tracks_actual_edits_and_preserves_control_pixels() -> TestResult {
+    let compiled =
+        xrack_compiler::compile(include_str!("window_damage.xr"), "tests/window_damage.xr")?;
+    let dynamic = xrack_interpreter::load_mlir(&compiled.mlir)?.create("IncrementalGraphProbe")?;
+    let mut generated = window_damage_ui::IncrementalGraphProbe::new();
+    let gpu = device()?;
+    let mut renderer = Renderer::with_device(gpu.clone())?;
+    let mut live = Renderer::with_device(gpu.clone())?;
+    let mut reference = Renderer::with_device(gpu)?;
+    renderer.set_render_thread(true)?;
+    live.set_render_thread(false)?;
+    reference.set_subtree_geometry_enabled(false);
+    let input = Interaction::default();
+    let mut last_actions: Option<[Node; 2]> = None;
+    for step in 0..9 {
+        let shift = Length((step.min(3) * 4) as f64);
+        let changed = step == 4 || step == 5;
+        let caption = if step > 4 { "Changed" } else { "Meter 00" }.to_string();
+        generated.set_shift(shift);
+        generated.set_changed(changed);
+        generated.set_caption(caption.clone());
+        dynamic.set("shift", shift.into())?;
+        dynamic.set("changed", changed.into())?;
+        dynamic.set("caption", caption.into())?;
+        let scene = generated.render_shared();
+        let other = dynamic.render_shared();
+        let actions = [&scene, &other].map(|view| view.children[0].children[0].clone());
+        assert!(!actions[0].shares_storage_with(&actions[1]));
+        if let Some(last) = last_actions.replace(actions.clone()) {
+            for (i, previous) in last.iter().enumerate() {
+                assert_eq!(
+                    actions[i].shares_storage_with(previous),
+                    !matches!(step, 4..=6),
+                    "scheduled branch on backend {i}, step {step}"
+                );
+            }
+        }
+        let panel = scene.children[0].render_plan().unwrap();
+        assert_eq!(panel.declarations().len(), 10);
+        assert_eq!(panel.local(), xrack_runtime::RenderPlan::TRANSFORM);
+        assert_eq!(Some(panel), other.children[0].render_plan());
+        let expected = reference.snapshot(&scene, 512, 288, 1., &input)?;
+        for (backend, engine, view) in [
+            ("aot", &mut renderer, &scene),
+            ("interpreter", &mut live, &other),
+        ] {
+            let got = engine.snapshot(view, 512, 288, 1., &input)?;
+            assert!(got.rgba == expected.rgba, "{backend} step {step}");
+            let stats = engine.render_graph_stats();
+            assert_eq!(stats.slots, 11, "{backend} {step} {stats:?}");
+            assert_eq!(stats.planned_roots, 1, "{backend} {step} {stats:?}");
+            assert!(stats.scoped_groups > 0, "{backend} {step} {stats:?}");
+            if (1..=3).contains(&step) {
+                assert!(stats.skipped >= 8, "{backend} {step} {stats:?}");
+            }
+            let dirty = engine.render_dirty_ranges();
+            match step {
+                0 => assert_eq!(dirty, std::slice::from_ref(&(0..11))),
+                1..=3 => assert_eq!(dirty, std::slice::from_ref(&(1..2))),
+                4 | 6 => assert_eq!(dirty, &[4..5, 10..11]),
+                5 => assert_eq!(dirty, std::slice::from_ref(&(5..6))),
+                _ => assert!(dirty.is_empty()),
+            }
+        }
+    }
+    assert!(renderer.subtree_geometry_stats().reused_draws > 0);
+    // Pointer state is independent of declaration dirtiness.
+    let scene = generated.render_shared();
+    let idle = renderer.snapshot(&scene, 512, 288, 1., &input)?;
+    let mut input = input;
+    let layout = renderer.layout_with_input(&scene, Size::new(512., 288.), &input);
+    input.pointer_move(&scene, &layout, Point { x: 74., y: 58. });
+    let expected = reference.snapshot(&scene, 512, 288, 1., &input)?;
+    let hovered = renderer.snapshot(&scene, 512, 288, 1., &input)?;
+    assert!(idle.rgba != hovered.rgba);
+    assert!(hovered.rgba == expected.rgba);
+    assert!(renderer.render_dirty_ranges().is_empty());
+    assert_eq!(renderer.render_graph_stats().skipped, 11);
+    renderer.set_scene_observation(1, true);
+    renderer.snapshot(&scene, 512, 288, 1., &input)?;
+    assert_eq!(renderer.render_graph_stats().dirty, 11);
+    // A host can edit a declaration the compiler considered static.
+    let mut edited = scene.as_ref().clone();
+    edited.children[0].children[1].children[1].set_property("background", Color(0xf02140ff).into());
+    let expected = reference.snapshot(&edited, 512, 288, 1., &input)?;
+    let got = renderer.snapshot(&edited, 512, 288, 1., &input)?;
+    assert!(got.rgba == expected.rgba);
+    // DerefMut deliberately drops the static sibling order on both
+    // ancestors. These two plan changes must reach the render graph too.
+    assert_eq!(renderer.render_dirty_ranges(), &[1..2, 6..7, 8..9]);
+    edited.children[0].children[1].children[1].set_property("background", Color(0x1983afff).into());
+    let expected = reference.snapshot(&edited, 512, 288, 1., &input)?;
+    let got = renderer.snapshot(&edited, 512, 288, 1., &input)?;
+    assert!(got.rgba == expected.rgba);
+    assert_eq!(
+        renderer.render_dirty_ranges(),
+        std::slice::from_ref(&(8..9))
+    );
+    edited.children[0].children.swap(1, 2);
+    let expected = reference.snapshot(&edited, 512, 288, 1., &input)?;
+    let got = renderer.snapshot(&edited, 512, 288, 1., &input)?;
+    assert!(got.rgba == expected.rgba);
+    assert_eq!(renderer.render_graph_stats().slots, 0);
     Ok(())
 }

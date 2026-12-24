@@ -28,6 +28,21 @@ pub struct ItemPaintCache {
     shared: Vec<Option<Rc<ItemPaintNode>>>,
 }
 
+/// A graph-owned descriptor. Dynamic mounts use the path table instead.
+#[derive(Default)]
+pub struct ItemPaintSlot {
+    slot: Option<Slot>,
+    clean: bool,
+}
+
+impl ItemPaintSlot {
+    /// Must be called when any of the mounted node's own paint inputs change,
+    /// even if the node is currently culled or handled by a parent batch.
+    pub fn invalidate(&mut self) {
+        self.clean = false;
+    }
+}
+
 struct Slot {
     kind: ItemKind,
     inputs: Option<Box<dyn Any>>,
@@ -62,11 +77,37 @@ impl ItemPaintCache {
         input: &crate::Interaction,
         phase: Option<f32>,
     ) -> Rc<ItemPaintNode> {
+        self.update_in_slot(source, path, style, input, phase, None)
+    }
+
+    pub fn update_in_slot(
+        &mut self,
+        source: ItemRef<'_, '_>,
+        path: &[usize],
+        style: &dyn Fn() -> ItemPaintStyle,
+        input: &crate::Interaction,
+        phase: Option<f32>,
+        planned: Option<&mut ItemPaintSlot>,
+    ) -> Rc<ItemPaintNode> {
         let kind = source.node.kind;
         let handler = item(kind);
+        let mut direct = if let Some(entry) = planned {
+            let slot = entry.slot.get_or_insert_with(|| Slot::new(kind));
+            if entry.clean
+                && slot.kind == kind
+                && let Some(descriptor) = &slot.visual
+            {
+                return descriptor.clone();
+            }
+            entry.clean = handler.node_only_descriptor() && !source.node.is_item_delegate();
+            Some(slot)
+        } else {
+            None
+        };
         let local = source.local_rect();
         let next = handler.update_paint_node(PaintUpdate {
             cache: self,
+            direct: direct.as_deref_mut(),
             node: source.node,
             style,
             input,
@@ -78,7 +119,9 @@ impl ItemPaintCache {
         });
         // Paths are private per mount. Resource-backed nodes with identical
         // state can share a descriptor even between different virtual rows.
-        let entry = if matches!(next.content, Content::Drawing { .. }) {
+        let entry = if let Some(slot) = direct {
+            &mut slot.visual
+        } else if matches!(next.content, Content::Drawing { .. }) {
             let Some(slot) = self.slots.get_mut(path) else {
                 return Rc::new(next);
             };
@@ -117,6 +160,7 @@ pub(crate) struct PaintUpdate<'a> {
     pub enabled: bool,
     pub direction: xrack_runtime::LayoutDirection,
     cache: &'a mut ItemPaintCache,
+    direct: Option<&'a mut Slot>,
 }
 
 impl PaintUpdate<'_> {
@@ -130,7 +174,7 @@ impl PaintUpdate<'_> {
         let kind = self.node.kind;
         let slots = &mut self.cache.slots;
         let mut transient = None;
-        let slot = match slots.get_mut(self.path) {
+        let slot = match self.direct.or_else(|| slots.get_mut(self.path)) {
             Some(slot) => slot,
             None => transient.insert(Slot::new(kind)),
         };

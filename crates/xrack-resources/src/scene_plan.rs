@@ -10,6 +10,24 @@ pub struct ScenePlan {
 }
 
 impl ScenePlan {
+    pub fn render(element: OperationRef<'_>) -> Result<Option<xrack_runtime::RenderPlan>, String> {
+        let Some(data) = element.i64_array_attribute("xr.render_plan") else {
+            return Ok(None);
+        };
+        let invalid = "invalid render declaration span or dependency mask";
+        let &[first, end, local, subtree] = data.as_slice() else {
+            return Err(invalid.into());
+        };
+        xrack_runtime::RenderPlan::new(
+            u32::try_from(first).map_err(|_| invalid)?,
+            u32::try_from(end).map_err(|_| invalid)?,
+            u8::try_from(local).map_err(|_| invalid)?,
+            u8::try_from(subtree).map_err(|_| invalid)?,
+        )
+        .map(Some)
+        .ok_or_else(|| invalid.into())
+    }
+
     /// Read the layout and paint plans attached by the XR optimization pipeline.
     pub fn from_operation(element: OperationRef<'_>) -> Result<Self, String> {
         let grid = (element.attribute("xr.static_grid") == Some("true"))

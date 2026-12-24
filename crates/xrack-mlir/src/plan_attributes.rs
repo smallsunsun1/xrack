@@ -75,6 +75,20 @@ impl OperationRef<'_> {
         plan
     }
 
+    /// Dense indices belong to a single optimized component. Dynamic mounts
+    /// and raw modules never share a property cache across instances.
+    pub fn render_slot(self) -> Option<usize> {
+        self.integer_attribute("xr.render_slot")
+            .and_then(|index| u8::try_from(index).ok())
+            .map(usize::from)
+    }
+
+    pub fn render_slot_count(self) -> usize {
+        self.integer_attribute("xr.render_slots")
+            .filter(|count| (1..=256).contains(count))
+            .map_or(0, |count| count as usize)
+    }
+
     pub fn is_static_subtree(self) -> bool {
         self.attribute("xr.static_subtree") == Some("true")
     }

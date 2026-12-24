@@ -47,6 +47,10 @@ pub fn custom_item_context<'a>(node: &'a Node, layout: &LayoutNode) -> CustomIte
 }
 
 impl Item for Native {
+    fn node_only_descriptor(&self) -> bool {
+        true
+    }
+
     fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
         use super::visual::Content;
         cx.content(Content::Native)

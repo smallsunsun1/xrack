@@ -27,8 +27,15 @@ impl Renderer {
             focus: theme.focus,
             divider: theme.role(Role::Divider),
         };
-        self.builtin_nodes
-            .update_paint_node(item, path, &style, frame.input, frame.indicator_phase)
+        let slot = self.render_graph.visual(item.node);
+        self.builtin_nodes.update_in_slot(
+            item,
+            path,
+            &style,
+            frame.input,
+            frame.indicator_phase,
+            slot,
+        )
     }
 
     pub(crate) fn replay_captured_surface(

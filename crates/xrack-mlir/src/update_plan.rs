@@ -37,7 +37,7 @@ fn collect(
     } else {
         owner
     };
-    let decisions: Vec<_> = [
+    let mut decisions: serde_json::Map<String, Value> = [
         ("xr.update_effect", "updateEffect"),
         ("xr.layout_guard", "layoutGuard"),
         ("xr.row_scene_cache", "rowSceneCache"),
@@ -46,8 +46,20 @@ fn collect(
         ("xr.visual_cache_group", "visualBindingGroup"),
     ]
     .into_iter()
-    .filter_map(|(attribute, name)| op.attribute(attribute).map(|value| (name, value)))
+    .filter_map(|(attribute, name)| {
+        op.attribute(attribute)
+            .map(|value| (name.to_owned(), json!(value)))
+    })
     .collect();
+    if op.kind() == OperationKind::Element
+        && let Some(slot) = op.render_slot()
+    {
+        decisions.insert("renderSlot".into(), json!(slot));
+        decisions.insert(
+            "renderInputs".into(),
+            json!(op.string_array_attribute("xr.render_inputs")),
+        );
+    }
     if !decisions.is_empty() {
         if entries.len() == MAX_ENTRIES {
             *truncated = true;
@@ -63,7 +75,7 @@ fn collect(
             "source": op.source_file().map(|file| json!({
                 "file": file, "line": span.line, "column": span.column,
             })),
-            "decisions": decisions.into_iter().map(|(name, value)| (name.to_owned(), json!(value))).collect::<serde_json::Map<String, Value>>(),
+            "decisions": decisions,
         }));
     }
     for child in op.children() {

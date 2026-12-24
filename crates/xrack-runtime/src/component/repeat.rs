@@ -229,9 +229,7 @@ impl<Model: ListModel, State: Default> Repeater<Model, State> {
             || Ok(self.resolve_model(model)),
             |resolved| {
                 let range = range.start..range.end.min(resolved.row_count());
-                self.rows
-                    .borrow_mut()
-                    .retain(|index, _| range.contains(index));
+                self.retain_range(&range);
                 self.try_render_rows(&resolved, range, |index, context, state| {
                     Ok::<_, std::convert::Infallible>(render_row(index, context, state))
                 })
@@ -288,12 +286,51 @@ impl<Model: ListModel, State: Default> Repeater<Model, State> {
         render_row: impl Fn(usize, &RowContext<Model::Item>, &State) -> Result<Node, E>,
     ) -> Result<Vec<Node>, E> {
         let count = resolved.row_count();
-        let indices: Vec<_> = indices.into_iter().filter(|&index| index < count).collect();
+        // Most virtual views request a contiguous window. Consume the whole
+        // request before entering any user bindings, but only allocate an
+        // index vector and a membership set if the projection has a gap,
+        // duplicate or reordering. The incoming order must survive intact.
+        let mut requested = indices.into_iter().filter(|&index| index < count);
+        let mut range = requested.next().map_or(0..0, |first| first..first + 1);
+        let gap = requested.find(|&index| {
+            if index != range.end {
+                return true;
+            }
+            range.end += 1;
+            false
+        });
+        let Some(next) = gap else {
+            // Exhaustion alone does not release guards captured by the
+            // iterator. Row bindings may borrow the same projection again.
+            drop(requested);
+            self.retain_range(&range);
+            return self.try_render_rows(resolved, range, render_row);
+        };
+        let indices: Vec<_> = range.chain([next]).chain(requested).collect();
         let retained: BTreeSet<_> = indices.iter().copied().collect();
         self.rows
             .borrow_mut()
             .retain(|index, _| retained.contains(index));
         self.try_render_rows(resolved, indices, render_row)
+    }
+
+    fn retain_range(&self, range: &Range<usize>) {
+        // The map is ordered. During a one-row scroll, only the departing
+        // edge needs removal. Keep all overlapping state in place.
+        let mut rows = self.rows.borrow_mut();
+        if range.is_empty() {
+            rows.clear();
+            return;
+        }
+        while rows
+            .first_key_value()
+            .is_some_and(|(&i, _)| i < range.start)
+        {
+            rows.pop_first();
+        }
+        while rows.last_key_value().is_some_and(|(&i, _)| i >= range.end) {
+            rows.pop_last();
+        }
     }
 
     fn try_render_rows<E>(
@@ -370,6 +407,48 @@ mod tests {
         assert_eq!(moved.children[2].int("x"), Some(11));
         rows.clear();
         assert!(render().children.is_empty());
+    }
+
+    #[test]
+    fn contiguous_and_projected_windows_preserve_order_and_live_bindings() {
+        let repeat = Repeater::<i64, ()>::default();
+        let model = Rc::new(8);
+        let visits = Cell::new(0);
+        let draw = |indices: &[usize]| {
+            repeat.render_resolved_indices(&model, indices.iter().copied(), |index, _, _| {
+                visits.set(visits.get() + 1);
+                let mut node = Node::new("Rectangle", None);
+                node.set_property("x", crate::Value::Int(index as i64));
+                node
+            })
+        };
+        let first = draw(&[1, 2, 3]);
+        let shifted = draw(&[2, 3, 4]);
+        assert!(shifted[0].shares_storage_with(&first[1]));
+        assert_eq!(visits.get(), 4);
+        let projected = draw(&[2, 3, 7, 3, 99, 0]);
+        assert_eq!(
+            projected
+                .iter()
+                .filter_map(|n| n.int("x"))
+                .collect::<Vec<_>>(),
+            [2, 3, 7, 3, 0]
+        );
+        assert_eq!(visits.get(), 6);
+        assert!(draw(&[8, usize::MAX]).is_empty());
+        assert!(draw(&[]).is_empty());
+        assert!(!draw(&[2])[0].shares_storage_with(&shifted[0]));
+
+        let projection = RefCell::new(4..6);
+        let guard = projection.borrow();
+        repeat.render_resolved_indices(
+            &model,
+            (4..6).filter(move |i| guard.contains(i)),
+            |_, _, _| {
+                assert!(projection.try_borrow_mut().is_ok());
+                Node::hidden()
+            },
+        );
     }
 
     #[test]

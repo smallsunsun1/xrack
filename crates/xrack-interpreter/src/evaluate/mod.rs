@@ -119,6 +119,7 @@ pub(crate) struct State {
     image_playback: RefCell<BTreeMap<String, Rc<ImagePlaybackSlot>>>,
     media: RefCell<BTreeMap<String, Rc<xrack_runtime::MediaSlot>>>,
     table_columns: OnceCell<Property<xrack_runtime::TableColumnWindow>>,
+    render_slots: Box<[Property<Node>]>,
     scene: Property<Rc<Node>>,
     placed_scene: RefCell<Option<PlacedScene>>,
     pub(crate) error: Rc<Cell<Option<Error>>>,
@@ -378,6 +379,13 @@ impl Program {
         let definition = self.definition(name)?;
         let initialize_once = self.initialize_once && stack.is_empty();
         let visual_cache = VisualCache::new(row.is_some());
+        // Row scopes share the component definition, but the schedule stops
+        // at the repeat boundary. Never allocate the enclosing slots per row.
+        let slot_count = if row.is_none() {
+            definition.render_slots
+        } else {
+            0
+        };
         let mut keys = BTreeSet::new();
         root.scope_keys(&mut keys);
         if row.is_none() {
@@ -595,6 +603,7 @@ impl Program {
                 image_playback: RefCell::default(),
                 media: RefCell::default(),
                 table_columns: OnceCell::new(),
+                render_slots: (0..slot_count).map(|_| Property::default()).collect(),
                 scene: Property::default(),
                 placed_scene: RefCell::default(),
                 check_groups: RefCell::default(),

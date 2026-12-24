@@ -79,6 +79,11 @@ impl<'m> Loader<'m> {
         let root = root.ok_or_else(|| invalid(op, "component has no root element"))?;
         let button_groups = group::members(&root);
         Ok(Definition {
+            render_slots: if use_visual_plan {
+                op.render_slot_count()
+            } else {
+                0
+            },
             #[cfg(all(feature = "live-reload", unix))]
             source: crate::live_inspect::Source::from_operation(op),
             properties: loader

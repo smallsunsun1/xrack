@@ -2748,17 +2748,27 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
             self.space = space;
         }
         self.populate_section_headers(node, layout);
-        let columns = node.table_column_window.clone();
-        for (index, (child, item)) in node
-            .children
-            .iter_mut()
-            .zip(&mut layout.child_storage.children_mut().children)
-            .enumerate()
+        // A virtual view has already prepared its visible rows above. Most
+        // rows contain no nested views. Check their cached feature bits before
+        // requesting mutable layout children, which realizes lazy placements.
+        if node.list.is_none()
+            || node
+                .children
+                .iter()
+                .any(|row| row.contains_scene_feature(xrack_runtime::SceneFeature::ListPreparation))
         {
-            self.path.push(columns.logical_index(index));
-            self.materialize_visible_rows(component, child, item);
-            layout.missing_descendant_list_rows |= item.has_missing_list_rows();
-            self.path.pop();
+            let columns = node.table_column_window.clone();
+            for (index, (child, item)) in node
+                .children
+                .iter_mut()
+                .zip(&mut layout.child_storage.children_mut().children)
+                .enumerate()
+            {
+                self.path.push(columns.logical_index(index));
+                self.materialize_visible_rows(component, child, item);
+                layout.missing_descendant_list_rows |= item.has_missing_list_rows();
+                self.path.pop();
+            }
         }
         if let Some((index, page)) = node
             .swipe_preview

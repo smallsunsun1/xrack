@@ -476,6 +476,16 @@ impl<'m> Loader<'m> {
             row_key_field: decode_role(op, "row-key-field")?,
             instance_handlers,
             visual,
+            render_slot: if self.use_visual_plan {
+                op.render_slot()
+            } else {
+                None
+            },
+            render_plan: if self.use_visual_plan {
+                xrack_resources::ScenePlan::render(op).map_err(|error| invalid(op, error))?
+            } else {
+                None
+            },
             grid_plan: scene_plan.grid.map(Arc::from),
             paint_plan: scene_plan.paint_order.map(Arc::from),
             static_subtree: static_subtree

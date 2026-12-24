@@ -57,6 +57,10 @@ impl Item for Deferred {
 pub(super) struct Window;
 
 impl Item for Window {
+    fn node_only_descriptor(&self) -> bool {
+        true
+    }
+
     fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
         cx.plain()
     }

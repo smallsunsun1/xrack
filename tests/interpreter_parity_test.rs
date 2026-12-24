@@ -35752,3 +35752,47 @@ fn retained_frames_cannot_reschedule_dropped_components_in_both_backends() {
     retain_frame(program.create("TimerRevisionParity").unwrap());
     retain_frame(expressions_ui::TimerRevisionParity::new());
 }
+
+#[test]
+fn async_search_status_rebuilds_only_when_its_loading_dependency_changes() {
+    let module =
+        xrack_compiler::compile(include_str!("../examples/async_demo/async.xr"), "async.xr")
+            .unwrap();
+    let interpreted = xrack_interpreter::load_mlir(&module.mlir)
+        .unwrap()
+        .create("AsyncDemo")
+        .unwrap();
+    let mut generated = async_ui::AsyncDemo::new();
+    let status = |scene: &Node| scene.at_path(&[0, 2]).unwrap().clone();
+    let mut previous = None::<[Node; 2]>;
+    for (query, loading, reuse) in [
+        ("one", false, false),
+        ("two", false, true),
+        ("two", true, false),
+        ("three", true, true),
+        ("three", false, false),
+    ] {
+        generated.set_query(query.into());
+        generated.set_loading(loading);
+        interpreted
+            .set("query", Value::String(query.into()))
+            .unwrap();
+        interpreted.set("loading", Value::Bool(loading)).unwrap();
+        let current = [
+            status(&generated.render_shared()),
+            status(&interpreted.try_render().unwrap()),
+        ];
+        assert_same_scene(&current[0], &current[1]);
+        for (i, branch) in current.iter().enumerate() {
+            assert_eq!(branch.children[0].boolean("running", false), loading);
+            if let Some(last) = &previous {
+                assert_eq!(
+                    branch.shares_storage_with(&last[i]),
+                    reuse,
+                    "{query}, {loading}, backend {i}"
+                );
+            }
+        }
+        previous = Some(current);
+    }
+}

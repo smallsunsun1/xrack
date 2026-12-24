@@ -67,6 +67,7 @@ void buildVisualPlanning(OpPassManager &passes) {
   passes.addPass(createXrHoistRepeatInvariants());
   passes.addPass(createXrHoistRepeatSubexpressions());
   passes.addPass(createXrShareVisualBindings());
+  passes.addPass(createXrPlanRenderTree());
 }
 
 // Finish with dead expression elimination.

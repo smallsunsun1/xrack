@@ -280,6 +280,16 @@ impl<'a> Generator<'a> {
         };
         self.emit_node_handles(site, out)?;
         self.emit_element_bindings(site, out, binding_op)?;
+        if self.use_visual_plan
+            && let Some(plan) = xrack_resources::ScenePlan::render(element)?
+        {
+            let std::ops::Range { start, end } = plan.declarations();
+            let local = plan.local();
+            let subtree = plan.subtree();
+            out.extend(quote! {
+                #name.set_render_plan(::xrack_runtime::RenderPlan::new(#start, #end, #local, #subtree));
+            });
+        }
         self.emit_window_registrations(site, out)?;
         if self.emit_special_content(site, out, next)? {
             return Ok(name);

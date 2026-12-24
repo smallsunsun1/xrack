@@ -15,6 +15,10 @@ use xrack_runtime::{ControlBehavior as B, Node, Orientation, is_multiline_text_i
 struct PreferredSize(Size, ItemPaint);
 
 impl Item for PreferredSize {
+    fn node_only_descriptor(&self) -> bool {
+        true
+    }
+
     fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
         use super::visual::Content;
         match self.1 {
@@ -118,6 +122,10 @@ impl Item for ScrollBar {
 struct Text(ItemPaint);
 
 impl Item for Text {
+    fn node_only_descriptor(&self) -> bool {
+        true
+    }
+
     fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
         use super::visual::Content;
         cx.content(match self.paint_role(cx.node) {
@@ -370,6 +378,10 @@ impl Item for TileMap {
 }
 
 impl Item for Image {
+    fn node_only_descriptor(&self) -> bool {
+        true
+    }
+
     fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
         use super::visual::Content;
         cx.content(Content::Image {
@@ -546,6 +558,10 @@ impl Item for Indicator {
 struct PointerItem(HitBehavior);
 
 impl Item for PointerItem {
+    fn node_only_descriptor(&self) -> bool {
+        true
+    }
+
     fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
         cx.plain()
     }
@@ -561,6 +577,10 @@ impl Item for PointerItem {
 
 struct DefaultItem;
 impl Item for DefaultItem {
+    fn node_only_descriptor(&self) -> bool {
+        true
+    }
+
     fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
         cx.plain()
     }
@@ -573,6 +593,10 @@ impl Item for DefaultItem {
 struct Draw(ItemPaint);
 
 impl Item for Draw {
+    fn node_only_descriptor(&self) -> bool {
+        true
+    }
+
     fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
         use super::visual::Content;
         match self.0 {

@@ -107,6 +107,15 @@ impl<'a> Generator<'a> {
             methods: self.loader_item_accessor()?,
             ..Default::default()
         };
+        let slots = component.render_slot_count();
+        if self.use_visual_plan && slots != 0 {
+            parts.fields.extend(quote! {
+                __render_slots: ::std::boxed::Box<[::xrack_runtime::Property<::xrack_runtime::Node>]>,
+            });
+            parts.defaults.extend(quote! {
+                __render_slots: (0..#slots).map(|_| ::xrack_runtime::Property::default()).collect(),
+            });
+        }
         let mut containers = TokenStream::new();
         for (&owner, element) in &self.elements {
             if element.item_kind() == Some(ItemKind::DynamicContainer) {

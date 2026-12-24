@@ -1858,6 +1858,12 @@ fn scene_plans_mark_paint_static_subtrees_and_only_invariant_subexpressions() {
         member(elements[0], "xr.bind", "width").attribute("xr.update_effect"),
         None
     );
+    let plan = |op: OperationRef<'_>| op.i64_array_attribute("xr.render_plan").unwrap();
+    let root = plan(window);
+    assert_eq!(root[0], 0);
+    assert_ne!(root[3] & 32, 0, "repeat requires a live mount");
+    assert_eq!(plan(elements[0]), [1, 2, 6, 6]);
+    assert_eq!(plan(elements[1]), [2, 4, 0, 0]);
     assert_eq!(elements[0].attribute("xr.static_subtree"), None);
     assert_eq!(elements[1].attribute("xr.static_subtree"), Some("true"));
     let static_child = elements[1]
@@ -2631,4 +2637,106 @@ fn checkpointed_private_slots_survive_optimization_without_becoming_public() {
             xrack_compiler::prepare_host_storage(&doc, filename, Some(&[]), "Meter", bad).is_err()
         );
     }
+}
+
+#[test]
+fn render_schedule_separates_independent_inputs_and_excludes_dynamic_scopes() {
+    let input = raw(
+        r#"export component Dashboard inherits Window {
+            in property <length> shift: 0px;
+            in property <string> status: "idle";
+            in property <color> tint: #ffffff;
+            in property <[string]> rows: ["one", "two"];
+            group := Rectangle {
+                x <- root.shift;
+                card := Rectangle {
+                    background <- root.tint;
+                    Text { text <- root.status + "!"; }
+                }
+                side := Rectangle {
+                    Text { text <- root.status; }
+                }
+            }
+            for name in root.rows : Rectangle {
+                Rectangle { Text { text <- root.status + name; } }
+            }
+        }"#,
+        "render-schedule.xr",
+    );
+    assert_eq!(input.operations().next().unwrap().render_slot_count(), 0);
+    let module = input.optimize().unwrap();
+    let component = module.operations().next().unwrap();
+    let root = component
+        .children_of(mlir::OperationKind::Element)
+        .next()
+        .unwrap();
+    let group = root
+        .children_of(mlir::OperationKind::Element)
+        .next()
+        .unwrap();
+    let child: Vec<_> = group.children_of(mlir::OperationKind::Element).collect();
+    assert_eq!(component.render_slot_count(), 3);
+    assert_eq!(group.render_slot(), Some(0));
+    assert_eq!(child[0].render_slot(), Some(1));
+    assert_eq!(child[1].render_slot(), Some(2));
+    assert_eq!(
+        child[0].string_array_attribute("xr.render_inputs").unwrap(),
+        ["tint", "status"]
+    );
+    let report = module.update_plan();
+    assert!(
+        report["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["element"] == "side"
+                && e["decisions"]["renderSlot"] == 2
+                && e["decisions"]["renderInputs"][0] == "status")
+    );
+}
+
+#[test]
+fn render_schedule_skips_callbacks_conditionals_and_same_input_nesting() {
+    let module = raw(
+        r#"export component Inspector inherits Window {
+            in property <bool> open: false;
+            in property <string> status: "ready";
+            pure callback external() -> string;
+            Text { text <- root.open ? "open" : "closed"; }
+            Rectangle {
+                Rectangle { Text { text <- root.status; } }
+            }
+            Rectangle { Text { text <- root.external() + root.status; } }
+            if root.open : Rectangle {
+                Rectangle { Text { text <- root.status; } }
+            }
+        }"#,
+        "scope-guards.xr",
+    )
+    .optimize()
+    .unwrap();
+    let component = module.operations().next().unwrap();
+    assert_eq!(component.render_slot_count(), 1);
+    let root = component
+        .children_of(mlir::OperationKind::Element)
+        .next()
+        .unwrap();
+    let scheduled = root
+        .children_of(mlir::OperationKind::Element)
+        .find(|child| child.render_slot().is_some())
+        .unwrap();
+    assert_eq!(
+        scheduled
+            .string_array_attribute("xr.render_inputs")
+            .unwrap(),
+        ["status"]
+    );
+    assert_eq!(
+        scheduled
+            .children_of(mlir::OperationKind::Element)
+            .next()
+            .unwrap()
+            .render_slot(),
+        None
+    );
 }

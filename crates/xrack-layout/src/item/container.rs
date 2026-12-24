@@ -170,6 +170,10 @@ impl Item for LineOrFlow {
 pub(super) struct Grid;
 
 impl Item for Grid {
+    fn node_only_descriptor(&self) -> bool {
+        true
+    }
+
     fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
         cx.plain()
     }
@@ -201,6 +205,10 @@ impl Item for Grid {
 pub(super) struct Row;
 
 impl Item for Row {
+    fn node_only_descriptor(&self) -> bool {
+        true
+    }
+
     fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
         cx.plain()
     }

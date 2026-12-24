@@ -35,6 +35,10 @@ pub struct SubtreeStats {
     pub replayed_runs: u64,
     /// Actual dirty glyph slots copied into retained buffers.
     pub patched_glyphs: u64,
+    /// Slots visited during CPU diff, including unchanged glyphs.
+    pub compared_glyphs: u64,
+    /// Edits with a verified predecessor on the encoder.
+    pub incremental_runs: u64,
     /// Contiguous GPU updates, coalesced within a run.
     pub glyph_writes: u64,
     /// Payload of incremental copies, separate from initial allocations.
@@ -71,14 +75,21 @@ pub(super) struct Cache {
 #[derive(Debug)]
 struct Entry {
     hot: Option<usize>,
-    overlaid: bool,
+    overlaid: Option<std::sync::Weak<Mesh>>,
     mesh: Arc<Mesh>,
     last: u64,
     buffer: Option<wgpu::Buffer>,
 }
 
 #[derive(Debug, Clone)]
+struct GlyphDelta {
+    base: std::sync::Weak<Mesh>,
+    dirty: super::super::DirtyRanges,
+}
+
+#[derive(Debug, Clone)]
 struct Mesh {
+    delta: Option<Box<GlyphDelta>>,
     glyphs: Vec<[Vertex; 2]>,
     base: Transform2D,
     colors: Vec<[f32; 4]>,
@@ -245,6 +256,7 @@ impl Mesh {
     fn capture(root: &BatchRoot, commands: &[Command], items: &[usize], verts: &[Vertex]) -> Self {
         let mut entry = Self {
             base: root.transform,
+            delta: None,
             glyphs: Vec::new(),
             colors: Vec::new(),
             vertices: Vec::new(),
@@ -519,7 +531,7 @@ impl Cache {
                 }
                 let entry = Entry {
                     hot: None,
-                    overlaid: false,
+                    overlaid: None,
                     mesh: Arc::new(Mesh::capture(&root, commands, &items, verts)),
                     last: frame,
                     buffer: None,
@@ -590,6 +602,7 @@ impl FrozenMesh {
             colors: Vec::with_capacity(count),
             indices: indices.to_vec(),
             slots: Vec::new(),
+            delta: None,
             glyphs: Vec::new(),
         };
         for ([x, y], [u, v], color) in vertices {
@@ -786,26 +799,54 @@ impl Cache {
             // For repeat edits of the same slot, the mapped stream is
             // already bound for placement. Reuse it instead of opening a
             // copy pass. An undo can draw the original bytes immediately.
+            // Weak retains the allocation identity, never the vertex data.
+            // A skipped packet or a streamed overlay may leave an older base.
+            let mut combined;
+            let full = 0..mesh.glyphs.len();
+            let intervals = if let Some(delta) = &mesh.delta
+                && std::ptr::eq(delta.base.as_ptr(), Arc::as_ptr(&old.mesh))
+            {
+                self.stats.incremental_runs += 1;
+                delta.dirty.intervals()
+            } else if let (Some(delta), Some(last), Some(slot)) =
+                (&mesh.delta, &old.overlaid, old.hot)
+                && delta.base.ptr_eq(last)
+            {
+                // The previous draw replaced one slot on the fly. Include
+                // that slot when comparing against the resident GPU buffer.
+                combined = delta.dirty.clone();
+                combined.mark(slot..slot + 1);
+                self.stats.incremental_runs += 1;
+                combined.intervals()
+            } else {
+                std::slice::from_ref(&full)
+            };
+            self.stats.compared_glyphs += intervals.iter().map(|r| r.len() as u64).sum::<u64>();
             if let Some(slot) = old.hot
-                && !old.overlaid
+                && old.overlaid.is_none()
                 && old.glyphs[slot] != mesh.glyphs[slot]
-                && old.glyphs[..slot] == mesh.glyphs[..slot]
-                && old.glyphs[slot + 1..] == mesh.glyphs[slot + 1..]
+                && intervals.iter().all(|range| {
+                    range
+                        .clone()
+                        .all(|i| i == slot || old.glyphs[i] == mesh.glyphs[i])
+                })
             {
                 overlay = Some((slot as u32, plan.stream.len() as u64 * 16));
                 plan.stream.extend_from_slice(&mesh.glyphs[slot]);
                 self.stats.streamed_glyphs += 1;
-                old.overlaid = true;
+                old.overlaid = Some(Arc::downgrade(mesh));
             } else {
                 let first = plan.patches.len();
-                plan.diff_glyphs(buffer, &old.glyphs, mesh, &mut self.stats);
+                for span in intervals {
+                    plan.diff_glyphs(buffer, &old.glyphs, mesh, span.clone(), &mut self.stats);
+                }
                 old.hot = match &plan.patches[first..] {
                     [p] if p.range.len() == 1 => Some(p.range.start),
                     [] => old.hot,
                     _ => None,
                 };
                 old.mesh = mesh.clone();
-                old.overlaid = false;
+                old.overlaid = None;
             }
         }
         if overlay.is_none()
@@ -822,7 +863,7 @@ impl Cache {
         let buffer = if mesh.bytes() > MAX_BYTES {
             Entry {
                 hot: None,
-                overlaid: false,
+                overlaid: None,
                 mesh: mesh.clone(),
                 last: frame,
                 buffer: None,
@@ -845,7 +886,7 @@ impl Cache {
                 self.bytes += mesh.bytes();
                 Entry {
                     hot: None,
-                    overlaid: false,
+                    overlaid: None,
                     mesh: mesh.clone(),
                     last: frame,
                     buffer: None,
@@ -1000,6 +1041,7 @@ impl crate::Canvas<super::WGPURenderer> {
         let mesh = FrozenMesh(
             Arc::new(Mesh {
                 base: Transform2D::identity(),
+                delta: None,
                 glyphs: Vec::new(),
                 vertices,
                 colors: vec![],
@@ -1079,17 +1121,18 @@ impl Plan {
         buffer: &wgpu::Buffer,
         previous: &[[Vertex; 2]],
         mesh: &Arc<Mesh>,
+        span: Range<usize>,
         stats: &mut SubtreeStats,
     ) {
-        let mut index = 0;
-        while index < previous.len() {
+        let mut index = span.start;
+        while index < span.end {
             if previous[index] == mesh.glyphs[index] {
                 index += 1;
                 continue;
             }
             let start = index;
             index += 1;
-            while index < previous.len() && previous[index] != mesh.glyphs[index] {
+            while index < span.end && previous[index] != mesh.glyphs[index] {
                 index += 1;
             }
             stats.patched_glyphs += (index - start) as u64;
@@ -1211,14 +1254,34 @@ impl FrozenQuads {
         if quads.len() > range.len() {
             return false;
         }
-        let slots = &mut Arc::make_mut(&mut self.mesh.0).glyphs[range.clone()];
-        for (dst, q) in slots.iter_mut().zip(quads) {
-            *dst = [
-                Vertex::new(q.x0 * dpi - offset[0], q.y0 * dpi - offset[1], q.s0, q.t0),
-                Vertex::new(q.x1 * dpi - offset[0], q.y1 * dpi - offset[1], q.s1, q.t1),
-            ];
+        let shared = &mut self.mesh.0;
+        if Arc::get_mut(shared).is_none() {
+            let base = Arc::downgrade(shared);
+            Arc::make_mut(shared).delta = Some(Box::new(GlyphDelta {
+                base,
+                dirty: Default::default(),
+            }));
         }
-        slots[quads.len()..].fill([Vertex::default(); 2]);
+        let mesh = Arc::make_mut(shared);
+        let slots = &mut mesh.glyphs[range.clone()];
+        let vertices = quads
+            .iter()
+            .map(|q| {
+                [
+                    Vertex::new(q.x0 * dpi - offset[0], q.y0 * dpi - offset[1], q.s0, q.t0),
+                    Vertex::new(q.x1 * dpi - offset[0], q.y1 * dpi - offset[1], q.s1, q.t1),
+                ]
+            })
+            .chain(std::iter::repeat([Vertex::default(); 2]));
+        for (i, (dst, next)) in slots.iter_mut().zip(vertices).enumerate() {
+            if *dst != next {
+                *dst = next;
+                if let Some(delta) = &mut mesh.delta {
+                    let index = range.start + i;
+                    delta.dirty.mark(index..index + 1);
+                }
+            }
+        }
         true
     }
 }

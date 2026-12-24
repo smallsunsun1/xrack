@@ -335,3 +335,33 @@ export component MixedPanelProbe inherits Window {
         Text { x <- 32px; y <- 70px; width <- 118px; height <- 24px; color <- #ffffff; font-size <- 14px; text <- "Sensor 03"; }
     }
 }
+
+// A nested control panel with independent transform, paint, text and
+// control-state updates. The middle branch is static and shared.
+export component IncrementalGraphProbe inherits Window {
+    width <- 512px; height <- 288px; background <- #102030;
+    in property <length> shift: 0px;
+    in property <bool> changed: false;
+    in property <string> caption: "Meter 00";
+    panel := Rectangle {
+        x <- 16px + root.shift; y <- 20px; width <- 448px; height <- 240px;
+        background <- #24364a;
+        actions := Rectangle {
+            x <- 12px; y <- 12px; width <- 176px; height <- 204px;
+            background <- #375065;
+            apply := Button { x <- 8px; y <- 8px; width <- 144px; height <- 38px; text <- "Apply"; }
+            volume := Slider { x <- 8px; y <- 64px; width <- 144px; height <- 28px; value <- root.changed ? 64 : 28; }
+            status := Text { x <- 8px; y <- 124px; width <- 144px; height <- 24px; color <- #ffffff; text <- root.caption; }
+        }
+        legend := Rectangle {
+            x <- 208px; y <- 16px; width <- 184px; height <- 96px; clip <- true;
+            Rectangle { x <- 6px; y <- 12px; width <- 150px; height <- 10px; background <- #33bb99; }
+            Rectangle { x <- 6px; y <- 32px; width <- 120px; height <- 10px; background <- #7799ee; }
+            Rectangle { x <- 6px; y <- 52px; width <- 144px; height <- 10px; background <- #edbb33; }
+        }
+        signal := Rectangle {
+            x <- 208px; y <- 150px; width <- 96px; height <- 34px;
+            background <- root.changed ? #53daca : #dc4655;
+        }
+    }
+}
