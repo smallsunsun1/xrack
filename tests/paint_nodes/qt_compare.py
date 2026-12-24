@@ -28,7 +28,11 @@ def percentiles(values: list[float]) -> Timings:
 
 
 def native(
-    args: argparse.Namespace, directory: Path, qt: bool, clicks: bool
+    args: argparse.Namespace,
+    directory: Path,
+    qt: bool,
+    clicks: bool,
+    window: Path | None = None,
 ) -> dict[str, Any]:
     flags = ["--input"] if clicks else []
     directory.mkdir(parents=True)
@@ -53,7 +57,9 @@ def native(
             XRACK_GPU_PASS_INTERVAL="1",
         )
         env.pop("XRACK_RENDER_THREAD", None)
-        subprocess.run([args.window.resolve(), *flags], env=env, timeout=24, check=True)
+        subprocess.run(
+            [(window or args.window).resolve(), *flags], env=env, timeout=24, check=True
+        )
         renders = pipeline.read(directory, "render")
         receipts = {
             r["frame"]: int(r["start_us"]) / 1000
@@ -79,7 +85,9 @@ def native(
     steady = samples[8:64] if clicks else samples[24:145]
     observed = [c - (a if clicks else b) for a, b, c in steady if c > 0]
     if len(observed) < len(steady) * 0.9 or any(t < 0 for t in observed):
-        raise ValueError(f"Check Metal display receipts in {directory}")
+        raise ValueError(
+            f"Metal display receipts {len(observed)}/{len(steady)} in {directory}. Check screen lock, occlusion and clock order."
+        )
     result: dict[str, Any] = dict(
         extent=extent,
         scheduled=len(samples),
@@ -198,6 +206,43 @@ def queue_probe(args: argparse.Namespace) -> dict[str, Timings]:
     return samples
 
 
+def readback_probe(args: argparse.Namespace, index: int) -> dict[str, Timings]:
+    """Compare synchronous snapshots with bounded queues, including drain."""
+    env = dict(os.environ, XRACK_RENDER_THREAD=str(int(args.worker)))
+    env.pop("XRACK_QUEUE_REVERSE", None)
+    if index % 2:
+        env["XRACK_QUEUE_REVERSE"] = "1"
+    output = subprocess.check_output(
+        [
+            args.xrack.resolve(),
+            "--ignored",
+            "--nocapture",
+            "benchmark_queued_snapshots",
+        ],
+        text=True,
+        env=env,
+        timeout=90,
+    )
+    samples: dict[str, Timings] = {}
+    for depth, elapsed, retire, p50, p95 in re.findall(
+        r"readback depth=([0123]) elapsed_ms=(\S+) retire_ms=(\S+) latency=\(([^,]+), ([^)]+)\)",
+        output,
+    ):
+        row = {
+            "elapsed_per_frame": float(elapsed),
+            "latency_p50": float(p50),
+            "latency_p95": float(p95),
+        }
+        if depth != "0":
+            row["retire_per_frame"] = float(retire)
+        samples[depth] = row
+    if len(samples) != 4 or any(
+        not math.isfinite(n) or n < 0 for row in samples.values() for n in row.values()
+    ):
+        raise ValueError(f"Invalid readback benchmark {output}")
+    return samples
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qt-dir", required=True, type=Path)
@@ -210,6 +255,11 @@ def main() -> None:
         "--xrack", type=Path, default=Path("bazel-bin/tests/window_damage_test")
     )
     parser.add_argument("--baseline", type=Path)
+    parser.add_argument(
+        "--baseline-window",
+        type=Path,
+        help="Earlier self-closing paint_window binary for native measurements",
+    )
     parser.add_argument("--rounds", type=int, default=12)
     parser.add_argument("--pairs", type=int, default=4)
     parser.add_argument(
@@ -218,10 +268,11 @@ def main() -> None:
         help="Force worker for synchronous XRack offscreen draws",
     )
     parser.add_argument("--queue-rounds", type=int, default=0)
+    parser.add_argument("--readback-rounds", type=int, default=0)
     args = parser.parse_args()
     if (
-        min(args.pairs, args.rounds, args.queue_rounds) < 0
-        or args.pairs + args.rounds + args.queue_rounds == 0
+        min(args.pairs, args.rounds, args.queue_rounds, args.readback_rounds) < 0
+        or args.pairs + args.rounds + args.queue_rounds + args.readback_rounds == 0
     ):
         parser.error("choose a nonnegative number of runs and at least one measurement")
     args.output.mkdir(parents=True, exist_ok=False)
@@ -238,6 +289,12 @@ def main() -> None:
                 cases = list(CASES)
             else:
                 sides = ["qt", "xrack"] if i % 2 else ["xrack", "qt"]
+                if args.baseline_window:
+                    sides = ["before", "xrack", "qt"]
+                    start = i % 3
+                    sides = sides[start:] + sides[:start]
+                    if i % 2:
+                        sides.reverse()
                 runs.append(
                     {
                         s: native(
@@ -245,11 +302,14 @@ def main() -> None:
                             args.output / f"{test}-{i}-{s}",
                             s == "qt",
                             test == "click",
+                            args.baseline_window if s == "before" else None,
                         )
                         for s in sides
                     }
                 )
-                if runs[-1]["qt"]["extent"] != runs[-1]["xrack"]["extent"]:
+                if any(
+                    runs[-1][s]["extent"] != runs[-1]["qt"]["extent"] for s in sides
+                ):
                     raise ValueError("Mismatched native drawable dimensions")
                 cases = (
                     ["input_to_display"]
@@ -279,13 +339,21 @@ def main() -> None:
                 + "\n"
             )
             print(test, i + 1, medians, flush=True)
-    if args.queue_rounds:
-        runs_queue = [queue_probe(args) for _ in range(args.queue_rounds)]
+    for probe, count in [
+        ("queue", args.queue_rounds),
+        ("readback", args.readback_rounds),
+    ]:
+        if count == 0:
+            continue
+        runs_queue = [
+            queue_probe(args) if probe == "queue" else readback_probe(args, i)
+            for i in range(count)
+        ]
         stats = {
             k: {m: statistics.median(run[k][m] for run in runs_queue) for m in values}
             for k, values in runs_queue[0].items()
         }
-        (args.output / "queue.json").write_text(
+        (args.output / (probe + ".json")).write_text(
             json.dumps(
                 dict(
                     units="ms",
@@ -298,7 +366,7 @@ def main() -> None:
             )
             + "\n"
         )
-        print("queue", stats)
+        print(probe, stats)
 
 
 if __name__ == "__main__":

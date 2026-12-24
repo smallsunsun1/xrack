@@ -225,6 +225,17 @@ impl Run {
                 return false;
             }
         }
+        // Prepare newly requested tiles together before this draw. Every
+        // changed label has finished reserving its slots by this point.
+        if renderer.glyph_masks.has_pending() {
+            renderer.display_batch_stats.mixed_mask_passes += 1;
+            if dirty.label_count >= 16 {
+                renderer.glyph_masks.prime_shared_phases(&renderer.text);
+            }
+            if !renderer.glyph_masks.prepare(&mut renderer.canvas) {
+                return false;
+            }
+        }
         self.regions = crate::glyph_masks::GlyphMasks::run_regions(&self.quads);
         renderer.display_batch_stats.mixed_label_edits += dirty.edits.len() as u64;
         true
@@ -390,6 +401,9 @@ impl Renderer {
             }
             if let Some(list) = &mut work[index] {
                 let primer = glyphs && dirty.label_count >= 16 && !self.glyph_masks.has_pending();
+                if glyphs && list.viewport_label_masks {
+                    self.prime_mixed_labels(list);
+                }
                 let marker = self.canvas.unclipped_marker(bounds);
                 self.mixed_trees.record_ends =
                     glyphs.then(|| Vec::with_capacity(dirty.label_count));

@@ -304,10 +304,9 @@ pub(crate) fn acquire(
 }
 
 impl Frame {
-    pub(crate) fn present(
-        self,
+    pub(crate) fn encode_present(
+        &self,
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
         (feedback, cadence): (Option<PresentationFeedback>, PresentationCadenceFeedback),
         timeline: Option<(
             PresentedFrameTiming,
@@ -316,8 +315,8 @@ impl Frame {
         input: Option<Instant>,
         timer: Option<TimerStamp>,
         pending: Option<(super::game_pacing::Ticket, super::WindowEvents, u16)>,
-    ) -> Result<(), String> {
-        // Both clocks are sampled together on the UI thread. The callback
+    ) -> Result<[Option<wgpu::CommandBuffer>; 2], String> {
+        // Sample both clocks together on the thread encoding this frame. The callback
         // contains only Send data and never accesses live UI state.
         let now = unsafe { CACurrentMediaTime() };
         let timeline = timeline.map(|(capture, stream)| {
@@ -468,8 +467,7 @@ impl Frame {
                 eprintln!("xrack_metal event=submit frame={frame} time_us={host}");
             }
         }
-        queue.submit(marker.into_iter().chain([encoder.finish()]));
-        Ok(())
+        Ok([marker, Some(encoder.finish())])
     }
 }
 

@@ -51,7 +51,7 @@ pub use embedded::{
 };
 mod scene3d;
 #[cfg(not(target_family = "wasm"))]
-pub use frame::offscreen::{OffscreenPacer, OffscreenQueue};
+pub use frame::offscreen::{OffscreenPacer, OffscreenQueue, SnapshotQueue};
 pub use frame::transient_textures::TransientUsage;
 pub use scene3d::SceneDrawStats;
 pub use scene3d::extensions::{
@@ -406,7 +406,7 @@ impl OffscreenFrame {
 // selected during painting. Delay choosing the source until all producers are known.
 enum FrameOutput<'a> {
     Transfer(wgpu::CommandBuffer),
-    Snapshot(&'a mut Option<PixelReadback>),
+    Snapshot(&'a mut Option<PixelReadback>, Option<wgpu::Buffer>),
 }
 
 pub struct Renderer {
@@ -1203,6 +1203,23 @@ impl Renderer {
         + Send
         + 'static,
     ) {
+        self.dispatch_window_with_tail(
+            || ([None, None], ()),
+            move |start, end, work, activity, ()| present(start, end, work, activity),
+        );
+    }
+
+    /// Build the final native commands on the render thread. The token
+    /// can own thread-local resources until submission has returned.
+    #[cfg(not(target_family = "wasm"))]
+    #[doc(hidden)]
+    pub fn dispatch_window_with_tail<T: 'static>(
+        &mut self,
+        tail: impl FnOnce() -> ([Option<wgpu::CommandBuffer>; 2], T) + Send + 'static,
+        complete: impl FnOnce(std::time::Instant, std::time::Instant, CanvasWork, PipelineActivity, T)
+        + Send
+        + 'static,
+    ) {
         self.window_handoff = false;
         let commands = self.window_commands.take();
         let transfer = self.window_transfer.take();
@@ -1211,20 +1228,27 @@ impl Renderer {
         self.canvas.renderer().enqueue_window(move |backend| {
             let started = std::time::Instant::now();
             let before = PipelineActivity::current();
-            if let Some(job) = commands {
-                job.submit(backend, &device, &queue, transfer);
-            } else if let Some(transfer) = transfer {
-                render_graph::Submission::one(
-                    &queue,
-                    render_graph::Stage::Transfer,
-                    Some(transfer.encode(&device, &queue)),
-                );
-            }
-            present(
+            let submit = |batch: render_graph::Submission| {
+                let (ending, token) = tail();
+                if batch.mask() != 0 || ending.iter().any(Option::is_some) {
+                    batch.submit_with_tail(&queue, ending);
+                }
+                token
+            };
+            let token = if let Some(job) = commands {
+                job.submit(backend, &device, &queue, transfer, submit)
+            } else {
+                let buffer = transfer.map(|t| t.encode(&device, &queue));
+                submit(
+                    render_graph::Submission::default().set(render_graph::Stage::Transfer, buffer),
+                )
+            };
+            complete(
                 started,
                 std::time::Instant::now(),
                 backend.take_work(),
                 PipelineActivity::current().since(before),
+                token,
             );
         });
     }
@@ -2307,13 +2331,18 @@ impl Renderer {
         self.scene3d.stats.viewport_frame_aliases += u64::from(self.offscreen_alias.is_some());
         let (transfer, readback) = match transfer {
             Some(FrameOutput::Transfer(buffer)) => (Some(buffer), None),
-            Some(FrameOutput::Snapshot(slot)) => {
+            Some(FrameOutput::Snapshot(slot, buffer)) => {
                 let source = self
                     .offscreen_alias
                     .as_ref()
                     .map_or(target, OffscreenFrame::texture);
                 let mut encoder = self.device.create_command_encoder(&Default::default());
-                *slot = Some(PixelReadback::encode(&self.device, &mut encoder, source));
+                *slot = Some(PixelReadback::encode(
+                    &self.device,
+                    &mut encoder,
+                    source,
+                    buffer,
+                ));
                 (None, Some(encoder))
             }
             None => (None, None),
@@ -3992,13 +4021,25 @@ impl Renderer {
                 frame.input,
             )
         });
+        let readback = self.snapshot_into(scene, &layout, &texture, frame, None)?;
+        Ok((readback, layout))
+    }
+
+    fn snapshot_into(
+        &mut self,
+        scene: &Node,
+        layout: &LayoutNode,
+        texture: &wgpu::Texture,
+        frame: PaintFrame<'_>,
+        buffer: Option<wgpu::Buffer>,
+    ) -> Result<PixelReadback, String> {
         let mut captured = None;
         let output = self.paint_offscreen_output(
             scene,
-            &layout,
-            &texture,
+            layout,
+            texture,
             frame,
-            Some(FrameOutput::Snapshot(&mut captured)),
+            Some(FrameOutput::Snapshot(&mut captured, buffer)),
         )?;
         let readback = match captured {
             Some(mut readback) => {
@@ -4008,7 +4049,7 @@ impl Renderer {
             // A producer may elide the final canvas entirely.
             None => PixelReadback::begin(&self.device, &self.queue, output.texture()),
         };
-        Ok((readback, layout))
+        Ok(readback)
     }
 }
 
@@ -4024,7 +4065,7 @@ struct PixelReadback {
 impl PixelReadback {
     fn begin(device: &wgpu::Device, queue: &wgpu::Queue, texture: &wgpu::Texture) -> Self {
         let mut encoder = device.create_command_encoder(&Default::default());
-        let mut copy = Self::encode(device, &mut encoder, texture);
+        let mut copy = Self::encode(device, &mut encoder, texture, None);
         copy.fence = Some(
             render_graph::Submission::default()
                 .set(render_graph::Stage::Readback, Some(encoder.finish()))
@@ -4037,16 +4078,20 @@ impl PixelReadback {
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
         texture: &wgpu::Texture,
+        reuse: Option<wgpu::Buffer>,
     ) -> Self {
         let width = texture.width();
         let height = texture.height();
         let stride = (width * 4).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
             * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
-        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("XRack readback"),
-            size: stride as u64 * height as u64,
-            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
+        let size = u64::from(stride) * u64::from(height);
+        let buffer = reuse.filter(|b| b.size() == size).unwrap_or_else(|| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("XRack readback"),
+                size,
+                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
         });
         encoder.copy_texture_to_buffer(
             texture.as_image_copy(),
@@ -4074,11 +4119,30 @@ impl PixelReadback {
         }
     }
 
+    fn try_pixels(&self) -> Result<Option<Vec<u8>>, String> {
+        match self.ready.try_recv() {
+            Ok(Ok(())) => self.pixels().map(Some),
+            Ok(Err(error)) => Err(error.to_string()),
+            Err(std::sync::mpsc::TryRecvError::Empty) => Ok(None),
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => Err("GPU readback stopped".into()),
+        }
+    }
+
+    fn wait_pixels(&self, timeout: Duration) -> Result<Option<Vec<u8>>, String> {
+        match self.ready.recv_timeout(timeout) {
+            Ok(Ok(())) => self.pixels().map(Some),
+            Ok(Err(error)) => Err(error.to_string()),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Ok(None),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                Err("GPU readback stopped".into())
+            }
+        }
+    }
+
     fn wait(&self, device: &wgpu::Device) -> Result<Vec<u8>, String> {
         // A queued screenshot can already be mapped by a later submit.
-        if let Ok(done) = self.ready.try_recv() {
-            done.map_err(|e| e.to_string())?;
-            return self.pixels();
+        if let Some(pixels) = self.try_pixels()? {
+            return Ok(pixels);
         }
         let started = Instant::now();
         device
@@ -4087,11 +4151,8 @@ impl PixelReadback {
                 timeout: Some(Duration::from_secs(15)),
             })
             .map_err(|error| error.to_string())?;
-        self.ready
-            .recv_timeout(Duration::from_secs(15).saturating_sub(started.elapsed()))
-            .map_err(|error| error.to_string())?
-            .map_err(|error| error.to_string())?;
-        self.pixels()
+        self.wait_pixels(Duration::from_secs(15).saturating_sub(started.elapsed()))?
+            .ok_or_else(|| "GPU readback timed out".to_owned())
     }
 
     fn pixels(&self) -> Result<Vec<u8>, String> {
@@ -4101,10 +4162,15 @@ impl PixelReadback {
             .get_mapped_range()
             .map_err(|error| error.to_string())?;
         let row_size = self.width as usize * 4;
-        let mut rgba = Vec::with_capacity(row_size * self.height as usize);
-        for row in view.chunks_exact(self.stride as usize) {
-            rgba.extend_from_slice(&row[..row_size]);
-        }
+        let rgba = if row_size == self.stride as usize {
+            view.to_vec()
+        } else {
+            let mut rgba = Vec::with_capacity(row_size * self.height as usize);
+            for row in view.chunks_exact(self.stride as usize) {
+                rgba.extend_from_slice(&row[..row_size]);
+            }
+            rgba
+        };
         drop(view);
         self.buffer.unmap();
         Ok(rgba)

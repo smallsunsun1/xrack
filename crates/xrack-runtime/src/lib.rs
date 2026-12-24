@@ -3666,7 +3666,7 @@ impl Node {
     pub fn scene_texture_only(&self) -> bool {
         self.kind.is_spatial()
             || matches!(self.kind, ItemKind::Rectangle | ItemKind::SceneView3D)
-                && self.boolean("texture-only", false)
+                && self.boolean(PropertyId::TEXTURE_ONLY, false)
                 && self.scene_texture_source().is_some()
     }
 

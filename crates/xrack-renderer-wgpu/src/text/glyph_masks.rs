@@ -279,13 +279,26 @@ impl GlyphMasks {
         }
         let mut budget = LIMIT;
         for page in &mut self.pages {
-            if page.pending.len() < 4 || page.size * page.scale > 40. {
+            if page.pending.is_empty() || page.size * page.scale > 40. {
+                continue;
+            }
+            // A new glyph can link phases observed in different frames.
+            // Restrict speculation to the connected phases of this update.
+            let mut requested = 0u16;
+            for &(index, _) in &page.pending {
+                if index < DENSE_SLOTS {
+                    requested |= 1 << (index % SUBPIXEL_PHASES);
+                }
+            }
+            if requested == 0 {
                 continue;
             }
             let mut phases = [0u16; DENSE_GLYPH_IDS as usize];
-            for &(index, _) in &page.pending {
-                if index < DENSE_SLOTS {
-                    phases[index / SUBPIXEL_PHASES] |= 1 << (index % SUBPIXEL_PHASES);
+            for (bits, slots) in phases.iter_mut().zip(page.tiles.chunks(SUBPIXEL_PHASES)) {
+                for (phase, slot) in slots.iter().enumerate() {
+                    if slot.is_some() {
+                        *bits |= 1 << phase;
+                    }
                 }
             }
             // Two independent observations must link the same pair of
@@ -304,23 +317,34 @@ impl GlyphMasks {
                     remaining &= remaining - 1;
                 }
             }
-            for (glyph, bits) in phases.into_iter().enumerate() {
-                if bits.count_ones() != 1 {
-                    continue;
-                }
-                let mut missing = shared[bits.trailing_zeros() as usize] & !bits;
-                while missing != 0 {
-                    let phase = missing.trailing_zeros() as usize;
-                    missing &= missing - 1;
-                    let index = glyph * SUBPIXEL_PHASES + phase;
-                    if page.tile(index).is_none()
-                        && page.schedule(text, texture, index, glyph as u16, phase as i8)
-                    {
-                        self.remaining -= 1;
-                        self.pending += 1;
-                        budget -= 1;
-                        if budget == 0 {
-                            return;
+            // Serve variants of the requested phases first. Only spend
+            // spare capacity on the indirect links of multilingual runs.
+            for secondary in [false, true] {
+                for (glyph, &bits) in phases.iter().enumerate() {
+                    let mut source = bits;
+                    let mut missing = 0u16;
+                    while source != 0 {
+                        let p = source.trailing_zeros() as usize;
+                        source &= source - 1;
+                        if !secondary {
+                            missing |= shared[p] & !bits & requested;
+                        } else if requested & bits != 0 && (shared[p] & bits).count_ones() >= 2 {
+                            missing |= once[p] & !bits & !requested;
+                        }
+                    }
+                    while missing != 0 {
+                        let phase = missing.trailing_zeros() as usize;
+                        missing &= missing - 1;
+                        let index = glyph * SUBPIXEL_PHASES + phase;
+                        if page.tile(index).is_none()
+                            && page.schedule(text, texture, index, glyph as u16, phase as i8)
+                        {
+                            self.remaining -= 1;
+                            self.pending += 1;
+                            budget -= 1;
+                            if budget == 0 {
+                                return;
+                            }
                         }
                     }
                 }
@@ -877,6 +901,23 @@ pub(crate) struct MaskBatch<'a> {
 }
 
 impl GlyphMasks {
+    /// A mixed panel may start with several fallback fonts and no prior
+    /// single-font draw. Reserve the shared atlas before collecting the run.
+    pub(crate) fn mixed_batch(
+        &mut self,
+        canvas: &mut Canvas<WGPURenderer>,
+        paint: &Paint,
+        scale: f32,
+    ) -> Option<MaskBatch<'_>> {
+        if self.defer_preparation {
+            return None;
+        }
+        if self.texture.is_none() {
+            self.texture = Some(MaskTexture::new(canvas)?);
+        }
+        self.mask_batch(paint.font_size(), scale, true)
+    }
+
     pub(crate) fn clipped_batch(
         &mut self,
         paint: &Paint,
@@ -885,7 +926,6 @@ impl GlyphMasks {
     ) -> Option<MaskBatch<'_>> {
         let size = paint.font_size();
         let allow_preparation = self.can_prepare_during_paint(portable_cell);
-        let texture = self.texture.as_mut()?;
         if !self.pages.iter().any(|page| {
             page.size == size
                 && page.scale == scale
@@ -893,8 +933,17 @@ impl GlyphMasks {
         }) {
             return None;
         }
+        self.mask_batch(size, scale, allow_preparation)
+    }
+
+    fn mask_batch(
+        &mut self,
+        size: f32,
+        scale: f32,
+        allow_preparation: bool,
+    ) -> Option<MaskBatch<'_>> {
         Some(MaskBatch {
-            texture,
+            texture: self.texture.as_mut()?,
             used: 0,
             pages: &mut self.pages,
             pending: &mut self.pending,

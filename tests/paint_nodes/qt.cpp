@@ -43,9 +43,9 @@ private:
 int main(int argc, char **argv) {
     QGuiApplication app(argc, argv);
     const QStringList args = app.arguments();
-    const QStringList scenarios = {"sparse", "clip", "list", "text", "subtree", "mixed", "mixed-edit", "mixed-glyph"};
+    const QStringList scenarios = {"sparse", "clip", "list", "text", "subtree", "mixed", "mixed-edit", "mixed-glyph", "mixed-many", "mixed-ltr", "mixed-bidi"};
     if (args.size() != 3 || !scenarios.contains(args[1])) {
-        std::cerr << "usage: native_items sparse|clip|list|text|subtree|mixed|mixed-edit|mixed-glyph output.rgba\n";
+        std::cerr << "usage: native_items sparse|clip|list|text|subtree|mixed|mixed-edit|mixed-glyph|mixed-many|mixed-ltr|mixed-bidi output.rgba\n";
         return 1;
     }
     QQuickWindow::setGraphicsApi(QSGRendererInterface::Metal);
@@ -56,6 +56,10 @@ int main(int argc, char **argv) {
     QQmlEngine engine;
     std::unique_ptr<QObject> list;
     const bool mixed = scenario.startsWith("mixed");
+    const bool translated = scenario == "mixed-ltr" || scenario == "mixed-bidi";
+    const QStringList words = scenario == "mixed-bidi" ?
+        QStringList{"حرارة","מהירות","A לחץ","جهد V","أداء","מצב","سرعة","קו B"} :
+        QStringList{"温度","東京","速率","서울","Δείγμα","Café","Датчик","München"};
     std::vector<QQuickItem *> labels;
     if (mixed) {
         engine.addImageProvider("sensor", new SensorImage);
@@ -72,7 +76,7 @@ Rectangle {
             Image { y: 4; width: 16; height: 16; source: "image://sensor/icon" }
             Text {
                 x: 24; width: 118; height: 24; color: "white"
-                font.family: "Arial"; font.pixelSize: 14
+                font.family: "Arial"; font.pixelSize: 14; horizontalAlignment: Text.AlignLeft
                 text: "Sensor " + ("0" + parent.index).slice(-2)
             }
         }
@@ -144,12 +148,28 @@ ListView {
         qobject_cast<QQuickItem *>(list.get())->setParentItem(target.content());
     }
     std::vector<double> totals, records;
+    if (translated) {
+        for (int n = 0; n < 24; ++n)
+            labels[n]->setProperty("text", QString("%1 %2").arg(words[n/3]).arg(n, 4, 10, QChar('0')));
+    }
+    if (scenario == "mixed-many") {
+        for (int n = 0; n < 24; ++n)
+            labels[n]->setProperty("text", QString("Sensor %1").arg(n, 4, 10, QChar('0')));
+    }
     target.frame();
     for (int i = 0; i < 145; ++i) {
         QElapsedTimer clock;
         clock.start();
         if (mixed) {
             static_cast<QQuickItem *>(list.get())->setX(12 + (i + 1) % 24);
+            if (translated) {
+                for (int n = 0; n < 8; ++n)
+                    labels[3*n + i%3]->setProperty("text", QString("%1 %2").arg(words[n]).arg(24 + 8*i + n, 4, 10, QChar('0')));
+            }
+            if (scenario == "mixed-many") {
+                for (int n = 0; n < 8; ++n)
+                    labels[3*n + i%3]->setProperty("text", QString("Sensor %1").arg(24 + 8*i + n, 4, 10, QChar('0')));
+            }
             if (scenario == "mixed-glyph")
                 labels.front()->setProperty("text", QString("Sensor 0%1").arg((i + 1) % 2));
             if (scenario == "mixed-edit")

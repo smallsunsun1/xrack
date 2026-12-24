@@ -187,12 +187,23 @@ impl Submission {
     }
     /// Execute an independently verified schedule, preserving queue fences.
     pub fn submit_planned(
-        mut self,
+        self,
         queue: &Queue,
         plan: Option<&SubmissionOrder>,
     ) -> ::wgpu::SubmissionIndex {
+        queue.submit(self.ordered(plan))
+    }
+
+    /// Submit a native presentation encoder after all writes to the
+    /// drawable, including optional transfer and profiling buffers.
+    #[doc(hidden)]
+    pub fn submit_with_tail(self, queue: &Queue, tail: [Option<CommandBuffer>; 2]) {
+        queue.submit(self.ordered(None).chain(tail.into_iter().flatten()));
+    }
+
+    fn ordered(mut self, plan: Option<&SubmissionOrder>) -> impl Iterator<Item = CommandBuffer> {
         let order = plan.map_or_else(|| schedule(), SubmissionOrder::stages);
-        queue.submit(order.iter().filter_map(|&stage| {
+        order.iter().filter_map(move |&stage| {
             let buffer = self.0[stage as usize].take()?;
             SUBMISSIONS.with(|c| {
                 let mut counts = c.get();
@@ -200,7 +211,7 @@ impl Submission {
                 c.set(counts);
             });
             Some(buffer)
-        }))
+        })
     }
     /// Flush a single producer that must complete before later commands.
     pub fn one(queue: &Queue, stage: Stage, buffer: Option<CommandBuffer>) {

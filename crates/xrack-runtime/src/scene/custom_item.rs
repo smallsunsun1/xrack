@@ -528,12 +528,16 @@ impl CustomItemInstances {
         let _constructing = self.constructing.try_borrow_mut().ok()?;
         // Drop expired instances outside the borrow. Their destructors and the
         // factory itself may call back into XRack.
-        let expired: Vec<_> = self
-            .items
-            .borrow_mut()
-            .extract_if(.., |cached| cached.registration.strong_count() == 0)
-            .collect();
-        drop(expired);
+        // Shared definitions do not populate the per-mount instance list.
+        // Skip the mutable borrow and extraction for this common case.
+        if !self.items.borrow().is_empty() {
+            let expired: Vec<_> = self
+                .items
+                .borrow_mut()
+                .extract_if(.., |cached| cached.registration.strong_count() == 0)
+                .collect();
+            drop(expired);
+        }
         let registration = registered_item(name)?;
         let item = match registration.as_ref() {
             RegisteredItem::Shared(item) => return Some(item.clone()),

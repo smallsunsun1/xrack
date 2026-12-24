@@ -28,7 +28,7 @@ self_cell::self_cell!(
 
 struct Font {
     face: ParsedFace,
-    plans: HashMap<Script, ShapePlan>,
+    plans: HashMap<(Script, bool), ShapePlan>,
     buffer: UnicodeBuffer,
     ascii_glyphs: OnceCell<Option<Rc<[AsciiGlyph; 128]>>>,
 }
@@ -95,6 +95,7 @@ pub(super) struct Word {
 }
 
 struct CachedWord {
+    rtl: bool,
     text: String,
     fonts: CellFonts,
     word: Word,
@@ -136,6 +137,109 @@ impl Cache {
         }
         // the painter uses the primary face when the shaped ascent is zero.
         (baseline > f32::EPSILON).then_some(Run { baseline, glyphs })
+    }
+
+    /// Single-line labels can mix scripts and fonts. Preserve word boundaries and
+    /// accumulation order so a label that could wrap takes the normal path.
+    /// The cached faces reject variable coordinates and missing glyphs.
+    pub(super) fn plain_line(
+        &mut self,
+        system: &TextSystem,
+        text: &str,
+        size: f32,
+        scale: f32,
+        width: f32,
+        fonts: &CellFonts,
+    ) -> Option<Run> {
+        if text.is_empty() || text.len() > 64 || text.starts_with(' ') || text.ends_with(' ') {
+            return None;
+        }
+        let mut simple = true;
+        if text.is_ascii() {
+            if text.bytes().any(|b| b.is_ascii_control()) {
+                return None;
+            }
+        } else {
+            for ch in text.chars() {
+                if ch.is_control() {
+                    return None;
+                }
+                match bidi_class(ch) {
+                    BidiClass::B
+                    | BidiClass::S
+                    | BidiClass::BN
+                    | BidiClass::LRI
+                    | BidiClass::RLI
+                    | BidiClass::FSI
+                    | BidiClass::PDI
+                    | BidiClass::LRE
+                    | BidiClass::RLE
+                    | BidiClass::PDF
+                    | BidiClass::LRO
+                    | BidiClass::RLO => return None,
+                    BidiClass::L | BidiClass::EN | BidiClass::WS => {}
+                    _ => simple = false,
+                }
+            }
+        }
+        self.select_context(system);
+        let mut glyphs = Vec::with_capacity(text.len());
+        let mut baseline = 0.0_f32;
+        let mut line_width = 0.0;
+        let mut append = |token: &str, rtl: bool| -> Option<()> {
+            let word = self.directional_word(system, token, fonts, rtl)?;
+            let logical = size / word.units_per_em;
+            let factor = (size * scale) / word.units_per_em;
+            baseline = baseline.max(word.ascender * factor);
+            let mut advance = 0.;
+            for glyph in &word.glyphs {
+                if glyph.advance[0] < 0. {
+                    return None;
+                }
+                advance += glyph.advance[0] * logical + 0.;
+                glyphs.push(Glyph {
+                    advance: glyph.advance.map(|v| v * factor),
+                    offset: glyph.offset.map(|v| v * factor),
+                    ..*glyph
+                });
+            }
+            line_width += advance;
+            if line_width >= width {
+                return None;
+            }
+            Some(())
+        };
+        if simple {
+            for word in text.split_word_bounds() {
+                append(word, false)?;
+            }
+        } else {
+            // The painter shapes words in their run's direction, then
+            // reverses RTL word order. Never reverse the glyphs again.
+            let bidi = unicode_bidi::BidiInfo::new(text, None);
+            let [paragraph] = bidi.paragraphs.as_slice() else {
+                return None;
+            };
+            let (levels, runs) = bidi.visual_runs(paragraph, paragraph.range.clone());
+            for range in runs {
+                let words = text[range.clone()].split_word_bounds();
+                if levels[range.start].is_rtl() {
+                    for word in words.rev() {
+                        append(word, true)?;
+                    }
+                } else {
+                    for word in words {
+                        append(word, false)?;
+                    }
+                }
+            }
+            // Line breaking accumulates widths in logical order. Recheck
+            // near the width boundary using the full measurement path.
+            if width - line_width <= 0.01 {
+                return None;
+            }
+        }
+        (baseline > f32::EPSILON && line_width.is_finite()).then_some(Run { glyphs, baseline })
     }
 
     pub(super) fn ascii_metrics(
@@ -247,16 +351,26 @@ impl Cache {
     }
 
     fn word(&mut self, system: &TextSystem, text: &str, fonts: &CellFonts) -> Option<&Word> {
+        self.directional_word(system, text, fonts, false)
+    }
+
+    fn directional_word(
+        &mut self,
+        system: &TextSystem,
+        text: &str,
+        fonts: &CellFonts,
+        rtl: bool,
+    ) -> Option<&Word> {
         const MAX_WORDS: usize = 4_096;
-        let key = self.words.hasher().hash_one((text, fonts));
+        let key = self.words.hasher().hash_one((text, fonts, rtl));
         if !self
             .words
             .get(&key)
-            .is_some_and(|entry| entry.text == text && entry.fonts == *fonts)
+            .is_some_and(|entry| entry.text == text && entry.fonts == *fonts && entry.rtl == rtl)
         {
             let mut shaped = None;
             for id in fonts.iter().copied().flatten() {
-                if let Some(word) = self.font(system, id)?.shape(text, id) {
+                if let Some(word) = self.font(system, id)?.shape(text, id, rtl) {
                     shaped = Some(word);
                     break;
                 }
@@ -274,6 +388,7 @@ impl Cache {
             self.words.insert(
                 key,
                 CachedWord {
+                    rtl,
                     text: text.to_owned(),
                     fonts: *fonts,
                     word,
@@ -329,15 +444,26 @@ impl Font {
             .as_ref()
     }
 
-    fn shape(&mut self, word: &str, id: FontId) -> Option<Word> {
+    fn shape(&mut self, word: &str, id: FontId, rtl: bool) -> Option<Word> {
         let face = self.face.borrow_dependent();
         let mut buffer = std::mem::take(&mut self.buffer);
         buffer.push_str(word);
-        buffer.set_direction(Direction::LeftToRight);
+        let direction = if rtl {
+            Direction::RightToLeft
+        } else {
+            Direction::LeftToRight
+        };
+        buffer.set_direction(direction);
         buffer.guess_segment_properties();
         let script = buffer.script();
-        let plan = self.plans.entry(script).or_insert_with(|| {
-            ShapePlan::new(face, Direction::LeftToRight, Some(script), None, &[])
+        let plan = self.plans.entry((script, rtl)).or_insert_with(|| {
+            ShapePlan::new(
+                face,
+                direction,
+                (script != rustybuzz::script::UNKNOWN).then_some(script),
+                None,
+                &[],
+            )
         });
         let shaped = rustybuzz::shape_with_plan(face, plan, buffer);
         let positions = shaped
@@ -582,6 +708,62 @@ mod ascii_width_tests {
                 .ascii_metrics(&system, 16.0, font)
                 .is_none()
         );
+        // The direct edit path must retain font kerning, full-word
+        // shaping, width rejection and the same baseline at both densities.
+        let fonts = [Some(font), None, None, None, None, None, None, None];
+        let mut shapes = Cache::default();
+        for size in [9.125, 16., 33.75] {
+            for scale in [1., 4.] {
+                let mut paint = Paint::color(Color::white())
+                    .with_font(&[font])
+                    .with_font_size(size);
+                paint.set_text_baseline(Baseline::Top);
+                for line in ["AV", "AV 01", "A-V", "9,800.5", "ffi 01 a"] {
+                    let width = system
+                        .context()
+                        .measure_text(0., 0., line, &paint)
+                        .unwrap()
+                        .width();
+                    assert!(
+                        shapes
+                            .plain_line(&system, line, size, scale, width, &fonts)
+                            .is_none()
+                    );
+                    let fast = shapes
+                        .plain_line(&system, line, size, scale, width + 1., &fonts)
+                        .unwrap();
+                    let scaled = paint.clone().with_font_size(size * scale);
+                    let reference = system
+                        .context()
+                        .measure_text(0., 0., line, &scaled)
+                        .unwrap();
+                    assert_eq!(fast.baseline, reference.baseline());
+                    assert_eq!(fast.glyphs.len(), reference.glyphs.len());
+                    for (got, expected) in fast.glyphs.iter().zip(reference.glyphs) {
+                        assert_eq!((got.id, got.font), (expected.glyph_id, expected.font_id));
+                        assert_eq!(got.advance, [expected.advance_x, expected.advance_y]);
+                        assert_eq!(got.offset, [expected.offset_x, expected.offset_y]);
+                    }
+                }
+            }
+        }
+        for line in [
+            "",
+            " leading",
+            "trailing ",
+            "a\nb",
+            "a\tb",
+            "שלום",
+            "中文",
+            "e\u{301}",
+        ] {
+            assert!(
+                shapes
+                    .plain_line(&system, line, 14., 1., 500., &fonts)
+                    .is_none()
+            );
+        }
+
         fn test_font(with_kerning: bool) -> Vec<u8> {
             const GLYPHS: u16 = 128;
             let mut head = vec![0; 54];

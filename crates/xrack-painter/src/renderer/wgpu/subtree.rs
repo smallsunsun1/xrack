@@ -1030,6 +1030,42 @@ impl Plan {
         belt: &mut wgpu::util::StagingBelt,
         encoder: &mut wgpu::CommandEncoder,
     ) {
+        // Use a single mapped allocation for a scatter update. Keep the
+        // destination ranges separate so unchanged slots are never uploaded.
+        if self.patches.len() > 1 {
+            let total = self
+                .patches
+                .iter()
+                .map(|p| p.range.len() as u64 * GLYPH_BYTES as u64)
+                .sum::<u64>();
+            if total <= super::STAGING_CHUNK_BYTES
+                && let (Some(size), Some(align)) = (
+                    wgpu::BufferSize::new(total),
+                    wgpu::BufferSize::new(wgpu::COPY_BUFFER_ALIGNMENT),
+                )
+            {
+                let staging = belt.allocate(size, align);
+                if let Ok(mut bytes) = staging.get_mapped_range_mut() {
+                    let mut cursor = 0;
+                    for patch in &self.patches {
+                        let data =
+                            rgb::bytemuck::cast_slice(&patch.mesh.glyphs[patch.range.clone()]);
+                        bytes
+                            .slice(cursor..cursor + data.len())
+                            .copy_from_slice(data);
+                        encoder.copy_buffer_to_buffer(
+                            staging.buffer(),
+                            staging.offset() + cursor as u64,
+                            &patch.target,
+                            (patch.range.start * GLYPH_BYTES) as u64,
+                            data.len() as u64,
+                        );
+                        cursor += data.len();
+                    }
+                    return;
+                }
+            }
+        }
         for patch in &self.patches {
             let data = rgb::bytemuck::cast_slice(&patch.mesh.glyphs[patch.range.clone()]);
             if let Some(size) = wgpu::BufferSize::new(data.len() as u64) {

@@ -1437,7 +1437,14 @@ fn mixed_group() -> TestResult<Node> {
 fn benchmark_mixed_tree() -> TestResult {
     let gpu = device()?;
     let input = Interaction::default();
-    for scenario in ["mixed", "mixed-edit", "mixed-glyph"] {
+    for scenario in [
+        "mixed",
+        "mixed-edit",
+        "mixed-glyph",
+        "mixed-many",
+        "mixed-ltr",
+        "mixed-bidi",
+    ] {
         let mut renderer = Renderer::with_device(gpu.clone())?;
         let target = frame_target(&renderer);
         let mut scene = mixed_group()?;
@@ -1448,6 +1455,7 @@ fn benchmark_mixed_tree() -> TestResult {
         let mut baseline = renderer.subtree_geometry_stats();
         let mut samples = Vec::with_capacity(121);
         let mut previous = renderer.subtree_geometry_stats();
+        let mut mask_passes = 0;
         for step in 0..=145 {
             let start = Instant::now();
             let group = &mut scene.children[0];
@@ -1464,7 +1472,14 @@ fn benchmark_mixed_tree() -> TestResult {
                     .properties
                     .insert("text", format!("Sensor {:02}", step % 100).into());
             }
+            if scenario == "mixed-many" {
+                edit_many(group, step);
+            } else if matches!(scenario, "mixed-ltr" | "mixed-bidi") {
+                edit_translated(group, step, scenario == "mixed-bidi");
+            }
+            let updated = start.elapsed();
             let layout = renderer.layout_with_input(&scene, Size::new(512., 288.), &input);
+            let laid_out = start.elapsed();
             let fence = renderer.submit_with_layout(&scene, &layout, &target, 1., &input)?;
             let submit = start.elapsed().as_secs_f64() * 1000.;
             renderer.device.poll(wgpu::PollType::Wait {
@@ -1475,12 +1490,14 @@ fn benchmark_mixed_tree() -> TestResult {
                 old = renderer.display_batch_stats();
                 previous = renderer.subtree_geometry_stats();
                 baseline = previous;
+                mask_passes = old.mixed_mask_passes;
                 let uploads = renderer.stream_uploads();
                 bytes = uploads.mapped_vertex_bytes + uploads.copied_vertex_bytes;
             } else if step > 24 {
                 times.push(start.elapsed().as_secs_f64() * 1000.);
                 submissions.push(submit);
                 let now = renderer.subtree_geometry_stats();
+                let passes = renderer.display_batch_stats().mixed_mask_passes;
                 samples.push((
                     step,
                     submit,
@@ -1489,7 +1506,11 @@ fn benchmark_mixed_tree() -> TestResult {
                     now.glyph_writes - previous.glyph_writes,
                     now.glyph_patch_bytes - previous.glyph_patch_bytes,
                     now.streamed_glyphs - previous.streamed_glyphs,
+                    updated.as_secs_f64() * 1000.,
+                    (laid_out - updated).as_secs_f64() * 1000.,
+                    passes - mask_passes,
                 ));
+                mask_passes = passes;
                 previous = now;
             }
         }
@@ -1498,13 +1519,16 @@ fn benchmark_mixed_tree() -> TestResult {
         if let Some(folder) = std::env::var_os("TEST_UNDECLARED_OUTPUTS_DIR") {
             let root = std::path::PathBuf::from(folder);
             std::fs::write(root.join(format!("{scenario}.rgba")), pixels)?;
-            let mut trace =
-                String::from("frame,submit_ms,total_ms,mesh_bytes,writes,patch_bytes,direct\n");
-            for (step, submit, total, mesh, writes, patch, direct) in samples {
+            let mut trace = String::from(
+                "frame,submit_ms,total_ms,mesh_bytes,writes,patch_bytes,direct,update_ms,layout_ms,mask_passes\n",
+            );
+            for (step, submit, total, mesh, writes, patch, direct, update, layout, passes) in
+                samples
+            {
                 use std::fmt::Write;
                 writeln!(
                     &mut trace,
-                    "{step},{submit},{total},{mesh},{writes},{patch},{direct}"
+                    "{step},{submit},{total},{mesh},{writes},{patch},{direct},{update},{layout},{passes}"
                 )?;
             }
             std::fs::write(root.join(format!("{scenario}.csv")), trace)?;
@@ -1512,7 +1536,7 @@ fn benchmark_mixed_tree() -> TestResult {
         let u = renderer.stream_uploads();
         let d = renderer.display_batch_stats();
         println!(
-            "{scenario} submit={:?} total={:?} bytes={} images={} labels={} dirty={} mesh_bytes={} edited={} patched={} writes={} patch_bytes={} direct={}",
+            "{scenario} submit={:?} total={:?} bytes={} images={} labels={} dirty={} mesh_bytes={} edited={} patched={} writes={} patch_bytes={} direct={} mask_passes={}",
             percentiles(submissions),
             percentiles(times),
             u.mapped_vertex_bytes + u.copied_vertex_bytes - bytes,
@@ -1524,7 +1548,8 @@ fn benchmark_mixed_tree() -> TestResult {
             previous.patched_glyphs - baseline.patched_glyphs,
             previous.glyph_writes - baseline.glyph_writes,
             previous.glyph_patch_bytes - baseline.glyph_patch_bytes,
-            previous.streamed_glyphs - baseline.streamed_glyphs
+            previous.streamed_glyphs - baseline.streamed_glyphs,
+            d.mixed_mask_passes - old.mixed_mask_passes
         );
     }
     Ok(())
@@ -1786,6 +1811,342 @@ fn glyph_edits_match_uncached_during_translation_and_across_window_handoff() -> 
             );
             assert_eq!(now.glyph_writes - old.glyph_writes, 1);
         }
+    }
+    Ok(())
+}
+
+// Eight independent readouts on each frame. Every sampled value is new,
+// even when the same panel location is visited again.
+fn edit_many(group: &mut Node, step: usize) {
+    let count = if step == 0 { 24 } else { 8 };
+    for n in 0..count {
+        let index = if step == 0 { n } else { 3 * n + (step - 1) % 3 };
+        let value = if step == 0 {
+            n
+        } else {
+            24 + (step - 1) * 8 + n
+        };
+        group.children[2 * index + 1].set_property("text", format!("Sensor {value:04}").into());
+    }
+}
+
+#[test]
+fn multiple_edits_preserve_pixels_including_kerning_wrap_and_direction_changes() -> TestResult {
+    let gpu = device()?;
+    let input = Interaction::default();
+    for worker in [false, true] {
+        let mut renderer = Renderer::with_device(gpu.clone())?;
+        renderer.set_render_thread(worker)?;
+        let mut reference = Renderer::with_device(gpu.clone())?;
+        reference.set_subtree_geometry_enabled(false);
+        reference.set_render_thread(false)?;
+        let mut scene = mixed_group()?;
+        for step in 0..=164 {
+            let group = &mut scene.children[0];
+            group.set_property("x", Length(12. + (step % 24) as f64).into());
+            if step <= 145 {
+                edit_many(group, step);
+            } else {
+                let text = match step {
+                    146 => "AV AV",
+                    147 => "office fi ffi",
+                    148 => "Long words in a narrow space",
+                    149 => "shelf 8.1-2",
+                    150 => "e\u{301} · 中文",
+                    151 => "A 99 שלום",
+                    152 => "مرحبا 42",
+                    153 => "A (B) 03",
+                    154 => "测量界面",
+                    155 => " leading ",
+                    156 => "Vis\nible",
+                    157 => "%",
+                    158 => "Alert 23",
+                    159 => "A.V. +0.1",
+                    160 => "Alert 22",
+                    _ => "Alert 21",
+                };
+                group.children[1].set_property("text", text.to_owned().into());
+            }
+            let before = renderer.display_batch_stats();
+            let old = renderer.subtree_geometry_stats();
+            let dpi = if step < 158 { 1 } else { 2 };
+            let actual = renderer.snapshot(&scene, 512 * dpi, 288 * dpi, dpi as f32, &input)?;
+            let expected = reference.snapshot(&scene, 512 * dpi, 288 * dpi, dpi as f32, &input)?;
+            assert!(
+                actual.rgba == expected.rgba,
+                "worker {worker} step {step} first mismatch {:?}",
+                actual
+                    .rgba
+                    .iter()
+                    .zip(&expected.rgba)
+                    .position(|(a, b)| a != b)
+            );
+            if (25..=145).contains(&step) {
+                let changes = renderer.display_batch_stats();
+                let now = renderer.subtree_geometry_stats();
+                assert_eq!(changes.mixed_label_edits - before.mixed_label_edits, 8);
+                assert_eq!(old.geometry_bytes, now.geometry_bytes);
+                assert_eq!(now.glyph_writes - old.glyph_writes, 8);
+                assert!((now.glyph_patch_bytes - old.glyph_patch_bytes) <= 8 * 4 * 32);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn edit_translated(group: &mut Node, step: usize, bidi: bool) {
+    let words = if bidi {
+        [
+            "حرارة",
+            "מהירות",
+            "A לחץ",
+            "جهد V",
+            "أداء",
+            "מצב",
+            "سرعة",
+            "קו B",
+        ]
+    } else {
+        [
+            "温度",
+            "東京",
+            "速率",
+            "서울",
+            "Δείγμα",
+            "Café",
+            "Датчик",
+            "München",
+        ]
+    };
+    for (row, word) in words.iter().enumerate() {
+        for col in 0..3 {
+            if step != 0 && col != (step - 1) % 3 {
+                continue;
+            }
+            let index = 3 * row + col;
+            let value = if step == 0 {
+                index
+            } else {
+                24 + (step - 1) * 8 + row
+            };
+            group.children[2 * index + 1].set_property("text", format!("{word} {value:04}").into());
+        }
+    }
+}
+
+#[test]
+fn multilingual_panels_match_direct_paint_for_every_edit() -> TestResult {
+    let gpu = device()?;
+    for worker in [false, true] {
+        let mut renderer = Renderer::with_device(gpu.clone())?;
+        renderer.set_render_thread(worker)?;
+        let mut reference = Renderer::with_device(gpu.clone())?;
+        reference.set_render_thread(false)?;
+        reference.set_subtree_geometry_enabled(false);
+        let input = Interaction::default();
+        for bidi in [false, true] {
+            let mut scene = mixed_group()?;
+            for step in 0..=145 {
+                let group = &mut scene.children[0];
+                group.set_property("x", Length(12. + (step % 24) as f64).into());
+                edit_translated(group, step, bidi);
+                let actual = renderer.snapshot(&scene, 512, 288, 1., &input)?;
+                let expected = reference.snapshot(&scene, 512, 288, 1., &input)?;
+                assert!(
+                    actual.rgba == expected.rgba,
+                    "bidi={bidi} worker={worker} step={step}, mismatch {:?}",
+                    actual
+                        .rgba
+                        .iter()
+                        .zip(&expected.rgba)
+                        .position(|(a, b)| a != b)
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn queued_rgba_snapshots_preserve_pixels_layout_and_fifo_across_slot_reuse() -> TestResult {
+    use xrack_renderer_wgpu::SnapshotQueue;
+    let gpu = device()?;
+    let mut reference = Renderer::with_device(gpu.clone())?;
+    reference.set_subtree_geometry_enabled(false);
+    let input = Interaction::default();
+    for worker in [false, true] {
+        let mut renderer = Renderer::with_device(gpu.clone())?;
+        renderer.set_render_thread(worker)?;
+        for depth in 1..=3 {
+            let mut queue = SnapshotQueue::new(&renderer, [509, 287], depth)?;
+            let mut expected = std::collections::VecDeque::new();
+            let mut scene = mixed_group()?;
+            for step in 0..15 {
+                let group = &mut scene.children[0];
+                group.set_property("x", Length(12. + step as f64).into());
+                edit_translated(group, step, step >= 8);
+                let frame = reference.snapshot(&scene, 509, 287, 1., &input)?;
+                expected.push_back((step, frame));
+                queue.submit(&mut renderer, &scene, 1., &input, step)?;
+                if queue.is_full() {
+                    assert!(
+                        queue
+                            .submit(&mut renderer, &scene, 1., &input, 999)
+                            .is_err()
+                    );
+                }
+                while queue.is_full() || (step == 14 && !queue.is_empty()) {
+                    let ready = if step % 2 == 0 {
+                        queue.try_retire()?
+                    } else {
+                        queue.retire(Duration::ZERO)?
+                    };
+                    let (tag, actual) = match ready {
+                        Some(item) => item,
+                        None => queue
+                            .retire(Duration::from_secs(5))?
+                            .ok_or("snapshot timeout")?,
+                    };
+                    let (wanted, frame) = expected.pop_front().ok_or("unexpected frame")?;
+                    assert_eq!(tag, wanted);
+                    assert_eq!(actual.layout, frame.layout);
+                    assert!(actual.rgba == frame.rgba, "depth={depth}, frame={tag}");
+                    assert_eq!([actual.width, actual.height], [509, 287]);
+                }
+            }
+            assert!(queue.is_empty() && expected.is_empty());
+            assert!(queue.try_retire()?.is_none());
+        }
+        assert!(SnapshotQueue::<()>::new(&renderer, [512, 288], 4).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "Measure end-to-end RGBA snapshot readback, including final drain"]
+fn benchmark_queued_snapshots() -> TestResult {
+    use xrack_renderer_wgpu::SnapshotQueue;
+    let gpu = device()?;
+    let input = Interaction::default();
+    let mut reference = None;
+    for depth in if std::env::var_os("XRACK_QUEUE_REVERSE").is_some() {
+        [3, 2, 1, 0]
+    } else {
+        [0, 1, 2, 3]
+    } {
+        let mut renderer = Renderer::with_device(gpu.clone())?;
+        let mut scene = mixed_group()?;
+        let mut queue = if depth == 0 {
+            None
+        } else {
+            Some(SnapshotQueue::new(&renderer, [512, 288], depth)?)
+        };
+        let mut waits = Duration::ZERO;
+        let mut latencies = Vec::with_capacity(121);
+        let mut start = Instant::now();
+        let mut final_rgba = None;
+        let mut next = 0;
+        for step in 0..=145 {
+            let stamp = Instant::now();
+            if step == 25 {
+                start = stamp;
+            }
+            let group = &mut scene.children[0];
+            group.set_property("x", Length(12. + (step % 24) as f64).into());
+            edit_translated(group, step, false);
+            if let Some(queue) = &mut queue {
+                queue.submit(&mut renderer, &scene, 1., &input, (step, stamp))?;
+                while queue.is_full() || (matches!(step, 24 | 145) && !queue.is_empty()) {
+                    let at = Instant::now();
+                    let ((id, issued), snapshot) = queue
+                        .retire(Duration::from_secs(5))?
+                        .ok_or("snapshot timeout")?;
+                    assert_eq!(id, next);
+                    next += 1;
+                    if id >= 25 {
+                        waits += at.elapsed();
+                        latencies.push(issued.elapsed().as_secs_f64() * 1000.);
+                    }
+                    if id == 145 {
+                        final_rgba = Some(snapshot.rgba);
+                    }
+                }
+            } else {
+                let snapshot = renderer.snapshot(&scene, 512, 288, 1., &input)?;
+                if step >= 25 {
+                    latencies.push(stamp.elapsed().as_secs_f64() * 1000.);
+                }
+                if step == 145 {
+                    final_rgba = Some(snapshot.rgba);
+                }
+            }
+        }
+        let wall = start.elapsed();
+        assert_eq!(latencies.len(), 121);
+        let rgba = final_rgba.ok_or("missing final frame")?;
+        if let Some(pixels) = &reference {
+            assert!(pixels == &rgba);
+        } else {
+            reference = Some(rgba);
+        }
+        println!(
+            "readback depth={depth} elapsed_ms={:.6} retire_ms={:.6} latency={:?}",
+            wall.as_secs_f64() * 1000. / 121.,
+            waits.as_secs_f64() * 1000. / 121.,
+            percentiles(latencies)
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn window_tail_observes_the_final_drawable_in_submission_order() -> TestResult {
+    let gpu = device()?;
+    let mut renderer = Renderer::with_device(gpu.clone())?;
+    renderer.set_render_thread(true)?;
+    let mut reference = Renderer::with_device(gpu)?;
+    reference.set_subtree_geometry_enabled(false);
+    let input = Interaction::default();
+    let target = frame_target(&renderer);
+    let mirror = frame_target(&renderer);
+    let mut scene = mixed_group()?;
+    for step in 0..6 {
+        edit_translated(&mut scene.children[0], step, true);
+        let layout = Rc::new(renderer.layout_with_input(&scene, Size::new(512., 288.), &input));
+        let expected =
+            reference.snapshot_prepared(&scene, layout.as_ref().clone(), 512, 288, 1., &input)?;
+        renderer.arm_window_handoff();
+        renderer.draw_window_prepared(
+            &scene,
+            &layout,
+            &target,
+            1.,
+            &input,
+            &StackTransitions::default(),
+        )?;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let device = renderer.device.clone();
+        let src = target.clone();
+        let dst = mirror.clone();
+        renderer.dispatch_window_with_tail(
+            move || {
+                let mut encoder = device.create_command_encoder(&Default::default());
+                encoder.copy_texture_to_texture(
+                    src.as_image_copy(),
+                    dst.as_image_copy(),
+                    src.size(),
+                );
+                ([None, Some(encoder.finish())], Rc::new(step))
+            },
+            move |_, _, _, _, token| {
+                let _ = tx.send(*token);
+            },
+        );
+        assert_eq!(rx.recv_timeout(Duration::from_secs(5))?, step);
+        assert!(
+            gpu_readback::read_texture(&renderer, &mirror)? == expected.rgba,
+            "frame {step}"
+        );
     }
     Ok(())
 }

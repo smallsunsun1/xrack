@@ -734,24 +734,33 @@ impl<C: Component> Application<C> {
             if pipeline {
                 let acquired = frame.transfer();
                 let device = state.renderer.device.clone();
-                let queue = state.renderer.queue.clone();
-                state
-                    .pipeline
-                    .dispatch(&mut state.renderer, frame_number, move || {
-                        acquired.take().present(
-                            &device,
-                            &queue,
-                            (feedback, cadence),
-                            timeline,
-                            input_at,
-                            timer,
-                            None,
-                        )
-                    });
+                state.pipeline.dispatch_with_tail(
+                    &mut state.renderer,
+                    frame_number,
+                    move || {
+                        objc2::rc::autoreleasepool(|_| {
+                            let frame = acquired.take();
+                            let result = frame.encode_present(
+                                &device,
+                                (feedback, cadence),
+                                timeline,
+                                input_at,
+                                timer,
+                                None,
+                            );
+                            // Keep the native drawable alive until wgpu has
+                            // submitted the render and presentation commands.
+                            match result {
+                                Ok(tail) => (tail, (frame, Ok(()))),
+                                Err(error) => ([None, None], (frame, Err(error))),
+                            }
+                        })
+                    },
+                    |(_frame, result)| result,
+                );
             } else {
-                frame.present(
+                let tail = frame.encode_present(
                     &state.renderer.device,
-                    &state.renderer.queue,
                     (feedback, cadence),
                     timeline,
                     input_at,
@@ -768,6 +777,7 @@ impl<C: Component> Application<C> {
                             )
                         }),
                 )?;
+                state.renderer.queue.submit(tail.into_iter().flatten());
             }
             if profile.is_none() && self.frame_profiler.is_none() {
                 self.profile_input_at = None;

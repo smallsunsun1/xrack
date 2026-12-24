@@ -60,7 +60,9 @@ impl fmt::Debug for WidgetRoute {
 
 impl Node {
     pub(crate) fn widget_inputs(&self) -> Option<&RecordValue> {
-        match self.properties.get(INPUTS)? {
+        static INPUT_KEY: std::sync::LazyLock<crate::PropertyKey<'static>> =
+            std::sync::LazyLock::new(|| crate::PropertyKey::from(INPUTS));
+        match self.properties.get(*INPUT_KEY)? {
             Value::Record(value) => Some(value),
             _ => None,
         }

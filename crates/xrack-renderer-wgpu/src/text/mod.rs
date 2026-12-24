@@ -2411,6 +2411,33 @@ impl TextSystem {
         }
     }
 
+    /// Use the same face list as ordinary label paint, including fallback.
+    pub(super) fn edited_line(
+        &self,
+        node: &Node,
+        width: f32,
+        dpi: f32,
+    ) -> Option<(Paint, crate::cell_glyphs::Run)> {
+        if cfg!(any(target_os = "android", target_os = "ios"))
+            || node.kind != xrack_runtime::ItemKind::Text
+            || xrack_layout::uses_label_layout(node)
+        {
+            return None;
+        }
+        let text = node.text(xrack_runtime::PropertyId::TEXT)?;
+        let size = self.font_size(node);
+        let CellPaint { paint, fonts } = self.cell_paint(node, size, Color::white());
+        let run = self.cell_shapes.borrow_mut().plain_line(
+            self,
+            text,
+            size,
+            crate::cell_glyphs::measurement_scale(dpi),
+            width,
+            &fonts,
+        )?;
+        Some((paint, run))
+    }
+
     pub(super) fn shape_cell(
         &self,
         text: &str,
@@ -3758,4 +3785,36 @@ mod prepared_labels_tests {
         let other = cache.get("b", settings, |_, _| build());
         assert_eq!(other.only_line().unwrap().1, "b");
     }
+}
+
+#[test]
+fn right_to_left_breaks_return_logical_source_ranges() -> Result<(), String> {
+    let text = TextSystem::system()?;
+    let paint = text.paint(14., Color::white(), false);
+    for value in [
+        "حرارة 1234",
+        "מהירות 1234",
+        "A לחץ 1234",
+        "ضغط 123 V",
+        "مَرْحَبًا 12",
+        "東京 1234",
+    ] {
+        let ranges = text.lines(value, &paint, 1000.);
+        assert_eq!(ranges.as_slice(), [0..value.len()], "{value}");
+        for width in [0.5, 18., 45.] {
+            let ranges = text.lines(value, &paint, width);
+            let mut end = 0;
+            for line in ranges {
+                assert_eq!(line.start, end);
+                assert!(!line.is_empty() && value.get(line.clone()).is_some());
+                end = line.end;
+            }
+            assert_eq!(
+                end,
+                value.len(),
+                "lost source bytes at width {width} for {value}"
+            );
+        }
+    }
+    Ok(())
 }

@@ -46,25 +46,38 @@ impl WindowPipeline {
         frame: u64,
         present: impl FnOnce() -> Result<(), String> + Send + 'static,
     ) {
+        self.dispatch_with_tail(renderer, frame, || ([None, None], ()), move |()| present());
+    }
+
+    pub fn dispatch_with_tail<T: 'static>(
+        &mut self,
+        renderer: &mut Renderer,
+        frame: u64,
+        prepare: impl FnOnce() -> ([Option<wgpu::CommandBuffer>; 2], T) + Send + 'static,
+        present: impl FnOnce(T) -> Result<(), String> + Send + 'static,
+    ) {
         debug_assert!(self.pending.is_none());
         let (send, done) = mpsc::sync_channel(1);
         let handed_off = Instant::now();
-        renderer.dispatch_profiled_window(move |render_start, submitted, work, pipelines| {
-            #[cfg(target_os = "macos")]
-            let result = objc2::rc::autoreleasepool(|_| present());
-            #[cfg(not(target_os = "macos"))]
-            let result = present();
-            let _ = send.send(result.map(|()| Timing {
-                frame,
-                handed_off,
-                work,
-                pipelines,
-                render_start,
-                submitted,
-                presented: Instant::now(),
-                next_prepare: None,
-            }));
-        });
+        renderer.dispatch_window_with_tail(
+            prepare,
+            move |render_start, submitted, work, pipelines, token| {
+                #[cfg(target_os = "macos")]
+                let result = objc2::rc::autoreleasepool(|_| present(token));
+                #[cfg(not(target_os = "macos"))]
+                let result = present(token);
+                let _ = send.send(result.map(|()| Timing {
+                    frame,
+                    handed_off,
+                    work,
+                    pipelines,
+                    render_start,
+                    submitted,
+                    presented: Instant::now(),
+                    next_prepare: None,
+                }));
+            },
+        );
         self.pending = Some(Pending {
             done,
             next_prepare: None,

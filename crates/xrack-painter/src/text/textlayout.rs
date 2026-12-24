@@ -330,7 +330,13 @@ fn shape_run(
 
     let line = paragraph.range.clone();
 
-    let (levels, runs) = bidi_info.visual_runs(paragraph, line);
+    let (levels, mut runs) = bidi_info.visual_runs(paragraph, line);
+    // break_text returns a logical UTF-8 prefix. In a right-to-left
+    // paragraph the last visual run can be the first logical run. Measure
+    // prefixes in source order, keeping visual order for actual drawing.
+    if max_width.is_some() && runs.len() > 1 {
+        runs.sort_unstable_by_key(|run| run.start);
+    }
 
     for run in runs {
         let sub_text = &text[run.clone()];
@@ -356,7 +362,9 @@ fn shape_run(
                 font_size,
                 font_ids,
                 word_txt,
-                max_width,
+                // Width only affects line breaking after shape_word. A
+                // measurement and a draw can share the exact same glyphs.
+                None,
                 variations,
                 letter_spacing,
                 Some(is_rtl_run),
@@ -382,29 +390,25 @@ fn shape_run(
                     if result.width + word.width >= max_width {
                         word_break_reached = true;
                         if first_word_in_paragraph {
-                            // search for the largest prefix of the word that can fit
-                            let mut bytes_included = 0;
-                            let mut subword_width = 0.0;
+                            // Measure whole shaping clusters in logical order.
+                            // Always consume the first cluster, even in a very
+                            // narrow box, so the next line makes progress.
+                            if is_rtl_run {
+                                word.glyphs.reverse();
+                            }
+                            let mut bytes_included = word_txt.len();
+                            let mut subword_width = 0.;
                             let target_width = max_width - result.width;
-                            for glyph in word.glyphs {
-                                bytes_included = glyph.byte_index;
-                                let glyph_width = glyph.advance_x + letter_spacing;
-
-                                // nuance: we want to include the first glyph even if it breaks
-                                // the bounds. this is to allow pathologically small bounds to
-                                // at least complete rendering
-                                if subword_width + glyph_width >= target_width
-                                    && bytes_included != 0
-                                {
+                            for cluster in word.glyphs.chunk_by(|a, b| a.byte_index == b.byte_index)
+                            {
+                                for glyph in cluster {
+                                    subword_width += glyph.advance_x + letter_spacing;
+                                }
+                                let start = cluster[0].byte_index;
+                                if start != 0 && subword_width >= target_width {
+                                    bytes_included = start;
                                     break;
                                 }
-
-                                subword_width += glyph_width;
-                            }
-
-                            if bytes_included == 0 {
-                                // just in case - never mind!
-                                break;
                             }
 
                             let subword_txt = &word_txt[..bytes_included];
@@ -412,7 +416,7 @@ fn shape_run(
                                 font_size,
                                 font_ids,
                                 subword_txt,
-                                Some(max_width),
+                                None,
                                 variations,
                                 letter_spacing,
                                 Some(is_rtl_run),
@@ -472,7 +476,7 @@ fn shape_run(
         }
 
         for word in words {
-            result.glyphs.extend(word.glyphs.clone());
+            result.glyphs.extend(word.glyphs);
         }
 
         result.final_byte_index = byte_index;
@@ -502,16 +506,19 @@ fn shape_word(
     // until a font capable of shaping the word is found
     context.find_font(font_ids, |(font_id, font)| {
         let font_face = font.face_ref_with_variations(variations);
-        let normalized_coords = font.normalize_variations(variations);
+        let normalized_coords: Vec<_> = font_face
+            .0
+            .variation_coordinates()
+            .iter()
+            .map(|coord| coord.get())
+            .collect();
         let face = rustybuzz::Face::from_face(font_face.0.clone());
-        // Call harfbuzz
-        let output = {
-            let mut buffer = rustybuzz::UnicodeBuffer::new();
-            buffer.push_str(word);
-            buffer.set_direction(hb_direction);
-
-            rustybuzz::shape(&face, &[], buffer)
-        };
+        let output = font.shape_word(
+            &face,
+            word,
+            hb_direction,
+            variations.is_empty() || !font_face.0.is_variable(),
+        );
 
         let positions = output.glyph_positions();
         let infos = output.glyph_infos();
@@ -559,6 +566,9 @@ fn shape_word(
             shaped_word.glyphs.push(g);
         }
 
+        if word.len() <= 512 {
+            font.recycle_word(output);
+        }
         (has_missing, shaped_word)
     })
 }

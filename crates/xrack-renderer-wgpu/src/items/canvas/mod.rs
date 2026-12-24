@@ -611,15 +611,6 @@ fn read_device_viewport(
     Ok(rgba)
 }
 
-fn poll_pixel_readback(pixels: &PixelReadback) -> Result<Option<Vec<u8>>, String> {
-    match pixels.ready.try_recv() {
-        Ok(Ok(())) => pixels.pixels().map(Some),
-        Ok(Err(error)) => Err(error.to_string()),
-        Err(mpsc::TryRecvError::Empty) => Ok(None),
-        Err(mpsc::TryRecvError::Disconnected) => Err("Canvas GPU readback stopped".into()),
-    }
-}
-
 struct CanvasExport {
     format: super::canvas_images::CanvasImageFormat,
     path: Option<std::path::PathBuf>,
@@ -795,7 +786,7 @@ impl TiledCanvasReadback {
         let Some((tile, readback)) = self.pending.take() else {
             return Poll::Ready(Err("Canvas tile mapping is missing".into()));
         };
-        match poll_pixel_readback(&readback)? {
+        match readback.try_pixels()? {
             Some(pixels) => {
                 copy_pixel_tile(&mut self.rgba, self.region.output_size()[0], &pixels, tile)
             }
@@ -836,7 +827,7 @@ impl CanvasTransfer {
                 if let Some(error) = poll_error {
                     return Poll::Ready(Err(error.into()));
                 }
-                let Some(mut rgba) = poll_pixel_readback(pixels)? else {
+                let Some(mut rgba) = pixels.try_pixels()? else {
                     return Poll::Pending;
                 };
                 let size = [pixels.width, pixels.height];

@@ -345,7 +345,18 @@ impl fmt::Debug for Font {
 /// The hash covers all normalized variation coordinates, or 0 for defaults.
 type GlyphCacheKey = (u16, u64);
 
+// A shaping plan belongs to a single font face. The default variation
+// coordinates, language and features are fixed on this path. Script and
+// direction are inferred for every word, including punctuation in RTL runs.
+struct WordPlan {
+    script: Option<rustybuzz::Script>,
+    direction: rustybuzz::Direction,
+    plan: rustybuzz::ShapePlan,
+}
+
 pub struct Font {
+    word_plans: RefCell<Vec<WordPlan>>,
+    word_buffer: RefCell<rustybuzz::UnicodeBuffer>,
     data: Box<dyn AsRef<[u8]>>,
     face_index: u32,
     // swash's table-directory offset and cache key; `None` if swash can't parse the face.
@@ -451,6 +462,8 @@ impl Font {
         Ok(Self {
             swash_identity: swash::FontRef::from_index(data.as_ref(), face_index as usize)
                 .map(|font_ref| (font_ref.offset, font_ref.key)),
+            word_plans: RefCell::default(),
+            word_buffer: RefCell::default(),
             data: Box::new(data),
             face_index,
             units_per_em,
@@ -468,6 +481,47 @@ impl Font {
             ttf_parser::Face::parse(self.data.as_ref().as_ref(), self.face_index)
                 .expect("Construction validated the font face and the owning bytes are immutable."),
         )
+    }
+
+    pub(super) fn shape_word(
+        &self,
+        face: &rustybuzz::Face<'_>,
+        word: &str,
+        direction: rustybuzz::Direction,
+        default_axes: bool,
+    ) -> rustybuzz::GlyphBuffer {
+        let mut buffer = self.word_buffer.take();
+        buffer.push_str(word);
+        buffer.set_direction(direction);
+        if !default_axes {
+            return rustybuzz::shape(face, &[], buffer);
+        }
+        buffer.guess_segment_properties();
+        let script = (buffer.script() != rustybuzz::script::UNKNOWN).then(|| buffer.script());
+        let mut plans = self.word_plans.borrow_mut();
+        if let Some(hit) = plans
+            .iter()
+            .find(|p| p.direction == direction && p.script == script)
+        {
+            return rustybuzz::shape_with_plan(face, &hit.plan, buffer);
+        }
+        let plan = rustybuzz::ShapePlan::new(face, direction, script, None, &[]);
+        let result = rustybuzz::shape_with_plan(face, &plan, buffer);
+        if plans.len() == 8 {
+            plans.remove(0);
+        }
+        plans.push(WordPlan {
+            script,
+            direction,
+            plan,
+        });
+        result
+    }
+
+    pub(super) fn recycle_word(&self, output: rustybuzz::GlyphBuffer) {
+        if output.len() <= 512 {
+            self.word_buffer.replace(output.clear());
+        }
     }
 
     pub(crate) fn swash_font_ref(&self) -> Option<swash::FontRef<'_>> {

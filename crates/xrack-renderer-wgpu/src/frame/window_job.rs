@@ -67,13 +67,14 @@ impl Renderer {
 }
 
 impl WindowJob {
-    pub(crate) fn submit(
+    pub(crate) fn submit<T>(
         self,
         backend: &mut RenderBackend,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         transfer: Option<super::window_damage::WindowTransfer>,
-    ) {
+        submit: impl FnOnce(Submission) -> T,
+    ) -> T {
         let _scope = self.timing.enter();
         let rounded = self.rounded.and_then(|p| backend.encode(p));
         let source = self.source.map(|p| p.encode(device, queue));
@@ -93,7 +94,7 @@ impl WindowJob {
         if let Some(queries) = self.resolve {
             queries.encode(device, &mut resolve);
         }
-        Submission::default()
+        let batch = Submission::default()
             .set(Stage::Rounded, rounded)
             .set(Stage::OpacitySource, source)
             .set(Stage::Opacity, opacity)
@@ -101,10 +102,11 @@ impl WindowJob {
             .set(Stage::Coverage, coverage)
             .set(Stage::Canvas, canvas)
             .set(Stage::Transfer, transfer)
-            .set(Stage::Readback, resolve.map(wgpu::CommandEncoder::finish))
-            .submit(queue);
+            .set(Stage::Readback, resolve.map(wgpu::CommandEncoder::finish));
+        let result = submit(batch);
         if let Some(done) = self.retire {
             queue.on_submitted_work_done(move || done.store(true, Ordering::Release));
         }
+        result
     }
 }

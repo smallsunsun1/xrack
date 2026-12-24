@@ -2134,6 +2134,50 @@ fn append_label_mask(
 }
 
 impl Renderer {
+    // Cold fallback fonts can split a logical line into several runs.
+    // Prime the shared coverage texture without consuming any commands.
+    // The normal painter remains available if a glyph cannot be cached.
+    pub(super) fn prime_mixed_labels(&mut self, list: &DisplayList<'_>) {
+        let mut items = list.first.iter().chain(&list.rest);
+        if !items.clone().any(|item|matches!(item,Primitive::Label{node,..} if node.text(Prop::TEXT).is_some_and(|s|!s.is_ascii()))){return;}
+        let dpi = list.scale;
+        let mut count = 0;
+        for item in &mut items {
+            let Primitive::Label {
+                node,
+                bounds,
+                direction,
+                tint,
+                clip,
+                ..
+            } = item
+            else {
+                continue;
+            };
+            let Some(clip) = GlyphClip::project(*clip, list.transform).filter(|c| c.aligned) else {
+                continue;
+            };
+            let run =
+                self.text
+                    .prepared_label(node, Size::new(bounds.width, bounds.height), *direction);
+            let paint = run.paint(color(*tint));
+            if paint.font_size() * dpi > 90. || !paint.text_decoration().is_none() {
+                continue;
+            }
+            if let Some(mut masks) = self.glyph_masks.mixed_batch(&mut self.canvas, &paint, dpi)
+                && append_label_mask(&mut masks, &self.text, &run, *bounds, clip.pixels, dpi)
+            {
+                count += 1;
+            }
+        }
+        if self.glyph_masks.has_pending() {
+            if count >= 16 {
+                self.glyph_masks.prime_shared_phases(&self.text);
+            }
+            self.glyph_masks.prepare(&mut self.canvas);
+        }
+    }
+
     pub(super) fn replacement_label(
         &mut self,
         node: &Node,
@@ -2141,6 +2185,28 @@ impl Renderer {
         theme: Palette,
         dpi: f32,
     ) -> Option<(ImageId, Vec<Quad>)> {
+        // Mixed-tree edits have already verified that only text changed:
+        // style, coverage, direction, and placement still match the old run.
+        let bounds = placed.bounds;
+        if let Some((paint, run)) = self.text.edited_line(node, bounds.width, dpi) {
+            let r = GlyphClip::project(bounds, canvas_transform(&self.canvas))?;
+            if !r.aligned || paint.font_size() * dpi > 90. {
+                return None;
+            }
+            let r = r.pixels;
+            let edge = [r.x, r.y, r.x + r.width, r.y + r.height];
+            let mut masks = self.glyph_masks.clipped_batch(&paint, dpi, true)?;
+            let mut glyphs = crate::cell_glyphs::placed_glyphs(
+                run.glyphs.into_iter(),
+                run.baseline,
+                [bounds.x, bounds.y],
+                crate::cell_glyphs::measurement_scale(dpi),
+            );
+            if !glyphs.all(|(font, id, x, y)| masks.append(font, id, [x, y], edge, &self.text)) {
+                return None;
+            }
+            return Some(masks.finish());
+        }
         let Primitive::Label {
             bounds,
             direction,
@@ -2169,11 +2235,7 @@ impl Renderer {
         if !append_label_mask(&mut masks, &self.text, &run, bounds, clip.pixels, dpi) {
             return None;
         }
-        let result = masks.finish();
-        if self.glyph_masks.has_pending() && !self.glyph_masks.prepare(&mut self.canvas) {
-            return None;
-        }
-        Some(result)
+        Some(masks.finish())
     }
 }
 
@@ -2205,9 +2267,13 @@ impl Renderer {
             return false;
         }
         let text = &self.text;
-        let Some(label) =
-            text.cached_prepared_label(node, Size::new(bounds.width, bounds.height), *direction)
-        else {
+        let recording = self.mixed_trees.record_ends.is_some();
+        let size = Size::new(bounds.width, bounds.height);
+        let label = if recording {
+            text.prepared_label(node, size, *direction)
+        } else if let Some(label) = text.cached_prepared_label(node, size, *direction) {
+            label
+        } else {
             return false;
         };
         let paint = label.paint(color(*tint));
@@ -3362,12 +3428,10 @@ impl Renderer {
         theme: Palette,
     ) -> bool {
         if !matches!(item_paint(row), ItemPaint::ListRow)
-            || row.boolean("selected", false)
-            || row.boolean("current", false)
-            || !row
-                .properties
-                .keys()
-                .all(|&k| matches!(k, "selected" | "current"))
+            || !row.properties.iter().all(|(&name, value)| {
+                matches!(name, "selected" | "current")
+                    && !matches!(value, xrack_runtime::Value::Bool(true))
+            })
             || placed.bounds.intersect(placed.clip) != placed.bounds
             || !placed.local_transform().is_identity()
             || placed.child_clip_shape().is_some()
@@ -4081,6 +4145,8 @@ pub struct DisplayBatchStats {
     pub mixed_labels: u64,
     /// Labels reshaped independently of their neighboring glyphs.
     pub mixed_label_edits: u64,
+    /// Atlas passes requested by a text-only update.
+    pub mixed_mask_passes: u64,
     /// Leaves whose own inputs changed since the preceding visit.
     pub mixed_dirty_items: u64,
     pub list_rows: u64,

@@ -7,7 +7,50 @@ use super::super::{
 use std::{collections::VecDeque, time::Duration};
 use web_time::Instant;
 
+fn frame_targets(
+    renderer: &Renderer,
+    [width, height]: [u32; 2],
+    depth: usize,
+) -> Result<(Vec<wgpu::Texture>, bool), String> {
+    let max = renderer.device.limits().max_texture_dimension_2d;
+    if !(1..=3).contains(&depth) || width == 0 || height == 0 || width > max || height > max {
+        return Err("expected a valid offscreen extent and one to three frame slots".into());
+    }
+    // Only our own textures are certified for a second view format.
+    // A caller-supplied texture or a surface may not have this usage.
+    static DIRECT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let srgb_view = renderer.device.adapter_info().backend == wgpu::Backend::Metal
+        && *DIRECT
+            .get_or_init(|| std::env::var_os("XRACK_WINDOW_RESOLVE").is_none_or(|v| v != "0"));
+    let targets = (0..depth)
+        .map(|_| {
+            renderer.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("XRack offscreen queue"),
+                size: wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::COPY_SRC
+                    | wgpu::TextureUsages::COPY_DST,
+                view_formats: if srgb_view {
+                    &[wgpu::TextureFormat::Rgba8UnormSrgb]
+                } else {
+                    &[]
+                },
+            })
+        })
+        .collect();
+    Ok((targets, srgb_view))
+}
+
 struct Pending<T> {
+    complete: bool,
     tag: T,
     fence: Option<wgpu::SubmissionIndex>,
     frame: OffscreenFrame,
@@ -29,40 +72,7 @@ impl<T> OffscreenQueue<T> {
         [width, height]: [u32; 2],
         depth: usize,
     ) -> Result<Self, String> {
-        let max = renderer.device.limits().max_texture_dimension_2d;
-        if !(1..=3).contains(&depth) || width == 0 || height == 0 || width > max || height > max {
-            return Err("expected a valid offscreen extent and one to three frame slots".into());
-        }
-        // Only our own textures are certified for a second view format.
-        // A caller-supplied texture or a surface may not have this usage.
-        static DIRECT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        let srgb_view = renderer.device.adapter_info().backend == wgpu::Backend::Metal
-            && *DIRECT
-                .get_or_init(|| std::env::var_os("XRACK_WINDOW_RESOLVE").is_none_or(|v| v != "0"));
-        let targets = (0..depth)
-            .map(|_| {
-                renderer.device.create_texture(&wgpu::TextureDescriptor {
-                    label: Some("XRack offscreen queue"),
-                    size: wgpu::Extent3d {
-                        width,
-                        height,
-                        depth_or_array_layers: 1,
-                    },
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format: wgpu::TextureFormat::Rgba8Unorm,
-                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                        | wgpu::TextureUsages::COPY_SRC
-                        | wgpu::TextureUsages::COPY_DST,
-                    view_formats: if srgb_view {
-                        &[wgpu::TextureFormat::Rgba8UnormSrgb]
-                    } else {
-                        &[]
-                    },
-                })
-            })
-            .collect();
+        let (targets, srgb_view) = frame_targets(renderer, [width, height], depth)?;
         Ok(Self {
             targets,
             device: renderer.device.clone(),
@@ -152,7 +162,12 @@ impl<T> OffscreenQueue<T> {
         // The renderer records the last submission writing the current output.
         // For an elided frame, poll the queue conservatively on retirement.
         let fence = renderer.offscreen_submission.take();
-        self.pending.push_back(Pending { tag, fence, frame });
+        self.pending.push_back(Pending {
+            tag,
+            fence,
+            frame,
+            complete: false,
+        });
         self.next = (self.next + 1) % self.targets.len();
         Ok(())
     }
@@ -184,16 +199,184 @@ impl<T> OffscreenQueue<T> {
         let Some(item) = self.pending.front() else {
             return Ok(None);
         };
-        match self.device.poll(wgpu::PollType::Wait {
-            submission_index: item.fence.clone(),
-            timeout: Some(timeout),
-        }) {
-            Ok(_) => {}
-            Err(wgpu::PollError::Timeout) if probe => return Ok(None),
-            Err(e) => return Err(e.to_string()),
+        if !item.complete {
+            match self.device.poll(wgpu::PollType::Wait {
+                submission_index: item.fence.clone(),
+                timeout: Some(timeout),
+            }) {
+                Ok(wgpu::PollStatus::QueueEmpty) => {
+                    // This only proves completion of the frames already in
+                    // this FIFO. Later submissions start unconfirmed.
+                    for frame in &mut self.pending {
+                        frame.complete = true;
+                    }
+                }
+                Ok(_) => {}
+                Err(wgpu::PollError::Timeout) if probe => return Ok(None),
+                Err(e) => return Err(e.to_string()),
+            }
         }
         let item = self.pending.pop_front().ok_or("missing submitted frame")?;
         Ok(Some(consume(item.tag, &item.frame)))
+    }
+}
+
+struct PendingSnapshot<T> {
+    slot: usize,
+    tag: T,
+    layout: LayoutNode,
+    readback: crate::PixelReadback,
+}
+
+/// Bounded CPU snapshots for native hosts. Drawing and RGBA readback
+/// are submitted together. A pending result keeps its texture and mapped
+/// buffer slot until consumption in submission order.
+pub struct SnapshotQueue<T> {
+    device: wgpu::Device,
+    targets: Vec<wgpu::Texture>,
+    buffers: Vec<Option<wgpu::Buffer>>,
+    pending: VecDeque<PendingSnapshot<T>>,
+    next: usize,
+}
+
+impl<T> SnapshotQueue<T> {
+    /// Allocate one to three texture slots. Readback buffers are allocated
+    /// on first use and recycled after the mapped view is released.
+    pub fn new(renderer: &Renderer, extent: [u32; 2], depth: usize) -> Result<Self, String> {
+        let [width, height] = extent;
+        let limits = renderer.device.limits();
+        validate_extent(width, height, 1., limits.max_texture_dimension_2d)?;
+        let pitch = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        if u64::from(pitch) * u64::from(height) > limits.max_buffer_size {
+            return Err("snapshot exceeds device readback buffer limit".into());
+        }
+        let (targets, _) = frame_targets(renderer, extent, depth)?;
+        Ok(Self {
+            device: renderer.device.clone(),
+            targets,
+            buffers: vec![None; depth],
+            pending: VecDeque::with_capacity(depth),
+            next: 0,
+        })
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.pending.is_empty()
+    }
+    pub fn is_full(&self) -> bool {
+        self.pending.len() == self.targets.len()
+    }
+
+    /// Record the current scene and layout without waiting for GPU completion.
+    pub fn submit(
+        &mut self,
+        renderer: &mut Renderer,
+        scene: &Node,
+        scale: f32,
+        input: &Interaction,
+        tag: T,
+    ) -> Result<(), String> {
+        if self.is_full() {
+            return Err("snapshot queue is full".into());
+        }
+        if self.device != renderer.device || renderer.window_handoff {
+            return Err("expected the snapshot device outside a window handoff".into());
+        }
+        let slot = self.next;
+        let texture = &self.targets[slot];
+        let (w, h) = (texture.width(), texture.height());
+        validate_extent(w, h, scale, self.device.limits().max_texture_dimension_2d)?;
+        let layout = renderer.layout_with_input(
+            scene,
+            crate::Size::new(w as f32 / scale, h as f32 / scale),
+            input,
+        );
+        let frame = PaintFrame {
+            input,
+            scale,
+            theme: renderer.palette(scene),
+            transitions: Some(&StackTransitions::default()),
+            indicator_phase: Some(indicator_phase(renderer.clock.elapsed())),
+            cleared_background: None,
+            damage: None,
+            prepared_layout: None,
+        };
+        let readback =
+            renderer.snapshot_into(scene, &layout, texture, frame, self.buffers[slot].take())?;
+        self.pending.push_back(PendingSnapshot {
+            slot,
+            tag,
+            layout,
+            readback,
+        });
+        self.next = (slot + 1) % self.targets.len();
+        Ok(())
+    }
+
+    /// Poll once without sleeping. An incomplete mapping stays queued.
+    pub fn try_retire(&mut self) -> Result<Option<(T, crate::Snapshot)>, String> {
+        self.finish(None)
+    }
+
+    /// Wait only for the oldest result. A timeout returns None and leaves
+    /// the result in place for a later poll.
+    pub fn retire(&mut self, timeout: Duration) -> Result<Option<(T, crate::Snapshot)>, String> {
+        self.finish(Some(timeout))
+    }
+
+    fn finish(
+        &mut self,
+        timeout: Option<Duration>,
+    ) -> Result<Option<(T, crate::Snapshot)>, String> {
+        let Some(front) = self.pending.front() else {
+            return Ok(None);
+        };
+        let readback = &front.readback;
+        let mut result = readback.try_pixels();
+        if matches!(result, Ok(None)) {
+            let started = Instant::now();
+            let poll = match timeout {
+                Some(limit) if !limit.is_zero() => wgpu::PollType::Wait {
+                    submission_index: readback.fence.clone(),
+                    timeout: Some(limit),
+                },
+                _ => wgpu::PollType::Poll,
+            };
+            match self.device.poll(poll) {
+                Err(wgpu::PollError::Timeout) => return Ok(None),
+                Err(error) => return Err(error.to_string()),
+                Ok(_) => {
+                    result = match timeout {
+                        Some(limit) if !limit.is_zero() => {
+                            readback.wait_pixels(limit.saturating_sub(started.elapsed()))
+                        }
+                        _ => readback.try_pixels(),
+                    }
+                }
+            }
+        }
+        if matches!(result, Ok(None)) {
+            return Ok(None);
+        }
+        // Drop failed maps too. A broken slot must not block later results.
+        let item = self.pending.pop_front().ok_or("missing snapshot")?;
+        let rgba = result?.ok_or("missing snapshot pixels")?;
+        let crate::PixelReadback {
+            width,
+            height,
+            buffer,
+            ..
+        } = item.readback;
+        self.buffers[item.slot] = Some(buffer);
+        Ok(Some((
+            item.tag,
+            crate::Snapshot {
+                width,
+                height,
+                layout: item.layout,
+                rgba,
+            },
+        )))
     }
 }
 

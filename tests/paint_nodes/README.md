@@ -170,6 +170,13 @@ python3 tests/paint_nodes/qt_compare.py --qt-dir "$out/qt" \
     --baseline "$out/baseline" --output "$out/comparison" --pairs 4 --rounds 12
 ```
 
+Pass `--baseline-window /path/to/earlier/paint_window` to compare both
+native executables against Qt. Use a multiple of six pairs to rotate order.
+Keep the Mac unlocked and both windows visible during their respective
+runs. A scheduled frame without a Metal presentation receipt has no measured
+display latency. With window handoff, XRack submits the presentation command
+after the rendering, transfer and readback commands in the same queue batch.
+
 Set `--pairs 0` for offscreen only, `--rounds 0` for native only. Use
 `--qt-lib` if the Qt installation needs an additional library search path.
 `--worker` affects only synchronous offscreen encoding. The native probes
@@ -321,21 +328,35 @@ python3 tests/paint_nodes/mixed_compare.py --qt-dir "$out/qt" --worker --output 
 
 Add `--baseline /path/to/window_damage_test` to check against an earlier
 binary. The runner rotates execution order. Each process draws 24 image
-and text pairs in a 512 × 288 RGBA8 target. All three scenarios translate the
+and text pairs in a 512 × 288 RGBA8 target. All six scenarios translate the
 panel by an integral number of pixels. `mixed` only moves the group.
 `mixed-edit` also updates two digits in a different label every frame.
 `mixed-glyph` alternates the last digit of the first label between 0 and 1.
+`mixed-many` changes eight separated labels per frame. It cycles through
+three columns, producing unique four-digit values so an exact-string cache
+cannot satisfy edits from earlier frames. `mixed-ltr` combines Chinese,
+Japanese, Korean, Greek, Cyrillic and accented Latin labels with numbers.
+`mixed-bidi` uses Arabic, Hebrew, Latin and numbers. For a timing baseline,
+include the logical-prefix correction for bidi line breaks, otherwise that
+baseline may split one label into multiple lines. Use the same six scenarios
+and timing instrumentation in both executables.
+
 The test uses 24 warm-up frames and 121 measured frames. Add
 `--traces /path/to/output` to keep per-frame submission and completion times
-and buffer traffic in CSV files. The summary reports medians of per-run
-percentiles. Compare corresponding runs on the same adapter.
+and buffer traffic in CSV files. Each XRack trace measures scene updates
+and layout separately. The remainder of submission includes text preparation,
+command encoding and queue submission. The wait covers the synchronous poll
+after submission. The script computes these intervals on the same frame
+before reporting medians of per-run percentiles. Compare corresponding runs on the same adapter.
 Times include layout for XRack and updates to an existing item tree for
 Qt Quick. Both wait for offscreen completion. Neither measures presentation.
 
 Every round checks the entire final XRack image against the supplied baseline.
 The Qt comparison verifies every pixel outside the 24 label rectangles. It
 checks that both engines rendered text in each rectangle and reports the
-number of differing pixels there. Font rasterization and glyph placement
+number of differing pixels there. For multilingual text this includes one
+pixel of horizontal overhang on each side of the label since Qt can draw
+outside the logical text box. Font rasterization and glyph placement
 can differ. A comparison of timings does not imply identical text output.
 
 ### How a mixed run is retained
@@ -354,6 +375,14 @@ can differ. A comparison of timings does not imply identical text output.
   label. A shorter run clears unused slots. Overflow, clipping changes or
   incompatible masks return to full preparation. This preserves shaping and
   visual order even when one character produces multiple glyphs.
+* Short single-line edits of plain `Text` can reuse shaped words and
+  derive line fit, glyph positions and the baseline in one pass. Width
+  rejection, unsupported control sequences, variable fonts and non-default
+  layout use the normal preparation path. The cache distinguishes each run's
+  direction and script. A bidi paragraph is split into visual runs for
+  drawing. Width-limited line breaks use logical UTF-8 source order. The painter reuses the font's shaping plan only
+  for matching script, direction and default variation coordinates. Line
+  breaking still depends on width even when the words themselves are cached.
 * The encoder compares the current glyph instances with its last resident
   snapshot. Consecutive changed slots share a copy into the retained buffer,
   before that frame's draws. Each slot contains two position/UV pairs (32 B).
@@ -361,6 +390,9 @@ can differ. A comparison of timings does not imply identical text output.
   between the unchanged prefix and suffix. Undoing the edit may require no
   write. `glyph_patch_bytes` counts copies into the retained buffer, while
   `streamed_glyphs` counts overrides already included in the frame stream.
+* Small disjoint writes share a mapped staging allocation, keeping the
+  destination byte ranges distinct. A batch of text edits prepares any
+  missing masks together. `mixed_mask_passes` records those preparations.
 * A pending mask pass can prepare up to eight extra phase variants when
   multiple glyphs on the page already share those phases. This work uses
   the existing frame budget and is disabled under atlas pressure.
@@ -376,3 +408,46 @@ can differ. A comparison of timings does not imply identical text output.
   `Renderer::subtree_geometry_stats()` reports replayed runs and mesh bytes.
   Dynamic stream bytes, retained-buffer patch bytes and mesh allocations
   are separate counters. None of them includes texture or uniform uploads.
+
+## Pipelined RGBA readback
+
+Use `xrack::renderer::SnapshotQueue` for a sequence of CPU images. Use
+`OffscreenQueue` when the next consumer needs a GPU texture. Both queues
+are bounded and return frames in submission order. The existing
+`Renderer::snapshot` API still waits for its own result.
+
+```rust
+use std::time::Duration;
+use xrack::renderer::SnapshotQueue;
+
+let mut captures = SnapshotQueue::new(&renderer, [512, 288], 2)?;
+for (index, scene) in scenes.iter().enumerate() {
+    if captures.is_full() {
+        let (tag, image) = captures.retire(Duration::from_secs(5))?
+            .ok_or("snapshot timed out")?;
+        consume(tag, image);
+    }
+    captures.submit(&mut renderer, scene, 1.0, &input, index)?;
+}
+while !captures.is_empty() {
+    let (tag, image) = captures.retire(Duration::from_secs(5))?
+        .ok_or("snapshot timed out")?;
+    consume(tag, image);
+}
+```
+
+Use `try_retire` from a nonblocking event loop. A timeout leaves the oldest
+request queued. Each slot retains a texture, a readback buffer with aligned
+rows, and a layout until consumption. Queue depth must be between 1 and 3.
+Measure throughput and retirement latency separately before choosing a depth.
+
+```sh
+python3 tests/paint_nodes/qt_compare.py --qt-dir "$out/qt" \
+    --output "$out/readback" --pairs 0 --rounds 0 --readback-rounds 12
+```
+
+Depth 0 in this benchmark denotes the synchronous API. The other depths reuse
+textures and staging buffers. Runs alternate increasing and decreasing depth.
+Each timing includes the final drain and verifies the last RGBA image. The
+retirement interval includes GPU polling, CPU copying and, with more than
+one slot, work done on subsequent frames. It is not a presentation timestamp.
