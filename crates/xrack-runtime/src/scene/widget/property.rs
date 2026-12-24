@@ -22,11 +22,9 @@ impl Mount {
         if !self.lifetime.alive() || self.owner.as_ref().is_some_and(|o| !o.is_live()) {
             return false;
         }
-        let Some(handle) = self.target.resolve() else {
-            return false;
-        };
-        let placement = handle.custom_item_placement();
-        if !placement.visible || !placement.enabled {
+        // Host state continues to advance offscreen and while disabled.
+        // Event delivery checks visibility and enabled state separately.
+        if self.target.resolve().is_none() {
             return false;
         }
         if let (Some(route), Some(encode)) = (&self.route, link.encode) {

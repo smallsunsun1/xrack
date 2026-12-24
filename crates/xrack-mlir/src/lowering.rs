@@ -1071,6 +1071,9 @@ fn build_module(
             }]
         })?;
         let mut attrs = builder.strings(&[("sym_name", &record.name), ("fields", &fields)]);
+        if let Some(original) = &record.declaration_name {
+            attrs.extend(builder.strings(&[("xr.declaration_name", original)]));
+        }
         if !record.variants.is_empty() {
             attrs.push(builder.string_array(
                 "variants",

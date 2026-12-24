@@ -1,5 +1,5 @@
 {
-  "checksum": "d95b104ced95ed5e968ff75fe4efae3e4ac9d796d7c997ad5b2f279e5f19cfd0",
+  "checksum": "dd22ca29bd9ab361a2738b186e45469de1c49aad8325f3794fb5e057875dcea3",
   "conditions": {
     "aarch64-apple-darwin": [
       "aarch64-apple-darwin"
@@ -31359,6 +31359,10 @@
           {
             "id": "lzma-rust2 0.25.0",
             "target": "lzma_rust2"
+          },
+          {
+            "id": "toml 1.2.1+spec-1.1.0",
+            "target": "toml"
           }
         ],
         "edition": "2024"
@@ -31683,6 +31687,10 @@
           {
             "id": "serde_json 1.0.154",
             "target": "serde_json"
+          },
+          {
+            "id": "toml 1.2.1+spec-1.1.0",
+            "target": "toml"
           }
         ],
         "edition": "2024"

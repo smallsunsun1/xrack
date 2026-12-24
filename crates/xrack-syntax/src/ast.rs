@@ -43,6 +43,9 @@ pub struct Document {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RecordDef {
+    /// Source identity for an SDK record whose symbol is private or aliased.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub declaration_name: Option<String>,
     pub name: String,
     pub exported: bool,
     pub fields: Vec<RecordField>,

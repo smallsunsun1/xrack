@@ -120,6 +120,7 @@ pub(crate) const SURFACE: &[PropertyDecl] = properties! {
     "texture-source": String => Binding affects Paint(Rectangle),
 };
 pub(crate) const ITEM: &[PropertyDecl] = properties! {
+    "content-slot": String => Binding,
     "cache-rendering-hint": Bool => Binding,
     "cross-axis-self-alignment": CrossAxisAlignment => Binding,
     "horizontal-stretch": Float => Binding,

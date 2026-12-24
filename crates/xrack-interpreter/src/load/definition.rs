@@ -143,8 +143,8 @@ impl<'m> Loader<'m> {
             _ => PropertyMode::Stored,
         };
         let property = PropertyDef {
-            item_input: owner == "root" && matches!(visibility, "in" | "in-out"),
-            item_writable: owner == "root" && visibility == "in-out" && op.host_writable(),
+            item_input: matches!(visibility, "in" | "in-out"),
+            item_writable: visibility == "in-out" && op.host_writable(),
             mode,
             #[cfg(all(feature = "live-reload", unix))]
             location: crate::live_inspect::Source::from_operation(op),

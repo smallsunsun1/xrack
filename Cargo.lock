@@ -6191,6 +6191,7 @@ version = "0.15.0"
 dependencies = [
  "flate2",
  "lzma-rust2",
+ "toml",
  "xrack-macros",
  "xrackc-bin-aarch64-apple-darwin",
  "xrackc-bin-aarch64-pc-windows-msvc",
@@ -6305,6 +6306,7 @@ dependencies = [
  "regex-automata",
  "serde",
  "serde_json",
+ "toml",
  "xrack-parser",
  "xrack-syntax",
 ]

@@ -4,6 +4,44 @@ impl<C: Component> Application<C> {
     pub(super) fn request_clipboard(&mut self, shortcut: ClipboardShortcut) {
         self.pending_clipboard = None;
         self.input.break_text_edit_group();
+        if let Some(target) = self.input.focused.clone()
+            && let Some(snapshot) = target
+                .node_in(self.frame.scene())
+                .and_then(Node::text_client)
+        {
+            let cut = matches!(shortcut, ClipboardShortcut::Cut);
+            let copy = matches!(shortcut, ClipboardShortcut::Copy);
+            if snapshot.composing || (snapshot.read_only && !copy) {
+                return;
+            }
+            let operation = if cut || copy {
+                let selection =
+                    snapshot.anchor.min(snapshot.focus)..snapshot.anchor.max(snapshot.focus);
+                if selection.is_empty() {
+                    return;
+                }
+                clipboard::Operation::Write(snapshot.text[selection].to_owned())
+            } else {
+                clipboard::Operation::Read
+            };
+            if let (Some(port), Some(events)) = (&self.clipboard, &self.events) {
+                match port.borrow_mut().request(events, operation) {
+                    Ok(id) if !copy => {
+                        self.pending_clipboard = Some(PendingClipboard::new(
+                            id,
+                            ClipboardContext::NativeEditor {
+                                target,
+                                snapshot,
+                                cut,
+                            },
+                        ))
+                    }
+                    Ok(_) => {}
+                    Err(error) => eprintln!("XRack clipboard: {error}"),
+                }
+            }
+            return;
+        }
         let Some((operation, context)) =
             clipboard::edit_request(&self.input, self.frame.scene(), &shortcut)
         else {
@@ -67,6 +105,41 @@ impl<C: Component> Application<C> {
             self.refresh_scene();
         }
         match (request.context, result) {
+            (
+                ClipboardContext::NativeEditor {
+                    target,
+                    snapshot,
+                    cut,
+                },
+                reply,
+            ) => {
+                // A delayed clipboard reply must still refer to the same
+                // mount, committed text and selection that issued the request.
+                if self.input.focused.as_ref() != Some(&target) {
+                    return;
+                }
+                let Some(node) = target.node_in(self.frame.scene()) else {
+                    return;
+                };
+                let Some(now) = node.text_client() else {
+                    return;
+                };
+                if now.composing
+                    || now.read_only
+                    || now.text != snapshot.text
+                    || (now.anchor, now.focus) != (snapshot.anchor, snapshot.focus)
+                {
+                    return;
+                }
+                let text = match (cut, reply) {
+                    (true, ClipboardValue::Written) => String::new(),
+                    (false, ClipboardValue::Text(s)) if !s.is_empty() => s,
+                    _ => return,
+                };
+                if node.send_text_event(xrack_runtime::TextClientEvent::Commit(&text)) {
+                    self.refresh_scene();
+                }
+            }
             (ClipboardContext::Paste(context), ClipboardValue::Text(text))
                 if !text.is_empty() && context.is_current(&self.input, self.frame.scene()) =>
             {

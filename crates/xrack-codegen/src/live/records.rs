@@ -60,8 +60,14 @@ fn encode(field: &Parameter, source: TokenStream) -> Result<TokenStream, String>
 }
 
 pub(crate) fn codec(record: &xrack_mlir::RecordDeclRef<'_>) -> Result<TokenStream, String> {
-    let name = record.name;
-    let rust = ident(name);
+    named_codec(record, record.name)
+}
+
+pub(crate) fn named_codec(
+    record: &xrack_mlir::RecordDeclRef<'_>,
+    name: &str,
+) -> Result<TokenStream, String> {
+    let rust = ident(record.name);
     let mut encode_body = TokenStream::new();
     let decoded = if record.variants.is_empty() {
         let mut fields = Vec::new();
@@ -104,11 +110,11 @@ pub(crate) fn codec(record: &xrack_mlir::RecordDeclRef<'_>) -> Result<TokenStrea
     Ok(quote! {
         #[allow(dead_code, non_snake_case)]
         impl #rust {
-            fn __xr_from_record(record: &::xrack_runtime::RecordValue) -> ::core::option::Option<Self> {
+            pub(crate) fn __xr_from_record(record: &::xrack_runtime::RecordValue) -> ::core::option::Option<Self> {
                 if record.name() != #name { return ::core::option::Option::None; }
                 ::core::option::Option::Some(#decoded)
             }
-            fn __xr_into_record(self) -> ::xrack_runtime::RecordValue {
+            pub(crate) fn __xr_into_record(self) -> ::xrack_runtime::RecordValue {
                 let mut fields = ::std::collections::BTreeMap::new();
                 #encode_body
                 ::xrack_runtime::RecordValue::new(#name, fields)

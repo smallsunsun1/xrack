@@ -1,0 +1,18 @@
+// Preferred size and interaction belong to the caller. The template stacks
+// the background, inset content, and overlay in normal XR child order.
+export component ControlTemplate inherits Rectangle {
+    in property <length> inset: 0px;
+    Rectangle {
+        anchor-fill: parent;
+        @slot(background);
+    }
+    Rectangle {
+        anchor-fill: parent;
+        anchor-margin <- root.inset;
+        @children;
+    }
+    Rectangle {
+        anchor-fill: parent;
+        @slot(overlay);
+    }
+}

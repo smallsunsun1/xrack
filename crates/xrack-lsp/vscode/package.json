@@ -112,6 +112,10 @@
     ],
     "commands": [
       {
+        "command": "xrack.nativePreview",
+        "title": "XRack: Run Native Cargo Preview"
+      },
+      {
         "command": "xrack.createProject",
         "title": "XRack: Create Project…"
       },

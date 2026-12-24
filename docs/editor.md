@@ -4,6 +4,8 @@
 
 ## VS Code
 
+Use **XRack: Run Native Cargo Preview** in a trusted application workspace to run the saved Cargo app and load its registered [native controls](custom-items.md#discover-a-package-and-register-its-implementation). An ordinary source preview only knows the public interface.
+
 Open an `.xr` file and type `Math.`, `Strings.`, `Model.`, `Colors.`, `Dates.`, `I18n.` or `Log.` to see available functions and constants. Hover over a symbol for its documentation or open a call for parameter hints. See the [extension guide](../crates/xrack-lsp/vscode/README.md) for navigation, rename and diagnostics.
 
 The platform VSIX and C++ SDK ship standard modules under `share/xrack/ui`. For example, type `import { Canvas2D } from "xrack/ui/canvas.xr";` to explore module path completion, imported names and **Go to Definition**. You can also select an auto-import suggestion while entering a component name. Python's `xrack.load_file()` and `xrack.stubgen` resolve the modules from the active Python environment.

@@ -6,6 +6,21 @@ Use `Model.append`, `Model.insert`, `Model.set`, `Model.remove`, `Model.move` an
 
 Run `bazel run //examples/navigation:navigation -- --model-tabs`. Edit a document, open another tab, reorder the tabs and return to the draft. The original document retains its local state.
 
+## Rust model adapters
+
+Use `ModelSource::model()` in a reactive expression to obtain a `VecModel`. A `FilterModel` and `SortModel` cache the resulting read-only projections and preserve source row keys. A `SelectionModel` stores keys. Call `indices` for the current view and `reconcile` against the unfiltered source to remove deleted rows.
+
+```rust
+let numbers = xrack::VecModel::from(vec![3, 2, 1]);
+let view = xrack::SortModel::new(
+    xrack::FilterModel::new(numbers.clone(), |v| *v > 1),
+    i32::cmp,
+);
+let rows = xrack::ModelSource::model(&view);
+```
+
+`PagedModel::fetch_more` returns a ticket with offset and page limit. Fetch rows on the application's executor. Call `complete(ticket, rows, has_more)` on the UI thread or `cancel(ticket)` to retry. `reset` invalidates pending requests. `TreeRowModel` implements `TreeModel` with an independent request per parent. Supply a function returning each row's nonnegative business key and optional parent key. Pass the resulting flat model to `TreeView` with matching `key` and `parent-key` declarations. The host chooses when to fetch a branch, for example on expansion. Duplicate keys, incorrect parents and stale replies are rejected before publication.
+
 ## Animating repeated rows
 
 Run `bazel run //examples/layout:layout -- --hand` to try the [moving hand](../examples/layout/layout.xr). Lift a card, then move the first card to the end or play it. Try another move before the first one finishes.

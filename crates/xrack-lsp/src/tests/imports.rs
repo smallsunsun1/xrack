@@ -314,6 +314,50 @@ fn named_import_completion_offers_unused_exports_from_the_open_module() {
 }
 
 #[test]
+fn discover_cargo_widget_from_renamed_path_without_running_a_build() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    std::fs::create_dir_all(dir.join("kit/ui")).unwrap();
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(
+        dir.join("Cargo.toml"),
+        "[dependencies]\nkit = { package = \"source-editor\", path = \"kit\" }\n",
+    )
+    .unwrap();
+    let entry = dir.join("kit/ui/source-editor.xr");
+    std::fs::write(
+        &entry,
+        r#"export component SourceEditor inherits CustomItem {
+       implementation:"source.editor"; in property<string> syntax;
+    }"#,
+    )
+    .unwrap();
+    let uri = workspace_file_uri(&dir.join("src/main.xr"));
+    let workspace = completion::Workspace::new(&uri, std::iter::empty()).unwrap();
+    let items = complete_in(
+        r#"import { SourceEditor } from "source-|";"#,
+        Some(&workspace),
+    );
+    assert!(
+        items.iter().any(|item| item["label"] == "source-editor.xr"),
+        "{items:?}"
+    );
+    let items = complete_in(
+        r#"import { SourceEditor } from "source-editor.xr"; component Test inherits Window { SourceEditor { syn| } }"#,
+        Some(&workspace),
+    );
+    assert!(
+        items.iter().any(|item| item["label"] == "syntax"),
+        "{items:?}"
+    );
+    let items = complete_in(
+        "component Test inherits Window { Rectangle { content-sl| } }",
+        Some(&workspace),
+    );
+    assert!(items.iter().any(|item| item["label"] == "content-slot"));
+}
+
+#[test]
 fn item_package_aliases_resolve_unsaved_controls_and_offer_typed_members() {
     let root = tempfile::tempdir().unwrap();
     let directory = root.path();

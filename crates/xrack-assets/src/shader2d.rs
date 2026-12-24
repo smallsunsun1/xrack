@@ -86,6 +86,51 @@ pub struct ShaderSource {
     pub uniforms: Vec<ShaderUniformField>,
 }
 
+/// Discover optional vertex processing from a parsed module. An author
+/// supplies functions only. Resources and pipeline entry points belong to the painter.
+pub fn mesh_hooks(source: &str) -> Result<String, String> {
+    if source.len() > MAX_SOURCE_BYTES {
+        return Err("mesh material exceeds 64 KiB".into());
+    }
+    let module = naga::front::wgsl::parse_str(source).map_err(|e| e.emit_to_string(source))?;
+    if !module.entry_points.is_empty()
+        || !module.global_variables.is_empty()
+        || module.overrides.iter().any(|(_, v)| v.init.is_none())
+    {
+        return Err(
+            "mesh materials cannot declare entry points, global variables or unbound overrides"
+                .into(),
+        );
+    }
+    let defines = |name: &str| {
+        module
+            .functions
+            .iter()
+            .any(|(_, f)| f.name.as_deref() == Some(name))
+    };
+    if !defines("mesh_fragment") {
+        return Err("expected mesh_fragment(uv, base, data)".into());
+    }
+    let mut code = source.to_owned();
+    if !defines("mesh_vertex") {
+        code.push_str("\nfn mesh_vertex(p:vec2f, uv:vec2f)->vec2f{return p;}\n");
+    }
+    Ok(code)
+}
+
+/// Check the complete painter shader so material type errors are reported
+/// at registration and cannot surface later in the render worker.
+pub fn validate_mesh_module(source: &str) -> Result<(), String> {
+    let module = naga::front::wgsl::parse_str(source).map_err(|e| e.emit_to_string(source))?;
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::empty(),
+    )
+    .validate(&module)
+    .map_err(|e| e.emit_to_string(source))?;
+    Ok(())
+}
+
 /// Assemble and validate the WGSL module before passing it to a GPU device.
 /// The renderer can specialize the layout to its number of input slots.
 pub fn validated_source(source: &str, textures: usize) -> Result<ShaderSource, String> {

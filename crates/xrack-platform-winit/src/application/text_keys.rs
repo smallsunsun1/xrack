@@ -68,6 +68,15 @@ impl<C: Component> Application<C> {
     }
 
     pub(super) fn text_key(&mut self, event: &KeyEvent) -> bool {
+        if event.state == ElementState::Pressed
+            && (self.modifiers.control_key() || self.modifiers.super_key())
+            && !self.modifiers.alt_key()
+            && let Key::Character(key) = &event.logical_key
+            && matches!(key.to_ascii_lowercase().as_str(), "x" | "c" | "v")
+            && self.input.focused_text_client(self.frame.scene()).is_some()
+        {
+            return self.text_shortcut(key, self.modifiers.shift_key(), event.repeat);
+        }
         // NativeActivity also delivers keys left unconsumed by the input method.
         // Finish its suggestion region before applying those editing keys.
         #[cfg(target_os = "android")]

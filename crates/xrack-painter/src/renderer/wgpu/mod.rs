@@ -22,7 +22,7 @@ use super::Renderer;
 
 pub use wgpu;
 mod indexed;
-pub use indexed::IndexedMesh;
+pub use indexed::{IndexedMesh, IndexedShader};
 mod layers;
 mod subtree;
 mod vertices;
@@ -2595,7 +2595,10 @@ fn triangles(
             command.image,
             command.glyph_texture,
         );
-        render_pass_builder.draw_indices(0..count);
+        let end = command
+            .triangles_verts
+            .map_or(count, |(_, n)| count.min(n as u32));
+        render_pass_builder.draw_indices(0..end);
         return;
     }
     let Some((start, count)) = command.triangles_verts else {
@@ -3349,6 +3352,7 @@ struct PipelineState {
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 enum DrawProgram {
     IndexedMesh,
+    IndexedShader(u64),
     FrozenFills,
     Paint,
     AtlasInstances,
@@ -3504,7 +3508,10 @@ impl PipelineState {
         let mesh_attributes = wgpu::vertex_attr_array![0=>Float32x2,1=>Float32x2,2=>Float32x2];
         let matrix_attributes = wgpu::vertex_attr_array![3=>Float32x4,4=>Float32x4];
         let frozen = *program == DrawProgram::FrozenFills;
-        let indexed = *program == DrawProgram::IndexedMesh;
+        let indexed = matches!(
+            program,
+            DrawProgram::IndexedMesh | DrawProgram::IndexedShader(_)
+        );
         let vertex_entry_point = if indexed {
             if *render_to_texture {
                 "vs_indexed_texture"
@@ -4841,7 +4848,13 @@ impl CommandToPipelineAndBindGroupMapper {
             .as_ref()
             .is_some_and(|b| b.positions.is_some());
         pipeline_state.program = if params.indexed_mesh {
-            DrawProgram::IndexedMesh
+            render_pass_builder
+                .subtree
+                .as_ref()
+                .and_then(|b| b.shader.as_ref())
+                .map_or(DrawProgram::IndexedMesh, |shader| {
+                    DrawProgram::IndexedShader(shader.id)
+                })
         } else if render_pass_builder
             .subtree
             .as_ref()
@@ -4887,8 +4900,13 @@ impl CommandToPipelineAndBindGroupMapper {
                         let trace = std::env::var_os("XRACK_PIPELINE_TRACE")
                             .is_some()
                             .then(std::time::Instant::now);
-                        let pipeline =
-                            pipeline_state.materialize(&self.device, layout, &self.shader_module);
+                        let custom=render_pass_builder.subtree.as_ref().and_then(|b|b.shader.as_ref()).map(|shader|
+                            self.device.cached_shader_module(wgpu::ShaderModuleDescriptor{
+                                label:Some("XRack indexed material"),
+                                source:wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(&shader.source)),
+                            })
+                        );
+                        let pipeline = pipeline_state.materialize(&self.device, layout, custom.as_ref().unwrap_or(&self.shader_module));
                         if let Some(start) = trace {
                             eprintln!(
                                 "painter pipeline flush={} us={} {:?} target={:?} offscreen={} topo={:?} stencil={} cull={:?} clip={} mask={} state={:?}",

@@ -1092,6 +1092,7 @@ fn generate_with_resources(
         }
         records.insert(name, fields);
     }
+    out.extend(item_api::record_codecs(module, false)?);
     native::adapters(&mut out, typed, &records, &enum_types)?;
     let AliasGraphs {
         properties: alias_graphs,

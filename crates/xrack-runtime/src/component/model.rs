@@ -1141,6 +1141,11 @@ impl<T: Clone> VecModel<T> {
         }
     }
 
+    /// A read-only projection that retains source keys and tracks predicate reads.
+    pub fn filtered(&self, include: impl Fn(&T) -> bool) -> Self {
+        self.project(include, None::<fn(&T, &T) -> Comparison>)
+    }
+
     /// Evaluate a predicate against a snapshot and retain source row identities.
     #[doc(hidden)]
     pub fn try_filter_rows<E>(

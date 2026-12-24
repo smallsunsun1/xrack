@@ -86,7 +86,7 @@ pub use items::canvas_images::{
     CanvasImageRegistration, CanvasImageRequest, register_canvas_image_provider,
 };
 pub use items::canvas_tiles::CanvasTileStats;
-pub use items::custom_item::PaintNodeStats;
+pub use items::custom_item::{MeshMaterialRegistration, PaintNodeStats, register_mesh_material};
 use primitive::Primitive;
 pub use primitive::{
     Geometry, GpuPaintContext, GpuPassContext, PaintContext, PaintRegistration, register_geometry,

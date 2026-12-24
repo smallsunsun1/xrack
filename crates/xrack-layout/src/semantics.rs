@@ -50,6 +50,10 @@ pub fn role(node: &Node, view: Option<ItemKind>) -> Role {
         return Role::RadioButton;
     }
     match node.kind {
+        ItemKind::CustomItem if node.text_client().is_some_and(|c| c.multiline) => {
+            Role::MultilineTextInput
+        }
+        ItemKind::CustomItem if node.text_client().is_some() => Role::TextInput,
         ItemKind::CustomItem => match node.custom_role() {
             Some(xrack_runtime::CustomItemRole::Slider(_)) => Role::Slider,
             Some(xrack_runtime::CustomItemRole::Switch(_)) => Role::Switch,

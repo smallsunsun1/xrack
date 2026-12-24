@@ -52,6 +52,7 @@ impl RichDocument {
             byte: 0,
         });
         Ok(Self {
+            changes: Default::default(),
             state: Revision { blocks, selection },
             next_id,
             undo: VecDeque::new(),

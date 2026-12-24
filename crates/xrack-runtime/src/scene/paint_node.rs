@@ -122,6 +122,7 @@ impl PaintNode {
                 | CustomItemDrawing::Circles { color, .. }
                 | CustomItemDrawing::Polyline { color, .. }
                 | CustomItemDrawing::Polygon { color, .. }
+                | CustomItemDrawing::MonospaceText { color, .. }
                 | CustomItemDrawing::Text { color, .. },
             ) => {
                 *color = tint;
@@ -211,6 +212,7 @@ impl Node {
         draw: impl FnOnce(&PaintNode, bool) -> R,
     ) -> R {
         let handle = self.geometry_handle();
+        self.polish_custom_item(definition);
         let slot = handle.as_ref().map(|h| &h.custom_item_instances().paint);
         let generation = slot.map(|slot| {
             let next = slot.generation.get().wrapping_add(1);

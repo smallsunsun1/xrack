@@ -1008,6 +1008,18 @@ impl PreviewScene {
             return false;
         };
         let (ended, commit) = self.input.finish_text_composition(scene, id);
+        if commit
+            && self.input.send_text_event(
+                scene,
+                if text.is_empty() {
+                    xrack_runtime::TextClientEvent::Cancel
+                } else {
+                    xrack_runtime::TextClientEvent::Commit(text)
+                },
+            )
+        {
+            return true;
+        }
         if commit && !text.is_empty() && !self.list_typeahead_text(text) {
             self.edit_from(EditAction::Insert(text), EditSource::Ime);
         }
@@ -1032,6 +1044,10 @@ impl PreviewScene {
 
     pub fn cancel_text_composition(&mut self, id: u64) -> bool {
         let cancelled = self.input.cancel_text_composition(Some(id));
+        if cancelled && let Some(frame) = self.frame.as_ref() {
+            self.input
+                .send_text_event(frame.scene(), xrack_runtime::TextClientEvent::Cancel);
+        }
         self.reveal_editor_caret |= cancelled;
         cancelled
     }
@@ -1063,6 +1079,27 @@ impl PreviewScene {
         }
         let target = self.input.focused.as_ref()?;
         let node = target.node_in(frame.scene())?;
+        if let Some(client) = node.text_client() {
+            if client.read_only {
+                return None;
+            }
+            let selection =
+                [client.anchor, client.focus].map(|i| client.text[..i].encode_utf16().count());
+            return Some((
+                target,
+                EmbeddedEditor {
+                    session: 0,
+                    text: client.text.to_string(),
+                    selection,
+                    keyboard: EmbeddedKeyboard::for_node(node),
+                    multiline: client.multiline,
+                    return_key: ReturnKey::Auto,
+                    field_navigation: None,
+                    purpose: node.input_purpose(),
+                    assistance: node.keyboard_assistance(),
+                },
+            ));
+        }
         if node.text_read_only()
             || !(self.input.is_text_editor(node, target) || xrack_runtime::spin_editable(node))
         {
@@ -1171,6 +1208,42 @@ impl PreviewScene {
         let Some([anchor, focus]) = embedded_text_offsets(edit.text, edit.selection) else {
             return false;
         };
+        if let Some(frame) = self.frame.as_ref()
+            && let Some(node) = self.input.focused_text_client(frame.scene())
+        {
+            use xrack_runtime::TextClientEvent;
+            let Some(client) = node.text_client() else {
+                return false;
+            };
+            if client.text.as_ref() != edit.expected {
+                return false;
+            }
+            if let Some(marked) = edit.marked {
+                let Some([start, end]) = embedded_text_offsets(edit.text, marked) else {
+                    return false;
+                };
+                let Some(text) = edit.text.get(start..end) else {
+                    return false;
+                };
+                return node.send_text_event(TextClientEvent::Preedit {
+                    text,
+                    cursor: Some((
+                        anchor.clamp(start, end) - start,
+                        focus.clamp(start, end) - start,
+                    )),
+                });
+            }
+            if edit.expected != edit.text
+                && !node.send_text_event(TextClientEvent::Replace {
+                    start: 0,
+                    end: client.text.len(),
+                    text: edit.text,
+                })
+            {
+                return false;
+            }
+            return node.send_text_event(TextClientEvent::Select { anchor, focus });
+        }
         if self
             .frame
             .as_ref()
@@ -1297,6 +1370,13 @@ impl PreviewScene {
 
     fn edit_from(&mut self, action: EditAction<'_>, source: EditSource) {
         if let Some((scene, layout)) = self.frame.as_ref().map(PreparedFrame::parts) {
+            if let EditAction::Insert(text) = action
+                && self
+                    .input
+                    .send_text_event(scene, xrack_runtime::TextClientEvent::Commit(text))
+            {
+                return;
+            }
             let _scroll = self.scroll.enter();
             let _focus = self.focus.enter();
             if source == EditSource::Keyboard {
@@ -4498,6 +4578,7 @@ impl PreviewScene {
                 layout,
                 std::mem::take(&mut self.reveal_editor_caret),
             )
+            .or_else(|| self.input.custom_ime_area(scene, layout))
             .or_else(|| self.input.list_typeahead_ime_area(scene, layout));
     }
 

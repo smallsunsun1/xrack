@@ -237,6 +237,7 @@ def xrack_test_suites():
             "//examples/beacon-relay:marker_workshop_file_test",
             "//examples/charts:canvas_test",
             "//examples/charts:charts3d_test",
+            "//examples/code-editor:editor_test",
             "//examples/counter:mobile_metadata_test",
             "//examples/counter:runtime_test",
             "//examples/delegates:full_swipe_parity_test",

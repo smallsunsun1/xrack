@@ -5,6 +5,7 @@ rust_library(
     name = "xrack_build",
     srcs = glob(["src/*.rs"]),
     edition = "2024",
+    deps = ["@crates//:toml"],
     version = "0.15.0",
     visibility = ["//visibility:public"],
 )

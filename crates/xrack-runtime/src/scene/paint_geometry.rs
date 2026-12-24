@@ -36,6 +36,13 @@ impl PaintVertex {
 /// Material colors and sampled texels multiply the interpolated vertex color.
 #[derive(Clone, Debug, PartialEq)]
 pub enum PaintMaterial {
+    /// A WGSL mesh program registered on the host UI thread. Uniform edits
+    /// reuse the same program and geometry. The optional image supplies UV samples.
+    Shader {
+        name: String,
+        uniforms: [f32; 4],
+        image: Option<ImageAsset>,
+    },
     /// White preserves the vertex colors.
     Solid(Color),
     /// Interpolate premultiplied colors along the clamped U coordinate.
@@ -52,6 +59,8 @@ impl From<Color> for PaintMaterial {
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum PaintGeometryError {
+    #[error("paint geometry update is outside the reserved buffer")]
+    InvalidRange,
     #[error("expected a nonempty list of triangle indices, got {0} indices")]
     InvalidIndexCount(usize),
     #[error("vertex {0} has a non-finite position or UV coordinate")]
@@ -69,6 +78,7 @@ pub enum PaintGeometryError {
 }
 
 struct Data {
+    family: u64,
     vertices: Vec<PaintVertex>,
     indices: Vec<u32>,
     // CPU preparation is shared even across mounts. Device buffers are
@@ -79,7 +89,18 @@ struct Data {
 /// Immutable indexed triangles. Keep a clone to draw the same geometry
 /// with another material or placement. Both winding orders are supported.
 #[derive(Clone)]
-pub struct PaintGeometry(Arc<Data>);
+pub struct PaintGeometry(Arc<Data>, usize, usize);
+
+impl Clone for Data {
+    fn clone(&self) -> Self {
+        Self {
+            vertices: self.vertices.clone(),
+            indices: self.indices.clone(),
+            family: self.family,
+            prepared: OnceLock::new(),
+        }
+    }
+}
 
 impl std::fmt::Debug for PaintGeometry {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -121,11 +142,124 @@ impl PaintGeometry {
                 vertices: vertices.len(),
             });
         }
-        Ok(Self(Arc::new(Data {
-            vertices,
-            indices,
-            prepared: OnceLock::new(),
-        })))
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let counts = (vertices.len(), indices.len());
+        Ok(Self(
+            Arc::new(Data {
+                vertices,
+                indices,
+                prepared: OnceLock::new(),
+                family: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            }),
+            counts.0,
+            counts.1,
+        ))
+    }
+
+    /// Range writes retain a stable device cache key. Published snapshots
+    /// retain their old vertices until the last consumer releases them.
+    pub fn update_vertices(
+        &mut self,
+        start: usize,
+        values: &[PaintVertex],
+    ) -> Result<(), PaintGeometryError> {
+        let end = start
+            .checked_add(values.len())
+            .ok_or(PaintGeometryError::InvalidRange)?;
+        let current = self
+            .0
+            .vertices
+            .get(start..end)
+            .ok_or(PaintGeometryError::InvalidRange)?;
+        if let Some(i) = values
+            .iter()
+            .position(|v| !v.position.into_iter().chain(v.uv).all(f32::is_finite))
+        {
+            return Err(PaintGeometryError::NonFiniteVertex(start + i));
+        }
+        if current != values {
+            let data = Arc::make_mut(&mut self.0);
+            data.vertices[start..end].copy_from_slice(values);
+            data.prepared.take();
+        }
+        Ok(())
+    }
+    pub fn update_indices(
+        &mut self,
+        start: usize,
+        values: &[u32],
+    ) -> Result<(), PaintGeometryError> {
+        let end = start
+            .checked_add(values.len())
+            .ok_or(PaintGeometryError::InvalidRange)?;
+        let current = self
+            .0
+            .indices
+            .get(start..end)
+            .ok_or(PaintGeometryError::InvalidRange)?;
+        for (p, &index) in values.iter().enumerate() {
+            let offset = p + start;
+            let vertices = if offset < self.2 {
+                self.1
+            } else {
+                self.0.vertices.len()
+            };
+            if index as usize >= vertices {
+                return Err(PaintGeometryError::IndexOutOfBounds {
+                    offset,
+                    index,
+                    vertices,
+                });
+            }
+        }
+        if current != values {
+            let data = Arc::make_mut(&mut self.0);
+            data.indices[start..end].copy_from_slice(values);
+            data.prepared.take();
+        }
+        Ok(())
+    }
+    pub fn set_counts(
+        &mut self,
+        vertices: usize,
+        indices: usize,
+    ) -> Result<(), PaintGeometryError> {
+        if vertices > self.0.vertices.len() || indices > self.0.indices.len() {
+            return Err(PaintGeometryError::InvalidRange);
+        }
+        if !indices.is_multiple_of(3) {
+            return Err(PaintGeometryError::InvalidIndexCount(indices));
+        }
+        if let Some((offset, &index)) = self.0.indices[..indices]
+            .iter()
+            .enumerate()
+            .find(|(_, i)| **i as usize >= vertices)
+        {
+            return Err(PaintGeometryError::IndexOutOfBounds {
+                offset,
+                index,
+                vertices,
+            });
+        }
+        self.1 = vertices;
+        self.2 = indices;
+        Ok(())
+    }
+    pub fn set_vertex_count(&mut self, count: usize) -> Result<(), PaintGeometryError> {
+        self.set_counts(count, self.2)
+    }
+    pub fn set_index_count(&mut self, count: usize) -> Result<(), PaintGeometryError> {
+        self.set_counts(self.1, count)
+    }
+    pub fn vertex_count(&self) -> usize {
+        self.1
+    }
+    pub fn index_count(&self) -> usize {
+        self.2
+    }
+    #[doc(hidden)]
+    pub fn stream_id(&self) -> u64 {
+        self.0.family
     }
 
     pub fn vertices(&self) -> &[PaintVertex] {
@@ -160,6 +294,27 @@ mod tests {
             PaintVertex::new(10., 0.),
             PaintVertex::new(0., 10.),
         ]
+    }
+
+    #[test]
+    fn edits_are_atomic_and_keep_old_frames_immutable() {
+        let mut mesh = PaintGeometry::new(vertices(), vec![0, 1, 2]).unwrap();
+        let saved = mesh.clone();
+        assert!(
+            mesh.update_vertices(2, &[PaintVertex::new(f32::NAN, 1.)])
+                .is_err()
+        );
+        assert!(mesh.update_indices(0, &[2, 9]).is_err());
+        assert!(mesh.shares_storage_with(&saved));
+        mesh.update_vertices(1, &[PaintVertex::new(12., 1.)])
+            .unwrap();
+        assert_ne!(saved.vertices(), mesh.vertices());
+        assert_eq!(saved.stream_id(), mesh.stream_id());
+        assert!(mesh.set_vertex_count(2).is_err());
+        mesh.set_counts(2, 0).unwrap();
+        assert!(mesh.set_index_count(3).is_err());
+        mesh.set_counts(3, 3).unwrap();
+        assert_eq!(saved.indices(), mesh.indices());
     }
 
     #[test]

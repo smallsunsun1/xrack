@@ -332,6 +332,7 @@ fn document(ctx: &DocumentContextAll<'_>) -> Document {
             .recordDecl_all()
             .iter()
             .map(|record| RecordDef {
+                declaration_name: None,
                 name: template_name(
                     record.identifier().required("record name").get_text(),
                     record.typeParameters(),
@@ -357,6 +358,7 @@ fn document(ctx: &DocumentContextAll<'_>) -> Document {
                     declaration.typeParameters(),
                 );
                 RecordDef {
+                    declaration_name: None,
                     name,
                     exported: starts_with(&**declaration, "export"),
                     fields: vec![RecordField {

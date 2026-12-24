@@ -94,7 +94,7 @@ pub mod engine;
 #[cfg(all(feature = "game", not(target_family = "wasm")))]
 pub mod streaming;
 #[cfg(feature = "derive")]
-pub use xrack_macros::XRackItem;
+pub use xrack_macros::{XRackEnum, XRackItem, XRackMaterial, XRackValue};
 pub use xrack_renderer_wgpu as renderer;
 pub use xrack_runtime as runtime;
 pub use xrack_runtime::*;
@@ -127,6 +127,15 @@ macro_rules! include_modules {
         #[doc(hidden)]
         use $crate::runtime as __xrack_runtime;
         include!(concat!(env!("OUT_DIR"), "/xrack_group_", $group, ".rs"));
+    };
+}
+
+/// Register the direct Cargo dependencies that exported native controls.
+/// Retain the returned guards on the UI thread for the lifetime of the app.
+#[macro_export]
+macro_rules! register_packages {
+    () => {
+        include!(concat!(env!("OUT_DIR"), "/xrack_packages.rs"))
     };
 }
 

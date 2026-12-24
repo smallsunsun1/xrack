@@ -19,6 +19,9 @@ The macOS C++ sample places a native label and an XRack subview in one AppKit wi
 
 ## Edit rich documents
 
+`DocumentModel` exposes revisioned paragraph changes and checked UTF-8 replacements. `RichDocument` retains formatting and image blocks. `TextDocument` is a plain-text model with a byte-length index and shared paragraph storage. Within-line edits update one paragraph and logarithmically many counters. Line-count changes rebuild the index. `changes_since` returns `None` when the caller needs a full resync after history expiry. The [CodeEditor example](../examples/code-editor/README.md) draws visible lines. String properties and OS text snapshots still require flattening a changed document.
+
+
 [Draft](../examples/document-editor/README.md) edits formatted paragraphs in one `TextArea`. The editable `text` and `styled-content` share UTF-8 byte offsets. Selection, caret placement and wrapping use the same font metrics. `RichDocument::sync_text` reconciles an edit with the existing paragraphs. `select_offsets` and `selection_offsets` translate between editor offsets and document positions. Use `toggle_mark` for independent emphasis, `find_next` for literal search and `replace_all` for a single undoable operation.
 
 ```sh

@@ -1,0 +1,14 @@
+[package]
+name = "code-editor"
+version = "0.1.0"
+edition = "2024"
+links = "xrack_code_editor"
+publish = false
+
+[dependencies]
+xrack = { path = "../../../crates/xrack" }
+xrack-macros = { path = "../../../crates/xrack-macros" }
+unicode-segmentation = "1.13"
+
+[build-dependencies]
+xrack-build = { path = "../../../crates/xrack-build", default-features = false, features = ["derive"] }

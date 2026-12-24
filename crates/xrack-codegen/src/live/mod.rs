@@ -6,7 +6,7 @@ use quote::{format_ident, quote};
 use xrack_mlir::OperationKind;
 use xrack_mlir::{Module, OperationRef};
 
-mod records;
+pub(crate) mod records;
 
 pub fn generate_live(module: &Module, filename: &str, cargo: bool) -> Result<TokenStream, String> {
     module.verify()?;

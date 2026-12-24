@@ -4,6 +4,8 @@ These conventions apply throughout the repository. Start with `git status --shor
 
 ## Workflow
 
+- Do not propose, plan or implement a general-purpose visual UI designer for XRack. Maintain the existing source editor, LSP, live preview and domain-specific tooling within their respective scopes.
+
 | Change | Repository skill |
 | --- | --- |
 | Components, controls or observable UI behavior | [xrack-component-parity](.agents/skills/xrack-component-parity/SKILL.md) |

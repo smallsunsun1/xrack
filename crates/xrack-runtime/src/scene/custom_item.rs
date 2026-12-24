@@ -62,6 +62,22 @@ pub struct CustomItemContext<'a> {
 }
 
 impl<'a> CustomItemContext<'a> {
+    /// Direct children in the named content slot, in declaration order.
+    /// An unassigned child occupies the default content slot.
+    pub fn slot_indices(self, name: &'a str) -> impl Iterator<Item = usize> + 'a {
+        self.node
+            .children
+            .iter()
+            .enumerate()
+            .filter_map(move |(i, child)| {
+                let slot = child
+                    .text("content-slot")
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("content");
+                (slot == name).then_some(i)
+            })
+    }
+
     #[doc(hidden)]
     pub fn for_node(node: &'a Node, placement: CustomItemPlacement) -> Self {
         Self {
@@ -111,7 +127,40 @@ pub enum CustomItemChange {
     Unmounted,
 }
 
+/// A custom editor's committed text and selection. Offsets are UTF-8 byte
+/// boundaries. The caret is local to this item, in logical pixels.
+#[derive(Clone, Debug)]
+pub struct TextClient {
+    pub text: Rc<str>,
+    pub anchor: usize,
+    pub focus: usize,
+    pub caret: CustomItemRect,
+    pub multiline: bool,
+    pub read_only: bool,
+    pub composing: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextClientEvent<'a> {
+    Preedit {
+        text: &'a str,
+        cursor: Option<(usize, usize)>,
+    },
+    Commit(&'a str),
+    Cancel,
+    Select {
+        anchor: usize,
+        focus: usize,
+    },
+    Replace {
+        start: usize,
+        end: usize,
+        text: &'a str,
+    },
+}
+
 pub enum CustomItemEvent<'a> {
+    Text(TextClientEvent<'a>),
     Pointer(&'a PointerEvent),
     Key(KeyPhase, &'a KeyEvent),
     Wheel(&'a WheelEvent),
@@ -169,6 +218,12 @@ pub enum CustomItemDrawing {
         bounds: CustomItemRect,
         image: crate::ImageAsset,
     },
+    MonospaceText {
+        origin: [f32; 2],
+        text: String,
+        size: f32,
+        color: Color,
+    },
     Text {
         origin: [f32; 2],
         text: String,
@@ -181,6 +236,21 @@ pub enum CustomItemDrawing {
 /// supplied by the XRack component and can be bound reactively. Register a
 /// factory to give each element its own Rust state.
 pub trait CustomItem {
+    /// Opt in to composition, native caret positioning and accessible text.
+    fn text_input(&self, _data: CustomItemData<'_>) -> Option<TextClient> {
+        None
+    }
+
+    /// Prepare data shared by measurement and painting. Calls coalesce per
+    /// published input revision. Keep preparation independent of final bounds.
+    fn polish(&self, _data: CustomItemData<'_>) {}
+    fn polish_mut(&mut self, data: CustomItemData<'_>) {
+        self.polish(data);
+    }
+
+    /// Called on the UI thread when this mount leaves the observed scene.
+    fn release_resources(&self) {}
+
     /// Refresh external property routes only when a live frame is published.
     #[doc(hidden)]
     fn publish_widget(&self, _node: &Node) {}
@@ -269,6 +339,25 @@ impl<T> Instance<T> {
 }
 
 impl<T: CustomItem> CustomItem for Instance<T> {
+    fn text_input(&self, data: CustomItemData<'_>) -> Option<TextClient> {
+        self.read(data.inputs)?.text_input(data)
+    }
+
+    fn polish(&self, data: CustomItemData<'_>) {
+        if self.read(data.inputs).is_none() {
+            return;
+        }
+        if let Ok(mut item) = self.0.try_borrow_mut() {
+            item.polish_mut(data);
+        }
+    }
+
+    fn release_resources(&self) {
+        if let Ok(item) = self.0.try_borrow() {
+            item.release_resources();
+        }
+    }
+
     fn publish_widget(&self, node: &Node) {
         if let Some(ports) = self.1.as_ref().and_then(|binding| binding.ports.as_ref()) {
             if self.read(node.widget_inputs()).is_some() {
@@ -495,8 +584,17 @@ struct ResolvedItem {
     item: Rc<dyn CustomItem>,
 }
 
+pub(super) struct Polished {
+    item: Weak<dyn CustomItem>,
+    data: String,
+    revision: i64,
+    updates: [i64; 2],
+    fields: Option<crate::RecordValue>,
+}
+
 #[derive(Default)]
 pub(super) struct CustomItemInstances {
+    pub(super) polished: RefCell<Option<Polished>>,
     pub(super) paint: super::paint_node::PaintSlot,
     items: RefCell<Vec<ResolvedItem>>,
     constructing: RefCell<()>,
@@ -553,6 +651,38 @@ impl CustomItemInstances {
 }
 
 impl Node {
+    /// Run pending preparation before the first consumer, including a paint
+    /// on a frame where the layout was reused.
+    #[doc(hidden)]
+    pub fn polish_custom_item(&self, item: &Rc<dyn CustomItem>) {
+        let data = self.custom_item_data();
+        if let Some(handle) = self.geometry_handle() {
+            let slot = &handle.custom_item_instances().polished;
+            let updates = [
+                self.int("__custom-paint-revision").unwrap_or(0),
+                self.int("__custom-layout-revision").unwrap_or(0),
+            ];
+            let owner = Rc::downgrade(item);
+            if slot.borrow().as_ref().is_some_and(|old| {
+                old.item.ptr_eq(&owner)
+                    && old.updates == updates
+                    && old.revision == data.revision
+                    && old.data == data.data
+                    && old.fields.as_ref() == data.inputs
+            }) {
+                return;
+            }
+            slot.replace(Some(Polished {
+                item: owner,
+                data: data.data.to_owned(),
+                revision: data.revision,
+                updates,
+                fields: data.inputs.cloned(),
+            }));
+        }
+        item.polish(data);
+    }
+
     #[doc(hidden)]
     pub fn custom_paint_lifetime(&self) -> Option<CustomPaintLifetime> {
         let handle = self.geometry_handle()?;
@@ -617,6 +747,83 @@ impl Node {
             CustomItemRole::Slider(range) => Some(range),
             _ => None,
         }
+    }
+
+    pub fn text_client(&self) -> Option<TextClient> {
+        if self.kind != ItemKind::CustomItem {
+            return None;
+        }
+        let client = self.custom_item()?.text_input(self.custom_item_data())?;
+        let c = client.caret;
+        (client.text.is_char_boundary(client.anchor)
+            && client.text.is_char_boundary(client.focus)
+            && [c.x, c.y, c.width, c.height]
+                .into_iter()
+                .all(f32::is_finite)
+            && c.width >= 0.
+            && c.height >= 0.)
+            .then_some(client)
+    }
+
+    /// Apply a platform snapshot only after the platform session has matched.
+    pub fn apply_text_snapshot(&self, text: &str, selection: std::ops::Range<usize>) -> bool {
+        let Some(client) = self.text_client() else {
+            return false;
+        };
+        if !text.is_char_boundary(selection.start)
+            || !text.is_char_boundary(selection.end)
+            || client.read_only
+        {
+            return false;
+        }
+        if text != client.text.as_ref()
+            && !self.send_text_event(TextClientEvent::Replace {
+                start: 0,
+                end: client.text.len(),
+                text,
+            })
+        {
+            return false;
+        }
+        if client.composing {
+            self.send_text_event(TextClientEvent::Cancel);
+        }
+        self.send_text_event(TextClientEvent::Select {
+            anchor: selection.start,
+            focus: selection.end,
+        })
+    }
+
+    pub fn send_text_event(&self, event: TextClientEvent<'_>) -> bool {
+        let Some(client) = self.text_client() else {
+            return false;
+        };
+        let Some(handle) = self.geometry_handle() else {
+            return false;
+        };
+        let placement = handle.custom_item_placement();
+        if self.mounted_item().is_some_and(|m| !m.is_live())
+            || (!matches!(event, TextClientEvent::Cancel)
+                && (!placement.visible || !placement.enabled))
+        {
+            return false;
+        }
+        let valid = match event {
+            TextClientEvent::Cancel => true,
+            TextClientEvent::Select { anchor, focus } => {
+                client.text.is_char_boundary(anchor) && client.text.is_char_boundary(focus)
+            }
+            TextClientEvent::Replace { start, end, .. } => {
+                !client.read_only && start <= end && client.text.get(start..end).is_some()
+            }
+            TextClientEvent::Preedit { text, cursor } => {
+                !client.read_only
+                    && cursor
+                        .is_none_or(|(a, b)| text.is_char_boundary(a) && text.is_char_boundary(b))
+            }
+            TextClientEvent::Commit(_) => !client.read_only,
+        };
+        valid && self.custom_item_event(CustomItemEvent::Text(event)) == EventResult::Accept
     }
 
     pub(crate) fn custom_item_event(&self, event: CustomItemEvent<'_>) -> EventResult {

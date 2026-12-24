@@ -19,7 +19,10 @@ use xrack_runtime::{
 const RUN_CHARACTERS: usize = 256;
 
 pub(crate) fn supports_ranges(node: &Node) -> bool {
-    is_text_input(node.kind) || combo_editable(node) || node.selectable_styled_text()
+    is_text_input(node.kind)
+        || combo_editable(node)
+        || node.selectable_styled_text()
+        || node.text_client().is_some()
 }
 
 pub(crate) fn accessible_text_value<'a>(
@@ -27,7 +30,9 @@ pub(crate) fn accessible_text_value<'a>(
     input: &'a Interaction,
     path: &[usize],
 ) -> Cow<'a, str> {
-    if input.table_cell_editing(path) {
+    if let Some(client) = node.text_client() {
+        Cow::Owned(client.text.to_string())
+    } else if input.table_cell_editing(path) {
         input.editor_value(node)
     } else {
         Cow::Borrowed(text_input_value(node))
@@ -275,7 +280,8 @@ pub(crate) fn project_text(
         |system| system.entry_font_size(node, rect),
     );
     let viewport = text_editor_viewport(node, rect);
-    let multiline = is_multiline_text_input(node.kind);
+    let multiline =
+        is_multiline_text_input(node.kind) || node.text_client().is_some_and(|c| c.multiline);
     let layout = multiline.then(|| {
         text_system.map_or_else(
             || {

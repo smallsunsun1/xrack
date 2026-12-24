@@ -122,6 +122,7 @@ bazel run //examples/counter:counter
 | [Beacon Relay](examples/beacon-relay/relay.xr) | Camera following, tile collisions, and pathfinding with 2D and 3D views. |
 | [Inspection Workbench](examples/inspection-workbench/README.md) | A virtualized 10,000-row table, record editing, and background project saves. |
 | [Desktop Notes](examples/desktop-notes/README.md) | A note editor with native file dialogs, Cargo tests, and macOS app packaging. |
+| [Native code editor](examples/code-editor/README.md) | Build a separate Rust widget package with typed records, IME composition, accessible text, named slots and a line-indexed document. |
 | [Draft](examples/document-editor/README.md) | Edit rich text across paragraphs, find and replace, and import a [typed Rust control](docs/custom-items.md) from a separate Cargo package. |
 
 ## Documentation

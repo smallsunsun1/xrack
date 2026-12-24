@@ -324,43 +324,135 @@ impl Instance {
         self.populate_element_children(element, &mut node, include_children)?;
         self.connect_scene_events(element, &mut node);
         self.finish_element_content(element, &mut node, include_children, include_plan, pending)?;
-        if element.key == "root" && node.kind == ItemKind::CustomItem {
-            self.connect_widget(&mut node)?;
+        if node.kind == ItemKind::CustomItem
+            && (element.key == "root"
+                || matches!(element.visual, Visual::Builtin(ItemKind::CustomItem)))
+        {
+            self.connect_widget(&element.key, &mut node)?;
         }
         Ok(node)
     }
 
-    fn connect_widget(&self, node: &mut Node) -> Result<()> {
+    // Preserve the provider's type names across import aliases. Resolve each
+    // field against its actual declaration, including nested records.
+    fn widget_value(&self, ty: &ValueType, value: Value, exporting: bool) -> Option<Value> {
+        if let ValueType::RecordList(name) = ty {
+            let Value::RecordList(list) = value else {
+                return None;
+            };
+            let schema = self.program().records.get(name.as_ref())?;
+            let declared = schema.declaration_name.as_deref().unwrap_or(name);
+            let (source, target) = if exporting {
+                (name.as_ref(), declared)
+            } else {
+                (declared, name.as_ref())
+            };
+            if list.name() != source {
+                return None;
+            }
+            let elem = ValueType::Record(name.clone());
+            let rows = list
+                .model()
+                .snapshot_field()
+                .into_iter()
+                .map(|r| {
+                    let Value::Record(v) = self.widget_value(&elem, Value::Record(r), exporting)?
+                    else {
+                        return None;
+                    };
+                    Some(v)
+                })
+                .collect::<Option<Vec<_>>>()?;
+            return Some(Value::RecordList(xrack_runtime::RecordList::new(
+                target, rows,
+            )));
+        }
+        let ValueType::Record(name) = ty else {
+            return Some(value);
+        };
+        let Value::Record(record) = value else {
+            return None;
+        };
+        let schema = self.program().records.get(name.as_ref())?;
+        let declared = schema.declaration_name.as_deref().unwrap_or(name);
+        let (source, target) = if exporting {
+            (name.as_ref(), declared)
+        } else {
+            (declared, name.as_ref())
+        };
+        if record.name() != source {
+            return None;
+        }
+        let mut fields = BTreeMap::new();
+        for (key, field) in record.fields() {
+            let ty = schema.fields.iter().find(|f| f.name == key).or_else(|| {
+                schema
+                    .variants
+                    .iter()
+                    .flat_map(|v| v.fields.iter())
+                    .find(|f| f.name == key)
+            })?;
+            fields.insert(
+                key.to_owned(),
+                self.widget_value(&ty.ty, field.clone(), exporting)?,
+            );
+        }
+        Some(Value::Record(xrack_runtime::RecordValue::new(
+            target, fields,
+        )))
+    }
+
+    fn connect_widget(&self, key: &str, node: &mut Node) -> Result<()> {
         let Some(fields) = node.widget_fields() else {
             return Ok(());
         };
         let mut inputs = BTreeMap::new();
         for &name in fields {
-            let member = Member::root(name);
-            if self
+            let member = Member::new(&key, name);
+            if let Some(p) = self
                 .definition()
                 .properties
                 .get(&member)
-                .is_some_and(|p| p.item_input)
+                .filter(|p| p.item_input)
             {
-                inputs.insert(name.to_owned(), self.read(&member)?);
+                let value = self
+                    .widget_value(&p.ty, self.read(&member)?, true)
+                    .ok_or_else(|| Error::Evaluation(format!("invalid widget field {name}")))?;
+                inputs.insert(name.to_owned(), value);
             }
         }
+        let key = key.to_owned();
         let owner = self.as_weak();
         node.bind_widget(inputs, move |request| {
             let Some(ui) = owner.upgrade() else {
                 return false;
             };
             match request {
-                xrack_runtime::WidgetRequest::Write(name, value) => {
-                    ui.definition()
-                        .properties
-                        .get(&Member::root(name))
-                        .is_some_and(|p| p.item_writable)
-                        && ui.set(name, value).is_ok()
-                }
+                xrack_runtime::WidgetRequest::Write(name, value) => ui
+                    .definition()
+                    .properties
+                    .get(&Member::new(&key, name))
+                    .filter(|p| p.item_writable)
+                    .and_then(|p| ui.widget_value(&p.ty, value, false))
+                    .is_some_and(|v| ui.write(&Member::new(&key, name), v).is_ok()),
                 xrack_runtime::WidgetRequest::Emit(name, args) => {
-                    ui.emit_signal(name, args).is_ok()
+                    let Some(callback) = ui.definition().callbacks.get(&Member::new(&key, name))
+                    else {
+                        return false;
+                    };
+                    if callback.private
+                        || !callback.signal
+                        || callback.parameters.len() != args.len()
+                    {
+                        return false;
+                    }
+                    callback
+                        .parameters
+                        .iter()
+                        .zip(args)
+                        .map(|(ty, value)| ui.widget_value(ty, value.clone(), false))
+                        .collect::<Option<Vec<_>>>()
+                        .is_some_and(|args| ui.call(&Member::new(&key, name), args).is_ok())
                 }
             }
         });

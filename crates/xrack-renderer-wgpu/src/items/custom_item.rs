@@ -7,6 +7,44 @@ use crate::{
 };
 use xrack_runtime::{Color, CustomItemDrawing, CustomItemRect, ImageAsset, ImageFit, PaintNode};
 
+thread_local! {
+    static MATERIALS:std::cell::RefCell<std::collections::BTreeMap<String,xrack_painter::renderer::IndexedShader>>=const{std::cell::RefCell::new(std::collections::BTreeMap::new())};
+}
+
+/// Keep this guard alive on the UI thread while using the material.
+#[must_use]
+pub struct MeshMaterialRegistration(String, std::marker::PhantomData<std::rc::Rc<()>>);
+impl Drop for MeshMaterialRegistration {
+    fn drop(&mut self) {
+        let _ = MATERIALS.try_with(|m| m.borrow_mut().remove(&self.0));
+    }
+}
+
+pub fn register_mesh_material(
+    name: &str,
+    source: &str,
+) -> Result<MeshMaterialRegistration, String> {
+    if name.trim().is_empty() {
+        return Err("empty mesh material name".into());
+    }
+    let hooks = xrack_assets::shader2d::mesh_hooks(source)?;
+    let shader = xrack_painter::renderer::IndexedShader::new(
+        &hooks,
+        xrack_assets::shader2d::validate_mesh_module,
+    )?;
+    MATERIALS.with(|m| {
+        let mut m = m.borrow_mut();
+        if m.contains_key(name) {
+            return Err(format!("duplicate mesh material {name}"));
+        }
+        m.insert(name.into(), shader);
+        Ok(MeshMaterialRegistration(
+            name.into(),
+            std::marker::PhantomData,
+        ))
+    })
+}
+
 /// Cumulative CPU work on this renderer, independent of GPU submissions.
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub struct PaintNodeStats {
@@ -32,7 +70,7 @@ pub(super) enum Drawing<'a> {
     Shape(&'a [Point], Option<f32>, Color),
     Path(&'a PaintNode, usize, &'a [[f32; 2]], Option<f32>, Color),
     Image(Rect, &'a ImageAsset),
-    Text(Point, &'a str, f32, Color),
+    Text(Point, &'a str, f32, Color, bool),
 }
 
 impl<'a> From<&'a Geometry> for Drawing<'a> {
@@ -51,7 +89,7 @@ impl<'a> From<&'a Geometry> for Drawing<'a> {
                 text,
                 size,
                 color,
-            } => Self::Text(*origin, text, *size, *color),
+            } => Self::Text(*origin, text, *size, *color, false),
         }
     }
 }
@@ -77,12 +115,18 @@ fn retained(node: &PaintNode) -> impl Iterator<Item = Drawing<'_>> {
                 Drawing::Path(node, index, points, None, *color)
             }
             CustomItemDrawing::Image { bounds, image } => Drawing::Image(local(*bounds), image),
+            CustomItemDrawing::MonospaceText {
+                origin: [x, y],
+                text,
+                size,
+                color,
+            } => Drawing::Text(Point { x: *x, y: *y }, text, *size, *color, true),
             CustomItemDrawing::Text {
                 origin: [x, y],
                 text,
                 size,
                 color,
-            } => Drawing::Text(Point { x: *x, y: *y }, text, *size, *color),
+            } => Drawing::Text(Point { x: *x, y: *y }, text, *size, *color, false),
         })
 }
 
@@ -360,10 +404,37 @@ impl Renderer {
                         .map(|v| (v.position, v.uv, color(v.color))),
                     geometry.indices(),
                 )
+                .map(|mesh| mesh.with_family(geometry.stream_id()))
             })
             .and_then(Option::as_ref)
             .ok_or("invalid indexed paint geometry")?;
+        let mut shader = None;
         let (start, end, texture) = match material {
+            PaintMaterial::Shader {
+                name,
+                uniforms,
+                image,
+            } => {
+                if !uniforms.iter().all(|f| f.is_finite()) {
+                    return Err("non-finite material uniform".into());
+                }
+                let program = MATERIALS
+                    .with(|m| m.borrow().get(name).cloned())
+                    .ok_or_else(|| format!("unregistered mesh material {name}"))?;
+                shader = Some((program, *uniforms));
+                let texture = if let Some(image) = image {
+                    let Some(id) =
+                        self.images
+                            .canvas_pattern(&mut self.canvas, image, [false; 2], false)?
+                    else {
+                        return Ok(());
+                    };
+                    Some(id)
+                } else {
+                    None
+                };
+                (Color(0xffffffff), Color(0xffffffff), texture)
+            }
             PaintMaterial::Solid(tint) => (*tint, *tint, None),
             PaintMaterial::Gradient { start, end } => (*start, *end, None),
             PaintMaterial::Image { image, tint } => {
@@ -376,8 +447,14 @@ impl Renderer {
                 (*tint, *tint, Some(id))
             }
         };
-        self.canvas
-            .draw_indexed_mesh(mesh, color(start), color(end), texture);
+        self.canvas.draw_indexed_mesh(
+            mesh,
+            geometry.index_count(),
+            shader,
+            color(start),
+            color(end),
+            texture,
+        );
         self.paint_node_stats.mesh_draws += 1;
         Ok(())
     }
@@ -455,13 +532,17 @@ impl Renderer {
                     scale,
                 },
                 Drawing::Image(..) => continue,
-                Drawing::Text(origin, text, size, tint) => {
+                Drawing::Text(origin, text, size, tint, mono) => {
                     if size.is_finite()
                         && size > 0.0
                         && origin.x.is_finite()
                         && origin.y.is_finite()
                     {
-                        let paint = self.text.paint(size, color(tint), false);
+                        let paint = if mono {
+                            self.text.paint_monospace(size, color(tint))
+                        } else {
+                            self.text.paint(size, color(tint), false)
+                        };
                         display.submit(self)?;
                         self.draw_primitive(Primitive::Text {
                             origin,

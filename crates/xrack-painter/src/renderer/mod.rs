@@ -16,8 +16,8 @@ mod wgpu;
 #[cfg(not(target_family = "wasm"))]
 pub use wgpu::{CanvasPacket, CanvasWork, RenderBackend};
 pub use wgpu::{
-    FillMarker, FrozenMesh, FrozenQuads, IndexedMesh, StreamUploads, SubmissionSlicing,
-    SubtreeStats, WGPURenderOutput, WGPURenderer,
+    FillMarker, FrozenMesh, FrozenQuads, IndexedMesh, IndexedShader, StreamUploads,
+    SubmissionSlicing, SubtreeStats, WGPURenderOutput, WGPURenderer,
 };
 
 mod void;

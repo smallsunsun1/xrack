@@ -52,9 +52,62 @@ fn is_search_path(path: &Path) -> bool {
 
 const IMPORTS: &str = "xrack-imports.json";
 
+/// Discover checked interface files from local Cargo dependencies without
+/// invoking Cargo, running a build script or loading a native library.
+fn cargo_items(file: &Path, mut track: impl FnMut(&Path) -> bool) -> BTreeMap<String, PathBuf> {
+    let mut out = BTreeMap::new();
+    let Some(root) = file
+        .ancestors()
+        .skip(1)
+        .find(|p| p.join("Cargo.toml").is_file())
+    else {
+        return out;
+    };
+    let manifest = root.join("Cargo.toml");
+    if !track(&manifest) {
+        return out;
+    }
+    let Some(doc) = fs::read_to_string(&manifest)
+        .ok()
+        .and_then(|s| s.parse::<toml::Table>().ok())
+    else {
+        return out;
+    };
+    let Some(deps) = doc.get("dependencies").and_then(toml::Value::as_table) else {
+        return out;
+    };
+    for (local, dep) in deps {
+        let Some(dir) = dep.get("path").and_then(toml::Value::as_str) else {
+            continue;
+        };
+        let package = dep
+            .get("package")
+            .and_then(toml::Value::as_str)
+            .unwrap_or(local);
+        if !package
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+        {
+            continue;
+        }
+        let name = format!("{package}.xr");
+        let entry = root.join(dir).join("ui").join(&name);
+        if entry.is_file() {
+            out.insert(name, entry);
+        }
+    }
+    out
+}
+
+pub fn project_imports(file: &Path) -> Result<BTreeMap<String, PathBuf>, String> {
+    let mut imports = cargo_items(file, |_| true);
+    imports.extend(mapped_imports(file)?);
+    Ok(imports)
+}
+
 /// Optional aliases used by editors and hosts that do not run Cargo. An
 /// alias is a single .xr filename. Targets are relative to the map itself.
-pub fn project_imports(file: &Path) -> Result<BTreeMap<String, PathBuf>, String> {
+fn mapped_imports(file: &Path) -> Result<BTreeMap<String, PathBuf>, String> {
     let parent = file.parent().unwrap_or_else(|| Path::new("."));
     let map = parent.join(IMPORTS);
     let bytes = match fs::read(&map) {
@@ -119,7 +172,13 @@ fn resolve_import_path_with_ui(
         let map = parent.join(IMPORTS);
         if map.is_file()
             && track_map(&map)
-            && let Some(target) = project_imports(file)?.remove(relative.to_string_lossy().as_ref())
+            && let Some(target) = mapped_imports(file)?.remove(relative.to_string_lossy().as_ref())
+        {
+            return Ok(target);
+        }
+        if let Some(target) =
+            cargo_items(file, &mut track_map).remove(relative.to_string_lossy().as_ref())
+            && available(&target)
         {
             return Ok(target);
         }
@@ -790,6 +849,9 @@ impl Loader<'_> {
         }
         for mut record in doc.records {
             record.span.source = source;
+            if names[&record.name] != record.name {
+                record.declaration_name = Some(record.name.clone());
+            }
             record.name = names[&record.name].clone();
             for variant in &mut record.variants {
                 variant.span.source = source;

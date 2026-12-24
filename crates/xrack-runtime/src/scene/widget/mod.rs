@@ -97,11 +97,33 @@ impl Node {
     }
 }
 
-pub use xrack_syntax::ast::Type as ItemValueType;
+/// Static names refer to declarations, including Rust-authored SDK records.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ItemValueType {
+    Bool,
+    Int,
+    Float,
+    String,
+    Length,
+    Color,
+    Date,
+    Time,
+    Point2D,
+    Point3D,
+    ColorScheme,
+    StyledText,
+    Record(&'static str),
+    Enum(&'static str),
+    RecordList(&'static str),
+    IntList,
+    StringList,
+    DateList,
+}
 
 /// Static Rust reflection metadata. No .xr parsing or registration is required.
 #[derive(Debug)]
 pub struct ItemDescriptor {
+    pub slots: &'static [&'static str],
     pub name: &'static str,
     pub implementation: &'static str,
     pub accessible_name: Option<&'static str>,
@@ -223,6 +245,56 @@ macro_rules! values {
 values!(Bool=>bool, Int=>i64, Float=>f64, String=>String, Length=>crate::Length, Color=>crate::Color,
     Date=>crate::Date, Time=>crate::Time, Point2D=>crate::Point2D, Point3D=>crate::Point3D,
     ColorScheme=>crate::ColorScheme, StyledText=>crate::StyledText);
+
+/// A list crossing a control boundary is an immutable row snapshot until
+/// the owner publishes a new value. Source-side mutations remain tracked.
+pub trait WidgetRecord: WidgetValue + Clone {
+    const NAME: &'static str;
+}
+
+impl<T: WidgetRecord> WidgetValue for crate::VecModel<T> {
+    const TYPE: ItemValueType = ItemValueType::RecordList(T::NAME);
+    fn encode(&self) -> Value {
+        let rows = self
+            .snapshot_field()
+            .into_iter()
+            .map(|row| {
+                let Value::Record(record) = row.encode() else {
+                    unreachable!("WidgetRecord must encode a record")
+                };
+                record
+            })
+            .collect();
+        Value::RecordList(crate::RecordList::new(T::NAME, rows))
+    }
+    fn decode(v: &Value) -> Option<Self> {
+        let Value::RecordList(list) = v else {
+            return None;
+        };
+        if list.name() != T::NAME {
+            return None;
+        }
+        let rows = list
+            .model()
+            .snapshot_field()
+            .into_iter()
+            .map(|row| T::decode(&Value::Record(row)))
+            .collect::<Option<Vec<_>>>()?;
+        Some(Self::from(rows))
+    }
+}
+macro_rules! list_values{
+    ($($ty:ty => $list:ident,$model:ident);*)=>{$(
+        impl WidgetValue for crate::VecModel<$ty>{
+            const TYPE:ItemValueType=ItemValueType::$list;
+            fn encode(&self)->Value{Value::$list(self.snapshot_field())}
+            fn decode(v:&Value)->Option<Self>{
+                match v{Value::$list(rows)=>Some(Self::from(rows.clone())),Value::$model(m)=>Some(Self::from(m.snapshot_field())),_=>None}
+            }
+        }
+    )*}
+}
+list_values!(i64=>IntList,IntModel;String=>StringList,StringModel;crate::Date=>DateList,DateModel);
 
 impl WidgetValue for i32 {
     const TYPE: ItemValueType = ItemValueType::Int;

@@ -32,6 +32,7 @@ pub fn declare_handles(document: &Document) -> Cow<'_, Document> {
             .iter()
             .filter(|c| !c.global)
             .map(|component| RecordDef {
+                declaration_name: None,
                 name: handle_type(&component.name),
                 exported: component.exported,
                 variants: Vec::new(),
@@ -45,6 +46,7 @@ pub fn declare_handles(document: &Document) -> Cow<'_, Document> {
             }),
     );
     document.records.push(RecordDef {
+        declaration_name: None,
         name: "ExternalComponentHandle".into(),
         exported: true,
         variants: Vec::new(),

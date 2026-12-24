@@ -134,7 +134,12 @@ impl<C: Component> Application<C> {
             self.input
                 .list_typeahead_ime_area(self.frame.scene(), layout)
         });
-        let ime_allowed = (field.is_some_and(|node| !node.text_read_only())
+        let custom = self
+            .input
+            .focused_text_client(self.frame.scene())
+            .and_then(Node::text_client);
+        let ime_allowed = (custom.as_ref().is_some_and(|c| !c.read_only)
+            || field.is_some_and(|node| !node.text_read_only())
             || list_caret.is_some())
             && state.window.has_focus()
             && !self.input.menu_open()
@@ -178,6 +183,21 @@ impl<C: Component> Application<C> {
         let keyboard = ios::text::EditorKeyboard { return_key, fields };
         #[cfg(target_os = "android")]
         let native_active = if ime_allowed
+            && let Some(((target, client), native)) = focused
+                .as_ref()
+                .zip(custom.as_ref())
+                .zip(state.android_text.as_mut())
+            && let Some(node) = target.node_in(self.frame.scene())
+        {
+            native.focus(
+                target,
+                node,
+                (return_key, fields),
+                &client.text,
+                client.anchor..client.focus,
+                client.composing,
+            )
+        } else if ime_allowed
             && let Some((target, node)) = focused.as_ref().zip(field)
             && let Some(editor) = self.input.editor.as_ref()
             && let Some(native) = state.android_text.as_mut()
@@ -216,6 +236,22 @@ impl<C: Component> Application<C> {
         }
         #[cfg(target_os = "ios")]
         let native_active = if ime_allowed
+            && let Some(((target, client), native)) = focused
+                .as_ref()
+                .zip(custom.as_ref())
+                .zip(state.ios_text.as_mut())
+            && let Some(node) = target.node_in(self.frame.scene())
+        {
+            let selection = client.anchor.min(client.focus)..client.anchor.max(client.focus);
+            let commands = self.input.text_command_availability(
+                self.frame.scene(),
+                target,
+                node,
+                &client.text,
+                !selection.is_empty(),
+            );
+            native.focus(target, node, keyboard, &client.text, selection, commands)
+        } else if ime_allowed
             && let Some((target, node)) = focused.as_ref().zip(field)
             && (is_multiline_text_input(node.kind)
                 || combo_editable(node)
@@ -276,6 +312,7 @@ impl<C: Component> Application<C> {
                     layout,
                     reveal != CaretFollow::None || edited_focused,
                 )
+                .or_else(|| self.input.custom_ime_area(self.frame.scene(), layout))
                 .or(list_caret)
         {
             #[cfg(not(target_os = "android"))]

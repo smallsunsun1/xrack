@@ -47,6 +47,28 @@ function serverCommand(context) {
     return executable;
 }
 
+function nativePreview(context,document) {
+    if (!document || document.uri.scheme!=='file' || !vscode.workspace.isTrusted) {
+        return vscode.window.showWarningMessage('Open a local XR file in a trusted Cargo workspace.');
+    }
+    const folder=vscode.workspace.getWorkspaceFolder(document.uri);
+    if (!folder) return vscode.window.showWarningMessage('Open the application folder first.');
+    let dir=path.dirname(document.fileName);
+    while (!fs.existsSync(path.join(dir,'Cargo.toml'))) {
+        if (dir===folder.uri.fsPath || dir===path.dirname(dir)) return vscode.window.showWarningMessage('No application Cargo.toml was found.');
+        dir=path.dirname(dir);
+    }
+    if (document.isDirty) return vscode.window.showWarningMessage('Save the XR file before launching the native host.');
+    const manifest=path.join(dir,'Cargo.toml');
+    const setup=compilerSetup(context,document);
+    const env={...setup.env};
+    if(path.isAbsolute(setup.compiler)) env.XRACKC=setup.compiler;
+    if(setup.checkout&&!process.env.CARGO_TARGET_DIR) env.CARGO_TARGET_DIR=path.join(setup.checkout,'.tools','cargo-build','preview');
+    const task=new vscode.Task({type:'xrack-native-preview', manifest},folder,'Native UI preview','XRack',
+        new vscode.ProcessExecution('cargo',['run','--manifest-path',manifest],{cwd:dir,env}),'$rustc');
+    return vscode.tasks.executeTask(task);
+}
+
 async function activate(context) {
     const openPreview = registerPreview(context, params =>
         client?.isRunning() ? client.sendRequest('xrack/sceneObjectSource', params) : undefined);
@@ -66,6 +88,7 @@ async function activate(context) {
     registerJointMap(context, params =>
         client?.isRunning() ? client.sendRequest('xrack/jointMap', params) : undefined, openPreview);
     registerStageLinks(context);
+    context.subscriptions.push(vscode.commands.registerCommand('xrack.nativePreview', () => nativePreview(context, vscode.window.activeTextEditor?.document)));
     registerDebugger(context, openPreview);
     registerGameProject(context, openPreview);
     registerTiledImport(context, openPreview);

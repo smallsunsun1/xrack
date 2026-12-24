@@ -111,7 +111,12 @@ impl Mode {
             (_, InputType::Email) => Self::Email,
             (_, InputType::Url) => Self::Url,
             (_, InputType::Tel) => Self::Tel,
-            (kind, _) if is_multiline_text_input(kind) => Self::Multiline,
+            (kind, _)
+                if is_multiline_text_input(kind)
+                    || node.text_client().is_some_and(|client| client.multiline) =>
+            {
+                Self::Multiline
+            }
             _ => Self::SingleLine,
         }
     }

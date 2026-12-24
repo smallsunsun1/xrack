@@ -242,6 +242,11 @@ jobs:
           python3 tools/ci/check_boundaries.py
           python3 tools/ci/host_types.py
           python3 -m unittest discover -s tools/ci
+      - name: Verify native controls and document editing
+        run: >-
+          bazel test --lockfile_mode=update --test_output=errors
+          //examples/rust-native:items_test //examples/code-editor:editor_test
+          //examples/document-editor:editor_test
       - name: Test language, runtime and desktop behavior
         run: bazel test --announce_rc --lockfile_mode=update //tests:ci_core //tests:ci_regression
       - name: Test host contracts, game smoke tests and mobile scaffolding

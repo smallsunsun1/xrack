@@ -766,6 +766,19 @@ impl<C: Component> Application<C> {
                 self.keyboard_input(&event, is_synthetic);
             }
             WindowEvent::Ime(Ime::Commit(value)) if !self.input.menu_open() => {
+                if let Some(expected) = self.native_item_ime_focus.take()
+                    && (self.input.focused.as_ref() != Some(&expected)
+                        || expected.node_in(self.frame.scene()).is_none())
+                {
+                    return;
+                }
+                if self.input.send_text_event(
+                    self.frame.scene(),
+                    xrack_runtime::TextClientEvent::Commit(&value),
+                ) {
+                    self.refresh_scene();
+                    return;
+                }
                 if let Some(expected) = self.list_ime_focus.take() {
                     if self.input.list_typeahead_focus(self.frame.scene()) == Some(&expected) {
                         self.list_typeahead_text(&value);
@@ -775,6 +788,23 @@ impl<C: Component> Application<C> {
                 }
             }
             WindowEvent::Ime(Ime::Preedit(value, cursor)) if !self.input.menu_open() => {
+                if !value.is_empty() {
+                    self.native_item_ime_focus = self
+                        .input
+                        .focused_text_client(self.frame.scene())
+                        .and(self.input.focused.clone());
+                }
+                if self.input.send_text_event(
+                    self.frame.scene(),
+                    xrack_runtime::TextClientEvent::Preedit {
+                        text: &value,
+                        cursor,
+                    },
+                ) {
+                    self.input.cancel_shortcut_sequence();
+                    self.refresh_scene();
+                    return;
+                }
                 self.pending_clipboard = None;
                 if !value.is_empty() {
                     self.input.cancel_shortcut_sequence();
@@ -790,6 +820,13 @@ impl<C: Component> Application<C> {
                 self.update_editor();
             }
             WindowEvent::Ime(Ime::Disabled) => {
+                self.native_item_ime_focus = None;
+                if self
+                    .input
+                    .send_text_event(self.frame.scene(), xrack_runtime::TextClientEvent::Cancel)
+                {
+                    self.refresh_scene();
+                }
                 self.list_ime_focus = None;
                 if let Some(editor) = &mut self.input.editor {
                     editor.set_preedit(String::new(), None);

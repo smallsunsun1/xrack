@@ -1,0 +1,16 @@
+export enum EditorTone { Dark, Light }
+export struct EditorStyle { tone: EditorTone, accent: color }
+export struct LineNote { line: int, message: string }
+export component CodeEditor inherits CustomItem {
+    implementation: "editor.source";
+    accessible-name: "Source code";
+    in-out property <string> text;
+    in-out property <EditorStyle> style;
+    in property <[LineNote]> notes;
+    in-out property <[int]> bookmarks;
+    in property <bool> locked;
+    signal cursor-changed(arg0: int, arg1: int);
+    signal style-changed(arg0: EditorStyle);
+    Rectangle { content-slot: "header"; @slot(header); }
+    Rectangle { content-slot: "overlay"; @slot(overlay); }
+}

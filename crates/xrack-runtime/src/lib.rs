@@ -232,8 +232,8 @@ pub use image_animation::{ImagePlaybackQueue, ImagePlaybackRegistration, ImagePl
 pub use image_asset::WeakLoadedImage;
 pub use image_asset::{ImageAsset, ImageIdentity, ImagePixels, LoadedAnimation, LoadedImage};
 pub use input::document::{
-    DocumentBlock, DocumentBlockId, DocumentBlockKind, DocumentError, DocumentMark,
-    DocumentPosition, DocumentSelection, RichDocument,
+    DocumentBlock, DocumentBlockId, DocumentBlockKind, DocumentChange, DocumentError, DocumentMark,
+    DocumentModel, DocumentPosition, DocumentSelection, RichDocument, TextDocument,
 };
 pub use input::gamepad::GamepadEvent;
 pub use input_mask::{InputMask, MaskDelete, MaskEdit};
@@ -323,8 +323,8 @@ pub use scene::camera2d::Camera2DMapping;
 pub use scene::custom_item::{
     CustomItem, CustomItemChange, CustomItemContext, CustomItemData, CustomItemDrawing,
     CustomItemEvent, CustomItemId, CustomItemPlacement, CustomItemRect, CustomItemRegistration,
-    CustomItemRole, CustomItemUpdate, CustomPaintLifetime, register_custom_item,
-    register_custom_item_factory,
+    CustomItemRole, CustomItemUpdate, CustomPaintLifetime, TextClient, TextClientEvent,
+    register_custom_item, register_custom_item_factory,
 };
 pub use scene::custom_item::{register_item, register_typed_item};
 pub use scene::paint_geometry::{PaintGeometry, PaintGeometryError, PaintMaterial, PaintVertex};
@@ -339,7 +339,7 @@ pub use scene::tiles::{
 };
 pub use scene::widget::{
     ItemBindings, ItemDescriptor, ItemProperty, ItemPropertyInfo, ItemSignalInfo, ItemValueType,
-    WidgetInputs, WidgetOutput, WidgetRequest, WidgetRoute, WidgetValue, XRackItem,
+    WidgetInputs, WidgetOutput, WidgetRecord, WidgetRequest, WidgetRoute, WidgetValue, XRackItem,
 };
 #[doc(hidden)]
 pub use scene_plan::{
@@ -457,6 +457,10 @@ pub use viewport::{
 #[doc(hidden)]
 pub use viewport::{
     ScrollBarStep, ScrollCommand, ScrollCommandMethod, SourceScroll, ViewportTarget,
+};
+pub use views::models::{
+    FilterModel, ModelSource, PageRequest, PagedModel, SelectionModel, SortModel, TreeModel,
+    TreeRowModel,
 };
 pub use visual_transform::{Point2D, Transform2D, Vector2D};
 pub use window_geometry::WindowGeometry;
@@ -4313,8 +4317,11 @@ impl Node {
 
     #[doc(hidden)]
     pub fn handles_key_phase(&self, phase: KeyPhase) -> bool {
-        matches!(self.kind, ItemKind::FocusScope | ItemKind::CustomItem)
-            && self.key_handlers & phase.mask() != 0
+        (matches!(self.kind, ItemKind::FocusScope | ItemKind::CustomItem)
+            && self.key_handlers & phase.mask() != 0)
+            || (self.kind == ItemKind::CustomItem
+                && matches!(phase, KeyPhase::Pressed | KeyPhase::Released)
+                && self.text_client().is_some())
     }
 
     #[doc(hidden)]

@@ -287,6 +287,9 @@ impl<'a> Generator<'a> {
         self.emit_child_content(site, out, next, render_content)?;
         self.emit_scene_events(site, out)?;
         self.finish_element_node(site, out, next)?;
+        if site.kind == Some(ItemKind::CustomItem) && site.key != "root" {
+            out.extend(crate::item_api::connect(element, &name)?);
+        }
         Ok(name)
     }
 

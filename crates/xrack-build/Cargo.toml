@@ -22,6 +22,7 @@ bundled = [
 ]
 
 [dependencies]
+toml.workspace = true
 xrack-macros = { workspace = true, optional = true }
 flate2 = { workspace = true, optional = true }
 lzma-rust2 = { version = "0.25", default-features = false, features = ["std", "xz"], optional = true }

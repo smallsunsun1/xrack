@@ -101,7 +101,14 @@ pub(crate) fn program(
                         })
                     })
                     .collect::<Result<_>>()?;
-                Ok((record.name.to_owned(), RecordSchema { fields, variants }))
+                Ok((
+                    record.name.to_owned(),
+                    RecordSchema {
+                        fields,
+                        variants,
+                        declaration_name: op.attribute("xr.declaration_name").map(str::to_owned),
+                    },
+                ))
             })
             .collect::<Result<BTreeMap<_, _>>>()?,
     );

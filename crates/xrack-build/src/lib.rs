@@ -22,6 +22,68 @@ pub fn export_items(source: &str) -> io::Result<PathBuf> {
     Ok(entry)
 }
 
+/// Opt a provider into the consuming app's registration list. Its register()
+/// function returns one guard and must be called on the UI thread.
+pub fn export_package(source: &str) -> io::Result<PathBuf> {
+    let path = export_items(source)?;
+    let package = env::var("CARGO_PKG_NAME").map_err(io::Error::other)?;
+    println!("cargo::metadata=XRACK_ITEM_PROVIDER={package}");
+    Ok(path)
+}
+
+fn emit_registrations(out: &Path) -> io::Result<()> {
+    let mut providers = std::collections::BTreeSet::new();
+    for (key, value) in env::vars_os() {
+        if key
+            .to_str()
+            .is_some_and(|s| s.starts_with("DEP_") && s.ends_with("_XRACK_ITEM_PROVIDER"))
+        {
+            providers.insert(
+                value
+                    .into_string()
+                    .map_err(|_| io::Error::other("invalid provider name"))?,
+            );
+        }
+    }
+    let mut registrations = String::from(
+        "(|| -> ::core::result::Result<::std::vec::Vec<::xrack::CustomItemRegistration>,::std::string::String>{Ok(::std::vec![",
+    );
+    if !providers.is_empty() {
+        let file = PathBuf::from(
+            env::var_os("CARGO_MANIFEST_DIR")
+                .ok_or_else(|| io::Error::other("missing Cargo manifest directory"))?,
+        )
+        .join("Cargo.toml");
+        println!("cargo::rerun-if-changed={}", file.display());
+        let manifest = std::fs::read_to_string(file)?
+            .parse::<toml::Table>()
+            .map_err(io::Error::other)?;
+        for package in providers {
+            let local = manifest
+                .get("dependencies")
+                .and_then(toml::Value::as_table)
+                .and_then(|deps| {
+                    deps.iter().find_map(|(n, d)| {
+                        (d.get("package").and_then(toml::Value::as_str).unwrap_or(n) == package)
+                            .then_some(n)
+                    })
+                })
+                .unwrap_or(&package)
+                .replace('-', "_");
+            if local.is_empty()
+                || !local
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || c == b'_')
+            {
+                return Err(io::Error::other("invalid provider crate identifier"));
+            }
+            registrations.push_str(&format!("::{local}::register()?,"));
+        }
+    }
+    registrations.push_str("])})()");
+    std::fs::write(out.join("xrack_packages.rs"), registrations)
+}
+
 /// Compile an entry point into the file consumed by `xrack::include_modules!()`.
 ///
 /// The released crate uses its host compiler package by default. Set `XRACKC`
@@ -165,6 +227,7 @@ fn ui_compiler(compiler: PathBuf) -> io::Result<Command> {
 
 fn compile_into(input: &Path, file: &str, roots: &[&str]) -> io::Result<()> {
     let (out, compiler) = build_tools()?;
+    emit_registrations(&out)?;
     let mut command = ui_compiler(compiler.clone())?;
     command.args(["--cargo", "--cargo-facade"]);
     for root in roots {

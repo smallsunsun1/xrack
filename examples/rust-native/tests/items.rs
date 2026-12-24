@@ -122,3 +122,105 @@ fn direct_rust_item_commits_once_and_detaches_handles() {
     drop(guard);
     assert_eq!(text.get(), "after");
 }
+
+#[test]
+fn host_changes_survive_clipping_and_disabling_until_unmount() {
+    #[derive(XRackItem)]
+    struct Meter {
+        #[property(local, paint)]
+        samples: Property<i64>,
+        #[property(in_out)]
+        count: Property<i64>,
+        prepared: Rc<Cell<usize>>,
+        released: Rc<Cell<usize>>,
+    }
+    impl CustomItem for Meter {
+        fn polish_mut(&mut self, _: xrack::CustomItemData<'_>) {
+            self.prepared.set(self.prepared.get() + 1);
+        }
+        fn release_resources(&self) {
+            self.released.set(self.released.get() + 1);
+        }
+    }
+    let (local, public) = (Property::new(0), Property::new(0));
+    let (prepared, released) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
+    let (samples, count, a, b) = (
+        local.clone(),
+        public.clone(),
+        prepared.clone(),
+        released.clone(),
+    );
+    let _guard = xrack::register_item(move || Meter {
+        samples: samples.clone(),
+        count: count.clone(),
+        prepared: a.clone(),
+        released: b.clone(),
+    })
+    .unwrap();
+    let x = ui::State::new(px(0));
+    let enabled = ui::State::new(true);
+    let (dx, on) = (x.clone(), enabled.clone());
+    let host = ui::app(move || {
+        Window::new().child(
+            ui::Pane::new()
+                .enabled(&on)
+                .width(px(100))
+                .height(px(70))
+                .clip(true)
+                .child(
+                    ui::item::<Meter>()
+                        .id("test")
+                        .width(px(80))
+                        .height(px(40))
+                        .x(&dx),
+                ),
+        )
+    });
+    let mut driver = UiDriver::headless(host, Size::new(240., 100.));
+    let id = driver.node("test").mounted_item().unwrap().id();
+    for (new_x, enable, n) in [(0, true, 1), (140, true, 2), (0, false, 3), (0, true, 4)] {
+        driver.update(|_| {
+            x.set(px(new_x));
+            enabled.set(enable);
+        });
+        let old = prepared.get();
+        driver.update(|_| {
+            assert!(local.set(n * 10));
+            assert!(local.set(n));
+            assert!(public.set(n));
+        });
+        let node = driver.node("test");
+        assert_eq!(node.mounted_item().unwrap().id(), id);
+        assert_eq!((local.get(), public.get()), (n, n));
+        let item = node.custom_item().unwrap();
+        node.polish_custom_item(&item);
+        node.polish_custom_item(&item);
+        assert_eq!(prepared.get(), old + 1);
+    }
+    drop(driver);
+    assert_eq!(released.get(), 1);
+    assert!(!local.set(10) && !public.set(10));
+}
+
+#[test]
+fn material_derive_packs_declared_floats_in_order() {
+    #[derive(xrack_macros::XRackMaterial)]
+    #[material("test.tint")]
+    struct Tint {
+        #[uniform]
+        amount: f32,
+        #[uniform]
+        angle: f32,
+        #[texture]
+        texture: Option<xrack::ImageAsset>,
+    }
+    let material: xrack::PaintMaterial = Tint {
+        amount: 0.25,
+        angle: 1.0,
+        texture: None,
+    }
+    .into();
+    assert!(
+        matches!(material,xrack::PaintMaterial::Shader{name,uniforms:[0.25,1.,0.,0.],image:None} if name=="test.tint")
+    );
+}

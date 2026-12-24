@@ -244,3 +244,95 @@ fn indexed_mesh_keeps_screen_and_layer_placement_and_opacity() {
     assert_eq!(rotated.pixel(24, 47), Some([0, 255, 0, 255]));
     assert_eq!(renderer.subtree_geometry_stats().mesh_uploads, 1);
 }
+
+#[test]
+fn patch_indexed_mesh_and_update_wgsl_without_mutating_other_frames() {
+    use xrack_renderer_wgpu::register_mesh_material;
+    use xrack_runtime::{GeometryHandle, ItemKind, Length, Node, Value};
+    const NAME: &str = "test.mesh-patch";
+    let shader = "fn mesh_vertex(p: vec2f, uv: vec2f) -> vec2f {return p;}\nfn mesh_fragment(uv: vec2f, base: vec4f, data: vec4f) -> vec4f {return base * data;}";
+    assert!(register_mesh_material(NAME, "fn wrong() {}").is_err());
+    let _fragment = register_mesh_material(
+        "test.fragment-only",
+        "// mesh_vertex is optional\nfn mesh_fragment(uv:vec2f,c:vec4f,p:vec4f)->vec4f{return c;}",
+    )
+    .unwrap();
+    let _program = register_mesh_material(NAME, shader).unwrap();
+    assert!(register_mesh_material(NAME, shader).is_err());
+    struct Panel(std::cell::RefCell<PaintGeometry>);
+    impl CustomItem for Panel {
+        fn update_paint_node(&self, ctx: PaintNodeContext<'_>, node: &mut PaintNode) {
+            let mut g = self.0.borrow_mut();
+            let color = match ctx.revision {
+                0 => [1., 0., 0., 1.],
+                1 => [0., 0., 1., 1.],
+                2 => {
+                    g.update_vertices(3, &[PaintVertex::new(36., 40.).with_uv(1., 1.)])
+                        .unwrap();
+                    [0., 0., 1., 1.]
+                }
+                3 => {
+                    g.update_indices(0, &[1, 0, 2]).unwrap();
+                    [0., 0., 1., 1.]
+                }
+                _ => {
+                    g.set_index_count(3).unwrap();
+                    [0., 0., 1., 1.]
+                }
+            };
+            node.clear();
+            node.mesh(
+                g.clone(),
+                PaintMaterial::Shader {
+                    name: NAME.into(),
+                    uniforms: color,
+                    image: None,
+                },
+            );
+        }
+    }
+    let _guard =
+        register_custom_item_factory(NAME, || Panel(std::cell::RefCell::new(quad(80., false))))
+            .unwrap();
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))
+    .unwrap();
+    let mut scene = Node::new(ItemKind::Window, None);
+    scene.set_property("background", Color(0x000000ff).into());
+    let handle = GeometryHandle::default();
+    let mut node = Node::new(ItemKind::CustomItem, None);
+    node.set_geometry_handle(&handle);
+    node.set_property("implementation", NAME.to_owned().into());
+    node.set_property("width", Length(80.).into());
+    node.set_property("height", Length(40.).into());
+    scene.children.push(node);
+    for revision in 0..5 {
+        scene.children[0].set_property("revision", Value::Int(revision));
+        let shot = renderer
+            .snapshot(&scene, 100, 60, 1., &Interaction::default())
+            .unwrap();
+        let color = if revision == 0 {
+            [255, 0, 0, 255]
+        } else {
+            [0, 0, 255, 255]
+        };
+        assert_eq!(shot.pixel(8, 8), Some(color));
+        assert_eq!(
+            shot.pixel(74, 35),
+            Some(if revision < 2 { color } else { [0, 0, 0, 255] })
+        );
+        assert_eq!(
+            shot.pixel(30, 36),
+            Some(if revision < 4 { color } else { [0, 0, 0, 255] })
+        );
+        let stats = renderer.subtree_geometry_stats();
+        assert_eq!(stats.mesh_uploads, 1, "{stats:?}");
+        assert_eq!(
+            stats.mesh_patch_bytes,
+            [0, 0, 4, 12, 12][revision as usize],
+            "{stats:?}"
+        );
+    }
+}

@@ -9,14 +9,53 @@ use crate::{
 };
 use std::sync::Arc;
 
+/// A validated WGSL module. Only immutable source and identity cross threads.
+#[derive(Clone, Debug)]
+pub struct IndexedShader {
+    pub(super) id: u64,
+    pub(super) source: Arc<str>,
+}
+impl IndexedShader {
+    /// Assemble the indexed color stages and validate them before recording.
+    pub fn new(
+        source: &str,
+        validate: impl FnOnce(&str) -> Result<(), String>,
+    ) -> Result<Self, String> {
+        const MODULE: &str = concat!(
+            include_str!("shader.wgsl"),
+            "\n",
+            include_str!("filters.wgsl")
+        );
+        let (pre, body) = MODULE
+            .split_once("// XR_MESH_HOOKS_BEGIN")
+            .ok_or("missing mesh hook start")?;
+        let (_, post) = body
+            .split_once("// XR_MESH_HOOKS_END")
+            .ok_or("missing mesh hook end")?;
+        let wgsl = format!("{pre}\n{source}\n{post}");
+        validate(&wgsl)?;
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        Ok(Self {
+            id: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            source: wgsl.into(),
+        })
+    }
+}
+
 #[doc(hidden)]
 #[derive(Clone, Debug)]
 pub struct IndexedMesh {
+    family: Option<u64>,
     geometry: FrozenMesh,
     bounds: Bounds,
 }
 
 impl IndexedMesh {
+    pub fn with_family(mut self, id: u64) -> Self {
+        self.family = Some(id);
+        self
+    }
+
     pub fn new(
         vertices: impl ExactSizeIterator<Item = ([f32; 2], [f32; 2], Color)>,
         indices: &[u32],
@@ -31,7 +70,11 @@ impl IndexedMesh {
             }),
             indices,
         )?;
-        Some(Self { geometry, bounds })
+        Some(Self {
+            geometry,
+            bounds,
+            family: None,
+        })
     }
 
     fn reach(&self, transform: Transform2D) -> Bounds {
@@ -56,10 +99,18 @@ impl Canvas<WGPURenderer> {
     pub fn draw_indexed_mesh(
         &mut self,
         mesh: &IndexedMesh,
+        index_count: usize,
+        shader: Option<(IndexedShader, [f32; 4])>,
         mut start: Color,
         mut end: Color,
         image: Option<ImageId>,
     ) {
+        if index_count == 0
+            || !index_count.is_multiple_of(3)
+            || index_count > mesh.geometry.index_count()
+        {
+            return;
+        }
         if self.commands_suppressed() {
             return;
         }
@@ -93,12 +144,18 @@ impl Canvas<WGPURenderer> {
             self.triangle_command(&Transform2D::identity(), &flavor, GlyphTexture::None, &clip);
         if let CommandType::Triangles { params } = &mut command.cmd_type {
             params.indexed_mesh = true;
+            if let Some((_, data)) = &shader {
+                params.paint_mat[..4].copy_from_slice(data);
+            }
             params.outer_col = end.premultiplied().to_array();
         }
+        command.triangles_verts = Some((0, index_count));
         command.batch = Some(Arc::new(BatchRoot {
-            key: mesh.geometry.indexed_key(),
+            key: mesh
+                .family
+                .map_or_else(|| mesh.geometry.indexed_key(), |id| (id << 1) | 1),
             transform,
-            frozen: Some(mesh.geometry.clone()),
+            frozen: Some(mesh.geometry.with_shader(shader.map(|pair| pair.0))),
         }));
         self.append_cmd(command);
     }

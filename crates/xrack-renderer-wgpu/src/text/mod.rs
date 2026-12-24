@@ -2802,6 +2802,21 @@ impl TextSystem {
         Some(self.font_context().resolve(request))
     }
 
+    pub(crate) fn paint_monospace(&self, size: f32, color: Color) -> Paint {
+        self.paint_face(
+            self.face(
+                None,
+                TextStyle {
+                    monospace: true,
+                    ..Default::default()
+                },
+            ),
+            size,
+            color,
+            false,
+        )
+    }
+
     pub fn paint(&self, font_size: f32, color: Color, centered: bool) -> Paint {
         self.paint_face(
             self.face(None, TextStyle::default()),

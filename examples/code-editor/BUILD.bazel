@@ -1,0 +1,44 @@
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
+load("//bazel:xrack.bzl", "xr_ui_library")
+
+_UI = ["provider/ui/code-editor.xr", "xrack-imports.json"]
+
+xr_ui_library(
+    name = "editor_ui",
+    src = "app.xr",
+    sources = _UI,
+)
+
+rust_library(
+    name = "editor_kit",
+    srcs = glob(["provider/src/*.rs"]),
+    crate_root = "provider/src/lib.rs",
+    edition = "2024",
+    proc_macro_deps = ["//crates/xrack-macros:xrack_macros"],
+    deps = ["//crates/xrack", "@crates//:unicode-segmentation"],
+)
+
+_APP = [":editor_ui", ":editor_kit", "//crates/xrack"]
+
+rust_binary(
+    name = "code-editor",
+    srcs = ["src/main.rs"],
+    edition = "2024",
+    rustc_flags = ["--cfg=xrack_bazel"],
+    deps = _APP,
+)
+
+rust_test(
+    name = "editor_test",
+    srcs = ["src/main.rs", "src/tests.rs"],
+    crate_root = "src/main.rs",
+    edition = "2024",
+    rustc_flags = ["--cfg=xrack_bazel"],
+    compile_data = ["app.xr"] + _UI,
+    data = _UI,
+    deps = _APP + [
+        "//crates/xrack-testing:xrack_testing",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+    ],
+)

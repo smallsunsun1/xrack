@@ -843,6 +843,16 @@ impl<C: Component> Application<C> {
                 }
                 AccessibleAction::SetValue if accessibility::supports_text_value(node) => {
                     if let Some(ActionData::Value(value)) = request.data {
+                        if let Some(client) = node.text_client() {
+                            if node.send_text_event(xrack_runtime::TextClientEvent::Replace {
+                                start: 0,
+                                end: client.text.len(),
+                                text: &value,
+                            }) {
+                                self.refresh_scene();
+                            }
+                            return;
+                        }
                         if node.table_cell_editor.is_some()
                             && !self.input.table_cell_editing(&target.path)
                         {
@@ -883,6 +893,15 @@ impl<C: Component> Application<C> {
                     {
                         self.pending_clipboard = None;
                         self.input.accessibility_focus(target);
+                        if node.text_client().is_some() {
+                            if node.send_text_event(xrack_runtime::TextClientEvent::Select {
+                                anchor,
+                                focus: focus.offset,
+                            }) {
+                                self.refresh_scene();
+                            }
+                            return;
+                        }
                         self.input.break_text_edit_group();
                         self.input
                             .editor

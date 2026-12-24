@@ -721,6 +721,16 @@ impl TextEditContext {
 impl Interaction {
     pub fn begin_text_composition(&mut self, scene: &Node, id: u64) -> bool {
         let cancelled = self.cancel_text_composition(None);
+        if !self.menu_open()
+            && self
+                .focused_text_client(scene)
+                .and_then(Node::text_client)
+                .is_some_and(|c| !c.read_only)
+        {
+            self.cancel_shortcut_sequence();
+            self.custom_composition = self.focused.clone().map(|t| (id, t));
+            return true;
+        }
         if let Some(focus) = self.list_typeahead_focus(scene).cloned() {
             self.cancel_shortcut_sequence();
             self.list_composition = Some((id, focus));
@@ -742,6 +752,18 @@ impl Interaction {
     }
 
     pub fn update_text_composition(&mut self, scene: &Node, id: u64, text: String) -> bool {
+        if let Some((active, target)) = &self.custom_composition {
+            return *active == id
+                && self.focused.as_ref() == Some(target)
+                && !self.menu_open()
+                && self.send_text_event(
+                    scene,
+                    xrack_runtime::TextClientEvent::Preedit {
+                        text: &text,
+                        cursor: Some((text.len(), text.len())),
+                    },
+                );
+        }
         let (current_id, valid) = match self.text_composition(scene) {
             Some(composition) => composition,
             None => return false,
@@ -767,6 +789,14 @@ impl Interaction {
 
     pub fn cancel_text_composition(&mut self, id: Option<u64>) -> bool {
         if self
+            .custom_composition
+            .as_ref()
+            .is_some_and(|(current, _)| id.is_none_or(|id| id == *current))
+        {
+            self.custom_composition = None;
+            return true;
+        }
+        if self
             .list_composition
             .as_ref()
             .is_some_and(|(current_id, _)| id.is_none_or(|id| id == *current_id))
@@ -791,6 +821,17 @@ impl Interaction {
     }
 
     fn text_composition(&self, scene: &Node) -> Option<(u64, bool)> {
+        if let Some((id, target)) = &self.custom_composition {
+            return Some((
+                *id,
+                self.focused.as_ref() == Some(target)
+                    && !self.menu_open()
+                    && target
+                        .node_in(scene)
+                        .and_then(Node::text_client)
+                        .is_some_and(|c| !c.read_only),
+            ));
+        }
         if let Some((id, focus)) = &self.list_composition {
             return Some((*id, self.list_typeahead_focus(scene) == Some(focus)));
         }

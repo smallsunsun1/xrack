@@ -432,7 +432,12 @@ fn input_mode(node: &Node, (return_key, fields): (ReturnKey, Option<[bool; 2]>))
         (_, InputType::Email) => (1 | 0x20, 6),
         (_, InputType::Url) => (1 | 0x10, 6),
         (_, InputType::Tel) => (3, 6),
-        (kind, _) if is_multiline_text_input(kind) => (1 | 0x20000, 1),
+        (kind, _)
+            if is_multiline_text_input(kind)
+                || node.text_client().is_some_and(|client| client.multiline) =>
+        {
+            (1 | 0x20000, 1)
+        }
         _ => (1, 6),
     };
     let mut action = match return_key {

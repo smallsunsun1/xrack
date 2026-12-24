@@ -1258,6 +1258,11 @@ enum ClipboardShortcut {
 }
 
 enum ClipboardContext {
+    NativeEditor {
+        target: xrack_layout::Target,
+        snapshot: xrack_runtime::TextClient,
+        cut: bool,
+    },
     Cut(xrack_layout::TextEditContext),
     Paste(xrack_layout::TextEditContext),
     Table {
@@ -1285,7 +1290,9 @@ impl PendingClipboard {
     fn reads_text(&self) -> bool {
         matches!(
             self.context,
-            ClipboardContext::Paste(_) | ClipboardContext::Table { .. }
+            ClipboardContext::Paste(_)
+                | ClipboardContext::NativeEditor { cut: false, .. }
+                | ClipboardContext::Table { .. }
         )
     }
 }
@@ -1536,6 +1543,7 @@ struct Application<C> {
     #[cfg(target_os = "android")]
     android_dropped_files: Vec<android::file_drop::Copies>,
     list_ime_focus: Option<xrack_layout::Target>,
+    native_item_ime_focus: Option<xrack_layout::Target>,
     inspection_press: bool,
     web_views: web_view::NativeViews,
     #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -1655,6 +1663,7 @@ impl<C: Component> Application<C> {
             #[cfg(target_os = "android")]
             android_dropped_files: Vec::new(),
             list_ime_focus: None,
+            native_item_ime_focus: None,
             inspection_press: false,
             web_views: web_view::NativeViews::default(),
             #[cfg(any(target_os = "android", target_os = "ios"))]

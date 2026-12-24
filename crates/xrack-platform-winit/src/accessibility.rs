@@ -1175,7 +1175,16 @@ impl Builder<'_> {
             };
             children.extend(runs.iter().map(|(id, _)| *id));
             self.nodes.extend(runs);
-            let selection_available = if let Some(editor) = editor {
+            let selection_available = if let Some(client) = node.text_client() {
+                accessible.set_text_selection(document.selection_at(
+                    client.anchor,
+                    xrack_layout::TextPosition {
+                        offset: client.focus,
+                        trailing: false,
+                    },
+                ));
+                !client.composing
+            } else if let Some(editor) = editor {
                 let text = accessible_text_value(node, input, path);
                 accessible.set_text_selection(document.selection(editor, &text));
                 editor.preedit.is_empty()
@@ -1945,6 +1954,13 @@ impl Builder<'_> {
             | Role::MultilineTextInput
             | Role::SearchInput
             | Role::PasswordInput => {
+                if let Some(client) = node.text_client() {
+                    accessible.set_value(client.text.to_string());
+                    if client.read_only {
+                        accessible.set_read_only();
+                    }
+                    return;
+                }
                 if role != Role::PasswordInput {
                     accessible.set_value(text_input_value(node));
                 }
@@ -3506,6 +3522,9 @@ pub(crate) fn supports_ios_edit_activation(node: &Node) -> bool {
 }
 
 pub(crate) fn supports_text_value(node: &Node) -> bool {
+    if let Some(c) = node.text_client() {
+        return !c.read_only;
+    }
     (xrack_runtime::is_text_input(node.kind)
         || combo_editable(node)
         || node.table_cell_editor.is_some() && xrack_runtime::editable_table_cell(node))
@@ -4024,6 +4043,47 @@ mod tests {
         assert!(!splitter.supports_action(Action::Focus));
         assert!(!splitter.supports_action(Action::SetValue));
         assert!(projection.route(id).is_none());
+    }
+
+    #[test]
+    fn native_editor_exposes_accessible_text_and_selection() {
+        struct Editor;
+        impl xrack_runtime::CustomItem for Editor {
+            fn text_input(
+                &self,
+                _: xrack_runtime::CustomItemData<'_>,
+            ) -> Option<xrack_runtime::TextClient> {
+                Some(xrack_runtime::TextClient {
+                    text: "你好\nXRack".into(),
+                    anchor: 0,
+                    focus: 6,
+                    caret: xrack_runtime::CustomItemRect::new(32., 4., 1., 20.),
+                    multiline: true,
+                    read_only: false,
+                    composing: false,
+                })
+            }
+        }
+        let _guard = xrack_runtime::register_custom_item("text-projection", Editor).unwrap();
+        let mut root = Node::new("Window", None);
+        let mut item = Node::new("CustomItem", Some("source"));
+        item.set_property("implementation", "text-projection".to_owned().into());
+        length(&mut item, "width", 180.);
+        length(&mut item, "height", 88.);
+        root.children.push(item);
+        let scene = Rc::new(root);
+        let layout = Rc::new(layout(&scene, Size::new(200., 100.), &mut Text));
+        let update = Projection::default()
+            .update(&scene, &layout, &Interaction::default(), 1., None)
+            .unwrap();
+        let (_, editor) = update
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == Role::MultilineTextInput)
+            .unwrap();
+        assert_eq!(editor.value(), Some("你好\nXRack"));
+        assert!(editor.text_selection().is_some());
+        assert!(editor.supports_action(Action::SetTextSelection));
     }
 
     #[test]

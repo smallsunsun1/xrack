@@ -2,6 +2,23 @@
 #![forbid(unsafe_code)]
 
 mod item;
+mod material;
+
+#[proc_macro_derive(XRackMaterial, attributes(material, uniform, texture))]
+pub fn xrack_material(input: TokenStream) -> TokenStream {
+    material::derive(input).unwrap_or_else(|e| e.into_compile_error().into())
+}
+mod value;
+
+#[proc_macro_derive(XRackValue)]
+pub fn xrack_value(input: TokenStream) -> TokenStream {
+    value::derive(input, false).unwrap_or_else(|e| e.into_compile_error().into())
+}
+
+#[proc_macro_derive(XRackEnum)]
+pub fn xrack_enum(input: TokenStream) -> TokenStream {
+    value::derive(input, true).unwrap_or_else(|e| e.into_compile_error().into())
+}
 
 #[proc_macro_derive(XRackItem, attributes(property, signal, xrack))]
 pub fn xrack_item(input: proc_macro::TokenStream) -> proc_macro::TokenStream {

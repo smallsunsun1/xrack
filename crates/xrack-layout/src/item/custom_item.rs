@@ -58,6 +58,7 @@ impl Item for Native {
 
     fn measure(&self, cx: &mut MeasureContext<'_>) -> crate::linear::Metrics {
         let measured = cx.node.custom_item().map_or([0.0; 2], |item| {
+            cx.node.polish_custom_item(&item);
             item.measure(
                 cx.node.custom_item_data(),
                 [cx.available.width, cx.available.height],
@@ -85,6 +86,7 @@ impl Item for Native {
             .iter()
             .map(|child| rectangle(cx.layout.absolute_child(child, local)))
             .collect();
+        cx.node.polish_custom_item(&item);
         item.arrange(
             CustomItemContext::for_node(
                 cx.node,
@@ -186,6 +188,9 @@ impl Observed {
             CustomItemContext::for_node(&self.node, self.placement),
             change,
         );
+        if change == CustomItemChange::Unmounted {
+            self.definition.release_resources();
+        }
     }
 }
 
@@ -253,5 +258,30 @@ impl Drop for CustomItemObservers {
         for item in self.0.values() {
             item.notify(CustomItemChange::Unmounted);
         }
+    }
+}
+
+impl crate::Interaction {
+    pub fn focused_text_client<'a>(&self, scene: &'a Node) -> Option<&'a Node> {
+        let node = self.focused.as_ref()?.node_in(scene)?;
+        node.text_client()?;
+        Some(node)
+    }
+
+    pub fn custom_ime_area(&self, scene: &Node, layout: &LayoutNode) -> Option<Rect> {
+        let client = self.focused_text_client(scene)?.text_client()?;
+        let item = layout.at_path(&self.focused.as_ref()?.path)?;
+        let c = client.caret;
+        Some(item.window_bounds(Rect::new(
+            item.bounds.x + c.x,
+            item.bounds.y + c.y,
+            c.width.max(1.),
+            c.height.max(1.),
+        )))
+    }
+
+    pub fn send_text_event(&self, scene: &Node, event: xrack_runtime::TextClientEvent<'_>) -> bool {
+        self.focused_text_client(scene)
+            .is_some_and(|node| node.send_text_event(event))
     }
 }

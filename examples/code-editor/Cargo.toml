@@ -1,0 +1,22 @@
+[package]
+name = "xrack-code-editor-demo"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+members = ["provider"]
+
+[dependencies]
+xrack = { path = "../../crates/xrack" }
+editor_kit = { package = "code-editor", path = "provider" }
+
+[build-dependencies]
+xrack-build = { path = "../../crates/xrack-build", default-features = false }
+
+[dev-dependencies]
+xrack-testing = { path = "../../crates/xrack-testing" }
+
+[profile.dev]
+debug = 0
+incremental = false

@@ -1022,6 +1022,7 @@ struct RecordVariant {
 }
 
 struct RecordSchema {
+    declaration_name: Option<String>,
     fields: Vec<RecordField>,
     variants: Vec<RecordVariant>,
 }

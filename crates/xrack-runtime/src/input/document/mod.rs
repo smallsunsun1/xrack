@@ -3,7 +3,9 @@ use std::{collections::VecDeque, ops::Range};
 use unicode_segmentation::UnicodeSegmentation;
 
 mod editor;
+mod model;
 pub use editor::DocumentMark;
+pub use model::{DocumentChange, DocumentModel, TextDocument};
 
 const HISTORY_LIMIT: usize = 64;
 
@@ -69,6 +71,7 @@ struct Revision {
 /// Editable paragraphs and images, with stable block IDs and bounded undo history.
 /// The host chooses how to present blocks and deliver editing commands.
 pub struct RichDocument {
+    changes: model::Changes,
     state: Revision,
     undo: VecDeque<Revision>,
     redo: Vec<Revision>,
@@ -93,6 +96,7 @@ impl RichDocument {
             .collect();
         let next_id = blocks.len() as u64;
         Self {
+            changes: Default::default(),
             state: Revision {
                 blocks,
                 selection: DocumentSelection::caret(DocumentPosition {
@@ -252,6 +256,7 @@ impl RichDocument {
         let Some(revision) = self.undo.pop_back() else {
             return false;
         };
+        self.changes.blocks(&self.state.blocks, &revision.blocks);
         self.redo.push(std::mem::replace(&mut self.state, revision));
         true
     }
@@ -260,6 +265,7 @@ impl RichDocument {
         let Some(revision) = self.redo.pop() else {
             return false;
         };
+        self.changes.blocks(&self.state.blocks, &revision.blocks);
         self.undo
             .push_back(std::mem::replace(&mut self.state, revision));
         true
@@ -291,6 +297,7 @@ impl RichDocument {
     }
 
     fn commit(&mut self, blocks: Vec<DocumentBlock>, selection: DocumentSelection) {
+        self.changes.blocks(&self.state.blocks, &blocks);
         let old = std::mem::replace(&mut self.state, Revision { blocks, selection });
         self.undo.push_back(old);
         if self.undo.len() > HISTORY_LIMIT {

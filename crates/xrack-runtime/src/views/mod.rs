@@ -1,6 +1,7 @@
 pub(crate) mod list;
 pub(crate) mod list_keys;
 pub(crate) mod list_sections;
+pub(crate) mod models;
 pub(crate) mod row_heights;
 pub(crate) mod table_clipboard;
 pub(crate) mod table_history;

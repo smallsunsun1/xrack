@@ -21,6 +21,7 @@ struct Output {
     types: Vec<Type>,
 }
 struct Interface {
+    slots: Vec<String>,
     private_fields: Vec<(Ident, bool)>,
     accessible: Option<String>,
     name: Ident,
@@ -40,8 +41,20 @@ fn last(ty: &Type) -> Result<&syn::PathSegment> {
     Err(Error::new_spanned(ty, "expected a named XRack value type"))
 }
 
-fn spelling(ty: &Type) -> Result<&'static str> {
+pub(super) fn spelling(ty: &Type) -> Result<String> {
     let segment = last(ty)?;
+    if segment.ident == "VecModel"
+        && let PathArguments::AngleBracketed(args) = &segment.arguments
+        && args.args.len() == 1
+        && let Some(GenericArgument::Type(inner)) = args.args.first()
+    {
+        let name = spelling(inner)?;
+        if matches!(name.as_str(), "int" | "string" | "Date")
+            || name.starts_with(|c: char| c.is_ascii_uppercase())
+        {
+            return Ok(format!("[{name}]"));
+        }
+    }
     if !matches!(segment.arguments, PathArguments::None) {
         return Err(Error::new_spanned(
             ty,
@@ -61,8 +74,10 @@ fn spelling(ty: &Type) -> Result<&'static str> {
         "Date" => "Date",
         "ColorScheme" => "ColorScheme",
         "StyledText" => "styled-text",
+        name if name.starts_with(|c: char| c.is_ascii_uppercase()) => return Ok(name.to_owned()),
         _ => return Err(Error::new_spanned(ty, "unsupported XRack item value type")),
-    })
+    }
+    .to_owned())
 }
 
 fn property_type(ty: &Type) -> Result<(&Type, bool)> {
@@ -114,16 +129,29 @@ fn interface(input: DeriveInput) -> Result<Interface> {
     let package = std::env::var("CARGO_PKG_NAME").unwrap_or_else(|_| "local".to_string());
     let mut key = format!("{package}.{name}");
     let mut accessible_name = None;
+    let mut slots = Vec::new();
     for attr in input.attrs.iter().filter(|a| a.path().is_ident("xrack")) {
         attr.parse_nested_meta(|meta| {
             if meta.path.is_ident("implementation") {
                 key = meta.value()?.parse::<LitStr>()?.value();
                 Ok(())
+            } else if meta.path.is_ident("slots") {
+                let names = meta.value()?.parse::<LitStr>()?;
+                for name in names.value().split(',').map(str::trim) {
+                    if !name.starts_with(|c: char| c.is_ascii_lowercase())
+                        || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+                        || slots.iter().any(|s| s == name)
+                    {
+                        return Err(meta.error("expected unique comma-separated slot names"));
+                    }
+                    slots.push(name.to_owned());
+                }
+                Ok(())
             } else if meta.path.is_ident("accessible_name") {
                 accessible_name = Some(meta.value()?.parse::<LitStr>()?.value());
                 Ok(())
             } else {
-                Err(meta.error("expected implementation or accessible_name"))
+                Err(meta.error("expected implementation, slots or accessible_name"))
             }
         })?;
     }
@@ -135,6 +163,7 @@ fn interface(input: DeriveInput) -> Result<Interface> {
         return Err(Error::new(name.span(), "invalid XRack implementation name"));
     }
     let mut result = Interface {
+        slots,
         private_fields: Vec::new(),
         accessible: accessible_name.clone(),
         source: format!(
@@ -248,12 +277,23 @@ fn interface(input: DeriveInput) -> Result<Interface> {
             });
         }
     }
+    for slot in &result.slots {
+        let outlet = if slot == "content" {
+            "@children".to_owned()
+        } else {
+            format!("@slot({slot})")
+        };
+        result.source.push_str(&format!(
+            "    Rectangle {{ content-slot: \"{slot}\"; {outlet}; }}\n"
+        ));
+    }
     result.source.push_str("}\n");
     Ok(result)
 }
 
 pub(super) fn derive(input: TokenStream) -> Result<TokenStream> {
     let Interface {
+        slots,
         private_fields,
         accessible,
         name,
@@ -383,6 +423,7 @@ pub(super) fn derive(input: TokenStream) -> Result<TokenStream> {
         impl ::xrack::XRackItem for #name {
             const IMPLEMENTATION: &'static str = #key;
             const DESCRIPTOR: ::xrack::ItemDescriptor = ::xrack::ItemDescriptor {
+                slots: &[#(#slots),*],
                 name: stringify!(#name), implementation: #key, accessible_name: #accessible,
                 properties: &[#(#properties),*], signals: &[#(#events),*],
             };
@@ -404,7 +445,7 @@ pub(super) fn derive(input: TokenStream) -> Result<TokenStream> {
     .into())
 }
 
-fn is_item(attr: &Attribute) -> bool {
+fn derives(attr: &Attribute, name: &str) -> bool {
     attr.path().is_ident("derive")
         && attr
             .parse_args_with(
@@ -413,7 +454,7 @@ fn is_item(attr: &Attribute) -> bool {
             .is_ok_and(|items| {
                 items
                     .iter()
-                    .any(|path| path.segments.last().is_some_and(|s| s.ident == "XRackItem"))
+                    .any(|path| path.segments.last().is_some_and(|s| s.ident == name))
             })
 }
 
@@ -426,9 +467,36 @@ pub(super) fn source(input: TokenStream) -> Result<TokenStream> {
     let parsed = syn::parse_file(&contents).map_err(|e| Error::new(path.span(), e))?;
     let mut declaration = String::new();
     let mut names = std::collections::BTreeSet::new();
+    for item in &parsed.items {
+        let (attrs, vis, enumeration) = match item {
+            syn::Item::Struct(s) => (&s.attrs, &s.vis, false),
+            syn::Item::Enum(s) => (&s.attrs, &s.vis, true),
+            _ => continue,
+        };
+        let marker = if enumeration {
+            "XRackEnum"
+        } else {
+            "XRackValue"
+        };
+        if !attrs.iter().any(|a| derives(a, marker)) {
+            continue;
+        }
+        if !matches!(vis, syn::Visibility::Public(_))
+            || attrs
+                .iter()
+                .any(|a| a.path().is_ident("cfg") || a.path().is_ident("cfg_attr"))
+        {
+            return Err(Error::new(
+                path.span(),
+                "exported value types must be unconditional public declarations",
+            ));
+        }
+        let (source, _) = super::value::interface(syn::parse2(quote!(#item))?, enumeration)?;
+        declaration.push_str(&source);
+    }
     for item in parsed.items {
         if let syn::Item::Struct(item) = item
-            && item.attrs.iter().any(is_item)
+            && item.attrs.iter().any(|a| derives(a, "XRackItem"))
         {
             if !matches!(item.vis, syn::Visibility::Public(_)) {
                 return Err(Error::new(
@@ -454,7 +522,7 @@ pub(super) fn source(input: TokenStream) -> Result<TokenStream> {
             declaration.push_str(&spec.source);
         }
     }
-    if declaration.is_empty() {
+    if names.is_empty() {
         return Err(Error::new(
             path.span(),
             "no public #[derive(XRackItem)] struct in this file",

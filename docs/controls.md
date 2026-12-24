@@ -110,6 +110,19 @@ Rectangle {
 
 Run `bazel run //examples/layout:layout -- --anchors`, resize the window to observe sidebar, content area and center button.
 
+## Shared control template
+
+Import `ControlTemplate` from `"xrack/ui/control_template.xr"` to layer a background slot, inset children and an overlay. A Rust control can declare its own [named slots](custom-items.md#typed-records-and-slots) and arrange the child containers using `content-slot`.
+
+```xr
+ControlTemplate {
+    width: 240px; height: 80px; inset: 12px;
+    slot background { Rectangle { anchor-fill: parent; background: #152438; } }
+    Text { text: "Connected"; color: #ffffff; }
+    slot overlay { Rectangle { width: 4px; height: 100%; background: #48cabe; } }
+}
+```
+
 ## Customize control parts
 
 Use a control part to replace a single piece of a control. A part must be a

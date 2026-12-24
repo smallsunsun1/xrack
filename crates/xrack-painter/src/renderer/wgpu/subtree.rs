@@ -23,6 +23,10 @@ pub struct SubtreeStats {
     pub mesh_uploads: u64,
     /// Bytes uploaded for indexed vertices and indices, excluding placements.
     pub mesh_bytes: u64,
+    /// Partial writes to retained mesh buffers, excluding initial allocation.
+    pub mesh_patch_bytes: u64,
+    /// Number of coalesced mesh updates encoded.
+    pub mesh_writes: u64,
     /// Previously recorded trees submitted without repainting their children.
     pub replayed_roots: u64,
     /// Source commands merged into those indexed draws.
@@ -93,7 +97,7 @@ impl std::ops::Deref for Entry {
 // Keep the device-space position from the reference placement. The matrix
 // maps this reference space into today's viewport. The final two floats
 // describe the pixel fringe; it rotates with the surface but doesn't zoom.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 #[repr(C)]
 struct Local {
     vertex: Vertex,
@@ -110,6 +114,7 @@ struct Slot {
 
 #[derive(Clone, Debug)]
 pub(super) struct Binding {
+    pub shader: Option<super::IndexedShader>,
     pub buffer: wgpu::Buffer,
     pub index_base: u64,
     pub instance: u64,
@@ -125,6 +130,7 @@ pub(super) struct Plan {
     pub stream: Vec<Vertex>,
     pub bindings: Vec<Option<Binding>>,
     patches: Vec<Patch>,
+    mesh_patches: Vec<MeshPatch>,
 }
 
 fn supported(cmd: &Command) -> bool {
@@ -357,7 +363,7 @@ impl Entry {
                     contents: &data,
                     usage: wgpu::BufferUsages::VERTEX
                         | if mesh.glyphs.is_empty() {
-                            wgpu::BufferUsages::INDEX
+                            wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST
                         } else {
                             wgpu::BufferUsages::COPY_DST
                         },
@@ -492,6 +498,7 @@ impl Cache {
                     });
                     cmd.batch = Some(root.clone());
                     plan.bindings[index] = Some(Binding {
+                        shader: None,
                         buffer: buffer.clone(),
                         index_base: (entry.vertices.len() * std::mem::size_of::<Local>()) as u64,
                         first_index: slot.first_index,
@@ -551,9 +558,15 @@ impl Cache {
 /// Immutable, painter-ordered geometry. Queued frames can outlive the UI cache.
 #[doc(hidden)]
 #[derive(Clone, Debug)]
-pub struct FrozenMesh(Arc<Mesh>);
+pub struct FrozenMesh(Arc<Mesh>, Option<super::IndexedShader>);
 
 impl FrozenMesh {
+    pub(super) fn with_shader(&self, shader: Option<super::IndexedShader>) -> Self {
+        Self(self.0.clone(), shader)
+    }
+    pub(super) fn index_count(&self) -> usize {
+        self.0.indices.len()
+    }
     // Reuse the resident subtree layout: local vertices, u32 indices and
     // per-vertex premultiplied colors in a single device buffer.
     pub(super) fn indexed(
@@ -589,7 +602,7 @@ impl FrozenMesh {
             });
             mesh.colors.push(color.premultiplied().to_array());
         }
-        (mesh.vertices.len() == count).then(|| Self(Arc::new(mesh)))
+        (mesh.vertices.len() == count).then(|| Self(Arc::new(mesh), None))
     }
 
     pub(super) fn indexed_key(&self) -> u64 {
@@ -695,7 +708,7 @@ impl crate::Canvas<super::WGPURenderer> {
             return None;
         }
         mesh.colors = colors;
-        Some(FrozenMesh(Arc::new(mesh)))
+        Some(FrozenMesh(Arc::new(mesh), None))
     }
 
     #[doc(hidden)]
@@ -727,6 +740,39 @@ impl Cache {
     ) -> Binding {
         let before = self.stats.geometry_bytes;
         let mesh = &fills.0;
+        // Only a buffer not yet bound by this frame can be patched. Compare
+        // against the last encoded snapshot, not the last frame produced by UI.
+        if indexed
+            && let Some(old) = self.entries.get_mut(&root.key)
+            && old.last != frame
+            && !Arc::ptr_eq(&old.mesh, mesh)
+            && old.glyphs.is_empty()
+            && old.slots.is_empty()
+            && old.vertices.len() == mesh.vertices.len()
+            && old.indices.len() == mesh.indices.len()
+            && old.colors.len() == mesh.colors.len()
+            && let Some(target) = &old.buffer
+        {
+            let mut offset = 0;
+            for (before, after) in [
+                (
+                    rgb::bytemuck::cast_slice::<_, u8>(&old.vertices),
+                    rgb::bytemuck::cast_slice::<_, u8>(&mesh.vertices),
+                ),
+                (
+                    rgb::bytemuck::cast_slice(&old.indices),
+                    rgb::bytemuck::cast_slice(&mesh.indices),
+                ),
+                (
+                    rgb::bytemuck::cast_slice(&old.colors),
+                    rgb::bytemuck::cast_slice(&mesh.colors),
+                ),
+            ] {
+                plan.diff_mesh(target, offset, before, after, &mut self.stats);
+                offset += after.len();
+            }
+            old.mesh = mesh.clone();
+        }
         let mut overlay = None;
         // Compare with the mesh actually seen by the encoder. Intermediate
         // UI snapshots may have been dropped before reaching this worker.
@@ -839,6 +885,7 @@ impl Cache {
         self.stats.transform_bytes += 32;
         Binding {
             buffer,
+            shader: fills.1.clone(),
             index_base,
             first_index: 0,
             instance,
@@ -950,14 +997,17 @@ impl crate::Canvas<super::WGPURenderer> {
                 edge: [0.; 2],
             })
             .collect();
-        let mesh = FrozenMesh(Arc::new(Mesh {
-            base: Transform2D::identity(),
-            glyphs: Vec::new(),
-            vertices,
-            colors: vec![],
-            slots: vec![],
-            indices: vec![],
-        }));
+        let mesh = FrozenMesh(
+            Arc::new(Mesh {
+                base: Transform2D::identity(),
+                glyphs: Vec::new(),
+                vertices,
+                colors: vec![],
+                slots: vec![],
+                indices: vec![],
+            }),
+            None,
+        );
         Some(FrozenQuads {
             mesh,
             params,
@@ -986,6 +1036,36 @@ impl crate::Canvas<super::WGPURenderer> {
 // Empty slots are zero-area strips. Slack lets a label grow without moving
 // the other labels or rewriting their UVs.
 const GLYPH_BYTES: usize = std::mem::size_of::<[Vertex; 2]>();
+
+struct MeshPatch {
+    target: wgpu::Buffer,
+    offset: u64,
+    bytes: Vec<u8>,
+}
+impl Plan {
+    fn diff_mesh(
+        &mut self,
+        target: &wgpu::Buffer,
+        base: usize,
+        old: &[u8],
+        new: &[u8],
+        stats: &mut SubtreeStats,
+    ) {
+        if old == new {
+            return;
+        }
+        let words = old.as_chunks::<4>().0.iter().zip(new.as_chunks::<4>().0);
+        let start = words.clone().take_while(|(a, b)| a == b).count() * 4;
+        let end = new.len() - words.rev().take_while(|(a, b)| a == b).count() * 4;
+        stats.mesh_patch_bytes += (end - start) as u64;
+        stats.mesh_writes += 1;
+        self.mesh_patches.push(MeshPatch {
+            target: target.clone(),
+            offset: (base + start) as u64,
+            bytes: new[start..end].to_vec(),
+        });
+    }
+}
 
 struct Patch {
     target: wgpu::Buffer,
@@ -1030,6 +1110,12 @@ impl Plan {
         belt: &mut wgpu::util::StagingBelt,
         encoder: &mut wgpu::CommandEncoder,
     ) {
+        for patch in &self.mesh_patches {
+            if let Some(size) = wgpu::BufferSize::new(patch.bytes.len() as u64) {
+                belt.write_buffer(encoder, &patch.target, patch.offset, size)
+                    .copy_from_slice(&patch.bytes);
+            }
+        }
         // Use a single mapped allocation for a scatter update. Keep the
         // destination ranges separate so unchanged slots are never uploaded.
         if self.patches.len() > 1 {

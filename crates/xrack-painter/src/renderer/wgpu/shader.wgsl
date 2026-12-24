@@ -124,7 +124,8 @@ struct IndexedOutput {
 }
 
 fn indexedPosition(v: IndexedInput, flip: f32) -> IndexedOutput {
-    let p = v.linear.xy * v.pos.x + v.linear.zw * v.pos.y + v.placement.xy;
+    let local = mesh_vertex(v.pos, v.uv);
+    let p = v.linear.xy * local.x + v.linear.zw * local.y + v.placement.xy;
     let pos = vec4f(2. * p.x / viewSize.x - 1., (1. - 2. * p.y / viewSize.y) * flip, 0., 1.);
     return IndexedOutput(pos, v.uv, v.tint, p);
 }
@@ -136,6 +137,10 @@ fn indexedPosition(v: IndexedInput, flip: f32) -> IndexedOutput {
     return indexedPosition(v, -1.);
 }
 
+// XR_MESH_HOOKS_BEGIN
+fn mesh_vertex(p: vec2f, uv: vec2f) -> vec2f { return p; }
+fn mesh_fragment(uv: vec2f, base: vec4f, data: vec4f) -> vec4f { return base; }
+// XR_MESH_HOOKS_END
 fn indexedColor(v: IndexedOutput) -> vec4f {
     var material = mix(params.inner_col, params.outer_col, clamp(v.uv.x, 0., 1.));
     if i32(params.shader_type) == SHADER_TYPE_FillImage {
@@ -144,7 +149,7 @@ fn indexedColor(v: IndexedOutput) -> vec4f {
         if params.tex_type == 2. { sampleColor = vec4f(sampleColor.r); }
         material = params.inner_col * sampleColor;
     }
-    return v.tint * material * scissorMask(v.pixel, params);
+    return mesh_fragment(v.uv, v.tint * material, params.paint_mat[0]) * scissorMask(v.pixel, params);
 }
 
 @fragment fn fs_indexed(v: IndexedOutput) -> @location(0) vec4f {

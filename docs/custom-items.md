@@ -53,7 +53,7 @@ Only `selected` is part of the public interface. A client can type-check `select
 
 Use `xrack::ui::Property<T>` (also exported as `xrack::ItemProperty<T>`) for reactive fields. It wraps the runtime's lower-level `xrack::Property` storage. `get()` clones a value. For a large buffer, `read(|value| ...)` borrows it during a call, and `shared()` retains the current immutable value across changes. A private value needs `PartialEq` for `set` and can have any owned Rust representation. An unchanged value keeps the same allocation. A public string still crosses the DSL boundary as an owned string.
 
-A linked `set` outside input handling writes to the live mount on the UI thread. Check its boolean result. An unavailable, disabled or detached target cannot receive a changed value. During `event_mut`, repeated writes stage the final value, which is visible to the handler. Accepting commits the value before forwarding signals to the UI. Rejecting drops the staged writes. External Rust signal subscribers still run synchronously.
+A linked `set` outside input handling writes to the live mount on the UI thread. Check its boolean result. Visibility and input permissions gate user events. A live handle still accepts host writes while its item is clipped or disabled. A detached target rejects changes. During `event_mut`, repeated writes stage the final value, which is visible to the handler. Accepting commits the value before forwarding signals to the UI. Rejecting drops the staged writes. External Rust signal subscribers still run synchronously.
 
 Implement `CustomItem::update_paint_node(&self, cx, node)` for drawing. The renderer provides local bounds, scale, enabled state and a retained command list. It can skip the callback when all inputs match. The [graph](../examples/rust-native/examples/trace.rs) checks size and sample identity, then calls `node.set_color` to keep prepared paths when only the color changed. A new data set rebuilds its indexed area, polyline and circles. The [word meter](../examples/document-editor/word-meter/src/lib.rs) uses the same hook from an imported component. For a GPU pass with custom shaders see [CustomRender](controls.md#customrender).
 
@@ -89,17 +89,73 @@ fn add_panel(node: &mut PaintNode) -> Result<usize, PaintGeometryError> {
 }
 ```
 
-Validate geometry once, ideally when data changes. `PaintGeometry::new` rejects empty or incomplete triangle lists, out-of-range indices, non-finite coordinates and packed geometry larger than 128 MiB. Indices are `u32` and both winding orders work. Cloning a geometry shares immutable storage. The painter can bind it at several placements, including different controls in one frame. Use `PaintVertex::with_color` for per-vertex straight RGBA. The shader interpolates premultiplied vertex colors and multiplies them by the material.
+Validate geometry when it is created and use the checked range operations for later updates. `PaintGeometry::new` rejects empty or incomplete triangle lists, out-of-range indices, non-finite coordinates and packed geometry larger than 128 MiB. Indices are `u32` and both winding orders work. Cloning a geometry shares immutable storage. The painter can bind it at several placements, including different controls in one frame. Use `PaintVertex::with_color` for per-vertex straight RGBA. The shader interpolates premultiplied vertex colors and multiplies them by the material.
 
 | Material | Result |
 | --- | --- |
 | `Solid(tint)` or a `Color` | Multiply by the tint. White preserves vertex colors. |
 | `Gradient { start, end }` | Interpolate the endpoint colors using U clamped to 0–1. Use the vertex's normalized Y for a vertical gradient. |
 | `Image { image, tint }` | Sample the first frame of an `ImageAsset` with normalized UVs clamped to the image and multiply by the tint. |
+| `Shader { name, uniforms, image }` | Run registered WGSL with four float parameters and one optional texture. |
 
-Keep the slot returned by `node.mesh`. On the next `update_paint_node`, `node.set_material(slot, material)` preserves the vertex and index buffers. `node.set_geometry(slot, geometry)` keeps the material and replaces the full geometry for that slot. Both return `false` for a missing or non-mesh slot. Calling `clear` invalidates all slot numbers. Use `set_color` to update a solid color or image tint. For gradient endpoints, use `set_material`. Mesh edges follow triangle rasterization. For smooth contours use an alpha fringe in the vertices or a separate stroke.
+Keep the slot returned by `node.mesh`. On the next `update_paint_node`, `node.set_material(slot, material)` preserves the vertex and index buffers. `node.set_geometry(slot, geometry)` keeps the material. A fresh geometry replaces the whole mesh. Editing a clone with `update_vertices(first, slice)` or `update_indices(first, slice)` preserves its buffer family. The renderer compares the incoming snapshot with the resident one and coalesces changes per stream. This saves GPU bandwidth and still involves CPU comparison and packing. `set_counts(vertices, indices)` changes the active prefix without reallocating. Index counts must be multiples of three, and all active indices must reference active vertices. Both return `false` for a missing or non-mesh slot. Calling `clear` invalidates all slot numbers. Use `set_color` to update a solid color or image tint. For gradient endpoints, use `set_material`. Mesh edges follow triangle rasterization. For smooth contours use an alpha fringe in the vertices or a separate stroke.
 
 Geometry reuses the renderer's bounded subtree cache. An eviction, device change or mesh larger than the cache budget can cause another upload. `Renderer::paint_node_stats().mesh_builds` counts CPU packing. `Renderer::subtree_geometry_stats()` reports `mesh_draws`, `mesh_uploads` and `mesh_bytes` per renderer. These byte counts exclude per-draw transforms, uniforms and texture transfers. For an application-defined shader or GPU pass use [CustomRender](controls.md#customrender).
+
+### Mesh programs
+
+Register functions on the UI thread and keep the returned guard. The renderer validates the WGSL and caches a pipeline by program and draw state. The optional `mesh_vertex` function takes local position and UV and returns a new local position. Keep positions within the original mesh bounds. `mesh_fragment` receives UV, premultiplied base color (including image, tint and opacity) and four parameter values. Return premultiplied RGBA. The painter applies its clip after shading. These functions cannot declare new resource bindings.
+
+```rust
+use xrack::XRackMaterial;
+#[derive(XRackMaterial)]
+#[material("chart.fade")]
+struct Fade {
+    #[uniform]
+    strength: f32,
+}
+
+let _program = xrack::renderer::register_mesh_material("chart.fade", r#"
+    fn mesh_fragment(uv: vec2f, base: vec4f, data: vec4f) -> vec4f {
+        return base * mix(1.0, uv.y, data.x);
+    }
+"#)?;
+node.set_material(slot, Fade { strength: 0.6 });
+```
+
+Uniform fields are `f32` values in declaration order. Missing lanes are zero. One `#[texture]` field may hold an `ImageAsset` or `Option<ImageAsset>`. See the [GPU regression tests](../tests/gpu_paint_mesh.rs).
+
+### Preparation, IME and accessibility
+
+`polish_mut` prepares instance-local resources before a measurement or paint. Identical data, revision and captured inputs share preparation for that mount. Use `changed_mut` for placement and mount notifications. `release_resources` runs when the observed mount leaves the scene. Drop UI-side references there and let the renderer retire device resources.
+
+For editable controls, implement `text_input` and return a `TextClient` with committed text, UTF-8 selection endpoints, a local caret rectangle, multiline status, edit permissions and composition status. Handle `CustomItemEvent::Text` for marked text, commit, cancellation, range replacement and selection. Keep IME preedit separate from the committed document and signal a caret move only after updating the document. Window hosts translate the local caret rectangle to window coordinates. AccessKit uses the selection and accessible text to expose the editor. See the [CodeEditor control](../examples/code-editor/provider/src/lib.rs).
+
+### Typed records and slots
+
+```rust
+#[derive(Clone, PartialEq, XRackEnum)]
+pub enum Tone { Dark, Light }
+
+#[derive(Clone, PartialEq, XRackValue)]
+pub struct EditorStyle {
+    pub tone: Tone,
+    pub accent: Color,
+}
+
+#[derive(XRackItem)]
+#[xrack(slots = "header,content,overlay")]
+pub struct Panel {
+    #[property(in_out)]
+    style: Property<EditorStyle>,
+    #[signal]
+    style_changed: Signal<EditorStyle>,
+}
+```
+
+Declare the exported types at the top level of the file consumed by `item_source!`. The server and compiler see ordinary `export struct` and `export enum` declarations. The Rust and interpreter adapters use the original declaration name even when an imported type has a different internal symbol. Public names use hyphens where Rust uses underscores. Keep caches, native handles and implementation-only models private.
+
+Each named slot supplies one container with `content-slot` set to its name. The `content` slot uses ordinary unnamed children. In `arrange`, use `cx.slot_indices("header")` to position matching children by index. Pure Rust children can set `.content_slot("header")`. The [control template](../crates/xrack/ui/control_template.xr) also works in declarative components.
 
 ## Declare the public interface for DSL clients
 
@@ -130,7 +186,7 @@ The derive implements `XRackItem`. Add a constructor and implement [`CustomItem`
 | `#[property(in_out)] text: String` | `in-out property <string> text` | Accepted events write the changed value back. |
 | `#[signal] cursor_changed: Signal<(i32, i32)>` | `signal cursor-changed(arg0: int, arg1: int)` | Each tuple element becomes one argument. |
 
-Public fields and their reactive equivalents support `String`, `bool`, `i32`, `i64`, `f64`, `Length`, `Color`, `Point2D`, `Point3D`, `Date`, `Time`, `ColorScheme` and `StyledText`. Both integer widths map to `int`. Decoding a value outside the `i32` range fails without truncation. Signals support `Signal<()>`, `Signal<T>` and tuples of supported values. Generic controls, models and user-defined records are outside this interface.
+Public fields and their reactive equivalents support `String`, `bool`, `i32`, `i64`, `f64`, `Length`, `Color`, `Point2D`, `Point3D`, `Date`, `Time`, `ColorScheme` and `StyledText`. Both integer widths map to `int`. Decoding a value outside the `i32` range fails without truncation. Signals support `Signal<()>`, `Signal<T>` and tuples of supported values. Use `XRackValue` for named records and `XRackEnum` for enums with unit variants. List ports support `VecModel<i64>`, `VecModel<String>`, `VecModel<Date>` and models of derived records. Publish a replacement model for write-back. The control boundary transfers row snapshots, so a mutation to the private copy does not write through to the owner. Generic control declarations and enum payloads are outside this derive interface.
 
 ## Optionally export a file from the provider
 
@@ -177,6 +233,12 @@ export component Host inherits Window {
 ```
 
 A factory creates one native instance per mounted control. XRack loads inputs from the prepared scene before calling the control. In `event_mut`, change `self.text` and call `self.cursor_changed.emit(&(line, column))`. On `EventResult::Accept` XRack releases the mutable borrow, applies changes to in-out fields and then notifies the UI in emission order. On rejection it discards the queued UI changes. This forwarding applies during event handling only. It does not roll back unannotated Rust state or private Rust signal subscribers.
+
+## Discover a package and register its implementation
+
+The [CodeEditor package](../examples/code-editor/README.md) exports with `xrack_build::export_package`. Its provider defines `pub fn register() -> Result<CustomItemRegistration, String>`. After `xrack_build::compile` the application calls `let _packages = xrack::register_packages!()?;` once before rendering. Keep the guards alive. Direct dependencies can be renamed in the app's manifest. Providers using `export_items` retain manual registration.
+
+For a path dependency, put a checked interface in `ui/<package-name>.xr` inside the provider. The compiler and LSP can discover this file from the application's `Cargo.toml` without running a build script. The built interface takes precedence when compiling through Cargo. Use an explicit import map for Bazel, other package sources and projects with nonstandard layouts. In a trusted VS Code workspace, **XRack: Run Native Cargo Preview** launches the nearest saved application's Cargo host with its real Rust registrations. The normal standalone preview cannot instantiate arbitrary application code.
 
 ## Editors, Bazel and standalone interpreters
 

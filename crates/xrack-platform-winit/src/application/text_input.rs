@@ -138,6 +138,19 @@ impl<C: Component> Application<C> {
         let Some(node) = self.frame.scene().at_path(&target.path) else {
             return;
         };
+        if node.text_client().is_some() {
+            if edit.kind == 1 {
+                edit.align_preedit();
+                node.apply_text_snapshot(&edit.value, edit.anchor);
+                node.send_text_event(xrack_runtime::TextClientEvent::Preedit {
+                    text: &edit.preedit,
+                    cursor: Some((edit.selection.start, edit.selection.end)),
+                });
+            } else {
+                node.apply_text_snapshot(&edit.value, edit.selection);
+            }
+            return;
+        }
         if node.kind == ItemKind::DoubleSpinBox
             || node.input_type() == xrack_runtime::InputType::Decimal
         {
@@ -233,6 +246,17 @@ impl<C: Component> Application<C> {
             } => {
                 self.pending_clipboard = None;
                 if let Some(node) = self.frame.scene().at_path(&target.path) {
+                    if node.text_client().is_some() {
+                        if let Some(text) = value.get(marked.clone()) {
+                            let at = |i: usize| i.clamp(marked.start, marked.end) - marked.start;
+                            node.send_text_event(xrack_runtime::TextClientEvent::Preedit {
+                                text,
+                                cursor: Some((at(selection.start), at(selection.end))),
+                            });
+                        }
+                        self.update_editor();
+                        return;
+                    }
                     let committed = self.input.editor_value(node).into_owned();
                     if let Some(editor) = &mut self.input.editor {
                         editor.set_native_preedit(&committed, &value, marked, selection);
@@ -266,6 +290,11 @@ impl<C: Component> Application<C> {
         let Some(node) = self.frame.scene().at_path(&target.path) else {
             return;
         };
+        if node.text_client().is_some() {
+            node.apply_text_snapshot(&value, selection);
+            self.update_editor();
+            return;
+        }
         if node.kind == ItemKind::DoubleSpinBox
             || node.input_type() == xrack_runtime::InputType::Decimal
         {
