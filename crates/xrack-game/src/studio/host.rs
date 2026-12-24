@@ -37,6 +37,8 @@ pub fn child_io() -> io::Result<(Reader, Writer, Option<File>)> {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModuleInfo {
+    #[serde(default)]
+    pub standard_tools: bool,
     pub game: String,
     #[serde(default)]
     pub step_nanos: u64,
@@ -57,6 +59,7 @@ impl ModuleInfo {
         let reg = game.modules().registry();
         Self {
             game: game.id().to_owned(),
+            standard_tools: game.has_standard_components(),
             assets: Default::default(),
             step_nanos: game.fixed_step().as_nanos() as u64,
             modules: game.modules().requirements().to_vec(),
@@ -106,6 +109,7 @@ pub struct Host<'a> {
     game: &'a Game,
     live: RunningGame,
     objects: Server,
+    network: Option<super::net::Peer>,
     session: Session,
 }
 type Answer = io::Result<(Reply, Vec<u8>)>;
@@ -131,6 +135,7 @@ impl<'a> Host<'a> {
             }
         }
         let mut host = Self {
+            network: None,
             game,
             session,
             live,
@@ -213,7 +218,34 @@ impl<'a> Host<'a> {
             return Err(invalid("Unexpected request body"));
         }
         let current = self.objects.world();
+        let next_tick = self.live.app.time().tick.checked_add(1);
         let reply = match req {
+            Request::JoinLab { port, seat }
+                if self.session.input && self.network.is_none() && next_tick == Some(1) =>
+            {
+                let peer = super::net::Peer::connect(port, seat)?;
+                let port = peer.port()?;
+                self.network = Some(peer);
+                Reply::LabPort { port }
+            }
+            Request::SendLab { tick, events } if Some(tick) == next_tick => {
+                self.network
+                    .as_ref()
+                    .ok_or_else(|| invalid("Join the network lab first"))?
+                    .send(tick, events)?;
+                Reply::LabInput {
+                    tick,
+                    available: true,
+                }
+            }
+            Request::ReceiveLab { tick } if Some(tick) == next_tick => {
+                let available = self
+                    .network
+                    .as_mut()
+                    .ok_or_else(|| invalid("Join the network lab first"))?
+                    .receive(tick)?;
+                Reply::LabInput { tick, available }
+            }
             Request::Step {
                 seq,
                 slot,
@@ -227,6 +259,19 @@ impl<'a> Host<'a> {
                     || (!self.session.native_frames && raster != FrameSize::default())
                 {
                     return Err(invalid("Unsupported frame parameters"));
+                }
+                if let Some(peer) = &mut self.network {
+                    if steps != 1 || !events.is_empty() {
+                        return Err(invalid("Network steps require one committed UDP frame"));
+                    }
+                    let inputs = peer
+                        .pending
+                        .take()
+                        .ok_or_else(|| invalid("Missing room input"))?;
+                    for input in inputs {
+                        self.live.app.world.send(input.event.clone());
+                        self.live.app.world.send(input);
+                    }
                 }
                 for e in events {
                     self.live.app.world.send(e);
@@ -282,6 +327,21 @@ impl<'a> Host<'a> {
                     return Err(invalid("Too many selected objects"));
                 }
                 match &action {
+                    Action::EditLayer { .. } | Action::EditDetector { .. }
+                        if self.game.has_standard_components() =>
+                    {
+                        let [id] = ids.as_slice() else {
+                            return Err(invalid("Select one object"));
+                        };
+                        let mut map = self.live.map.clone();
+                        super::author::edit_tool(
+                            &mut map,
+                            *id,
+                            &action,
+                            self.game.modules().registry(),
+                        )?;
+                        return self.replace(map, Some(ids));
+                    }
                     Action::ResolveOverride {
                         member,
                         index,
@@ -453,6 +513,16 @@ impl<'a> Host<'a> {
                     point,
                 }
             }
+            Request::Scrub { world, tick }
+                if world == current
+                    && self.network.is_none()
+                    && self.session.edit
+                    && tick <= 1200 =>
+            {
+                let preview = self.game.headless(self.live.map.clone(), u64::from(tick))?;
+                *self = Self::mount(self.game, self.session, preview)?;
+                Reply::Opened { view: self.view() }
+            }
             Request::Restart => {
                 *self = Self::mount(
                     self.game,
@@ -560,12 +630,19 @@ where
     } else {
         None
     };
-    let frames = frames.filter(|_| offer.capabilities.iter().any(|v| v == super::METAL));
-    let (metal, mut render) = init(
+    let external = cfg!(any(target_os = "linux", windows))
+        && allow_staging
+        && offer.capabilities.iter().any(|v| v == super::VULKAN);
+    let frames =
+        frames.filter(|_| external || offer.capabilities.iter().any(|v| v == super::METAL));
+    let (shared, mut render) = init(
         frames,
         offer.capabilities.iter().any(|v| v == super::NATIVE_FRAMES),
     )?;
-    let mut host = Hello::new(game.id(), build, metal);
+    let mut host = Hello::new(game.id(), build, shared && !external);
+    if shared && external {
+        host.capabilities.push(super::VULKAN.into());
+    }
     host.capabilities
         .retain(|c| !matches!(c.as_str(), super::PAIR | super::WORKBENCH | super::PRESENT));
     host.capabilities.push(super::HANDOFF.into());
@@ -628,10 +705,11 @@ where
             && !offer
                 .requires
                 .iter()
-                .any(|s| s == super::METAL || s == super::STAGED)
+                .any(|s| s == super::METAL || s == super::STAGED || s == super::VULKAN)
         {
             state.session.metal = false;
             state.session.staged = false;
+            state.session.vulkan = false;
             super::write(&mut writer, &Reply::Opened { view: state.view() }, &[])?;
             continue;
         }

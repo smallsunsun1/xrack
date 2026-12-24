@@ -17,11 +17,35 @@ component LibraryRow inherits Rectangle {
     select-item := TouchArea {width:100%;height:100%;accessible-name <- root.data.label;clicked=>{root.pick.emit(root.data.key);}}
 }
 
+export struct GraphLink { key: int, label: string, detail: string, clickable: bool }
+component Relation inherits Rectangle {
+    in property <GraphLink> endpoint;
+    in property <bool> upstream;
+    signal follow(key:int);
+    width:310px;height:70px;background:#00000000;
+    Rectangle {x <- root.upstream ? 252px : 0px;y:34px;width:58px;height:2px;background:#446b81;}
+    Rectangle {x <- root.upstream ? 0px : 58px;width:252px;y:5px;height:60px;
+        background <- point.hovered && root.endpoint.clickable ? #264562 : #1d3146;
+        border-radius:7px;border-width:1px;border-color:#35526b;
+        Text {x:13px;y:9px;width:221px;font-size:15px;font-weight:620;max-lines:1;overflow:elide;color:#ebf4ff;text <- root.endpoint.label;}
+        Text {x:13px;y:33px;width:222px;font-size:12px;max-lines:1;overflow:elide;color:#9cbdd5;text <- root.endpoint.detail;}
+        point := HoverHandler {width:100%;height:100%;}
+        follow-link := TouchArea {width:100%;height:100%;enabled <- root.endpoint.clickable;accessible-name <- root.endpoint.label;clicked=>{root.follow.emit(root.endpoint.key);}}
+    }
+    Rectangle {x <- root.upstream ? 247px : 53px;y:30px;width:10px;height:10px;border-radius:5px;background:#74d9bb;}
+}
 export component ProjectHub inherits Window {
     width:1120px;height:694px;background:#0f1824;title <- @tr("projects-window");
     in property <string> location;
     in property <string> package-name;
     in property <string> review;
+    in property <bool> graph;
+    in property <[GraphLink]> upstream;
+    in property <[GraphLink]> downstream;
+    in property <int> graph-page;
+    in property <int> graph-pages;
+    in property <int> upstream-count;
+    in property <int> downstream-count;
     in property <bool> busy;
     in property <bool> failed;
     in property <bool> trusted;
@@ -46,7 +70,7 @@ export component ProjectHub inherits Window {
     function action(verb:string,value:string){if !root.busy {root.request.emit(verb,value);}}
     choose-project := FileDialog {mode:select-folder;title <- @tr("open-project");accepted(paths)=>{root.action("browse",self.selected-file);}}
     create-project := FileDialog {mode:select-folder;title <- @tr("projects-parent");accepted(paths)=>{root.action("create",self.selected-file);}}
-    choose-asset := FileDialog {mode:open-file;title <- @tr("import");accepted(paths)=>{root.dropped.emit(paths);}}
+    choose-asset := FileDialog {mode:open-file;title <- @tr("import-2");accepted(paths)=>{root.dropped.emit(paths);}}
     Rectangle {width:100%;height:82px;background:#141f2d;
         Rectangle {x:23px;y:22px;width:4px;height:38px;border-radius:2px;background:#60d4b8;}
         Text {x:42px;y:16px;font-size:22px;font-weight:680;color:#edf3fc;text <- @tr("projects-window");}
@@ -65,6 +89,8 @@ export component ProjectHub inherits Window {
         project-name := LineEdit {x:14px;y:203px;width:216px;height:34px;enabled <- !root.busy;
             accessible-name <- @tr("new-project");text <-> root.name;}
         hub-create := Tool {x:14px;y:250px;width:216px;title <- @tr("projects-create");available <- !root.busy && root.name!="";run=>{create-project.open();}}
+        show-graph := Tool {visible <- root.trusted;x:14px;y <- root.h - 235px;width:216px;title <- @tr("asset-graph");
+            available <- root.ready && root.selected>0;run=>{root.action("graph","");}}
         Text {x:16px;y:303px;width:208px;height:92px;font-size:13px;color:#92aac4;wrap:word-wrap;text <- @tr("projects-create-help");}
     }
     Rectangle {visible <- !root.trusted;x:280px;y:100px;width <- root.w - 298px;height <- root.h - 178px;background:#162334;border-radius:9px;
@@ -100,10 +126,44 @@ export component ProjectHub inherits Window {
             Rectangle {width:100%;height:100%;border-radius:6px;background:#193d43;
                 Text {width:100%;y:21px;horizontal-alignment:center;color:#78e4cd;font-size:13px;text <- @tr("projects-drop");}}
         }
-        hub-import := Tool {visible <- root.assets;x:16px;y <- root.h - 232px;width:116px;available <- root.ready;title <- @tr("import");run=>{choose-asset.open();}}
+        hub-import := Tool {visible <- root.assets;x:16px;y <- root.h - 232px;width:116px;available <- root.ready;title <- @tr("import-2");run=>{choose-asset.open();}}
         hub-scan := Tool {visible <- root.assets;x:141px;y <- root.h - 232px;width <- root.w - 932px;available <- root.ready;title <- @tr("projects-scan");run=>{root.action("scan","");}}
     }
     Text {x:24px;y <- root.h - 55px;width <- root.w - 48px;wrap:word-wrap;height:44px;max-lines:2;overflow:elide;font-size:13px;
         color <- root.failed ? #ffb39c : #a8bed6;text <- root.busy ? @tr("cargo-working") : root.notice!="" ? root.notice : root.trusted ? @tr("projects-hint") : @tr("cargo-untrusted");}
+    Rectangle {visible <- root.graph && root.trusted;width:100%;height:100%;background:#080e19e8;
+        graph-shield := TouchArea {width:100%;height:100%;clicked=>{}}
+        Rectangle {x <- (root.content-width - 964px)/2;y <- (root.content-height - 620px)/2;width:964px;height:620px;
+            background:#121f30;border-radius:12px;border-color:#32465c;border-width:1px;
+            Text {x:30px;y:23px;font-size:22px;font-weight:660;color:#ecf4ff;text <- @tr("asset-graph");}
+            Text {x:30px;y:57px;width:810px;max-lines:1;overflow:elide;color:#9bb4ce;font-size:13px;text <- root.path;}
+            graph-close := Tool {x:835px;y:24px;width:100px;title <- @tr("close");run=>{root.action("graph-close","");}}
+            Text {x:30px;y:98px;font-size:14px;font-weight:600;color:#aac3dd;
+                text <- root.assets ? @tr("graph-users",n:root.upstream-count) : @tr("graph-actors",n:root.upstream-count);}
+            Text {x:682px;y:98px;font-size:14px;font-weight:600;color:#aac3dd;
+                text <- root.assets ? @tr("graph-files",n:root.downstream-count) : @tr("graph-assets",n:root.downstream-count);}
+            Rectangle {visible <- Model.count(root.upstream)>0;x:340px;y <- 334px - (Model.count(root.upstream) - 1)*35px;
+                width:2px;height <- Math.max(2px,(Model.count(root.upstream) - 1)*70px);background:#446b81;}
+            Rectangle {visible <- Model.count(root.downstream)>0;x:622px;y <- 334px - (Model.count(root.downstream) - 1)*35px;
+                width:2px;height <- Math.max(2px,(Model.count(root.downstream) - 1)*70px);background:#446b81;}
+            Rectangle {visible <- Model.count(root.upstream)>0;x:340px;y:334px;width:28px;height:2px;background:#446b81;}
+            Rectangle {visible <- Model.count(root.downstream)>0;x:596px;y:334px;width:28px;height:2px;background:#446b81;}
+            for link[index] in root.upstream : Relation {
+                x:30px;y <- 300px + (index*2 - Model.count(root.upstream) + 1)*35px;
+                upstream:true;endpoint <- link;follow(key)=>{root.action("graph-follow",""+key);}
+            }
+            for link[index] in root.downstream : Relation {
+                x:624px;y <- 300px + (index*2 - Model.count(root.downstream) + 1)*35px;
+                endpoint <- link;follow(key)=>{root.action("graph-follow",""+key);}
+            }
+            Rectangle {x:368px;y:282px;width:228px;height:106px;background:#163a42;border-radius:9px;border-color:#4b998f;border-width:1px;
+                Text {x:15px;y:16px;font-size:12px;color:#7ee2c7;text <- root.assets ? @tr("projects-assets") : @tr("scene");}
+                Text {x:15px;y:43px;width:198px;height:53px;wrap:word-wrap;max-lines:2;overflow:elide;color:#f0fffa;font-weight:680;font-size:18px;text <- root.heading;}}
+            Text {x:30px;y:568px;width:550px;max-lines:1;overflow:elide;color:#9cb3c9;font-size:13px;text <- @tr("graph-hint");}
+            graph-prev := Tool {x:646px;y:558px;width:108px;available <- root.graph-page>0;title <- @tr("previous");run=>{root.action("graph-prev","");}}
+            Text {x:754px;y:568px;width:76px;color:#afc7df;horizontal-alignment:center;text <- (root.graph-page+1)+" / "+root.graph-pages;}
+            graph-next := Tool {x:830px;y:558px;width:104px;available <- root.graph-page+1<root.graph-pages;title <- @tr("next");run=>{root.action("graph-next","");}}
+        }
+    }
     poll-jobs := Timer {interval:120;running <- root.busy;repeat:true;triggered=>{root.poll();}}
 }

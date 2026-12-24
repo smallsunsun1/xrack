@@ -471,7 +471,11 @@ impl Action {
                 let build = project.resolve()?;
                 let exe = lab
                     .needs_local()
-                    .then(|| build.compile(true, false, None))
+                    .then(|| {
+                        lab.local_player
+                            .clone()
+                            .map_or_else(|| build.compile(true, false, None), Ok)
+                    })
                     .transpose()?;
                 lab.run(&build.content, exe.as_deref())?;
             }
@@ -542,7 +546,7 @@ pub(super) fn open_path(
         offline: false,
     };
     if !trust && check.is_none() {
-        return desk::open(project, None, None);
+        return hub::Hub::review(path);
     }
     if let Some(steps) = check {
         let build = project.resolve()?;

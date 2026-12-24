@@ -418,6 +418,8 @@ A component instance in a virtual list or grid can link an input to a string ite
 
 Register the kind and its stable dialect ID in `crates/xrack-syntax/src/builtins.rs`. Every public kind must reference a declaration. For example, `PageIndicator = 65 => PAGE_INDICATOR` uses the declaration in `crates/xrack-syntax/src/item_schema/controls.rs`.
 
+For a project-specific control, see [Rust control packages](custom-items.md) and [the example build](../examples/document-editor/BUILD.bazel). The compiler and LSP consume ordinary imported declarations. Use `xrackc --emit item-api` to generate the Rust adapter for a hand-authored `CustomItem` component.
+
 Every `builtin_item!` begins with `DECLARATION => Behavior`. Choose a [behavior](../crates/xrack-syntax/src/item_schema/behavior.rs) for the control’s storage, input and dispatch rules. The first list composes shared property groups. The second selects capabilities such as `Focusable`, `Clickable` and `TextEditing`. The remaining blocks declare the item's own properties, events and optional methods. See `COMBO_BOX` in `item_schema/input.rs` and `STACK_VIEW` in `item_schema/layouts.rs` for model-dependent state and navigation commands.
 
 | Declaration | Meaning |

@@ -1561,6 +1561,13 @@ pub(crate) fn draw_area(
     let selected_color = node.color("selected-text-color").map(color);
     let highlight = color(theme.text_selection(node));
     canvas.intersect_scissor(area.x, area.y, area.width, area.height);
+    let styled = crate::text::editor::content(node, &display.content)
+        .filter(|_| !display.placeholder)
+        .map(|styles| crate::text::editor::StyledEditor {
+            system: text_system,
+            node,
+            styles,
+        });
     for index in layout.visible_lines(scroll) {
         let x = origin + layout.line_offset(index);
         let line = &layout.lines[index];
@@ -1596,7 +1603,23 @@ pub(crate) fn draw_area(
                 fill_rect(canvas, Rect::new(x + left, y, width, height), highlight);
             }
         }
-        if !line.is_empty() {
+        if let Some(styled) = &styled {
+            styled
+                .draw(
+                    canvas,
+                    line,
+                    visual,
+                    crate::text::editor::LineInk {
+                        clip: area,
+                        origin: Point { x, y },
+                        tint: color(foreground),
+                        enabled,
+                        selected: &selected,
+                        selection_color: selected_color,
+                    },
+                )
+                .map_err(|error| format!("styled editor drawing failed: {error}"))?;
+        } else if !line.is_empty() {
             fill_selected_text(
                 canvas,
                 text_system,

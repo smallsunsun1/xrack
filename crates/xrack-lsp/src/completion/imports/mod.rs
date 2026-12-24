@@ -735,6 +735,13 @@ pub(super) fn module_import_paths(
         }
         paths.insert(label, item);
     };
+    if parent.is_empty()
+        && let Ok(aliases) = xrack_ir::modules::project_imports(&workspace.entry)
+    {
+        for alias in aliases.keys() {
+            add(alias, false);
+        }
+    }
     let current = normalize(&workspace.entry);
     let sdk_directories = xrack_ir::modules::import_search_roots(Path::new(parent))
         .into_iter()

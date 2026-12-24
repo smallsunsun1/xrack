@@ -133,6 +133,7 @@ impl Systems {
 /// Application declaration used by standalone, headless and connected games.
 #[derive(Clone)]
 pub struct Game {
+    standard: bool,
     domains: std::collections::BTreeMap<String, ComponentDomain>,
     id: String,
     step: Duration,
@@ -165,6 +166,7 @@ impl Game {
             step: Duration::from_micros(50_000),
             systems: Systems::Minimal,
             domains: Default::default(),
+            standard: false,
             modules: GameModules::new(Registry::default()),
             palette: [("actor".into(), vec![])].into(),
         })
@@ -205,6 +207,7 @@ impl Game {
             animation::{AnimationLayers, Animator, BlendSpace},
             physics::{Area2D, RayCast2D},
         };
+        self.standard = true;
         let registry = self.registry_mut();
         registry
             .register::<Animator>("Animator")
@@ -235,6 +238,9 @@ impl Game {
         )?
         .component_domain(ComponentDomain::Physics, &["Area2D", "RayCast2D"])?
         .component_domain(ComponentDomain::Input, &["InputActions"])
+    }
+    pub fn has_standard_components(&self) -> bool {
+        self.standard
     }
     pub fn fixed_step(&self) -> Duration {
         self.step
@@ -338,6 +344,14 @@ impl Game {
         mut app: GameApp,
         saved: Option<&xrack_ecs::ComponentData>,
     ) -> io::Result<RunningGame> {
+        for (_, area) in app.world.query::<crate::physics::Area2D>() {
+            if !area.footprint.valid() {
+                return Err(io::Error::other("Invalid detector footprint"));
+            }
+        }
+        for (_, layers) in app.world.query::<crate::animation::AnimationLayers>() {
+            layers.validate().map_err(io::Error::other)?;
+        }
         for (_, actions) in app.world.query::<crate::activity::InputActions>() {
             actions.validate().map_err(io::Error::other)?;
         }

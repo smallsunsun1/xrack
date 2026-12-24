@@ -439,11 +439,6 @@ impl ViewportGpuTimer {
         }
         self.take_resolve()
     }
-    pub fn finish_ui(&mut self, device: &wgpu::Device) -> Option<wgpu::CommandBuffer> {
-        let mut encoder = None;
-        self.take_ui_resolve()?.encode(device, &mut encoder);
-        encoder.map(wgpu::CommandEncoder::finish)
-    }
     pub fn finish(&mut self, device: &wgpu::Device, encoder: &mut Option<wgpu::CommandEncoder>) {
         if let Some(resolve) = self.take_resolve() {
             resolve.encode(device, encoder);

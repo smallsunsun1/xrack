@@ -1,5 +1,21 @@
 #include "../../examples/charts/benchmark/qt_target.h"
 #include <QSGSimpleRectNode>
+#include <QQuickImageProvider>
+
+class SensorImage final : public QQuickImageProvider {
+public:
+    SensorImage() : QQuickImageProvider(QQuickImageProvider::Image) {}
+    QImage requestImage(const QString &, QSize *size, const QSize &) override {
+        QImage image(16, 16, QImage::Format_RGBA8888);
+        for (int y = 0; y < 16; ++y) {
+            for (int x = 0; x < 16; ++x)
+                image.setPixelColor(x, y, (x < 8) != (y < 8) ?
+                    QColor(24, 192, 170) : QColor(235, 117, 74));
+        }
+        if (size) *size = image.size();
+        return image;
+    }
+};
 
 class Badge final : public QQuickItem {
 public:
@@ -27,9 +43,9 @@ private:
 int main(int argc, char **argv) {
     QGuiApplication app(argc, argv);
     const QStringList args = app.arguments();
-    const QStringList scenarios = {"sparse", "clip", "list", "text"};
+    const QStringList scenarios = {"sparse", "clip", "list", "text", "subtree", "mixed", "mixed-edit", "mixed-glyph"};
     if (args.size() != 3 || !scenarios.contains(args[1])) {
-        std::cerr << "usage: native_items sparse|clip|list|text output.rgba\n";
+        std::cerr << "usage: native_items sparse|clip|list|text|subtree|mixed|mixed-edit|mixed-glyph output.rgba\n";
         return 1;
     }
     QQuickWindow::setGraphicsApi(QSGRendererInterface::Metal);
@@ -39,7 +55,58 @@ int main(int argc, char **argv) {
     std::vector<Badge *> badges;
     QQmlEngine engine;
     std::unique_ptr<QObject> list;
-    if (scenario == "sparse" || clips) {
+    const bool mixed = scenario.startsWith("mixed");
+    std::vector<QQuickItem *> labels;
+    if (mixed) {
+        engine.addImageProvider("sensor", new SensorImage);
+        QQmlComponent component(&engine);
+        component.setData(R"(import QtQuick
+Rectangle {
+    x: 12; y: 16; width: 464; height: 256; color: "#183645"
+    Repeater {
+        model: 24
+        Item {
+            required property int index
+            x: 8 + (index % 3) * 152; y: 6 + Math.floor(index / 3) * 31
+            width: 142; height: 24
+            Image { y: 4; width: 16; height: 16; source: "image://sensor/icon" }
+            Text {
+                x: 24; width: 118; height: 24; color: "white"
+                font.family: "Arial"; font.pixelSize: 14
+                text: "Sensor " + ("0" + parent.index).slice(-2)
+            }
+        }
+    }
+})", QUrl());
+        list.reset(component.create());
+        if (!list) throw std::runtime_error(component.errorString().toStdString());
+        auto *root = qobject_cast<QQuickItem *>(list.get());
+        root->setParentItem(target.content());
+        target.content()->window()->setColor(QColor(16, 32, 48));
+        for (auto *row : root->childItems())
+            if (row->childItems().size() == 2) labels.push_back(row->childItems().last());
+        if (labels.size() != 24) throw std::runtime_error("incomplete mixed scene");
+    } else if (scenario == "subtree") {
+        QQmlComponent component(&engine);
+        component.setData(R"(import QtQuick
+Rectangle {
+    x: 132; y: 68; width: 224; height: 144
+    color: "#183645"; rotation: 90; antialiasing: false
+    Repeater {
+        model: 40
+        Rectangle {
+            required property int index
+            x: 12 + (index % 10) * 20; y: 10 + Math.floor(index / 10) * 20
+            width: 14; height: 14; antialiasing: false
+            color: index % 2 ? "#99dc4655" : "#18c0aa"
+        }
+    }
+})", QUrl());
+        list.reset(component.create());
+        if (!list) throw std::runtime_error(component.errorString().toStdString());
+        qobject_cast<QQuickItem *>(list.get())->setParentItem(target.content());
+        target.content()->window()->setColor(QColor(16, 32, 48));
+    } else if (scenario == "sparse" || clips) {
         for (int i = 0; i < 144; ++i) {
             auto *parent = target.content();
             QPointF position(i % 16 * 32 + 2, i / 16 * 32 + 2);
@@ -81,7 +148,18 @@ ListView {
     for (int i = 0; i < 145; ++i) {
         QElapsedTimer clock;
         clock.start();
-        if (list) list->setProperty("contentY", 24 * (i + 1));
+        if (mixed) {
+            static_cast<QQuickItem *>(list.get())->setX(12 + (i + 1) % 24);
+            if (scenario == "mixed-glyph")
+                labels.front()->setProperty("text", QString("Sensor 0%1").arg((i + 1) % 2));
+            if (scenario == "mixed-edit")
+                labels[i % 24]->setProperty("text", QString("Sensor %1").arg((i + 1) % 100, 2, 10, QChar('0')));
+        } else if (scenario == "subtree") {
+            auto *root = static_cast<QQuickItem *>(list.get());
+            root->setX(132 + (i + 1) % 24);
+            root->setRotation(90 * (1 + (i + 1) % 3));
+            root->setScale((i + 1) % 2 ? 0.5 : 1.0);
+        } else if (list) list->setProperty("contentY", 24 * (i + 1));
         else badges[i % 144]->toggle();
         const double update = clock.nsecsElapsed() / 1e6;
         double recorded = update + target.frame();

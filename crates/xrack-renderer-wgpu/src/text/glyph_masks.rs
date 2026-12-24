@@ -37,6 +37,7 @@ enum AtlasPipelineWarmup {
 }
 
 struct MaskTexture {
+    revision: std::rc::Rc<()>,
     image: ImageId,
     regions: [MaskRegion; REGION_COUNT],
     frame: u64,
@@ -233,6 +234,98 @@ impl GlyphMasks {
 
     pub(crate) fn can_prepare_during_paint(&self, portable_cell: bool) -> bool {
         portable_cell && !self.defer_preparation
+    }
+
+    /// Evicting even one mask invalidates the recorded UVs on this page.
+    pub(crate) fn run_revision(&self, id: ImageId) -> Option<std::rc::Rc<()>> {
+        self.texture
+            .as_ref()
+            .filter(|t| t.image == id)
+            .map(|t| t.revision.clone())
+    }
+
+    pub(crate) fn retain_run(&self, id: ImageId, revision: &std::rc::Rc<()>, regions: u8) -> bool {
+        let Some(t) = self
+            .texture
+            .as_ref()
+            .filter(|t| t.image == id && std::rc::Rc::ptr_eq(&t.revision, revision))
+        else {
+            return false;
+        };
+        t.touch(regions);
+        true
+    }
+
+    pub(crate) fn run_regions(quads: &xrack_painter::renderer::FrozenQuads) -> u8 {
+        quads.tile_centers().fold(0, |mask, [u, v]| {
+            // Atlas tile allocation starts at the top, texture V at the bottom.
+            mask | (1 << (usize::from(u >= 0.5) + 2 * usize::from(v < 0.5)))
+        })
+    }
+
+    /// Repeated labels may initially request the same small alphabet at
+    /// multiple horizontal phases. Complete that pattern during the pending
+    /// atlas pass. Do not infer similarity from consecutive font glyph IDs.
+    pub(crate) fn prime_shared_phases(&mut self, text: &TextSystem) {
+        const LIMIT: usize = 8;
+        let Some(texture) = self.texture.as_mut() else {
+            return;
+        };
+        if texture.needs_reclaim
+            || !texture.regions[REGION_COUNT - 1].slots.is_empty()
+            || self.remaining < LIMIT * 2
+        {
+            return;
+        }
+        let mut budget = LIMIT;
+        for page in &mut self.pages {
+            if page.pending.len() < 4 || page.size * page.scale > 40. {
+                continue;
+            }
+            let mut phases = [0u16; DENSE_GLYPH_IDS as usize];
+            for &(index, _) in &page.pending {
+                if index < DENSE_SLOTS {
+                    phases[index / SUBPIXEL_PHASES] |= 1 << (index % SUBPIXEL_PHASES);
+                }
+            }
+            // Two independent observations must link the same pair of
+            // phases before scheduling a missing variant.
+            let mut once = [0u16; SUBPIXEL_PHASES];
+            let mut shared = [0u16; SUBPIXEL_PHASES];
+            for &bits in &phases {
+                if bits.count_ones() < 2 {
+                    continue;
+                }
+                let mut remaining = bits;
+                while remaining != 0 {
+                    let p = remaining.trailing_zeros() as usize;
+                    shared[p] |= once[p] & bits;
+                    once[p] |= bits;
+                    remaining &= remaining - 1;
+                }
+            }
+            for (glyph, bits) in phases.into_iter().enumerate() {
+                if bits.count_ones() != 1 {
+                    continue;
+                }
+                let mut missing = shared[bits.trailing_zeros() as usize] & !bits;
+                while missing != 0 {
+                    let phase = missing.trailing_zeros() as usize;
+                    missing &= missing - 1;
+                    let index = glyph * SUBPIXEL_PHASES + phase;
+                    if page.tile(index).is_none()
+                        && page.schedule(text, texture, index, glyph as u16, phase as i8)
+                    {
+                        self.remaining -= 1;
+                        self.pending += 1;
+                        budget -= 1;
+                        if budget == 0 {
+                            return;
+                        }
+                    }
+                }
+            }
+        }
     }
 
     pub(crate) fn has_pending(&self) -> bool {
@@ -527,6 +620,7 @@ impl MaskTexture {
             .ok()?;
         Some(Self {
             image,
+            revision: std::rc::Rc::new(()),
             regions: std::array::from_fn(|_| MaskRegion {
                 packing: Atlas::new(REGION_SIDE, REGION_SIDE),
                 slots: Vec::new(),
@@ -552,6 +646,7 @@ impl MaskTexture {
             .iter_mut()
             .filter(|region| !region.slots.is_empty())
             .min_by_key(|region| (region.last_used.get(), region.last_allocated))?;
+        self.revision = std::rc::Rc::new(());
         region.packing.reset(REGION_SIDE, REGION_SIDE);
         region.clear = true;
         Some(&mut region.slots)

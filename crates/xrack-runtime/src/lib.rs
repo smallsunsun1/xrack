@@ -232,8 +232,8 @@ pub use image_animation::{ImagePlaybackQueue, ImagePlaybackRegistration, ImagePl
 pub use image_asset::WeakLoadedImage;
 pub use image_asset::{ImageAsset, ImageIdentity, ImagePixels, LoadedAnimation, LoadedImage};
 pub use input::document::{
-    DocumentBlock, DocumentBlockId, DocumentBlockKind, DocumentError, DocumentPosition,
-    DocumentSelection, RichDocument,
+    DocumentBlock, DocumentBlockId, DocumentBlockKind, DocumentError, DocumentMark,
+    DocumentPosition, DocumentSelection, RichDocument,
 };
 pub use input::gamepad::GamepadEvent;
 pub use input_mask::{InputMask, MaskDelete, MaskEdit};
@@ -326,6 +326,8 @@ pub use scene::custom_item::{
     CustomItemRole, CustomItemUpdate, CustomPaintLifetime, register_custom_item,
     register_custom_item_factory,
 };
+pub use scene::custom_item::{register_item, register_typed_item};
+pub use scene::paint_geometry::{PaintGeometry, PaintGeometryError, PaintMaterial, PaintVertex};
 pub use scene::paint_node::{PaintNode, PaintNodeContext};
 pub use scene::tiles::{
     DEFAULT_TRAFFIC_BUDGET, TileCells, TileGrid, TileSurfaces, TileTerrain, check_stage_route,
@@ -334,6 +336,10 @@ pub use scene::tiles::{
     tile_box_clear, tile_cell, tile_cell_index, tile_contact_cell, tile_contact_cell_with_surfaces,
     tile_flow_field, tile_fog_texture, tile_line_of_sight, tile_map_cell_size, tile_reach_costs,
     tile_terrain_contact_cell, tile_visibility_path, tile_visible_cells,
+};
+pub use scene::widget::{
+    ItemBindings, ItemDescriptor, ItemProperty, ItemPropertyInfo, ItemSignalInfo, ItemValueType,
+    WidgetInputs, WidgetOutput, WidgetRequest, WidgetRoute, WidgetValue, XRackItem,
 };
 #[doc(hidden)]
 pub use scene_plan::{
@@ -2304,6 +2310,7 @@ pub struct NodeMetadata {
     button_press_handle: Option<ItemBinding<ButtonPressHandle>>,
     range_position_handle: Option<ItemBinding<RangePositionHandle>>,
     combo_popup_handle: Option<ItemBinding<ComboPopupHandle>>,
+    widget_route: Option<ItemBinding<WidgetRoute>>,
     scale_rotate_handle: Option<ItemBinding<ScaleRotateHandle>>,
     swipe_handle: Option<ItemBinding<SwipeHandle>>,
     hover_handle: Option<ItemBinding<HoverHandle>>,
@@ -2427,6 +2434,7 @@ item_bindings! {
     button_press_handle, set_button_press_handle: ButtonPressHandle;
     range_position_handle, set_range_position_handle: RangePositionHandle;
     combo_popup_handle, set_combo_popup_handle: ComboPopupHandle;
+    widget_route, set_widget_route: WidgetRoute;
     scale_rotate_handle, set_scale_rotate_handle: ScaleRotateHandle;
     swipe_handle, set_swipe_handle: SwipeHandle;
     hover_handle, set_hover_handle: HoverHandle;

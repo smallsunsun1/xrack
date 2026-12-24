@@ -3240,6 +3240,20 @@ mod damage_cost_tests {
     }
 
     #[test]
+    fn small_direct_patches_can_be_measured_without_relaxing_shader_blits() {
+        let mut state = super::WindowDamageState::default();
+        let transfer = Duration::from_micros(50);
+        state.direct.typical = Duration::from_micros(65);
+        assert!(state.can_analyze(transfer, true));
+        assert!(!state.can_analyze(transfer, false));
+        state.direct.typical = Duration::from_micros(45);
+        assert!(!state.can_analyze(transfer, true));
+        state.defer_analysis();
+        state.direct.typical = Duration::from_micros(200);
+        assert!(!state.can_analyze(transfer, true));
+    }
+
+    #[test]
     fn direct_cost_samples_are_closer_until_the_estimate_is_ready() {
         let mut direct = DirectPaintCost::default();
         let draw = Duration::from_micros(500);
@@ -3288,7 +3302,7 @@ impl WindowDamageState {
         }
     }
 
-    fn can_analyze(&mut self, transfer_budget: Duration) -> bool {
+    fn can_analyze(&mut self, transfer_budget: Duration, patch_copy: bool) -> bool {
         if self.forced {
             return true;
         }
@@ -3296,7 +3310,15 @@ impl WindowDamageState {
             self.retry_in -= 1;
             return false;
         }
-        self.direct.typical >= transfer_budget.mul_f32(1.5)
+        // Shared uploads lower the CPU cost of a full batch, even when
+        // a small opaque patch still saves most of the GPU work. Let the
+        // measured analysis and skipped-work checks decide in that case.
+        let minimum = if patch_copy {
+            transfer_budget
+        } else {
+            transfer_budget.mul_f32(1.5)
+        };
+        self.direct.typical >= minimum
     }
 
     fn profitable(
@@ -3462,7 +3484,7 @@ impl WindowDamageState {
                     .contains(wgpu::TextureUsages::COPY_DST)
             })
             && !renderer.needs_redraw
-            && !renderer.geometry_cache.enabled
+            && !renderer.cache_opaque_layers
             && !renderer.inspect_scene
             && current.input.is_empty()
             && current.geometry.islands.is_empty()
@@ -3470,6 +3492,14 @@ impl WindowDamageState {
             && renderer.scene_item_textures.is_idle();
         // The cost query already walks the same painters needed for each fill.
         let mut top_painters = (can_update_pixels && !self.forced).then_some([None; MAX_REGIONS]);
+        // The first damage query can include building the painter index.
+        // Give cheap native updates one more direct frame to measure a warm
+        // query before backing off. This does not qualify a backing texture.
+        let cold_patch = !valid
+            && native_candidate
+            && self.direct.many_opaque_leaves
+            && self.analysis.previous.is_none()
+            && self.direct.typical > transfer_budget;
         if (!self.forced && estimated == WindowDamage::Full)
             || !self.profitable(
                 &current,
@@ -3480,7 +3510,11 @@ impl WindowDamageState {
                 top_painters.as_mut(),
             )
         {
-            self.defer_analysis();
+            if cold_patch && self.analysis.misses == 1 {
+                self.previous = Some(current);
+            } else {
+                self.defer_analysis();
+            }
             return self.direct_paint(renderer, scene, layout, target, frame);
         }
         if !valid && !self.forced {
@@ -3663,13 +3697,13 @@ impl WindowDamageState {
                 layout,
                 &backing.texture,
                 frame,
-                transfer,
+                transfer.map(crate::FrameOutput::Transfer),
                 Some(&mut capture_damage),
             )?;
             work = capture_damage.work;
         } else if work == WindowDamage::Unchanged || repaint.is_some_and(|regions| regions.len == 0)
         {
-            if renderer.geometry_cache.enabled || renderer.inspect_scene {
+            if renderer.cache_opaque_layers || renderer.inspect_scene {
                 renderer.scene_changes = renderer
                     .render_scene
                     .synchronize(scene, renderer.scene_generation);
@@ -3698,7 +3732,7 @@ impl WindowDamageState {
                     }),
                     ..frame
                 },
-                transfer,
+                transfer.map(crate::FrameOutput::Transfer),
                 None,
             )?;
         }
@@ -3752,7 +3786,7 @@ impl Renderer {
             );
         let fixed_us = if patch_copy { 45 } else { 150 };
         let transfer_budget = Duration::from_micros(fixed_us + pixels.div_ceil(32_000));
-        if !self.window_damage.can_analyze(transfer_budget) {
+        if !self.window_damage.can_analyze(transfer_budget, patch_copy) {
             let state = &mut self.window_damage;
             state.previous = None;
             state.invalidate();

@@ -26,6 +26,8 @@ enum Emit {
     RustLive,
     /// Describe public host properties, callbacks, and custom types as JSON.
     Interface,
+    /// Generate Rust property accessors and signal emitters for a custom item package.
+    ItemApi,
     /// Generate wasm-bindgen glue and TypeScript declarations for Rust AOT.
     WebBindings,
     /// Generate a typed API for the Kotlin mobile SDK.
@@ -521,6 +523,12 @@ fn run(args: Args) -> Result<(), CompilerError> {
             unreachable!("handled before emitting text")
         }
         Emit::Rust | Emit::RustLive => unreachable!("handled by the Rust generator"),
+        Emit::ItemApi => {
+            let (module, _) = xrack_compiler::prepare_runtime_module(&doc, &args.input, assets)?;
+            let api = xrack_compiler::codegen::generate_item_api(&module)
+                .map_err(CompilerError::Resources)?;
+            use_facade_runtime(api).to_string()
+        }
         Emit::Interface | Emit::WebBindings | Emit::Swift | Emit::Kotlin => {
             let (module, _) = xrack_compiler::prepare_runtime_module(&doc, &args.input, assets)?;
             let schema =

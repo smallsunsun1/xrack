@@ -51,6 +51,15 @@ def sample(binary: Path, folder: Path, threaded: bool) -> Run:
         if any(not math.isfinite(v) or v <= 0 for v in metrics.values()):
             raise ValueError(f"Invalid timing for {case}")
         values[case] = {**metrics, "partial_frames": int(partial)}
+    # Extra fields are optional for historical binaries. Keep actual paired
+    # waits rather than subtracting percentiles from unrelated frames.
+    for line in raw.splitlines():
+        if not line.startswith("scroll="):
+            continue
+        case = line.split()[0].split("=")[1]
+        for key, value in re.findall(r"(\w+)=([\d.eE+-]+)", line):
+            if key != "scroll":
+                values[case][key] = float(value)
     if set(values) != set(CASES):
         raise ValueError(f"Unexpected benchmark output {raw}")
     if threaded and not re.search(r"thread_passes=[1-9]", raw):

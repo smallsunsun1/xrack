@@ -74,7 +74,9 @@ pub const MAX_STEPS: u32 = 120;
 const HEADER: usize = 32 * 1024;
 const PAYLOAD: usize = FRAME_BYTES + 64 * 1024;
 
+pub mod net;
 pub mod staging;
+pub const VULKAN: &str = "vulkan-external-rgba8-v1";
 pub const STAGED: &str = "staged-rgba8-v1";
 pub const PNG: &str = "png";
 pub const METAL: &str = "metal-shared-rgba8";
@@ -241,19 +243,20 @@ impl Hello {
                 PRESENT => supports(METAL) && supports(PRESENT),
                 NATIVE_FRAMES => supports(NATIVE_FRAMES),
                 SIM | OBJECTS | SCENE | SIMULATION | LIVE | METAL | PNG | INPUT | EDIT
-                | PROJECT | HANDOFF | STAGED => supports(name),
+                | PROJECT | HANDOFF | STAGED | VULKAN => supports(name),
                 _ => false,
             };
             if !available {
                 return Err(invalid(format!("Unsupported required capability: {name}")));
             }
         }
-        if !supports(METAL) && !supports(STAGED) && !supports(PNG) {
+        if !supports(METAL) && !supports(VULKAN) && !supports(STAGED) && !supports(PNG) {
             return Err(invalid("No common frame transport"));
         }
         Ok(Session {
             metal: supports(METAL),
-            staged: !supports(METAL) && supports(STAGED),
+            vulkan: !supports(METAL) && supports(VULKAN),
+            staged: !supports(METAL) && !supports(VULKAN) && supports(STAGED),
             native_frames: supports(NATIVE_FRAMES),
             present: supports(METAL) && supports(PRESENT),
             input,
@@ -270,6 +273,8 @@ pub struct Session {
     #[serde(default)]
     pub staged: bool,
     #[serde(default)]
+    pub vulkan: bool,
+    #[serde(default)]
     pub native_frames: bool,
     #[serde(default)]
     pub present: bool,
@@ -280,11 +285,13 @@ pub struct Session {
 }
 impl Session {
     pub fn shared(&self) -> bool {
-        self.metal || self.staged
+        self.metal || self.staged || self.vulkan
     }
     pub fn transport(&self) -> &'static str {
         if self.metal {
             METAL
+        } else if self.vulkan {
+            VULKAN
         } else if self.staged {
             STAGED
         } else {
@@ -293,7 +300,7 @@ impl Session {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Input {
     Key {
@@ -471,6 +478,21 @@ pub enum Request {
     },
     Restart,
     Portable,
+    JoinLab {
+        port: u16,
+        seat: u8,
+    },
+    SendLab {
+        tick: u64,
+        events: Vec<Input>,
+    },
+    ReceiveLab {
+        tick: u64,
+    },
+    Scrub {
+        world: u64,
+        tick: u32,
+    },
     DescribeModules,
     Checkpoint {
         world: u64,
@@ -485,6 +507,13 @@ pub enum Request {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Reply {
+    LabPort {
+        port: u16,
+    },
+    LabInput {
+        tick: u64,
+        available: bool,
+    },
     Ready {
         offer: Hello,
         selected: Session,

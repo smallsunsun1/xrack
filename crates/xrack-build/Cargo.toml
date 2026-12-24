@@ -8,6 +8,7 @@ repository.workspace = true
 description = "Compile XRack UI files from a Cargo build script"
 
 [features]
+derive = ["dep:xrack-macros"]
 default = ["bundled"]
 live-reload = []
 bundled = [
@@ -21,6 +22,7 @@ bundled = [
 ]
 
 [dependencies]
+xrack-macros = { workspace = true, optional = true }
 flate2 = { workspace = true, optional = true }
 lzma-rust2 = { version = "0.25", default-features = false, features = ["std", "xz"], optional = true }
 

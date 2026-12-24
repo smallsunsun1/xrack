@@ -135,6 +135,7 @@ fn aot_and_interpreter_dispatch_and_suspend_the_same_controls()
             label: "Power".into(),
             value: "true".into(),
             cycle: true,
+            count: -1,
             ..Default::default()
         }]);
         ui.set_calls(vec![RemoteCall {
@@ -152,6 +153,7 @@ fn aot_and_interpreter_dispatch_and_suspend_the_same_controls()
             ("range".into(), Value::String(String::new())),
             ("locked".into(), Value::Bool(false)),
             ("cycle".into(), Value::Bool(true)),
+            ("count".into(), Value::Int(-1)),
         ]
         .into(),
     );
@@ -660,6 +662,87 @@ fn cargo_scene_actions_match_and_freeze_while_switching() -> Result<(), Box<dyn 
     }
     a.update(|ui| ui.set_review_open(false));
     b.update(|v| v.set("review-open", Value::Bool(false)).unwrap());
+    use xrack_testing::{ContactButton, ContactPhase, PointerDevice, PointerStep};
+    a.update(|ui| {
+        ui.set_standard_tools(true);
+        ui.set_group_index(1);
+        ui.set_clip_duration(60.);
+    });
+    b.update(|v| {
+        v.set("standard-tools", Value::Bool(true)).unwrap();
+        v.set("group-index", Value::Int(1)).unwrap();
+        v.set("clip-duration", Value::Float(60.)).unwrap();
+    });
+    a.click("edit-visual");
+    b.click("edit-visual");
+    assert_eq!(
+        events.borrow_mut().drain(..).collect::<Vec<_>>(),
+        ["timeline", "timeline"]
+    );
+    for (mode, target, start, end) in [
+        (1, "track-drag", [70., 60.], [200., 60.]),
+        (2, "area-drag", [252., 138.], [272., 148.]),
+    ] {
+        a.update(|ui| {
+            ui.set_detector_width(100.);
+            ui.set_detector_depth(100.);
+            ui.set_tool_mode(mode);
+        });
+        b.update(|v| {
+            v.set("detector-width", Value::Float(100.)).unwrap();
+            v.set("detector-depth", Value::Float(100.)).unwrap();
+        });
+        b.update(|v| v.set("tool-mode", Value::Int(mode)).unwrap());
+        let bounds = a.bounds(target);
+        assert_eq!(bounds, b.bounds(target));
+        for (phase, pos) in [
+            (ContactPhase::Down, start),
+            (ContactPhase::Move, end),
+            (ContactPhase::Up, end),
+        ] {
+            let step = PointerStep {
+                contact: 1,
+                device: PointerDevice::Mouse,
+                phase,
+                at: [bounds.x + pos[0], bounds.y + pos[1]],
+                button: ContactButton::Primary,
+            };
+            a.dispatch_pointer_event(step)?;
+            b.dispatch_pointer_event(step)?;
+        }
+        if mode == 1 {
+            assert_eq!(a.component().get_clip_start(), 20.);
+            assert_eq!(vm.get("clip-start")?, Value::Float(20.));
+        } else {
+            assert_eq!(a.component().get_detector_x(), 20.);
+            assert_eq!(vm.get("detector-z")?, Value::Float(10.));
+            for (phase, x) in [
+                (ContactPhase::Down, 322.),
+                (ContactPhase::Move, 342.),
+                (ContactPhase::Up, 342.),
+            ] {
+                let step = PointerStep {
+                    contact: 2,
+                    device: PointerDevice::Touch,
+                    phase,
+                    at: [bounds.x + x, bounds.y + 148.],
+                    button: ContactButton::Primary,
+                };
+                a.dispatch_pointer_event(step)?;
+                b.dispatch_pointer_event(step)?;
+            }
+            assert_eq!(a.component().get_detector_width(), 140.);
+            assert_eq!(vm.get("detector-width")?, Value::Float(140.));
+        }
+        a.click("apply-tool");
+        b.click("apply-tool");
+        assert_eq!(
+            events.borrow_mut().drain(..).collect::<Vec<_>>(),
+            ["tool-apply", "tool-apply"]
+        );
+    }
+    a.update(|ui| ui.set_tool_mode(0));
+    b.update(|v| v.set("tool-mode", Value::Int(0)).unwrap());
     a.update(|ui| ui.set_switching(true));
     b.update(|v| v.set("switching", Value::Bool(true)).unwrap());
     assert!(!a.can_hit("save-level") && !b.can_hit("save-level"));

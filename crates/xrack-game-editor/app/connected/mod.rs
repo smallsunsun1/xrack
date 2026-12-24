@@ -4,6 +4,7 @@ use xrack_game_editor as studio;
 #[cfg(test)]
 mod checks;
 mod client;
+mod design;
 pub(crate) mod lab;
 mod objects;
 mod pair;
@@ -35,6 +36,7 @@ pub enum Transport {
     #[default]
     Auto,
     Metal,
+    Vulkan,
     Staged,
     Png,
 }
@@ -249,6 +251,8 @@ impl Workspace {
             self.outliner.record(&bytes, None)?;
             self.document.bytes = bytes;
         }
+        ui.set_standard_tools(client.catalog.as_ref().is_some_and(|c| c.standard_tools));
+        ui.set_tool_mode(0);
         ui.set_cargo_project(self.book.is_some() && client.catalog.is_some());
         ui.set_group_index(0);
         ui.set_types(component_types(client.catalog.as_ref(), 0));
@@ -311,6 +315,8 @@ impl Workspace {
             wire::VERSION,
             if session.metal {
                 "Metal · RGBA8"
+            } else if session.vulkan {
+                "Vulkan · RGBA8"
             } else if session.staged {
                 "Shared · RGBA8"
             } else {
@@ -797,12 +803,13 @@ impl Workspace {
                     Request::Portable if body.is_empty() => {
                         client.session.metal = false;
                         client.session.staged = false;
+                        client.session.vulkan = false;
                         client.session.present = false;
                         self.sample_tick = None;
                         *self.display.borrow_mut() = Presenter::default();
                         Self::wire(ui, client.session);
                     }
-                    Request::Restart if body.is_empty() => {}
+                    Request::Restart | Request::Scrub { .. } if body.is_empty() => {}
                     _ => return Err(invalid("Unexpected replacement world")),
                 }
                 self.commands
@@ -1141,7 +1148,7 @@ impl Workspace {
         Ok(())
     }
     fn pump(&mut self, ui: &mut ConnectedPlayer) -> io::Result<()> {
-        if self.review.is_some() {
+        if self.review.is_some() || ui.get_tool_mode() != 0 {
             return Ok(());
         }
         self.autosave(ui);
@@ -1203,7 +1210,10 @@ impl Workspace {
         }
         let failure = self.display.borrow_mut().problem.take();
         if let Some(message) = failure {
-            if matches!(self.transport, Transport::Metal | Transport::Staged) {
+            if matches!(
+                self.transport,
+                Transport::Metal | Transport::Vulkan | Transport::Staged
+            ) {
                 return Err(invalid(message));
             }
             self.commands.push_front(Request::Portable);
@@ -1274,6 +1284,14 @@ impl Workspace {
             return Ok(());
         }
         if self.transfer.is_some() || self.changing.is_some() {
+            return Ok(());
+        }
+        if self.review.is_none()
+            && (ui.get_tool_mode() != 0 || matches!(cmd, "timeline" | "detector"))
+        {
+            if let Err(err) = self.design(ui, cmd) {
+                self.project_error(ui, err);
+            }
             return Ok(());
         }
         if self.review.is_some() || matches!(cmd, "review-scene" | "review-instance") {
@@ -1387,6 +1405,7 @@ impl Workspace {
                 );
                 if let Some(component) = available.get(ui.get_type_index() as usize).cloned() {
                     let action = if cmd == "add-component" {
+                        self.outliner.prefer(component.clone());
                         Action::Attach { component }
                     } else {
                         Action::Detach { component }
@@ -1446,8 +1465,20 @@ impl Workspace {
                 self.client.as_ref().and_then(|c| c.catalog.as_ref()),
                 ui.get_group_index(),
             );
+            let active = keys.iter().position(|name| self.panel.has(name));
+            if let Some(i) = active
+                && self.panel_ready()
+            {
+                let req = self
+                    .outliner
+                    .component(ui, &mut self.panel, keys[i].clone());
+                self.enqueue(ui, req);
+            }
             ui.set_types(keys);
-            ui.set_type_index(0);
+            ui.set_type_index(active.unwrap_or_default() as i64);
+        } else if group == "tool-type" && self.panel_ready() && self.panel.has(&item) {
+            let req = self.outliner.component(ui, &mut self.panel, item);
+            self.enqueue(ui, req);
         } else if group == "level" && ui.get_cargo_project() {
             if let Err(e) = self.switch_level(ui, &item) {
                 self.project_error(ui, e);
@@ -2226,6 +2257,16 @@ fn probe(
             ui.get_fields().len(),
             ui.get_writable()
         );
+    }
+    if let Some(tool) = std::env::var_os("XRACK_STUDIO_CAPTURE_TOOL")
+        && capture.is_some()
+    {
+        let name = tool.to_str().ok_or_else(|| invalid("Invalid tool name"))?;
+        if !matches!(name, "timeline" | "detector") {
+            return Err(invalid("Choose timeline or detector"));
+        }
+        ui.set_group_index(if name == "timeline" { 1 } else { 2 });
+        state.design(&mut ui, name)?;
     }
     let png = scene
         .render_scaled(&mut gpu, scale)

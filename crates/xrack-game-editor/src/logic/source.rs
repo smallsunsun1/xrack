@@ -604,6 +604,18 @@ impl Ranges<'_> {
 }
 
 impl Projection {
+    pub(crate) fn validate_signal(&self, name: &str) -> io::Result<()> {
+        if self.ports.get(name).is_some_and(|port| port.event)
+            || super::script::Script::parse(&self.text)?
+                .outputs
+                .contains(name)
+        {
+            Ok(())
+        } else {
+            Err(io::Error::other(format!("Unknown actor signal {name}")))
+        }
+    }
+
     /// A valid component need not round-trip through the visual subset.
     /// Keep exact source offsets and event roots so debugging still works.
     pub fn for_editor(text: &str) -> io::Result<Self> {

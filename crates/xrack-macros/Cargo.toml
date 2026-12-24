@@ -5,11 +5,11 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 repository.workspace = true
-description = "Derive typed ECS components and resources for XRack"
+description = "Derive typed controls, ECS components and resources for XRack"
 
 [lib]
 proc-macro = true
 
 [dependencies]
 quote.workspace = true
-syn.workspace = true
+syn = { workspace = true, features = ["full"] }

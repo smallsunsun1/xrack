@@ -1,72 +1,24 @@
 use native_modules_ui::{BrowserDemo, DocumentDemo};
 use std::{cell::RefCell, rc::Rc};
-use unicode_segmentation::UnicodeSegmentation;
 use xrack_interpreter::{Instance, Program};
 use xrack_platform_winit::{
     EmbeddedAccessibility, EmbeddedPoint, EmbeddedPointer, WebViewOptions, offscreen_view, run,
     run_desktop,
 };
-use xrack_runtime::{
-    DocumentBlockKind, DocumentPosition, DocumentSelection, RichDocument, StyledText, TextStyle,
-};
+use xrack_runtime::{DocumentMark, RichDocument, StyledText};
 
-fn paragraph(document: &RichDocument) -> StyledText {
-    match &document.blocks()[0].kind {
-        DocumentBlockKind::Paragraph(text) => text.clone(),
-        DocumentBlockKind::Image { .. } => StyledText::from_plain_text(""),
-    }
-}
-
-fn edit(document: &mut RichDocument, draft: &str) -> Result<(), String> {
-    let text = paragraph(document);
-    let old = text.text();
-    if old == draft {
-        return Ok(());
-    }
-    let prefix: usize = old
-        .graphemes(true)
-        .zip(draft.graphemes(true))
-        .take_while(|(a, b)| a == b)
-        .map(|(grapheme, _)| grapheme.len())
-        .sum();
-    let suffix: usize = old[prefix..]
-        .graphemes(true)
-        .rev()
-        .zip(draft[prefix..].graphemes(true).rev())
-        .take_while(|(a, b)| a == b)
-        .map(|(grapheme, _)| grapheme.len())
-        .sum();
-    let block = document.blocks()[0].id;
-    let selection = DocumentSelection {
-        anchor: DocumentPosition {
-            block,
-            byte: prefix,
-        },
-        focus: DocumentPosition {
-            block,
-            byte: old.len() - suffix,
-        },
-    };
-    document
-        .replace(selection, &draft[prefix..draft.len() - suffix])
-        .map_err(|err| err.to_string())
+fn preview(document: &RichDocument) -> StyledText {
+    document.styled_text().unwrap_or_else(|error| {
+        eprintln!("{error}");
+        StyledText::from_plain_text("")
+    })
 }
 
 fn bold(document: &mut RichDocument, start: i64, end: i64) -> Result<(), String> {
-    let block = document.blocks()[0].id;
-    let position = |byte| usize::try_from(byte).map(|byte| DocumentPosition { block, byte });
-    let selection = DocumentSelection {
-        anchor: position(start).map_err(|err| err.to_string())?,
-        focus: position(end).map_err(|err| err.to_string())?,
-    };
+    let offset = |byte: i64| usize::try_from(byte).map_err(|err| err.to_string());
     document
-        .select(selection)
-        .and_then(|()| {
-            document.apply_style(TextStyle {
-                bold: true,
-                ..TextStyle::default()
-            })
-        })
+        .select_offsets(offset(start)?, offset(end)?)
+        .and_then(|()| document.toggle_mark(DocumentMark::Bold))
         .map_err(|err| err.to_string())
 }
 
@@ -75,17 +27,17 @@ fn document_ui() -> DocumentDemo {
     let document = Rc::new(RefCell::new(RichDocument::from_text(
         "Select and format this text",
     )));
-    let initial = paragraph(&document.borrow());
+    let initial = preview(&document.borrow());
     ui.set_draft(initial.text().to_owned());
     ui.set_preview_text(initial);
     let weak = ui.as_weak();
     let edits = document.clone();
     ui.on_edit_paragraph(move |text| {
         let mut doc = edits.borrow_mut();
-        if let Err(error) = edit(&mut doc, &text) {
+        if let Err(error) = doc.sync_text(&text) {
             eprintln!("{error}");
         } else if let Some(mut ui) = weak.upgrade() {
-            ui.set_preview_text(paragraph(&doc));
+            ui.set_preview_text(preview(&doc));
         }
     });
     let weak = ui.as_weak();
@@ -95,7 +47,7 @@ fn document_ui() -> DocumentDemo {
         if let Err(error) = bold(&mut doc, start, end) {
             eprintln!("{error}");
         } else if let Some(mut ui) = weak.upgrade() {
-            ui.set_preview_text(paragraph(&doc));
+            ui.set_preview_text(preview(&doc));
         }
     });
     for redo in [false, true] {
@@ -105,7 +57,7 @@ fn document_ui() -> DocumentDemo {
             let mut doc = history.borrow_mut();
             let changed = if redo { doc.redo() } else { doc.undo() };
             if changed && let Some(mut ui) = weak.upgrade() {
-                let text = paragraph(&doc);
+                let text = preview(&doc);
                 ui.set_draft(text.text().to_owned());
                 ui.set_preview_text(text);
             }
@@ -363,7 +315,7 @@ mod tests {
                     bold(&mut document, *start, *end)?;
                     let instance = weak.upgrade().ok_or("document has closed")?;
                     instance
-                        .set("preview-text", Value::StyledText(paragraph(&document)))
+                        .set("preview-text", Value::StyledText(preview(&document)))
                         .map_err(|err| err.to_string())?;
                     Ok(None)
                 }),

@@ -2,6 +2,9 @@ use crate::{ImageAsset, StyledLink, StyledRun, StyledText, StyledTextError, Text
 use std::{collections::VecDeque, ops::Range};
 use unicode_segmentation::UnicodeSegmentation;
 
+mod editor;
+pub use editor::DocumentMark;
+
 const HISTORY_LIMIT: usize = 64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -170,12 +173,21 @@ impl RichDocument {
         let mut next_id = self.next_id;
         let text = normalize_lines(text);
         let line_count = text.split('\n').count();
-        let mut id = first_block.id;
+        // Inserting complete paragraphs before an untouched block must not
+        // transfer its identity (or its cached geometry) to the new first line.
+        let prepend = first == last && start == 0 && end == 0 && text.ends_with('\n');
+        let mut id = if prepend {
+            take_id(&mut next_id)?
+        } else if first != last && start == 0 && end == 0 && text.is_empty() {
+            self.blocks()[last].id
+        } else {
+            first_block.id
+        };
         for (index, line) in text.split('\n').enumerate() {
             if index != 0 {
                 replacement.push(builder.build_block(id)?);
                 builder = ParagraphBuilder::default();
-                id = if index + 1 == line_count && first != last {
+                id = if index + 1 == line_count && (first != last || prepend) {
                     self.blocks()[last].id
                 } else {
                     take_id(&mut next_id)?
@@ -199,55 +211,7 @@ impl RichDocument {
 
     /// Apply a style to the ordered text selection, leaving images and links intact.
     pub fn apply_style(&mut self, style: TextStyle) -> Result<(), DocumentError> {
-        let selection = self.selection();
-        let ((first, start), (last, end)) = self.ordered(selection)?;
-        let mut blocks = self.blocks().to_vec();
-        let mut changed = false;
-        for (index, block) in blocks.iter_mut().enumerate().take(last + 1).skip(first) {
-            let DocumentBlockKind::Paragraph(text) = &block.kind else {
-                continue;
-            };
-            let start = if index == first { start } else { 0 };
-            let end = if index == last {
-                end
-            } else {
-                text.text().len()
-            };
-            if start == end {
-                continue;
-            }
-            let mut runs: Vec<_> = text
-                .runs()
-                .iter()
-                .filter_map(|run| {
-                    (run.start < start).then_some(StyledRun {
-                        end: run.end.min(start),
-                        ..*run
-                    })
-                })
-                .collect();
-            if style != TextStyle::default() {
-                runs.push(StyledRun { start, end, style });
-            }
-            runs.extend(text.runs().iter().filter_map(|run| {
-                (run.end > end).then_some(StyledRun {
-                    start: run.start.max(end),
-                    ..*run
-                })
-            }));
-            if runs != text.runs() {
-                block.kind = DocumentBlockKind::Paragraph(StyledText::from_parts(
-                    text.text(),
-                    runs,
-                    text.links().to_vec(),
-                )?);
-                changed = true;
-            }
-        }
-        if changed {
-            self.commit(blocks, selection);
-        }
-        Ok(())
+        self.format_selection(|_| style)
     }
 
     pub fn insert_image_after(
@@ -383,22 +347,36 @@ impl ParagraphBuilder {
             let end = end.min(range.end);
             (start < end).then(|| (base + start - range.start, base + end - range.start))
         };
-        self.runs.extend(source.runs().iter().filter_map(|run| {
-            let (start, end) = map_range(run.start, run.end)?;
-            Some(StyledRun {
-                start,
-                end,
-                style: run.style,
-            })
-        }));
-        self.links.extend(source.links().iter().filter_map(|link| {
-            let (start, end) = map_range(link.start, link.end)?;
-            Some(StyledLink {
-                start,
-                end,
-                href: link.href.clone(),
-            })
-        }));
+        let runs = source.runs();
+        let first = runs.partition_point(|entry| entry.end <= range.start);
+        self.runs.extend(
+            runs[first..]
+                .iter()
+                .take_while(|entry| entry.start < range.end)
+                .filter_map(|run| {
+                    let (start, end) = map_range(run.start, run.end)?;
+                    Some(StyledRun {
+                        start,
+                        end,
+                        style: run.style,
+                    })
+                }),
+        );
+        let links = source.links();
+        let first = links.partition_point(|entry| entry.end <= range.start);
+        self.links.extend(
+            links[first..]
+                .iter()
+                .take_while(|entry| entry.start < range.end)
+                .filter_map(|link| {
+                    let (start, end) = map_range(link.start, link.end)?;
+                    Some(StyledLink {
+                        start,
+                        end,
+                        href: link.href.clone(),
+                    })
+                }),
+        );
     }
 
     fn insert(&mut self, text: &str, style: Option<TextStyle>, link: Option<&StyledLink>) {
@@ -474,6 +452,9 @@ impl ParagraphBuilder {
         })
     }
 }
+
+#[cfg(test)]
+mod editor_tests;
 
 #[cfg(test)]
 mod tests {
@@ -565,6 +546,9 @@ mod tests {
         assert!(
             matches!(&doc.blocks()[1].kind, DocumentBlockKind::Image { alt, .. } if alt == "red pixel")
         );
+        assert!(doc.sync_text("one\ntwo").is_err());
+        assert!(doc.replace_all("one", "two").is_err());
+        assert_eq!(doc.blocks()[1].id, image);
         let selection = DocumentSelection {
             anchor: position(first, 3),
             focus: position(last, 0),

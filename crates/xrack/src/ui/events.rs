@@ -69,7 +69,17 @@ impl App {
 
     // A path can be reused between sampling input and dispatch. Compare the
     // mounted identity in both snapshots before committing a user edit.
-    fn route(&self, scene: &Node, path: &[usize], event: RoutedEvent<'_>) -> bool {
+    fn route(&mut self, scene: &Node, path: &[usize], event: RoutedEvent<'_>) -> bool {
+        self.route_checked(scene, path, &event, true)
+    }
+
+    fn route_checked(
+        &mut self,
+        scene: &Node,
+        path: &[usize],
+        event: &RoutedEvent<'_>,
+        deliver_native: bool,
+    ) -> bool {
         let Some(old) = event.input_target(scene, path) else {
             return false;
         };
@@ -79,6 +89,12 @@ impl App {
         };
         if old.mounted_item().map(|m| m.id()) != node.mounted_item().map(|m| m.id()) {
             return false;
+        }
+        // Give native controls the same range, keyboard, pointer and activation
+        // handling as compiled components. deliver_input invokes route_input
+        // for ordinary listeners after offering the event to the native item.
+        if deliver_native && node.kind == ItemKind::CustomItem {
+            return event.deliver_input(self, &current, path);
         }
         let Some(slot) = self.mount(node) else {
             let Some((depth, route)) = self.embedded_route(scene, &current, path) else {
@@ -91,7 +107,7 @@ impl App {
                 .with_input(scene, path, |input| route(child, &path[depth..], input))
                 .unwrap_or(false);
         };
-        match event {
+        match *event {
             RoutedEvent::Drag(event) => {
                 let (name, args) = event.notification();
                 slot.has(name) && slot.emit(name, &args.into_values())
@@ -362,6 +378,14 @@ impl App {
 }
 
 impl Component for App {
+    fn route_input(
+        &mut self,
+        scene: &Node,
+        path: &[usize],
+        input: xrack_runtime::InputRoute<'_>,
+    ) -> bool {
+        self.route_checked(scene, path, input.event(), false)
+    }
     fn render(&self) -> Node {
         self.current().as_ref().clone()
     }

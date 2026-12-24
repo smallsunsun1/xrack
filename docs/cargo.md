@@ -6,12 +6,15 @@ Build a [Cargo game with Rust plugins and a Studio viewport](cargo-game.md).
 
 ## Choosing a setup
 
+- For reusable Rust controls with typed `.xr` properties and signals, follow [Rust control packages](custom-items.md). [Draft](../examples/document-editor/README.md) consumes a separate control crate.
 - For a browser canvas, follow the [WebAssembly example](../examples/web/README.md). It covers pure Rust views and ahead-of-time .xr compilation.
 - Use [native Rust views](#write-a-native-view-entirely-in-rust) for a typed widget tree authored in Rust.
 - For a declarative application, pair [the runtime and build helper](#use-xrack-in-a-cargo-project). Keep the helper, runtime, test crate and any explicit compiler override on the same release. The snippets below target the next release. Use the [source build](development.md#build-and-run) until the packages are available.
 - Compile `.xr` files from their original paths so relative imports and assets resolve. Use the bundled [animation sequence](controls.md#animationsequence-and-springcurve) and [range gesture](models.md#rangegesturehandler) modules through their `xrack/ui/` imports.
 
 ## Write a native view entirely in Rust
+
+For an independently drawn native control, try [Trace](../examples/rust-native/examples/trace.rs). It keeps its samples in Rust and reuses the plotted line when the tint changes. [Native control fields and painting](custom-items.md#private-rust-data-and-custom-drawing) cover the event and redraw rules.
 
 The source checkout includes [Phase Lock](../examples/rust-native/src/lib.rs), a standalone game with a timing strip, a stack of pickable 3D plates and a restart button. Run it from the repository root.
 

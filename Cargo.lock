@@ -6146,9 +6146,11 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 name = "xrack"
 version = "0.15.0"
 dependencies = [
+ "ash",
  "block2 0.6.2",
  "js-sys",
  "objc2 0.6.5",
+ "rustix 1.1.6",
  "tempfile",
  "wasm-bindgen",
  "wasm-bindgen-futures",
@@ -6160,6 +6162,7 @@ dependencies = [
  "xrack-game",
  "xrack-interpreter",
  "xrack-layout",
+ "xrack-macros",
  "xrack-pdf",
  "xrack-platform-winit",
  "xrack-renderer-wgpu",
@@ -6188,6 +6191,7 @@ version = "0.15.0"
 dependencies = [
  "flate2",
  "lzma-rust2",
+ "xrack-macros",
  "xrackc-bin-aarch64-apple-darwin",
  "xrackc-bin-aarch64-pc-windows-msvc",
  "xrackc-bin-aarch64-unknown-linux-gnu",

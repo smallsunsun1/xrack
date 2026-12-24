@@ -237,7 +237,10 @@ impl Monitor {
             if let Some(pins) = plan.watches.get(&id) {
                 let catalog = super::fields::catalog(reg, map, id, None)?;
                 for watch in pins.iter().take(3) {
-                    if catalog
+                    if watch.owner == "signal" {
+                        program.doc.validate_signal(&watch.path)?;
+                        watches.push(watch.clone());
+                    } else if catalog
                         .iter()
                         .any(|f| f.access.owner == watch.owner && f.access.path == watch.path)
                     {
@@ -252,6 +255,9 @@ impl Monitor {
                     .get(&id)
                     .and_then(|r| r.get(&program.doc.anchors[key]))
                 {
+                    if let Some(name) = rule.source.strip_prefix("signal.") {
+                        program.doc.validate_signal(name)?;
+                    }
                     let (total, previous) = old
                         .and_then(|t| t.filters.get(&key))
                         .filter(|(r, ..)| r == rule)
@@ -301,9 +307,22 @@ impl Monitor {
             };
             let mut values = BTreeMap::new();
             for watch in &track.watches {
-                let value = reg
-                    .read(world, entity, &watch.owner, &watch.path)
-                    .unwrap_or_else(|| "—".into());
+                let value = if watch.owner == "signal" {
+                    if sample.trace.omitted > 0 {
+                        "…".into()
+                    } else {
+                        sample
+                            .trace
+                            .emissions
+                            .iter()
+                            .filter(|(name, _)| name == &watch.path)
+                            .count()
+                            .to_string()
+                    }
+                } else {
+                    reg.read(world, entity, &watch.owner, &watch.path)
+                        .unwrap_or_else(|| "—".into())
+                };
                 values.insert(format!("{}.{}", watch.owner, watch.path), value.clone());
                 sample
                     .watches

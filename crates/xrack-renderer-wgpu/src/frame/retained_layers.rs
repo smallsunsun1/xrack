@@ -1970,8 +1970,7 @@ impl Renderer {
     }
 
     fn opacity_owner(&self, path: &[usize]) -> LayerOwner {
-        self.geometry_cache
-            .enabled
+        self.cache_opaque_layers
             .then(|| self.render_scene.node_at(path))
             .flatten()
             .map_or_else(|| LayerOwner::Path(path.to_vec()), LayerOwner::SceneNode)

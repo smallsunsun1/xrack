@@ -70,6 +70,9 @@ impl<'a> Generator<'a> {
         let (prepare_loaders, attach_loaders) = self.scene_loader_registrations(methods)?;
         render.extend(prepare_loaders);
         let node = self.render(root, &self.visuals, &mut render, &mut 0)?;
+        if root.item_kind() == Some(ItemKind::CustomItem) {
+            render.extend(crate::item_api::connect(component, &node)?);
+        }
         if !attach_loaders.is_empty() {
             render.extend(quote! {
                 let mut __xr_root = #node;

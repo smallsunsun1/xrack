@@ -283,6 +283,7 @@ rust_test(
     size = "small",
     srcs = [
         "gpu_navigation.rs",
+        "gpu_paint_mesh.rs",
         "gpu_readback.rs",
         "gpu_test.rs",
         "gpu_text_scale.rs",

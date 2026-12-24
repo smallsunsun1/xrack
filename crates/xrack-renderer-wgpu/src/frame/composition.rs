@@ -13,12 +13,6 @@ pub(crate) enum Pass {
         background: Color,
         ops: Vec<Op>,
     },
-    Geometry {
-        pipeline: wgpu::RenderPipeline,
-        vertices: wgpu::Buffer,
-        view: wgpu::TextureView,
-        count: u32,
-    },
 }
 pub(crate) enum Op {
     Pipeline(wgpu::RenderPipeline),
@@ -38,12 +32,6 @@ impl Pass {
                     begin_composition(encoder, &view, background, "XRack composite window images");
                 image.draw(&mut pass, &target);
             }
-            Self::Geometry {
-                pipeline,
-                vertices,
-                view,
-                count,
-            } => super::retained_geometry::draw(encoder, &pipeline, &vertices, &view, count),
             Self::Layers {
                 target,
                 view,

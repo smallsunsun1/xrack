@@ -105,6 +105,9 @@ impl Editor {
                     {
                         return Err(invalid("Fill tick, Local name or watched component.Field"));
                     }
+                    if let Some(name) = source.strip_prefix("signal.") {
+                        doc.validate_signal(name)?;
+                    }
                     if source.contains('.')
                         && !source.starts_with("signal.")
                         && !marks

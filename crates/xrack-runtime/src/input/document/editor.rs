@@ -1,0 +1,394 @@
+//! TextArea offsets are UTF-8 bytes with a single LF between paragraphs.
+//! Block edits use stable block IDs. Never serialize an image as editable text.
+use super::*;
+
+/// One formatting attribute. Toggling a mark preserves other marks and links.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DocumentMark {
+    Bold,
+    Italic,
+    Underline,
+    Strikethrough,
+    Monospace,
+}
+
+impl DocumentMark {
+    fn flag(self, style: &mut TextStyle) -> &mut bool {
+        match self {
+            Self::Bold => &mut style.bold,
+            Self::Italic => &mut style.italic,
+            Self::Underline => &mut style.underline,
+            Self::Strikethrough => &mut style.strikethrough,
+            Self::Monospace => &mut style.monospace,
+        }
+    }
+}
+
+impl RichDocument {
+    /// Load rich text (including Markdown output) without manufacturing undo entries.
+    /// Styles and links that span a newline are split at paragraph boundaries.
+    pub fn from_styled_text(source: StyledText) -> Result<Self, DocumentError> {
+        let mut blocks = Vec::new();
+        let mut next_id = 0;
+        let mut start = 0;
+        let text = source.text();
+        for (end, separator) in text
+            .match_indices(['\r', '\n'])
+            .chain(std::iter::once((text.len(), "")))
+        {
+            if end < start {
+                continue;
+            }
+            let mut fragment = ParagraphBuilder::default();
+            fragment.append(&source, start..end);
+            blocks.push(fragment.build_block(take_id(&mut next_id)?)?);
+            start = end + separator.len();
+            if separator == "\r" && text[start..].starts_with('\n') {
+                start += 1;
+            }
+        }
+        let selection = DocumentSelection::caret(DocumentPosition {
+            block: blocks[0].id,
+            byte: 0,
+        });
+        Ok(Self {
+            state: Revision { blocks, selection },
+            next_id,
+            undo: VecDeque::new(),
+            redo: Vec::new(),
+        })
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
+    /// Text-only projection. An image is a block, not a hidden character.
+    /// A caller editing a document with images must use block positions.
+    pub fn plain_text(&self) -> Result<String, DocumentError> {
+        let mut text = String::new();
+        for (i, block) in self.blocks().iter().enumerate() {
+            if i != 0 {
+                text.push('\n');
+            }
+            text.push_str(paragraph(block)?.text());
+        }
+        Ok(text)
+    }
+
+    /// One selectable styled surface, with all runs and link offsets rebased.
+    pub fn styled_text(&self) -> Result<StyledText, DocumentError> {
+        let mut out = ParagraphBuilder::default();
+        for (i, block) in self.blocks().iter().enumerate() {
+            if i != 0 {
+                out.text.push('\n');
+            }
+            let text = paragraph(block)?;
+            out.append(text, 0..text.text().len());
+        }
+        Ok(StyledText::from_parts(out.text, out.runs, out.links)?)
+    }
+
+    /// Convert an LF-normalized editor byte offset to a grapheme-safe position.
+    pub fn position_at(&self, mut byte: usize) -> Result<DocumentPosition, DocumentError> {
+        for block in self.blocks() {
+            let text = paragraph(block)?.text();
+            if byte <= text.len() {
+                if grapheme_ceiling(text, byte) != byte {
+                    return Err(DocumentError::InvalidPosition);
+                }
+                return Ok(DocumentPosition {
+                    block: block.id,
+                    byte,
+                });
+            }
+            byte -= text.len() + 1;
+        }
+        Err(DocumentError::InvalidPosition)
+    }
+
+    pub fn offset_of(&self, position: DocumentPosition) -> Result<usize, DocumentError> {
+        let (index, byte) = self.locate(position)?;
+        self.blocks()[..index]
+            .iter()
+            .try_fold(byte, |offset, block| {
+                Ok(offset + paragraph(block)?.text().len() + 1)
+            })
+    }
+
+    /// Keep anchor and focus in their original order, including reversed selections.
+    pub fn selection_offsets(&self) -> Result<(usize, usize), DocumentError> {
+        let current = self.selection();
+        Ok((
+            self.offset_of(current.anchor)?,
+            self.offset_of(current.focus)?,
+        ))
+    }
+
+    pub fn select_offsets(&mut self, anchor: usize, focus: usize) -> Result<(), DocumentError> {
+        let selection = DocumentSelection {
+            anchor: self.position_at(anchor)?,
+            focus: self.position_at(focus)?,
+        };
+        self.select(selection)
+    }
+
+    /// Apply a full text edit from a multiline host. Prefer the current selection
+    /// when it explains the change, even for repeated characters. Otherwise
+    /// retain the longest common prefix and suffix of whole graphemes.
+    pub fn sync_text(&mut self, draft: &str) -> Result<bool, DocumentError> {
+        let before = self.plain_text()?;
+        let after = normalize_lines(draft);
+        if before == after {
+            return Ok(false);
+        }
+        let (a, b) = self.selection_offsets()?;
+        let (start, end) = (a.min(b), a.max(b));
+        let tail = before.len() - end;
+        let (prefix, suffix) = if after.len() >= start + tail
+            && after.starts_with(&before[..start])
+            && after.ends_with(&before[end..])
+        {
+            (start, tail)
+        } else {
+            let prefix = common_bytes(before.graphemes(true), after.graphemes(true));
+            let suffix = common_bytes(
+                before[prefix..].graphemes(true).rev(),
+                after[prefix..].graphemes(true).rev(),
+            );
+            (prefix, suffix)
+        };
+        let selection = DocumentSelection {
+            anchor: self.position_at(prefix)?,
+            focus: self.position_at(before.len() - suffix)?,
+        };
+        self.replace(selection, &after[prefix..after.len() - suffix])?;
+        Ok(true)
+    }
+
+    /// Replace all whole-grapheme occurrences. Search the original text once,
+    /// never the inserted text. One undo restores the content and selection.
+    pub fn replace_all(&mut self, needle: &str, replacement: &str) -> Result<usize, DocumentError> {
+        if needle.is_empty() {
+            return Ok(0);
+        }
+        let needle = normalize_lines(needle);
+        let replacement = normalize_lines(replacement);
+        if needle == replacement {
+            return Ok(0);
+        }
+        let original = self.plain_text()?;
+        let boundaries: Vec<_> = original
+            .grapheme_indices(true)
+            .map(|(i, _)| i)
+            .chain(std::iter::once(original.len()))
+            .collect();
+        let mut matches = Vec::new();
+        let mut next = 0;
+        for &start in &boundaries {
+            if start >= next && original[start..].starts_with(needle.as_ref()) {
+                let end = start + needle.len();
+                if boundaries.binary_search(&end).is_ok() {
+                    matches.push(start..end);
+                    next = end;
+                }
+            }
+        }
+        if matches.is_empty() {
+            return Ok(0);
+        }
+
+        let mut next_id = self.next_id;
+        let mut blocks = Vec::with_capacity(self.blocks().len());
+        let mut base = 0;
+        let mut pending = ParagraphBuilder::default();
+        let mut id = self.blocks()[0].id;
+        let mut changes = matches.iter().peekable();
+        let mut skip = 0;
+        let mut caret = None;
+        for (i, block) in self.blocks().iter().enumerate() {
+            let old = paragraph(block)?;
+            let end = base + old.text().len();
+            if skip > end {
+                base = end + 1;
+                continue;
+            }
+            let mut at = skip.max(base);
+            if at == base && changes.peek().is_none_or(|m| m.start > end) && id == block.id {
+                blocks.push(block.clone());
+            } else {
+                while let Some(change) = changes.next_if(|m| m.start <= end) {
+                    let from = change.start - base;
+                    pending.append(old, at - base..from);
+                    let runs = old.runs();
+                    let style = runs
+                        .get(runs.partition_point(|r| r.end <= from))
+                        .filter(|r| r.start <= from)
+                        .map(|r| r.style);
+                    let links = old.links();
+                    let link = links
+                        .get(links.partition_point(|r| r.end <= from))
+                        .filter(|r| r.start <= from && change.end <= base + r.end);
+                    for (line, text) in replacement.split('\n').enumerate() {
+                        if line > 0 {
+                            blocks.push(std::mem::take(&mut pending).build_block(id)?);
+                            id = take_id(&mut next_id)?;
+                        }
+                        pending.insert(text, style, link);
+                    }
+                    caret = Some((blocks.len(), pending.text.len()));
+                    at = change.end;
+                    skip = at;
+                }
+                if at <= end {
+                    pending.append(old, at - base..end - base);
+                    blocks.push(std::mem::take(&mut pending).build_block(id)?);
+                }
+            }
+            if skip <= end
+                && let Some(next) = self.blocks().get(i + 1)
+            {
+                id = next.id;
+            }
+            base = end + 1;
+        }
+        let Some((index, byte)) = caret else {
+            return Err(DocumentError::InvalidPosition);
+        };
+        let block = &blocks[index];
+        let position = DocumentPosition {
+            block: block.id,
+            byte: grapheme_ceiling(paragraph(block)?.text(), byte),
+        };
+        self.next_id = next_id;
+        self.commit(blocks, DocumentSelection::caret(position));
+        Ok(matches.len())
+    }
+
+    /// Literal, case-sensitive search. Start after the current selection and
+    /// optionally wrap. Never select part of a combining sequence or emoji.
+    pub fn find_next(&mut self, needle: &str, wrap: bool) -> Result<bool, DocumentError> {
+        if needle.is_empty() {
+            return Ok(false);
+        }
+        let text = self.plain_text()?;
+        let needle = normalize_lines(needle);
+        let (a, b) = self.selection_offsets()?;
+        let start = a.max(b);
+        let matches = |i: usize| {
+            text[i..].starts_with(needle.as_ref())
+                && grapheme_ceiling(&text, i + needle.len()) == i + needle.len()
+        };
+        let next = text[start..]
+            .grapheme_indices(true)
+            .map(|(i, _)| i + start)
+            .chain(
+                text[..if wrap { start } else { 0 }]
+                    .grapheme_indices(true)
+                    .map(|(i, _)| i),
+            )
+            .find(|&i| matches(i));
+        let Some(index) = next else {
+            return Ok(false);
+        };
+        self.select_offsets(index, index + needle.len())?;
+        Ok(true)
+    }
+
+    /// Enable a mark over a mixed selection, or remove it if every character
+    /// already carries it. A single undo restores the entire operation.
+    pub fn toggle_mark(&mut self, mark: DocumentMark) -> Result<(), DocumentError> {
+        let mut all = true;
+        self.selected_runs(|_, _, mut style| all &= *mark.flag(&mut style))?;
+        self.format_selection(|mut style| {
+            *mark.flag(&mut style) = !all;
+            style
+        })
+    }
+
+    fn selected_runs(
+        &self,
+        mut visit: impl FnMut(usize, Range<usize>, TextStyle),
+    ) -> Result<(), DocumentError> {
+        let ((first, start), (last, end)) = self.ordered(self.selection())?;
+        for i in first..=last {
+            let DocumentBlockKind::Paragraph(text) = &self.blocks()[i].kind else {
+                continue;
+            };
+            let mut at = if i == first { start } else { 0 };
+            let limit = if i == last { end } else { text.text().len() };
+            for run in text.runs() {
+                if at >= limit || run.start >= limit {
+                    break;
+                }
+                if run.end <= at {
+                    continue;
+                }
+                if at < run.start {
+                    visit(i, at..run.start, TextStyle::default());
+                }
+                let end = run.end.min(limit);
+                visit(i, at.max(run.start)..end, run.style);
+                at = end;
+            }
+            if at < limit {
+                visit(i, at..limit, TextStyle::default());
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn format_selection(
+        &mut self,
+        change: impl Fn(TextStyle) -> TextStyle,
+    ) -> Result<(), DocumentError> {
+        let mut edits = std::collections::BTreeMap::<usize, Vec<StyledRun>>::new();
+        self.selected_runs(|i, span, style| {
+            let updated = change(style);
+            if style != updated {
+                edits.entry(i).or_default().push(StyledRun {
+                    start: span.start,
+                    end: span.end,
+                    style: updated,
+                });
+            }
+        })?;
+        if edits.is_empty() {
+            return Ok(());
+        }
+        let mut blocks = self.blocks().to_vec();
+        for (index, replacements) in edits {
+            let text = paragraph(&blocks[index])?;
+            let mut out = ParagraphBuilder::default();
+            let mut at = 0;
+            for run in replacements {
+                out.append(text, at..run.start);
+                out.insert(
+                    &text.text()[run.start..run.end],
+                    (run.style != TextStyle::default()).then_some(run.style),
+                    None,
+                );
+                at = run.end;
+            }
+            out.append(text, at..text.text().len());
+            out.links = text.links().to_vec();
+            blocks[index] = out.build_block(blocks[index].id)?;
+        }
+        self.commit(blocks, self.selection());
+        Ok(())
+    }
+}
+
+fn common_bytes<'a, 'b>(
+    left: impl Iterator<Item = &'a str>,
+    right: impl Iterator<Item = &'b str>,
+) -> usize {
+    left.zip(right)
+        .take_while(|(a, b)| a == b)
+        .map(|(s, _)| s.len())
+        .sum()
+}

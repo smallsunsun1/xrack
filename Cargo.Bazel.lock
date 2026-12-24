@@ -1,5 +1,5 @@
 {
-  "checksum": "ed1f6cd6a4e5274aeab1d96457f2355b9a2632f9a7af404eef724b8dfa1d0853",
+  "checksum": "d95b104ced95ed5e968ff75fe4efae3e4ac9d796d7c997ad5b2f279e5f19cfd0",
   "conditions": {
     "aarch64-apple-darwin": [
       "aarch64-apple-darwin"
@@ -31158,11 +31158,23 @@
             ],
             "aarch64-pc-windows-msvc": [
               {
+                "id": "ash 0.38.0+1.3.281",
+                "target": "ash"
+              },
+              {
                 "id": "tempfile 3.27.0",
                 "target": "tempfile"
               }
             ],
             "aarch64-unknown-linux-gnu": [
+              {
+                "id": "ash 0.38.0+1.3.281",
+                "target": "ash"
+              },
+              {
+                "id": "rustix 1.1.6",
+                "target": "rustix"
+              },
               {
                 "id": "tempfile 3.27.0",
                 "target": "tempfile"
@@ -31208,17 +31220,37 @@
             ],
             "x86_64-pc-windows-msvc": [
               {
+                "id": "ash 0.38.0+1.3.281",
+                "target": "ash"
+              },
+              {
                 "id": "tempfile 3.27.0",
                 "target": "tempfile"
               }
             ],
             "x86_64-unknown-linux-gnu": [
               {
+                "id": "ash 0.38.0+1.3.281",
+                "target": "ash"
+              },
+              {
+                "id": "rustix 1.1.6",
+                "target": "rustix"
+              },
+              {
                 "id": "tempfile 3.27.0",
                 "target": "tempfile"
               }
             ],
             "x86_64-unknown-nixos-gnu": [
+              {
+                "id": "ash 0.38.0+1.3.281",
+                "target": "ash"
+              },
+              {
+                "id": "rustix 1.1.6",
+                "target": "rustix"
+              },
               {
                 "id": "tempfile 3.27.0",
                 "target": "tempfile"
@@ -34953,6 +34985,7 @@
     "android-activity 0.6.1",
     "antlr4rust 0.6.0",
     "arboard 3.7.0",
+    "ash 0.38.0+1.3.281",
     "astc-decode 0.3.1",
     "base64 0.22.1",
     "basisu 0.1.0",
@@ -35028,6 +35061,7 @@
     "rmeshopt 0.1.3",
     "ron 0.12.3",
     "roxmltree 0.21.2",
+    "rustix 1.1.6",
     "rustybuzz 0.20.1",
     "ruzstd 0.7.3",
     "security-framework-sys 2.17.0",

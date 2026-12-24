@@ -987,6 +987,8 @@ struct Function {
 }
 
 struct PropertyDef {
+    item_input: bool,
+    item_writable: bool,
     #[cfg(all(feature = "live-reload", unix))]
     location: Option<live_inspect::Source>,
     #[cfg(all(feature = "live-reload", unix))]

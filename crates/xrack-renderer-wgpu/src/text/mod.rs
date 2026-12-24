@@ -3,6 +3,7 @@ pub(crate) mod android_emoji;
 pub(crate) mod cell_glyphs;
 #[cfg(any(target_os = "android", target_os = "ios"))]
 pub(crate) mod color_glyphs;
+pub(crate) mod editor;
 pub(crate) mod glyph_masks;
 #[cfg(target_os = "ios")]
 pub(crate) mod ios_font;
@@ -2015,6 +2016,7 @@ impl FontContext {
 }
 
 struct EditLayout {
+    styles: Option<xrack_runtime::StyledText>,
     text: String,
     size: f32,
     face: Option<StyledFace>,
@@ -2976,8 +2978,10 @@ impl TextSystem {
         let area = text_editor_viewport(node, bounds);
         let size = self.font_size(node);
         let face = self.face(Some(node), TextStyle::default());
+        let styles = editor::content(node, text);
         let wrap = node.text_wrap();
         if let Some(last) = &*self.edit_layout.borrow()
+            && last.styles.as_ref() == styles
             && last.layout.area.width == area.width
             && last.size == size
             && last.face == face
@@ -2988,21 +2992,38 @@ impl TextSystem {
             return last.layout.clone().with_viewport(area);
         }
         let paint = self.paint_face(face, size, Color::white(), false);
-        let layout = TextAreaLayout::shaped(
-            text,
-            area,
-            size * 1.4,
-            wrap,
-            |text| self.advance_painted(text, &paint),
-            |text| {
-                self.context()
-                    .break_text(area.width + 0.01, text, &paint)
-                    .unwrap_or(text.len())
-            },
-            |text| self.shape_visual_line(text, &paint, false),
-        )
+        let layout = if let Some(styles) = styles {
+            let styled = editor::StyledEditor {
+                system: self,
+                node,
+                styles,
+            };
+            TextAreaLayout::shaped_ranges(
+                text,
+                area,
+                size * 1.4,
+                wrap,
+                |range| styled.advance(range),
+                |range| styled.shape(range),
+            )
+        } else {
+            TextAreaLayout::shaped(
+                text,
+                area,
+                size * 1.4,
+                wrap,
+                |text| self.advance_painted(text, &paint),
+                |text| {
+                    self.context()
+                        .break_text(area.width + 0.01, text, &paint)
+                        .unwrap_or(text.len())
+                },
+                |text| self.shape_visual_line(text, &paint, false),
+            )
+        }
         .aligned(text, alignment, |text| self.advance_painted(text, &paint));
         self.edit_layout.replace(Some(EditLayout {
+            styles: styles.cloned(),
             text: text.into(),
             size,
             face,

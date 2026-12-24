@@ -736,6 +736,7 @@ fn actor_trace_uses_source_breakpoints_and_never_publishes_invalid_watches()
         )
     };
     assert!(run("Attributes.missing", None).is_err() && !trace.exists());
+    assert!(run("signal.not-declared", Some(line)).is_err() && !trace.exists());
     assert!(run("Attributes.health", Some(999)).is_err() && !trace.exists());
     let report = run("Attributes.health", Some(line))?;
     assert_eq!(report.stopped_at, Some(line));

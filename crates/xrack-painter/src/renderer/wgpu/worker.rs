@@ -47,10 +47,14 @@ impl Drop for Queue {
 #[derive(Default, Debug)]
 pub(super) struct Stats {
     vertices: std::sync::Mutex<Vec<Vertex>>,
+    subtrees: std::sync::Mutex<super::SubtreeStats>,
     passes: AtomicU64,
     quads: AtomicU64,
     hits: AtomicU64,
     saved: AtomicU64,
+    mapped: AtomicU64,
+    copied: AtomicU64,
+    compact: AtomicU64,
 }
 
 #[derive(Debug)]
@@ -140,6 +144,17 @@ impl RenderBackend {
             &frame.vertices,
             &mut frame.commands,
         );
+        if backend.subtrees.stats.streamed_draws != 0
+            || backend.subtrees.stats.mesh_draws != 0
+            || backend.subtrees.stats.replayed_roots != 0
+            || backend.subtrees.stats.replayed_runs != 0
+        {
+            *frame
+                .stats
+                .subtrees
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = backend.subtrees.stats;
+        }
         frame.vertices.clear();
         if frame.vertices.capacity() > 512 * 1024 {
             frame.vertices = Vec::new();
@@ -151,6 +166,18 @@ impl RenderBackend {
         let (hits, saved) = backend.retained_vertices.stats();
         frame.stats.hits.store(hits, Ordering::Relaxed);
         frame.stats.saved.store(saved, Ordering::Relaxed);
+        frame
+            .stats
+            .mapped
+            .store(backend.uploads.mapped_vertex_bytes, Ordering::Relaxed);
+        frame
+            .stats
+            .copied
+            .store(backend.uploads.copied_vertex_bytes, Ordering::Relaxed);
+        frame
+            .stats
+            .compact
+            .store(backend.uploads.compact_glyphs, Ordering::Relaxed);
         Reply {
             buffer: result,
             slices,
@@ -284,6 +311,20 @@ impl Worker {
             self.stats.saved.load(Ordering::Relaxed),
         )
     }
+    pub fn subtrees(&self) -> super::SubtreeStats {
+        *self
+            .stats
+            .subtrees
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+    pub fn uploads(&self) -> super::StreamUploads {
+        super::StreamUploads {
+            mapped_vertex_bytes: self.stats.mapped.load(Ordering::Relaxed),
+            copied_vertex_bytes: self.stats.copied.load(Ordering::Relaxed),
+            compact_glyphs: self.stats.compact.load(Ordering::Relaxed),
+        }
+    }
     pub fn quads(&self) -> u64 {
         self.stats.quads.load(Ordering::Relaxed)
     }
@@ -294,6 +335,11 @@ impl Worker {
         let slot = self.slot;
         self.stats.hits.store(0, Ordering::Relaxed);
         self.stats.saved.store(0, Ordering::Relaxed);
+        *self
+            .stats
+            .subtrees
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Default::default();
         self.enqueue(move |backend| {
             if let Some(canvas) = backend.canvases.get_mut(&slot) {
                 canvas.trim_text_vertices();

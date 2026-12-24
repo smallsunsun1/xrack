@@ -24,8 +24,8 @@ mod image;
 mod items;
 mod text;
 use frame::{
-    display_list, layer_compositor, retained_geometry, retained_layers, transform,
-    transient_textures, viewport_gpu_timing, window_damage,
+    display_list, layer_compositor, retained_layers, transform, transient_textures,
+    viewport_gpu_timing, window_damage,
 };
 use image::{image_colorize, image_coverage, scroll_images};
 use items::{
@@ -90,7 +90,7 @@ pub use items::custom_item::PaintNodeStats;
 use primitive::Primitive;
 pub use primitive::{
     Geometry, GpuPaintContext, GpuPassContext, PaintContext, PaintRegistration, register_geometry,
-    register_gpu, register_gpu_pass,
+    register_gpu, register_gpu_pass, register_gpu_with_queue,
 };
 #[doc(hidden)]
 pub use retained_layers::{LayerStats, OpacityAtlasStats};
@@ -402,6 +402,13 @@ impl OffscreenFrame {
     }
 }
 
+// A snapshot must copy the final output, which may be an aliased viewport
+// selected during painting. Delay choosing the source until all producers are known.
+enum FrameOutput<'a> {
+    Transfer(wgpu::CommandBuffer),
+    Snapshot(&'a mut Option<PixelReadback>),
+}
+
 pub struct Renderer {
     #[cfg(not(target_arch = "wasm32"))]
     programs: xrack_painter::renderer::programs::ProgramCache,
@@ -440,7 +447,10 @@ pub struct Renderer {
     cached_layer_compositing: bool,
     rectangle_batches: rectangle::RectangleBatches,
     surface_paths: rectangle::SurfacePaths,
-    geometry_cache: retained_geometry::GeometryCache,
+    cache_opaque_layers: bool,
+    subtree_geometry: bool,
+    flat_batches: frame::retained_geometry::FlatBatches,
+    paint_trees: frame::retained_geometry::PaintTrees,
     paint_node_stats: PaintNodeStats,
     #[cfg(not(target_family = "wasm"))]
     window_handoff: bool,
@@ -478,6 +488,7 @@ pub struct Renderer {
     display_batching: bool,
     display_batch_stats: DisplayBatchStats,
     row_paint: display_list::RowPaintCache,
+    mixed_trees: frame::mixed_tree::Cache,
     custom_encoder: Option<wgpu::CommandEncoder>,
     shader_effects: shader_effect::ShaderEffects,
     overlap_viewports: bool,
@@ -907,9 +918,10 @@ impl Renderer {
             #[cfg(not(target_family = "wasm"))]
             window_transfer: None,
             builtin_nodes: Default::default(),
-            geometry_cache: retained_geometry::GeometryCache::new(
-                std::env::var_os("XRACK_RETAINED_GEOMETRY").is_some_and(|value| value == "1"),
-            ),
+            subtree_geometry: !cfg!(target_family = "wasm"),
+            flat_batches: Default::default(),
+            paint_trees: Default::default(),
+            cache_opaque_layers: false,
             scene3d,
             #[cfg(xrg_experiment)]
             submission_planner: frame::submission::Planner::configured(),
@@ -936,6 +948,7 @@ impl Renderer {
             display_batching: true,
             display_batch_stats: DisplayBatchStats::default(),
             row_paint: Default::default(),
+            mixed_trees: Default::default(),
             custom_encoder: None,
             shader_effects: Default::default(),
             overlap_viewports,
@@ -1009,8 +1022,10 @@ impl Renderer {
         self.canvas_tiles.trim(&mut self.canvas);
         Self::trim_shared_image_cache();
         self.glyph_masks.discard_texture(&mut self.canvas);
-        self.geometry_cache.trim();
         self.canvas.renderer_mut().trim_text_vertices();
+        self.flat_batches = Default::default();
+        self.paint_trees = Default::default();
+        self.mixed_trees = Default::default();
         self.builtin_nodes = Default::default();
         self.row_layouts = Default::default();
         self.row_paint = Default::default();
@@ -1142,6 +1157,11 @@ impl Renderer {
         self.canvas.renderer().threaded_quads()
     }
 
+    /// Geometry uploaded by the main canvas, including compact glyph runs.
+    pub fn stream_uploads(&self) -> xrack_painter::renderer::StreamUploads {
+        self.canvas.renderer().stream_uploads()
+    }
+
     /// Immutable GPU vertex buffer hits and bytes of uploads avoided.
     pub fn retained_text_vertices(&self) -> (u64, u64) {
         self.canvas.renderer().retained_text_vertices()
@@ -1220,19 +1240,26 @@ impl Renderer {
         }
     }
 
-    /// Reuse device vertex buffers for compatible opaque rectangle batches.
-    pub fn set_retained_geometry_enabled(&mut self, enabled: bool) {
-        self.geometry_cache.enabled = enabled;
+    /// Use retained vertex and index buffers for independently transformed groups.
+    /// Switching this off provides a fresh geometry reference for comparisons.
+    pub fn set_subtree_geometry_enabled(&mut self, enabled: bool) {
+        if !enabled {
+            self.paint_trees = Default::default();
+            self.mixed_trees = Default::default();
+            self.flat_batches = Default::default();
+        }
+        self.subtree_geometry = enabled;
     }
 
-    /// Return reused batches and uploaded vertex bytes.
-    pub fn retained_geometry_stats(&self) -> (u64, u64) {
-        (self.geometry_cache.reused, self.geometry_cache.uploaded)
+    /// Cumulative geometry traffic for subtrees of the main canvas.
+    pub fn subtree_geometry_stats(&self) -> xrack_painter::renderer::SubtreeStats {
+        self.canvas.renderer().subtree_geometry_stats()
     }
 
-    /// Count geometry cache hits in scopes with a stable model row identity.
-    pub fn retained_row_geometry_reuses(&self) -> u64 {
-        self.geometry_cache.row_reuses
+    /// Allow eligible opaque groups to cache their composited pixels, with
+    /// the same scene identity tracking used for opacity layers.
+    pub fn set_opaque_layer_caching_enabled(&mut self, enabled: bool) {
+        self.cache_opaque_layers = enabled;
     }
 
     #[doc(hidden)]
@@ -1382,6 +1409,8 @@ impl Renderer {
     #[doc(hidden)]
     pub fn set_scene_observation(&mut self, generation: u64, enabled: bool) {
         if self.scene_generation != generation {
+            self.paint_trees = Default::default();
+            self.mixed_trees = Default::default();
             self.viewport_gpu_timing.invalidate();
             self.scene3d.viewport_collector.set_gpu(None);
             self.scene3d.viewport_collector.reset_frame_timing();
@@ -1564,9 +1593,20 @@ impl Renderer {
         fallback: &wgpu::Texture,
         frame: PaintFrame<'_>,
     ) -> Result<OffscreenFrame, String> {
+        self.paint_offscreen_output(scene, layout, fallback, frame, None)
+    }
+
+    fn paint_offscreen_output(
+        &mut self,
+        scene: &Node,
+        layout: &LayoutNode,
+        fallback: &wgpu::Texture,
+        frame: PaintFrame<'_>,
+        output: Option<FrameOutput<'_>>,
+    ) -> Result<OffscreenFrame, String> {
         self.offscreen_submission = None;
         self.allow_offscreen_alias = true;
-        let result = self.paint_frame(scene, layout, fallback, frame);
+        let result = self.paint_frame_with_transfer(scene, layout, fallback, frame, output, None);
         self.allow_offscreen_alias = false;
         let alias = self.offscreen_alias.take();
         result?;
@@ -1593,6 +1633,27 @@ impl Renderer {
             input,
             &StackTransitions::default(),
         )
+    }
+
+    /// Render into a caller-owned texture and return the fence for this output.
+    /// Polling this index need not wait for unrelated later queue submissions.
+    /// An elided frame has no new fence. Use a queue-wide wait if its previous
+    /// producer is unknown. This is for synchronous recording, not a window job.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn submit_with_layout(
+        &mut self,
+        scene: &Node,
+        layout: &LayoutNode,
+        target: &wgpu::Texture,
+        scale: f32,
+        input: &Interaction,
+    ) -> Result<Option<wgpu::SubmissionIndex>, String> {
+        if self.window_handoff {
+            return Err("cannot request an offscreen fence during a window handoff".into());
+        }
+        self.offscreen_submission = None;
+        self.draw_with_layout(scene, layout, target, scale, input)?;
+        Ok(self.offscreen_submission.take())
     }
 
     pub fn draw_with_transitions(
@@ -1717,7 +1778,7 @@ impl Renderer {
         layout: &LayoutNode,
         target: &wgpu::Texture,
         frame: PaintFrame<'_>,
-        transfer: Option<wgpu::CommandBuffer>,
+        transfer: Option<FrameOutput<'_>>,
         capture_damage: Option<&mut window_damage::WindowCaptureDamage<'_>>,
     ) -> Result<(), String> {
         if !self.canvas_tiles.synchronous {
@@ -1866,7 +1927,7 @@ impl Renderer {
         layout: &LayoutNode,
         target: &wgpu::Texture,
         frame: PaintFrame<'_>,
-        transfer: Option<wgpu::CommandBuffer>,
+        transfer: Option<FrameOutput<'_>>,
         mut capture_damage: Option<&mut window_damage::WindowCaptureDamage<'_>>,
     ) -> Result<(), String> {
         let warmup_start = self
@@ -1903,9 +1964,11 @@ impl Renderer {
         self.glyph_masks.begin_frame();
         self.vector_paths.begin_frame();
         self.rectangle_batches.begin_frame(canvas_changed);
-        self.geometry_cache.begin_frame();
+        self.flat_batches.begin_frame();
+        self.paint_trees.begin_frame(frame.scale);
+        self.mixed_trees.begin_frame(canvas_changed);
         self.row_paint.begin_frame();
-        if self.geometry_cache.enabled || self.inspect_scene {
+        if self.cache_opaque_layers || self.inspect_scene {
             self.scene_changes = self.render_scene.synchronize(scene, self.scene_generation);
         }
         self.scene3d.transient_textures.begin_frame();
@@ -2242,6 +2305,19 @@ impl Renderer {
         self.viewport_gpu_timing
             .finish_scene(&self.device, &mut self.custom_encoder);
         self.scene3d.stats.viewport_frame_aliases += u64::from(self.offscreen_alias.is_some());
+        let (transfer, readback) = match transfer {
+            Some(FrameOutput::Transfer(buffer)) => (Some(buffer), None),
+            Some(FrameOutput::Snapshot(slot)) => {
+                let source = self
+                    .offscreen_alias
+                    .as_ref()
+                    .map_or(target, OffscreenFrame::texture);
+                let mut encoder = self.device.create_command_encoder(&Default::default());
+                *slot = Some(PixelReadback::encode(&self.device, &mut encoder, source));
+                (None, Some(encoder))
+            }
+            None => (None, None),
+        };
         #[cfg(not(target_family = "wasm"))]
         if std::mem::take(&mut self.window_handoff)
             && !self.allow_offscreen_alias
@@ -2249,10 +2325,10 @@ impl Renderer {
         {
             self.capture_window_job(target, transfer);
         } else {
-            self.submit_canvas_with_transfer(target, transfer);
+            self.submit_canvas_with_transfer(target, transfer, readback);
         }
         #[cfg(target_family = "wasm")]
-        self.submit_canvas_with_transfer(target, transfer);
+        self.submit_canvas_with_transfer(target, transfer, readback);
         #[cfg(not(target_arch = "wasm32"))]
         if self.viewport_submitted_early {
             static PREPARE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -2308,7 +2384,7 @@ impl Renderer {
     }
 
     fn submit_canvas(&mut self, target: &wgpu::Texture) {
-        self.submit_canvas_with_transfer(target, None);
+        self.submit_canvas_with_transfer(target, None, None);
     }
 
     fn finish_scene_encoder(&mut self) -> Option<wgpu::CommandBuffer> {
@@ -2321,6 +2397,7 @@ impl Renderer {
         &mut self,
         target: impl Into<xrack_painter::renderer::WGPURenderOutput>,
         transfer: Option<wgpu::CommandBuffer>,
+        mut readback: Option<wgpu::CommandEncoder>,
     ) {
         let _timing = encoding::span(encoding::Phase::Encode);
         let encoding = embedded_profile::span(embedded_profile::Phase::Encode);
@@ -2337,8 +2414,23 @@ impl Renderer {
         if transfer.is_some() {
             xrack_runtime::update_profile::transfer_window_image();
         }
+        let before = self.subtree_geometry_stats();
         let canvas = self.canvas.flush_to_output(target);
-        let timings = self.viewport_gpu_timing.finish_ui(&self.device);
+        let after = self.subtree_geometry_stats();
+        let bytes = after.geometry_bytes.saturating_sub(before.geometry_bytes)
+            + after
+                .glyph_patch_bytes
+                .saturating_sub(before.glyph_patch_bytes);
+        if bytes > 0 {
+            xrack_runtime::update_profile::geometry_upload(bytes as usize);
+        }
+        if after.reused_draws > before.reused_draws {
+            xrack_runtime::update_profile::reused_geometry();
+        }
+        if let Some(queries) = self.viewport_gpu_timing.take_ui_resolve() {
+            queries.encode(&self.device, &mut readback);
+        }
+        let timings = readback.map(wgpu::CommandEncoder::finish);
         drop(encoding);
         drop(_timing);
         let _queue = encoding::span(encoding::Phase::Submit);
@@ -2373,9 +2465,7 @@ impl Renderer {
             };
             batch.submit_planned(&self.queue, plan)
         };
-        if self.allow_offscreen_alias {
-            self.offscreen_submission = Some(submitted);
-        }
+        self.offscreen_submission = Some(submitted);
     }
 
     fn paint(
@@ -2452,7 +2542,22 @@ impl Renderer {
     ) -> Result<(), String> {
         let local = layout.local_transform();
         let pane = layout.table_pane_clip();
-        if local.is_identity() && pane.is_none() {
+        let candidate = self.subtree_geometry
+            && !node.children.is_empty()
+            && !path.is_empty()
+            && (node.properties.has_transform()
+                || node.animations.contains_key("x")
+                || node.animations.contains_key("y")
+                || (node.children.len() >= 4
+                    && !self.canvas.has_batch_root()
+                    && (node.properties.contains_key(Prop::X)
+                        || node.properties.contains_key(Prop::Y))))
+            && layout.visible
+            && pane.is_none()
+            && frame.damage.is_none()
+            && !self.using_capture_canvas()
+            && !node.boolean("cache-rendering-hint", false);
+        if local.is_identity() && pane.is_none() && !candidate {
             return self.paint_in_space(node, layout, path, frame, in_layout);
         }
         self.canvas.save();
@@ -2470,7 +2575,27 @@ impl Renderer {
             let transform = local.then(canvas_transform(&self.canvas));
             transform::set_canvas_transform(&mut self.canvas, transform);
         }
-        let result = self.paint_in_space(node, layout, path, frame, in_layout);
+        let result = if candidate {
+            use frame::retained_geometry::Visit;
+            let root = Arc::new(self.geometry_root(layout, path));
+            let previous = self.canvas.replace_batch_root(Some(root.clone()));
+            let painted = match self.visit_tree(&root, node, layout) {
+                Visit::Replay => Ok(()),
+                visit => {
+                    let result = self.paint_in_space(node, layout, path, frame, in_layout);
+                    if result.is_ok()
+                        && let Visit::Record(scale, marker) = visit
+                    {
+                        self.record_tree(root.key, scale, marker, node, layout);
+                    }
+                    result
+                }
+            };
+            self.canvas.replace_batch_root(previous);
+            painted
+        } else {
+            self.paint_in_space(node, layout, path, frame, in_layout)
+        };
         self.canvas.restore();
         result
     }
@@ -2571,7 +2696,7 @@ impl Renderer {
                 )
             });
         }
-        let retain_opaque_group = self.geometry_cache.enabled
+        let retain_opaque_group = self.cache_opaque_layers
             && !(frame.damage.is_some() && window_damage::can_clip_surface(node, layout, frame))
             && matches!(item_paint(node), ItemPaint::Rectangle)
             && node
@@ -3239,11 +3364,10 @@ impl Renderer {
             if cull_clipped_children && display.is_empty() && clipped(node, layout) {
                 continue;
             }
-            if node.opacity() != 0.0
-                && damage.is_some_and(|rect| {
-                    !window_damage::intersects_damage(node, layout, frame, rect)
-                })
-            {
+            if damage.is_some_and(|rect| {
+                node.opacity() != 0.0
+                    && !window_damage::intersects_damage(node, layout, frame, rect)
+            }) {
                 // Keep disjoint runs separate when the skipped node was a
                 // paint barrier in the full frame.
                 display.submit(self)?;
@@ -3330,6 +3454,24 @@ impl Renderer {
             if batch_images && let Some(label) = self.display_label(node, layout, theme, scale) {
                 display.push(label);
                 continue;
+            }
+            if square_batch
+                && batch_groups
+                && self.subtree_geometry
+                && damage.is_none()
+                && node.kind == ItemKind::Rectangle
+                && node.children.len() >= 4
+                && display.collect_surfaces
+                && !self.canvas.has_batch_root()
+                && !layout.has_ancestor_clip_chain()
+                && !layout.allows_overflow()
+            {
+                path.extend_from_slice(i.as_slice());
+                let result = self.paint_mixed_tree(node, layout, path, frame, &mut display);
+                path.truncate(depth);
+                if result? {
+                    continue;
+                }
             }
             if batch_groups
                 && display.try_append(|display| {
@@ -3597,15 +3739,16 @@ impl Renderer {
         scale: f32,
         clip: Rect,
     ) -> Result<(), String> {
-        if self.draw_retained_geometry(rectangles, scale) {
-            rectangles.clear();
-            return Ok(());
-        }
         if rectangles.first().is_some_and(rectangle::Solid::rounded) {
             self.draw_rounded_batch(rectangles, scale)?;
         } else {
+            let root = self.rectangle_root(rectangles, scale);
+            let previous = root.map(|r| self.canvas.replace_batch_root(Some(Arc::new(r))));
             self.rectangle_batches
                 .draw_squares(&mut self.canvas, scale, clip, rectangles);
+            if let Some(previous) = previous {
+                self.canvas.replace_batch_root(previous);
+            }
             rectangles.clear();
         }
         Ok(())
@@ -3849,13 +3992,28 @@ impl Renderer {
                 frame.input,
             )
         });
-        let output = self.paint_offscreen_frame(scene, &layout, &texture, frame)?;
-        let readback = PixelReadback::begin(&self.device, &self.queue, output.texture());
+        let mut captured = None;
+        let output = self.paint_offscreen_output(
+            scene,
+            &layout,
+            &texture,
+            frame,
+            Some(FrameOutput::Snapshot(&mut captured)),
+        )?;
+        let readback = match captured {
+            Some(mut readback) => {
+                readback.fence = self.offscreen_submission.take();
+                readback
+            }
+            // A producer may elide the final canvas entirely.
+            None => PixelReadback::begin(&self.device, &self.queue, output.texture()),
+        };
         Ok((readback, layout))
     }
 }
 
 struct PixelReadback {
+    fence: Option<wgpu::SubmissionIndex>,
     width: u32,
     height: u32,
     stride: u32,
@@ -3865,6 +4023,21 @@ struct PixelReadback {
 
 impl PixelReadback {
     fn begin(device: &wgpu::Device, queue: &wgpu::Queue, texture: &wgpu::Texture) -> Self {
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let mut copy = Self::encode(device, &mut encoder, texture);
+        copy.fence = Some(
+            render_graph::Submission::default()
+                .set(render_graph::Stage::Readback, Some(encoder.finish()))
+                .submit_indexed(queue),
+        );
+        copy
+    }
+
+    fn encode(
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        texture: &wgpu::Texture,
+    ) -> Self {
         let width = texture.width();
         let height = texture.height();
         let stride = (width * 4).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
@@ -3875,7 +4048,6 @@ impl PixelReadback {
             usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let mut encoder = device.create_command_encoder(&Default::default());
         encoder.copy_texture_to_buffer(
             texture.as_image_copy(),
             wgpu::TexelCopyBufferInfo {
@@ -3888,31 +4060,35 @@ impl PixelReadback {
             },
             texture.size(),
         );
-        render_graph::Submission::one(queue, render_graph::Stage::Readback, Some(encoder.finish()));
         let (tx, rx) = std::sync::mpsc::sync_channel(1);
-        buffer
-            .slice(..)
-            .map_async(wgpu::MapMode::Read, move |result| {
-                let _ = tx.send(result);
-            });
+        encoder.map_buffer_on_submit(&buffer, wgpu::MapMode::Read, .., move |result| {
+            let _ = tx.send(result);
+        });
         Self {
             width,
             height,
             stride,
             buffer,
             ready: rx,
+            fence: None,
         }
     }
 
     fn wait(&self, device: &wgpu::Device) -> Result<Vec<u8>, String> {
+        // A queued screenshot can already be mapped by a later submit.
+        if let Ok(done) = self.ready.try_recv() {
+            done.map_err(|e| e.to_string())?;
+            return self.pixels();
+        }
+        let started = Instant::now();
         device
             .poll(wgpu::PollType::Wait {
-                submission_index: None,
+                submission_index: self.fence.clone(),
                 timeout: Some(Duration::from_secs(15)),
             })
             .map_err(|error| error.to_string())?;
         self.ready
-            .recv_timeout(Duration::from_secs(15))
+            .recv_timeout(Duration::from_secs(15).saturating_sub(started.elapsed()))
             .map_err(|error| error.to_string())?
             .map_err(|error| error.to_string())?;
         self.pixels()

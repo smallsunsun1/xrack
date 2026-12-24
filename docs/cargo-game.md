@@ -30,6 +30,31 @@ The standalone player runs with `cargo run`. The starter advances one orbit by f
 
 Once matching packages are available, omit `--source` to generate a registry-only manifest. The development override adds absolute local patches to the new game. Remove those patches when moving to published crates. Use the same runtime and compiler release. Studio looks for `xrackc` next to its executable when `XRACKC` is unset. The Cargo build helper otherwise uses its normal compiler selection. Keep `Cargo.lock` under version control. After fetching dependencies, use `--locked --offline` for reproducible checks.
 
+## Project browser
+
+Choose **Cargo projects** from the Studio start page, or use the independent browser.
+
+```sh
+"$studio" cargo hub "$game" --locale en-US --source "$PWD"
+```
+
+For a development checkout, `--source` applies to newly created workspaces. When launching from the Studio start page you can set `XRACK_CARGO_SOURCE` to the checkout directory. Recent paths are saved with the desktop preferences. Selecting another folder always returns to the manifest review. Trust is local to the open project and is never saved with recent paths.
+
+- Choose **Scenes** to filter levels, inspect placed object names, duplicate the selected level or open its connected editor.
+- Choose **Assets** to inspect a logical key, its input files and the scenes that reference it. Drop regular files onto the import area or choose **Import**. A duplicate destination rejects the drop. The browser copies files under `world/assets` and keeps the originals. **Scan assets** registers files already in that folder.
+- The browser shows the references present in authored documents. Use the host validation in `cargo check` for code-generated components and typed asset fields.
+
+### Inspect asset dependencies
+
+Choose an asset or scene, then **Reference graph**. Scene nodes lead to their asset dependencies. Asset nodes show scenes that consume the key and the input files. Select a scene or asset to change focus. Source files and authored object labels are leaves. Previous and next page through groups of six. The graph can be empty for Rust-generated references. Run the host validation before deleting inputs.
+
+```sh
+outdir="$(mktemp -d)"
+"$studio" cargo hub "$game" --trust --assets --graph --snapshot "$outdir/graph.png"
+```
+
+The graph opens on the first selected asset. Supply `--locale zh-CN` for Chinese labels.
+
 ## Use your own workspace
 
 Select a game with `--package` and a binary with `--bin` when there is more than one choice. Studio reads the executable path from Cargo's JSON artifact messages, including for custom target directories. It requires a `studio` feature on the chosen package. The generated [manifest](../templates/cargo-game/Cargo.toml.in) has these sections.
@@ -44,7 +69,7 @@ content = "world"
 
 Enable the `game` feature of `xrack` for normal builds. The content directory contains `game.json` and Tiled JSON levels. The manifest selects data only. It cannot select an executable. Use a version 1 WorldMap for the generic host. Game-specific workbenches and paired play require a custom host.
 
-Implement [GameScreen](../crates/xrack-game/src/modules.rs) on the window. Its `present` method projects the current ECS state. Install a standalone game clock through `on_step`. The connected host advances the same world on Studio commands and renders the same component on the GPU. The host reports its fixed step from `Game::with_step` in nanoseconds. The default is 50 ms. On Apple silicon Studio uses shared Metal textures when both peers support them, with PNG as the portable fallback. Connected inputs arrive as ECS events. Wire game-specific controls explicitly. See the [entry point](../templates/cargo-game/lib.rs.in) and [view](../templates/cargo-game/orbit.xr).
+Implement [GameScreen](../crates/xrack-game/src/modules.rs) on the window. Its `present` method projects the current ECS state. Install a standalone game clock through `on_step`. The connected host advances the same world on Studio commands and renders the same component on the GPU. The host reports its fixed step from `Game::with_step` in nanoseconds. The default is 50 ms. On Apple silicon Studio uses shared Metal textures when both peers support them. Linux and Windows can negotiate three staged RGBA slots. Staging avoids PNG encoding and sending image bytes through the control stream, but still reads GPU output into host memory and uploads it on the editor GPU. Select `--transport staged` to exercise that path explicitly or `--transport png` for the portable fallback. Connected inputs arrive as ECS events. Wire game-specific controls explicitly. See the [entry point](../templates/cargo-game/lib.rs.in) and [view](../templates/cargo-game/orbit.xr).
 
 ## Edit scenes and Rust defaults
 
@@ -56,6 +81,25 @@ The starter has an authored `main` scene and a Rust-generated `reverse` scene. U
 4. If a source was changed externally, review it first or save a separate copy. After two seconds of idle editing a recovery file is written beside the level. Run `xrack-studio cargo open PATH --trust --level main --recover` to reopen an unsaved draft with an unchanged baseline. Recovery does not overwrite the map.
 
 A `GameModule::generate` declaration supplies stable keys and defaults. `Game::reconcile_scene` merges them with authored overrides on load. An incompatible same-field change reports the conflict before publishing a new world. Saving writes the reconciled data and generation baseline to the map. The Rust source stays under the developer's control. Use `Game::archetype("orbiter", &["Orbit"])` after registration for a reusable palette entry.
+
+### External changes and prefab overrides
+
+Pause in **Scene** mode and choose **Merge** when another tool has modified the current level. Studio computes a proposal against the revision from when you opened or saved the level. Non-overlapping edits merge automatically. Choose the local or disk value on each conflicting field. **Previous** lets you revisit a decision. **Open merged draft** starts a fresh player with the proposal and checks the source revision again. The original file stays unchanged until **Save**. The previous draft remains in undo history. Changes to incompatible map dimensions or overlapping scene-wide metadata may require manual resolution.
+
+Select a linked instance and click **Prefab overrides**. Compare a member's local value with its inherited value. **Apply override** promotes only the displayed change, while **Restore inherited value** discards only that change. The game validates the complete proposal before replacing the current world. The regular apply, reset and detach commands still operate on the instance.
+
+### Component families
+
+Use `Game::standard_components()` to add `Animator`, `AnimationLayers`, `BlendSpace`, `Area2D`, `RayCast2D` and `InputActions`. Choose the relevant systems separately. The starter uses `Systems::Planar`. Pick **Animation**, **Physics** or **Input** below the viewport to filter the component palette. Selecting an attached type opens its properties. The list controls append or remove the last element on compatible selections. You can group your own reflected types with `Game::component_domain`. Registration and validation are independent of the editor binary.
+
+### Edit a clip or collision detector
+
+In a paused Cargo scene, select one authored object. Choose **Animation** or **Physics** below the viewport. When the host registered the standard components the inspector offers a dedicated editor.
+
+- **Animation timeline** edits the selected `AnimationLayers` track. Drag the bar to change the start, its right edge to change the duration or the ruler to position the playhead. Fade lengths are ticks. A duration of zero keeps the layer active. Applying writes one scene transaction. **Preview** restarts from the last applied scene and runs to the playhead without replaying user input. It discards unsaved tool settings and transient simulation state. The preview is bounded to 1,200 ticks. Use the inspector for longer tracks.
+- **Collision gizmo** edits the local XZ footprint of an `Area2D` detector. Drag the body to change the offset. Drag the gold handle along its rotated width axis. The other controls set depth, shape and yaw. Dimensions are in centimetres. A circle takes its diameter from the width. Changes preserve monitoring and filtering settings.
+
+Both tools add their missing components on apply. The game validates the resulting component set. Undo affects the whole gesture. A visual animation requires a renderer that consumes the clip settings.
 
 ## Manage levels and assets
 
@@ -121,6 +165,43 @@ Replace the sample crate with the dependency you intend to use. Search uses the 
 
 Use `Registry::register_migrating` to upgrade earlier reflected records and `ModuleResources::register_migrating` for persistent resources. Keep module IDs and versions stable for a compatible upgrade. Return an error for unsupported data. Changes to the ordered module list or fixed step require restarting the game. [Migration tests](../crates/xrack-game/src/studio/tests_host.rs) show a field rename and independent simulation worlds.
 
+## Replay, compare and profile players
+
+```sh
+outdir="$(mktemp -d)"
+"$studio" cargo lab "$game" --trust --players 2 --ticks 60 --transport staged \
+  --watch-component Orbit --trace "$outdir/frames.jsonl"
+```
+
+Create `outdir` first. A trace destination must be new. Use `--input` to supply a Studio trial recording, and `--delay 2` to deliver its events two fixed ticks later. Choose enough steps for every delayed input. All peers receive the same input timeline. Studio submits each step to all hosts, checks their clocks and compares full registered state at every tick. A divergence names the first mismatching peer and tick. This is deterministic replication testing. A game that needs different commands for each seat should supply its own network routing.
+
+Trace rows include events, observed signals, the first inspector page for up to 32 matching live instances per host and a checkpoint digest. Batch time starts before the first command and ends on receipt of the last frame. This includes IPC and rendering and excludes the subsequent watch and checkpoint calls. The reported percentiles include startup. They are not display FPS.
+
+To inspect a remote development build, configure an SSH alias and verify its host key in advance. Use `--ssh-host lab --remote-player /opt/demo/orbit`. Only explicit CLI arguments choose the remote host and binary. The last player runs over SSH with PNG frames. With one player this inspects only the remote game. Executing a matching trusted game remotely sends scene data and trial input to that host. SSH authentication is noninteractive. The executable must already be installed with Studio support.
+
+### Exercise UDP lockstep
+
+```sh
+"$studio" cargo lab "$game" --trust --udp --players 2 --ticks 60 \
+    --seat-input east.json --seat-input west.json --delay 2 --drop-every 3 \
+    --watch-component Orbit --trace "$outdir/udp.jsonl"
+```
+
+Each file uses the trial batch schema and must span the requested ticks. Each player process sends its own local events over a loopback UDP socket. The room accepts one set per source address and tick, orders inputs by seat and sends the resulting frame over UDP to all players. A separate reliable pipe coordinates stepping. The game receives both `xrack_game::studio::net::SeatInput` and normal input events. Read one of these with an ECS event reader. With only `--input`, seat zero receives the recording. `--drop-every` discards every Nth initial input datagram. Unacknowledged batches stop the run after the retry budget. Traces separate network time from rendering and list per-seat input.
+
+This is a local multi-process test. It does not simulate an internet-facing match server. SSH comparison mode and UDP are mutually exclusive. Use `--local-player PATH` to reuse a trusted matching executable.
+
+### Verify graphics sharing
+
+On Windows or Linux, use `--transport vulkan` with Vulkan 1.1 or newer drivers supporting dedicated external RGBA8 image allocations. Force the Vulkan backend on both processes when testing. Native sharing is opt-in. Automatic selection continues to use staged RGBA on these platforms. Build the starter with `--features studio` and run the following from this checkout.
+
+```sh
+python3 tools/release/verify_cargo_viewport.py --studio "$studio" \
+  --world "$game/world" --player "$game/target/debug/orbit" --native vulkan
+```
+
+Pass `--native metal` on Apple silicon. Adjust the player path for your Cargo target directory or Windows suffix. The test requires matching pixels across the central 640 by 420 region at two ticks and rejects static images or fallback transports.
+
 ## Export a player
 
 Choose a new destination for each export. Desktop packaging checks each level using a temporary connected build, then builds the normal player without enabling `studio`. Keep the executable beside `content.xrgame`. A custom game must load the adjacent content directory as the [standard launcher](../crates/xrack/src/engine/launch.rs) does.
@@ -132,8 +213,30 @@ out="$(mktemp -d)"
 "$studio" cargo export "$game" --trust --platform ios-simulator --output "$out/sim"
 ```
 
-The starter packages every declared level and all asset inputs for Web and mobile. Call `embedded_level(Some("reverse"))` to start a particular scene or `embedded_asset("tower")` to look up a resource. `None` follows the current manifest entry. Supply a Rust library target and install the corresponding Rust target for the platform. Web export needs a matching `wasm-bindgen` CLI, `start(canvas)` and a WebGPU-capable browser on localhost or HTTPS. Run [the browser check](../tests/web/cargo_game.cjs) with Playwright available. The Apple silicon simulator export links `Game.app` using Xcode and the native platform sources. Use `xcrun simctl install booted "$out/sim/Game.app"` and `xcrun simctl launch booted org.xrack.local.orbit`. Device iOS export provides the game static library. Android export provides a shared library for a configured Cargo cross-linker. Native mobile libraries require the platform host and deployment configuration. These commands do not sign a store release.
+The starter packages every declared level and all asset inputs for Web and mobile. Call `embedded_level(Some("reverse"))` to start a particular scene or `embedded_asset("tower")` to look up a resource. `None` follows the current manifest entry. Supply a Rust library target and install the corresponding Rust target for the platform. Web export needs a matching `wasm-bindgen` CLI, `start(canvas)` and a WebGPU-capable browser on localhost or HTTPS. Run [the browser check](../tests/web/cargo_game.cjs) with Playwright available. The Apple silicon simulator export links `Game.app` using Xcode and the native platform sources. Use `xcrun simctl install booted "$out/sim/Game.app"` and `xcrun simctl launch booted org.xrack.local.orbit`. Device iOS export links an unsigned Game.app and includes the game static library. Provision and sign the app with the intended bundle identifier before installing it. Android export provides a shared library for a configured Cargo cross-linker. Native mobile libraries require the platform host and deployment configuration. These commands do not sign a store release.
 
+
+### Android packaging from the checkout
+
+Install the Rust `aarch64-linux-android` target. The packaging helper uses Bazel's pinned Android toolchain, the native Kotlin activity and the selected Cargo game. Run it from the checkout.
+
+```sh
+python3 bindings/sdk/android/package_game.py "$game" --trust --studio "$studio" \
+  --application-id org.example.orbit --output "$out/Orbit.apk"
+```
+
+Use a new `.aab` output to build an unsigned app bundle. The current wrapper targets arm64-v8a, sets a default app version and builds an APK with development signing. `--release` selects Cargo's release profile. Configure distribution identity, version and production signing separately.
+
+### Verify an exported game on hardware
+
+Run an inventory and package preflight before installing. The JSON includes the artifact fingerprint and connected hardware. An unsigned iOS device build can be inspected, but installation requires signing and a provisioning profile. The runner excludes simulators and emulators.
+
+```sh
+bazel run //bazel:verify_game_device -- --package "$out/Orbit.apk" --report "$out/android-check.json"
+bazel run //bazel:verify_game_device -- --package "$out/Game.app" --report "$out/ios-check.json"
+```
+
+Use a fresh report path. Only `--install --device ID` authorizes installation or update and launch. Use the ID from the inventory and optionally choose `--observe SECONDS`. Android requires the matching XRack first-frame marker and a stable process. It supports `--screenshot NEW.png`. iOS verifies that the launched process remains alive and reports no frame measurement. A preflight-only report always has `verified: false`.
 
 ## Verify a consumer
 

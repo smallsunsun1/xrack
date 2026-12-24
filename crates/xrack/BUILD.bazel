@@ -72,6 +72,8 @@ rust_library(
         "@crates//:tempfile",
     ] + select({
         "@platforms//os:macos": ["@crates//:objc2-0.6.5", "@crates//:block2-0.6.2"],
+        "@platforms//os:linux": ["@crates//:ash", "@crates//:rustix-1.1.6"],
+        "@platforms//os:windows": ["@crates//:ash"],
         "//conditions:default": [],
     }),
 )

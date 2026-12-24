@@ -189,3 +189,190 @@ use the default XRack desktop renderer and Qt's threaded render loop.
   XRack executable, and compare non-text pixels with Qt. Text rendering can
   differ between font engines. Each metric is the median of per-run percentiles.
   Inspect the raw JSON for outliers and receipt counts.
+
+## Stream uploads and offscreen completion
+
+On shared-memory Metal devices the encoder can bind the mapped staging
+allocation directly for vertices, indices and dynamic uniforms. Oversized
+batches and sliced submissions keep the regular copy path. Large axis-aligned
+alpha glyph batches store two corners per glyph. Rotations, gradients, small
+runs and color glyphs retain the ordinary geometry path. Set
+`XRACK_DIRECT_STREAMS=0` to exercise the fallback. Compare the same scenes
+and check RGBA bytes before interpreting timing differences.
+
+The synchronized probe waits for the exact submission returned by
+`Renderer::submit_with_layout` for scrolling, including the last frame.
+`wait_p50` and `wait_p95` measure the wait for each frame directly. They
+include host synchronization and callback work. The `mapped_bytes` and
+`copied_bytes` fields count main-canvas vertex payloads. Immutable cached
+blocks and texture uploads are separate. `compact_glyphs` counts glyph
+instances and `palette_uploads` counts actual palette replacements. Counters
+include warm-up frames.
+
+To measure continuous production separately, use the same Qt build directory
+and a fresh output directory.
+
+```sh
+python3 tests/paint_nodes/qt_compare.py --qt-dir "$out/qt" \
+    --output "$out/queue" --pairs 0 --rounds 0 --queue-rounds 12
+```
+
+The queue probe drives a 1,000-row list with and without text, discards 25
+initial frames, then submits and retires all 121 measured frames. It checks
+FIFO tags and identical final pixels for depths one through three. Each run
+includes the final drain in elapsed time. The reciprocal of elapsed time per
+frame measures throughput. Retirement latency includes time spent preparing
+later frames. Compare Qt against the synchronized probe, keeping these queue
+numbers separate.
+
+In a native host, use `OffscreenQueue::try_retire` when work can continue on
+the CPU. A pending frame retains its tag and texture. When the queue is full,
+use `retire` with a timeout before reusing that slot. Snapshots remain
+synchronous and schedule the final pixel copy in the same submission as the
+drawing commands whenever the frame has a final canvas.
+
+## Subtree geometry on Metal
+
+Build the two binaries from this checkout. Run on an idle machine.
+
+```sh
+CARGO_BAZEL_ISOLATED=false bazel build --config=fast-ui //tests:window_damage_test
+out=$(mktemp -d)
+cmake -S tests/paint_nodes -B "$out/qt" -DCMAKE_BUILD_TYPE=Release
+cmake --build "$out/qt" --target native_items
+python3 tests/paint_nodes/subtree_compare.py --qt-dir "$out/qt" --output "$out/subtree.json"
+python3 tests/paint_nodes/subtree_compare.py --qt-dir "$out/qt" --worker --output "$out/worker.json"
+```
+
+The test moves a parent with 40 opaque and translucent tiles, cycles through
+90°, 180° and 270°, and alternates scales 0.5 and 1. All edges align with pixels.
+The engines use the same RGBA8 target, viewport, paint order and motion. The
+runner alternates engine order and the order of XRack's two modes, and checks
+the final image against both the streamed path and Qt every round. Each mode
+has an initial frame, 24 warm-up steps and 121 measured updates. Report medians
+of per-run P50 and P95 in milliseconds. The total covers the update through
+synchronous GPU completion. XRack includes layout and submission. Qt updates
+the existing Quick items. Neither mode measures presentation or input latency.
+
+The stream byte count includes dynamic vertex and placement data on the main
+canvas, including the surrounding window. Matrix bytes are a subset of that
+count. Mesh bytes track new immutable vertex and index allocations during the
+sample. They exclude warm-up, textures, paint uniforms and driver overhead.
+The additional worker run measures a synchronous offscreen handoff.
+
+### Reuse and invalidation
+
+* The native renderer identifies non-leaf groups with transforms, animated
+  positions and larger positioned groups. Already flattened draw lists and
+  offscreen layers can bypass this path. Nested transforms can form their
+  own roots. A flattened opaque run can establish an origin at its first
+  quad. Unscoped runs return to streaming when the origin stops moving,
+  allowing the same canvas to retain idle glyphs. Each encoder owns its
+  buffers and holds no live UI references.
+* The first observation records a reference mesh. Only a matching draw promotes
+  it to GPU storage. Compatible draws share a 32-byte transform. For convex
+  fills the stroke fringe and fan can use a single indexed triangle list.
+* A clean tree of unmasked solid boxes can skip child painting and
+  tessellation. The UI thread compares scene identity or content, local bounds,
+  visibility and containment. The first paint supplies the real ordered
+  triangles and premultiplied colors. Subsequent frames draw the captured
+  fill fans and antialiasing fringes in one indexed call. The order also
+  applies to overlapping translucent fills. CPU layout and validation still run.
+* Replay requires at least four compatible fills, integral device placement,
+  a quarter-turn or axis-aligned basis, uniform power-of-two scale from
+  0.5 through 8 and 1x or 2x device density. Screen clipping, independent
+  nested transforms, unsupported materials or a density change prevent
+  unsafe reuse. A changed child returns to individual commands while the
+  content settles. The render thread receives an immutable mesh only.
+* The benchmark requires one replay per measured frame and zero new mesh
+  allocations after warm-up. `replayed_roots` counts merged submissions and
+  `replayed_fills` counts the source fills in those submissions.
+* Outside replay the encoder verifies the current geometry on the CPU. It
+  checks topology, texture coordinates and projected positions exactly.
+  If only positions differ, it streams XY and keeps UVs and indices. A changed
+  topology, changed UVs or unsupported operation uses the regular painter.
+  Clips, blend state, image resources and material uniforms remain frame-local.
+  This preserves live input state, font rasterization and painter order.
+* Each canvas encoder budgets 8 MiB of geometry and 128 roots, with up to
+  32,768 vertices and 4,096 candidate commands per root. It evicts entries
+  after 60 idle flushes. The UI uses a separate 8 MiB geometry budget for
+  up to 128 tree records and at most 1,024 descendants per record. Immutable
+  meshes are shared by reference and can outlive eviction during submission.
+  `Renderer::trim_render_caches` releases both caches.
+* Use `Renderer::set_subtree_geometry_enabled(false)` for the streamed reference
+  and `Renderer::subtree_geometry_stats()` to inspect reuse. The rectangle-only
+  mesh pass and its intermediate target have been removed. The independent
+  `set_opaque_layer_caching_enabled` policy and explicit texture hints cache
+  composited pixels when that is useful.
+* Run `//tests:window_damage_test` for arbitrary rotations, nested roots,
+  partial changes, clipping, mixed text and controls, and pixel comparisons
+  between the AOT and interpreter paths. No DSL changes are needed.
+
+## Image and text panels on Metal
+
+Use the same two build commands as the subtree probe above. For an earlier checkout, build the baseline after adding the same
+`benchmark_mixed_tree` scenarios and per-frame CSV instrumentation to the
+test driver. Keep the binary outside Bazel's output tree before rebuilding.
+
+```sh
+python3 tests/paint_nodes/mixed_compare.py --qt-dir "$out/qt" --output "$out/mixed.json"
+python3 tests/paint_nodes/mixed_compare.py --qt-dir "$out/qt" --worker --output "$out/mixed-worker.json"
+```
+
+Add `--baseline /path/to/window_damage_test` to check against an earlier
+binary. The runner rotates execution order. Each process draws 24 image
+and text pairs in a 512 × 288 RGBA8 target. All three scenarios translate the
+panel by an integral number of pixels. `mixed` only moves the group.
+`mixed-edit` also updates two digits in a different label every frame.
+`mixed-glyph` alternates the last digit of the first label between 0 and 1.
+The test uses 24 warm-up frames and 121 measured frames. Add
+`--traces /path/to/output` to keep per-frame submission and completion times
+and buffer traffic in CSV files. The summary reports medians of per-run
+percentiles. Compare corresponding runs on the same adapter.
+Times include layout for XRack and updates to an existing item tree for
+Qt Quick. Both wait for offscreen completion. Neither measures presentation.
+
+Every round checks the entire final XRack image against the supplied baseline.
+The Qt comparison verifies every pixel outside the 24 label rectangles. It
+checks that both engines rendered text in each rectangle and reports the
+number of differing pixels there. Font rasterization and glyph placement
+can differ. A comparison of timings does not imply identical text output.
+
+### How a mixed run is retained
+
+* A screen-aligned panel with at least two ordinary static images and two
+  simple labels can keep ordered runs of image and glyph vertices. Cross-run
+  coverage must be disjoint. The parent background still paints separately.
+  A partial repaint, unsupported clip, fractional placement or independently
+  transformed child falls back to the existing renderer.
+* The UI thread compares copy-on-write identity, local placement, direction
+  and enabled state. When a leaf changes it asks `Node::changes_to` for its
+  paint, measure, transform and clip flags. An image change invalidates the
+  image run. A changed font context, style or theme resets text reuse.
+* Eligible text batches retain the actual shaped glyph interval of each
+  label, including two spare slots. A text-only edit reshapes the affected
+  label. A shorter run clears unused slots. Overflow, clipping changes or
+  incompatible masks return to full preparation. This preserves shaping and
+  visual order even when one character produces multiple glyphs.
+* The encoder compares the current glyph instances with its last resident
+  snapshot. Consecutive changed slots share a copy into the retained buffer,
+  before that frame's draws. Each slot contains two position/UV pairs (32 B).
+  For repeated edits of the same slot, the encoder can draw it directly
+  between the unchanged prefix and suffix. Undoing the edit may require no
+  write. `glyph_patch_bytes` counts copies into the retained buffer, while
+  `streamed_glyphs` counts overrides already included in the frame stream.
+* A pending mask pass can prepare up to eight extra phase variants when
+  multiple glyphs on the page already share those phases. This work uses
+  the existing frame budget and is disabled under atlas pressure.
+* Only complete, unclipped atlas draws can be retained. On a hit the UI
+  thread renews the image atlas lease or checks the mask generation and
+  touches the referenced mask regions. Reclamation invalidates the recorded
+  UVs. The rendering thread receives the current texture table and immutable
+  CPU geometry snapshots. It owns the device buffers. Each retained draw streams a 32-byte translation record.
+* The UI cache retains up to 64 panel records with up to 256 children each.
+  The geometry payload is capped at 256 KiB per panel. Panels age out after
+  30 unused frames. The GPU cache shares the existing subtree budget.
+  `Renderer::display_batch_stats()` reports reused batches and dirty leaves.
+  `Renderer::subtree_geometry_stats()` reports replayed runs and mesh bytes.
+  Dynamic stream bytes, retained-buffer patch bytes and mesh allocations
+  are separate counters. None of them includes texture or uniform uploads.

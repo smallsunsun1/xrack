@@ -298,6 +298,99 @@ pub fn restore_private(base: &WorldMap, next: &mut WorldMap, private: &[&str]) -
     *next = merged;
     Ok(())
 }
+/// Build a single undoable draft update. Preserve fields outside the visual
+/// editor, including masks, blend modes and collision filters.
+pub(super) fn edit_tool(
+    map: &mut WorldMap,
+    id: u32,
+    action: &Action,
+    registry: &xrack_ecs::Registry,
+) -> io::Result<()> {
+    use crate::{
+        animation::{AnimationLayers, LayerTrack},
+        physics::{Area2D, Footprint, Shape2D},
+    };
+    use xrack_ecs::{Inspection, Reflect};
+    let mut data = map.scene.components(id).cloned().unwrap_or_default();
+    let name = match action {
+        Action::EditLayer { .. } => "AnimationLayers",
+        Action::EditDetector { .. } => "Area2D",
+        _ => return Err(invalid("Unknown visual tool")),
+    };
+    registry
+        .attach_data(&mut data, name)
+        .map_err(io::Error::other)?;
+    let fields = data.get(name).ok_or_else(|| invalid("Missing component"))?;
+    let stored = match action {
+        Action::EditLayer {
+            index,
+            clip,
+            start,
+            duration,
+            fade_in,
+            fade_out,
+            weight,
+            remove,
+        } => {
+            let mut layers = AnimationLayers::from_fields(fields).map_err(io::Error::other)?;
+            if *index > layers.tracks.len() || *index >= 16 {
+                return Err(invalid("Select a valid track"));
+            }
+            if *remove {
+                if *index == layers.tracks.len() {
+                    return Err(invalid("Cannot remove an empty track"));
+                }
+                layers.tracks.remove(*index);
+            } else {
+                if *index == layers.tracks.len() {
+                    layers.tracks.push(LayerTrack::default());
+                }
+                let layer = &mut layers.tracks[*index];
+                layer.clip = clip.trim().to_owned();
+                layer.start = *start;
+                layer.duration = *duration;
+                layer.fade_in = *fade_in;
+                layer.fade_out = *fade_out;
+                layer.weight = *weight;
+            }
+            layers.validate().map_err(io::Error::other)?;
+            Inspection::collect(&layers).stored
+        }
+        Action::EditDetector {
+            shape,
+            width,
+            depth,
+            x,
+            z,
+            yaw,
+        } => {
+            let mut area = Area2D::from_fields(fields).map_err(io::Error::other)?;
+            let shape = match shape {
+                0 => Shape2D::Circle,
+                1 => Shape2D::Rectangle,
+                2 => Shape2D::Capsule,
+                _ => return Err(invalid("Unknown collision shape")),
+            };
+            area.footprint = Footprint {
+                shape,
+                width: *width,
+                depth: *depth,
+                x: *x,
+                z: *z,
+                yaw: *yaw,
+            };
+            if !area.footprint.valid() {
+                return Err(invalid("Invalid detector size or yaw"));
+            }
+            Inspection::collect(&area).stored
+        }
+        _ => return Err(invalid("Unknown visual tool")),
+    };
+    data.insert(name.into(), stored);
+    registry.validate_data(&data).map_err(io::Error::other)?;
+    map.set_components(id, data)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

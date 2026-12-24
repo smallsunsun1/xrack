@@ -161,7 +161,14 @@ impl TextAreaLayout {
         advance: impl Fn(&str) -> f32,
         word_break: impl Fn(&str) -> usize,
     ) -> Self {
-        let lines = Self::wrap_lines(text, area.width, wrap, &advance, word_break, false);
+        let lines = Self::wrap_lines(
+            text,
+            area.width,
+            wrap,
+            |range| advance(&text[range]),
+            word_break,
+            false,
+        );
         let width = lines
             .iter()
             .map(|line| advance(&text[line.clone()]))
@@ -179,7 +186,14 @@ impl TextAreaLayout {
         shape: impl Fn(&str) -> VisualTextLine,
     ) -> Self {
         let has_bidi = wrap == TextWrap::WordWrap && BidiInfo::new(text, None).has_rtl();
-        let lines = Self::wrap_lines(text, area.width, wrap, &advance, word_break, has_bidi);
+        let lines = Self::wrap_lines(
+            text,
+            area.width,
+            wrap,
+            |range| advance(&text[range]),
+            word_break,
+            has_bidi,
+        );
         let visual: Arc<[_]> = lines
             .iter()
             .map(|line| shape(&text[line.clone()]))
@@ -188,13 +202,30 @@ impl TextAreaLayout {
         Self::from_lines(area, line_height, lines, width, Some(visual))
     }
 
+    /// Measure styled text using absolute byte ranges. Equal substrings may
+    /// have different fonts and widths, so matching by text is insufficient.
+    #[doc(hidden)]
+    pub fn shaped_ranges(
+        text: &str,
+        area: Rect,
+        line_height: f32,
+        wrap: TextWrap,
+        advance: impl Fn(Range<usize>) -> f32,
+        shape: impl Fn(Range<usize>) -> VisualTextLine,
+    ) -> Self {
+        let lines = Self::wrap_lines(text, area.width, wrap, advance, |_| 0, true);
+        let visual: Arc<[_]> = lines.iter().cloned().map(shape).collect();
+        let width = visual.iter().map(VisualTextLine::width).fold(0.0, f32::max);
+        Self::from_lines(area, line_height, lines, width, Some(visual))
+    }
+
     fn wrap_lines(
         text: &str,
         width: f32,
         wrap: TextWrap,
-        advance: impl Fn(&str) -> f32,
+        advance: impl Fn(Range<usize>) -> f32,
         word_break: impl Fn(&str) -> usize,
-        has_bidi: bool,
+        logical_breaks: bool,
     ) -> Vec<Range<usize>> {
         let mut lines = Vec::new();
         let mut paragraph = |range: Range<usize>| {
@@ -208,19 +239,23 @@ impl TextAreaLayout {
             while start < breaks.len() - 1 {
                 let next = match wrap {
                     TextWrap::CharWrap => fitting_prefix(start, breaks.len() - 1, |index| {
-                        advance(&content[breaks[start]..breaks[index]]) <= width
+                        advance(range.start + breaks[start]..range.start + breaks[index]) <= width
                     })
                     .max(start + 1),
                     TextWrap::WordWrap => {
                         let tail = &content[breaks[start]..];
-                        let prefix = if has_bidi {
-                            logical_word_prefix(tail, width, &advance)
+                        let prefix = if logical_breaks {
+                            let first = range.start + breaks[start];
+                            logical_word_prefix(tail, width, |part| {
+                                advance(first..first + part.len())
+                            })
                         } else {
                             word_break(tail)
                         };
-                        if prefix == 0 && has_bidi {
+                        if prefix == 0 && logical_breaks {
                             fitting_prefix(start, breaks.len() - 1, |index| {
-                                advance(&content[breaks[start]..breaks[index]]) <= width
+                                advance(range.start + breaks[start]..range.start + breaks[index])
+                                    <= width
                             })
                             .max(start + 1)
                         } else {

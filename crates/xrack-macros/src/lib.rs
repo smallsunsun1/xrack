@@ -1,5 +1,18 @@
-//! Optional ECS derives for components, resources and checked property access.
+//! Optional native control interfaces and ECS derives for components and resources.
 #![forbid(unsafe_code)]
+
+mod item;
+
+#[proc_macro_derive(XRackItem, attributes(property, signal, xrack))]
+pub fn xrack_item(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
+    item::derive(input).unwrap_or_else(|error| error.into_compile_error().into())
+}
+
+/// Read Rust declarations at build time without executing the widget's code.
+#[proc_macro]
+pub fn item_source(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
+    item::source(input).unwrap_or_else(|error| error.into_compile_error().into())
+}
 
 use proc_macro::TokenStream;
 use quote::quote;

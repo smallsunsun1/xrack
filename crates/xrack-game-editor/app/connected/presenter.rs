@@ -127,10 +127,10 @@ impl Presenter {
         name: &'static str,
     ) -> Result<PaintRegistration, String> {
         let target = Rc::downgrade(shared);
-        xrack_renderer_wgpu::register_gpu(name, move |ctx| {
+        xrack_renderer_wgpu::register_gpu_with_queue(name, move |ctx, queue| {
             if let Some(channel) = target.upgrade() {
                 let mut channel = channel.borrow_mut();
-                if let Err(e) = channel.paint(ctx) {
+                if let Err(e) = channel.paint(ctx, queue) {
                     channel.problem = Some(e);
                 }
             }
@@ -153,7 +153,7 @@ impl Presenter {
             let _ = imported.device.poll(wgpu::PollType::Poll);
         }
     }
-    fn paint(&mut self, ctx: GpuPaintContext<'_>) -> Result<(), String> {
+    fn paint(&mut self, ctx: GpuPaintContext<'_>, queue: &wgpu::Queue) -> Result<(), String> {
         let (Some(frames), Some(lease)) = (&self.source, &self.current) else {
             return Ok(());
         };
@@ -168,7 +168,7 @@ impl Presenter {
             return Err("No shared textures".into());
         };
         imported.bind_raster(frames, lease.raster)?;
-        if frames.staged()
+        if (frames.staged() || frames.external())
             && !imported
                 .uploaded
                 .upgrade()
@@ -179,7 +179,7 @@ impl Presenter {
                 .get(lease.index)
                 .ok_or("Missing upload slot")?;
             frames
-                .upload(ctx.device, ctx.encoder, texture, lease)
+                .upload(ctx.device, queue, ctx.encoder, texture, lease)
                 .map_err(|e| e.to_string())?;
             imported.uploaded = Arc::downgrade(lease);
         }

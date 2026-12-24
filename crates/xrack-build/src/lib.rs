@@ -4,12 +4,63 @@ use std::{env, io, path::Path, path::PathBuf, process::Command};
 #[cfg(feature = "bundled")]
 mod bundled;
 
+#[cfg(feature = "derive")]
+pub use xrack_macros::item_source;
+
+/// Publish the interfaces derived from Rust to this Cargo package's direct
+/// dependents. Use a unique links key and keep generated files under OUT_DIR.
+pub fn export_items(source: &str) -> io::Result<PathBuf> {
+    let root = env::var_os("OUT_DIR")
+        .map(PathBuf::from)
+        .ok_or_else(|| io::Error::other("export_items must run in build.rs"))?;
+    let package = env::var("CARGO_PKG_NAME").map_err(io::Error::other)?;
+    let entry = root.join(format!("{package}.xr"));
+    if std::fs::read_to_string(&entry).as_deref().ok() != Some(source) {
+        std::fs::write(&entry, source)?;
+    }
+    println!("cargo::metadata=XRACK_ITEM_API={}", entry.display());
+    Ok(entry)
+}
+
 /// Compile an entry point into the file consumed by `xrack::include_modules!()`.
 ///
 /// The released crate uses its host compiler package by default. Set `XRACKC`
 /// to the path of an alternative compiler when working on XRack itself.
 pub fn compile(input: impl AsRef<Path>) -> io::Result<()> {
     compile_into(input.as_ref(), "xrack_ui.rs", &[])
+}
+
+/// Generate the native Rust interface for exported CustomItem components.
+/// Include it in the implementation crate with xrack::include_item_api!().
+pub fn item_api(input: impl AsRef<Path>) -> io::Result<()> {
+    let input = input.as_ref();
+    let (out, compiler) = build_tools()?;
+    let entry = input.canonicalize()?;
+    let path = entry
+        .to_str()
+        .filter(|path| !path.contains(['\r', '\n']))
+        .ok_or_else(|| io::Error::other("invalid native item entry path"))?;
+    println!("cargo::rerun-if-changed={path}");
+    // A Cargo 'links' key exposes this metadata to direct consumers, even
+    // when the dependency lives in a registry or is renamed by the app.
+    println!("cargo::metadata=XRACK_ITEM_API={path}");
+    println!(
+        "cargo::rustc-env=XRACK_ITEM_API={}",
+        out.join("xrack_item_api.rs").display()
+    );
+    let status = ui_compiler(compiler)?
+        .args(["--emit", "item-api"])
+        .arg(input)
+        .arg("-o")
+        .arg(out.join("xrack_item_api.rs"))
+        .status()?;
+    if !status.success() {
+        return Err(io::Error::other(format!(
+            "xrackc failed to generate the item API for {} ({status})",
+            input.display()
+        )));
+    }
+    Ok(())
 }
 
 /// Compile an AOT UI and expose the public component APIs to JS and TypeScript.
@@ -49,7 +100,7 @@ fn compile_web_into(input: &Path, file: &str, bindings: &str) -> io::Result<()> 
     }
     compile_into(input, file, &[])?;
     let (out, compiler) = build_tools()?;
-    let status = Command::new(compiler)
+    let status = ui_compiler(compiler)?
         .args(["--emit", "web-bindings"])
         .arg(input)
         .arg("-o")
@@ -77,9 +128,44 @@ pub fn compile_group(input: impl AsRef<Path>, group: &str, roots: &[&str]) -> io
     compile_into(input.as_ref(), &format!("xrack_group_{group}.rs"), roots)
 }
 
+/// Expose only files exported by direct dependencies to this compiler process.
+/// Other files in a provider's OUT_DIR are private to that build script.
+fn ui_compiler(compiler: PathBuf) -> io::Result<Command> {
+    let mut command = Command::new(compiler);
+    let mut entries = std::collections::BTreeMap::new();
+    for (name, path) in env::vars_os() {
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if !name.starts_with("DEP_") || !name.ends_with("_XRACK_ITEM_API") {
+            continue;
+        }
+        let path = PathBuf::from(path);
+        let Some(file) = path.file_name() else {
+            continue;
+        };
+        if let Some(previous) = entries.insert(file.to_owned(), path.clone())
+            && previous != path
+        {
+            return Err(io::Error::other(format!(
+                "ambiguous native item import: {} and {}",
+                previous.display(),
+                path.display()
+            )));
+        }
+    }
+    if !entries.is_empty() {
+        command.env(
+            "XRACK_ITEM_FILES",
+            env::join_paths(entries.values()).map_err(io::Error::other)?,
+        );
+    }
+    Ok(command)
+}
+
 fn compile_into(input: &Path, file: &str, roots: &[&str]) -> io::Result<()> {
     let (out, compiler) = build_tools()?;
-    let mut command = Command::new(&compiler);
+    let mut command = ui_compiler(compiler.clone())?;
     command.args(["--cargo", "--cargo-facade"]);
     for root in roots {
         command.arg("--rust-component").arg(root);
@@ -123,6 +209,7 @@ fn bundled_compiler(_: &Path) -> io::Result<PathBuf> {
 fn build_tools() -> io::Result<(PathBuf, PathBuf)> {
     println!("cargo::rerun-if-env-changed=XRACKC");
     println!("cargo::rerun-if-env-changed=XRACK_IMPORT_PATH");
+    println!("cargo::rerun-if-env-changed=XRACK_ITEM_FILES");
     let out = env::var_os("OUT_DIR")
         .map(PathBuf::from)
         .ok_or_else(|| io::Error::other("xrack-build requires OUT_DIR in a Cargo build script"))?;

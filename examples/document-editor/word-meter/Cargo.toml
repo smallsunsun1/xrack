@@ -1,0 +1,13 @@
+[package]
+name = "word-meter"
+version = "0.1.0"
+edition = "2024"
+links = "xrack_word_meter"
+publish = false
+
+[dependencies]
+xrack-macros = { path = "../../../crates/xrack-macros" }
+xrack = { path = "../../../crates/xrack" }
+
+[build-dependencies]
+xrack-build = { path = "../../../crates/xrack-build", default-features = false, features = ["derive"] }

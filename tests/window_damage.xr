@@ -249,3 +249,89 @@ export component PaintScrollWindow inherits Window {
         }
     }
 }
+
+// The outer placement changes independently of the nested clip and controls.
+export component MovingPanelProbe inherits Window {
+    width <- 512px; height <- 288px;
+    background <- #102030;
+    in property <float> angle: 12;
+    in property <float> zoom: 1;
+    in property <length> shift: 0px;
+    in property <bool> changed: false;
+    panel := Rectangle {
+        x <- 128px + root.shift; y <- 60px;
+        width <- 220px; height <- 152px;
+        transform-rotation <- root.angle;
+        transform-scale <- root.zoom;
+        background <- #345765;
+        Rectangle {
+            clip <- true;
+            x <- 16px; y <- 12px; width <- 186px; height <- 68px;
+            for value[index] in 16 : Rectangle {
+                x <- index * 12px; y <- 3px;
+                width <- 9px; height <- 30px + (index % 4) * 8px;
+                background <- index == 3 && root.changed ? #ecbb68 : #53dacab0;
+            }
+        }
+        action := Button {
+            x <- 12px; y <- 92px; width <- 92px; height <- 38px;
+            text <- "Start";
+        }
+        Text {
+            x <- 118px; y <- 98px; width <- 94px; height <- 30px;
+            text <- root.changed ? "Changed" : "Ready";
+            color <- #ffffff;
+        }
+    }
+    Rectangle {
+        x <- 330px; y <- 160px;
+        width <- 36px; height <- 50px;
+        background <- #d4594db8;
+    }
+}
+
+// Overlap makes blending order visible. The root can move independently of
+// a single child's paint and layout changes.
+export component RetainedFillsProbe inherits Window {
+    width <- 512px; height <- 288px; background <- #102030;
+    in property <float> angle: 90;
+    in property <length> shift: 0px;
+    in property <bool> changed: false;
+    Rectangle {
+        x <- 128px + root.shift; y <- 64px;
+        width <- 192px; height <- 128px;
+        transform-rotation <- root.angle;
+        background <- #183645;
+        Rectangle {
+            x <- 16px; y <- 12px; width <- 88px; height <- 62px;
+            background <- #18c0aa;
+        }
+        Rectangle {
+            x <- 32px; y <- 24px; width <- 90px; height <- 72px;
+            background <- root.changed ? #97b3ff99 : #dc465599;
+        }
+        Rectangle {
+            x <- 68px; y <- 54px; width <- 80px; height <- 50px;
+            background <- #4986fb88;
+        }
+    }
+}
+
+export component MixedPanelProbe inherits Window {
+    width <- 512px; height <- 288px;
+    background <- #102030;
+    in property <length> shift: 0px;
+    in property <string> caption: "Sensor 01";
+    in property <image> picture;
+    in property <image> fixed-icon;
+    Rectangle {
+        x <- 12px + root.shift; y <- 16px; width <- 464px; height <- 256px;
+        background <- #183645;
+        Image { x <- 8px; y <- 10px; width <- 16px; height <- 16px; source <- root.picture; }
+        Text { x <- 32px; y <- 6px; width <- 118px; height <- 24px; color <- #ffffff; font-size <- 14px; text <- root.caption; }
+        Image { x <- 8px; y <- 42px; width <- 16px; height <- 16px; source <- root.fixed-icon; }
+        Text { x <- 32px; y <- 38px; width <- 118px; height <- 24px; color <- #ffffff; font-size <- 14px; text <- "Sensor 02"; }
+        Image { x <- 8px; y <- 74px; width <- 16px; height <- 16px; source <- root.fixed-icon; }
+        Text { x <- 32px; y <- 70px; width <- 118px; height <- 24px; color <- #ffffff; font-size <- 14px; text <- "Sensor 03"; }
+    }
+}

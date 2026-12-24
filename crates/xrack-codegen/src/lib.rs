@@ -42,6 +42,8 @@ pub mod units;
 mod view_models;
 mod web;
 pub use web::generate_web_bindings;
+mod item_api;
+pub use item_api::generate_item_api;
 mod widgets;
 pub use widgets::widget_extensions;
 

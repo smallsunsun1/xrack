@@ -345,3 +345,7 @@ Run `preflight` before publishing. A rejected scene property reports its scene f
 - [Desktop and mobile release checks](game-readiness.md#release-checks) verify every level and restore a checkpoint before publishing.
 - [Static browser releases](../bindings/web/studio/README.md) compile the native game simulation and actor scripts to WebAssembly. Test the resulting site with an actual browser and GPU.
 - [Full-quality queue comparisons](game-readiness.md#compare-frame-queues) distinguish render throughput, input age, GPU completion and window presentation.
+
+## Follow actor signals
+
+During a monitored XRack actor invocation the inspector lists emitted signals in order, including arguments. A breakpoint condition such as `signal.pose >= 1` is entered as the source `signal.pose`, the comparison and the numeric threshold. The count belongs to that invocation and is checked after a successful ECS batch. The trace records up to 128 emissions and the first 16 arguments of each emission. Display strings are limited to 128 characters. Truncation of the emission list disables count conditions for that sample. Actor trace JSON Lines expose `signals` and `omitted_signals`. A `signal.name` watch reads the count alongside component field watches.

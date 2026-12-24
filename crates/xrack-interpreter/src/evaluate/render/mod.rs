@@ -324,7 +324,47 @@ impl Instance {
         self.populate_element_children(element, &mut node, include_children)?;
         self.connect_scene_events(element, &mut node);
         self.finish_element_content(element, &mut node, include_children, include_plan, pending)?;
+        if element.key == "root" && node.kind == ItemKind::CustomItem {
+            self.connect_widget(&mut node)?;
+        }
         Ok(node)
+    }
+
+    fn connect_widget(&self, node: &mut Node) -> Result<()> {
+        let Some(fields) = node.widget_fields() else {
+            return Ok(());
+        };
+        let mut inputs = BTreeMap::new();
+        for &name in fields {
+            let member = Member::root(name);
+            if self
+                .definition()
+                .properties
+                .get(&member)
+                .is_some_and(|p| p.item_input)
+            {
+                inputs.insert(name.to_owned(), self.read(&member)?);
+            }
+        }
+        let owner = self.as_weak();
+        node.bind_widget(inputs, move |request| {
+            let Some(ui) = owner.upgrade() else {
+                return false;
+            };
+            match request {
+                xrack_runtime::WidgetRequest::Write(name, value) => {
+                    ui.definition()
+                        .properties
+                        .get(&Member::root(name))
+                        .is_some_and(|p| p.item_writable)
+                        && ui.set(name, value).is_ok()
+                }
+                xrack_runtime::WidgetRequest::Emit(name, args) => {
+                    ui.emit_signal(name, args).is_ok()
+                }
+            }
+        });
+        Ok(())
     }
 
     fn render_swipe_pages(&self, element: &Element, node: &mut Node) -> Result<()> {

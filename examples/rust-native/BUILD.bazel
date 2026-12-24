@@ -14,6 +14,26 @@ rust_binary(
     deps = [":xrack_rust_native"],
 )
 
+rust_binary(
+    name = "trace",
+    srcs = ["examples/trace.rs"],
+    edition = "2024",
+    proc_macro_deps = ["//crates/xrack-macros:xrack_macros"],
+    deps = ["//crates/xrack"],
+)
+
+rust_test(
+    name = "items_test",
+    size = "small",
+    srcs = ["tests/items.rs"],
+    edition = "2024",
+    proc_macro_deps = ["//crates/xrack-macros:xrack_macros"],
+    deps = [
+        "//crates/xrack",
+        "//crates/xrack-testing:xrack_testing",
+    ],
+)
+
 rust_test(
     name = "native_test",
     size = "small",

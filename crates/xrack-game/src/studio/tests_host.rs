@@ -274,3 +274,75 @@ fn standard_component_families_install_and_validate_dependencies() -> Test {
     assert_eq!(game.headless(map, 3)?.app.time().tick, 3);
     Ok(())
 }
+
+#[test]
+fn visual_tools_validate_before_replacing_the_draft_and_scrub_without_mutating_it() -> Test {
+    use crate::{
+        animation::AnimationLayers,
+        physics::{Area2D, Shape2D},
+    };
+    use xrack_ecs::Reflect;
+    let game = Game::new("tools")?.standard_components()?;
+    let mut doc = WorldMap::new([16, 16], [32, 32])?;
+    let id = doc.place("actor", [50, 50])?;
+    let mut host = Host::open(&game, session()?, &doc.to_tiled()?)?;
+    let layer = |fade_in| scene::Action::EditLayer {
+        index: 0,
+        clip: "Walk".into(),
+        start: 3,
+        duration: 20,
+        fade_in,
+        fade_out: 4,
+        weight: 75,
+        remove: false,
+    };
+    let edit = |h: &mut Host<'_>, action| {
+        let world = h.view().world;
+        h.handle(
+            Request::Author {
+                world,
+                ids: vec![id],
+                action,
+            },
+            &[],
+            &mut |_, _| unreachable!(),
+        )
+    };
+    let old = host.view().world;
+    assert!(edit(&mut host, layer(19)).is_err());
+    assert_eq!(host.view().world, old);
+    edit(&mut host, layer(3))?;
+    let (_, bytes) = edit(
+        &mut host,
+        scene::Action::EditDetector {
+            shape: 2,
+            width: 80,
+            depth: 32,
+            x: 4,
+            z: -8,
+            yaw: 30,
+        },
+    )?;
+    let map = WorldMap::from_tiled(&bytes)?;
+    let fields = map.scene.components(id).unwrap();
+    assert_eq!(
+        AnimationLayers::from_fields(&fields["AnimationLayers"])?.tracks[0].duration,
+        20
+    );
+    let area = Area2D::from_fields(&fields["Area2D"])?;
+    assert_eq!(area.footprint.shape, Shape2D::Capsule);
+    assert_eq!(area.footprint.z, -8);
+    let world = host.view().world;
+    host.handle(
+        Request::Scrub { world, tick: 31 },
+        &[],
+        &mut |_, _| unreachable!(),
+    )?;
+    assert_eq!(host.view().tick, 31);
+    assert_eq!(
+        host.handle(Request::Export, &[], &mut |_, _| unreachable!())?
+            .1,
+        bytes
+    );
+    Ok(())
+}

@@ -89,6 +89,21 @@ pub fn trace_actor_with_extension(
     let available = fields::catalog(profile, map, id, None)?;
     let mut marks = Marks::default();
     for key in options.watches {
+        if let Some(name) = key.strip_prefix("signal.") {
+            projection.validate_signal(name)?;
+            if marks
+                .watches
+                .iter()
+                .any(|w| w.owner == "signal" && w.path == name)
+            {
+                return Err(invalid("Duplicate signal watch"));
+            }
+            marks.watches.push(Watch {
+                owner: "signal".into(),
+                path: name.into(),
+            });
+            continue;
+        }
         let watch = available
             .iter()
             .map(|f| &f.access)

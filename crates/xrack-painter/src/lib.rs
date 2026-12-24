@@ -447,6 +447,7 @@ pub struct Canvas<T: Renderer> {
     overflow_state: State,
     warned_overflow: bool,
     commands: Vec<Command>,
+    batch_root: Option<std::sync::Arc<renderer::BatchRoot>>,
     verts: Vec<Vertex>,
     images: ImageStore<T::Image>,
     pending_image_deletions: HashSet<ImageId>,
@@ -595,6 +596,7 @@ where
             overflow_state: State::default(),
             warned_overflow: false,
             commands: Vec::new(),
+            batch_root: None,
             verts: Vec::new(),
             images: ImageStore::new(),
             pending_image_deletions: HashSet::new(),
@@ -644,6 +646,7 @@ where
             overflow_state: State::default(),
             warned_overflow: false,
             commands: Vec::new(),
+            batch_root: None,
             verts: Vec::new(),
             images: ImageStore::new(),
             pending_image_deletions: HashSet::new(),
@@ -1060,6 +1063,22 @@ where
         self.gradient_dither_origin
     }
 
+    /// Whether an ancestor is already collecting this canvas's geometry.
+    #[doc(hidden)]
+    pub fn has_batch_root(&self) -> bool {
+        self.batch_root.is_some()
+    }
+
+    /// Install a local geometry boundary. Restore the returned root when
+    /// leaving the subtree, including after a failed paint.
+    #[doc(hidden)]
+    pub fn replace_batch_root(
+        &mut self,
+        root: Option<std::sync::Arc<renderer::BatchRoot>>,
+    ) -> Option<std::sync::Arc<renderer::BatchRoot>> {
+        std::mem::replace(&mut self.batch_root, root)
+    }
+
     fn append_cmd(&mut self, cmd: Command) {
         if self.commands_suppressed()
             && !matches!(
@@ -1101,6 +1120,9 @@ where
                 | CommandType::StartBlur { .. }
         ) {
             cmd.clip_active = self.clip_active();
+        }
+        if cmd.batch.is_none() && self.current_render_target == RenderTarget::Screen {
+            cmd.batch = self.batch_root.clone();
         }
         self.commands.push(cmd);
     }
@@ -2494,7 +2516,17 @@ where
         paint: &PaintFlavor,
         texture: GlyphTexture,
     ) {
-        if self.renderer.accepts_quads() {
+        let [xx, xy, yx, yy, _, _] = transform.0;
+        let compact = matches!(paint, PaintFlavor::Color(_))
+            && quads.len() >= 64
+            && matches!(texture, GlyphTexture::AlphaMask(_))
+            && self.current_render_target == RenderTarget::Screen
+            && xy == 0.
+            && yx == 0.
+            && xx > 0.
+            && yy > 0.
+            && self.renderer.accepts_glyph_instances();
+        if self.renderer.accepts_quads() || compact {
             self.record_quads(
                 QuadBatch {
                     quads,
@@ -2503,6 +2535,7 @@ where
                 },
                 paint,
                 texture,
+                compact,
             );
         } else {
             let vertices = Self::quad_vertices(&quads, &[], transform);
@@ -2510,7 +2543,13 @@ where
         }
     }
 
-    fn record_quads(&mut self, batch: QuadBatch, paint: &PaintFlavor, texture: GlyphTexture) {
+    fn record_quads(
+        &mut self,
+        batch: QuadBatch,
+        paint: &PaintFlavor,
+        texture: GlyphTexture,
+        compact: bool,
+    ) {
         if batch.quads.is_empty() {
             return;
         }
@@ -2519,7 +2558,14 @@ where
         // Most glyph runs do not need device-space bounds at all.
         let clip = self.draw_clip(|| batch.bounds(), None);
         let mut cmd = self.triangle_command(&batch.transform, paint, texture, &clip);
-        cmd.quads = Some(Box::new(batch));
+        if compact && let CommandType::Triangles { params } = &mut cmd.cmd_type {
+            params.glyph_instances = true;
+        }
+        if self.renderer.accepts_quads() {
+            cmd.quads = Some(Box::new(batch));
+        } else {
+            batch.emit(&mut cmd, &mut self.verts);
+        }
         self.append_cmd(cmd);
     }
 
@@ -2539,6 +2585,7 @@ where
                 },
                 &paint,
                 GlyphTexture::ColorTexture(image),
+                false,
             );
         }
         let verts = Self::quad_vertices(quads, swapped, transform);
@@ -3360,17 +3407,39 @@ impl QuadBatch {
         }
     }
 
+    fn emit(&self, cmd: &mut Command, verts: &mut Vec<Vertex>) {
+        if matches!(&cmd.cmd_type,CommandType::Triangles{params} if params.glyph_instances) {
+            // Two vertices form one instance. Padding belongs only to the
+            // arena, so later ordinary draws retain their exact vertex ranges.
+            if !verts.len().is_multiple_of(2) {
+                verts.push(Vertex::default());
+            }
+            let first = verts.len();
+            verts.reserve(self.quads.len() * 2);
+            for q in &self.quads {
+                let (x0, y0) = self.transform.transform_point(q.x0, q.y0);
+                let (x1, y1) = self.transform.transform_point(q.x1, q.y1);
+                verts.push(Vertex::new(x0, y0, q.s0, q.t0));
+                verts.push(Vertex::new(x1, y1, q.s1, q.t1));
+            }
+            cmd.triangles_verts = Some((first, verts.len() - first));
+        } else {
+            let first = verts.len();
+            verts.reserve(self.quads.len() * 6);
+            Self::append(verts, &self.quads, &self.swapped, self.transform);
+            cmd.triangles_verts = Some((first, verts.len() - first));
+        }
+    }
+
     #[cfg(not(target_family = "wasm"))]
     fn expand(commands: &mut [Command], verts: &mut Vec<Vertex>) -> usize {
-        let initial = verts.len();
+        let mut total = 0;
         for cmd in commands {
             if let Some(batch) = cmd.quads.take() {
-                let first = verts.len();
-                verts.reserve(batch.quads.len() * 6);
-                Self::append(verts, &batch.quads, &batch.swapped, batch.transform);
-                cmd.triangles_verts = Some((first, verts.len() - first));
+                total += batch.quads.len();
+                batch.emit(cmd, verts);
             }
         }
-        (verts.len() - initial) / 6
+        total
     }
 }

@@ -39,6 +39,8 @@ pub struct CustomItemData<'a> {
     pub id: Option<CustomItemId>,
     pub data: &'a str,
     pub revision: i64,
+    /// Public .xr inputs, captured for this frame. Access them through the generated item API.
+    pub inputs: Option<&'a crate::RecordValue>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -56,6 +58,7 @@ pub struct CustomItemContext<'a> {
     pub state: CustomItemData<'a>,
     pub placement: CustomItemPlacement,
     target: Option<&'a crate::GeometryTarget>,
+    node: &'a Node,
 }
 
 impl<'a> CustomItemContext<'a> {
@@ -65,7 +68,20 @@ impl<'a> CustomItemContext<'a> {
             state: node.custom_item_data(),
             placement,
             target: node.geometry_target(),
+            node,
         }
+    }
+
+    /// Only a live mount can route a write or signal back to its owning component.
+    #[doc(hidden)]
+    pub fn send(self, request: crate::WidgetRequest<'_>) -> bool {
+        self.placement.enabled
+            && self.placement.visible
+            && self.node.mounted_item().is_none_or(|item| item.is_live())
+            && self
+                .node
+                .widget_route()
+                .is_some_and(|route| route.dispatch(request))
     }
 
     /// A weak handle for scheduling layout or paint from the owning UI thread.
@@ -125,6 +141,11 @@ impl CustomItemRole {
 
 /// Drawing commands in the same local coordinates passed to contains().
 pub enum CustomItemDrawing {
+    /// Indexed triangles. Geometry stays resident when only the material changes.
+    Mesh {
+        geometry: crate::PaintGeometry,
+        material: crate::PaintMaterial,
+    },
     /// A group of filled circles sharing one path and tint. Each entry is
     /// [center_x, center_y, radius] in local logical pixels.
     Circles {
@@ -160,6 +181,10 @@ pub enum CustomItemDrawing {
 /// supplied by the XRack component and can be bound reactively. Register a
 /// factory to give each element its own Rust state.
 pub trait CustomItem {
+    /// Refresh external property routes only when a live frame is published.
+    #[doc(hidden)]
+    fn publish_widget(&self, _node: &Node) {}
+
     fn measure(&self, _data: CustomItemData<'_>, _available: [f32; 2]) -> [f32; 2] {
         [0.0; 2]
     }
@@ -226,35 +251,55 @@ pub trait CustomItem {
     }
 }
 
-struct Instance<T>(RefCell<T>);
+struct Instance<T>(RefCell<T>, Option<Box<super::widget::FieldBinding<T>>>);
+
+impl<T> Instance<T> {
+    fn read(&self, fields: Option<&crate::RecordValue>) -> Option<std::cell::Ref<'_, T>> {
+        if let Some(binding) = &self.1
+            && let Some(fields) = fields
+            && !binding.is_current(fields)
+        {
+            let mut item = self.0.try_borrow_mut().ok()?;
+            if !binding.sync(&mut item, fields) {
+                return None;
+            }
+        }
+        self.0.try_borrow().ok()
+    }
+}
 
 impl<T: CustomItem> CustomItem for Instance<T> {
+    fn publish_widget(&self, node: &Node) {
+        if let Some(ports) = self.1.as_ref().and_then(|binding| binding.ports.as_ref()) {
+            if self.read(node.widget_inputs()).is_some() {
+                ports.publish(node);
+            }
+        }
+    }
+
     fn measure(&self, data: CustomItemData<'_>, available: [f32; 2]) -> [f32; 2] {
-        self.0
-            .try_borrow()
+        self.read(data.inputs)
             .map_or([0.0; 2], |item| item.measure(data, available))
     }
 
     fn baseline(&self, data: CustomItemData<'_>, size: [f32; 2]) -> f32 {
-        self.0
-            .try_borrow()
+        self.read(data.inputs)
             .map_or(0.0, |item| item.baseline(data, size))
     }
 
     fn arrange(&self, context: CustomItemContext<'_>, children: &mut [CustomItemRect]) {
-        if let Ok(item) = self.0.try_borrow() {
+        if let Some(item) = self.read(context.state.inputs) {
             item.arrange(context, children);
         }
     }
 
     fn contains(&self, context: CustomItemContext<'_>, point: [f32; 2]) -> bool {
-        self.0
-            .try_borrow()
-            .is_ok_and(|item| item.contains(context, point))
+        self.read(context.state.inputs)
+            .is_some_and(|item| item.contains(context, point))
     }
 
     fn update_paint_node(&self, context: PaintNodeContext<'_>, node: &mut PaintNode) {
-        if let Ok(item) = self.0.try_borrow() {
+        if let Some(item) = self.read(context.inputs) {
             item.update_paint_node(context, node);
         } else {
             node.retry = true;
@@ -262,47 +307,83 @@ impl<T: CustomItem> CustomItem for Instance<T> {
     }
 
     fn event(&self, context: CustomItemContext<'_>, event: CustomItemEvent<'_>) -> EventResult {
-        self.0
-            .try_borrow_mut()
-            .map_or(EventResult::Reject, |mut item| {
-                item.event_mut(context, event)
-            })
+        let Ok(mut item) = self.0.try_borrow_mut() else {
+            return EventResult::Reject;
+        };
+        if let Some(binding) = &self.1 {
+            let inputs = context.state.inputs;
+            let mut output = inputs.map(|_| crate::WidgetOutput::default());
+            if let (Some(inputs), Some(output)) = (inputs, &mut output) {
+                if !binding.begin_mutation(&mut item, inputs) {
+                    return EventResult::Reject;
+                }
+                (binding.listen)(&item, output);
+            }
+            let transaction = binding.ports.as_ref().map(|ports| ports.begin());
+            let result = item.event_mut(context, event);
+            if result == EventResult::Accept
+                && let (Some(inputs), Some(output)) = (inputs, &mut output)
+            {
+                (binding.write)(&item, inputs, output);
+            }
+            drop(item);
+            if let Some(transaction) = transaction
+                && !transaction.finish(result == EventResult::Accept, context)
+            {
+                return EventResult::Reject;
+            }
+            if result == EventResult::Accept
+                && let Some(output) = output
+            {
+                output.publish(context);
+            }
+            result
+        } else {
+            item.event_mut(context, event)
+        }
     }
 
     fn changed(&self, context: CustomItemContext<'_>, change: CustomItemChange) {
         if let Ok(mut item) = self.0.try_borrow_mut() {
+            if let Some(binding) = &self.1
+                && let Some(inputs) = context.state.inputs
+                && !binding.begin_mutation(&mut item, inputs)
+            {
+                return;
+            }
             item.changed_mut(context, change);
         }
     }
 
     fn update_effects(&self, old: CustomItemData<'_>, new: CustomItemData<'_>) -> CustomItemUpdate {
-        self.0
-            .try_borrow()
+        self.read(new.inputs)
             .map_or(CustomItemUpdate::Layout, |item| {
                 item.update_effects(old, new)
             })
     }
 
     fn role(&self, data: CustomItemData<'_>) -> CustomItemRole {
-        self.0
-            .try_borrow()
+        self.read(data.inputs)
             .map_or(CustomItemRole::default(), |item| item.role(data))
     }
 
     fn reserves_pointer_drag(&self, data: CustomItemData<'_>) -> bool {
-        self.0
-            .try_borrow()
-            .is_ok_and(|item| item.reserves_pointer_drag(data))
+        self.read(data.inputs)
+            .is_some_and(|item| item.reserves_pointer_drag(data))
     }
 
     fn focusable(&self, data: CustomItemData<'_>) -> bool {
-        self.0.try_borrow().is_ok_and(|item| item.focusable(data))
+        self.read(data.inputs)
+            .is_some_and(|item| item.focusable(data))
     }
 }
 
 enum RegisteredItem {
     Shared(Rc<dyn CustomItem>),
-    Factory(Box<dyn Fn() -> Rc<dyn CustomItem>>),
+    Factory {
+        create: Box<dyn Fn() -> Rc<dyn CustomItem>>,
+        fields: Option<&'static [&'static str]>,
+    },
 }
 
 thread_local! {
@@ -346,9 +427,46 @@ pub fn register_custom_item_factory<T: CustomItem + 'static>(
     name: impl Into<String>,
     factory: impl Fn() -> T + 'static,
 ) -> Result<CustomItemRegistration, String> {
+    register_factory(name.into(), None, factory)
+}
+
+#[doc(hidden)]
+pub fn register_typed_item<T: CustomItem + 'static>(
+    name: &'static str,
+    fields: &'static [&'static str],
+    factory: impl Fn() -> T + 'static,
+) -> Result<CustomItemRegistration, String> {
+    register_factory(name.into(), Some(fields), factory)
+}
+
+/// Register a Rust-first item with one native instance per mounted control.
+pub fn register_item<T: CustomItem + crate::XRackItem + 'static>(
+    factory: impl Fn() -> T + 'static,
+) -> Result<CustomItemRegistration, String> {
     register(
-        name.into(),
-        RegisteredItem::Factory(Box::new(move || Rc::new(Instance(RefCell::new(factory()))))),
+        T::IMPLEMENTATION.into(),
+        RegisteredItem::Factory {
+            create: Box::new(move || {
+                let item = factory();
+                let binding = super::widget::FieldBinding::new(&item);
+                Rc::new(Instance(RefCell::new(item), Some(Box::new(binding))))
+            }),
+            fields: Some(T::INPUTS),
+        },
+    )
+}
+
+fn register_factory<T: CustomItem + 'static>(
+    name: String,
+    fields: Option<&'static [&'static str]>,
+    factory: impl Fn() -> T + 'static,
+) -> Result<CustomItemRegistration, String> {
+    register(
+        name,
+        RegisteredItem::Factory {
+            create: Box::new(move || Rc::new(Instance(RefCell::new(factory()), None))),
+            fields,
+        },
     )
 }
 
@@ -419,7 +537,7 @@ impl CustomItemInstances {
         let registration = registered_item(name)?;
         let item = match registration.as_ref() {
             RegisteredItem::Shared(item) => return Some(item.clone()),
-            RegisteredItem::Factory(factory) => factory(),
+            RegisteredItem::Factory { create, .. } => create(),
         };
         self.items.borrow_mut().push(ResolvedItem {
             name: name.to_owned(),
@@ -434,7 +552,7 @@ impl Node {
     #[doc(hidden)]
     pub fn custom_paint_lifetime(&self) -> Option<CustomPaintLifetime> {
         let handle = self.geometry_handle()?;
-        let registration = registered_item(self.text("implementation")?)?;
+        let registration = registered_item(self.text(crate::PropertyId::IMPLEMENTATION)?)?;
         Some(CustomPaintLifetime {
             mount: handle.custom_item_instances().paint.lifetime(),
             registration: Rc::downgrade(&registration),
@@ -446,13 +564,25 @@ impl Node {
         if self.kind != ItemKind::CustomItem {
             return None;
         }
-        let name = self.text("implementation")?;
+        let name = self.text(crate::PropertyId::IMPLEMENTATION)?;
         if let Some(handle) = self.geometry_handle() {
             return handle.custom_item_instances().resolve(name);
         }
         match registered_item(name)?.as_ref() {
             RegisteredItem::Shared(item) => Some(item.clone()),
-            RegisteredItem::Factory(_) => None,
+            RegisteredItem::Factory { .. } => None,
+        }
+    }
+
+    /// Only SDK factories opt into reactive reads of exported fields.
+    #[doc(hidden)]
+    pub fn widget_fields(&self) -> Option<&'static [&'static str]> {
+        if self.kind != ItemKind::CustomItem {
+            return None;
+        }
+        match registered_item(self.text(crate::PropertyId::IMPLEMENTATION)?)?.as_ref() {
+            RegisteredItem::Factory { fields, .. } => *fields,
+            _ => None,
         }
     }
 
@@ -462,8 +592,9 @@ impl Node {
             id: self
                 .geometry_target()
                 .map(|target| CustomItemId(target.identity())),
-            data: self.text("data").unwrap_or_default(),
-            revision: self.int("revision").unwrap_or_default(),
+            data: self.text(crate::PropertyId::DATA).unwrap_or_default(),
+            revision: self.int(crate::PropertyId::REVISION).unwrap_or_default(),
+            inputs: self.widget_inputs(),
         }
     }
 

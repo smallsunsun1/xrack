@@ -436,7 +436,9 @@ builtin_item!(
     TEXT_AREA => MultilineEntry,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, BORDER_CORNERS, BORDER, FONT, EDGE_PADDING, SELECTION, TEXT_EDITOR, TEXT_INPUT, WRAP],
     [Focusable, TextEditing],
-    properties {}
+    properties {
+        "styled-content": StyledText => Binding,
+    }
     events {
         "edited"(String),
         "editing-finished"(String, Bool),
@@ -447,7 +449,9 @@ builtin_item!(
     TEXT_EDIT => MultilineEntry,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, BORDER_CORNERS, BORDER, FONT, EDGE_PADDING, SELECTION, TEXT_EDITOR, TEXT_INPUT, WRAP],
     [Focusable, TextEditing],
-    properties {}
+    properties {
+        "styled-content": StyledText => Binding,
+    }
     events {
         "edited"(String),
         "editing-finished"(String, Bool),

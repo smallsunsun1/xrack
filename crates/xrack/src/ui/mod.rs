@@ -23,6 +23,17 @@ pub use binding::{Binding, Exact, IntoBinding, binding};
 pub use component_view::ComponentView;
 pub use state::{Selection, State};
 pub use view::{View, view};
+pub use xrack_runtime::ItemProperty as Property;
+
+/// Place a registered native control directly in a Rust view. The mount
+/// retains a separate instance for each keyed child, without an .xr file.
+pub fn item<T: xrack_runtime::XRackItem + xrack_runtime::CustomItem>() -> CustomItem {
+    let widget = CustomItem::new().implementation(T::DESCRIPTOR.implementation);
+    match T::DESCRIPTOR.accessible_name {
+        Some(name) => widget.accessible_name(name),
+        None => widget,
+    }
+}
 pub use xrack_runtime::scene3d::SceneAssets;
 pub use xrack_runtime::{
     Brush, Color, EventResult, FocusHandle, GeometryHandle, Length, Point2D, Point3D,

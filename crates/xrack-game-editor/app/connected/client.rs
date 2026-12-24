@@ -226,7 +226,10 @@ impl Client {
         let staged = transport == Transport::Staged
             || transport == Transport::Auto
                 && cfg!(any(target_os = "windows", target_os = "linux"));
-        let frames = Arc::new(if staged {
+        let external = transport == Transport::Vulkan;
+        let frames = Arc::new(if external {
+            Frames::allocate_external()?
+        } else if staged {
             Frames::allocate_staged()?
         } else {
             Frames::allocate()?
@@ -238,6 +241,10 @@ impl Client {
         if staged {
             offer.capabilities.push(wire::STAGED.into());
         }
+        if external {
+            offer.capabilities.push(wire::VULKAN.into());
+            offer.requires.push(wire::VULKAN.into());
+        }
         if transport == Transport::Staged {
             offer.requires.push(wire::STAGED.into());
         }
@@ -245,7 +252,7 @@ impl Client {
         if transport == Transport::Metal {
             offer.requires.push(wire::METAL.into());
         }
-        let mut pipe = start((metal || staged).then_some(frames.as_ref()))?;
+        let mut pipe = start((metal || staged || external).then_some(frames.as_ref()))?;
         let (
             Reply::Ready {
                 offer: host,

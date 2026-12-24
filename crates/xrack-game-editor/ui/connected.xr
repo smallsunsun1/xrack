@@ -1,6 +1,6 @@
 translations "i18n/catalog.toml";
 
-export struct RemoteField { slot:int, key:string, label:string, value:string, range:string, locked:bool, cycle:bool }
+export struct RemoteField { slot:int, key:string, label:string, value:string, range:string, locked:bool, cycle:bool, count:int }
 export struct RemoteCall {slot:int, name:string, args:string, event:bool}
 component Setting inherits Rectangle {
     in property <RemoteField> field;
@@ -11,8 +11,15 @@ component Setting inherits Rectangle {
     Text {x:4px;y:3px;width:136px;max-lines:1;overflow <- elide;font-size:14px;font-weight:600;
         color:#dbe7f5;text <- root.field.label;}
     Text {x:4px;y:21px;width:136px;max-lines:1;overflow <- elide;font-size:12px;color:#a8bfd8;text <- root.field.range;}
+    shrink := LinkedButton {visible <- root.field.count>=0 && !root.field.locked;x:133px;y:2px;width:30px;height:32px;caption:"−";
+        description <- @tr("remove");available <- root.writable && root.field.count>0;
+        run=>{root.change.emit(root.field.key,""+(root.field.count - 1));}}
+    Text {visible <- root.field.count>=0 && !root.field.locked;x:164px;y:10px;width:35px;horizontal-alignment:center;font-size:13px;color:#cce1f6;text <- root.field.value;}
+    grow := LinkedButton {visible <- root.field.count>=0 && !root.field.locked;x:201px;y:2px;width:30px;height:32px;caption:"+";
+        description <- @tr("add");available <- root.writable;
+        run=>{root.change.emit(root.field.key,""+(root.field.count+1));}}
     number := LineEdit {x:145px;y:2px;width:82px;height:32px;font-size:14px;
-        visible <- !root.field.cycle && !root.field.locked;enabled <- root.writable;accessible-name <- root.field.label;text <-> root.draft;
+        visible <- root.field.count<0 && !root.field.cycle && !root.field.locked;enabled <- root.writable;accessible-name <- root.field.label;text <-> root.draft;
         editing-finished(value,valid)=>{if valid && value!=root.field.value {
             root.draft=root.field.value;root.change.emit(root.field.key,value);
         }}
@@ -167,6 +174,35 @@ export component ConnectedPlayer inherits Window {
     in property <string> level;
     in property <bool> cargo-project;
     in property <bool> switching;
+    in property <bool> standard-tools;
+    in property <int> tool-mode;
+    in property <bool> existing-layer;
+    in property <[string]> layer-names;
+    in-out property <int> layer-index;
+    in-out property <string> clip-name;
+    in-out property <float> clip-start;
+    in-out property <float> clip-duration;
+    in-out property <float> clip-weight;
+    in-out property <float> clip-fade-in;
+    in-out property <float> clip-fade-out;
+    in-out property <float> scrub-tick;
+    in-out property <int> detector-shape;
+    in-out property <float> detector-width;
+    in-out property <float> detector-depth;
+    in-out property <float> detector-x;
+    in-out property <float> detector-z;
+    in-out property <float> detector-yaw;
+    in property <float> detector-scale:1;
+    private property <bool> special <- root.standard-tools && root.cargo-project && root.selection-size==1 && (root.group-index==1 || root.group-index==2);
+    private property <float> tick-span <- Math.max(120,Math.min(1200,Math.ceil(Math.max(root.scrub-tick,root.clip-start + root.clip-duration)/120)*120));
+    private property <length> bar-size <- Math.max(8px,780px*(root.clip-duration==0?root.tick-span - root.clip-start:root.clip-duration)/root.tick-span);
+    private property <length> tool-unit <- 1px*Math.max(0.0001,root.detector-scale);
+    private property <length> detector-w <- root.tool-unit*root.detector-width;
+    private property <length> detector-d <- root.tool-unit*(root.detector-shape==0?root.detector-width:root.detector-depth);
+    private property <float> drag-x;
+    private property <float> drag-z;
+    private property <int> drag-mode;
+    private property <float> drag-span;
     in property <bool> review-open;
     in property <bool> review-ready;
     in property <bool> review-instance;
@@ -255,7 +291,7 @@ export component ConnectedPlayer inherits Window {
     private property <bool> authoring <- !root.review-open && !root.switching && root.writable && root.paused && !root.live && !root.disconnected;
     private property <bool> can-link <- root.paused && root.writable && !root.disconnected;
     private property <bool> can-change <- root.authoring && root.selection-size>0;
-    private property <length> extra <- !root.trial && !root.live ? (root.linked && root.cargo-project ? 121px : root.linked || root.cargo-project ? 80px : 40px) : 0px;
+    private property <length> extra <- !root.trial && !root.live ? (root.linked && root.cargo-project ? 121px : root.linked || root.cargo-project ? 80px : 40px) + (root.special ? 40px : 0px) : 0px;
     in-out property <bool> expanded-view: false;
     private property <bool> sidebars <- !root.trial && !root.expanded-view;
     private property <length> pane <- root.sidebars ? 252px : 0px;
@@ -401,7 +437,7 @@ export component ConnectedPlayer inherits Window {
                 enabled <- root.authoring;model <- [@tr("ipc-component"),@tr("animation"),@tr("physics"),@tr("input")];
                 current-index <-> root.group-index;selected(value)=>{root.choose("domain",value);}}
             creation-type := ComboBox {visible <- root.cargo-project;x:149px;y:58px;width <- root.space - 510px;height:34px;
-                enabled <- root.can-change;model <- root.types;current-index <-> root.type-index;accessible-name <- @tr("ipc-component");}
+                enabled <- root.can-change;model <- root.types;current-index <-> root.type-index;accessible-name <- @tr("ipc-component");selected(value)=>{root.choose("tool-type",value);}}
             attach-component := LinkedButton {visible <- root.cargo-project;x <- root.space - 351px;y:58px;width:98px;
                 available <- root.can-change && Model.count(root.types)>0;caption <- @tr("add");run=>{root.action("add-component");}}
             detach-component := LinkedButton {visible <- root.cargo-project;x <- root.space - 248px;y:58px;width:106px;
@@ -517,6 +553,8 @@ export component ConnectedPlayer inherits Window {
                     placeholder-text <- @tr("ipc-label");accessible-name <- @tr("ipc-label");text <-> root.rename-text;}
                 rename-scene := LinkedButton {x:159px;y:0px;width:77px;height:32px;available <- root.can-change && root.selection-size==1;
                     caption <- @tr("ipc-rename");run=>{root.action("rename");}}
+                edit-visual := LinkedButton {visible <- root.special;x:0px;y <- root.linked ? 117px : 78px;width:235px;accent:true;
+                    available <- root.can-change;caption <- root.group-index==1 ? @tr("design-timeline") : @tr("design-area");run=>{root.action(root.group-index==1?"timeline":"detector");}}
                 capture-prefab := LinkedButton {visible <- root.cargo-project && !root.linked;x:0px;y:39px;width:235px;
                     available <- root.can-change && root.rename-text!="";caption <- @tr("new-prefab");run=>{root.action("capture-prefab");}}
                 review-overrides := LinkedButton {visible <- root.cargo-project && root.linked;x:0px;y:78px;width:235px;
@@ -592,6 +630,94 @@ export component ConnectedPlayer inherits Window {
         }
         Text {x:20px;y <- root.tall - 37px;width <- root.wide - 40px;max-lines:1;overflow <- elide;font-size:14px;
             color <- root.failed ? #ffb299 : #b0cadd;text <- root.pair-status!="" ? root.pair-status : @tr("ipc-linking");}
+    }
+    Rectangle {visible <- root.tool-mode>0;width:100%;height:100%;background:#080e19dc;
+        tool-shield := TouchArea {width:100%;height:100%;clicked=>{}}
+        Rectangle {x <- (root.content-width - 868px)/2;y <- (root.content-height - 488px)/2;width:868px;height:488px;background:#172639;border-radius:12px;border-width:1px;border-color:#304b61;
+            Text {x:24px;y:20px;font-size:21px;font-weight:660;color:#f1f7fc;text <- root.tool-mode==1 ? @tr("design-timeline") : @tr("design-area");}
+            Text {x:24px;y:57px;width:818px;color:#a9bed7;font-size:14px;text <- root.tool-mode==1 ? @tr("design-track-help") : @tr("area-help");}
+            Rectangle {visible <- root.tool-mode==1;x:24px;y:100px;width:820px;height:290px;background:#0c1726;border-radius:7px;
+                tracks := ComboBox {x:15px;y:14px;width:220px;height:32px;model <- root.layer-names;current-index <-> root.layer-index;
+                    selected(value)=>{root.action("select-layer");}accessible-name <- @tr("clip");}
+                clip-editor := LineEdit {x:248px;y:14px;width:237px;height:32px;text <-> root.clip-name;accessible-name <- @tr("clip");}
+                add-layer := LinkedButton {x:500px;y:14px;width:90px;available <- Model.count(root.layer-names)<16;caption <- @tr("add");run=>{root.action("new-layer");}}
+                delete-layer := LinkedButton {x:600px;y:14px;width:98px;available <- root.existing-layer;caption <- @tr("remove");run=>{root.action("delete-layer");}}
+                seek-layer := LinkedButton {x:708px;y:14px;width:98px;caption <- @tr("preview");run=>{root.action("scrub");}}
+                Rectangle {x:20px;y:64px;width:780px;height:126px;clip:true;background:#101f30;border-radius:4px;
+                    for i in 13 : Rectangle {x <- i*65px;y:0px;width:1px;height:125px;background:#2b4056;}
+                    for i in 12 : Text {x <- 5px+i*65px;y:6px;color:#acc4df;font-size:12px;text <- ""+Math.round(i*root.tick-span/12);}
+                    clip-bar := Rectangle {x <- 780px*root.clip-start/root.tick-span;y:39px;width <- root.bar-size;
+                        height:51px;border-radius:5px;background:#246a70;
+                        Rectangle {width <- 780px*root.clip-fade-in/root.tick-span;height:51px;background:#509699;}
+                        Rectangle {x <- root.bar-size - 780px*root.clip-fade-out/root.tick-span;width <- 780px*root.clip-fade-out/root.tick-span;height:51px;background:#509699;}
+                        Text {x:11px;y:15px;width <- Math.max(0px,root.bar-size - 24px);overflow:elide;max-lines:1;color:#ebfffb;font-size:14px;text <- root.clip-name;}
+                        Rectangle {x <- root.bar-size - 6px;width:6px;height:51px;background:#9af1da;}}
+                    Rectangle {x <- root.scrub-tick/root.tick-span*780px;y:0px;width:2px;height:126px;background:#ffca78;}
+                    Text {x:7px;y:100px;color:#aec7df;font-size:13px;text <- @tr("timeline-summary",start:Math.round(root.clip-start),length:Math.round(root.clip-duration),tick:Math.round(root.scrub-tick));}
+                    track-drag := TouchArea {width:100%;height:100%;
+                        pointer-event(e)=>{
+                            if e.kind==PointerEventKind.down{
+                                root.drag-span=root.tick-span;
+                                root.drag-x=e.x/780px*root.drag-span - root.clip-start;
+                                root.drag-mode=e.y<36px || e.y>92px ? 1 : Math.abs(root.drag-x - (root.clip-duration==0?root.tick-span - root.clip-start:root.clip-duration))<root.tick-span*0.03 ? 3 : 2;
+                            }
+                            if e.kind==PointerEventKind.down || e.kind==PointerEventKind.move {
+                                let t=Math.max(0,Math.min(1200,e.x/780px*root.drag-span));
+                                if root.drag-mode==1 {root.scrub-tick=Math.round(t);}
+                                if root.drag-mode==2 {root.clip-start=Math.round(Math.max(0,Math.min(1200 - root.clip-duration,t - root.drag-x)));}
+                                if root.drag-mode==3 {root.clip-duration=Math.round(Math.min(1200 - root.clip-start,Math.max(1,Math.max(root.clip-fade-in+root.clip-fade-out,t - root.clip-start))));}
+                            }
+                            if e.kind==PointerEventKind.up || e.kind==PointerEventKind.cancel{root.drag-mode=0;}
+                        }}
+                }
+                Text {x:20px;y:208px;color:#bcd2ed;text <- @tr("timeline-fade-in",n:Math.round(root.clip-fade-in));}
+                Text {x:282px;y:208px;color:#bcd2ed;text <- @tr("timeline-fade-out",n:Math.round(root.clip-fade-out));}
+                Text {x:545px;y:208px;color:#bcd2ed;text <- @tr("timeline-weight",n:Math.round(root.clip-weight));}
+                Slider {x:20px;y:235px;width:239px;minimum:0;maximum <- Math.max(1,root.clip-duration - root.clip-fade-out);enabled <- root.clip-duration>root.clip-fade-out;step:1;value <-> root.clip-fade-in;}
+                Slider {x:282px;y:235px;width:239px;minimum:0;maximum <- Math.max(1,root.clip-duration - root.clip-fade-in);enabled <- root.clip-duration>root.clip-fade-in;step:1;value <-> root.clip-fade-out;}
+                Slider {x:545px;y:235px;width:250px;minimum:0;maximum:100;step:1;value <-> root.clip-weight;}
+            }
+            Rectangle {visible <- root.tool-mode==2;x:24px;y:94px;width:820px;height:302px;background:#0b1725;border-radius:8px;
+                Rectangle {x:14px;y:13px;width:504px;height:276px;clip:true;background:#101f30;
+                    for i in 21 : Rectangle {x <- 2px+i*25px;width:1px;height:100%;background <- i==10 ? #55758e : #20374c;}
+                    for i in 11 : Rectangle {y <- 13px+i*25px;height:1px;width:100%;background <- i==5 ? #55758e : #20374c;}
+                    Rectangle {x <- 252px+root.detector-x*root.tool-unit - root.detector-w/2;y <- 138px+root.detector-z*root.tool-unit - root.detector-d/2;
+                        width <- root.detector-w;height <- root.detector-d;
+                        transform <- Transform2D.around(Transform2D.rotation(-root.detector-yaw),Point2D.new(root.detector-w/2,root.detector-d/2));
+                        border-radius <- root.detector-shape==1?0px:Math.min(root.detector-w,root.detector-d)/2;
+                        border-width:2px;border-color:#67e5c0;background:#36b09840;
+                        Rectangle {x <- root.detector-w/2 - 5px;y <- root.detector-d/2 - 5px;width:10px;height:10px;border-radius:5px;background:#f4fffa;}
+                        Rectangle {x <- root.detector-w - 6px;y <- root.detector-d/2 - 6px;width:12px;height:12px;background:#f4c273;}
+                    }
+                    area-drag := TouchArea {width:100%;height:100%;
+                        pointer-event(e)=>{
+                            if e.kind==PointerEventKind.down {
+                                root.drag-x=(e.x - 252px)/root.tool-unit - root.detector-x;
+                                root.drag-z=(e.y - 138px)/root.tool-unit - root.detector-z;
+                                let a=root.detector-yaw*0.01745329252;
+                                root.drag-mode=Math.abs(root.drag-x - Math.cos(a)*root.detector-width/2)*root.detector-scale<12 && Math.abs(root.drag-z+Math.sin(a)*root.detector-width/2)*root.detector-scale<12 ? 5 : 4;
+                            }
+                            if e.kind==PointerEventKind.move {
+                                let dx=(e.x - 252px)/root.tool-unit;
+                                let dz=(e.y - 138px)/root.tool-unit;
+                                if root.drag-mode==4 {root.detector-x=Math.round(Math.max(-32768,Math.min(32767,dx - root.drag-x)));root.detector-z=Math.round(Math.max(-32768,Math.min(32767,dz - root.drag-z)));}
+                                if root.drag-mode==5 {let a=root.detector-yaw*0.01745329252;root.detector-width=Math.round(Math.min(60000,Math.max(1,2*((dx - root.detector-x)*Math.cos(a) - (dz - root.detector-z)*Math.sin(a)))));}
+                            }
+                            if e.kind==PointerEventKind.up || e.kind==PointerEventKind.cancel{root.drag-mode=0;}
+                        }}
+                }
+                shape-choice := ComboBox {x:535px;y:16px;width:265px;height:32px;model <- [@tr("area-circle"),@tr("area-box"),@tr("area-capsule")];current-index <-> root.detector-shape;}
+                Text {x:535px;y:69px;color:#bad3eb;text <- @tr("area-size",w:Math.round(root.detector-width),d:Math.round(root.detector-shape==0 ? root.detector-width:root.detector-depth));}
+                Slider {x:535px;y:92px;width:265px;minimum:1;maximum:60000;step:1;value <-> root.detector-width;}
+                Slider {x:535px;y:128px;width:265px;minimum:1;maximum:60000;step:1;enabled <- root.detector-shape!=0;value <-> root.detector-depth;}
+                Text {x:535px;y:171px;color:#bad3eb;text <- @tr("area-yaw",n:Math.round(root.detector-yaw));}
+                Slider {x:535px;y:196px;width:265px;minimum:-180;maximum:180;step:1;value <-> root.detector-yaw;}
+                Text {x:535px;y:247px;color:#bad3eb;text <- @tr("area-position",x:Math.round(root.detector-x),z:Math.round(root.detector-z));}
+            }
+            Text {x:24px;y:427px;width:490px;max-lines:2;overflow:elide;color:#ffb590;text <- root.failed ? root.notice:"";}
+            cancel-tool := LinkedButton {x:552px;y:419px;width:132px;caption <- @tr("cancel");run=>{root.action("tool-cancel");}}
+            apply-tool := LinkedButton {x:698px;y:419px;width:144px;accent:true;caption <- @tr("apply");run=>{root.action("tool-apply");}}
+        }
     }
     Rectangle {visible <- root.review-open; width:100%;height:100%;background:#060c17cc;
         review-shield := TouchArea {width:100%;height:100%;clicked=>{}}

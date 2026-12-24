@@ -157,6 +157,15 @@ impl<T> OffscreenQueue<T> {
         Ok(())
     }
 
+    /// Check only the oldest output, without sleeping for unfinished GPU work.
+    /// A pending frame keeps its slot, tag, and any viewport lease.
+    pub fn try_retire<U>(
+        &mut self,
+        consume: impl FnOnce(T, &OffscreenFrame) -> U,
+    ) -> Result<Option<U>, String> {
+        self.retire_inner(Duration::ZERO, true, consume)
+    }
+
     /// Consume completed output in submission order. On timeout the entry
     /// stays queued. Finish all reads inside the callback before slot reuse.
     pub fn retire<U>(
@@ -164,15 +173,25 @@ impl<T> OffscreenQueue<T> {
         timeout: Duration,
         consume: impl FnOnce(T, &OffscreenFrame) -> U,
     ) -> Result<Option<U>, String> {
+        self.retire_inner(timeout, false, consume)
+    }
+    fn retire_inner<U>(
+        &mut self,
+        timeout: Duration,
+        probe: bool,
+        consume: impl FnOnce(T, &OffscreenFrame) -> U,
+    ) -> Result<Option<U>, String> {
         let Some(item) = self.pending.front() else {
             return Ok(None);
         };
-        self.device
-            .poll(wgpu::PollType::Wait {
-                submission_index: item.fence.clone(),
-                timeout: Some(timeout),
-            })
-            .map_err(|e| e.to_string())?;
+        match self.device.poll(wgpu::PollType::Wait {
+            submission_index: item.fence.clone(),
+            timeout: Some(timeout),
+        }) {
+            Ok(_) => {}
+            Err(wgpu::PollError::Timeout) if probe => return Ok(None),
+            Err(e) => return Err(e.to_string()),
+        }
         let item = self.pending.pop_front().ok_or("missing submitted frame")?;
         Ok(Some(consume(item.tag, &item.frame)))
     }

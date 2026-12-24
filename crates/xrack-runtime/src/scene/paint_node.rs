@@ -16,6 +16,7 @@ pub struct PaintNodeContext<'a> {
     pub bounds: CustomItemRect,
     pub enabled: bool,
     pub data: &'a str,
+    pub inputs: Option<&'a crate::RecordValue>,
     pub revision: i64,
     pub scale: f32,
     pub id: Option<CustomItemId>,
@@ -65,6 +66,38 @@ impl PaintNode {
         self.push(CustomItemDrawing::Fill { bounds, color });
     }
 
+    /// Append indexed geometry. The returned slot is valid until clear().
+    pub fn mesh(
+        &mut self,
+        geometry: crate::PaintGeometry,
+        material: impl Into<crate::PaintMaterial>,
+    ) -> usize {
+        let slot = self.len();
+        self.push(CustomItemDrawing::Mesh {
+            geometry,
+            material: material.into(),
+        });
+        slot
+    }
+
+    /// Keep the vertex and index buffers and replace only the material.
+    pub fn set_material(&mut self, slot: usize, next: impl Into<crate::PaintMaterial>) -> bool {
+        let Some(CustomItemDrawing::Mesh { material, .. }) = self.drawings.get_mut(slot) else {
+            return false;
+        };
+        *material = next.into();
+        true
+    }
+
+    /// Replace the immutable geometry without disturbing other commands.
+    pub fn set_geometry(&mut self, slot: usize, next: crate::PaintGeometry) -> bool {
+        let Some(CustomItemDrawing::Mesh { geometry, .. }) = self.drawings.get_mut(slot) else {
+            return false;
+        };
+        *geometry = next;
+        true
+    }
+
     pub fn drawings(&self) -> &[CustomItemDrawing] {
         &self.drawings
     }
@@ -79,7 +112,13 @@ impl PaintNode {
     pub fn set_color(&mut self, index: usize, tint: Color) -> bool {
         match self.drawings.get_mut(index) {
             Some(
-                CustomItemDrawing::Fill { color, .. }
+                CustomItemDrawing::Mesh {
+                    material:
+                        crate::PaintMaterial::Solid(color)
+                        | crate::PaintMaterial::Image { tint: color, .. },
+                    ..
+                }
+                | CustomItemDrawing::Fill { color, .. }
                 | CustomItemDrawing::Circles { color, .. }
                 | CustomItemDrawing::Polyline { color, .. }
                 | CustomItemDrawing::Polygon { color, .. }
@@ -110,6 +149,7 @@ impl PaintNode {
 }
 
 struct Cached {
+    inputs: Option<crate::RecordValue>,
     item: Weak<dyn CustomItem>,
     data: String,
     revision: i64,
@@ -152,7 +192,10 @@ impl Node {
             && self.children.is_empty()
             && other.children.is_empty()
             && self.same_own_paint_where(other, |key| {
-                !matches!(key.name(), "data" | "revision" | "__custom-paint-revision")
+                !matches!(
+                    key.name(),
+                    "data" | "revision" | "__custom-paint-revision" | super::widget::INPUTS
+                )
             })
     }
 
@@ -174,10 +217,14 @@ impl Node {
             slot.generation.set(next);
             next
         });
-        let updates = [
-            self.int("__custom-paint-revision").unwrap_or_default(),
-            self.int("__custom-layout-revision").unwrap_or_default(),
-        ];
+        // Resolve private keys once across all mounts. A retained draw still
+        // checks both revisions on every visit, including after reentrancy.
+        static REVISIONS: std::sync::LazyLock<[crate::PropertyKey<'static>; 2]> =
+            std::sync::LazyLock::new(|| {
+                ["__custom-paint-revision", "__custom-layout-revision"]
+                    .map(crate::PropertyKey::from)
+            });
+        let updates = REVISIONS.map(|key| self.int(key).unwrap_or_default());
         let owner = Rc::downgrade(definition);
         let cached = slot
             .and_then(|s| s.cached.take())
@@ -187,6 +234,7 @@ impl Node {
             bounds: CustomItemRect::new(0., 0., size[0], size[1]),
             enabled,
             data: state.data,
+            inputs: state.inputs,
             revision: state.revision,
             scale,
             id: state.id,
@@ -194,6 +242,7 @@ impl Node {
         };
         let reused = cached.as_ref().is_some_and(|c| {
             c.data == ctx.data
+                && c.inputs.as_ref() == ctx.inputs
                 && c.revision == ctx.revision
                 && c.updates == updates
                 && c.bounds == ctx.bounds
@@ -202,6 +251,7 @@ impl Node {
         });
         let mut entry = cached.unwrap_or_else(|| {
             Box::new(Cached {
+                inputs: None,
                 item: owner,
                 data: String::new(),
                 revision: ctx.revision,
@@ -225,6 +275,7 @@ impl Node {
                     entry.data.clear();
                     entry.data.push_str(ctx.data);
                 }
+                entry.inputs = ctx.inputs.cloned();
                 entry.revision = ctx.revision;
                 entry.updates = updates;
                 entry.bounds = ctx.bounds;

@@ -1,6 +1,6 @@
 //! Project picker and data-only asset browser. Recent paths never grant trust.
 use super::{Project, content, create, inspect, invalid, studio};
-use projects_ui::{ProjectHub, ProjectRow};
+use projects_ui::{GraphLink, ProjectHub, ProjectRow};
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet},
@@ -31,6 +31,9 @@ pub(crate) struct Hub {
     snapshot: Option<PathBuf>,
     #[arg(long)]
     assets: bool,
+    /// Show the reference graph for the first selected item.
+    #[arg(long, requires = "trust")]
+    graph: bool,
 }
 
 struct Row {
@@ -213,6 +216,7 @@ impl State {
                 .join("\n"),
         );
         ui.set_trusted(false);
+        ui.set_graph(false);
         ui.set_query(String::new());
         ui.set_selected(0);
         self.catalog = None;
@@ -270,6 +274,72 @@ impl State {
         ui.set_inputs(chosen.map(|(r, _)| details(&r.inputs)).unwrap_or_default());
         ui.set_uses(chosen.map(|(r, _)| details(&r.used_by)).unwrap_or_default());
     }
+    fn graph(&self, ui: &mut ProjectHub, page: usize) -> io::Result<()> {
+        const PAGE: usize = 6;
+        let catalog = self
+            .catalog
+            .as_ref()
+            .ok_or_else(|| invalid("Open a project first"))?;
+        let row = self
+            .rows(ui)
+            .get(ui.get_selected().saturating_sub(1) as usize)
+            .ok_or_else(|| invalid("Choose a scene or asset"))?;
+        let links = if ui.get_assets() {
+            &catalog.scenes
+        } else {
+            &catalog.assets
+        };
+        let pages = row
+            .used_by
+            .len()
+            .max(row.inputs.len())
+            .div_ceil(PAGE)
+            .max(1);
+        let page = page.min(pages - 1);
+        let nodes = |list: &[String], navigable: bool| {
+            list.iter()
+                .enumerate()
+                .skip(page * PAGE)
+                .take(PAGE)
+                .map(|(i, value)| {
+                    let link = navigable
+                        .then(|| links.iter().enumerate().find(|(_, r)| &r.name == value))
+                        .flatten();
+                    let (key, detail) = match link {
+                        Some((idx, linked)) => (idx as i64 + 1, linked.path.clone()),
+                        None => (
+                            -(i as i64) - 1,
+                            if ui.get_assets() {
+                                std::path::Path::new(value)
+                                    .extension()
+                                    .and_then(|e| e.to_str())
+                                    .unwrap_or("")
+                                    .to_uppercase()
+                            } else {
+                                row.path.clone()
+                            },
+                        ),
+                    };
+                    GraphLink {
+                        key,
+                        label: value.clone(),
+                        detail,
+                        clickable: link.is_some(),
+                    }
+                })
+                .collect::<Vec<_>>()
+        };
+        let upstream = nodes(&row.used_by, ui.get_assets());
+        let downstream = nodes(&row.inputs, !ui.get_assets());
+        ui.set_upstream(upstream);
+        ui.set_downstream(downstream);
+        ui.set_graph_page(page as i64);
+        ui.set_graph_pages(pages as i64);
+        ui.set_upstream_count(row.used_by.len() as i64);
+        ui.set_downstream_count(row.inputs.len() as i64);
+        ui.set_graph(true);
+        Ok(())
+    }
     fn request(
         &mut self,
         ui: &mut ProjectHub,
@@ -310,6 +380,35 @@ impl State {
         }
         project.trusted()?;
         match cmd {
+            "graph" => return self.graph(ui, 0),
+            "graph-close" => {
+                ui.set_graph(false);
+                return Ok(());
+            }
+            "graph-next" | "graph-prev" if ui.get_graph() => {
+                let page = ui.get_graph_page() as usize;
+                return self.graph(
+                    ui,
+                    if cmd == "graph-next" {
+                        page + 1
+                    } else {
+                        page.saturating_sub(1)
+                    },
+                );
+            }
+            "graph-follow" if ui.get_graph() => {
+                let key = value
+                    .parse::<i64>()
+                    .map_err(|_| invalid("Invalid graph link"))?;
+                if key <= 0 {
+                    return Err(invalid("Invalid graph target"));
+                }
+                let assets = !ui.get_assets();
+                ui.set_assets(assets);
+                ui.set_query(String::new());
+                self.display(ui, key);
+                return self.graph(ui, 0);
+            }
             "assets" | "scenes" => {
                 ui.set_assets(cmd == "assets");
                 ui.set_query(String::new());
@@ -402,6 +501,10 @@ impl State {
                 self.catalog = Some(catalog);
                 let selected = ui.get_selected();
                 self.display(ui, selected);
+                if self.options.graph && ui.get_selected() > 0 {
+                    self.options.graph = false;
+                    self.graph(ui, 0)?;
+                }
                 history?;
             }
         }
@@ -415,6 +518,20 @@ fn report(ui: &mut ProjectHub, result: io::Result<()>) {
     }
 }
 impl Hub {
+    pub(super) fn review(path: &Path) -> io::Result<()> {
+        Self {
+            path: Some(path.to_owned()),
+            trust: false,
+            offline: false,
+            assets: false,
+            graph: false,
+            locale: None,
+            source: None,
+            snapshot: None,
+        }
+        .run()
+    }
+
     pub(super) fn run(&self) -> io::Result<()> {
         let mut ui = ProjectHub::new();
         let locale = LocaleContext::default();
@@ -442,6 +559,9 @@ impl Hub {
                 state.catalog = Some(Catalog::read(&project.resolve()?.content)?);
                 ui.set_trusted(true);
                 state.display(&mut ui, 0);
+                if self.graph {
+                    state.graph(&mut ui, 0)?;
+                }
             } else if self.trust {
                 state.request(&mut ui, "trust", "", vec![])?;
             }
@@ -517,6 +637,7 @@ mod tests {
                 locale: None,
                 snapshot: None,
                 assets: false,
+                graph: false,
             },
             locale: Default::default(),
             project: None,

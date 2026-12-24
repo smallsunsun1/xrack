@@ -1,0 +1,4 @@
+/target/
+/Cargo.lock
+/word-meter/Cargo.lock
+/word-meter/target/

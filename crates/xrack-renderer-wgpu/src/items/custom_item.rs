@@ -13,12 +13,20 @@ pub struct PaintNodeStats {
     pub updates: u64,
     pub reuses: u64,
     pub path_builds: u64,
+    /// CPU packing of a new immutable PaintGeometry, independent of GPU eviction.
+    pub mesh_builds: u64,
+    /// Mesh commands recorded, including draws sharing a packed geometry.
+    pub mesh_draws: u64,
     pub collected_fills: u64,
     pub(crate) opaque_leaves: u64,
     pub solid_patches: u64,
 }
 
 pub(super) enum Drawing<'a> {
+    Mesh(
+        &'a xrack_runtime::PaintGeometry,
+        &'a xrack_runtime::PaintMaterial,
+    ),
     Fill(Rect, Color),
     Circles(&'a PaintNode, usize, &'a [[f32; 3]], Color),
     Shape(&'a [Point], Option<f32>, Color),
@@ -55,6 +63,7 @@ fn retained(node: &PaintNode) -> impl Iterator<Item = Drawing<'_>> {
         .iter()
         .enumerate()
         .map(move |(index, drawing)| match drawing {
+            CustomItemDrawing::Mesh { geometry, material } => Drawing::Mesh(geometry, material),
             CustomItemDrawing::Fill { bounds, color } => Drawing::Fill(local(*bounds), *color),
             CustomItemDrawing::Circles { circles, color } => {
                 Drawing::Circles(node, index, circles, *color)
@@ -108,23 +117,26 @@ impl Renderer {
             || layout.allows_overflow()
             || !usable_rect(bounds)
             || !crate::pixel_aligned(bounds, scale)
-            || !node.properties.keys().all(|&name| {
+            || !node.properties.entries().all(|(key, _)| {
+                use xrack_runtime::PropertyId as Prop;
                 matches!(
-                    name,
-                    "implementation"
-                        | "data"
-                        | "revision"
-                        | "__custom-paint-revision"
-                        | "__custom-layout-revision"
-                        | "x"
-                        | "y"
-                        | "width"
-                        | "height"
-                        | "visible"
-                        | "enabled"
-                        | "z"
-                        | "accessible-name"
-                        | "clip"
+                    key.id(),
+                    Some(
+                        Prop::IMPLEMENTATION
+                            | Prop::DATA
+                            | Prop::REVISION
+                            | Prop::X
+                            | Prop::Y
+                            | Prop::WIDTH
+                            | Prop::HEIGHT
+                            | Prop::VISIBLE
+                            | Prop::ENABLED
+                            | Prop::Z
+                            | Prop::CLIP
+                    )
+                ) || matches!(
+                    key.name(),
+                    "__custom-paint-revision" | "__custom-layout-revision" | "accessible-name"
                 )
             })
         {
@@ -182,7 +194,7 @@ impl Renderer {
             }
             if node.kind != xrack_runtime::ItemKind::Rectangle
                 || node.children.len() != 1
-                || !node.boolean("clip", false)
+                || !node.boolean(xrack_runtime::PropertyId::CLIP, false)
                 || !Self::is_unpainted_group(node, layout)
                 || layout.child_clip_shape().is_some()
                 || layout.has_ancestor_clip_chain()
@@ -331,6 +343,45 @@ impl Renderer {
         }
     }
 
+    fn paint_indexed_mesh(
+        &mut self,
+        geometry: &xrack_runtime::PaintGeometry,
+        material: &xrack_runtime::PaintMaterial,
+    ) -> Result<(), String> {
+        use xrack_painter::renderer::IndexedMesh;
+        use xrack_runtime::PaintMaterial;
+        let mesh = geometry
+            .prepared(|| {
+                self.paint_node_stats.mesh_builds += 1;
+                IndexedMesh::new(
+                    geometry
+                        .vertices()
+                        .iter()
+                        .map(|v| (v.position, v.uv, color(v.color))),
+                    geometry.indices(),
+                )
+            })
+            .and_then(Option::as_ref)
+            .ok_or("invalid indexed paint geometry")?;
+        let (start, end, texture) = match material {
+            PaintMaterial::Solid(tint) => (*tint, *tint, None),
+            PaintMaterial::Gradient { start, end } => (*start, *end, None),
+            PaintMaterial::Image { image, tint } => {
+                let Some(id) =
+                    self.images
+                        .canvas_pattern(&mut self.canvas, image, [false; 2], false)?
+                else {
+                    return Ok(());
+                };
+                (*tint, *tint, Some(id))
+            }
+        };
+        self.canvas
+            .draw_indexed_mesh(mesh, color(start), color(end), texture);
+        self.paint_node_stats.mesh_draws += 1;
+        Ok(())
+    }
+
     pub(super) fn draw_local_geometry<'a>(
         &mut self,
         geometry: impl Iterator<Item = Drawing<'a>>,
@@ -345,6 +396,12 @@ impl Renderer {
 
         for command in geometry {
             let primitive = match command {
+                Drawing::Mesh(geometry, material) => {
+                    // Finish earlier batched fills before issuing this draw.
+                    display.submit(self)?;
+                    self.paint_indexed_mesh(geometry, material)?;
+                    continue;
+                }
                 Drawing::Fill(bounds, tint) => {
                     if may_batch
                         && let Some(rectangle) =

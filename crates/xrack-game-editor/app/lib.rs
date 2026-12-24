@@ -316,7 +316,7 @@ struct Options {
     /// Choose a level from the game manifest.
     #[arg(long, requires = "game_host")]
     level: Option<String>,
-    /// Select PNG, staged RGBA or native Metal transport.
+    /// Select PNG, staged RGBA, native Metal or native Vulkan transport.
     #[arg(long, requires = "project", value_enum)]
     transport: Option<connected::Transport>,
     /// Start in the scene editor, Studio workbench, draft simulation or two-player debugger.
@@ -1123,7 +1123,7 @@ fn run_game_host(exe: PathBuf, options: Options) -> Result<(), String> {
         println!("Exported {count} game files");
         return Ok(());
     }
-    return connected::run(
+    connected::run(
         options.project.as_deref().ok_or("Missing project")?,
         options.level.as_deref(),
         &exe,
@@ -1141,7 +1141,7 @@ fn run_game_host(exe: PathBuf, options: Options) -> Result<(), String> {
             watch: options.watch_host,
         },
     )
-    .map_err(|e| e.to_string());
+    .map_err(|e| e.to_string())
 }
 
 fn run_replay_and_extensions(

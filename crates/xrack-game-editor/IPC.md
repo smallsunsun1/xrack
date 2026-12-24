@@ -26,6 +26,16 @@ When both peers advertise `cargo-scenes-v1`, `OpenLevel` carries a manifest leve
 
 The [shared frame producer](../xrack/src/engine/frames/mod.rs) is part of the optional Studio integration for native games. The editor owns process launch and the inherited frame store. The renderer draws the game's embedded view, copies it on the same GPU queue and acknowledges the slot after completion. The generic host leaves pose interpolation disabled. PNG sessions can defer GPU initialization until their first rendered frame.
 
+## Staged frame transport
+
+The optional `staged-rgba8-v1` capability selects a bounded file shared by two local processes. Windows uses a temporary path held for the session. Unix passes the file descriptor at process launch. Never send the path or texture identifiers in a scene. Each of the three slots reserves the maximum raster size. A successful frame contains no data payload. The reader uploads the selected slot with 256-byte row alignment and holds its lease through GPU completion. A reused visible frame avoids another upload. PNG is available when the peers do not negotiate native Metal or staging.
+
+## Native Vulkan frame slots
+
+The optional `vulkan-external-rgba8-v1` transport uses three dedicated device-local RGBA8 images with fixed 3840 × 2160 capacity. A resize changes only the active copy extent and local textures. Linux uses opaque memory descriptors passed via `SCM_RIGHTS` over the inherited Unix datagram endpoint. Windows uses named opaque NT handles scoped to the local session. The importer checks the adapter and driver UUIDs, slot, memory type and allocation size. Both sides must use the same physical device. This transport is for trusted local players only.
+
+wgpu tracks the local texture layout. A separate HAL command buffer copies between it and the external image, with explicit Vulkan queue-family ownership transfers. Both peers wait for transfer completion. Native transport avoids CPU pixel readback. There is still a GPU copy at each end. Explicit native mode rejects unsupported devices.
+
 ## IPC 2 contract
 
 The editor and game host must both speak IPC 2. Their build IDs are

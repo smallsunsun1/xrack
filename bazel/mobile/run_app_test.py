@@ -549,5 +549,37 @@ class BuildTest(TestCase):
         self.assertEqual(install.call_count, 3)
 
 
+class PhysicalDeviceTests(TestCase):
+    def test_filter_rejects_simulators_offline_and_unpaired_devices(self) -> None:
+        from verify_game import ios_hardware
+
+        def device(key: str, kind: str, state: str, pair: str) -> dict[str, object]:
+            return {
+                "identifier": key,
+                "hardwareProperties": {"platform": "iOS", "reality": kind},
+                "connectionProperties": {"pairingState": pair, "tunnelState": state},
+            }
+
+        items = [
+            device("test", "simulated", "connected", "paired"),
+            device("one", "physical", "disconnected", "paired"),
+            device("two", "physical", "connected", "unpaired"),
+            device("three", "physical", "connected", "paired"),
+        ]
+        self.assertEqual(ios_hardware(items), ["three"])
+
+    def test_android_only_accepts_authorized_hardware(self) -> None:
+        from verify_game import android_hardware
+
+        with (
+            patch(
+                "verify_game.command",
+                return_value="List of devices attached\nemulator-5554 device\nabc unauthorized\nserial device\n",
+            ),
+            patch("verify_game.Android.call", return_value="0"),
+        ):
+            self.assertEqual(android_hardware("adb"), ["serial"])
+
+
 if __name__ == "__main__":
     main()

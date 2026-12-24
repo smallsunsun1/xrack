@@ -11,13 +11,14 @@ export component DocumentDemo inherits Window {
     callback undo-edit();
     callback redo-edit();
 
-    entry := LineEdit {
+    entry := TextArea {
+        styled-content <- root.preview-text;
         anchor-left: parent.left; anchor-right: parent.right; anchor-margin: 16px;
         y <- 16px; height <- 36px;
         accessible-name <- "Paragraph";
         persistent-selection <- true;
         text <-> root.draft;
-        edited => { root.edit-paragraph(root.draft); }
+        edited(value) => { root.edit-paragraph(value); }
     }
     bold := Button {
         x <- 16px; y <- 64px; width <- 88px; height <- 32px;

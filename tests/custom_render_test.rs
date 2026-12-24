@@ -74,7 +74,7 @@ fn retained_visual_group_reuses_translated_image_and_text_and_repaints_edits()
     ))?;
     let mut retained = Renderer::with_device(gpu.clone())?;
     let mut direct = Renderer::with_device(gpu)?;
-    retained.set_retained_geometry_enabled(true);
+    retained.set_opaque_layer_caching_enabled(true);
     let mut aot = RetainedSceneProbe::new();
     let preview = xrack_compiler::prepare_preview(
         include_str!("custom_render.xr"),
@@ -745,8 +745,8 @@ fn native_extension_redraws_continue_only_the_requesting_viewports()
     ))?;
     let mut aot = Renderer::with_device(device.clone())?;
     let mut interpreted = Renderer::with_device(device.clone())?;
-    aot.set_retained_geometry_enabled(true);
-    interpreted.set_retained_geometry_enabled(true);
+    aot.set_opaque_layer_caching_enabled(true);
+    interpreted.set_opaque_layer_caching_enabled(true);
     aot.set_cached_layer_compositing_enabled(false);
     interpreted.set_cached_layer_compositing_enabled(false);
     let mut app = SceneExtensionAnimationProbe::new();
@@ -3706,7 +3706,7 @@ fn opaque_geometry_reuses_its_gpu_buffer_after_translation()
     ))?;
     let mut retained = Renderer::with_device(gpu.clone())?;
     let mut direct = Renderer::with_device(gpu)?;
-    retained.set_retained_geometry_enabled(true);
+    direct.set_subtree_geometry_enabled(false);
     let input = Interaction::default();
     for position in [10.0, 20.0, 22.0] {
         component.set_offset(Length(position));
@@ -3715,9 +3715,11 @@ fn opaque_geometry_reuses_its_gpu_buffer_after_translation()
         let actual = retained.snapshot(&scene, 160, 64, 1.0, &input)?;
         assert_eq!(actual.rgba, expected.rgba, "offset {position}");
     }
-    let (reuses, bytes) = retained.retained_geometry_stats();
-    assert_eq!(reuses, 2);
-    assert_eq!(bytes, 12 * 6 * 24);
+    let warm = retained.subtree_geometry_stats();
+    assert_eq!(warm.reused_draws, 2);
+    assert_eq!(warm.builds, 1);
+    assert_eq!(warm.transform_bytes, 64);
+    assert_eq!(warm.geometry_bytes, 12 * 6 * 24);
 
     let rows = xrack_runtime::VecModel::from(vec![10, 20]);
     let first = rows.row_key(0).ok_or("first row")?;
@@ -3734,8 +3736,22 @@ fn opaque_geometry_reuses_its_gpu_buffer_after_translation()
     let mut scene = component.render();
     scene.row_key = Some(first);
     retained.snapshot(&scene, 160, 64, 1.0, &input)?;
-    assert_eq!(retained.retained_row_geometry_reuses(), 1);
-    assert_eq!(retained.retained_geometry_stats().1, 3 * 12 * 6 * 24);
+    // Each row has a distinct admission. A second visit promotes only
+    // that row, and subsequent visits keep both buffers resident.
+    assert_eq!(
+        retained.subtree_geometry_stats().reused_draws,
+        warm.reused_draws + 1
+    );
+    for row in [second, first, second] {
+        scene.row_key = Some(row);
+        let expected = direct.snapshot(&scene, 160, 64, 1., &input)?;
+        let actual = retained.snapshot(&scene, 160, 64, 1., &input)?;
+        assert!(actual.rgba == expected.rgba);
+    }
+    let after = retained.subtree_geometry_stats();
+    assert_eq!(after.builds, 3);
+    assert_eq!(after.geometry_bytes, 3 * 12 * 6 * 24);
+    assert_eq!(after.reused_draws, warm.reused_draws + 4);
     Ok(())
 }
 

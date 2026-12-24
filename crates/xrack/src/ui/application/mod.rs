@@ -42,6 +42,7 @@ struct Identity {
 
 #[derive(Default)]
 pub(super) struct Mount {
+    custom: std::cell::OnceCell<xrack_runtime::GeometryHandle>,
     items: ItemMounts,
     pub(super) focus: FocusHandle,
     pointer: std::cell::OnceCell<PointerHandle>,
@@ -213,6 +214,9 @@ impl Mount {
 
     fn install(self: &Rc<Self>, node: &mut Node, focusable: bool) {
         node.set_item_mount(&self.items, "self");
+        if node.kind == ItemKind::CustomItem && node.geometry_handle().is_none() {
+            node.set_geometry_handle(self.custom.get_or_init(Default::default));
+        }
         if focusable {
             node.set_focus_handle(&self.focus);
         }
@@ -499,6 +503,7 @@ impl Frame<'_> {
             node.add_range_thumbs();
         }
         if !bindings.is_empty()
+            || node.kind == ItemKind::CustomItem
             || (node.kind == ItemKind::SceneView3D && self.patches.len() != start)
         {
             return self.defer_node(node, bindings, projection, start, timers);

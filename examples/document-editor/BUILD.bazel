@@ -1,0 +1,57 @@
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
+load("//bazel:xrack.bzl", "xr_ui_library")
+
+_UI_SOURCES = [
+    "word-meter/ui/word-meter.xr",
+    "xrack-imports.json",
+]
+
+xr_ui_library(
+    name = "document_editor_ui",
+    src = "editor.xr",
+    sources = _UI_SOURCES,
+)
+
+rust_library(
+    name = "word_meter",
+    srcs = ["word-meter/src/lib.rs"],
+    crate_root = "word-meter/src/lib.rs",
+    edition = "2024",
+    deps = ["//crates/xrack"],
+    proc_macro_deps = ["//crates/xrack-macros:xrack_macros"],
+)
+
+_APP_DEPS = [
+    ":document_editor_ui",
+    ":word_meter",
+    "//crates/xrack",
+    "@crates//:unicode-segmentation",
+    "@crates//:serde",
+    "@crates//:serde_json",
+    "@crates//:tempfile",
+]
+
+rust_binary(
+    name = "document-editor",
+    srcs = ["src/main.rs", "src/storage.rs"],
+    crate_root = "src/main.rs",
+    edition = "2024",
+    rustc_flags = ["--cfg=xrack_bazel"],
+    deps = _APP_DEPS,
+)
+
+rust_test(
+    name = "editor_test",
+    srcs = ["src/main.rs", "src/derive_example.rs", "src/parity.rs", "src/storage.rs"],
+    crate_root = "src/main.rs",
+    edition = "2024",
+    rustc_flags = ["--cfg=xrack_bazel"],
+    compile_data = ["editor.xr"] + _UI_SOURCES,
+    data = _UI_SOURCES,
+    deps = _APP_DEPS + [
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-testing:xrack_testing",
+    ],
+    proc_macro_deps = ["//crates/xrack-macros:xrack_macros"],
+)

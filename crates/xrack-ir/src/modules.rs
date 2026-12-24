@@ -50,13 +50,49 @@ fn is_search_path(path: &Path) -> bool {
         .all(|part| matches!(part, Component::Normal(_) | Component::CurDir))
 }
 
+const IMPORTS: &str = "xrack-imports.json";
+
+/// Optional aliases used by editors and hosts that do not run Cargo. An
+/// alias is a single .xr filename. Targets are relative to the map itself.
+pub fn project_imports(file: &Path) -> Result<BTreeMap<String, PathBuf>, String> {
+    let parent = file.parent().unwrap_or_else(|| Path::new("."));
+    let map = parent.join(IMPORTS);
+    let bytes = match fs::read(&map) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
+        Err(err) => return Err(format!("{}: {err}", map.display())),
+    };
+    let bindings: BTreeMap<String, PathBuf> =
+        serde_json::from_slice(&bytes).map_err(|err| format!("{}: {err}", map.display()))?;
+    bindings
+        .into_iter()
+        .map(|(alias, path)| {
+            if alias.contains(['/', '\\', ':'])
+                || !alias.ends_with(".xr")
+                || path.is_absolute()
+                || path.extension().is_none_or(|ext| ext != "xr")
+            {
+                return Err(format!(
+                    "{}: expected an .xr filename and a relative .xr target for {alias}",
+                    map.display()
+                ));
+            }
+            Ok((alias, parent.join(path)))
+        })
+        .collect()
+}
+
 /// Resolve a relative import, keeping the source directory ahead of SDK roots.
 pub fn resolve_import_path(
     file: &Path,
     relative: &Path,
     available: impl Fn(&Path) -> bool,
 ) -> PathBuf {
-    resolve_import_path_with_ui(file, relative, None, available)
+    resolve_import_path_with_ui(file, relative, None, available, |_| true).unwrap_or_else(|_| {
+        file.parent()
+            .unwrap_or_else(|| Path::new("."))
+            .join(relative)
+    })
 }
 
 fn resolve_import_path_with_ui(
@@ -64,10 +100,29 @@ fn resolve_import_path_with_ui(
     relative: &Path,
     ui_modules: Option<&Path>,
     available: impl Fn(&Path) -> bool,
-) -> PathBuf {
-    let local = file.parent().unwrap_or(Path::new(".")).join(relative);
+    mut track_map: impl FnMut(&Path) -> bool,
+) -> Result<PathBuf, String> {
+    let parent = file.parent().unwrap_or(Path::new("."));
+    let local = parent.join(relative);
     if available(&local) {
-        return local;
+        return Ok(local);
+    }
+    if relative.components().count() == 1 && relative.extension().is_some_and(|ext| ext == "xr") {
+        // A Cargo build uses the dependency's actual interface in preference
+        // to the copy available to the editor before the first build.
+        if let Some(files) = env::var_os("XRACK_ITEM_FILES")
+            && let Some(entry) =
+                env::split_paths(&files).find(|path| path.file_name() == Some(relative.as_os_str()))
+        {
+            return Ok(entry);
+        }
+        let map = parent.join(IMPORTS);
+        if map.is_file()
+            && track_map(&map)
+            && let Some(target) = project_imports(file)?.remove(relative.to_string_lossy().as_ref())
+        {
+            return Ok(target);
+        }
     }
     let packaged = ui_modules
         .zip(relative.strip_prefix("xrack/ui").ok())
@@ -76,11 +131,11 @@ fn resolve_import_path_with_ui(
     let search = import_search_roots(relative)
         .into_iter()
         .map(|root| root.join(relative));
-    packaged
+    Ok(packaged
         .into_iter()
         .chain(search)
         .find(|path| available(path))
-        .unwrap_or(local)
+        .unwrap_or(local))
 }
 
 #[derive(Debug)]
@@ -580,8 +635,11 @@ impl Loader<'_> {
                     "imports require a relative .xr path or xrack-module.json".into(),
                 ));
             }
-            let requested =
-                resolve_import_path_with_ui(file, relative, self.lookup.ui_modules, |path| {
+            let requested = resolve_import_path_with_ui(
+                file,
+                relative,
+                self.lookup.ui_modules,
+                |path| {
                     let normalized = normalize_source_path(path);
                     if let Some(declared) = &self.declared {
                         return declared.contains(&normalized);
@@ -592,7 +650,23 @@ impl Loader<'_> {
                             .parsed
                             .is_some_and(|parsed| parsed.contains_key(&normalized))
                         || path.is_file()
-                });
+                },
+                |map| {
+                    let path = normalize_source_path(map);
+                    if self
+                        .declared
+                        .as_ref()
+                        .is_some_and(|declared| !declared.contains(&path))
+                    {
+                        return false;
+                    }
+                    self.inputs
+                        .entry(path)
+                        .or_insert(entry_import.unwrap_or(import.span));
+                    true
+                },
+            )
+            .map_err(diagnostic)?;
             let entry_import = entry_import.unwrap_or(import.span);
             let input = if packaged {
                 let manifest_path = normalize_source_path(&requested);

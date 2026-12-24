@@ -314,6 +314,59 @@ fn named_import_completion_offers_unused_exports_from_the_open_module() {
 }
 
 #[test]
+fn item_package_aliases_resolve_unsaved_controls_and_offer_typed_members() {
+    let root = tempfile::tempdir().unwrap();
+    let directory = root.path();
+    let kit = directory.join("vendor/kit");
+    std::fs::create_dir_all(&kit).unwrap();
+    std::fs::write(
+        directory.join("xrack-imports.json"),
+        r#"{"meter.xr":"vendor/kit/api.xr"}"#,
+    )
+    .unwrap();
+    let entry = kit.join("api.xr");
+    std::fs::write(&entry, "export component OldMeter inherits CustomItem {}").unwrap();
+    let uri = workspace_file_uri(&directory.join("app.xr"));
+    let target = workspace_file_uri(&entry);
+    let source = r#"export component Meter inherits CustomItem {
+        implementation: "vendor.meter";
+        in property <int> limit: 5;
+        in-out property <bool> toggled: false;
+        signal unit-changed(count: int);
+    }"#;
+    let workspace =
+        completion::Workspace::new(&uri, [(target.as_str(), source)].into_iter()).unwrap();
+    let header = r#"import { Meter } from "meter.xr";"#;
+    for (input, label) in [
+        (r#"import { Meter } from "met|";"#.to_string(), "meter.xr"),
+        (r#"import { Met| } from "meter.xr";"#.to_string(), "Meter"),
+        (
+            format!("{header} component Test inherits Window {{ Meter {{ lim| }} }}"),
+            "limit",
+        ),
+        (
+            format!("{header} component Test inherits Window {{ Meter {{ unit-| }} }}"),
+            "unit-changed",
+        ),
+        (
+            "component Test inherits Window { TextArea { styled-con| } }".to_owned(),
+            "styled-content",
+        ),
+    ] {
+        let items = complete_in(&input, Some(&workspace));
+        assert!(
+            items.iter().any(|item| item["label"] == label),
+            "{input} {items:?}"
+        );
+    }
+    let position = header.find("meter.xr").unwrap() + 1;
+    assert_eq!(
+        completion::import_definition(header, (0, position), &workspace).unwrap()["uri"],
+        target
+    );
+}
+
+#[test]
 fn packaged_imports_complete_symbols_and_open_the_packaged_source() {
     let root = workspace_fixture("module-package");
     let folder = root.join("package");

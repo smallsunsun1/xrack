@@ -70,7 +70,14 @@ fn connected<C: GameScreen>(game: &Game, create: impl FnOnce() -> C) -> io::Resu
                 raster.scale(),
             )
             .map_err(io::Error::other)?;
-            match Producer::with_density(file, view.gpu().0, native) {
+            #[cfg(any(target_os = "linux", windows))]
+            let opened = {
+                let _ = native;
+                Producer::external(file, view.gpu().0)
+            };
+            #[cfg(not(any(target_os = "linux", windows)))]
+            let opened = Producer::with_density(file, view.gpu().0, native);
+            match opened {
                 Ok(p) => producer = Some(p),
                 Err(e) => eprintln!("Shared texture unavailable: {e}"),
             }

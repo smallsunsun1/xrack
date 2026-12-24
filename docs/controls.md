@@ -173,6 +173,19 @@ Compiler validates fonts and embeds bytes into the generated Rust. The same file
 
 `TextInput` and `LineEdit` provide single-line keyboard editing, selection, IME pre-editing and submission. `text <-> root.query;` and `checked <-> root.flag;` link text input and check boxes to writable properties, respectively. The condition sub-elements are expressed in `if condition : Element { ... }` and the internal state of the component is maintained when hidden. Repeats the elements expressed in `for item[index] in root.items : Text { ... }` and accepts the integer count, `[string]` and the list of named records to generate vertical lists in an anonymous, non-state display template.
 
+`TextArea` and `TextEdit` accept `styled-content` of type `styled-text`. Keep the editable string in `text`. Publish matching styled runs from the host for colors, emphasis, links and monospace text. The renderer uses the same advances for wrapping, painting, selection and hit testing. While the display string differs from the styled text (for example, during IME composition), the editor uses its ordinary font. Password inputs ignore styled content.
+
+```xr
+body := TextArea {
+    text <-> root.draft;
+    styled-content <- root.formatted;
+    persistent-selection: true;
+    edited(value) => { root.edit(value); }
+}
+```
+
+The [document editor](../examples/document-editor/README.md) updates `root.formatted` after each edit and applies formatting across paragraph boundaries.
+
 `TextInput`, `LineEdit`, `TextEdit`, `TextArea`, `SearchField` and editable `ComboBox` defaults on the inner margins of six logical pixels. `padding` Sets the four-sided flat values `padding-left`, `padding-right`, `padding-top`, `padding-bottom` that can be covered separately, depending on the physical edge of the screen. The layout will leave room for the inner distance. The multi-line break, the selection, the cursor and the input method are all calculated in the indented area. Draws the arrow down and the search buttons keep their respective click areas.
 
 `placeholder-text-color` is boundable `color` to edit empty spaced text. Use `color` for normal input, use theme colours when disabled. Run `bazel run //examples/form:form -- --editor-insets` to switch the four-side inner margins and test mouse and keyboard input in single and multiple rows.
@@ -1738,6 +1751,12 @@ Bars3D {
 - Rust AOT and the interpreter go along the same set of models and pick up. Run `bazel run //examples/charts:charts3d`, or VS Code real-time preview [3D Chart Gallery](../examples/charts/charts3d.xr).
 
 ### CustomItem
+
+Use [indexed geometry](custom-items.md#draw-indexed-geometry) to supply local `PaintVertex` data and triangle indices. `PaintNode::mesh` returns a retained slot. `set_material` changes a solid tint, gradient or image independently from `set_geometry`. Vertex and index buffers stay resident across recoloring while cached.
+
+[Trace](../examples/rust-native/examples/trace.rs) uses `ui::item::<Trace>()` and `update_paint_node` to draw a graph from a Rust-only sample buffer. An optional [public interface](custom-items.md) lets other programs use the same control from `.xr`.
+
+To distribute an independent control with typed properties and signals, see [Rust control packages](custom-items.md). The [WordMeter](../examples/document-editor/word-meter/src/lib.rs) derives `XRackItem` and implements `CustomItem`. Its [.xr consumer](../examples/document-editor/editor.xr) imports the component by name. For a local implementation that uses only `data` and `revision`, follow the example below.
 
 Register a factory on the UI thread and keep the registration alive. Rust AOT and the interpreter create a separate instance for each mounted element. For stateless items, use `register_custom_item` to share the implementation. Each mount still has its own drawing.
 

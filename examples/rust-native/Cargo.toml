@@ -10,4 +10,5 @@ publish = false
 xrack = { path = "../../crates/xrack" }
 
 [dev-dependencies]
+xrack-macros = { path = "../../crates/xrack-macros" }
 xrack-testing = { path = "../../crates/xrack-testing" }

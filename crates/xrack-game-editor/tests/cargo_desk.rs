@@ -129,5 +129,30 @@ fn project_hub_requires_explicit_trust_and_uses_same_actions()
             [verb, verb]
         );
     }
+    a.update(|u| u.set_selected(1));
+    b.update(|u| u.set("selected", Value::Int(1)).unwrap());
+    a.click("show-graph");
+    b.click("show-graph");
+    assert_eq!(
+        calls.borrow_mut().drain(..).collect::<Vec<_>>(),
+        ["graph", "graph"]
+    );
+    a.update(|u| {
+        u.set_graph(true);
+        u.set_graph_pages(2);
+    });
+    b.update(|u| {
+        u.set("graph", Value::Bool(true)).unwrap();
+        u.set("graph-pages", Value::Int(2)).unwrap();
+    });
+    assert!(!a.can_hit("graph-prev") && !b.can_hit("graph-prev"));
+    for (id, verb) in [("graph-next", "graph-next"), ("graph-close", "graph-close")] {
+        a.click(id);
+        b.click(id);
+        assert_eq!(
+            calls.borrow_mut().drain(..).collect::<Vec<_>>(),
+            [verb, verb]
+        );
+    }
     Ok(())
 }

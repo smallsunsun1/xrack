@@ -43,6 +43,7 @@ enum Source {
 // A projection may consume authored properties or children. Retain those
 // inputs separately from the published result, just as for static 3D views.
 pub(super) enum Projection {
+    Custom,
     Plain,
     Spatial,
     List(Rc<Mount>),
@@ -53,6 +54,7 @@ impl Projection {
     pub(super) fn native(kind: ItemKind, mount: &Rc<Mount>) -> Self {
         match kind {
             ItemKind::SceneView3D => Self::Spatial,
+            ItemKind::CustomItem => Self::Custom,
             ItemKind::StandardListView => Self::List(mount.clone()),
             kind if is_clock(kind) => {
                 // TimerQueue breaks deadline ties by slot ID. Allocate the
@@ -67,6 +69,7 @@ impl Projection {
     pub(super) fn apply(&self, app: &App, node: &mut Node, window: &mut WindowRegistrations) {
         match self {
             Self::Plain => {}
+            Self::Custom => node.observe_custom_item_updates(),
             Self::Spatial => app.prepare_spatial(node),
             Self::Clock(mount) => mount.register(node, window),
             Self::List(mount) => mount.project_list(node),

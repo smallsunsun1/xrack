@@ -21,7 +21,6 @@ rust_binary(
         "//crates/xrack-interpreter:xrack_interpreter",
         "//crates/xrack-platform-winit:xrack_platform_winit",
         "//crates/xrack-runtime:xrack_runtime",
-        "@crates//:unicode-segmentation",
     ],
 )
 
@@ -38,7 +37,6 @@ rust_test(
         "//crates/xrack-platform-winit:xrack_platform_winit",
         "//crates/xrack-runtime:xrack_runtime",
         "//crates/xrack-testing:xrack_testing",
-        "@crates//:unicode-segmentation",
     ],
 )
 

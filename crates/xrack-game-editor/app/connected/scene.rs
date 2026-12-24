@@ -539,6 +539,9 @@ impl Outliner {
         }
         self.subscribe(ui, panel).map(Some)
     }
+    pub fn prefer(&mut self, name: String) {
+        self.component = name;
+    }
     pub fn component(
         &mut self,
         ui: &mut ConnectedPlayer,

@@ -1,0 +1,183 @@
+import { WordMeter } from "word-meter.xr";
+
+export enum EditCommand { Bold, Italic, Underline, Strike, Clear, Undo, Redo, Find, Replace, ReplaceAll }
+
+component Tool inherits Button {
+    in property <string> caption;
+    in property <bool> available: true;
+    in property <bool> strong: false;
+    in property <bool> emphasis: false;
+    callback triggered();
+    text <- root.caption;
+    enabled <- root.available;
+    font-weight <- root.strong ? 700 : 400;
+    font-italic <- root.emphasis;
+    clicked => { root.triggered(); }
+    height: 34px;
+    flat: true;
+    color: #243b35;
+    focus-on-click: false;
+    padding: 9px;
+    border-radius: 6px;
+}
+
+export component Editor inherits Window {
+    title <- root.modified ? "Draft · Unsaved" : "Draft · XRack";
+    in property <bool> modified: false;
+    private property <bool> closing: false;
+    private property <bool> pending <- open-picker.pending || save-picker.pending || discard.pending;
+    callback load-file(string);
+    callback save-file-to(string);
+    callback ask-open() -> bool => {
+        root.closing = false;
+        if root.modified { discard.open(); } else { open-picker.open(); }
+        true
+    }
+    callback ask-close() -> bool => {
+        root.closing = true;
+        discard.open();
+        false
+    }
+    private property <bool> confirmed: false;
+    close-requested() => {
+        root.pending ? false : (root.confirmed || !root.modified) ? true : root.ask-close()
+    }
+
+    open-picker := FileDialog {
+        mode: open-file;
+        title: "Open document";
+        name-filters <- ["Documents (*.xrdoc *.md *.txt)"];
+        accepted(paths) => { root.load-file(self.selected-file); }
+    }
+    save-picker := FileDialog {
+        mode: save-file;
+        title: "Save document";
+        file-name: "Draft.xrdoc";
+        name-filters <- ["XRack document (*.xrdoc)"];
+        accepted(paths) => { root.save-file-to(self.selected-file); }
+    }
+    discard := MessageDialog {
+        title: "Discard unsaved changes?";
+        text: "Your current edits will be lost.";
+        level: warning;
+        buttons: ok-cancel;
+        accepted => {
+            if root.closing { root.confirmed = true; root.close(); }
+            else { open-picker.open(); }
+        }
+    }
+    Shortcut { sequence: "Primary+O"; enabled <- !root.pending; activated => { root.ask-open(); } }
+    Shortcut { sequence: "Primary+S"; enabled <- !root.pending; activated => { save-picker.open(); } }
+
+    width: 920px;
+    height: 600px;
+    background: #f3f5f2;
+    color-scheme: light;
+    accent-color: #16664e;
+    in-out property <string> draft: "";
+    in property <styled-text> formatted;
+    in property <int> words;
+    in property <int> characters;
+    in property <bool> undo-ready;
+    in property <bool> redo-ready;
+    in property <string> status: "Ready";
+    in-out property <string> query: "";
+    in-out property <string> replacement: "";
+    in-out property <bool> show-characters: false;
+    out property <int> last-count: -1;
+    out property <int> selected-start <- body.selection-start-offset;
+    out property <int> selected-end <- body.selection-end-offset;
+    callback edit(string);
+    callback command(EditCommand, int, int);
+    public function select-range(anchor: int, caret: int) {
+        body.focus();
+        body.set-selection-offsets(anchor, caret);
+    }
+    private function run-command(action: EditCommand) {
+        root.command(action, root.selected-start, root.selected-end);
+    }
+    Shortcut { sequence: "Primary+B"; activated => { root.run-command(EditCommand::Bold); } }
+    Shortcut { sequence: "Primary+I"; activated => { root.run-command(EditCommand::Italic); } }
+    Shortcut { sequence: "Primary+U"; activated => { root.run-command(EditCommand::Underline); } }
+    Shortcut { sequence: "Primary+F"; activated => { search.focus(); search.select-all(); } }
+    Shortcut { sequence: "Primary+Z"; enabled <- body.has-focus && root.undo-ready; activated => { root.run-command(EditCommand::Undo); } }
+    Shortcut { sequence: "Primary+Shift+Z"; enabled <- body.has-focus && root.redo-ready; activated => { root.run-command(EditCommand::Redo); } }
+
+    VerticalLayout {
+        padding: 24px;
+        spacing: 12px;
+        HorizontalLayout {
+            height: 42px;
+            spacing: 12px;
+            Label { text: "Draft"; font-size: 26px; font-weight: 700; color: #173f34; vertical-alignment: center; }
+            Rectangle { horizontal-stretch: 1; }
+            open-file-tool := Tool { caption: "Open…"; available <- !root.pending; triggered => { root.ask-open(); } }
+            save-file-tool := Button {
+                text: "Save as…"; width: 104px; height: 34px;
+                focus-on-click: false; enabled <- !root.pending;
+                clicked => { save-picker.open(); }
+            }
+            undo := Tool { caption: "Undo"; available <- root.undo-ready; triggered => { root.run-command(EditCommand::Undo); } }
+            redo := Tool { caption: "Redo"; available <- root.redo-ready; triggered => { root.run-command(EditCommand::Redo); } }
+        }
+        HorizontalLayout {
+            height: 36px;
+            spacing: 6px;
+            bold := Tool { caption: "Bold"; strong: true; triggered => { root.run-command(EditCommand::Bold); } }
+            italic := Tool { caption: "Italic"; emphasis: true; triggered => { root.run-command(EditCommand::Italic); } }
+            underline := Tool { caption: "Underline"; triggered => { root.run-command(EditCommand::Underline); } }
+            strike := Tool { caption: "Strike"; triggered => { root.run-command(EditCommand::Strike); } }
+            clear := Tool { caption: "Clear style"; triggered => { root.run-command(EditCommand::Clear); } }
+            Rectangle { horizontal-stretch: 1; }
+        }
+        body := TextArea {
+            vertical-stretch: 1;
+            accessible-name: "Document";
+            background: #ffffff;
+            color: #23352e;
+            font-size: 18px;
+            padding: 20px;
+            border-radius: 10px;
+            border-color: #d8e1dc;
+            border-width: 1px;
+            text <-> root.draft;
+            styled-content <- root.formatted;
+            persistent-selection: true;
+            wrap: word-wrap;
+            edited(value) => { root.edit(value); }
+        }
+        HorizontalLayout {
+            height: 38px;
+            spacing: 8px;
+            search := SearchField {
+                horizontal-stretch: 1;
+                text <-> root.query;
+                placeholder-text: "Find";
+                accessible-name: "Find in document";
+                accepted(value) => { root.run-command(EditCommand::Find); }
+            }
+            replacement := LineEdit {
+                horizontal-stretch: 1;
+                text <-> root.replacement;
+                placeholder-text: "Replace with";
+            }
+            next := Tool { caption: "Find next"; available <- root.query != ""; triggered => { root.run-command(EditCommand::Find); } }
+            replace := Tool { caption: "Replace"; available <- root.query != ""; triggered => { root.run-command(EditCommand::Replace); } }
+            all := Tool { caption: "Replace all"; available <- root.query != ""; triggered => { root.run-command(EditCommand::ReplaceAll); } }
+        }
+        HorizontalLayout {
+            height: 34px;
+            spacing: 16px;
+            message := Label { horizontal-stretch: 1; text <- root.status; color: #49625a; vertical-alignment: center; }
+            meter := WordMeter {
+                width: 188px;
+                words <- root.words;
+                characters <- root.characters;
+                goal: 100;
+                accent: #18745b;
+                show-characters <-> root.show-characters;
+                unit-changed(show, count) => { root.last-count = count; }
+            }
+        }
+    }
+}

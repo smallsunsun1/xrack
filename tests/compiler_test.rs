@@ -15378,6 +15378,29 @@ fn rejects_writes_and_links_to_formula_properties() {
 }
 
 #[test]
+fn xr_first_native_adapters_only_expose_public_writes() {
+    let source = r#"export component TestMeter inherits CustomItem {
+        implementation: "test.meter";
+        in property <int> goal;
+        in-out property <bool> show-characters;
+        signal unit-changed(show: bool, count: int);
+    }"#;
+    let compiled = xrack_compiler::prepare_preview(source, "meter.xr", Default::default()).unwrap();
+    let api = xrack_compiler::codegen::generate_item_api(&compiled.module)
+        .unwrap()
+        .to_string();
+    for name in [
+        "TestMeterApi",
+        "get_goal",
+        "set_show_characters",
+        "emit_unit_changed",
+    ] {
+        assert!(api.contains(name), "{api}");
+    }
+    assert!(!api.contains("set_goal"), "{api}");
+}
+
+#[test]
 fn rust_api_only_exposes_writable_property_setters() {
     let source = r#"export component App inherits Window {
             in property <string> base;

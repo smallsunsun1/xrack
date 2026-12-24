@@ -2100,7 +2100,189 @@ pub(crate) fn label_tint(node: &Node, layout: &LayoutNode, theme: Palette) -> Ui
     }
 }
 
+// Full recordings and one-label replacements must use identical shaping,
+// device rounding, clipping and mask lookup.
+fn append_label_mask(
+    masks: &mut crate::glyph_masks::MaskBatch<'_>,
+    text: &crate::TextSystem,
+    run: &crate::text::PreparedLabel,
+    bounds: Rect,
+    r: Rect,
+    dpi: f32,
+) -> bool {
+    let Some((origin, _)) = run.only_line() else {
+        return false;
+    };
+    let origin = Point {
+        x: bounds.x + origin.x,
+        y: bounds.y + origin.y,
+    };
+    let edges = [r.x, r.y, r.x + r.width, r.y + r.height];
+    let start = masks.quads.len();
+    masks.clipped = false;
+    if run.visit_glyphs(
+        text.context(),
+        origin,
+        crate::cell_glyphs::measurement_scale(dpi),
+        |font, id, x, y| masks.append(font, id, [x, y], edges, text),
+    ) != Some(true)
+    {
+        masks.quads.truncate(start);
+        return false;
+    }
+    true
+}
+
 impl Renderer {
+    pub(super) fn replacement_label(
+        &mut self,
+        node: &Node,
+        placed: &LayoutNode,
+        theme: Palette,
+        dpi: f32,
+    ) -> Option<(ImageId, Vec<Quad>)> {
+        let Primitive::Label {
+            bounds,
+            direction,
+            tint,
+            clip,
+            ..
+        } = self.display_label(node, placed, theme, dpi)?
+        else {
+            return None;
+        };
+        let clip = GlyphClip::project(clip, canvas_transform(&self.canvas))?;
+        if !clip.aligned {
+            return None;
+        }
+        let run = self
+            .text
+            .prepared_label(node, Size::new(bounds.width, bounds.height), direction);
+        let paint = run.paint(color(tint));
+        if paint.font_size() * dpi > 90. || !paint.text_decoration().is_none() {
+            return None;
+        }
+        // The changed label may use a new subpixel phase even when the
+        // glyph itself is resident elsewhere. Prepare just those missing
+        // tiles before sampling them in the retained run.
+        let mut masks = self.glyph_masks.clipped_batch(&paint, dpi, true)?;
+        if !append_label_mask(&mut masks, &self.text, &run, bounds, clip.pixels, dpi) {
+            return None;
+        }
+        let result = masks.finish();
+        if self.glyph_masks.has_pending() && !self.glyph_masks.prepare(&mut self.canvas) {
+            return None;
+        }
+        Some(result)
+    }
+}
+
+impl Renderer {
+    // On a device-pixel viewport a resident mask can be cropped while
+    // projecting its glyph. Avoid the intermediate per-band position lists
+    // and second atlas walk. Stop at the first miss without consuming it.
+    fn draw_resident_labels<'a>(
+        &mut self,
+        first: &Primitive<'a>,
+        rest: &mut std::iter::Peekable<impl Iterator<Item = Primitive<'a>>>,
+        transform: CanvasTransform,
+    ) -> bool {
+        let Primitive::Label {
+            node,
+            bounds,
+            direction,
+            scale,
+            tint,
+            capture_slot: None,
+            rounded_clip: None,
+            ..
+        } = first
+        else {
+            return false;
+        };
+        let dpi = *scale;
+        if !matches!(dpi, 1.0 | 2.0 | 4.0) || !crate::has_device_scale(transform, dpi) {
+            return false;
+        }
+        let text = &self.text;
+        let Some(label) =
+            text.cached_prepared_label(node, Size::new(bounds.width, bounds.height), *direction)
+        else {
+            return false;
+        };
+        let paint = label.paint(color(*tint));
+        if paint.font_size() * dpi > 90. || !paint.text_decoration().is_none() {
+            return false;
+        }
+        let Some(mut masks) = self.glyph_masks.clipped_batch(&paint, dpi, false) else {
+            return false;
+        };
+        let mut regions = PaintRegions::default();
+        let mut cropped = 0;
+        let mut append = |next: &Primitive<'a>| {
+            let Primitive::Label {
+                node,
+                bounds,
+                direction,
+                scale,
+                tint: ink,
+                clip,
+                capture_slot: None,
+                rounded_clip: None,
+                ..
+            } = next
+            else {
+                return false;
+            };
+            if ink != tint || *scale != dpi {
+                return false;
+            }
+            let Some(clip) = GlyphClip::project(*clip, transform) else {
+                return false;
+            };
+            if !clip.aligned || regions.overlaps(clip.pixels) {
+                return false;
+            }
+            // A newly visible row may not have a cached label yet, even
+            // though all its glyphs are already resident.
+            let run = text.prepared_label(node, Size::new(bounds.width, bounds.height), *direction);
+            if run.font != label.font {
+                return false;
+            }
+            let start = masks.quads.len();
+            let r = clip.pixels;
+            if !append_label_mask(&mut masks, text, &run, *bounds, r, dpi) {
+                return false;
+            }
+            if let Some(ends) = &mut self.mixed_trees.record_ends {
+                ends.push(masks.quads.len());
+            }
+            if masks.quads.len() != start {
+                regions.add(r);
+            }
+            cropped += u64::from(masks.clipped);
+            true
+        };
+        if !append(first) || !rest.peek().is_some_and(&mut append) {
+            return false;
+        }
+        rest.next();
+        let mut runs = 2;
+        while rest.peek().is_some_and(&mut append) {
+            rest.next();
+            runs += 1;
+        }
+        let (image, quads) = masks.finish();
+        if !quads.is_empty() {
+            crate::glyph_masks::draw_mask_quads(&mut self.canvas, image, quads, &paint);
+            xrack_runtime::update_profile::glyph_batch();
+            self.display_batch_stats.glyph_batches += 1;
+            self.display_batch_stats.text_runs += runs;
+            self.display_batch_stats.clipped_text_runs += cropped;
+        }
+        true
+    }
+
     fn draw_label_batch<'a>(
         &mut self,
         first: Primitive<'a>,
@@ -2110,6 +2292,9 @@ impl Renderer {
         deferred_passes: usize,
     ) -> Result<(), String> {
         const MAX_DEFERRED_LABELS: usize = 256;
+        if viewport_label_masks && self.draw_resident_labels(&first, rest, transform) {
+            return Ok(());
+        }
         let Primitive::Label {
             node,
             bounds,
@@ -2192,6 +2377,16 @@ impl Renderer {
         if !append(&first_label, *bounds, clip, *dpi, &mut batch) {
             return self.draw_primitive(first);
         }
+        // A cold mask can fall through the resident path after a partial
+        // match. Only boundaries of the successful batch are meaningful.
+        let mut recorded = self
+            .mixed_trees
+            .record_ends
+            .as_ref()
+            .map(|v| Vec::with_capacity(v.capacity()));
+        if let Some(ends) = &mut recorded {
+            ends.push(batch.positions.len());
+        }
         let mut count = 1;
         let mut deferred = Vec::new();
         let mut mixed_styles = false;
@@ -2247,6 +2442,9 @@ impl Renderer {
                     &mut batch,
                 )
             {
+                if let Some(ends) = &mut recorded {
+                    ends.push(batch.positions.len());
+                }
                 rest.next();
                 count += 1;
             } else {
@@ -2261,6 +2459,8 @@ impl Renderer {
                 deferred.extend(rest.next());
             }
         }
+        self.mixed_trees.record_ends =
+            recorded.filter(|_| batch.scissors.is_empty() && deferred.is_empty());
         if count == 1 {
             self.draw_primitive(first)?;
         } else {
@@ -3311,47 +3511,48 @@ impl Renderer {
             || layout.scroll.is_some()
             || layout.table.is_some()
             || node.list.is_some()
-            || !node.properties.keys().all(|name| {
+            || !node.properties.entries().all(|(key, _)| {
                 matches!(
-                    *name,
-                    "x" | "y"
-                        | "width"
-                        | "height"
-                        | "z"
-                        | "opacity"
-                        | "background"
-                        | "visible"
-                        | "enabled"
-                        | "clip"
-                        | "spacing"
-                        | "border-radius"
-                        | "border-top-left-radius"
-                        | "border-top-right-radius"
-                        | "border-bottom-right-radius"
-                        | "border-bottom-left-radius"
-                        | "padding"
-                        | "padding-left"
-                        | "padding-top"
-                        | "padding-right"
-                        | "padding-bottom"
-                        | "min-width"
-                        | "min-height"
-                        | "max-width"
-                        | "max-height"
-                        | "preferred-width"
-                        | "preferred-height"
-                        | "horizontal-stretch"
-                        | "vertical-stretch"
-                        | "horizontal-alignment"
-                        | "vertical-alignment"
-                        | "layout-direction"
-                        | "transform-origin-x"
-                        | "transform-origin-y"
-                        | "transform-scale"
-                        | "transform-scale-x"
-                        | "transform-scale-y"
-                        | "transform-rotation"
-                )
+                    key.id(),
+                    Some(
+                        Prop::X
+                            | Prop::Y
+                            | Prop::WIDTH
+                            | Prop::HEIGHT
+                            | Prop::Z
+                            | Prop::OPACITY
+                            | Prop::BACKGROUND
+                            | Prop::VISIBLE
+                            | Prop::ENABLED
+                            | Prop::CLIP
+                            | Prop::SPACING
+                            | Prop::BORDER_RADIUS
+                            | Prop::BORDER_TOP_LEFT_RADIUS
+                            | Prop::BORDER_TOP_RIGHT_RADIUS
+                            | Prop::BORDER_BOTTOM_RIGHT_RADIUS
+                            | Prop::BORDER_BOTTOM_LEFT_RADIUS
+                            | Prop::PADDING
+                            | Prop::PADDING_LEFT
+                            | Prop::PADDING_TOP
+                            | Prop::PADDING_RIGHT
+                            | Prop::PADDING_BOTTOM
+                            | Prop::MIN_WIDTH
+                            | Prop::MIN_HEIGHT
+                            | Prop::MAX_WIDTH
+                            | Prop::MAX_HEIGHT
+                            | Prop::HORIZONTAL_STRETCH
+                            | Prop::VERTICAL_STRETCH
+                            | Prop::HORIZONTAL_ALIGNMENT
+                            | Prop::VERTICAL_ALIGNMENT
+                            | Prop::LAYOUT_DIRECTION
+                            | Prop::TRANSFORM_ORIGIN_X
+                            | Prop::TRANSFORM_ORIGIN_Y
+                            | Prop::TRANSFORM_SCALE
+                            | Prop::TRANSFORM_SCALE_X
+                            | Prop::TRANSFORM_SCALE_Y
+                            | Prop::TRANSFORM_ROTATION
+                    )
+                ) || matches!(key.name(), "preferred-width" | "preferred-height")
             })
         {
             return false;
@@ -3873,6 +4074,15 @@ impl Renderer {
 /// Batches emitted by the renderer's display lists, accumulated since creation.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct DisplayBatchStats {
+    /// Mixed scopes in which every material run was replayed.
+    pub mixed_replays: u64,
+    /// Retained source-image and glyph batches drawn independently.
+    pub mixed_images: u64,
+    pub mixed_labels: u64,
+    /// Labels reshaped independently of their neighboring glyphs.
+    pub mixed_label_edits: u64,
+    /// Leaves whose own inputs changed since the preceding visit.
+    pub mixed_dirty_items: u64,
     pub list_rows: u64,
     pub translated_rows: u64,
     pub placed_labels: u64,

@@ -289,9 +289,10 @@ impl Node {
         let custom_paint_only = self.kind == ItemKind::CustomItem
             && other.kind == self.kind
             && self.text(Id::IMPLEMENTATION) == other.text(Id::IMPLEMENTATION)
-            && [Id::DATA, Id::REVISION]
-                .into_iter()
-                .any(|name| self.properties.get(name) != other.properties.get(name))
+            && (self.widget_inputs() != other.widget_inputs()
+                || [Id::DATA, Id::REVISION]
+                    .into_iter()
+                    .any(|name| self.properties.get(name) != other.properties.get(name)))
             && self.custom_item().is_some_and(|item| {
                 item.update_effects(self.custom_item_data(), other.custom_item_data())
                     == CustomItemUpdate::Paint
@@ -299,6 +300,7 @@ impl Node {
 
         let relevant = |key: Key, effect: PropertyEffect| match key.id() {
             Some(Id::DATA | Id::REVISION) if custom_paint_only => false,
+            None if custom_paint_only && key.name() == crate::scene::widget::INPUTS => false,
             None if self.kind == ItemKind::CustomItem
                 && key.name() == "__custom-paint-revision" =>
             {

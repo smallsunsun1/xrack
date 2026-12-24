@@ -205,6 +205,7 @@ impl CustomItemObservers {
             {
                 let context = custom_item_context(node, layout);
                 handle.publish_custom_item_placement(context.placement);
+                definition.publish_widget(node);
                 if let Some(id) = context.state.id {
                     next.insert(
                         id,

@@ -14,6 +14,9 @@ use xrack_game::studio::{FrameSize, SLOTS, invalid};
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod metal;
 
+#[cfg(any(target_os = "linux", windows))]
+mod vulkan;
+
 pub const SUPPORTED: bool = cfg!(all(target_os = "macos", target_arch = "aarch64"));
 fn extent(raster: FrameSize) -> wgpu::Extent3d {
     let [width, height] = raster.dimensions();
@@ -26,6 +29,13 @@ fn extent(raster: FrameSize) -> wgpu::Extent3d {
 pub struct Frames {
     file: File,
     staged: bool,
+    external: bool,
+    #[cfg(target_os = "linux")]
+    peer: Option<File>,
+    #[cfg(any(target_os = "linux", windows))]
+    imported: std::sync::Mutex<Option<vulkan::Images>>,
+    #[cfg(any(target_os = "linux", windows))]
+    destinations: std::sync::Mutex<Option<(wgpu::Device, Vec<wgpu::Texture>)>>,
     #[cfg(windows)]
     path: Option<tempfile::TempPath>,
     slots: [Arc<AtomicBool>; SLOTS],
@@ -40,10 +50,47 @@ impl Frames {
         Self {
             file,
             staged: false,
+            external: false,
+            #[cfg(target_os = "linux")]
+            peer: None,
+            #[cfg(any(target_os = "linux", windows))]
+            imported: Default::default(),
+            #[cfg(any(target_os = "linux", windows))]
+            destinations: Default::default(),
             #[cfg(windows)]
             path: None,
             slots: std::array::from_fn(|_| Arc::new(AtomicBool::new(false))),
         }
+    }
+    pub fn external(&self) -> bool {
+        self.external
+    }
+    pub fn allocate_external() -> io::Result<Self> {
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::{fd::OwnedFd, unix::net::UnixDatagram};
+            let (local, peer) = UnixDatagram::pair()?;
+            local.set_read_timeout(Some(Duration::from_secs(3)))?;
+            let mut frames = Self::new(File::from(OwnedFd::from(local)));
+            frames.peer = Some(File::from(OwnedFd::from(peer)));
+            frames.external = true;
+            Ok(frames)
+        }
+        #[cfg(windows)]
+        {
+            let (file, path) = tempfile::Builder::new()
+                .rand_bytes(32)
+                .tempfile()?
+                .into_parts();
+            let mut frames = Self::new(file);
+            frames.external = true;
+            frames.path = Some(path);
+            Ok(frames)
+        }
+        #[cfg(not(any(target_os = "linux", windows)))]
+        Err(invalid(
+            "Vulkan sharing requires a Linux or Windows Vulkan device",
+        ))
     }
     pub fn allocate_staged() -> io::Result<Self> {
         #[cfg(windows)]
@@ -69,11 +116,12 @@ impl Frames {
     pub fn upload(
         &self,
         device: &wgpu::Device,
+        _queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         texture: &wgpu::Texture,
         lease: &Lease,
     ) -> io::Result<()> {
-        if !self.staged
+        if !(self.staged || self.external)
             || !self
                 .slots
                 .get(lease.index)
@@ -81,6 +129,29 @@ impl Frames {
             || texture.size() != extent(lease.raster)
         {
             return Err(invalid("Invalid staged frame lease"));
+        }
+        #[cfg(any(target_os = "linux", windows))]
+        if self.external {
+            let targets = self
+                .destinations
+                .lock()
+                .map_err(|_| invalid("External texture list unavailable"))?;
+            if !targets.as_ref().is_some_and(|(owner, textures)| {
+                owner == device && textures.get(lease.index) == Some(texture)
+            }) {
+                return Err(invalid("The current device does not own this frame slot"));
+            }
+            let mut imported = self
+                .imported
+                .lock()
+                .map_err(|_| invalid("Lost external texture store"))?;
+            if imported.is_none() {
+                *imported = Some(vulkan::Images::open(&self.file, device, false)?);
+            }
+            return imported
+                .as_ref()
+                .ok_or_else(|| invalid("Missing Vulkan textures"))?
+                .copy(device, _queue, texture, lease.index, false);
         }
         let bytes = xrack_game::studio::staging::read(&self.file, lease.index, lease.raster)?;
         let [w, h] = lease.raster.dimensions();
@@ -120,6 +191,10 @@ impl Frames {
         Ok(())
     }
     pub fn file(&self) -> io::Result<File> {
+        #[cfg(target_os = "linux")]
+        if let Some(peer) = self.peer.as_ref() {
+            return peer.try_clone();
+        }
         self.file.try_clone()
     }
     pub fn acquire(&self) -> Option<Arc<Lease>> {
@@ -142,10 +217,19 @@ impl Frames {
         writing: bool,
         raster: FrameSize,
     ) -> io::Result<Vec<wgpu::Texture>> {
-        if self.staged && !writing {
-            return Ok((0..SLOTS)
+        if (self.staged || self.external) && !writing {
+            let textures = (0..SLOTS)
                 .map(|_| Producer::target(device, raster))
-                .collect());
+                .collect::<Vec<_>>();
+            #[cfg(any(target_os = "linux", windows))]
+            if self.external {
+                *self
+                    .destinations
+                    .lock()
+                    .map_err(|_| invalid("External texture list unavailable"))? =
+                    Some((device.clone(), textures.clone()));
+            }
+            return Ok(textures);
         }
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
         {
@@ -177,6 +261,8 @@ pub struct Producer {
     raster: FrameSize,
     target: wgpu::Texture,
     textures: Vec<wgpu::Texture>,
+    #[cfg(any(target_os = "linux", windows))]
+    external: Option<vulkan::Images>,
 }
 impl Producer {
     pub fn new(file: File, device: &wgpu::Device) -> io::Result<Self> {
@@ -198,7 +284,21 @@ impl Producer {
             frames,
             raster,
             textures,
+            #[cfg(any(target_os = "linux", windows))]
+            external: None,
             target: Self::target(device, raster),
+        })
+    }
+    #[cfg(any(target_os = "linux", windows))]
+    pub(crate) fn external(file: File, device: &wgpu::Device) -> io::Result<Self> {
+        let raster = FrameSize::default();
+        let external = vulkan::Images::open(&file, device, true)?;
+        Ok(Self {
+            frames: Frames::new(file),
+            raster,
+            target: Self::target(device, raster),
+            textures: vec![],
+            external: Some(external),
         })
     }
     fn target(device: &wgpu::Device, raster: FrameSize) -> wgpu::Texture {
@@ -218,6 +318,12 @@ impl Producer {
     }
     pub fn resize(&mut self, device: &wgpu::Device, raster: FrameSize) -> io::Result<()> {
         if self.raster != raster {
+            #[cfg(any(target_os = "linux", windows))]
+            if self.external.is_some() {
+                self.target = Self::target(device, raster);
+                self.raster = raster;
+                return Ok(());
+            }
             let textures = self.frames.textures(device, true, raster)?;
             self.target = Self::target(device, raster);
             self.textures = textures;
@@ -248,6 +354,12 @@ impl Producer {
         view: &mut xrack_renderer_wgpu::EmbeddedView,
         slot: usize,
     ) -> io::Result<()> {
+        #[cfg(any(target_os = "linux", windows))]
+        if let Some(images) = &self.external {
+            view.draw(&self.target).map_err(io::Error::other)?;
+            let (device, queue) = view.gpu();
+            return images.copy(device, queue, &self.target, slot, true);
+        }
         let output = self
             .textures
             .get(slot)

@@ -12,10 +12,22 @@ use std::{
 pub(crate) struct Lab {
     #[arg(long)]
     level: Option<String>,
+    /// Use an already built trusted player, without recompiling the workspace.
+    #[arg(long)]
+    pub(crate) local_player: Option<PathBuf>,
     #[arg(long,default_value_t=2,value_parser=clap::value_parser!(u8).range(1..=8))]
     players: u8,
     #[arg(long,default_value_t=32,value_parser=clap::value_parser!(u32).range(1..=7200))]
     ticks: u32,
+    /// Route each seat through a UDP socket in its own game process.
+    #[arg(long, conflicts_with = "ssh_host")]
+    udp: bool,
+    /// Ordered recording paths, one per seat, replacing the shared tape.
+    #[arg(long, requires = "udp", conflicts_with = "input")]
+    seat_input: Vec<PathBuf>,
+    /// Drop each Nth original input datagram before collecting retries.
+    #[arg(long,requires="udp",value_parser=clap::value_parser!(u32).range(1..))]
+    drop_every: Option<u32>,
     /// Optional existing Studio trial recording. Every peer receives identical events.
     #[arg(long)]
     input: Option<PathBuf>,
@@ -106,10 +118,24 @@ impl Lab {
     pub(crate) fn run(&self, root: &Path, exe: Option<&Path>) -> io::Result<()> {
         let doc = Document::load(root, self.level.as_deref())?;
         let plan = schedule(self.input.as_deref(), self.ticks, self.delay)?;
+        if !self.seat_input.is_empty() && self.seat_input.len() != self.players as usize {
+            return Err(invalid(
+                "Provide one --seat-input recording for each player",
+            ));
+        }
+        let tapes = self
+            .seat_input
+            .iter()
+            .map(|path| schedule(Some(path), self.ticks, self.delay))
+            .collect::<io::Result<Vec<_>>>()?;
+        let mut network = self
+            .udp
+            .then(|| wire::net::Room::bind(self.drop_every.unwrap_or(0)))
+            .transpose()?;
         let mut hosts = Vec::new();
         let mut trace = self.trace.as_ref().map(File::create_new).transpose()?;
         for seat in 0..self.players {
-            let (c, opened) = if let (Some(host), Some(path), true) = (
+            let (mut c, opened) = if let (Some(host), Some(path), true) = (
                 &self.ssh_host,
                 &self.remote_player,
                 seat + 1 == self.players,
@@ -140,14 +166,61 @@ impl Lab {
             {
                 return Err(invalid("Peer module catalogs do not match"));
             }
+            if let Some(room) = network.as_mut() {
+                let (Reply::LabPort { port }, _) = c.diagnostic(Request::JoinLab {
+                    port: room.port()?,
+                    seat,
+                })?
+                else {
+                    return Err(invalid("Player does not support UDP lab"));
+                };
+                room.register(port)?;
+            }
             hosts.push((c, view.world));
         }
         let mut samples = Vec::with_capacity(plan.len());
         let mut bytes = 0u64;
         let raster = wire::FrameSize::default();
-        for (i, events) in plan.into_iter().enumerate() {
+        for (i, mut events) in plan.into_iter().enumerate() {
             let tick = i as u64 + 1;
             let slot = i % wire::SLOTS;
+            let dispatch = Instant::now();
+            let network_frame = if let Some(room) = network.as_mut() {
+                let peers = std::cell::RefCell::new(&mut hosts);
+                let frame = room.exchange(
+                    tick,
+                    |seat| {
+                        let input = if tapes.is_empty() {
+                            if seat == 0 { events.clone() } else { vec![] }
+                        } else {
+                            tapes[seat][i].clone()
+                        };
+                        let (reply, _) =
+                            peers.borrow_mut()[seat].0.diagnostic(Request::SendLab {
+                                tick,
+                                events: input,
+                            })?;
+                        if !matches!(reply,Reply::LabInput{tick:t,available:true} if t==tick) {
+                            return Err(invalid("Unexpected input acknowledgement"));
+                        }
+                        Ok(())
+                    },
+                    |seat| {
+                        let (reply, _) = peers.borrow_mut()[seat]
+                            .0
+                            .diagnostic(Request::ReceiveLab { tick })?;
+                        match reply {
+                            Reply::LabInput { tick: t, available } if t == tick => Ok(available),
+                            _ => Err(invalid("Unexpected network acknowledgement")),
+                        }
+                    },
+                )?;
+                events.clear();
+                Some(frame)
+            } else {
+                None
+            };
+            let network_us = dispatch.elapsed().as_micros() as u64;
             let start = Instant::now();
             for (client, _) in &mut hosts {
                 client.submit(Request::Step {
@@ -206,7 +279,7 @@ impl Lab {
             if let Some(file) = &mut trace {
                 serde_json::to_writer(
                     &mut *file,
-                    &serde_json::json!({"tick":tick,"inputs":events,"batch_us":micros,"signals":signals,"inspectors":watched,"state":baseline}),
+                    &serde_json::json!({"tick":tick,"inputs":events,"network_inputs":network_frame,"network_us":network_us,"batch_us":micros,"signals":signals,"inspectors":watched,"state":baseline}),
                 )?;
                 file.write_all(b"\n")?;
             }
@@ -230,6 +303,7 @@ impl Lab {
             "{}",
             serde_json::json!({"level":doc.level,"players":self.players,"ticks":self.ticks,"input_delay_ticks":self.delay,
             "transports":transports,"frame_payload_bytes":bytes,"first_batch_us":cold,"batch_p50_us":percentile(50),"batch_p95_us":percentile(95),"slowest_tick":slow,
+            "udp":network.as_ref().map(|room|serde_json::json!({"datagrams":room.datagrams,"dropped":room.dropped,"retries":room.retries})),
             "checkpoints_per_player":self.ticks})
         );
         Ok(())

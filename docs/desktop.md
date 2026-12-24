@@ -19,13 +19,15 @@ The macOS C++ sample places a native label and an XRack subview in one AppKit wi
 
 ## Edit rich documents
 
-`RichDocument` stores styled paragraphs, links and images in blocks with stable IDs. Selections use paragraph IDs and UTF-8 byte offsets at character boundaries. A replacement can span paragraphs. Text edits, style changes and image operations support undo and redo.
-
-Apply that you can pass paragraphs `StyledText` to the existing control to draw, and display the picture piece `Image`. Example: Take a single input with `LineEdit` and display the style results with `StyledText`. The layout, cross mouse selection and page break for a single rich text editing face remain independent editorial views.
+[Draft](../examples/document-editor/README.md) edits formatted paragraphs in one `TextArea`. The editable `text` and `styled-content` share UTF-8 byte offsets. Selection, caret placement and wrapping use the same font metrics. `RichDocument::sync_text` reconciles an edit with the existing paragraphs. `select_offsets` and `selection_offsets` translate between editor offsets and document positions. Use `toggle_mark` for independent emphasis, `find_next` for literal search and `replace_all` for a single undoable operation.
 
 ```sh
-bazel run //examples/native-modules:native_modules
+bazel run --config=fast-ui //examples/document-editor:document-editor
 ```
+
+A paragraph has a stable ID. A selection may span paragraph breaks, but its endpoints must fall on grapheme boundaries. Paragraphs flatten to `StyledText` with newline separators. Image blocks remain available through the block API. The text-only projection rejects a document containing images so a round trip cannot silently discard them. The editor example supports text and Markdown import, formatting and link preservation in its own `.xrdoc` format. It has no page layout or inline image editing.
+
+For a smaller host example, run `bazel run //examples/native-modules:native_modules`.
 
 <a name="应用内-webview"></a>
 

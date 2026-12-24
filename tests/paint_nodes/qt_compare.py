@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
+import re
 import statistics
 import subprocess
 from pathlib import Path
@@ -163,6 +165,39 @@ def offscreen(args: argparse.Namespace, index: int) -> dict[str, Any]:
     return results
 
 
+def queue_probe(args: argparse.Namespace) -> dict[str, Timings]:
+    """Measure a fully drained batch, separately from synchronized comparisons."""
+    env = dict(os.environ, XRACK_RENDER_THREAD=str(int(args.worker)))
+    raw = subprocess.check_output(
+        [
+            args.xrack.resolve(),
+            "--ignored",
+            "--nocapture",
+            "benchmark_offscreen_scroll",
+        ],
+        env=env,
+        text=True,
+        timeout=120,
+    )
+    samples: dict[str, Timings] = {}
+    for labels, depth, elapsed, wait, p50, p95 in re.findall(
+        r"labels=(true|false) depth=([123]) elapsed_ms_per_frame=(\S+) wait_ms_per_frame=(\S+) retirement_ms=\(([^,]+), ([^)]+)\)",
+        raw,
+    ):
+        name = "text" if labels == "true" else "list"
+        samples[f"{name}-{depth}"] = {
+            "elapsed_per_frame": float(elapsed),
+            "wait_per_frame": float(wait),
+            "retirement_p50": float(p50),
+            "retirement_p95": float(p95),
+        }
+    if len(samples) != 6 or not all(
+        math.isfinite(n) and n >= 0 for m in samples.values() for n in m.values()
+    ):
+        raise ValueError(f"Invalid offscreen queue benchmark {raw}")
+    return samples
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qt-dir", required=True, type=Path)
@@ -182,9 +217,13 @@ def main() -> None:
         action="store_true",
         help="Force worker for synchronous XRack offscreen draws",
     )
+    parser.add_argument("--queue-rounds", type=int, default=0)
     args = parser.parse_args()
-    if min(args.pairs, args.rounds) < 0 or args.pairs + args.rounds == 0:
-        parser.error("choose at least one native pair or offscreen round")
+    if (
+        min(args.pairs, args.rounds, args.queue_rounds) < 0
+        or args.pairs + args.rounds + args.queue_rounds == 0
+    ):
+        parser.error("choose a nonnegative number of runs and at least one measurement")
     args.output.mkdir(parents=True, exist_ok=False)
     for test, count in (
         ("animation", args.pairs),
@@ -240,6 +279,26 @@ def main() -> None:
                 + "\n"
             )
             print(test, i + 1, medians, flush=True)
+    if args.queue_rounds:
+        runs_queue = [queue_probe(args) for _ in range(args.queue_rounds)]
+        stats = {
+            k: {m: statistics.median(run[k][m] for run in runs_queue) for m in values}
+            for k, values in runs_queue[0].items()
+        }
+        (args.output / "queue.json").write_text(
+            json.dumps(
+                dict(
+                    units="ms",
+                    worker=args.worker,
+                    frames_per_run=121,
+                    summary=stats,
+                    runs=runs_queue,
+                ),
+                indent=2,
+            )
+            + "\n"
+        )
+        print("queue", stats)
 
 
 if __name__ == "__main__":

@@ -160,7 +160,7 @@ impl Cache {
                     && count < MAX_RUNS
                     && len > 0
                     && len % 6 == 0
-                    && matches!(&cmd.cmd_type,CommandType::Triangles{params} if !params.atlas_instances)
+                    && matches!(&cmd.cmd_type,CommandType::Triangles{params} if !params.atlas_instances && !params.glyph_instances)
                     && cmd.glyph_texture.image_id().is_some()
                 {
                     first = index;

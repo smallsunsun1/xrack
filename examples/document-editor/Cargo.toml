@@ -1,0 +1,27 @@
+[package]
+name = "xrack-document-editor"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+members = ["word-meter"]
+resolver = "3"
+
+[dependencies]
+unicode-segmentation = "1.13"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+xrack = { path = "../../crates/xrack", features = ["derive"] }
+word-meter = { path = "word-meter" }
+
+[build-dependencies]
+xrack-build = { path = "../../crates/xrack-build", default-features = false }
+
+[dev-dependencies]
+xrack-testing = { path = "../../crates/xrack-testing" }
+
+[profile.dev]
+debug = 0
+incremental = false

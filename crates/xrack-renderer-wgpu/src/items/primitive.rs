@@ -104,11 +104,13 @@ pub struct GpuPassContext<'a, 'pass> {
 
 type GeometrySource = dyn Fn(PaintContext<'_>) -> Vec<Geometry>;
 type GpuSource = dyn Fn(GpuPaintContext<'_>) -> Result<(), String>;
+type QueuedSource = dyn Fn(GpuPaintContext<'_>, &wgpu::Queue) -> Result<(), String>;
 type PassSource = dyn Fn(GpuPassContext<'_, '_>) -> Result<(), String>;
 
 enum Source {
     Geometry(Box<GeometrySource>),
     Gpu(Box<GpuSource>),
+    Queued(Box<QueuedSource>),
     Pass(Box<PassSource>),
     Shader(String),
 }
@@ -152,6 +154,15 @@ pub fn register_gpu(
     source: impl Fn(GpuPaintContext<'_>) -> Result<(), String> + 'static,
 ) -> Result<PaintRegistration, String> {
     register(name.into(), Source::Gpu(Box::new(source)))
+}
+
+/// Register a native painter that must submit a separate command buffer
+/// before the current encoder. The queue belongs to the context device.
+pub fn register_gpu_with_queue(
+    name: impl Into<String>,
+    source: impl Fn(GpuPaintContext<'_>, &wgpu::Queue) -> Result<(), String> + 'static,
+) -> Result<PaintRegistration, String> {
+    register(name.into(), Source::Queued(Box::new(source)))
 }
 
 /// Record directly into the frame target when the element has an aligned,
@@ -509,6 +520,12 @@ impl Renderer {
                         context.bounds,
                         context.scale,
                     )
+                })
+            }
+            Source::Queued(source) => {
+                let queue = self.queue.clone();
+                self.draw_native(bounds, context, wgpu::TextureFormat::Rgba8Unorm, &|ctx| {
+                    source(ctx, &queue)
                 })
             }
             Source::Gpu(source) => self.draw_primitive(Primitive::Native {

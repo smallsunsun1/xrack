@@ -82,6 +82,94 @@ struct VertexOutput {
     @location(1) fpos: vec2<f32>,
 };
 
+struct FrozenVertex {
+    @builtin(position) position: vec4f,
+    @location(0) uv: vec2f,
+    @location(1) @interpolate(flat) tint: vec4f,
+};
+
+fn subtreePosition(pos: vec2f, edge: vec2f, linear: vec4f, placement: vec4f) -> vec2f {
+    let local = pos + edge * placement.z;
+    return linear.xy * local.x + linear.zw * local.y + placement.xy;
+}
+
+@vertex
+fn vs_frozen(@location(0) pos: vec2f, @location(1) uv: vec2f,
+             @location(2) edge: vec2f, @location(3) linear: vec4f,
+             @location(4) placement: vec4f, @location(5) tint: vec4f) -> FrozenVertex {
+    let p = subtreePosition(pos, edge, linear, placement);
+    return FrozenVertex(vec4f(2. * p.x / viewSize.x - 1., 1. - 2. * p.y / viewSize.y, 0., 1.), uv, tint);
+}
+
+@fragment
+fn fs_frozen(vertex: FrozenVertex) -> @location(0) vec4f {
+    return vertex.tint * strokeCoverage(vertex.uv, 1.);
+}
+
+// A mesh interpolates premultiplied vertex colors and uses its UVs for the
+// material. Frozen fills use a flat color and store stroke coverage in UV.
+struct IndexedInput {
+    @location(0) pos: vec2f,
+    @location(1) uv: vec2f,
+    @location(3) linear: vec4f,
+    @location(4) placement: vec4f,
+    @location(5) tint: vec4f,
+}
+
+struct IndexedOutput {
+    @builtin(position) position: vec4f,
+    @location(0) uv: vec2f,
+    @location(1) tint: vec4f,
+    @location(2) pixel: vec2f,
+}
+
+fn indexedPosition(v: IndexedInput, flip: f32) -> IndexedOutput {
+    let p = v.linear.xy * v.pos.x + v.linear.zw * v.pos.y + v.placement.xy;
+    let pos = vec4f(2. * p.x / viewSize.x - 1., (1. - 2. * p.y / viewSize.y) * flip, 0., 1.);
+    return IndexedOutput(pos, v.uv, v.tint, p);
+}
+
+@vertex fn vs_indexed(v: IndexedInput) -> IndexedOutput {
+    return indexedPosition(v, 1.);
+}
+@vertex fn vs_indexed_texture(v: IndexedInput) -> IndexedOutput {
+    return indexedPosition(v, -1.);
+}
+
+fn indexedColor(v: IndexedOutput) -> vec4f {
+    var material = mix(params.inner_col, params.outer_col, clamp(v.uv.x, 0., 1.));
+    if i32(params.shader_type) == SHADER_TYPE_FillImage {
+        var sampleColor = textureSample(image_texture, image_sampler, clamp(v.uv, vec2f(0.), vec2f(1.)));
+        if params.tex_type == 1. { sampleColor = vec4f(sampleColor.rgb * sampleColor.a, sampleColor.a); }
+        if params.tex_type == 2. { sampleColor = vec4f(sampleColor.r); }
+        material = params.inner_col * sampleColor;
+    }
+    return v.tint * material * scissorMask(v.pixel, params);
+}
+
+@fragment fn fs_indexed(v: IndexedOutput) -> @location(0) vec4f {
+    return indexedColor(v);
+}
+@fragment fn fs_indexed_clip(v: IndexedOutput) -> @location(0) vec4f {
+    return indexedColor(v) * clipMask(v.pixel);
+}
+@fragment fn fs_indexed_mask(v: IndexedOutput) -> @location(0) vec4f {
+    return indexedColor(v) * clipMaskCoverage(v.pixel);
+}
+@fragment fn fs_indexed_clip_mask(v: IndexedOutput) -> @location(0) vec4f {
+    return indexedColor(v) * clipMask(v.pixel) * clipMaskCoverage(v.pixel);
+}
+
+// One reference-space mesh and one 32-byte placement per active root.
+// Keep paint, texture coordinates and all clip tests in their normal spaces.
+@vertex
+fn vs_subtree(@location(0) pos: vec2f, @location(1) uv: vec2f,
+              @location(2) edge: vec2f, @location(3) linear: vec4f,
+              @location(4) placement: vec4f) -> VertexOutput {
+    let p = subtreePosition(pos, edge, linear, placement);
+    return VertexOutput(vec4f(2. * p.x / viewSize.x - 1., 1. - 2. * p.y / viewSize.y, 0., 1.), uv, p);
+}
+
 @vertex
 fn vs_main(
     @location(0) local: vec2<f32>,
@@ -96,6 +184,27 @@ fn vs_main(
     result.fpos = vertex;
     result.position = vec4<f32>(2.0 * vertex.x / viewSize.x - 1.0, 1.0 - 2.0 * vertex.y / viewSize.y, 0, 1);
     return result;
+}
+
+// Axis-aligned atlas runs share the ordinary painter fragment and clipping.
+// BL, BR, TL, TR retains the TL-BR diagonal and screen-space winding.
+@vertex
+fn vs_glyph_strip(@builtin(vertex_index) i: u32,
+                  @location(0) lo: vec4f, @location(1) hi: vec4f) -> VertexOutput {
+    return glyphCorner(i, lo, hi, vec2f(0.));
+}
+
+@vertex
+fn vs_retained_glyph(@builtin(vertex_index) i: u32,
+                     @location(0) lo: vec4f, @location(1) hi: vec4f,
+                     @location(2) offset: vec2f) -> VertexOutput {
+    return glyphCorner(i, lo, hi, offset);
+}
+
+fn glyphCorner(i: u32, lo: vec4f, hi: vec4f, offset: vec2f) -> VertexOutput {
+    let corner = select(lo, hi, vec4<bool>((i & 1u) != 0u, i < 2u, (i & 1u) != 0u, i < 2u));
+    let p = corner.xy + offset;
+    return VertexOutput(vec4f(2. * p.x / viewSize.x - 1., 1. - 2. * p.y / viewSize.y, 0., 1.), corner.zw, p);
 }
 
 @vertex
@@ -193,6 +302,15 @@ fn fs_display_image(vertex: VertexOutput) -> @location(0) vec4<f32> {
     let uv = (params.paint_mat * vec3f(vertex.fpos, 1.)).xy / params.extent;
     return textureSampleBias(image_texture, image_sampler, uv, -0.5)
         * (stroke * scissorMask(vertex.fpos, params));
+}
+
+// Plain alpha runs never require the gradient or filter switch.
+// Shaped and masked clips keep the full fragment path.
+@fragment
+fn fs_glyph_strip(vertex: VertexOutput) -> @location(0) vec4f {
+    if strokeMask(vertex, params) < params.stroke_thr { discard; }
+    let coverage = textureSample(glyph_texture, glyph_sampler, vertex.ftcoord).x;
+    return params.inner_col * (coverage * scissorMask(vertex.fpos, params));
 }
 
 @fragment
@@ -507,7 +625,11 @@ fn clipMaskCoverage(p: vec2<f32>) -> f32 {
 
 // Stroke - from [0..1] to clipped pyramid, where the slope is 1px.
 fn strokeMask(vertex: VertexOutput, params: Params) -> f32 {
-    return min(1.0, (1.0-abs(vertex.ftcoord.x*2.0-1.0))*params.stroke_mult) * min(1.0, vertex.ftcoord.y);
+    return strokeCoverage(vertex.ftcoord, params.stroke_mult);
+}
+
+fn strokeCoverage(uv: vec2f, multiplier: f32) -> f32 {
+    return min(1.0, (1.0-abs(uv.x*2.0-1.0))*multiplier) * min(1.0, uv.y);
     // Using this smoothstep preduces maybe better results when combined with fringe_width of 2, but it may look blurrier
     // maybe this should be controlled via flag
     //return smoothstep(0.0, 1.0, (1.0-abs(vertex.ftcoord.x*2.0-1.0))*params.stroke_mult) * smoothstep(0.0, 1.0, vertex.ftcoord.y);

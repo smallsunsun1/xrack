@@ -21,8 +21,12 @@ use crate::renderer::ShaderType;
 use super::Renderer;
 
 pub use wgpu;
+mod indexed;
+pub use indexed::IndexedMesh;
 mod layers;
+mod subtree;
 mod vertices;
+pub use subtree::{FillMarker, FrozenMesh, FrozenQuads, SubtreeStats};
 #[cfg(not(target_family = "wasm"))]
 mod worker;
 #[cfg(not(target_family = "wasm"))]
@@ -163,6 +167,18 @@ enum CopySource {
     /// own when it was uploaded.
     #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
     Texture(wgpu::Texture),
+}
+
+/// Cumulative stream traffic on one canvas, excluding textures and cached
+/// immutable blocks. Counts describe payload bytes, not buffer capacity.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct StreamUploads {
+    /// Vertices read directly from shared memory.
+    pub mapped_vertex_bytes: u64,
+    /// Vertices transferred to the conventional device buffer.
+    pub copied_vertex_bytes: u64,
+    /// Glyphs encoded with two corners rather than six vertices.
+    pub compact_glyphs: u64,
 }
 
 const UNIFORM_BUFFER_LABEL: &str = "Fragment Uniform Buffer";
@@ -485,6 +501,7 @@ pub struct WGPURenderer {
     #[cfg(not(target_family = "wasm"))]
     expired: Vec<(ImageId, Image)>,
     retained_vertices: vertices::Cache,
+    subtrees: subtree::Cache,
     device: wgpu::Device,
     queue: wgpu::Queue,
 
@@ -502,6 +519,9 @@ pub struct WGPURenderer {
     // Staging for a frame's vertices, fan indices, uniforms and image uploads, copied by the frame's own command
     // buffers.
     staging_belt: wgpu::util::StagingBelt,
+    direct_streams: bool,
+    uploads: StreamUploads,
+    binding_uniforms: Option<wgpu::Buffer>,
     // Image uploads staged for the next frame's command buffer, copied at its start.
     pending_copies: Vec<PendingCopy>,
     screen_stencil: TargetStencil,
@@ -926,6 +946,20 @@ impl WGPURenderer {
             viewport_layout,
             draw_layouts,
         } = resources;
+        // On unified memory a mapped belt allocation can be the final
+        // vertex/index/uniform buffer. Each chunk is returned to the pool
+        // only when the submission that last used it has completed.
+        let direct_streams = device
+            .features()
+            .contains(wgpu::Features::MAPPABLE_PRIMARY_BUFFERS)
+            && device.adapter_info().backend == wgpu::Backend::Metal
+            && std::env::var_os("XRACK_DIRECT_STREAMS").is_none_or(|s| s != "0");
+        let mut belt_usage = wgpu::BufferUsages::COPY_SRC;
+        if direct_streams {
+            belt_usage |= wgpu::BufferUsages::VERTEX
+                | wgpu::BufferUsages::INDEX
+                | wgpu::BufferUsages::UNIFORM;
+        }
         Self {
             #[cfg(not(target_family = "wasm"))]
             worker: None,
@@ -936,7 +970,15 @@ impl WGPURenderer {
             #[cfg(not(target_family = "wasm"))]
             expired: Vec::new(),
             retained_vertices: Default::default(),
-            staging_belt: wgpu::util::StagingBelt::new(device.clone(), STAGING_CHUNK_BYTES),
+            subtrees: Default::default(),
+            staging_belt: wgpu::util::StagingBelt::new_with_buffer_usages(
+                device.clone(),
+                STAGING_CHUNK_BYTES,
+                belt_usage,
+            ),
+            direct_streams,
+            binding_uniforms: None,
+            uploads: StreamUploads::default(),
             pending_copies: Vec::new(),
             device,
             queue,
@@ -1484,6 +1526,25 @@ impl WGPURenderer {
             worker.trim();
         }
         self.retained_vertices = Default::default();
+        self.subtrees = Default::default();
+    }
+
+    /// Geometry reuse on the active encoder, including worker flushes.
+    pub fn subtree_geometry_stats(&self) -> SubtreeStats {
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(worker) = &self.worker {
+            return worker.subtrees();
+        }
+        self.subtrees.stats
+    }
+
+    /// Stream traffic since initialization of the active encoder.
+    pub fn stream_uploads(&self) -> StreamUploads {
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(worker) = &self.worker {
+            return worker.uploads();
+        }
+        self.uploads
     }
 
     /// Immutable glyph vertex buffer hits and bytes spared on upload.
@@ -1517,6 +1578,10 @@ impl Renderer for WGPURenderer {
             return self.render_frame(output, images, &mut verts.to_vec(), &mut commands);
         }
         self.encode_canvas(output.into(), images, verts, &mut commands)
+    }
+
+    fn accepts_glyph_instances(&self) -> bool {
+        self.direct_streams
     }
 
     fn accepts_quads(&self) -> bool {
@@ -1838,6 +1903,7 @@ struct FrameEncoder<'a> {
     /// The belt the frame's uploads are staged in, finished before each of
     /// the frame's command buffers is: their copies read staging it maps.
     staging_belt: &'a mut wgpu::util::StagingBelt,
+    uniform_base: u32,
     uniform_buffer: wgpu::Buffer,
     uniform_stride: u64,
     uniforms: FrameUniforms,
@@ -1926,7 +1992,7 @@ impl FrameEncoder<'_> {
             FrameUniforms::Mapped { bytes, .. } => *bytes,
             FrameUniforms::Staged { staging, .. } => staging.len(),
         };
-        (used - self.uniform_stride as usize) as u32
+        self.uniform_base + (used - self.uniform_stride as usize) as u32
     }
 
     /// Uploads the slots staged since the previous upload, ordered ahead of
@@ -2514,13 +2580,33 @@ fn triangles(
     params: &Params,
     images: &ImageStore<Image>,
 ) {
+    if params.indexed_mesh {
+        let Some(count) = render_pass_builder.subtree.as_ref().and_then(|b| b.joined) else {
+            return;
+        };
+        pipeline_and_bindgroup_mapper.update_renderpass(
+            render_pass_builder,
+            blend_state(command).into(),
+            wgpu::PrimitiveTopology::TriangleList,
+            clip_guard(command.clip_active),
+            None,
+            params,
+            images,
+            command.image,
+            command.glyph_texture,
+        );
+        render_pass_builder.draw_indices(0..count);
+        return;
+    }
     let Some((start, count)) = command.triangles_verts else {
         return;
     };
     pipeline_and_bindgroup_mapper.update_renderpass(
         render_pass_builder,
         blend_state(command).into(),
-        if params.atlas_instances {
+        if params.glyph_instances {
+            wgpu::PrimitiveTopology::TriangleStrip
+        } else if params.atlas_instances {
             atlas_topology()
         } else {
             wgpu::PrimitiveTopology::TriangleList
@@ -2532,7 +2618,27 @@ fn triangles(
         command.image,
         command.glyph_texture,
     );
-    if params.atlas_instances {
+    if params.glyph_instances {
+        if let Some(pass) = render_pass_builder.rpass.as_mut() {
+            let instances = (start / 2) as u32..((start + count) / 2) as u32;
+            if let Some(root) = &render_pass_builder.subtree
+                && let Some((slot, offset)) = root.overlay
+            {
+                if slot > instances.start {
+                    pass.draw(0..4, instances.start..slot);
+                }
+                let base = render_pass_builder.vertex_base + offset;
+                pass.set_vertex_buffer(0, render_pass_builder.vertex_buffer.slice(base..base + 32));
+                pass.draw(0..4, 0..1);
+                pass.set_vertex_buffer(0, root.buffer.slice(..));
+                if slot + 1 < instances.end {
+                    pass.draw(0..4, slot + 1..instances.end);
+                }
+            } else {
+                pass.draw(0..4, instances);
+            }
+        }
+    } else if params.atlas_instances {
         render_pass_builder.draw_instances((start / 3) as u32..((start + count) / 3) as u32);
     } else {
         render_pass_builder.draw(start as u32..(start + count) as u32);
@@ -3055,6 +3161,21 @@ fn convex_fill(
 ) {
     let blend_state = blend_state(command).into();
 
+    if let Some(count) = render_pass_builder.subtree.as_ref().and_then(|b| b.joined) {
+        pipeline_and_bindgroup_mapper.update_renderpass(
+            render_pass_builder,
+            blend_state,
+            wgpu::PrimitiveTopology::TriangleList,
+            clip_guard(command.clip_active),
+            Some(wgpu::Face::Back),
+            params,
+            images,
+            command.image,
+            command.glyph_texture,
+        );
+        render_pass_builder.draw_indices(fans..fans + count);
+        return;
+    }
     let mut first = fans;
     for drawable in &command.drawables {
         if let Some((_, count)) = drawable.fill_verts {
@@ -3211,6 +3332,8 @@ fn clip_guard(active: bool) -> StencilTest {
 // Only what materialize() reads belongs in the key; anything else would split the cache for nothing.
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 struct PipelineState {
+    subtree: bool,
+    position_stream: bool,
     program: DrawProgram,
     render_to_texture: bool,
     color_target_state: wgpu::ColorTargetState,
@@ -3225,8 +3348,11 @@ struct PipelineState {
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 enum DrawProgram {
+    IndexedMesh,
+    FrozenFills,
     Paint,
     AtlasInstances,
+    GlyphInstances,
     MaskLayer,
     DisplayImage,
 }
@@ -3338,6 +3464,8 @@ impl PipelineState {
         };
         Self {
             program: DrawProgram::Paint,
+            subtree: false,
+            position_stream: false,
             render_to_texture,
             color_target_state,
             primitive_topology,
@@ -3358,6 +3486,8 @@ impl PipelineState {
         // Exhaustively bind the key so adding a field or leaving one unused here is a compile error.
         let Self {
             program,
+            subtree,
+            position_stream,
             render_to_texture,
             color_target_state,
             primitive_topology,
@@ -3370,7 +3500,26 @@ impl PipelineState {
         let quad_attributes =
             wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4];
         let atlas_instances = *program == DrawProgram::AtlasInstances;
-        let vertex_entry_point = if atlas_instances {
+        let glyph_instances = *program == DrawProgram::GlyphInstances;
+        let mesh_attributes = wgpu::vertex_attr_array![0=>Float32x2,1=>Float32x2,2=>Float32x2];
+        let matrix_attributes = wgpu::vertex_attr_array![3=>Float32x4,4=>Float32x4];
+        let frozen = *program == DrawProgram::FrozenFills;
+        let indexed = *program == DrawProgram::IndexedMesh;
+        let vertex_entry_point = if indexed {
+            if *render_to_texture {
+                "vs_indexed_texture"
+            } else {
+                "vs_indexed"
+            }
+        } else if frozen {
+            "vs_frozen"
+        } else if *subtree && glyph_instances {
+            "vs_retained_glyph"
+        } else if *subtree && !*position_stream {
+            "vs_subtree"
+        } else if glyph_instances {
+            "vs_glyph_strip"
+        } else if atlas_instances {
             if *primitive_topology == wgpu::PrimitiveTopology::TriangleStrip {
                 "vs_atlas_strip"
             } else {
@@ -3382,7 +3531,13 @@ impl PipelineState {
             "vs_main"
         };
         let fragment_entry_point = match (*clip_shape, *clip_mask) {
+            (false, false) if indexed => "fs_indexed",
+            (true, false) if indexed => "fs_indexed_clip",
+            (false, true) if indexed => "fs_indexed_mask",
+            (true, true) if indexed => "fs_indexed_clip_mask",
+            (false, false) if frozen => "fs_frozen",
             (false, false) if atlas_instances => "fs_atlas_instances",
+            (false, false) if glyph_instances => "fs_glyph_strip",
             (false, false) if *program == DrawProgram::MaskLayer => "fs_mask_layer",
             (false, false) if *program == DrawProgram::DisplayImage => "fs_display_image",
             (false, false) => "fs_main",
@@ -3391,25 +3546,81 @@ impl PipelineState {
             (true, true) => "fs_main_clip_mask",
         };
 
+        let positions_layout = [
+            Some(wgpu::VertexBufferLayout {
+                array_stride: 24,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &mesh_attributes[1..2],
+            }),
+            Some(wgpu::VertexBufferLayout {
+                array_stride: 8,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &geometry_attributes[..1],
+            }),
+        ];
+        let color_attributes = wgpu::vertex_attr_array![5=>Float32x4];
+        let mesh_layout = [
+            Some(wgpu::VertexBufferLayout {
+                array_stride: 24,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &mesh_attributes,
+            }),
+            Some(wgpu::VertexBufferLayout {
+                array_stride: 32,
+                step_mode: wgpu::VertexStepMode::Instance,
+                attributes: &matrix_attributes,
+            }),
+            Some(wgpu::VertexBufferLayout {
+                array_stride: 16,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &color_attributes,
+            }),
+        ];
+        let plain_layout = [Some(if glyph_instances {
+            wgpu::VertexBufferLayout {
+                array_stride: std::mem::size_of::<[Vertex; 2]>() as u64,
+                step_mode: wgpu::VertexStepMode::Instance,
+                attributes: &quad_attributes[..2],
+            }
+        } else if atlas_instances {
+            wgpu::VertexBufferLayout {
+                array_stride: std::mem::size_of::<[Vertex; 3]>() as wgpu::BufferAddress,
+                step_mode: wgpu::VertexStepMode::Instance,
+                attributes: &quad_attributes,
+            }
+        } else {
+            wgpu::VertexBufferLayout {
+                array_stride: std::mem::size_of::<Vertex>() as wgpu::BufferAddress,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &geometry_attributes,
+            }
+        })];
+        let offset_attributes = wgpu::vertex_attr_array![2=>Float32x2];
+        let glyph_layout = [
+            plain_layout[0].clone(),
+            Some(wgpu::VertexBufferLayout {
+                array_stride: 8,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &offset_attributes,
+            }),
+        ];
         device.cached_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: None,
             layout: Some(pipeline_layout),
             vertex: wgpu::VertexState {
                 module: shader_module,
                 entry_point: Some(vertex_entry_point),
-                buffers: &[Some(if atlas_instances {
-                    wgpu::VertexBufferLayout {
-                        array_stride: std::mem::size_of::<[Vertex; 3]>() as wgpu::BufferAddress,
-                        step_mode: wgpu::VertexStepMode::Instance,
-                        attributes: &quad_attributes,
-                    }
+                buffers: if *position_stream {
+                    &positions_layout
+                } else if *subtree && glyph_instances {
+                    &glyph_layout
+                } else if frozen || indexed {
+                    &mesh_layout
+                } else if *subtree {
+                    &mesh_layout[..2]
                 } else {
-                    wgpu::VertexBufferLayout {
-                        array_stride: std::mem::size_of::<Vertex>() as wgpu::BufferAddress,
-                        step_mode: wgpu::VertexStepMode::Vertex,
-                        attributes: &geometry_attributes,
-                    }
-                })],
+                    &plain_layout
+                },
                 compilation_options: Default::default(),
             },
             fragment: Some(wgpu::FragmentState {
@@ -3887,6 +4098,8 @@ struct RenderPassBuilder<'a> {
     stencil_target: StencilTarget,
     viewport: [f32; 2],
     vertex_buffer: wgpu::Buffer,
+    vertex_base: u64,
+    index_base: u64,
     fan_indices: wgpu::Buffer,
     rendering_to_texture: bool,
     viewport_bind_groups: &'a mut ViewportBindGroups,
@@ -3907,6 +4120,7 @@ struct RenderPassBuilder<'a> {
     /// that begins looks ahead to its end.
     stencil_uses: Vec<StencilUse>,
     command_index: usize,
+    subtree: Option<subtree::Binding>,
     scroll: Option<vertices::ScrollDraws>,
     viewport_bind_group: wgpu::BindGroup,
     current_pipeline_state: Option<PipelineState>,
@@ -3945,6 +4159,8 @@ impl<'a> RenderPassBuilder<'a> {
             stencil_target: StencilTarget::Screen,
             viewport: screen_view,
             vertex_buffer,
+            vertex_base: 0,
+            index_base: 0,
             fan_indices,
             rendering_to_texture: false,
             viewport_bind_groups,
@@ -3957,6 +4173,7 @@ impl<'a> RenderPassBuilder<'a> {
             stencil_buffer_for_textures,
             stencil_uses,
             command_index: 0,
+            subtree: None,
             scroll: None,
             viewport_bind_group,
             current_pipeline_state: None,
@@ -4199,6 +4416,48 @@ impl<'a> RenderPassBuilder<'a> {
         true
     }
 
+    fn select_geometry(&mut self, binding: Option<&subtree::Binding>) {
+        let changed = self.subtree.as_ref().map(|b| b.instance) != binding.map(|b| b.instance);
+        if changed {
+            self.subtree = binding.cloned();
+            self.bind_geometry();
+        } else if let (Some(active), Some(current)) = (&mut self.subtree, binding) {
+            active.joined = current.joined;
+        }
+    }
+
+    fn bind_geometry(&mut self) {
+        let Some(pass) = self.rpass.as_mut() else {
+            return;
+        };
+        if let Some(root) = self.subtree.as_ref() {
+            let first = u64::from(root.positions.unwrap_or_default()) * 24;
+            pass.set_vertex_buffer(0, root.buffer.slice(first..root.index_base));
+            let offset = self.vertex_base + root.instance;
+            if root.positions.is_some() {
+                pass.set_vertex_buffer(1, self.vertex_buffer.slice(offset..));
+            } else {
+                pass.set_vertex_buffer(1, self.vertex_buffer.slice(offset..offset + 32));
+            }
+            if let Some(start) = root.color_base {
+                pass.set_vertex_buffer(2, root.buffer.slice(start..));
+            }
+            if root.index_base < root.buffer.size() {
+                pass.set_index_buffer(
+                    root.buffer
+                        .slice(root.index_base..root.color_base.unwrap_or(root.buffer.size())),
+                    wgpu::IndexFormat::Uint32,
+                );
+            }
+        } else {
+            pass.set_vertex_buffer(0, self.vertex_buffer.slice(self.vertex_base..));
+            pass.set_index_buffer(
+                self.fan_indices.slice(self.index_base..),
+                wgpu::IndexFormat::Uint32,
+            );
+        }
+    }
+
     /// Begins the current target's pass unless a draw already has.
     fn ensure_pass(&mut self) {
         if self.rpass.is_some() {
@@ -4241,11 +4500,17 @@ impl<'a> RenderPassBuilder<'a> {
                 multiview_mask: None,
             },
         );
-        rpass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
-        rpass.set_index_buffer(self.fan_indices.slice(..), wgpu::IndexFormat::Uint32);
+        rpass.set_vertex_buffer(0, self.vertex_buffer.slice(self.vertex_base..));
+        rpass.set_index_buffer(
+            self.fan_indices.slice(self.index_base..),
+            wgpu::IndexFormat::Uint32,
+        );
         rpass.set_viewport(0., 0., self.viewport[0], self.viewport[1], 0., 0.);
         rpass.set_bind_group(0, &self.viewport_bind_group, &[]);
         self.rpass = Some(rpass.forget_lifetime());
+        if self.subtree.is_some() {
+            self.bind_geometry();
+        }
         self.apply_clip_bounds();
     }
 
@@ -4320,7 +4585,7 @@ impl<'a> RenderPassBuilder<'a> {
         {
             pass.set_vertex_buffer(0, buffer.slice(..));
             pass.draw(0..vertices.len() as u32, offset..offset + 1);
-            pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
+            pass.set_vertex_buffer(0, self.vertex_buffer.slice(self.vertex_base..));
         } else {
             pass.draw(vertices, 0..1);
         }
@@ -4343,17 +4608,26 @@ impl<'a> RenderPassBuilder<'a> {
 
     /// Draws the fan of `count` vertices whose triangles start at `first` in
     /// the frame's fan indices, and moves `first` past them.
-    #[expect(
-        clippy::expect_used,
-        reason = "Indexed geometry is drawn inside an active render pass."
-    )]
     fn draw_fan(&mut self, first: &mut u32, count: usize) {
         let end = *first + FanIndices::count(count);
+        self.draw_indices(*first..end);
+        *first = end;
+    }
+
+    #[expect(
+        clippy::expect_used,
+        reason = "The material setup has opened the indexed draw's render pass."
+    )]
+    fn draw_indices(&mut self, range: std::ops::Range<u32>) {
+        let base = self
+            .subtree
+            .as_ref()
+            .and_then(|b| b.positions)
+            .unwrap_or_default() as i32;
         self.rpass
             .as_mut()
             .expect("Indexed geometry is drawn inside an active render pass.")
-            .draw_indexed(*first..end, 0, 0..1);
-        *first = end;
+            .draw_indexed(range, -base, 0..1);
     }
 
     /// Limits the open pass to `crop` - x, y, width and height in the
@@ -4561,7 +4835,22 @@ impl CommandToPipelineAndBindGroupMapper {
         );
         // Set in place: a copy of the state with the flags changed was slower
         // to hash, by 1.3 % of the time 600 unclipped fills take to encode.
-        pipeline_state.program = if params.atlas_instances {
+        pipeline_state.subtree = render_pass_builder.subtree.is_some();
+        pipeline_state.position_stream = render_pass_builder
+            .subtree
+            .as_ref()
+            .is_some_and(|b| b.positions.is_some());
+        pipeline_state.program = if params.indexed_mesh {
+            DrawProgram::IndexedMesh
+        } else if render_pass_builder
+            .subtree
+            .as_ref()
+            .is_some_and(|b| b.color_base.is_some())
+        {
+            DrawProgram::FrozenFills
+        } else if params.glyph_instances {
+            DrawProgram::GlyphInstances
+        } else if params.atlas_instances {
             DrawProgram::AtlasInstances
         } else if matches!(params.shader_type, ShaderType::FillImage) && params.paint_mat[11] > 0.0
         {
@@ -4676,19 +4965,8 @@ impl WGPURenderer {
         }
         self.flush_count += 1;
 
-        // The bind groups recorded below hold this buffer, so it cannot grow mid-frame.
         let needed_slots = commands.len() as u64 * UNIFORM_SLOTS_PER_COMMAND;
-        if self.uniform_buffer.size() < needed_slots * self.uniform_stride {
-            self.draw_bindings.clear();
-        }
-        grow_buffer(
-            &self.device,
-            &mut self.uniform_buffer,
-            needed_slots * self.uniform_stride,
-            UNIFORM_BUFFER_LABEL,
-            UNIFORM_BUFFER_USAGE,
-        );
-
+        let uniform_bytes = needed_slots * self.uniform_stride;
         if self.slicing.is_none()
             && u64::from(output.width) * u64::from(output.height) >= 1024 * 1024
         {
@@ -4703,66 +4981,139 @@ impl WGPURenderer {
 
         let texture_view = output.view.clone();
 
-        let scroll = if cfg!(target_family = "wasm") || self.slicing.is_some() {
+        let plan = self
+            .subtrees
+            .prepare(&self.device, commands, verts, self.flush_count);
+        let verts = plan.as_ref().map_or(verts, |p| p.stream.as_slice());
+        let scroll = if plan.is_some() || cfg!(target_family = "wasm") || self.slicing.is_some() {
             None
         } else {
             self.retained_vertices.scroll(&self.device, commands, verts)
         };
         let vertex_bytes: &[u8] =
             bytemuck::cast_slice(&verts[..scroll.as_ref().map_or(verts.len(), |s| s.prefix)]);
-        let vertex_needed = (vertex_bytes.len() as u64).div_ceil(wgpu::COPY_BUFFER_ALIGNMENT)
-            * wgpu::COPY_BUFFER_ALIGNMENT;
-        grow_buffer(
-            &self.device,
-            &mut self.vertex_buffer,
-            vertex_needed,
-            VERTEX_BUFFER_LABEL,
-            VERTEX_BUFFER_USAGE,
-        );
-        // Unsliced, the copies come first in the frame's own command buffer, so a frame flushed before the one
-        // before it is submitted cannot overwrite what that one draws with. Sliced, the frame is submitted during
-        // the flush and uploads through the queue, ahead of its first slice (see `SubmissionSlicing`).
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        let mut encoder = self.device.create_command_encoder(&Default::default());
         self.encode_pending_copies(&mut encoder);
-        let retained =
+        if let Some(plan) = &plan {
+            plan.encode_patches(&mut self.staging_belt, &mut encoder);
+        }
+        let retained = if plan.is_none() {
             self.retained_vertices
-                .resolve(&self.device, commands, vertex_bytes, self.flush_count);
-        if retained.is_some() {
-            // Dedicated immutable storage. No dependency on the submission order
-            // of previously flushed frames.
-        } else if self.slicing.is_some() {
-            if !vertex_bytes.is_empty() {
-                self.queue
-                    .write_buffer(&self.vertex_buffer, 0, vertex_bytes);
-            }
-        } else if let Some(size) = wgpu::BufferSize::new(vertex_bytes.len() as u64) {
-            self.staging_belt
-                .write_buffer(&mut encoder, &self.vertex_buffer, 0, size)
-                .copy_from_slice(vertex_bytes);
-        }
-        let vertex_buffer = retained.unwrap_or_else(|| self.vertex_buffer.clone());
+                .resolve(&self.device, commands, vertex_bytes, self.flush_count)
+        } else {
+            None
+        };
         self.fan_indices.build(commands);
-        let fan_index_bytes: &[u8] = bytemuck::cast_slice(self.fan_indices.indices());
-        grow_buffer(
-            &self.device,
-            &mut self.fan_index_buffer,
-            fan_index_bytes.len() as u64,
-            FAN_INDEX_LABEL,
-            FAN_INDEX_USAGE,
-        );
-        if self.slicing.is_some() {
-            if !fan_index_bytes.is_empty() {
-                self.queue
-                    .write_buffer(&self.fan_index_buffer, 0, fan_index_bytes);
+        let indices: &[u8] = bytemuck::cast_slice(self.fan_indices.indices());
+        let direct = self.direct_streams
+            && self.slicing.is_none()
+            && uniform_bytes + vertex_bytes.len() as u64 + indices.len() as u64
+                <= STAGING_CHUNK_BYTES;
+        if retained.is_none() {
+            if direct {
+                self.uploads.mapped_vertex_bytes += vertex_bytes.len() as u64;
+            } else {
+                self.uploads.copied_vertex_bytes += vertex_bytes.len() as u64;
             }
-        } else if let Some(size) = wgpu::BufferSize::new(fan_index_bytes.len() as u64) {
-            self.staging_belt
-                .write_buffer(&mut encoder, &self.fan_index_buffer, 0, size)
-                .copy_from_slice(fan_index_bytes);
         }
-
+        let mut vertex_base = 0;
+        let mut index_base = 0;
+        let mut uniform_base = 0;
+        let mut vertex_buffer = retained
+            .clone()
+            .unwrap_or_else(|| self.vertex_buffer.clone());
+        let mut index_buffer = self.fan_index_buffer.clone();
+        let uniform_buffer;
+        let uniforms;
+        if direct {
+            // One allocation and one remap, even when all three streams change.
+            // Bind uniforms at the beginning to preserve dynamic-offset alignment.
+            let vertices = if retained.is_none() {
+                vertex_bytes
+            } else {
+                &[]
+            };
+            let total = uniform_bytes + vertices.len() as u64 + indices.len() as u64;
+            let slice = self.staging_belt.allocate(
+                wgpu::BufferSize::new(total)?,
+                wgpu::BufferSize::new(self.uniform_stride.next_power_of_two())?,
+            );
+            uniform_buffer = slice.buffer().clone();
+            uniform_base = slice.offset() as u32;
+            let mut slots = slice
+                .get_mapped_range_mut()
+                .unwrap_or_else(|e| panic!("mapped UI stream unavailable: {e}"));
+            let start = uniform_bytes as usize;
+            let end = start + vertices.len();
+            if !vertices.is_empty() {
+                slots.slice(start..end).copy_from_slice(vertices);
+                vertex_base = slice.offset() + uniform_bytes;
+                vertex_buffer = uniform_buffer.clone();
+            }
+            if !indices.is_empty() {
+                slots.slice(end..total as usize).copy_from_slice(indices);
+                index_base = slice.offset() + end as u64;
+                index_buffer = uniform_buffer.clone();
+            }
+            uniforms = FrameUniforms::Mapped { slots, bytes: 0 };
+        } else {
+            grow_buffer(
+                &self.device,
+                &mut self.uniform_buffer,
+                uniform_bytes,
+                UNIFORM_BUFFER_LABEL,
+                UNIFORM_BUFFER_USAGE,
+            );
+            uniform_buffer = self.uniform_buffer.clone();
+            let mut upload = |buffer: &mut wgpu::Buffer, data: &[u8], label, usage| {
+                if let Some(size) = wgpu::BufferSize::new(data.len() as u64) {
+                    grow_buffer(&self.device, buffer, size.get(), label, usage);
+                    if self.slicing.is_some() {
+                        self.queue.write_buffer(buffer, 0, data);
+                    } else {
+                        self.staging_belt
+                            .write_buffer(&mut encoder, buffer, 0, size)
+                            .copy_from_slice(data);
+                    }
+                }
+            };
+            if retained.is_none() {
+                upload(
+                    &mut self.vertex_buffer,
+                    vertex_bytes,
+                    VERTEX_BUFFER_LABEL,
+                    VERTEX_BUFFER_USAGE,
+                );
+                vertex_buffer = self.vertex_buffer.clone();
+            }
+            upload(
+                &mut self.fan_index_buffer,
+                indices,
+                FAN_INDEX_LABEL,
+                FAN_INDEX_USAGE,
+            );
+            index_buffer = self.fan_index_buffer.clone();
+            uniforms = if self.slicing.is_none() {
+                FrameUniforms::Mapped {
+                    slots: self.staging_belt.write_buffer(
+                        &mut encoder,
+                        &uniform_buffer,
+                        0,
+                        wgpu::BufferSize::new(uniform_bytes)?,
+                    ),
+                    bytes: 0,
+                }
+            } else {
+                FrameUniforms::Staged {
+                    staging: Vec::new(),
+                    written: 0,
+                }
+            };
+        }
+        if self.binding_uniforms.as_ref() != Some(&uniform_buffer) {
+            self.draw_bindings.clear();
+            self.binding_uniforms = Some(uniform_buffer.clone());
+        }
         // A screen of another size starts over: its clip plane went with the old stencil.
         if self.screen_stencil.texture.as_ref().is_some_and(|stencil| {
             stencil.width() != output.width || stencil.height() != output.height
@@ -4771,31 +5122,13 @@ impl WGPURenderer {
         }
         let stencil_uses = commands.iter().map(StencilUse::of).collect();
 
-        // Unsliced, the frame's one command buffer copies the uniform slots first, written as the commands are
-        // recorded; the slots past the last one used are copied too, and never read. Sliced, each slice's slots
-        // are written on the queue ahead of its submit.
-        let uniforms = match self.slicing {
-            None => FrameUniforms::Mapped {
-                slots: self.staging_belt.write_buffer(
-                    &mut encoder,
-                    &self.uniform_buffer,
-                    0,
-                    wgpu::BufferSize::new(needed_slots * self.uniform_stride)
-                        .expect("a frame has commands"),
-                ),
-                bytes: 0,
-            },
-            Some(_) => FrameUniforms::Staged {
-                staging: Vec::new(),
-                written: 0,
-            },
-        };
         let frame = FrameEncoder {
             device: self.device.clone(),
             queue: self.queue.clone(),
             encoder,
             staging_belt: &mut self.staging_belt,
-            uniform_buffer: self.uniform_buffer.clone(),
+            uniform_base,
+            uniform_buffer: uniform_buffer.clone(),
             uniform_stride: self.uniform_stride,
             uniforms,
             slicing: self.slicing,
@@ -4814,8 +5147,10 @@ impl WGPURenderer {
             stencil_uses,
             texture_view,
             vertex_buffer,
-            self.fan_index_buffer.clone(),
+            index_buffer,
         );
+        render_pass_builder.vertex_base = vertex_base;
+        render_pass_builder.index_base = index_base;
         // The screen is the target until a command sets another.
         render_pass_builder.scroll = scroll;
         render_pass_builder.set_render_target_screen();
@@ -4824,7 +5159,7 @@ impl WGPURenderer {
             self.device.clone(),
             self.empty_texture_view.clone(),
             self.sampler_cache.clone(),
-            self.uniform_buffer.clone(),
+            uniform_buffer,
             self.shader_module.clone(),
             self.draw_layouts.clone(),
             self.pipeline_cache.clone(),
@@ -4838,6 +5173,13 @@ impl WGPURenderer {
         for (index, (command, &fans)) in
             commands.drain(..).zip(&self.fan_indices.firsts).enumerate()
         {
+            let fans = if let Some(plan) = &plan {
+                let binding = plan.bindings[index].as_ref();
+                render_pass_builder.select_geometry(binding);
+                binding.map_or(fans, |b| b.first_index)
+            } else {
+                fans
+            };
             render_pass_builder.command_index = index;
             render_pass_builder.set_clip_bounds(&command);
             match command.cmd_type {
@@ -4911,6 +5253,11 @@ impl WGPURenderer {
                     );
                 }
                 super::CommandType::Triangles { ref params } => {
+                    if params.glyph_instances
+                        && let Some((_, count)) = command.triangles_verts
+                    {
+                        self.uploads.compact_glyphs += (count / 2) as u64;
+                    }
                     triangles(
                         &command,
                         &mut pipeline_and_bindgroup_mapper,

@@ -15,7 +15,10 @@ pub mod timing;
 mod wgpu;
 #[cfg(not(target_family = "wasm"))]
 pub use wgpu::{CanvasPacket, CanvasWork, RenderBackend};
-pub use wgpu::{SubmissionSlicing, WGPURenderOutput, WGPURenderer};
+pub use wgpu::{
+    FillMarker, FrozenMesh, FrozenQuads, IndexedMesh, StreamUploads, SubmissionSlicing,
+    SubtreeStats, WGPURenderOutput, WGPURenderer,
+};
 
 mod void;
 pub use void::Void;
@@ -47,6 +50,10 @@ impl FanIndices {
         self.firsts.clear();
         for command in commands {
             self.firsts.push(3 * self.triangles.len() as u32);
+            if command.batch.is_some() {
+                // The retained mesh owns its fan indices as well.
+                continue;
+            }
             if matches!(
                 command.cmd_type,
                 CommandType::ConvexFill { .. }
@@ -209,10 +216,23 @@ impl Default for BlendPass {
     }
 }
 
+/// A caller-scoped geometry identity. The key selects a cache entry only.
+/// Draw state and resource references always come from the current frame.
+#[derive(Debug)]
+pub struct BatchRoot {
+    /// Mount and scope identity.
+    pub key: u64,
+    /// Immutable geometry certified for this draw by the recording thread.
+    pub frozen: Option<FrozenMesh>,
+    /// Local-to-target placement including device scale.
+    pub transform: crate::Transform2D,
+}
+
 /// Represents a command that can be executed by the renderer.
 #[derive(Debug)]
 pub struct Command {
     pub(crate) cmd_type: CommandType,
+    pub(crate) batch: Option<std::sync::Arc<BatchRoot>>,
     // Whether the persistent stencil clip (Canvas::clip_path) applies to this
     // command's fragments. Set centrally when the command is appended.
     pub(crate) clip_active: bool,
@@ -238,6 +258,7 @@ impl Command {
     pub fn new(flavor: CommandType) -> Self {
         Self {
             cmd_type: flavor,
+            batch: None,
             clip_active: false,
             drawables: Vec::new(),
             triangles_verts: None,
@@ -366,6 +387,11 @@ pub trait Renderer {
         verts: &[Vertex],
         commands: Vec<Command>,
     ) -> Self::CommandBuffer;
+
+    /// Whether the encoder accepts two opposite corners per glyph instance.
+    fn accepts_glyph_instances(&self) -> bool {
+        false
+    }
 
     /// Accept compact atlas quads for vertex expansion on the encoder thread.
     fn accepts_quads(&self) -> bool {

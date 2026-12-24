@@ -289,6 +289,10 @@ impl Value {
 }
 
 impl RecordValue {
+    pub(crate) fn shares_fields(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.fields, &other.fields)
+    }
+
     pub(crate) fn shared_name(&self) -> &Rc<str> {
         &self.name
     }

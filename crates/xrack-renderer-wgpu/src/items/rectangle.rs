@@ -332,7 +332,7 @@ impl Solid {
 
     /// Opaque or translucent square geometry with already verified device
     /// alignment and a rectangular clip baked into its bounds.
-    pub(super) fn aligned_fill(bounds: Rect, tint: xrack_runtime::Color) -> Self {
+    pub(crate) fn aligned_fill(bounds: Rect, tint: xrack_runtime::Color) -> Self {
         Self {
             bounds,
             shape: bounds,
@@ -1362,11 +1362,30 @@ impl RectangleBatches {
     }
 
     fn push_quad(&mut self, quads: &mut Vec<Quad>, bounds: Rect, color: Color) {
-        let slot = self.colors.len();
         let channel = |value: f32| (value * 255.0).round() as u8;
         let Color { r, g, b, a } = color;
-        self.colors
-            .push(RGBA8::new(channel(r), channel(g), channel(b), channel(a)));
+        let rgba = RGBA8::new(channel(r), channel(g), channel(b), channel(a));
+        // A small palette (for example alternating list rows) is stable
+        // across scroll steps even when draw order changes. Reuse its exact
+        // texels. Bound the lookup cost for photographic or gradient data.
+        const HOT: usize = 8;
+        let slot = if self.colors.len() <= HOT {
+            if let Some(index) = self.colors.iter().position(|&c| c == rgba) {
+                index
+            } else if self.colors.is_empty()
+                && self.uploaded_colors.len() <= HOT
+                && let Some(index) = self.uploaded_colors.iter().position(|&c| c == rgba)
+            {
+                self.colors.extend_from_slice(&self.uploaded_colors);
+                index
+            } else {
+                self.colors.push(rgba);
+                self.colors.len() - 1
+            }
+        } else {
+            self.colors.push(rgba);
+            self.colors.len() - 1
+        };
         let s = ((slot % ATLAS_WIDTH) as f32 + 0.5) / ATLAS_WIDTH as f32;
         let t = ((slot / ATLAS_WIDTH) as f32 + 0.5) / ATLAS_HEIGHT as f32;
         quads.push(Quad {

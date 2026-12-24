@@ -2,6 +2,7 @@
 
 mod gpu_navigation;
 
+mod gpu_paint_mesh;
 mod gpu_readback;
 mod gpu_text_scale;
 
@@ -11591,8 +11592,8 @@ fn window_rectangle_instances_grow_and_keep_the_unchanged_prefix()
     ))?;
     let mut compositor = Renderer::with_device(gpu.clone())?;
     let mut palette = Renderer::with_device(gpu)?;
-    compositor.set_retained_geometry_enabled(false);
-    palette.set_retained_geometry_enabled(false);
+    compositor.set_opaque_layer_caching_enabled(false);
+    palette.set_opaque_layer_caching_enabled(false);
     palette.set_cached_layer_compositing_enabled(false);
     let mut window = Node::new("Window", None);
     window
@@ -16066,8 +16067,8 @@ fn cached_layers_flatten_nested_panels_in_paint_order() -> Result<(), Box<dyn st
     for track_nodes in [false, true] {
         let mut batched = Renderer::with_device(gpu.clone())?;
         let mut separate = Renderer::with_device(gpu.clone())?;
-        batched.set_retained_geometry_enabled(track_nodes);
-        separate.set_retained_geometry_enabled(track_nodes);
+        batched.set_opaque_layer_caching_enabled(track_nodes);
+        separate.set_opaque_layer_caching_enabled(track_nodes);
         separate.set_cached_layer_compositing_enabled(false);
         let mut scene = Node::new("Window", None);
         scene
@@ -20435,6 +20436,93 @@ fn media_renders_embedded_images_and_vector_paths() {
             .save_png(std::path::Path::new(&path).join("media-demo.png"))
             .unwrap();
     }
+}
+
+#[test]
+fn styled_editor_uses_the_same_glyph_positions_for_display_and_hits() {
+    use xrack_layout::Rect;
+    use xrack_runtime::{Color, Length, Node, StyledRun, StyledText, TextStyle};
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))
+    .unwrap();
+    let text = "Hello Hello\n北 e\u{301} 👩‍💻\nאבג English";
+    let mut window = Node::new("Window", None);
+    let mut area = Node::new("TextArea", Some("body"));
+    for (name, number) in [("width", 350.), ("height", 170.), ("font-size", 22.)] {
+        area.set_property(name, Length(number).into());
+    }
+    area.set_property("text", text.to_string().into());
+    let style = TextStyle {
+        bold: true,
+        underline: true,
+        color: Some(Color(0xed2358ff)),
+        ..Default::default()
+    };
+    let formatted = StyledText::from_runs(
+        text,
+        vec![
+            StyledRun {
+                start: 6,
+                end: 11,
+                style,
+            },
+            StyledRun {
+                start: 12,
+                end: text.len(),
+                style: TextStyle {
+                    italic: true,
+                    ..style
+                },
+            },
+        ],
+    )
+    .unwrap();
+    let bounds = Rect::new(0., 0., 350., 170.);
+    window.children.push(area);
+    let input = Interaction::default();
+    let plain = renderer.snapshot(&window, 350, 170, 1., &input).unwrap();
+    window.children[0].set_property("styled-content", formatted.clone().into());
+    let rich = renderer.snapshot(&window, 350, 170, 1., &input).unwrap();
+    assert_ne!(plain.rgba, rich.rgba);
+    assert!(
+        rich.rgba
+            .chunks_exact(4)
+            .any(|p| p[0] > 190 && p[1] < 90 && p[2] < 140)
+    );
+    let node = &window.children[0];
+    let layout = renderer.text.text_area_layout(node, bounds, text);
+    for offset in [0, 1, 5, 6, 9, 11] {
+        let position = TextPosition {
+            offset,
+            trailing: false,
+        };
+        // caret_point returns line-local coordinates. hit takes a point
+        // in the editor's parent space, including its content inset.
+        let mut location = layout.caret_point(text, position, |_| panic!("expected shaped caret"));
+        location.x += layout.area.x;
+        location.y += layout.area.y;
+        let hit = layout.hit(text, location, Point { x: 0., y: 0. }, |_| {
+            panic!("expected shaped hit")
+        });
+        assert_eq!(hit.offset, offset);
+    }
+    let stale = StyledText::from_runs(
+        "another string",
+        vec![StyledRun {
+            start: 1,
+            end: 4,
+            style,
+        }],
+    )
+    .unwrap();
+    window.children[0].set_property("styled-content", stale.into());
+    let fallback = renderer.snapshot(&window, 350, 170, 1., &input).unwrap();
+    assert_same_pixels(&fallback, &plain);
+    window.children[0].set_property("styled-content", formatted.into());
+    let again = renderer.snapshot(&window, 350, 170, 1., &input).unwrap();
+    assert_same_pixels(&again, &rich);
 }
 
 #[test]

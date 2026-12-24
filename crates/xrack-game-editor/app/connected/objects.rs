@@ -141,7 +141,11 @@ impl Panel {
                     .map(|v| v.label.clone())
                     .unwrap_or(text),
                 range,
-                locked: f.read_only,
+                count: match val {
+                    Value::Length(n) => i64::from(*n),
+                    _ => -1,
+                },
+                locked: f.read_only || mixed && f.kind == Kind::Length,
                 cycle: matches!(f.kind, Kind::Bool | Kind::Optional | Kind::Choice),
             });
         }
@@ -206,9 +210,35 @@ impl Panel {
             .catalog
             .is_some_and(|revision| revision != view.catalog))
     }
+    pub(super) fn has(&self, component: &str) -> bool {
+        self.selected
+            .as_ref()
+            .is_some_and(|o| o.components.contains_key(component))
+    }
     pub fn edit(&self, path: String, text: &str) -> Option<Request> {
         let a = self.active.as_ref()?;
         let field = a.fields.iter().find(|f| f.path == path && !f.read_only)?;
+        if let Some(Value::Length(count)) = a.values.get(&path) {
+            if a.mixed.contains(&path) {
+                return None;
+            }
+            let next = text.parse::<u32>().ok()?;
+            let edit = if count.checked_add(1) == Some(next) {
+                Edit::Insert {
+                    path,
+                    index: *count,
+                }
+            } else if count.checked_sub(1) == Some(next) {
+                Edit::Remove { path, index: next }
+            } else {
+                return None;
+            };
+            return Some(Request::Patch {
+                target: a.target.clone(),
+                revision: a.revision,
+                edits: vec![edit],
+            });
+        }
         let value = match a.values.get(&path)? {
             Value::Bool(b) => Value::Bool(!b),
             Value::Optional(b) => Value::Optional(!b),

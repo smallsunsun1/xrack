@@ -131,6 +131,27 @@ py_binary(
 )
 
 py_binary(
+    name = "verify_game_device",
+    srcs = _RUNNER + ["mobile/verify_game.py"],
+    args = [
+        "--adb=$(rlocationpath @androidsdk//:platform-tools/adb)",
+        "--aapt2=$(rlocationpath @androidsdk//:aapt2)",
+        "--signer=$(rlocationpath @androidsdk//:apksigner)",
+    ],
+    data = [
+        "@androidsdk//:aapt2",
+        "@androidsdk//:apksigner",
+        "@androidsdk//:platform-tools/adb",
+    ],
+    imports = ["mobile"],
+    main = "mobile/verify_game.py",
+    python_version = "3.11",
+    tags = ["manual"],
+    visibility = ["//visibility:public"],
+    deps = ["@rules_python//python/runfiles"],
+)
+
+py_binary(
     name = "run_ios",
     srcs = _RUNNER,
     args = ["ios"],
@@ -146,7 +167,7 @@ py_binary(
 py_test(
     name = "mobile_runner_test",
     size = "small",
-    srcs = _RUNNER + ["mobile/run_app_test.py"],
+    srcs = _RUNNER + ["mobile/run_app_test.py", "mobile/verify_game.py"],
     imports = ["mobile"],
     main = "mobile/run_app_test.py",
     python_version = "3.11",

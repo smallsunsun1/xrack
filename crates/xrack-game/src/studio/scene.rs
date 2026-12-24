@@ -74,6 +74,24 @@ impl Tree {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum Action {
+    EditLayer {
+        index: usize,
+        clip: String,
+        start: u32,
+        duration: u32,
+        fade_in: u32,
+        fade_out: u32,
+        weight: u32,
+        remove: bool,
+    },
+    EditDetector {
+        shape: u8,
+        width: u16,
+        depth: u16,
+        x: i16,
+        z: i16,
+        yaw: i16,
+    },
     ResolveOverride {
         member: u32,
         index: usize,
