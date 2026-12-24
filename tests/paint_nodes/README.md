@@ -76,6 +76,55 @@ font metrics. Read `update` for scroll dispatch through refreshed layout,
 paint records. The moving-row test compares generated and interpreted pixels
 to fresh, unbatched frames including fractional and backwards steps.
 
+### Scrolling text diagnostics
+
+On an aligned viewport, shared labels can reuse clipped mask quads when the
+prepared label, atlas revision, horizontal position, scale and translated clip
+still agree. The renderer resolves missing masks together. On Metal with
+direct streams, a moving compact glyph batch at the end of the vertex stream
+can reuse an immutable viewport buffer. The painter verifies positions and UVs
+before drawing a subrange with an integral Y offset. It streams the exposed
+edge in paint order and replaces the page when less than half remains visible.
+
+For the text workload, add `mapped_bytes + copied_bytes + page_bytes` to
+include the cost of creating scroll pages. This counts vertex payloads only.
+It excludes uniform, index and texture transfers. `page_glyphs` counts glyphs
+drawn from an existing page. `cached_lines` measures CPU reuse independently.
+The counters include warmup. Set `XRACK_DIRECT_STREAMS=0` to exercise the
+staged path.
+
+```sh
+XRACK_SCROLL_TRACE="$out/scroll.csv" bazel-bin/tests/window_damage_test \
+    --ignored --nocapture benchmark_nodes
+```
+
+The CSV records nanoseconds per frame and cumulative counters. Subtract
+adjacent rows to identify page creation and atlas preparation. The benchmark
+writes the trace after timing. Use steps 25 through 145 for steady state.
+
+To split render preparation, command encoding and queue submission for both
+list probes, set `XRACK_SCROLL_PHASES` to an existing directory. The probe
+writes `list.csv` and `text.csv`. Each row contains the step number and
+exclusive wall and thread CPU times in nanoseconds. The scope starts after
+the wheel and layout update and ends before the GPU wait. A worker can
+contribute to elapsed time without consuming time on the calling thread.
+Keep this instrumentation off during A/B comparisons.
+
+```sh
+mkdir -p "$out/phases"
+XRACK_SCROLL_PHASES="$out/phases" XRACK_RENDER_THREAD=0 \
+    bazel-bin/tests/window_damage_test --ignored --nocapture benchmark_nodes
+```
+
+The painter retains the default parsed font face while custom variation
+coordinates are applied to a separate copy. A full opaque row view can
+provide the frame clear color. With retained geometry and a single stable
+triangle paint on Metal, the encoder can reuse the immutable uniform buffer
+as well. Partial clears and multi-paint passes still stream uniforms.
+For correctness, compare against an unbatched renderer with empty viewport
+space, translucent and rounded surfaces, intervening siblings, changing
+palette colors and fractional scroll offsets.
+
 ## Native window timing
 
 The native benchmark runs a 1,000-row list for 160 animation ticks and closes
@@ -98,6 +147,34 @@ Read `.ui-gpu.csv` for the union and span of measured UI GPU passes. Match
 latency. Preserve the sample counts when the GPU or compositor has pending
 callbacks at window shutdown. Device timestamps and host times have different
 origins. Never subtract a GPU tick from a host clock directly.
+
+### Native endurance run
+
+Use a fresh output directory on macOS. The driver scrolls the full 1,000-row
+model back and forth and resizes the same window every 600 ticks. It closes
+normally after the requested number of active animation seconds. The harness
+samples process RSS and checks the continuous submission and phase streams,
+including dropped log messages. It also reports how many GPU samples and
+actual Metal presentation receipts were available.
+
+```sh
+python3 tests/paint_nodes/window_soak.py --seconds 600 --output "$out/native-soak"
+python3 tests/paint_nodes/window_soak.py --seconds 75 --surface --output "$out/surface-soak"
+```
+
+Use `--require-presentation` for a visible, unlocked display with Metal
+feedback. Under 90% receipt coverage the report omits display latency and
+the strict run fails. The regular `--surface` path has no receipts. Do not
+interpret the submission rate as displayed FPS. The render and GPU history
+files can cover only the tail of a long run.
+
+When repeated drawable stalls activate the macOS acquisition worker, the
+window parks and handles input while waiting. `acquire_us` covers the
+synchronous acquisition stage on the UI thread. `drawable_ns` in the phase
+stream covers deferred time outside that stage, including scheduling.
+`drawable_us` in the render history measures the acquisition itself. These
+intervals can overlap. Never count a shorter synchronous interval as a
+faster GPU. `XRACK_METAL_PREFETCH=0` disables asynchronous acquisition.
 
 ## Desktop frame handoff
 
@@ -232,6 +309,12 @@ frame measures throughput. Retirement latency includes time spent preparing
 later frames. Compare Qt against the synchronized probe, keeping these queue
 numbers separate.
 
+`binding_hits` and `binding_builds` are counts over the measured frames.
+Compare them across queue depths. The UI encoder keeps bind groups for the
+last three flushes, keyed by their actual uniform buffer, with a shared limit
+of 256 groups. A matching image ID still requires matching texture handles
+and sampler flags. Set `XRACK_UI_BIND_CACHE=0` to exercise fresh bindings.
+
 In a native host, use `OffscreenQueue::try_retire` when work can continue on
 the CPU. A pending frame retains its tag and texture. When the queue is full,
 use `retire` with a timeout before reusing that slot. Snapshots remain
@@ -260,6 +343,18 @@ has an initial frame, 24 warm-up steps and 121 measured updates. Report medians
 of per-run P50 and P95 in milliseconds. The total covers the update through
 synchronous GPU completion. XRack includes layout and submission. Qt updates
 the existing Quick items. Neither mode measures presentation or input latency.
+
+Pass `--baseline /path/to/old-window_damage_test` with a round count
+divisible by six for the three-way comparison. The stage counters report
+preparation (update and layout), recording plus submission, and waiting for
+the exact submission. Each interval is sampled per frame before computing
+percentiles. Qt's record timer ends before endFrame, so use the total for
+cross-engine comparisons.
+
+A certified pixel-aligned box replays its four corners as two triangles.
+The encoder retains the original feathered mesh and its index ranges as
+well, so an edit or fractional transform can use the general path without
+allocating a new subtree. `compact_fills` counts those simplified draws.
 
 The stream byte count includes dynamic vertex and placement data on the main
 canvas, including the surrounding window. Matrix bytes are a subset of that
@@ -519,3 +614,17 @@ textures and staging buffers. Runs alternate increasing and decreasing depth.
 Each timing includes the final drain and verifies the last RGBA image. The
 retirement interval includes GPU polling, CPU copying and, with more than
 one slot, work done on subsequent frames. It is not a presentation timestamp.
+
+### Retained paint-order soak
+
+Run the overlapping translucent panel through repeated paint-order changes,
+clipping, scale changes, cache trims and scene generation changes. The probe
+reads back frames at each transition and compares RGBA bytes with a fresh
+draw. The peak geometry counter covers the subtree mesh cache only. Use
+process metrics separately when checking memory over longer runs.
+
+```sh
+bazel build --config=fast-ui //tests:window_damage_test
+XRACK_RENDER_THREAD=1 XRACK_SOAK_FRAMES=600000 \
+  bazel-bin/tests/window_damage_test --ignored --nocapture soak_retained_subtree_invalidation
+```

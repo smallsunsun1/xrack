@@ -10070,6 +10070,16 @@ fn multiline_editor_draws_selection_and_preedit_then_commits_text() {
     assert!(composition_layout.max_scroll.y > 0.0);
     let composing = renderer.snapshot(&scene, 590, 376, 1.0, &input).unwrap();
     assert_ne!(selected.rgba, composing.rgba);
+    input
+        .editor
+        .as_mut()
+        .unwrap()
+        .set_preedit("中文预编辑".into(), Some((6, 12)));
+    let marked = renderer.snapshot(&scene, 590, 376, 1.0, &input).unwrap();
+    assert!(
+        marked.rgba != composing.rgba,
+        "the native marked selection must be visible"
+    );
     assert_eq!(ui.get_note(), note);
     assert!(input.edit_text(
         &mut ui,

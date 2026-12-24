@@ -646,7 +646,11 @@ XRACK_MOTION_REPORT="$PWD/.tools/motion-timeline.html" \
 
 Each sample frame table also shows the time-consuming values of plugins, layouts, drawings and GPU reading back, and PNG coding. Draws and reads back a wall clock time count that is operated by the whole section, including CPU submission and waiting. Modifying examples `animate` of time, delay or `cubic-bezier` The report can then be regenerated for comparison. Call General `bazel test //tests:ui_motion_timeline_test` will verify the sampling coordinates.
 
-**UI updates** and MCP `get_update_profile` displays the MLIR program and window update sample of the current source version. Select the node to see the corresponding decision of the ID to compile and the number of named visual bound readings, examples of lines in the most recent update. The window sample also contains the actual value of the attribute, the Cache Cache, the number of layout execution and reuses, and the CPU time-consuming phase of the update. Visual binding to read calls containing caches, CPU time-consuming without GPU drawings. Lists the number of rows that add to the illustrative work of this layout, and the same row may appear in multiple preparations.
+In the VS Code preview, inspect the scene tree to see the component, slot and root inputs for each scheduled branch. A staged edit becomes visible in the inspector only when the preview activates that revision. Slot numbers are local to a compiled component and can change after a reload.
+
+With `XRACK_PROFILE_UI=1`, the attached app's **UI updates** section lists compiler decisions and measured window updates. Choose **Render input** to find branches reading a particular property. The source link uses the original compiler entry, including when the list is filtered. For anonymous branches, select the root to browse the complete plan.
+
+MCP clients can pass `component`, `element` and `inputProperty` to `get_update_profile`. The filters combine by exact match. For example, pass `component = "AsyncDemo"` and `inputProperty = "loading"` to locate the status row in the async search example. The plan lists potential reads. Timing, property evaluations, cache hits and materialized row counts still cover the whole window. CPU timings exclude GPU execution.
 
 You can also export the plan directly from the compiler and take it back to the source position to check the repainting tags, static sub-trees and line cache decisions by control.
 

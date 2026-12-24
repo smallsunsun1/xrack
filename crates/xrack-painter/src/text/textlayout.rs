@@ -315,37 +315,35 @@ fn shape_run(
         final_byte_index: 0,
     };
 
-    // The paragraph base direction follows the first strong character
-    // (UAX #9 rules P2/P3) rather than being pinned left-to-right: an Arabic
-    // or Hebrew sentence is an RTL paragraph, so its neutral punctuation
-    // sits at its visual left end and embedded LTR words order correctly.
-    let bidi_info = BidiInfo::new(text, None);
-
-    // this controls whether we should break within words
-    let mut first_word_in_paragraph = true;
-
-    let Some(paragraph) = bidi_info.paragraphs.first() else {
-        return result;
+    // Printable ASCII has one LTR run and no paragraph breaks. Keep
+    // normal word segmentation, shaping and fallback on both paths.
+    let bidi;
+    let runs = if text.bytes().all(|b| matches!(b, b' '..=b'~')) {
+        itertools::Either::Left(std::iter::once((0..text.len(), false)))
+    } else {
+        bidi = BidiInfo::new(text, None);
+        let Some(paragraph) = bidi.paragraphs.first() else {
+            return result;
+        };
+        let (levels, mut runs) = bidi.visual_runs(paragraph, paragraph.range.clone());
+        // Line breaking returns a logical prefix, drawing uses visual order.
+        if max_width.is_some() && runs.len() > 1 {
+            runs.sort_unstable_by_key(|run| run.start);
+        }
+        itertools::Either::Right(runs.into_iter().map(move |run| {
+            let rtl = levels[run.start].is_rtl();
+            (run, rtl)
+        }))
     };
-
-    let line = paragraph.range.clone();
-
-    let (levels, mut runs) = bidi_info.visual_runs(paragraph, line);
-    // break_text returns a logical UTF-8 prefix. In a right-to-left
-    // paragraph the last visual run can be the first logical run. Measure
-    // prefixes in source order, keeping visual order for actual drawing.
-    if max_width.is_some() && runs.len() > 1 {
-        runs.sort_unstable_by_key(|run| run.start);
-    }
-
-    for run in runs {
+    let mut first_word_in_paragraph = true;
+    for (run, is_rtl_run) in runs {
         let sub_text = &text[run.clone()];
 
         if sub_text.is_empty() {
             continue;
         }
 
-        let hb_direction = if levels[run.start].is_rtl() {
+        let hb_direction = if is_rtl_run {
             rustybuzz::Direction::RightToLeft
         } else {
             rustybuzz::Direction::LeftToRight
@@ -354,8 +352,6 @@ fn shape_run(
         let mut words = Vec::new();
         let mut word_break_reached = false;
         let mut byte_index = run.start;
-
-        let is_rtl_run = hb_direction == rustybuzz::Direction::RightToLeft;
 
         for mut word_txt in sub_text.split_word_bounds() {
             let id = ShapingId::new(
@@ -384,6 +380,20 @@ fn shape_run(
             }
 
             if let Some(Ok(word)) = context.shaped_words_cache.get(&id) {
+                // Unbroken LTR text can append straight from the cache.
+                // RTL needs reversed word order and wrapping can edit a word.
+                if !is_rtl_run && max_width.is_none() {
+                    result.width += word.width;
+                    result
+                        .glyphs
+                        .extend(word.glyphs.iter().map(|g| ShapedGlyph {
+                            byte_index: g.byte_index + byte_index,
+                            ..*g
+                        }));
+                    byte_index += word_txt.len();
+                    first_word_in_paragraph = false;
+                    continue;
+                }
                 let mut word = word.clone();
 
                 if let Some(max_width) = max_width {
@@ -471,7 +481,7 @@ fn shape_run(
             }
         }
 
-        if levels[run.start].is_rtl() {
+        if is_rtl_run {
             words.reverse();
         }
 
@@ -512,13 +522,15 @@ fn shape_word(
             .iter()
             .map(|coord| coord.get())
             .collect();
-        let face = rustybuzz::Face::from_face(font_face.0.clone());
-        let output = font.shape_word(
-            &face,
-            word,
-            hb_direction,
-            variations.is_empty() || !font_face.0.is_variable(),
-        );
+        let default_axes = variations.is_empty() || !font_face.0.is_variable();
+        let adjusted;
+        let face = if default_axes {
+            font.default_face()
+        } else {
+            adjusted = rustybuzz::Face::from_face(font_face.0.clone());
+            &adjusted
+        };
+        let output = font.shape_word(face, word, hb_direction, default_axes);
 
         let positions = output.glyph_positions();
         let infos = output.glyph_infos();

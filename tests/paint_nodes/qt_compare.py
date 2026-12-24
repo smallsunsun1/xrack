@@ -203,6 +203,20 @@ def queue_probe(args: argparse.Namespace) -> dict[str, Timings]:
         math.isfinite(n) and n >= 0 for m in samples.values() for n in m.values()
     ):
         raise ValueError(f"Invalid offscreen queue benchmark {raw}")
+    # Older reference binaries only report timings.
+    counts = re.findall(
+        r"bindings labels=(true|false) depth=([123]) reused=(\d+) built=(\d+)", raw
+    )
+    if counts:
+        for labels, depth, hits, builds in counts:
+            name = "text" if labels == "true" else "list"
+            sample = samples[f"{name}-{depth}"]
+            sample["binding_hits"] = int(hits)
+            sample["binding_builds"] = int(builds)
+        if len(counts) != len(samples) or any(
+            "binding_hits" not in value for value in samples.values()
+        ):
+            raise ValueError("Incomplete binding counters")
     return samples
 
 

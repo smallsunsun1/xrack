@@ -55,6 +55,8 @@ pub(super) struct Stats {
     mapped: AtomicU64,
     copied: AtomicU64,
     compact: AtomicU64,
+    scroll_page: AtomicU64,
+    scroll_glyphs: AtomicU64,
 }
 
 #[derive(Debug)]
@@ -178,6 +180,14 @@ impl RenderBackend {
             .stats
             .compact
             .store(backend.uploads.compact_glyphs, Ordering::Relaxed);
+        frame
+            .stats
+            .scroll_page
+            .store(backend.uploads.scroll_page_bytes, Ordering::Relaxed);
+        frame
+            .stats
+            .scroll_glyphs
+            .store(backend.uploads.scroll_glyphs, Ordering::Relaxed);
         Reply {
             buffer: result,
             slices,
@@ -323,6 +333,8 @@ impl Worker {
             mapped_vertex_bytes: self.stats.mapped.load(Ordering::Relaxed),
             copied_vertex_bytes: self.stats.copied.load(Ordering::Relaxed),
             compact_glyphs: self.stats.compact.load(Ordering::Relaxed),
+            scroll_page_bytes: self.stats.scroll_page.load(Ordering::Relaxed),
+            scroll_glyphs: self.stats.scroll_glyphs.load(Ordering::Relaxed),
         }
     }
     pub fn quads(&self) -> u64 {

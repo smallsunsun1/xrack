@@ -240,6 +240,24 @@ The [CodeEditor package](../examples/code-editor/README.md) exports with `xrack_
 
 For a path dependency, put a checked interface in `ui/<package-name>.xr` inside the provider. The compiler and LSP can discover this file from the application's `Cargo.toml` without running a build script. The built interface takes precedence when compiling through Cargo. Use an explicit import map for Bazel, other package sources and projects with nonstandard layouts. In a trusted VS Code workspace, **XRack: Run Native Cargo Preview** launches the nearest saved application's Cargo host with its real Rust registrations. The normal standalone preview cannot instantiate arbitrary application code.
 
+### Inheriting a renamed provider in Cargo
+
+Declare the provider once in the workspace manifest. Its path is relative to that manifest.
+
+```toml
+[workspace.dependencies]
+editor_kit = { package = "code-editor", path = "provider" }
+```
+
+Opt in from the application's own manifest.
+
+```toml
+[dependencies]
+editor_kit.workspace = true
+```
+
+The application imports `code-editor.xr`, and the generated Rust registration calls `editor_kit::register()`. A sibling crate cannot see an interface just because it appears in `workspace.dependencies`. The compiler and LSP read the checked interface without running Cargo. The editor also accepts a new interface in an unsaved buffer at the declared path. Native previews still require a trusted application build to load the implementation.
+
 ## Editors, Bazel and standalone interpreters
 
 A local file beside the import wins. Cargo then looks for an exact filename among exported dependencies. For other tools, place [`xrack-imports.json`](../examples/document-editor/xrack-imports.json) beside the importing `.xr` file. It maps an import filename to a relative interface path. The language server reads the map for import completion, property and signal completion, navigation and diagnostics. Include the map and interface in Bazel `sources` and runtime data for a source-based preview. Keep the copy synchronized with `T::DECLARATION` in a test. A preview host needs to register the Rust implementation to draw the native control.

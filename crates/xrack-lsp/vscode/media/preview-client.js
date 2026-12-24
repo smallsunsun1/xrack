@@ -1168,7 +1168,11 @@ window.addEventListener('message', ({data}) => {
             const id = item.id ? ' #' + item.id : '';
             const label = item.label ? ' · ' + item.label : '';
             const state = item.focused ? ' [focused]' : item.enabled ? '' : ' [disabled]';
-            row.textContent = item.kind + id + state + label + ' (' + item.bounds.map(Math.round).join(', ') + ')';
+            const branch = item.render_branch;
+            const inputs = branch ? ' · ' + branch.component + ' slot ' + branch.slot
+                + ' · reads ' + branch.inputs.join(', ') : '';
+            row.textContent = item.kind + id + state + label + ' (' + item.bounds.map(Math.round).join(', ') + ')' + inputs;
+            if (branch) row.title = row.textContent;
             row.addEventListener('click', () => {
                 sceneElements.querySelector('.selected')?.classList.remove('selected');
                 row.classList.add('selected');

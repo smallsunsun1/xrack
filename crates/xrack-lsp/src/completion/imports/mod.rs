@@ -736,7 +736,9 @@ pub(super) fn module_import_paths(
         paths.insert(label, item);
     };
     if parent.is_empty()
-        && let Ok(aliases) = xrack_ir::modules::project_imports(&workspace.entry)
+        && let Ok(aliases) = xrack_ir::modules::project_imports_with(&workspace.entry, |p| {
+            workspace.import_source_exists(p)
+        })
     {
         for alias in aliases.keys() {
             add(alias, false);

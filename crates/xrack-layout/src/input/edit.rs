@@ -15,6 +15,7 @@ pub struct TextEdit {
     pub(crate) password_echo: Option<crate::password::PasswordEcho>,
     pub preedit: String,
     pub preedit_cursor: Option<usize>,
+    preedit_anchor: Option<usize>,
 }
 
 /// Clamp a drag hit to the visible edge and advance the viewport toward it.
@@ -450,8 +451,26 @@ impl TextEdit {
     fn update_preedit(&mut self, value: String, cursor: Option<(usize, usize)>) {
         self.password_echo = None;
         self.horizontal_drag_scroll = None;
-        self.preedit_cursor = cursor.map(|(start, _)| boundary(&value, start));
+        // Keep the active endpoint used for caret placement, and project
+        // the other end onto a complete grapheme for native reconversion.
+        (self.preedit_cursor, self.preedit_anchor) = match cursor {
+            Some((a, b)) if a < b => (Some(boundary(&value, a)), Some(boundary_after(&value, b))),
+            Some((a, b)) if b < a => (Some(boundary_after(&value, a)), Some(boundary(&value, b))),
+            Some((a, _)) => {
+                let pos = boundary(&value, a);
+                (Some(pos), Some(pos))
+            }
+            None => (None, None),
+        };
         self.preedit = value;
+    }
+
+    /// UTF-8 range within the marked text, separate from the committed selection.
+    #[doc(hidden)]
+    pub fn preedit_selection(&self) -> Option<Range<usize>> {
+        let a = self.preedit_cursor?;
+        let b = self.preedit_anchor?;
+        (a != b).then_some(a.min(b)..a.max(b))
     }
 
     #[doc(hidden)]
@@ -719,6 +738,14 @@ impl TextEditContext {
 }
 
 impl Interaction {
+    /// Includes the period after composition starts, before the first mark.
+    #[doc(hidden)]
+    pub fn text_composition_active(&self) -> bool {
+        self.editor.as_ref().is_some_and(TextEdit::is_composing)
+            || self.custom_composition.is_some()
+            || self.list_composition.is_some()
+    }
+
     pub fn begin_text_composition(&mut self, scene: &Node, id: u64) -> bool {
         let cancelled = self.cancel_text_composition(None);
         if !self.menu_open()
@@ -841,7 +868,10 @@ impl Interaction {
 }
 
 impl TextEditContext {
-    fn can_compose(&self, input: &Interaction, scene: &Node) -> bool {
+    /// Validate an ongoing native composition even while marked text is
+    /// displayed. Clipboard replies must use is_current instead.
+    #[doc(hidden)]
+    pub fn can_compose(&self, input: &Interaction, scene: &Node) -> bool {
         self.matches(input, scene)
             && scene
                 .interactive_at_path(&self.target.path)

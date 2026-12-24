@@ -406,6 +406,10 @@ struct WindowState {
     #[cfg(not(any(target_os = "android", target_os = "ios", target_family = "wasm")))]
     pipeline: window_pipeline::WindowPipeline,
     game_pacer: Option<game_pacing::Pacer>,
+    #[cfg(target_os = "macos")]
+    ui_acquire: Option<metal_presentation::UiAcquire>,
+    #[cfg(target_os = "macos")]
+    ui_overlap: game_pacing::Overlap,
     #[cfg(any(target_os = "android", target_os = "ios"))]
     animation_rate: mobile_frame_rate::MobileFrameRate,
     surface: Arc<wgpu::Surface<'static>>,
@@ -782,6 +786,10 @@ impl WindowState {
             #[cfg(not(any(target_os = "android", target_os = "ios", target_family = "wasm")))]
             pipeline: Default::default(),
             game_pacer: game_window.map(game_pacing::Pacer::new),
+            #[cfg(target_os = "macos")]
+            ui_acquire: None,
+            #[cfg(target_os = "macos")]
+            ui_overlap: game_pacing::Overlap::desktop(),
             surface: Arc::new(surface),
             renderer,
             config,
@@ -1542,8 +1550,8 @@ struct Application<C> {
     android_keyboard: android::keyboard::Keyboard,
     #[cfg(target_os = "android")]
     android_dropped_files: Vec<android::file_drop::Copies>,
-    list_ime_focus: Option<xrack_layout::Target>,
-    native_item_ime_focus: Option<xrack_layout::Target>,
+    ime_owner: Option<application::ImeOwner>,
+    ime_marked: bool,
     inspection_press: bool,
     web_views: web_view::NativeViews,
     #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -1662,8 +1670,8 @@ impl<C: Component> Application<C> {
             android_keyboard: android::keyboard::Keyboard::default(),
             #[cfg(target_os = "android")]
             android_dropped_files: Vec::new(),
-            list_ime_focus: None,
-            native_item_ime_focus: None,
+            ime_owner: None,
+            ime_marked: false,
             inspection_press: false,
             web_views: web_view::NativeViews::default(),
             #[cfg(any(target_os = "android", target_os = "ios"))]

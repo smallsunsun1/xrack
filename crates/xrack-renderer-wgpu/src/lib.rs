@@ -333,19 +333,24 @@ fn first_clear_colored_panel<'a>(
     .then_some(panel)
 }
 
-fn table_frame_background<'a>(
+fn view_frame_background<'a>(
     scene: &'a Node,
     layout: &'a LayoutNode,
     viewport: Rect,
     frame: PaintFrame<'_>,
 ) -> Option<ClearBackground<'a>> {
+    if frame.input.has_system_back_offset()
+        || frame.transitions.is_some_and(StackTransitions::is_active)
+    {
+        return None;
+    }
     // A plain Window contributes only its own background before its first
-    // visible child. A full opaque table can supply both background fills.
-    let (table, item) = if matches!(item_paint(scene), ItemPaint::Window) {
+    // visible child. A full opaque row view can supply both background fills.
+    let (view, item) = if matches!(item_paint(scene), ItemPaint::Window) {
         let (_, child, item) = layout
             .paint_entries(scene)
             .find(|(_, _, item)| item.visible)?;
-        if !matches!(item_paint(child), ItemPaint::TableView)
+        if !matches!(item_paint(child), ItemPaint::TableView | ItemPaint::Rows)
             || scene.application_window
             || scene.is_item_delegate()
             || layout.table.is_some()
@@ -359,12 +364,16 @@ fn table_frame_background<'a>(
     } else {
         (scene, layout)
     };
-    if !matches!(item_paint(table), ItemPaint::TableView)
-        || table.is_item_delegate()
+    if !matches!(item_paint(view), ItemPaint::TableView | ItemPaint::Rows)
+        || view.is_item_delegate()
+        || view
+            .control_part_entry(ItemKind::ControlBackground)
+            .is_some()
+        || view.scene_texture_only()
         || item.has_ancestor_clip_chain()
-        || !covers_frame(table, item, viewport, frame.scale)
+        || !covers_frame(view, item, viewport, frame.scale)
         || shadow::OuterShadow::for_node(
-            table,
+            view,
             item.bounds,
             frame.scale,
             frame.theme.role(Role::Border),
@@ -373,7 +382,7 @@ fn table_frame_background<'a>(
     {
         return None;
     }
-    let background = match table.properties.get(Prop::BACKGROUND) {
+    let background = match view.properties.get(Prop::BACKGROUND) {
         Some(Value::Color(value) | Value::Brush(Brush::Solid(value))) => *value,
         None => frame.theme.role(Role::Surface),
         Some(_) => return None,
@@ -381,7 +390,7 @@ fn table_frame_background<'a>(
     (background.0 & 0xff == 0xff).then_some(ClearBackground {
         color: background,
         root: scene,
-        surface: (!std::ptr::eq(table, scene)).then_some(table),
+        surface: (!std::ptr::eq(view, scene)).then_some(view),
     })
 }
 
@@ -1056,6 +1065,15 @@ impl Renderer {
         viewport: Size,
         input: &Interaction,
     ) -> LayoutNode {
+        if self.paint_trees.has_geometry() {
+            return xrack_layout::layout_with_input_cached(
+                scene,
+                viewport,
+                &mut self.text,
+                input,
+                &mut self.row_layouts,
+            );
+        }
         xrack_layout::layout_with_input(scene, viewport, &mut self.text, input)
     }
 
@@ -2171,7 +2189,7 @@ impl Renderer {
         {
             let cleared_background = self
                 .display_batching
-                .then(|| table_frame_background(scene, layout, scrim_bounds, frame))
+                .then(|| view_frame_background(scene, layout, scrim_bounds, frame))
                 .flatten()
                 .or_else(|| {
                     window_background.map(|color| ClearBackground {
@@ -3357,10 +3375,12 @@ impl Renderer {
         {
             display.reserve(node.children.len().min(512));
         }
+        // Once the list itself has consumed the clear, none of its row
+        // descendants can be the surface skipped by replay_background.
         display.collect_surfaces = damage.is_none()
-            && frame
-                .cleared_background
-                .is_none_or(|clear| clear.surface.is_none());
+            && frame.cleared_background.is_none_or(|clear| {
+                clear.surface.is_none() || clear.covers(node) && batch_list_rows
+            });
         // Cropped glyph quads can replace a band scissor when its only
         // enclosing scissor is the full device-pixel viewport.
         display.viewport_label_masks = batch_images

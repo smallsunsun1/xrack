@@ -487,6 +487,7 @@ struct WindowMovePress {
 #[derive(Clone, Debug)]
 struct TableEdit {
     target: Target,
+    editor_kind: Option<xrack_runtime::TableCellEditor>,
     original: String,
     draft: String,
     history: TextHistory,

@@ -186,6 +186,8 @@ Compiler validates fonts and embeds bytes into the generated Rust. The same file
 
 `TextInput` and `LineEdit` provide single-line keyboard editing, selection, IME pre-editing and submission. `text <-> root.query;` and `checked <-> root.flag;` link text input and check boxes to writable properties, respectively. The condition sub-elements are expressed in `if condition : Element { ... }` and the internal state of the component is maintained when hidden. Repeats the elements expressed in `for item[index] in root.items : Text { ... }` and accepts the integer count, `[string]` and the list of named records to generate vertical lists in an anonymous, non-state display template.
 
+During desktop IME composition, the editor draws the marked selection separately from the committed selection. The input method cannot transfer a pending commit to another editor or replace a selection changed after composition began. Starting composition invalidates pending clipboard mutations. A table or tree cell keeps its draft during composition, including the interval before the first mark. Replacing the row identity, original value or cell editor type cancels an incompatible draft.
+
 `TextArea` and `TextEdit` accept `styled-content` of type `styled-text`. Keep the editable string in `text`. Publish matching styled runs from the host for colors, emphasis, links and monospace text. The renderer uses the same advances for wrapping, painting, selection and hit testing. While the display string differs from the styled text (for example, during IME composition), the editor uses its ordinary font. Password inputs ignore styled content.
 
 ```xr

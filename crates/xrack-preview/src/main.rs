@@ -645,8 +645,56 @@ struct InspectedProperty {
     writable: bool,
 }
 
+/// A declaration can be anonymous or have the same id as another mount.
+/// Index by the compiled module's preorder slot, never by the label.
+type RenderSchedule = BTreeMap<u32, RenderBranch>;
+
+#[derive(Clone, Debug, Serialize)]
+struct RenderBranch {
+    component: String,
+    slot: usize,
+    inputs: Vec<String>,
+}
+
+fn render_schedule(module: &xrack_compiler::mlir::Module) -> RenderSchedule {
+    use xrack_compiler::mlir::OperationKind;
+    let mut schedule = BTreeMap::new();
+    if !module.has_visual_cache_plan() {
+        return schedule;
+    }
+    for component in module
+        .operations()
+        .filter(|op| op.kind() == OperationKind::Component && op.render_slot_count() > 0)
+    {
+        let Some(name) = component.attribute("sym_name") else {
+            continue;
+        };
+        let mut remaining: Vec<_> = component.children_of(OperationKind::Element).collect();
+        while let Some(element) = remaining.pop() {
+            remaining.extend(element.children_of(OperationKind::Element));
+            if let Some(slot) = element.render_slot()
+                && let Some(range) = element.i64_array_attribute("xr.render_plan")
+                && let Some(first) = range.first().and_then(|v| u32::try_from(*v).ok())
+                && let Some(inputs) = element.string_array_attribute("xr.render_inputs")
+            {
+                schedule.insert(
+                    first,
+                    RenderBranch {
+                        component: name.to_owned(),
+                        slot,
+                        inputs: inputs.into_iter().map(str::to_owned).collect(),
+                    },
+                );
+            }
+        }
+    }
+    schedule
+}
+
 #[derive(Debug, Serialize)]
 struct InspectedElement {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    render_branch: Option<RenderBranch>,
     path: Vec<usize>,
     kind: &'static str,
     id: Option<String>,
@@ -658,11 +706,11 @@ struct InspectedElement {
     label: Option<String>,
 }
 
-fn inspect(scene: &PreviewScene) -> Result<Inspection, PreviewError> {
+fn inspect(scene: &PreviewScene, schedule: &RenderSchedule) -> Result<Inspection, PreviewError> {
     let (scene, layout, focus) = scene
         .inspect_frame()
         .ok_or_else(|| failure("no preview frame"))?;
-    Ok(inspect_nodes(scene, layout, focus))
+    Ok(inspect_nodes(scene, layout, focus, schedule))
 }
 
 fn has_scene_viewport(scene: &PreviewScene) -> bool {
@@ -675,6 +723,7 @@ fn inspect_nodes(
     scene: &xrack_runtime::Node,
     layout: &xrack_layout::LayoutNode,
     focus: Option<&[usize]>,
+    schedule: &RenderSchedule,
 ) -> Inspection {
     let mut elements = Vec::new();
     let mut remaining = vec![(scene, layout, Vec::new())];
@@ -694,6 +743,10 @@ fn inspect_nodes(
         }
         let rect = layout.visible_window_bounds(bounds);
         elements.push(InspectedElement {
+            render_branch: node
+                .render_plan()
+                .and_then(|plan| schedule.get(&plan.declarations().start))
+                .cloned(),
             kind: node.kind.name(),
             id: node.element_id().map(str::to_owned),
             bounds: [rect.x, rect.y, rect.width, rect.height],
@@ -1406,6 +1459,7 @@ struct JointFrame {
 }
 
 struct Preview {
+    schedule: Rc<RenderSchedule>,
     filename: String,
     component: String,
     scope: u64,
@@ -1488,7 +1542,7 @@ impl Host {
         preview.inputs.extend(assets);
         self.stage(
             filename,
-            program,
+            (program, Rc::new(render_schedule(&preview.module))),
             preview.components,
             preview.inputs.into_iter().collect(),
             component,
@@ -1499,7 +1553,7 @@ impl Host {
     fn stage(
         &mut self,
         filename: &str,
-        program: Program,
+        (program, schedule): (Program, Rc<RenderSchedule>),
         components: Vec<String>,
         inputs: Vec<PathBuf>,
         component: Option<String>,
@@ -1614,6 +1668,7 @@ impl Host {
             ..Reply::default()
         };
         self.pending = Some(Preview {
+            schedule,
             filename: filename.into(),
             component: selected,
             scope,
@@ -2449,12 +2504,15 @@ impl Host {
             }
             Request::Inspect => {
                 let Preview {
-                    instance, windows, ..
+                    instance,
+                    windows,
+                    schedule,
+                    ..
                 } = self
                     .active
                     .as_ref()
                     .ok_or_else(|| failure("no preview component is loaded"))?;
-                let mut inspection = inspect(windows.selected())?;
+                let mut inspection = inspect(windows.selected(), schedule)?;
                 if windows.selection().is_none() {
                     inspection.properties = instance
                         .properties()
@@ -4287,7 +4345,7 @@ export component Stepper inherits Window {
         scene.children.push(field);
         let size = xrack_layout::Size::new(200.0, 120.0);
         let layout = xrack_layout::layout(&scene, size, &mut Text);
-        let inspection = inspect_nodes(&scene, &layout, Some(&[0]));
+        let inspection = inspect_nodes(&scene, &layout, Some(&[0]), &BTreeMap::new());
         assert!(!inspection.truncated);
         let field = inspection
             .elements
@@ -4456,6 +4514,43 @@ export component Stepper inherits Window {
         })
         .unwrap();
         assert_eq!(cells(&host), Value::Int(35));
+    }
+
+    #[test]
+    fn inspected_schedule_follows_activated_source_only() {
+        let mut host = Host {
+            check: true,
+            ..Host::default()
+        };
+        let source = r#"export component Main inherits Window {
+            in property <length> shift: 0px;
+            in property <string> caption: "ready";
+            width <- 200px + root.shift;
+            Rectangle { Text { text <- root.caption; } }
+        }"#;
+        let load = |host: &mut Host, text: &str| {
+            host.load("branches.xr", text, BTreeMap::new(), None)
+                .unwrap()
+        };
+        let activate = |host: &mut Host| {
+            host.request(Request::Activate {
+                scene_selection: None,
+            })
+            .unwrap()
+        };
+        load(&mut host, source);
+        activate(&mut host);
+        let branch = |host: &Host| {
+            let active = host.active.as_ref().unwrap();
+            let root = active.instance.try_render().unwrap();
+            let plan = root.children[0].render_plan().unwrap();
+            active.schedule[&plan.declarations().start].inputs.clone()
+        };
+        assert_eq!(branch(&host), ["caption"]);
+        load(&mut host, &source.replace("caption", "message"));
+        assert_eq!(branch(&host), ["caption"]);
+        activate(&mut host);
+        assert_eq!(branch(&host), ["message"]);
     }
 
     #[test]

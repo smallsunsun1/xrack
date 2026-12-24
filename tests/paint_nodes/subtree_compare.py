@@ -18,6 +18,18 @@ RESULT = re.compile(
     r"subtree=(true|false) submit=\(([^,]+), ([^)]+)\) total=\(([^,]+), ([^)]+)\) "
     r"stream=(\d+) mesh=(\d+) matrices=(\d+) reused=(\d+) streamed=(\d+) replayed=(\d+)"
 )
+STAGES = re.compile(
+    r"stages=(true|false) prepare=\(([^,]+), ([^)]+)\) "
+    r"record_submit=\(([^,]+), ([^)]+)\) wait=\(([^,]+), ([^)]+)\)"
+)
+STAGE_FIELDS = (
+    "prepare_p50",
+    "prepare_p95",
+    "record_submit_p50",
+    "record_submit_p95",
+    "wait_p50",
+    "wait_p95",
+)
 FIELDS = (
     "submit_p50",
     "submit_p95",
@@ -37,7 +49,15 @@ def measure(args: argparse.Namespace, index: int) -> Run:
     run: Run = {}
     with TemporaryDirectory() as folder:
         root = Path(folder)
-        for engine in ("qt", "xrack") if index % 2 else ("xrack", "qt"):
+        engines = ["xrack", "qt"]
+        if args.baseline:
+            engines.append("baseline")
+        rotation = index % len(engines)
+        engines = engines[rotation:] + engines[:rotation]
+        if args.baseline and index % 2:
+            engines.reverse()
+        images: list[bytes] = []
+        for engine in engines:
             if engine == "qt":
                 report = json.loads(
                     subprocess.check_output(
@@ -47,20 +67,27 @@ def measure(args: argparse.Namespace, index: int) -> Run:
                         timeout=30,
                     )
                 )
+                images.append((root / "qt.rgba").read_bytes())
                 run["qt"] = {
+                    "record_p50": report["record"]["p50"],
+                    "record_p95": report["record"]["p95"],
                     "total_p50": report["total"]["p50"],
                     "total_p95": report["total"]["p95"],
                 }
             else:
+                dest = root / engine
+                dest.mkdir()
+                binary = args.xrack if engine == "xrack" else args.baseline
+                prefix = "" if engine == "xrack" else "baseline_"
                 env = dict(
                     os.environ,
-                    TEST_UNDECLARED_OUTPUTS_DIR=folder,
+                    TEST_UNDECLARED_OUTPUTS_DIR=str(dest),
                     XRACK_RENDER_THREAD=str(int(args.worker)),
                     XRACK_RETAINED_FIRST=str(int(index % 2)),
                 )
                 text = subprocess.check_output(
                     [
-                        args.xrack.resolve(),
+                        binary.resolve(),
                         "--ignored",
                         "--nocapture",
                         "benchmark_subtree",
@@ -71,10 +98,21 @@ def measure(args: argparse.Namespace, index: int) -> Run:
                 )
                 for result in RESULT.finditer(text):
                     enabled, *numbers = result.groups()
-                    run["retained" if enabled == "true" else "streamed"] = dict(
-                        zip(FIELDS, map(float, numbers))
+                    run[prefix + ("retained" if enabled == "true" else "streamed")] = (
+                        dict(zip(FIELDS, map(float, numbers)))
                     )
-        if set(run) != {"qt", "streamed", "retained"}:
+                for stages in STAGES.finditer(text):
+                    enabled, *numbers = stages.groups()
+                    mode = prefix + ("retained" if enabled == "true" else "streamed")
+                    run[mode].update(zip(STAGE_FIELDS, map(float, numbers)))
+                images.extend(
+                    (dest / f"subtree-{flag}.rgba").read_bytes()
+                    for flag in ("true", "false")
+                )
+        required = {"qt", "streamed", "retained"}
+        if args.baseline:
+            required.update({"baseline_retained", "baseline_streamed"})
+        if set(run) != required:
             raise ValueError("incomplete subtree probe")
         if not all(
             math.isfinite(t) and t > 0
@@ -90,14 +128,8 @@ def measure(args: argparse.Namespace, index: int) -> Run:
             or run["retained"]["mesh_bytes"] != 0
         ):
             raise ValueError("warm subtree missed replay or allocated another mesh")
-        images = [
-            (root / name).read_bytes()
-            for name in ("subtree-false.rgba", "subtree-true.rgba", "qt.rgba")
-        ]
-        if (
-            len(images[0]) != 512 * 288 * 4
-            or images[0] != images[1]
-            or images[0] != images[2]
+        if len(images[0]) != 512 * 288 * 4 or any(
+            img != images[0] for img in images[1:]
         ):
             raise ValueError("different subtree pixels")
     return run
@@ -111,11 +143,15 @@ def main() -> None:
     parser.add_argument(
         "--xrack", type=Path, default=Path("bazel-bin/tests/window_damage_test")
     )
+    parser.add_argument(
+        "--baseline", type=Path, help="Earlier window_damage_test binary"
+    )
     parser.add_argument("--rounds", type=int, default=12)
     parser.add_argument("--worker", action="store_true")
     args = parser.parse_args()
-    if args.rounds < 2 or args.rounds % 2:
-        parser.error("use a positive even round count")
+    period = 6 if args.baseline else 2
+    if args.rounds < period or args.rounds % period:
+        parser.error(f"use a positive multiple of {period} rounds")
     runs = [measure(args, i) for i in range(args.rounds)]
     summary = {
         mode: {key: statistics.median(r[mode][key] for r in runs) for key in sample}
@@ -126,6 +162,7 @@ def main() -> None:
         json.dumps(
             dict(
                 worker=args.worker,
+                baseline_verified=bool(args.baseline),
                 frames=121,
                 rounds=len(runs),
                 pixels_equal=True,

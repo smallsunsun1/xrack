@@ -1320,16 +1320,44 @@ impl RowLayoutCache {
         slot: usize,
         node: &Node,
         inputs: AbsoluteLeafInputs,
+        plain: bool,
     ) -> Option<LayoutNode> {
         let leaf = self.absolute_leaves.get(slot)?;
         // Traversal order only selects the slot. Exact snapshot and parent
         // geometry checks still apply when a sibling enters or moves.
-        if leaf.inputs != inputs || !leaf.identity.matches(node) {
+        if !leaf.identity.matches(node) {
             return None;
         }
-        self.stats.subtree_reuses += 1;
         let layout = &leaf.layout;
-        Some(layout.clone_with_placement(layout.bounds, layout.clip, None, Vec::new()))
+        let mut bounds = layout.bounds;
+        if leaf.inputs != inputs {
+            // Details can include a rounded child clip or a viewport that
+            // carries coordinates from the old placement.
+            if !plain
+                || layout.details.is_some()
+                || leaf.inputs.enabled != inputs.enabled
+                || leaf.inputs.direction != inputs.direction
+                || leaf.inputs.content.width != inputs.content.width
+                || leaf.inputs.content.height != inputs.content.height
+            {
+                return None;
+            }
+            // Recreate the original addition (including rounding) rather
+            // than accumulating translation deltas across animation frames.
+            bounds.x = inputs.content.x;
+            bounds.y = inputs.content.y;
+            if node.is_visible() {
+                bounds.x += node.length("x").unwrap_or(0.);
+                bounds.y += node.length("y").unwrap_or(0.);
+            }
+        }
+        self.stats.subtree_reuses += 1;
+        Some(layout.clone_with_placement(
+            bounds,
+            if plain { inputs.clip } else { layout.clip },
+            None,
+            Vec::new(),
+        ))
     }
 
     pub(crate) fn store_absolute_leaf(

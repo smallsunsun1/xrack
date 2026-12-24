@@ -130,7 +130,7 @@ impl<C: Component> Application<C> {
             .input
             .editor
             .as_ref()
-            .is_some_and(|edit| !edit.preedit.is_empty())
+            .is_some_and(|edit| edit.is_composing())
         {
             return true;
         }

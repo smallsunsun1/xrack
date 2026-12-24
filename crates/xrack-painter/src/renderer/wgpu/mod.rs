@@ -169,8 +169,9 @@ enum CopySource {
     Texture(wgpu::Texture),
 }
 
-/// Cumulative stream traffic on one canvas, excluding textures and cached
-/// immutable blocks. Counts describe payload bytes, not buffer capacity.
+/// Cumulative vertex traffic on one canvas. Dynamic streams and compact
+/// scroll page creation are counted separately. Other retained blocks and
+/// textures are excluded. Byte counts describe payload, not capacity.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct StreamUploads {
     /// Vertices read directly from shared memory.
@@ -179,6 +180,10 @@ pub struct StreamUploads {
     pub copied_vertex_bytes: u64,
     /// Glyphs encoded with two corners rather than six vertices.
     pub compact_glyphs: u64,
+    /// Bytes used to initialize immutable scrolling glyph pages.
+    pub scroll_page_bytes: u64,
+    /// Instances drawn from an existing viewport page, excluding creation.
+    pub scroll_glyphs: u64,
 }
 
 const UNIFORM_BUFFER_LABEL: &str = "Fragment Uniform Buffer";
@@ -211,7 +216,7 @@ fn grow_buffer(
     });
 }
 
-#[derive(Clone, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct UniformArray([f32; UNIFORMARRAY_SIZE * 4]);
 
 impl Default for UniformArray {
@@ -521,13 +526,13 @@ pub struct WGPURenderer {
     staging_belt: wgpu::util::StagingBelt,
     direct_streams: bool,
     uploads: StreamUploads,
-    binding_uniforms: Option<wgpu::Buffer>,
+    retained_paint: Option<(UniformArray, Option<wgpu::Buffer>)>,
     // Image uploads staged for the next frame's command buffer, copied at its start.
     pending_copies: Vec<PendingCopy>,
     screen_stencil: TargetStencil,
     stencil_buffer_for_textures: HashMap<wgpu::Texture, TargetStencil>,
     viewport_bind_groups: ViewportBindGroups,
-    draw_bindings: FnvHashMap<BindGroupState, DrawBinding>,
+    draw_bindings: BindingCache,
     /// Without and with a coverage mask.
     draw_layouts: [DrawLayout; 2],
     pipeline_cache: Rc<RefCell<HashMap<PipelineState, CachedPipeline>>>,
@@ -977,7 +982,7 @@ impl WGPURenderer {
                 belt_usage,
             ),
             direct_streams,
-            binding_uniforms: None,
+            retained_paint: None,
             uploads: StreamUploads::default(),
             pending_copies: Vec::new(),
             device,
@@ -1525,6 +1530,8 @@ impl WGPURenderer {
         if let Some(worker) = &self.worker {
             worker.trim();
         }
+        self.draw_bindings = Default::default();
+        self.retained_paint = None;
         self.retained_vertices = Default::default();
         self.subtrees = Default::default();
     }
@@ -1858,8 +1865,7 @@ impl Renderer for WGPURenderer {
         if self.worker.is_some() {
             self.expired.push((id, image.clone()));
         }
-        self.draw_bindings
-            .retain(|state, _| !state.ids().contains(&Some(id)));
+        self.draw_bindings.forget(id);
         if let Texture::Internal(texture) = &image.texture {
             self.stencil_buffer_for_textures.remove(texture);
         }
@@ -1916,6 +1922,8 @@ struct FrameEncoder<'a> {
 
 /// Where a frame stages its uniform slots.
 enum FrameUniforms {
+    /// One verified, immutable paint shared by all draws in this pass.
+    Resident,
     /// Unsliced: in the belt, whose copy into the uniform buffer the frame's
     /// one command buffer records first; the bytes of it used so far.
     Mapped {
@@ -1963,6 +1971,7 @@ impl FrameEncoder<'_> {
     fn stage_uniforms(&mut self, uniforms: &[u8]) {
         let stride = self.uniform_stride as usize;
         match &mut self.uniforms {
+            FrameUniforms::Resident => (),
             FrameUniforms::Mapped { slots, bytes } => {
                 let start = *bytes;
                 *bytes += stride;
@@ -1989,6 +1998,7 @@ impl FrameEncoder<'_> {
     /// The dynamic offset of the last staged slot.
     fn current_uniform_offset(&self) -> u32 {
         let used = match &self.uniforms {
+            FrameUniforms::Resident => return 0,
             FrameUniforms::Mapped { bytes, .. } => *bytes,
             FrameUniforms::Staged { staging, .. } => staging.len(),
         };
@@ -2624,7 +2634,30 @@ fn triangles(
     if params.glyph_instances {
         if let Some(pass) = render_pass_builder.rpass.as_mut() {
             let instances = (start / 2) as u32..((start + count) / 2) as u32;
-            if let Some(root) = &render_pass_builder.subtree
+            if let Some(draw) = render_pass_builder
+                .scroll
+                .as_ref()
+                .and_then(|s| s.compact.as_ref())
+                && draw.command == render_pass_builder.command_index
+            {
+                if draw.leading && !draw.stream.is_empty() {
+                    pass.draw(0..4, draw.stream.clone());
+                }
+                pass.set_vertex_buffer(0, draw.buffer.slice(..));
+                pass.draw(
+                    draw.first_vertex..draw.first_vertex + 4,
+                    draw.resident.clone(),
+                );
+                pass.set_vertex_buffer(
+                    0,
+                    render_pass_builder
+                        .vertex_buffer
+                        .slice(render_pass_builder.vertex_base..),
+                );
+                if !draw.leading && !draw.stream.is_empty() {
+                    pass.draw(0..4, draw.stream.clone());
+                }
+            } else if let Some(root) = &render_pass_builder.subtree
                 && let Some((slot, offset)) = root.overlay
             {
                 if slot > instances.start {
@@ -3213,6 +3246,43 @@ fn convex_fill(
     }
 }
 
+fn covers_target(verts: &[super::Vertex], viewport: [f32; 2]) -> bool {
+    let (mut min, mut max) = ([f32::INFINITY; 2], [f32::NEG_INFINITY; 2]);
+    for vertex in verts {
+        min = [min[0].min(vertex.x), min[1].min(vertex.y)];
+        max = [max[0].max(vertex.x), max[1].max(vertex.y)];
+    }
+    min[0] <= 0. && min[1] <= 0. && max[0] >= viewport[0] && max[1] >= viewport[1]
+}
+
+// Only initial full clears disappear into the load op. Reject any command
+// that might emit a second paint slot, including a partial or stencil clear.
+fn single_paint(
+    commands: &[super::Command],
+    verts: &[super::Vertex],
+    viewport: [f32; 2],
+) -> Option<UniformArray> {
+    let mut paint = None;
+    for cmd in commands {
+        match &cmd.cmd_type {
+            super::CommandType::SetRenderTarget(RenderTarget::Screen) if paint.is_none() => (),
+            super::CommandType::ClearRect {
+                keep_clip: false, ..
+            } if paint.is_none() => {
+                let (start, count) = cmd.triangles_verts?;
+                if !covers_target(&verts[start..start + count], viewport) {
+                    return None;
+                }
+            }
+            super::CommandType::Triangles { params } if paint.is_none() => {
+                paint = Some(UniformArray::from(params))
+            }
+            _ => return None,
+        }
+    }
+    paint
+}
+
 fn clear_rect(
     images: &ImageStore<Image>,
     color: crate::Color,
@@ -3357,6 +3427,7 @@ enum DrawProgram {
     Paint,
     AtlasInstances,
     GlyphInstances,
+    ColorQuads,
     MaskLayer,
     DisplayImage,
 }
@@ -3545,6 +3616,7 @@ impl PipelineState {
             (false, false) if frozen => "fs_frozen",
             (false, false) if atlas_instances => "fs_atlas_instances",
             (false, false) if glyph_instances => "fs_glyph_strip",
+            (false, false) if *program == DrawProgram::ColorQuads => "fs_color_quads",
             (false, false) if *program == DrawProgram::MaskLayer => "fs_mask_layer",
             (false, false) if *program == DrawProgram::DisplayImage => "fs_display_image",
             (false, false) => "fs_main",
@@ -3761,6 +3833,64 @@ struct BindGroupState {
     image: MainTexture,
     glyph_texture: GlyphTexture,
     clip_mask: Option<ImageId>,
+}
+
+// The mapped belt alternates buffers while earlier frames are in flight.
+// Keep one hot set per backing buffer. An individual binding still has to
+// match the live texture handles and sampling flags at its first use.
+type DrawBindings = FnvHashMap<BindGroupState, DrawBinding>;
+
+#[derive(Debug)]
+struct BufferBindings {
+    buffer: wgpu::Buffer,
+    groups: DrawBindings,
+    frame: u64,
+}
+
+#[derive(Debug, Default)]
+struct BindingCache {
+    slots: Vec<BufferBindings>,
+}
+
+impl BindingCache {
+    fn take(&mut self, buffer: &wgpu::Buffer, frame: u64) -> DrawBindings {
+        self.slots
+            .retain(|slot| frame.wrapping_sub(slot.frame) <= 3);
+        if let Some(i) = self.slots.iter().position(|slot| &slot.buffer == buffer) {
+            return self.slots.remove(i).groups;
+        }
+        DrawBindings::default()
+    }
+
+    fn store(&mut self, buffer: wgpu::Buffer, groups: DrawBindings, frame: u64) {
+        if groups.is_empty() {
+            return;
+        }
+        // Keep the original aggregate binding budget across all slots.
+        let mut total = groups.len();
+        self.slots.retain(|slot| {
+            if frame.wrapping_sub(slot.frame) >= 3 || total + slot.groups.len() > 256 {
+                return false;
+            }
+            total += slot.groups.len();
+            true
+        });
+        self.slots.insert(
+            0,
+            BufferBindings {
+                buffer,
+                groups,
+                frame,
+            },
+        );
+    }
+
+    fn forget(&mut self, id: ImageId) {
+        for slot in &mut self.slots {
+            slot.groups
+                .retain(|state, _| !state.ids().contains(&Some(id)));
+        }
+    }
 }
 
 // IDs are scoped to an ImageStore. Validate the actual texture handles
@@ -4406,12 +4536,7 @@ impl<'a> RenderPassBuilder<'a> {
         if self.rpass.is_some() {
             return false;
         }
-        let (mut min, mut max) = ([f32::INFINITY; 2], [f32::NEG_INFINITY; 2]);
-        for vertex in verts {
-            min = [min[0].min(vertex.x), min[1].min(vertex.y)];
-            max = [max[0].max(vertex.x), max[1].max(vertex.y)];
-        }
-        if min[0] > 0.0 || min[1] > 0.0 || max[0] < self.viewport[0] || max[1] < self.viewport[1] {
+        if !covers_target(verts, self.viewport) {
             return false;
         }
         self.pending_load = Some(wgpu::LoadOp::Clear(wgpu::Color {
@@ -4671,7 +4796,7 @@ struct CommandToPipelineAndBindGroupMapper {
     current_bind_group: Option<wgpu::BindGroup>,
     /// Validate at most once per state and flush. The uniform buffer,
     /// texture identities and sampler state stay fixed within a flush.
-    bind_groups: FnvHashMap<BindGroupState, DrawBinding>,
+    bind_groups: DrawBindings,
     reused: u64,
     created: u64,
     /// Without and with a coverage mask.
@@ -4865,6 +4990,14 @@ impl CommandToPipelineAndBindGroupMapper {
             DrawProgram::GlyphInstances
         } else if params.atlas_instances {
             DrawProgram::AtlasInstances
+        } else if params.glyph_texture_type == 2
+            && matches!(params.shader_type, ShaderType::FillColor)
+            // Filtering and premultiplication order matter for overlapping
+            // translucent images. Only specialize unfiltered atlas reads.
+            && glyph_texture.image_id().and_then(|id| images.get(id))
+                .is_some_and(|image| image.info.flags() == crate::ImageFlags::NEAREST)
+        {
+            DrawProgram::ColorQuads
         } else if matches!(params.shader_type, ShaderType::FillImage) && params.paint_mat[11] > 0.0
         {
             DrawProgram::MaskLayer
@@ -5006,18 +5139,35 @@ impl WGPURenderer {
         let scroll = if plan.is_some() || cfg!(target_family = "wasm") || self.slicing.is_some() {
             None
         } else {
-            self.retained_vertices.scroll(&self.device, commands, verts)
+            self.retained_vertices
+                .scroll(&self.device, commands, verts, self.direct_streams)
         };
+        let compact = scroll.as_ref().and_then(|s| s.compact.as_ref());
         let vertex_bytes: &[u8] =
             bytemuck::cast_slice(&verts[..scroll.as_ref().map_or(verts.len(), |s| s.prefix)]);
+        let tail: &[u8] = if let Some(draw) = compact {
+            self.uploads.scroll_page_bytes += draw.uploaded;
+            if draw.uploaded == 0 {
+                self.uploads.scroll_glyphs += draw.resident.len() as u64;
+            }
+            bytemuck::cast_slice(&verts[draw.skipped.end..])
+        } else {
+            &[]
+        };
+        let payload = (vertex_bytes.len() + tail.len()) as u64;
         let mut encoder = self.device.create_command_encoder(&Default::default());
         self.encode_pending_copies(&mut encoder);
         if let Some(plan) = &plan {
             plan.encode_patches(&mut self.staging_belt, &mut encoder);
         }
-        let retained = if plan.is_none() {
-            self.retained_vertices
-                .resolve(&self.device, commands, vertex_bytes, self.flush_count)
+        let retained = if plan.is_none() && compact.is_none() {
+            self.retained_vertices.resolve(
+                &self.device,
+                commands,
+                vertex_bytes,
+                self.flush_count,
+                self.direct_streams,
+            )
         } else {
             None
         };
@@ -5025,13 +5175,12 @@ impl WGPURenderer {
         let indices: &[u8] = bytemuck::cast_slice(self.fan_indices.indices());
         let direct = self.direct_streams
             && self.slicing.is_none()
-            && uniform_bytes + vertex_bytes.len() as u64 + indices.len() as u64
-                <= STAGING_CHUNK_BYTES;
+            && uniform_bytes + payload + indices.len() as u64 <= STAGING_CHUNK_BYTES;
         if retained.is_none() {
             if direct {
-                self.uploads.mapped_vertex_bytes += vertex_bytes.len() as u64;
+                self.uploads.mapped_vertex_bytes += payload;
             } else {
-                self.uploads.copied_vertex_bytes += vertex_bytes.len() as u64;
+                self.uploads.copied_vertex_bytes += payload;
             }
         }
         let mut vertex_base = 0;
@@ -5043,7 +5192,36 @@ impl WGPURenderer {
         let mut index_buffer = self.fan_index_buffer.clone();
         let uniform_buffer;
         let uniforms;
-        if direct {
+        let immutable = (direct && retained.is_some() && indices.is_empty() && commands.len() <= 4)
+            .then(|| single_paint(commands, verts, self.screen_view))
+            .flatten();
+        // A first sighting streams normally. Repeated geometry alone does
+        // not establish stable paint (for example, an animated tint).
+        let resident = immutable.and_then(|paint| {
+            if let Some((previous, buffer)) = &mut self.retained_paint
+                && previous == &paint
+            {
+                return Some(
+                    buffer
+                        .get_or_insert_with(|| {
+                            self.device
+                                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                                    label: Some("XRack retained paint"),
+                                    contents: bytemuck::cast_slice(paint.as_slice()),
+                                    usage: wgpu::BufferUsages::UNIFORM
+                                        | wgpu::BufferUsages::MAP_WRITE,
+                                })
+                        })
+                        .clone(),
+                );
+            }
+            self.retained_paint = Some((paint, None));
+            None
+        });
+        if let Some(buffer) = resident {
+            uniform_buffer = buffer;
+            uniforms = FrameUniforms::Resident;
+        } else if direct {
             // One allocation and one remap, even when all three streams change.
             // Bind uniforms at the beginning to preserve dynamic-offset alignment.
             let vertices = if retained.is_none() {
@@ -5051,7 +5229,7 @@ impl WGPURenderer {
             } else {
                 &[]
             };
-            let total = uniform_bytes + vertices.len() as u64 + indices.len() as u64;
+            let total = uniform_bytes + (vertices.len() + tail.len()) as u64 + indices.len() as u64;
             let slice = self.staging_belt.allocate(
                 wgpu::BufferSize::new(total)?,
                 wgpu::BufferSize::new(self.uniform_stride.next_power_of_two())?,
@@ -5062,9 +5240,17 @@ impl WGPURenderer {
                 .get_mapped_range_mut()
                 .unwrap_or_else(|e| panic!("mapped UI stream unavailable: {e}"));
             let start = uniform_bytes as usize;
-            let end = start + vertices.len();
+            let split = start + vertices.len();
+            let end = split + tail.len();
+            // Pack the two live slices directly into their final mapping.
+            // The removed middle is addressed in the resident page.
             if !vertices.is_empty() {
-                slots.slice(start..end).copy_from_slice(vertices);
+                slots.slice(start..split).copy_from_slice(vertices);
+            }
+            if !tail.is_empty() {
+                slots.slice(split..end).copy_from_slice(tail);
+            }
+            if start != end {
                 vertex_base = slice.offset() + uniform_bytes;
                 vertex_buffer = uniform_buffer.clone();
             }
@@ -5096,9 +5282,16 @@ impl WGPURenderer {
                 }
             };
             if retained.is_none() {
+                let packed;
+                let bytes = if tail.is_empty() {
+                    vertex_bytes
+                } else {
+                    packed = [vertex_bytes, tail].concat();
+                    &packed
+                };
                 upload(
                     &mut self.vertex_buffer,
-                    vertex_bytes,
+                    bytes,
                     VERTEX_BUFFER_LABEL,
                     VERTEX_BUFFER_USAGE,
                 );
@@ -5127,10 +5320,6 @@ impl WGPURenderer {
                     written: 0,
                 }
             };
-        }
-        if self.binding_uniforms.as_ref() != Some(&uniform_buffer) {
-            self.draw_bindings.clear();
-            self.binding_uniforms = Some(uniform_buffer.clone());
         }
         // A screen of another size starts over: its clip plane went with the old stencil.
         if self.screen_stencil.texture.as_ref().is_some_and(|stencil| {
@@ -5184,7 +5373,10 @@ impl WGPURenderer {
             self.flush_count,
         );
 
-        pipeline_and_bindgroup_mapper.bind_groups = std::mem::take(&mut self.draw_bindings);
+        pipeline_and_bindgroup_mapper.bind_groups = self.draw_bindings.take(
+            &pipeline_and_bindgroup_mapper.uniform_buffer,
+            self.flush_count,
+        );
         let mut current_render_target = RenderTarget::Screen;
         // Whether the last `StartBlur` drew.
         let mut sampled = false;
@@ -5421,7 +5613,8 @@ impl WGPURenderer {
             let mut live = mapper.bind_groups;
             if live.len() <= 256 {
                 live.retain(|_, v| v.last == self.flush_count && v.resources.is_some());
-                self.draw_bindings = live;
+                self.draw_bindings
+                    .store(mapper.uniform_buffer, live, self.flush_count);
             }
         }
         self.viewport_bind_groups.evict(self.flush_count);

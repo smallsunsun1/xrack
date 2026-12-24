@@ -54,7 +54,11 @@ const IMPORTS: &str = "xrack-imports.json";
 
 /// Discover checked interface files from local Cargo dependencies without
 /// invoking Cargo, running a build script or loading a native library.
-fn cargo_items(file: &Path, mut track: impl FnMut(&Path) -> bool) -> BTreeMap<String, PathBuf> {
+fn cargo_items(
+    file: &Path,
+    mut track: impl FnMut(&Path) -> bool,
+    available: impl Fn(&Path) -> bool,
+) -> BTreeMap<String, PathBuf> {
     let mut out = BTreeMap::new();
     let Some(root) = file
         .ancestors()
@@ -76,7 +80,52 @@ fn cargo_items(file: &Path, mut track: impl FnMut(&Path) -> bool) -> BTreeMap<St
     let Some(deps) = doc.get("dependencies").and_then(toml::Value::as_table) else {
         return out;
     };
+    // Workspace paths are relative to the declaring manifest. Only a
+    // member's explicit workspace=true dependencies are visible to it.
+    let inherited =
+        |d: &toml::Value| d.get("workspace").and_then(toml::Value::as_bool) == Some(true);
+    let workspace = doc
+        .get("package")
+        .and_then(|p| p.get("workspace"))
+        .and_then(toml::Value::as_str)
+        .map(|p| root.join(p));
+    let mut shared = None;
+    if deps.values().any(inherited) {
+        let candidates = workspace
+            .as_deref()
+            .into_iter()
+            .chain(root.ancestors().take_while(|_| workspace.is_none()));
+        for dir in candidates {
+            let path = dir.join("Cargo.toml");
+            if !path.is_file() {
+                continue;
+            }
+            if !track(&path) {
+                break;
+            }
+            let Some(manifest) = fs::read_to_string(path)
+                .ok()
+                .and_then(|s| s.parse::<toml::Table>().ok())
+            else {
+                break;
+            };
+            if let Some(table) = manifest.get("workspace") {
+                shared = table
+                    .get("dependencies")
+                    .and_then(toml::Value::as_table)
+                    .map(|deps| (dir, deps.clone()));
+                break;
+            }
+        }
+    }
     for (local, dep) in deps {
+        let (base, dep) = if inherited(dep) {
+            let Some((dir, deps)) = &shared else { continue };
+            let Some(dep) = deps.get(local) else { continue };
+            (*dir, dep)
+        } else {
+            (root, dep)
+        };
         let Some(dir) = dep.get("path").and_then(toml::Value::as_str) else {
             continue;
         };
@@ -91,8 +140,8 @@ fn cargo_items(file: &Path, mut track: impl FnMut(&Path) -> bool) -> BTreeMap<St
             continue;
         }
         let name = format!("{package}.xr");
-        let entry = root.join(dir).join("ui").join(&name);
-        if entry.is_file() {
+        let entry = base.join(dir).join("ui").join(&name);
+        if available(&entry) {
             out.insert(name, entry);
         }
     }
@@ -100,7 +149,15 @@ fn cargo_items(file: &Path, mut track: impl FnMut(&Path) -> bool) -> BTreeMap<St
 }
 
 pub fn project_imports(file: &Path) -> Result<BTreeMap<String, PathBuf>, String> {
-    let mut imports = cargo_items(file, |_| true);
+    project_imports_with(file, Path::is_file)
+}
+
+/// Also consider interfaces that exist only as in-memory editor buffers.
+pub fn project_imports_with(
+    file: &Path,
+    available: impl Fn(&Path) -> bool,
+) -> Result<BTreeMap<String, PathBuf>, String> {
+    let mut imports = cargo_items(file, |_| true, available);
     imports.extend(mapped_imports(file)?);
     Ok(imports)
 }
@@ -176,9 +233,8 @@ fn resolve_import_path_with_ui(
         {
             return Ok(target);
         }
-        if let Some(target) =
-            cargo_items(file, &mut track_map).remove(relative.to_string_lossy().as_ref())
-            && available(&target)
+        if let Some(target) = cargo_items(file, &mut track_map, &available)
+            .remove(relative.to_string_lossy().as_ref())
         {
             return Ok(target);
         }

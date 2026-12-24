@@ -17,6 +17,8 @@ const IDLE_FLUSHES: u64 = 60;
 /// retained commands and streamed commands in the same frame.
 #[derive(Default, Debug, Clone, Copy)]
 pub struct SubtreeStats {
+    /// Draws whose integral boxes no longer need feather triangles.
+    pub compact_fills: u64,
     /// Indexed PaintNode commands submitted, including cache hits.
     pub mesh_draws: u64,
     /// New immutable vertex/index allocations for those commands.
@@ -720,6 +722,37 @@ impl crate::Canvas<super::WGPURenderer> {
         {
             return None;
         }
+        // Retain the original feather indices for individual edits. Build
+        // a second, short range of fan indices for integral replay only.
+        // Moving each inner corner by -edge gives the hard box at the
+        // midpoint of the original inner/outer samples.
+        for slot in &mesh.slots {
+            let corners = &mesh.vertices[slot.vertices.start..slot.vertices.start + 4];
+            let points = |i: usize| {
+                let corner = corners[i % 4];
+                (
+                    corner.vertex.x - corner.edge[0],
+                    corner.vertex.y - corner.edge[1],
+                )
+            };
+            for (i, corner) in corners.iter().enumerate() {
+                let (x, y) = points(i);
+                let (nx, ny) = points(i + 1);
+                let (ox, oy) = points(i + 2);
+                if x.fract() != 0.
+                    || y.fract() != 0.
+                    || x == ox
+                    || y == oy
+                    || (x != nx && y != ny)
+                    || corner.vertex.u != 0.5
+                    || corner.vertex.v != 1.
+                {
+                    return None;
+                }
+            }
+            let first = slot.first_index as usize;
+            mesh.indices.extend_from_within(first..first + 6);
+        }
         mesh.colors = colors;
         Some(FrozenMesh(Arc::new(mesh), None))
     }
@@ -896,9 +929,13 @@ impl Cache {
             entry.upload(device, &mut self.stats)
         };
         let instance = plan.stream.len() as u64 * 16;
+        let compact = !indexed && !mesh.colors.is_empty() && !mesh.slots.is_empty();
         let index_base = if mesh.glyphs.is_empty() {
-            plan.stream
-                .extend_from_slice(&Motion::new(mesh.base, root.transform).instance());
+            let mut motion = Motion::new(mesh.base, root.transform);
+            if compact {
+                motion.fringe = -1.;
+            }
+            plan.stream.extend_from_slice(&motion.instance());
             (mesh.vertices.len() * std::mem::size_of::<Local>()) as u64
         } else {
             // Four strip corners consume the same translation per vertex.
@@ -906,7 +943,6 @@ impl Cache {
             plan.stream.extend_from_slice(&[Vertex::new(x, y, x, y); 2]);
             buffer.size()
         };
-        let count = mesh.slots.len() as u64;
         let solid = !mesh.colors.is_empty();
         if indexed {
             let bytes = self.stats.geometry_bytes - before;
@@ -915,6 +951,8 @@ impl Cache {
             self.stats.mesh_bytes += bytes;
             self.stats.reused_draws += 1;
         } else if solid {
+            let count = mesh.slots.len() as u64;
+            self.stats.compact_fills += count;
             self.stats.replayed_roots += 1;
             self.stats.replayed_fills += count;
             self.stats.reused_draws += count;
@@ -924,16 +962,21 @@ impl Cache {
             self.stats.reused_draws += 1;
         }
         self.stats.transform_bytes += 32;
+        let index_count = if compact {
+            mesh.slots.len() * 6
+        } else {
+            mesh.indices.len()
+        };
         Binding {
             buffer,
             shader: fills.1.clone(),
             index_base,
-            first_index: 0,
+            first_index: (mesh.indices.len() - index_count) as u32,
             instance,
             positions: None,
             overlay,
             color_base: solid.then_some(index_base + mesh.indices.len() as u64 * 4),
-            joined: solid.then_some(mesh.indices.len() as u32),
+            joined: solid.then_some(index_count as u32),
         }
     }
 }

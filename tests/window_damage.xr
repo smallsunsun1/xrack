@@ -212,6 +212,7 @@ export component PaintListBench inherits Window {
 export component PaintScrollWindow inherits Window {
     title <- "XRack · List rendering probe";
     in property <bool> resize-probe: false;
+    in property <float> soak-seconds: 0;
     property <bool> expanded: false;
     width <- root.expanded ? 640px : 512px;
     height <- 288px; background <- #ffffff;
@@ -242,10 +243,19 @@ export component PaintScrollWindow inherits Window {
     clock := FrameAnimation {
         running <- !root.input-probe;
         triggered(delta, seconds, frame) => {
-            if root.resize-probe && frame == 40 { root.expanded = true; }
-            if root.resize-probe && frame == 100 { root.expanded = false; }
-            records.position-view-at-index(frame, beginning);
-            if frame >= 160 { root.close(); }
+            if root.soak-seconds > 0 {
+                if root.resize-probe && frame % 600 == 300 { root.expanded = !root.expanded; }
+                // Reverse at the last fully visible viewport. Avoid idle frames
+                // once the 1,000-row model has scrolled to the bottom.
+                let phase = frame % 1976;
+                records.position-view-at-index(phase <= 988 ? phase : 1976 - phase, beginning);
+                if seconds >= root.soak-seconds { root.close(); }
+            } else {
+                if root.resize-probe && frame == 40 { root.expanded = true; }
+                if root.resize-probe && frame == 100 { root.expanded = false; }
+                records.position-view-at-index(frame, beginning);
+                if frame >= 160 { root.close(); }
+            }
         }
     }
 }

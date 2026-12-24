@@ -245,15 +245,35 @@
 
     byId('diagnostic-request').addEventListener('change', () => showDiagnostics(snapshot?.diagnostics));
 
+    const renderInput = byId('render-input');
+    let inputOptions;
+    renderInput.addEventListener('change', () => select());
+
     function showUpdates(node) {
         const plan = snapshot.updatePlan;
         byId('update-section').hidden = !plan;
         if (!plan) return;
-        const entries = plan.entries.map((entry, index) => ({ ...entry, index }))
+        const all = plan.entries.map((entry, index) => ({ ...entry, index }))
             .filter(entry => node?.parent == null || (node.name && entry.element === node.name));
+        const inputs = [...new Set(all.flatMap(e => e.decisions.renderInputs ?? []))].sort();
+        const options = JSON.stringify(inputs);
+        if (inputOptions !== options) {
+            inputOptions = options;
+            const previous = renderInput.value;
+            const option = (value, label) => {
+                const item = element('option', label);
+                item.value = value;
+                return item;
+            };
+            renderInput.replaceChildren(option('', 'All decisions'), ...inputs.map(name => option(name, name)));
+            renderInput.value = inputs.includes(previous) ? previous : '';
+            byId('render-filter').hidden = !inputs.length;
+        }
+        const filter = renderInput.value;
+        const entries = filter ? all.filter(e => e.decisions.renderInputs?.includes(filter)) : all;
         const generation = snapshot.trace?.generation;
         const sample = snapshot.updates?.findLast(sample => sample.generation === generation);
-        const signature = JSON.stringify([node?.name, entries, sample, generation]);
+        const signature = JSON.stringify([node?.name, entries, sample, generation, filter, plan.truncated]);
         if (signature === updateState) return;
         updateState = signature;
 
@@ -285,11 +305,18 @@
             if (reads.length) content.append(element('p', 'Visual binding reads · ' + reads
                 .map(read => read.property + ' × ' + read.reads).join(', ')));
         }
-        content.append(element('h3', 'Compiler plan'));
+        content.append(element('h3', filter ? 'Branches reading ' + filter : 'Compiler plan'));
         for (const entry of entries.slice(0, 20)) {
             const item = element('p', undefined, 'frame-location');
             const label = [entry.element ?? entry.kind ?? entry.component, entry.property].filter(Boolean).join('.');
-            const decisions = Object.entries(entry.decisions).map(([key, value]) => key + ' = ' + value).join(', ');
+            const {renderSlot, renderInputs, ...other} = entry.decisions;
+            const decisions = [
+                ...(renderSlot == null ? [] : [
+                    (entry.component ?? 'Component') + ' · slot ' + renderSlot,
+                    'reads ' + (renderInputs ?? []).join(', '),
+                ]),
+                ...Object.entries(other).map(([key, value]) => key + ' = ' + value),
+            ].join(' · ');
             if (entry.source) item.append(openButton(label, { planIndex: entry.index, generation }));
             else item.append(element('span', label));
             item.append(element('small', ' · ' + decisions));

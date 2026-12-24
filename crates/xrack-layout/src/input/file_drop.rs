@@ -125,7 +125,7 @@ impl FileDropScope {
             .find(|path| {
                 layout
                     .at_path(path)
-                    .is_some_and(|item| item.bounds.contains(point))
+                    .is_some_and(|item| item.bounds_contain_window_point(point))
             })
             .map(Vec::as_slice)
             .or(self.modal.as_deref())
@@ -166,8 +166,9 @@ impl FileDropScope {
                 .popups
                 .iter()
                 .filter_map(|path| {
+                    let popup = layout.at_path(path)?;
                     Some((
-                        layout.at_path(path)?.bounds,
+                        DropClip::rect(popup.bounds, popup.inverse_transform()?),
                         self.regions(scene, layout, path),
                     ))
                 })
@@ -267,7 +268,7 @@ fn accepts_file_copy(node: &Node) -> bool {
 #[derive(Default)]
 pub struct FileDropTargets {
     normal: Vec<DropRegion>,
-    popups: Vec<(Rect, Vec<DropRegion>)>,
+    popups: Vec<(DropClip, Vec<DropRegion>)>,
 }
 
 impl FileDropTargets {
@@ -278,7 +279,7 @@ impl FileDropTargets {
     pub fn target(&self, point: Point) -> Option<&Target> {
         self.popups
             .iter()
-            .find(|(bounds, _)| bounds.contains(point))
+            .find(|(clip, _)| clip.contains(point))
             .map_or(&self.normal, |(_, regions)| regions)
             .iter()
             .find(|region| region.clips.iter().all(|clip| clip.contains(point)))

@@ -26,7 +26,7 @@ impl Interaction {
         if self
             .editor
             .as_ref()
-            .is_none_or(|editor| !editor.preedit.is_empty())
+            .is_none_or(|editor| editor.is_composing())
             || node.text_read_only()
             || self.table_cell_editing(&target.path)
         {

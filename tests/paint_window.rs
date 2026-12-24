@@ -3,6 +3,18 @@ use xrack_platform_winit::{FrameProfileOptions, PresentationProfile, run_with_fr
 
 fn main() -> Result<(), String> {
     let mut window = window_damage_ui::PaintScrollWindow::new();
+    let mut args = std::env::args().skip(1);
+    if args.any(|arg| arg == "--soak-seconds") {
+        let seconds = args
+            .next()
+            .and_then(|s| s.parse::<u32>().ok())
+            .filter(|seconds| *seconds > 0)
+            .ok_or("expected a positive duration after --soak-seconds")?;
+        if std::env::args().any(|s| s == "--input") {
+            return Err("--soak-seconds is incompatible with --input".into());
+        }
+        window.set_soak_seconds(f64::from(seconds));
+    }
     #[cfg(target_os = "macos")]
     if std::env::args().any(|s| s == "--input") {
         unsafe extern "C" {

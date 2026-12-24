@@ -1,6 +1,6 @@
 # Native code editor
 
-This workspace uses a separate Rust widget package, an XR application and a single registration list. The dependency is named `editor_kit` locally, while its UI is imported from `code-editor.xr`. The widget owns composition, a text document, a gutter and a visible grid of glyphs. The application supplies header and overlay slots. F2 changes a record containing an enum. F3 toggles a line bookmark through a two-way integer model.
+This workspace uses a separate Rust widget package, an XR application and a single registration list. The application inherits the renamed dependency `editor_kit` from `[workspace.dependencies]` and imports its UI from `code-editor.xr`. The widget owns composition, a text document, a gutter and a visible grid of glyphs. The application supplies header and overlay slots. F2 changes a record containing an enum. F3 toggles a line bookmark through a two-way integer model.
 
 ```sh
 bazel run --config=fast-ui //examples/code-editor:code-editor

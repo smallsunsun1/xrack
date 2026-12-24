@@ -82,6 +82,9 @@ function page(webview, media) {
 </section>
 <section id="update-section" hidden aria-labelledby="update-title">
   <h2 id="update-title">UI updates</h2>
+  <label id="render-filter" hidden>Render input
+    <select id="render-input"><option value="">All decisions</option></select>
+  </label>
   <div id="update-details"></div>
 </section>
 <section id="viewport-statistics-section" hidden aria-labelledby="viewport-statistics-title">

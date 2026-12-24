@@ -1,5 +1,17 @@
 use super::*;
 
+impl TableEdit {
+    pub(super) fn current_cell<'a>(&self, scene: &'a Node) -> Option<&'a Node> {
+        scene
+            .table_cell_commit_target(&self.target.path, &self.original)
+            .filter(|cell| {
+                cell.table_cell_editor == self.editor_kind
+                    && self.target.matches_node(cell)
+                    && scene.row_key_at(&self.target.path) == self.target.row_key
+            })
+    }
+}
+
 impl Interaction {
     pub fn table_cell_edit_invalid(&self, node: &Node, path: &[usize]) -> bool {
         self.table_edit.as_ref().is_some_and(|edit| {
@@ -178,6 +190,7 @@ impl Interaction {
         self.editor = Some(editor);
         self.table_edit = Some(TableEdit {
             target,
+            editor_kind: cell.table_cell_editor,
             draft: original.clone(),
             original,
             history: TextHistory::default(),
@@ -209,14 +222,11 @@ impl Interaction {
         if self
             .editor
             .as_ref()
-            .is_some_and(|editor| !editor.preedit.is_empty())
+            .is_some_and(|editor| editor.is_composing())
         {
             return TableEditCommit::Kept;
         }
-        let current = scene
-            .table_cell_commit_target(&edit.target.path, &edit.original)
-            .filter(|_| scene.row_key_at(&edit.target.path) == edit.target.row_key);
-        let Some(cell) = current else {
+        let Some(cell) = edit.current_cell(scene) else {
             self.cancel_table_edit();
             return TableEditCommit::Rejected;
         };

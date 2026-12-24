@@ -13,6 +13,8 @@ mod editor_sync;
 mod effects;
 mod frame;
 mod gestures;
+mod ime;
+pub(super) use ime::ImeOwner;
 mod keyboard;
 mod lifecycle;
 mod mouse;

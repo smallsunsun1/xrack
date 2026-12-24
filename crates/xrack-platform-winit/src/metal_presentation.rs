@@ -173,6 +173,108 @@ pub(crate) struct Waiting {
     pub(crate) since: Instant,
 }
 
+fn acquisition_pool() -> Option<&'static tokio::runtime::Runtime> {
+    static POOL: std::sync::OnceLock<Option<tokio::runtime::Runtime>> = std::sync::OnceLock::new();
+    POOL.get_or_init(|| {
+        tokio::runtime::Builder::new_current_thread()
+            .thread_name("xrack-drawable")
+            .max_blocking_threads(2)
+            .build()
+            .ok()
+    })
+    .as_ref()
+}
+
+enum UiTexture {
+    Metal(Option<Acquired>),
+    Surface(wgpu::CurrentSurfaceTexture),
+}
+
+/// One outstanding request per ordinary desktop window. A wake only
+/// carries a signal. The UI thread retains exclusive access to the scene.
+pub(crate) struct UiAcquire {
+    source: Arc<wgpu::Surface<'static>>,
+    signal: Arc<DrawableSignal>,
+    since: Instant,
+    result: std::sync::mpsc::Receiver<(UiTexture, u64)>,
+}
+
+impl UiAcquire {
+    pub(crate) fn start(
+        surface: &Arc<wgpu::Surface<'static>>,
+        device: &wgpu::Device,
+        presentation: super::PresentationProfile,
+        events: super::WindowEvents,
+    ) -> Option<Self> {
+        let runtime = acquisition_pool()?;
+        let source = surface.clone();
+        let device = device.clone();
+        let signal = Arc::new(DrawableSignal::default());
+        let notify = Notify(signal.clone(), events);
+        let (tx, result) = std::sync::mpsc::sync_channel(1);
+        let since = Instant::now();
+        runtime.spawn_blocking(move || {
+            let _notify = notify;
+            let start = Instant::now();
+            let texture = objc2::rc::autoreleasepool(|_| match presentation {
+                super::PresentationProfile::Disabled => {
+                    UiTexture::Surface(source.get_current_texture())
+                }
+                mode => UiTexture::Metal(
+                    acquire(
+                        &source,
+                        &device,
+                        mode == super::PresentationProfile::PresentedAndGpu,
+                    )
+                    .map(Acquired),
+                ),
+            });
+            let _ = tx.send((texture, start.elapsed().as_micros() as u64));
+        });
+        Some(Self {
+            source: surface.clone(),
+            signal,
+            since,
+            result,
+        })
+    }
+
+    pub(crate) fn matches(&self, signal: &Arc<DrawableSignal>) -> bool {
+        Arc::ptr_eq(&self.signal, signal)
+    }
+
+    pub(crate) fn park(&self) -> bool {
+        self.signal.park()
+    }
+
+    pub(crate) fn finish(self, surface: &Arc<wgpu::Surface<'static>>) -> Result<UiOutput, String> {
+        let (texture, waiting) = self
+            .result
+            .try_recv()
+            .map_err(|_| "drawable acquisition failed")?;
+        if !Arc::ptr_eq(&self.source, surface) {
+            return Err("surface changed during drawable acquisition".into());
+        }
+        let (native, regular) = match texture {
+            UiTexture::Metal(frame) => (frame.map(Acquired::take), None),
+            UiTexture::Surface(frame) => (None, Some(frame)),
+        };
+        Ok(UiOutput {
+            native,
+            regular,
+            waiting,
+            elapsed: self.since.elapsed(),
+        })
+    }
+}
+
+pub(crate) struct UiOutput {
+    pub native: Option<Frame>,
+    pub regular: Option<wgpu::CurrentSurfaceTexture>,
+    pub waiting: u64,
+    pub elapsed: std::time::Duration,
+}
+
 pub(crate) struct Pending {
     signal: Arc<DrawableSignal>,
     source: std::sync::Arc<wgpu::Surface<'static>>,
@@ -196,17 +298,7 @@ impl Pending {
     ) -> Option<Self> {
         // Isolate blocking layer waits from application Tokio tasks. There
         // is at most one acquisition per actively redrawing game window.
-        static POOL: std::sync::OnceLock<Option<tokio::runtime::Runtime>> =
-            std::sync::OnceLock::new();
-        let runtime = POOL
-            .get_or_init(|| {
-                tokio::runtime::Builder::new_current_thread()
-                    .thread_name("xrack-drawable")
-                    .max_blocking_threads(2)
-                    .build()
-                    .ok()
-            })
-            .as_ref()?;
+        let runtime = acquisition_pool()?;
         let source = surface.clone();
         let device = device.clone();
         let (tx, result) = std::sync::mpsc::sync_channel(1);

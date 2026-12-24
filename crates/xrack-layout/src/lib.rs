@@ -1204,6 +1204,13 @@ impl LayoutNode {
             .map_or(rect, |chain| chain.clip_window_rect(rect))
     }
 
+    /// Window events and native drop offers use logical window coordinates.
+    /// Test the actual transformed rectangle, not its axis-aligned envelope.
+    pub(crate) fn bounds_contain_window_point(&self, point: Point) -> bool {
+        self.map_from_window(point)
+            .is_some_and(|p| self.bounds.contains(p))
+    }
+
     pub fn contains_clip_point(&self, point: Point) -> bool {
         self.map_from_window(point)
             .is_some_and(|local| self.clip.contains(local))
@@ -3010,8 +3017,9 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
             enabled,
             direction: self.layout_direction,
         };
-        let slot = if self.space.is_none()
-            && self.ancestor_shapes.is_none()
+        let plain = node.kind == ItemKind::Rectangle && !node.properties.has_transform();
+        let slot = if ((self.space.is_none() && self.ancestor_shapes.is_none())
+            || (plain && self.space.as_ref().is_none_or(|s| s.inverse.is_some())))
             && node.list_row_renderer().is_none()
         {
             self.row_layouts
@@ -3021,11 +3029,15 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
             None
         };
         if let Some(slot) = slot
-            && let Some(layout) = self
+            && let Some(mut layout) = self
                 .row_layouts
                 .as_deref_mut()
-                .and_then(|cache| cache.absolute_leaf(slot, node, inputs))
+                .and_then(|cache| cache.absolute_leaf(slot, node, inputs, plain))
         {
+            if plain {
+                layout.space = self.space.clone();
+                layout.ancestor_shapes = self.ancestor_shapes.clone();
+            }
             return layout;
         }
         let bounds = self.absolute_child(node, content);

@@ -18,8 +18,15 @@ impl<C: Component> Application<C> {
         signal: std::sync::Arc<metal_presentation::DrawableSignal>,
     ) {
         if let Some(state) = &self.state
-            && let Some(wait) = state.game_pacer.as_ref().and_then(|p| p.drawable.as_ref())
-            && wait.task.matches(&signal)
+            && (state
+                .ui_acquire
+                .as_ref()
+                .is_some_and(|job| job.matches(&signal))
+                || state
+                    .game_pacer
+                    .as_ref()
+                    .and_then(|p| p.drawable.as_ref())
+                    .is_some_and(|wait| wait.task.matches(&signal)))
         {
             state.window.request_redraw();
         }

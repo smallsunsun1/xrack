@@ -8234,6 +8234,35 @@ mod tests {
     }
 
     #[test]
+    fn changing_monitor_scale_only_reprojects_the_moved_window() {
+        let mut root = Node::new("Window", None);
+        root.children.push(button("main", "Save", 10.0));
+        let scene = Rc::new(root);
+        let frame = Rc::new(layout(&scene, Size::new(400., 260.), &mut Text));
+        let input = Interaction::default();
+        let mut moved = Projection::default();
+        let mut other = Projection::default();
+        let first = moved.update(&scene, &frame, &input, 1., None).unwrap();
+        let (id, _) = named(&first, "Save");
+        other.update(&scene, &frame, &input, 2., None).unwrap();
+        for scale in [1.25, 2., 1.5, 1.] {
+            let update = moved.update(&scene, &frame, &input, scale, None).unwrap();
+            let (now, button) = named(&update, "Save");
+            assert_eq!(id, now);
+            assert_eq!(
+                button.bounds(),
+                Some(accesskit::Rect::new(
+                    10. * scale,
+                    0.,
+                    110. * scale,
+                    32. * scale
+                ))
+            );
+            assert!(other.update(&scene, &frame, &input, 2., None).is_none());
+        }
+    }
+
+    #[test]
     fn projects_physical_bounds_and_focus_and_excludes_modal_background() {
         let viewport = Size::new(400.0, 260.0);
         let mut root = Node::new("Window", None);

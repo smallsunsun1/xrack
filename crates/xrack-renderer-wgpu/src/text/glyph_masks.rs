@@ -21,6 +21,7 @@ const MAX_FALLBACK_RUNS_PER_FRAME: usize = 32;
 pub(crate) struct GlyphMasks {
     texture: Option<MaskTexture>,
     pages: Vec<Page>,
+    scroll_lines: Vec<Option<ScrollLine>>,
     pending: usize,
     remaining: usize,
     pub(crate) defer_preparation: bool,
@@ -383,6 +384,7 @@ impl GlyphMasks {
             canvas.delete_image(texture.image);
         }
         self.pages.clear();
+        self.scroll_lines.clear();
         self.pending = 0;
     }
 
@@ -884,7 +886,28 @@ impl Page {
     }
 }
 
+// One bounded page for the visible labels and recently departed rows.
+// A weak label key never keeps the document or shaped runs alive.
+const SCROLL_LINES: usize = 256;
+
+struct ScrollLine {
+    source: std::rc::Weak<super::PreparedLabel>,
+    revision: std::rc::Rc<()>,
+    regions: u8,
+    dpi: f32,
+    x: f32,
+    baseline: f32,
+    snapped: f32,
+    clip: crate::Rect,
+    clipped: bool,
+    quads: Vec<Quad>,
+}
+
 pub(crate) struct MaskBatch<'a> {
+    scroll_lines: &'a mut Vec<Option<ScrollLine>>,
+    collect_columns: bool,
+    columns: Vec<(FontId, u16, f32, f32)>,
+    pub(crate) translated: u64,
     texture: &'a mut MaskTexture,
     used: u8,
     pages: &'a mut Vec<Page>,
@@ -943,6 +966,10 @@ impl GlyphMasks {
         allow_preparation: bool,
     ) -> Option<MaskBatch<'_>> {
         Some(MaskBatch {
+            collect_columns: self.scroll_lines.is_empty(),
+            scroll_lines: &mut self.scroll_lines,
+            columns: Vec::new(),
+            translated: 0,
             texture: self.texture.as_mut()?,
             used: 0,
             pages: &mut self.pages,
@@ -961,6 +988,178 @@ impl GlyphMasks {
 }
 
 impl MaskBatch<'_> {
+    /// Recover only the coverage quads. Paint, blend and clip state stay
+    /// with this frame. A different font or string has a different label.
+    pub(crate) fn scroll_line(
+        &mut self,
+        label: &std::rc::Rc<super::PreparedLabel>,
+        bounds: crate::Rect,
+        clip: crate::Rect,
+        append: impl FnOnce(&mut Self) -> bool,
+    ) -> bool {
+        use std::rc::Rc;
+        let Some((offset, _)) = label.only_line() else {
+            return false;
+        };
+        let ptr = Rc::as_ptr(label) as usize;
+        let slot = ((ptr >> 4) ^ (ptr >> 12)) % SCROLL_LINES;
+        let dpi = self.scale;
+        let scale = crate::cell_glyphs::measurement_scale(dpi);
+        // Repeat the shaper's operation order. A logical integer translation
+        // alone does not prove that the baseline rounds to the same pixel.
+        let snap = |baseline: f32| {
+            let y = ((bounds.y + offset.y) * scale + baseline) * (1. / scale) * dpi;
+            y.round()
+        };
+        if let Some(Some(old)) = self.scroll_lines.get(slot)
+            && std::ptr::eq(old.source.as_ptr(), Rc::as_ptr(label))
+            && Rc::ptr_eq(&self.texture.revision, &old.revision)
+            && old.dpi == dpi
+            && old.x == bounds.x
+            && old.clip.x == clip.x
+            && old.clip.width == clip.width
+            && old.clip.height == clip.height
+        {
+            let y = snap(old.baseline);
+            let dy = y - old.snapped;
+            if y.abs() < 1_000_000. && old.clip.y + dy == clip.y {
+                self.used |= old.regions;
+                self.clipped = old.clipped;
+                self.translated += 1;
+                let delta = dy * self.inverse;
+                self.quads.extend(old.quads.iter().map(|q| Quad {
+                    y0: q.y0 + delta,
+                    y1: q.y1 + delta,
+                    ..*q
+                }));
+                return true;
+            }
+        }
+        let start = self.quads.len();
+        let previous = std::mem::take(&mut self.used);
+        let ok = append(self);
+        let regions = self.used;
+        self.used |= previous;
+        if !ok {
+            return false;
+        }
+        // Combining marks and vertical advances can snap independently.
+        let glyphs = label.glyphs.borrow();
+        let Some((_, run)) = glyphs.as_ref() else {
+            return true;
+        };
+        // A cold batch may show several aligned columns whose suffixes
+        // grow as the view scrolls. Retain actual pen positions as hints,
+        // never glyph IDs inferred from their neighbors.
+        if self.columns.len() < 32
+            && self.allow_preparation
+            && self.collect_columns
+            && let Some(last) = run.glyphs.last()
+            && last.advance[0] > 0.
+            && last.offset == [0., 0.]
+        {
+            let end = run
+                .glyphs
+                .iter()
+                .fold((bounds.x + offset.x) * scale, |x, g| x + g.advance[0]);
+            let logical = |x: f32| x * (1. / scale) * dpi;
+            self.columns.push((
+                last.font,
+                last.id,
+                logical(end - last.advance[0]),
+                logical(end),
+            ));
+        }
+        if *self.pending > 0
+            || self.quads.len() == start
+            || self.quads.len() - start > 64
+            || run
+                .glyphs
+                .iter()
+                .any(|g| g.offset[1] != 0. || g.advance[1] != 0.)
+        {
+            return true;
+        }
+        let snapped = snap(run.baseline);
+        if snapped.abs() >= 1_000_000. {
+            return true;
+        }
+        if self.scroll_lines.is_empty() {
+            self.scroll_lines.resize_with(SCROLL_LINES, || None);
+        }
+        let mut quads = self.scroll_lines[slot]
+            .take()
+            .map(|old| old.quads)
+            .unwrap_or_default();
+        quads.clear();
+        quads.extend_from_slice(&self.quads[start..]);
+        self.scroll_lines[slot] = Some(ScrollLine {
+            source: Rc::downgrade(label),
+            revision: self.texture.revision.clone(),
+            regions,
+            dpi,
+            x: bounds.x,
+            baseline: run.baseline,
+            snapped,
+            clip,
+            clipped: self.clipped,
+            quads,
+        });
+        true
+    }
+
+    /// Use spare atlas work only when the same gap was observed on several
+    /// lines and a new column has already been requested in this batch.
+    pub(crate) fn prime_columns(&mut self, text: &TextSystem) {
+        if self.columns.len() < 4
+            || *self.pending == 0
+            || *self.remaining < 16
+            || self.size * self.scale > 40.
+            || self.texture.needs_reclaim
+            || !self.texture.regions[REGION_COUNT - 1].slots.is_empty()
+        {
+            return;
+        }
+        let mut budget = 20.min(self.remaining.saturating_sub(16));
+        for &(font, _, x, end) in &self.columns {
+            // Some pairs are kerned. Use nearby pen positions for admission
+            // only. The atlas key still uses the exact observed phase.
+            let near = |p: f32| (p - x).abs() <= (end - x) * 0.25;
+            let adjacent = self
+                .columns
+                .iter()
+                .filter(|&&(f, _, _, prev)| f == font && near(prev));
+            if adjacent.take(3).count() < 3 {
+                continue;
+            }
+            let Some(page) = self
+                .pages
+                .iter_mut()
+                .find(|p| p.font == font && p.size == self.size && p.scale == self.scale)
+            else {
+                continue;
+            };
+            for &(f, id, start, prev) in &self.columns {
+                if budget == 0 {
+                    return;
+                }
+                if f != font || !(near(prev) || near(start)) {
+                    continue;
+                }
+                let Some(index) = mask_slot(id, end, 0.) else {
+                    continue;
+                };
+                if page.tile(index).is_none()
+                    && page.schedule(text, self.texture, index, id, mask_phase(index))
+                {
+                    *self.remaining -= 1;
+                    *self.pending += 1;
+                    budget -= 1;
+                }
+            }
+        }
+    }
+
     fn outline_spans(
         &mut self,
         batch: &OutlineBatch<'_>,

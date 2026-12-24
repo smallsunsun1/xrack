@@ -148,6 +148,7 @@ struct Content {
 }
 
 struct Stamp {
+    ordinal: usize,
     node: Node,
     bounds: Rect,
     children: Vec<Stamp>,
@@ -160,6 +161,10 @@ pub(crate) enum Visit {
 }
 
 impl PaintTrees {
+    pub fn has_geometry(&self) -> bool {
+        self.bytes > 0
+    }
+
     pub fn begin_frame(&mut self, dpi: f32) {
         if self.dpi != dpi {
             self.roots.clear();
@@ -260,28 +265,39 @@ pub(super) fn paint_changed(old: &Node, next: &Node) -> bool {
 fn clean(old: &[Stamp], node: &Node, layout: &LayoutNode, scale: f32) -> bool {
     old.len() == node.children.len()
         && old.len() == layout.children.len()
-        && old
-            .iter()
-            .zip(&node.children)
-            .zip(&layout.children)
-            .all(|((stamp, child), placed)| {
-                !paint_changed(&stamp.node, child)
-                    && contained(placed, layout.bounds)
-                    && stamp.bounds == local_bounds(placed, layout.bounds)
-                    && integral(stamp.bounds, scale)
-                    && clean(&stamp.children, child, placed, scale)
-            })
+        && old.len() == layout.paint_entry_count()
+        && old.iter().zip(layout.paint_paths()).all(|(stamp, path)| {
+            if path.as_slice() != [stamp.ordinal] {
+                return false;
+            }
+            let child = &node.children[stamp.ordinal];
+            let placed = &layout.children[stamp.ordinal];
+            !paint_changed(&stamp.node, child)
+                && contained(placed, layout.bounds)
+                && stamp.bounds == local_bounds(placed, layout.bounds)
+                && integral(stamp.bounds, scale)
+                && clean(&stamp.children, child, placed, scale)
+        })
 }
 
 fn record(node: &Node, layout: &LayoutNode, scale: f32, left: &mut usize) -> Option<Vec<Stamp>> {
     *left = left.checked_sub(node.children.len())?;
-    if node.children.len() != layout.children.len() {
+    if node.children.len() != layout.children.len()
+        || node.children.len() != layout.paint_entry_count()
+    {
         return None;
     }
-    node.children
-        .iter()
-        .zip(&layout.children)
-        .map(|(child, placed)| {
+    // A reordered root can keep exactly the same children and bounds.
+    // Only retain direct child permutations. Projected paths need their
+    // own row identity and must use the live traversal.
+    layout
+        .paint_paths()
+        .map(|path| {
+            let &[ordinal] = path.as_slice() else {
+                return None;
+            };
+            let child = node.children.get(ordinal)?;
+            let placed = layout.children.get(ordinal)?;
             let bounds = local_bounds(placed, layout.bounds);
             if !eligible(child, placed)
                 || !contained(placed, layout.bounds)
@@ -290,6 +306,7 @@ fn record(node: &Node, layout: &LayoutNode, scale: f32, left: &mut usize) -> Opt
                 return None;
             }
             Some(Stamp {
+                ordinal,
                 node: child.clone(),
                 bounds,
                 children: record(child, placed, scale, left)?,

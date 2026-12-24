@@ -649,6 +649,10 @@ fn benchmark_nodes() -> TestResult {
         let mut total = Vec::new();
         let mut waits = Vec::new();
         let mut partial = 0;
+        let mut trace = Vec::with_capacity(146);
+        let profile = list && std::env::var_os("XRACK_SCROLL_PHASES").is_some();
+        let mut phases = Vec::new();
+        let trace_text = name == "text" && std::env::var_os("XRACK_SCROLL_TRACE").is_some();
         renderer.set_window_damage_forced(matches!(name, "sparse" | "clip"));
         renderer.set_rectangle_optimization_enabled(name != "unbatched");
         for step in 0..=145 {
@@ -662,8 +666,15 @@ fn benchmark_nodes() -> TestResult {
                     updates.push(start.elapsed().as_secs_f64() * 1000.);
                 }
                 // The Qt reference moves contentY without a hovering pointer.
-                fence =
-                    renderer.submit_with_layout(ui.scene(), ui.layout(), &target, 1., &input)?;
+                let mut draw =
+                    || renderer.submit_with_layout(ui.scene(), ui.layout(), &target, 1., &input);
+                fence = if profile {
+                    let (output, sample) = xrack_renderer_wgpu::measure_encoding(draw);
+                    phases.push(sample);
+                    output?
+                } else {
+                    draw()?
+                };
                 assert!(fence.is_some(), "scroll must submit a completed frame");
             } else {
                 if step != 0 {
@@ -701,12 +712,49 @@ fn benchmark_nodes() -> TestResult {
                 submission_index: fence,
                 timeout: Some(Duration::from_secs(10)),
             })?;
+            let elapsed = start.elapsed();
+            if trace_text {
+                let u = renderer.stream_uploads();
+                let d = renderer.display_batch_stats();
+                trace.push((
+                    step,
+                    recorded.as_nanos(),
+                    elapsed.as_nanos(),
+                    u.mapped_vertex_bytes + u.copied_vertex_bytes,
+                    u.scroll_page_bytes,
+                    u.scroll_glyphs,
+                    d.reused_mask_lines,
+                    d.scroll_mask_passes,
+                ));
+            }
             if step > 24 {
-                let elapsed = start.elapsed();
                 waits.push((elapsed - recorded).as_secs_f64() * 1000.);
                 total.push(elapsed.as_secs_f64() * 1000.);
                 submit.push(recorded.as_secs_f64() * 1000.);
             }
+        }
+        if profile && let Some(dir) = std::env::var_os("XRACK_SCROLL_PHASES") {
+            use std::fmt::Write;
+            let mut csv = format!("step,{}\n", xrack_renderer_wgpu::EncodingSample::COLUMNS);
+            for (i, sample) in phases.iter().enumerate() {
+                writeln!(&mut csv, "{i},{sample}")?;
+            }
+            std::fs::write(
+                std::path::PathBuf::from(dir).join(format!("{name}.csv")),
+                csv,
+            )?;
+        }
+        if trace_text && let Some(path) = std::env::var_os("XRACK_SCROLL_TRACE") {
+            use std::fmt::Write;
+            let mut csv =
+                String::from("step,submit_ns,total_ns,stream,page,glyphs,lines,mask_passes\n");
+            for (i, submit, total, stream, page, glyphs, lines, passes) in trace {
+                writeln!(
+                    &mut csv,
+                    "{i},{submit},{total},{stream},{page},{glyphs},{lines},{passes}"
+                )?;
+            }
+            std::fs::write(path, csv)?;
         }
         if list {
             assert!(ui.node("records").children.len() < 100);
@@ -727,7 +775,7 @@ fn benchmark_nodes() -> TestResult {
                 renderer.rectangle_palette_uploads()
             );
             println!(
-                "scroll={name} update_p50={} update_p95={} wait_p50={} wait_p95={} mapped_bytes={} copied_bytes={} compact_glyphs={} palette_uploads={}",
+                "scroll={name} update_p50={} update_p95={} wait_p50={} wait_p95={} mapped_bytes={} copied_bytes={} compact_glyphs={} palette_uploads={} page_bytes={} page_glyphs={} cached_lines={}",
                 update.0,
                 update.1,
                 wait.0,
@@ -735,7 +783,10 @@ fn benchmark_nodes() -> TestResult {
                 uploads.mapped_vertex_bytes,
                 uploads.copied_vertex_bytes,
                 uploads.compact_glyphs,
-                renderer.rectangle_palette_uploads()
+                renderer.rectangle_palette_uploads(),
+                uploads.scroll_page_bytes,
+                uploads.scroll_glyphs,
+                renderer.display_batch_stats().reused_mask_lines
             );
         }
         if matches!(name, "full" | "clip-full") {
@@ -882,6 +933,7 @@ fn benchmark_offscreen_scroll() -> TestResult {
                     .ok_or("missing warmup")?;
             }
             let mut retired = 0;
+            let pipeline_start = xrack_renderer_wgpu::PipelineActivity::current();
             let mut waits = Duration::ZERO;
             let mut final_texture = None;
             let mut latencies = Vec::new();
@@ -913,6 +965,11 @@ fn benchmark_offscreen_scroll() -> TestResult {
             }
             let elapsed = start.elapsed();
             assert_eq!(retired, 121);
+            let counts = xrack_renderer_wgpu::PipelineActivity::current().since(pipeline_start);
+            println!(
+                "bindings labels={labels} depth={depth} reused={} built={}",
+                counts.ui_group_hits, counts.ui_group_builds
+            );
             let pixels =
                 gpu_readback::read_texture(&renderer, &final_texture.ok_or("missing output")?)?;
             if let Some(prior) = &expected {
@@ -1025,6 +1082,7 @@ fn subtree_geometry_updates_one_matrix_and_keeps_fresh_materials() -> TestResult
                         "worker {worker} step {i} {stats:?}"
                     );
                     assert_eq!(stats.replayed_fills - before.replayed_fills, 41);
+                    assert_eq!(stats.compact_fills - before.compact_fills, 41);
                 } else {
                     assert_eq!(stats.replayed_roots, before.replayed_roots);
                 }
@@ -1141,6 +1199,9 @@ fn benchmark_subtree() -> TestResult {
         let mut times = Vec::new();
         let mut submissions = Vec::new();
         let mut old = renderer.subtree_geometry_stats();
+        let mut preparation = Vec::new();
+        let mut encoding = Vec::new();
+        let mut waiting = Vec::new();
         let mut bytes = 0;
         for step in 0..=145 {
             let start = Instant::now();
@@ -1156,21 +1217,33 @@ fn benchmark_subtree() -> TestResult {
                 (if step % 2 == 1 { 0.5_f64 } else { 1. }).into(),
             );
             let layout = renderer.layout_with_input(&scene, Size::new(512., 288.), &input);
+            let prepared = start.elapsed();
             let fence = renderer.submit_with_layout(&scene, &layout, &target, 1., &input)?;
-            let submit = start.elapsed().as_secs_f64() * 1000.;
+            let submitted = start.elapsed();
+            let submit = submitted.as_secs_f64() * 1000.;
             renderer.device.poll(wgpu::PollType::Wait {
                 submission_index: fence,
                 timeout: Some(Duration::from_secs(10)),
             })?;
+            let elapsed = start.elapsed();
             if step == 24 {
                 old = renderer.subtree_geometry_stats();
                 let uploads = renderer.stream_uploads();
                 bytes = uploads.mapped_vertex_bytes + uploads.copied_vertex_bytes;
             } else if step > 24 {
-                times.push(start.elapsed().as_secs_f64() * 1000.);
+                times.push(elapsed.as_secs_f64() * 1000.);
                 submissions.push(submit);
+                preparation.push(prepared.as_secs_f64() * 1000.);
+                encoding.push((submitted - prepared).as_secs_f64() * 1000.);
+                waiting.push((elapsed - submitted).as_secs_f64() * 1000.);
             }
         }
+        println!(
+            "stages={enabled} prepare={:?} record_submit={:?} wait={:?}",
+            percentiles(preparation),
+            percentiles(encoding),
+            percentiles(waiting)
+        );
         let pixels = gpu_readback::read_texture(&renderer, &target)?;
         if let Some(previous) = &baseline {
             assert!(previous == &pixels, "cached frame changed");
@@ -1186,7 +1259,7 @@ fn benchmark_subtree() -> TestResult {
         let uploads = renderer.stream_uploads();
         let stats = renderer.subtree_geometry_stats();
         println!(
-            "subtree={enabled} submit={:?} total={:?} stream={} mesh={} matrices={} reused={} streamed={} replayed={}",
+            "subtree={enabled} submit={:?} total={:?} stream={} mesh={} matrices={} reused={} streamed={} replayed={} compact_fills={}",
             percentiles(submissions),
             percentiles(times),
             uploads.mapped_vertex_bytes + uploads.copied_vertex_bytes - bytes,
@@ -1194,7 +1267,8 @@ fn benchmark_subtree() -> TestResult {
             stats.transform_bytes - old.transform_bytes,
             stats.reused_draws - old.reused_draws,
             stats.streamed_draws - old.streamed_draws,
-            stats.replayed_roots - old.replayed_roots
+            stats.replayed_roots - old.replayed_roots,
+            stats.compact_fills - old.compact_fills
         );
     }
     Ok(())
@@ -2335,5 +2409,406 @@ fn compiled_render_graph_tracks_actual_edits_and_preserves_control_pixels() -> T
     let got = renderer.snapshot(&edited, 512, 288, 1., &input)?;
     assert!(got.rgba == expected.rgba);
     assert_eq!(renderer.render_graph_stats().slots, 0);
+    Ok(())
+}
+
+#[test]
+fn retained_overlap_respects_reordered_paint_plan_without_node_edits() -> TestResult {
+    let gpu = device()?;
+    let mut source = window_damage_ui::RetainedFillsProbe::new();
+    source.set_angle(90.);
+    let mut scene = source.render();
+    let input = Interaction::default();
+    let mut cached = Renderer::with_device(gpu.clone())?;
+    let mut fresh = Renderer::with_device(gpu)?;
+    fresh.set_subtree_geometry_enabled(false);
+    let original = cached.snapshot(&scene, 512, 288, 1., &input)?;
+    for step in 0..12 {
+        let reverse = (2..8).contains(&step);
+        if reverse {
+            scene.children[0].set_static_paint_order(&[2, 1, 0]);
+        } else {
+            scene.children[0].set_natural_paint_order();
+        }
+        let expected = fresh.snapshot(&scene, 512, 288, 1., &input)?;
+        let before = cached.subtree_geometry_stats().replayed_roots;
+        let actual = cached.snapshot(&scene, 512, 288, 1., &input)?;
+        assert_eq!(original.rgba != expected.rgba, reverse, "control at {step}");
+        assert!(actual.rgba == expected.rgba, "stale paint order at {step}");
+        if matches!(step, 1 | 7) {
+            assert!(cached.subtree_geometry_stats().replayed_roots > before);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "Manual Metal soak with order, generation, clip and DPI invalidation"]
+fn soak_retained_subtree_invalidation() -> TestResult {
+    let frames = std::env::var("XRACK_SOAK_FRAMES")
+        .ok()
+        .map(|s| s.parse::<usize>())
+        .transpose()?
+        .unwrap_or(60_000);
+    assert!(frames >= 1000);
+    let gpu = device()?;
+    let mut cached = Renderer::with_device(gpu.clone())?;
+    let mut fresh = Renderer::with_device(gpu)?;
+    fresh.set_subtree_geometry_enabled(false);
+    let mut control = window_damage_ui::RetainedFillsProbe::new();
+    let input = Interaction::default();
+    let target = frame_target(&cached);
+    let mut peak = 0;
+    let mut checks = 0;
+    let mut replays = 0;
+    let start = Instant::now();
+    for step in 0..frames {
+        let phase = step % 251;
+        let before = cached.subtree_geometry_stats().replayed_roots;
+        if phase == 0 {
+            cached.set_scene_observation((step / 251) as u64, false);
+        }
+        if phase == 160 {
+            cached.trim_render_caches();
+        }
+        control.set_angle(if phase == 76 { 37. } else { 90. });
+        control.set_shift(Length((step % 24) as f64));
+        control.set_changed(phase >= 94);
+        let mut scene = control.render();
+        if (36..122).contains(&phase) {
+            scene.children[0].set_static_paint_order(&[2, 1, 0]);
+        }
+        if (144..147).contains(&phase) {
+            scene.children[0].set_property("clip", true.into());
+        }
+        let scale = if phase >= 200 { 1.25 } else { 1. };
+        let size = Size::new(512. / scale, 288. / scale);
+        let layout = cached.layout_with_input(&scene, size, &input);
+        let fence = cached.submit_with_layout(&scene, &layout, &target, scale, &input)?;
+        cached.device.poll(wgpu::PollType::Wait {
+            submission_index: fence,
+            timeout: Some(Duration::from_secs(10)),
+        })?;
+        let stats = cached.subtree_geometry_stats();
+        // A DPI change can replace the canvas and start a new counter.
+        replays += stats.replayed_roots.saturating_sub(before);
+        peak = peak.max(stats.resident_bytes);
+        assert!(peak <= 8 * 1024 * 1024);
+        if matches!(
+            phase,
+            0 | 1 | 36 | 42 | 76 | 77 | 94 | 122 | 144 | 147 | 160 | 200 | 250
+        ) || step + 1 == frames
+        {
+            let pixels = gpu_readback::read_texture(&cached, &target)?;
+            let expected = fresh.snapshot(&scene, 512, 288, scale, &input)?;
+            assert!(
+                pixels == expected.rgba,
+                "mismatch at frame {step} ({phase})"
+            );
+            checks += 1;
+        }
+    }
+    assert!(
+        replays > frames as u64 / 2,
+        "replayed {replays} of {frames} frames"
+    );
+    println!(
+        "soak frames={frames} checks={checks} replays={replays} peak_mesh_bytes={peak} elapsed={:?}",
+        start.elapsed()
+    );
+    Ok(())
+}
+
+#[test]
+fn scrolling_glyph_pages_preserve_order_and_reset_after_edits() -> TestResult {
+    let gpu = device()?;
+    let input = Interaction::default();
+    for worker in [false, true] {
+        let mut cached = Renderer::with_device(gpu.clone())?;
+        cached.set_render_thread(worker)?;
+        let mut fresh = Renderer::with_device(gpu.clone())?;
+        fresh.set_render_thread(false)?;
+        fresh.set_display_batching_enabled(false);
+        let mut component = window_damage_ui::PaintListBench::new();
+        component.set_labels(true);
+        let mut ui = UiDriver::headless(component, Size::new(512., 288.));
+        let mut reverse_hits = 0;
+        for step in 0..48 {
+            let delta = match step {
+                0 => 0.,
+                14..=21 => -24.,
+                22 => 7.,
+                23 => 17.,
+                24 => 24. * 80.,
+                25..=28 => -24.,
+                29..=31 => 0.,
+                _ => 24.,
+            };
+            if delta != 0. {
+                assert!(ui.scroll("records", Point { x: 0., y: delta }));
+            }
+            if step == 32 {
+                assert!(cached.display_batch_stats().reused_mask_lines > 0);
+                if cached.device.adapter_info().backend == wgpu::Backend::Metal
+                    && cached
+                        .device
+                        .features()
+                        .contains(wgpu::Features::MAPPABLE_PRIMARY_BUFFERS)
+                    && std::env::var_os("XRACK_DIRECT_STREAMS").is_none_or(|s| s != "0")
+                {
+                    let uploads = cached.stream_uploads();
+                    assert!(uploads.scroll_page_bytes > 0);
+                    // Each compact glyph has two 16-byte vertices. Reuse must
+                    // amortize even the complete cost of creating the pages.
+                    assert!(uploads.scroll_glyphs * 32 > uploads.scroll_page_bytes);
+                    assert!(reverse_hits > 0);
+                }
+                cached.trim_render_caches();
+                assert_eq!(cached.retained_text_vertices(), (0, 0));
+            }
+            let mut scene = ui.scene().clone();
+            if step == 29 || step == 30 {
+                let rows = &mut scene.children[0].children;
+                rows[2].children[0].children[0]
+                    .set_property("text", "History 42".to_owned().into());
+                rows[7].children[0].children[0].set_property("color", Color(0xffaa55ff).into());
+            }
+            let scale = if step >= 38 { 2 } else { 1 };
+            let before = cached.stream_uploads().scroll_glyphs;
+            let draw = |renderer: &mut Renderer| {
+                renderer.snapshot_prepared(
+                    &scene,
+                    ui.layout().clone(),
+                    512 * scale,
+                    288 * scale,
+                    scale as f32,
+                    &input,
+                )
+            };
+            let actual = draw(&mut cached)?;
+            let expected = draw(&mut fresh)?;
+            assert!(
+                actual.rgba == expected.rgba,
+                "worker={worker} step={step} first differing byte {:?}",
+                actual
+                    .rgba
+                    .iter()
+                    .zip(&expected.rgba)
+                    .position(|(a, b)| a != b)
+            );
+            if delta < 0. {
+                reverse_hits += cached.stream_uploads().scroll_glyphs - before;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn full_view_clear_matches_paint_for_exposed_rows_and_partial_surfaces() -> TestResult {
+    let device = device()?;
+    let input = Interaction::default();
+    let mut optimized = Renderer::with_device(device.clone())?;
+    let mut reference = Renderer::with_device(device)?;
+    reference.set_display_batching_enabled(false);
+    for kind in [ItemKind::ListView, ItemKind::GridView] {
+        for (width, alpha, radius, behind) in [
+            (96., 255, 0., false),
+            (96., 127, 0., false),
+            (68., 255, 0., false),
+            (96., 255, 12., false),
+            (96., 127, 0., true),
+        ] {
+            let mut window = Node::new(ItemKind::Window, None);
+            window.set_property("background", Color(0x552244ff).into());
+            if behind {
+                let mut back = Node::new(ItemKind::Rectangle, None);
+                place(&mut back, 0., 0., 40., 48.);
+                back.set_property("background", Color(0x55dd33ff).into());
+                window.children.push(back);
+            }
+            // The empty area exposes any wrong clear color. Fully opaque
+            // delegates alone would hide this error in a scrolling test.
+            let mut view = Node::new(kind, None);
+            place(&mut view, 0., 0., width, 48.);
+            view.set_property("background", Color(0x2266cc00 | alpha).into());
+            view.set_property("border-radius", Length(radius).into());
+            window.children.push(view);
+            for dpi in [1, 2] {
+                let render =
+                    |r: &mut Renderer| r.snapshot(&window, 96 * dpi, 48 * dpi, dpi as f32, &input);
+                let actual = render(&mut optimized)?;
+                let expected = render(&mut reference)?;
+                assert!(
+                    actual.rgba == expected.rgba,
+                    "kind={kind:?} width={width} alpha={alpha} radius={radius} behind={behind} dpi={dpi}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn retained_list_paint_follows_palette_and_clip_changes() -> TestResult {
+    let gpu = device()?;
+    let input = Interaction::default();
+    let mut reference = Renderer::with_device(gpu.clone())?;
+    reference.set_display_batching_enabled(false);
+    for worker in [false, true] {
+        let mut renderer = Renderer::with_device(gpu.clone())?;
+        renderer.set_render_thread(worker)?;
+        let mut ui = UiDriver::headless(
+            window_damage_ui::PaintListBench::new(),
+            Size::new(512., 288.),
+        );
+        for i in 0..20 {
+            let dy = match i {
+                10 => 9.,
+                11 => 15.,
+                12..=14 => -24.,
+                _ => 24.,
+            };
+            assert!(ui.scroll("records", Point { x: 0., y: dy }));
+            let mut scene = ui.scene().clone();
+            if (7..=9).contains(&i) {
+                scene.children[0].children[2].children[0]
+                    .set_property("background", Color(0x283344ff).into());
+            }
+            if i == 15 {
+                renderer.trim_render_caches();
+            }
+            let render = |r: &mut Renderer| {
+                r.snapshot_prepared(&scene, ui.layout().clone(), 512, 288, 1., &input)
+            };
+            let actual = render(&mut renderer)?;
+            let expected = render(&mut reference)?;
+            assert!(actual.rgba == expected.rgba, "worker={worker} frame={i}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn scroll_bindings_survive_rotating_uniform_buffers() -> TestResult {
+    use xrack_renderer_wgpu::{OffscreenQueue, PipelineActivity};
+    let mut renderer = Renderer::with_device(device()?)?;
+    renderer.set_render_thread(false)?;
+    let input = Interaction::default();
+    let mut component = window_damage_ui::PaintListBench::new();
+    component.set_labels(true);
+    let mut ui = UiDriver::headless(component, Size::new(512., 288.));
+    let mut queue = OffscreenQueue::new(&renderer, [512, 288], 3)?;
+    let before = PipelineActivity::current();
+    let mut retired = 0;
+    for step in 0..48 {
+        assert!(ui.scroll("records", Point { x: 0., y: 24. }));
+        queue.submit_with_layout(&mut renderer, ui.scene(), ui.layout(), 1., &input, step)?;
+        while queue.is_full() || (step == 47 && !queue.is_empty()) {
+            let tag = queue.retire(Duration::from_secs(5), |tag, _| tag)?;
+            assert_eq!(tag, Some(retired));
+            retired += 1;
+        }
+    }
+    assert_eq!(retired, 48);
+    let counts = PipelineActivity::current().since(before);
+    if renderer.device.adapter_info().backend == wgpu::Backend::Metal
+        && renderer
+            .device
+            .features()
+            .contains(wgpu::Features::MAPPABLE_PRIMARY_BUFFERS)
+        && std::env::var_os("XRACK_DIRECT_STREAMS").is_none_or(|v| v != "0")
+        && std::env::var_os("XRACK_UI_BIND_CACHE").is_none_or(|v| v != "0")
+    {
+        // Allow cold atlas and staging allocations without pinning their
+        // exact count to one driver or a specific buffer rotation order.
+        assert!(counts.ui_group_hits > counts.ui_group_builds, "{counts:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn offscreen_submission_preserves_initialization_discard_and_empty_fences() -> TestResult {
+    let renderer = Renderer::with_device(device()?)?;
+    let device = &renderer.device;
+    let queue = &renderer.queue;
+    let target = frame_target(&renderer);
+    let view = target.create_view(&Default::default());
+    let encoder = || device.create_command_encoder(&Default::default());
+    let wait = |index| {
+        device.poll(wgpu::PollType::Wait {
+            submission_index: Some(index),
+            timeout: Some(Duration::from_secs(5)),
+        })
+    };
+    let pass = |commands: &mut wgpu::CommandEncoder, load, store| {
+        drop(commands.begin_render_pass(&wgpu::RenderPassDescriptor {
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations { load, store },
+            })],
+            ..Default::default()
+        }));
+    };
+    // A real clear followed by a load must survive, even if both passes
+    // otherwise have no draws. Discarding the first pass requires a fixup.
+    for store in [wgpu::StoreOp::Store, wgpu::StoreOp::Discard] {
+        let mut commands = encoder();
+        pass(
+            &mut commands,
+            wgpu::LoadOp::Clear(wgpu::Color::WHITE),
+            store,
+        );
+        pass(&mut commands, wgpu::LoadOp::Load, wgpu::StoreOp::Store);
+        let frame = queue.submit([commands.finish()]);
+        let empty = queue.submit([encoder().finish()]);
+        wait(frame)?;
+        wait(empty)?;
+        let expected = if store == wgpu::StoreOp::Store {
+            255
+        } else {
+            0
+        };
+        let rgba = gpu_readback::read_texture(&renderer, &target)?;
+        assert!(rgba.iter().all(|&byte| byte == expected), "{store:?}");
+    }
+
+    // A partially initialized source must still be zeroed outside its
+    // written region. Submit a second reader before waiting for the first.
+    let make = |usage| {
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: 256,
+            usage: wgpu::BufferUsages::COPY_DST | usage,
+            mapped_at_creation: false,
+        })
+    };
+    let source = make(wgpu::BufferUsages::COPY_SRC);
+    queue.write_buffer(&source, 64, &[19; 32]);
+    let outputs = [
+        make(wgpu::BufferUsages::MAP_READ),
+        make(wgpu::BufferUsages::MAP_READ),
+    ];
+    let submissions = outputs.each_ref().map(|output| {
+        let mut commands = encoder();
+        commands.copy_buffer_to_buffer(&source, 0, output, 0, 256);
+        queue.submit([commands.finish()])
+    });
+    for (output, submission) in outputs.iter().zip(submissions) {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        output
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |result| {
+                let _ = sender.send(result);
+            });
+        wait(submission)?;
+        receiver.recv_timeout(Duration::from_secs(5))??;
+        let mut expected = [0; 256];
+        expected[64..96].fill(19);
+        assert_eq!(&*output.slice(..).get_mapped_range()?, &expected);
+        output.unmap();
+    }
     Ok(())
 }

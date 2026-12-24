@@ -6445,6 +6445,7 @@ dependencies = [
  "lru",
  "rgb",
  "rustybuzz",
+ "self_cell",
  "slotmap",
  "swash",
  "ttf-parser",

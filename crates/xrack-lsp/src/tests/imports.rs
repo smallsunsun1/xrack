@@ -500,3 +500,69 @@ fn import_paths_expose_document_links_and_definition_targets() {
     );
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn inherited_cargo_providers_resolve_only_direct_interfaces_including_unsaved_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let app = root.join("members/app");
+    std::fs::create_dir_all(app.join("src")).unwrap();
+    std::fs::create_dir_all(root.join("kit/ui")).unwrap();
+    std::fs::write(
+        root.join("Cargo.toml"),
+        r#"
+[workspace]
+members = ["members/app"]
+[workspace.dependencies]
+editor_kit = { package = "source-editor", path = "kit" }
+unrelated = { path = "kit" }
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        app.join("Cargo.toml"),
+        "[dependencies]\neditor_kit.workspace = true\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("kit/ui/unrelated.xr"),
+        "export component Hidden inherits Rectangle {}",
+    )
+    .unwrap();
+    let uri = workspace_file_uri(&app.join("src/main.xr"));
+    let target = workspace_file_uri(&root.join("kit/ui/source-editor.xr"));
+    let api = r#"export component SourceEditor inherits CustomItem {
+        implementation: "test.source";
+        in property <string> syntax;
+        signal selection-changed(index: int);
+    }"#;
+    let workspace = completion::Workspace::new(&uri, [(target.as_str(), api)].into_iter()).unwrap();
+    let header = r#"import { SourceEditor as Code } from "source-editor.xr";"#;
+    for (source, name) in [
+        (
+            r#"import { Code } from "source-|";"#.to_owned(),
+            "source-editor.xr",
+        ),
+        (
+            format!("{header} component App inherits Window {{ Code {{ syn| }} }}"),
+            "syntax",
+        ),
+        (
+            format!("{header} component App inherits Window {{ Code {{ selection-| }} }}"),
+            "selection-changed",
+        ),
+    ] {
+        let items = complete_in(&source, Some(&workspace));
+        assert!(
+            items.iter().any(|item| item["label"] == name),
+            "{source} {items:?}"
+        );
+    }
+    let items = complete_in(r#"import { Hidden } from "unr|";"#, Some(&workspace));
+    assert!(!items.iter().any(|item| item["label"] == "unrelated.xr"));
+    let offset = header.find("source-editor.xr").unwrap();
+    assert_eq!(
+        completion::import_definition(header, (0, offset + 1), &workspace).unwrap()["uri"],
+        target
+    );
+}

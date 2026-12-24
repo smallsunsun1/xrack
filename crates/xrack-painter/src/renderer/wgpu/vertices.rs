@@ -10,6 +10,7 @@ const HISTORY: usize = 3;
 pub(super) struct Cache {
     entries: Vec<Entry>,
     page: ScrollPage,
+    compact: CompactPage,
     hits: u64,
     saved: u64,
     // Admission hints only. Never reuse a buffer without comparing all bytes.
@@ -20,6 +21,17 @@ struct Entry {
     bytes: Vec<u8>,
     buffer: Option<wgpu::Buffer>,
     last: u64,
+}
+
+// DeviceExt uses a separate staging allocation for unmappable buffers.
+// When the renderer negotiated direct vertex streams, initialize the page
+// in shared memory and never map or modify it after publication.
+pub(super) fn page_usage(direct: bool) -> wgpu::BufferUsages {
+    if direct {
+        wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::MAP_WRITE
+    } else {
+        wgpu::BufferUsages::VERTEX
+    }
 }
 
 impl Cache {
@@ -33,6 +45,7 @@ impl Cache {
         commands: &[Command],
         bytes: &[u8],
         frame: u64,
+        direct: bool,
     ) -> Option<wgpu::Buffer> {
         self.entries.retain(|e| frame.wrapping_sub(e.last) <= 30);
         if !(512..=LIMIT).contains(&bytes.len()) {
@@ -65,7 +78,7 @@ impl Cache {
             let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("XRack immutable text vertices"),
                 contents: bytes,
-                usage: wgpu::BufferUsages::VERTEX,
+                usage: page_usage(direct),
             });
             e.buffer = Some(buffer.clone());
             return Some(buffer);
@@ -103,6 +116,7 @@ struct ScrollPage {
 }
 
 pub(super) struct ScrollDraws {
+    pub compact: Option<CompactDraw>,
     pub prefix: usize,
     pub draws: Vec<(usize, wgpu::Buffer, u32)>,
 }
@@ -143,7 +157,19 @@ impl Cache {
         device: &wgpu::Device,
         commands: &[Command],
         verts: &[Vertex],
+        direct: bool,
     ) -> Option<ScrollDraws> {
+        if let Some(draw) = self.compact.prepare(device, commands, verts, direct) {
+            if draw.uploaded == 0 {
+                self.hits += 1;
+                self.saved += draw.resident.len() as u64 * 32;
+            }
+            return Some(ScrollDraws {
+                prefix: draw.skipped.start,
+                draws: Vec::new(),
+                compact: Some(draw),
+            });
+        }
         // Atlas preparation may interleave upload and target commands
         // between lines. The worker packs the actual quad vertices at the
         // end of the arena. Preserve the original command indices and order.
@@ -219,7 +245,7 @@ impl Cache {
             } else {
                 let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                     label: Some("XRack retained glyph run"),
-                    usage: wgpu::BufferUsages::VERTEX,
+                    usage: page_usage(direct),
                     contents: rgb::bytemuck::cast_slice(run),
                 });
                 if page
@@ -232,6 +258,138 @@ impl Cache {
                 draws.push((index, buffer, 0));
             }
         }
-        Some(ScrollDraws { prefix, draws })
+        Some(ScrollDraws {
+            prefix,
+            draws,
+            compact: None,
+        })
+    }
+}
+
+// A page is immutable for the lifetime of every recorded packet. A scroll
+// takes a slice from one edge and streams the opposite, newly visible edge.
+// Rebase after losing half the viewport to bound both bandwidth and draws.
+#[derive(Debug, Default)]
+struct CompactPage {
+    vertices: Vec<Vertex>,
+    buffer: Option<wgpu::Buffer>,
+}
+
+pub(super) struct CompactDraw {
+    pub command: usize,
+    pub buffer: wgpu::Buffer,
+    pub resident: std::ops::Range<u32>,
+    pub first_vertex: u32,
+    pub leading: bool,
+    pub stream: std::ops::Range<u32>,
+    pub skipped: std::ops::Range<usize>,
+    pub uploaded: u64,
+}
+
+fn overlap(old: &[Vertex], new: &[Vertex]) -> Option<(usize, usize, usize, u32)> {
+    // Try the longest overlap first. Limit speculative matches for long
+    // runs of repeated symbols. Exact UV and XY verification is mandatory.
+    let minimum = (new.len() / 4).max(64);
+    let mut attempts = 8;
+    for len in (minimum..=old.len().min(new.len())).rev().step_by(2) {
+        for (a, b) in [(old.len() - len, 0), (0, new.len() - len)] {
+            let p = &old[a];
+            let q = &new[b];
+            if p.x != q.x || p.y == q.y || p.u != q.u || p.v != q.v {
+                continue;
+            }
+            if let Some(dy) = translation(&old[a..a + len], &new[b..b + len]) {
+                return Some((a, b, len, dy));
+            }
+            attempts -= 1;
+            if attempts == 0 {
+                return None;
+            }
+        }
+    }
+    None
+}
+
+impl CompactPage {
+    fn prepare(
+        &mut self,
+        device: &wgpu::Device,
+        commands: &[Command],
+        verts: &[Vertex],
+        direct: bool,
+    ) -> Option<CompactDraw> {
+        if verts.len() < 128 {
+            return None;
+        }
+        let (command, cmd) = commands
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|(_, c)| c.triangles_verts.is_some())?;
+        let (start, len) = cmd.triangles_verts?;
+        if !(128..=PAGE_VERTICES / 4).contains(&len)
+            || !len.is_multiple_of(2)
+            || !start.is_multiple_of(2)
+            || start + len != verts.len()
+            || start > PAGE_VERTICES / 4
+            || !matches!(&cmd.cmd_type,CommandType::Triangles{params} if params.glyph_instances)
+            || cmd.glyph_texture.image_id().is_none()
+        {
+            return None;
+        }
+        // Every non-retained command must still address the original prefix.
+        if commands.iter().enumerate().any(|(i, c)| {
+            let outside = |(a, n): (usize, usize)| a + n > start;
+            (i != command && c.triangles_verts.is_some_and(outside))
+                || c.drawables.iter().any(|d| {
+                    d.fill_verts.is_some_and(outside) || d.stroke_verts.is_some_and(outside)
+                })
+        }) {
+            return None;
+        }
+        let run = &verts[start..];
+        let same = self.vertices == run;
+        if same && self.buffer.is_none() {
+            return None;
+        }
+        let matched = if same {
+            Some((0, 0, run.len(), 0))
+        } else {
+            overlap(&self.vertices, run)
+        };
+        let Some(mut slice) = matched else {
+            self.vertices.clear();
+            self.vertices.extend_from_slice(run);
+            self.buffer = None;
+            return None;
+        };
+        // Once movement is proven, promote the current window directly
+        // instead of uploading both an old page and a redundant live edge.
+        if self.buffer.is_none() || slice.2 < run.len() / 2 {
+            self.vertices.clear();
+            self.vertices.extend_from_slice(run);
+            self.buffer = None;
+            slice = (0, 0, run.len(), 0);
+        }
+        let (a, b, n, dy) = slice;
+        let mut uploaded = 0;
+        let buffer = self.buffer.get_or_insert_with(|| {
+            uploaded = std::mem::size_of_val(self.vertices.as_slice()) as u64;
+            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("XRack scrolling glyph viewport"),
+                usage: page_usage(direct),
+                contents: rgb::bytemuck::cast_slice(&self.vertices),
+            })
+        });
+        Some(CompactDraw {
+            command,
+            buffer: buffer.clone(),
+            resident: (a / 2) as u32..((a + n) / 2) as u32,
+            first_vertex: dy << 2,
+            leading: b != 0,
+            stream: (start / 2) as u32..((verts.len() - n) / 2) as u32,
+            skipped: start + b..start + b + n,
+            uploaded,
+        })
     }
 }

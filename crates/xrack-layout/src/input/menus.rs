@@ -169,11 +169,7 @@ impl Interaction {
     }
 
     pub(super) fn shortcuts_blocked(&self) -> bool {
-        self.choice_open()
-            || self
-                .editor
-                .as_ref()
-                .is_some_and(|edit| !edit.preedit.is_empty())
+        self.choice_open() || self.text_composition_active()
     }
 
     pub(super) fn shortcut_scope<'a>(&'a self, layout: &'a LayoutNode) -> &'a [usize] {
@@ -534,14 +530,17 @@ impl Interaction {
     }
 
     fn menu_is_current(&self, menu: &MenuPopup, scene: &Node, layout: &LayoutNode) -> bool {
+        if !menu
+            .trigger
+            .path
+            .starts_with(self.active_dialog(layout).unwrap_or_default())
+        {
+            return false;
+        }
         let Some(text) = &menu.text else {
             return true;
         };
         self.focused.as_ref() == Some(&menu.trigger)
-            && menu
-                .trigger
-                .path
-                .starts_with(self.active_dialog(layout).unwrap_or_default())
             && self
                 .context_editor(scene, layout, &menu.trigger)
                 .is_some_and(|node| {

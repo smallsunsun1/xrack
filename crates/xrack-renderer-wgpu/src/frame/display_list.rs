@@ -2242,13 +2242,14 @@ impl Renderer {
 impl Renderer {
     // On a device-pixel viewport a resident mask can be cropped while
     // projecting its glyph. Avoid the intermediate per-band position lists
-    // and second atlas walk. Stop at the first miss without consuming it.
+    // and second atlas walk. Shared rows may schedule missing masks together.
+    // Leave the first unsupported label for the general painter.
     fn draw_resident_labels<'a>(
         &mut self,
         first: &Primitive<'a>,
         rest: &mut std::iter::Peekable<impl Iterator<Item = Primitive<'a>>>,
         transform: CanvasTransform,
-    ) -> bool {
+    ) -> Result<bool, String> {
         let Primitive::Label {
             node,
             bounds,
@@ -2260,11 +2261,11 @@ impl Renderer {
             ..
         } = first
         else {
-            return false;
+            return Ok(false);
         };
         let dpi = *scale;
         if !matches!(dpi, 1.0 | 2.0 | 4.0) || !crate::has_device_scale(transform, dpi) {
-            return false;
+            return Ok(false);
         }
         let text = &self.text;
         let recording = self.mixed_trees.record_ends.is_some();
@@ -2274,14 +2275,17 @@ impl Renderer {
         } else if let Some(label) = text.cached_prepared_label(node, size, *direction) {
             label
         } else {
-            return false;
+            return Ok(false);
         };
         let paint = label.paint(color(*tint));
         if paint.font_size() * dpi > 90. || !paint.text_decoration().is_none() {
-            return false;
+            return Ok(false);
         }
-        let Some(mut masks) = self.glyph_masks.clipped_batch(&paint, dpi, false) else {
-            return false;
+        let scroll = !recording
+            && node.has_shared_storage()
+            && self.glyph_masks.can_prepare_during_paint(true);
+        let Some(mut masks) = self.glyph_masks.clipped_batch(&paint, dpi, scroll) else {
+            return Ok(false);
         };
         let mut regions = PaintRegions::default();
         let mut cropped = 0;
@@ -2317,7 +2321,15 @@ impl Renderer {
             }
             let start = masks.quads.len();
             let r = clip.pixels;
-            if !append_label_mask(&mut masks, text, &run, *bounds, r, dpi) {
+            let prepare = |batch: &mut crate::glyph_masks::MaskBatch<'_>| {
+                append_label_mask(batch, text, &run, *bounds, r, dpi)
+            };
+            let ready = if !recording && node.has_shared_storage() {
+                masks.scroll_line(&run, *bounds, r, prepare)
+            } else {
+                prepare(&mut masks)
+            };
+            if !ready {
                 return false;
             }
             if let Some(ends) = &mut self.mixed_trees.record_ends {
@@ -2330,7 +2342,7 @@ impl Renderer {
             true
         };
         if !append(first) || !rest.peek().is_some_and(&mut append) {
-            return false;
+            return Ok(false);
         }
         rest.next();
         let mut runs = 2;
@@ -2338,15 +2350,28 @@ impl Renderer {
             rest.next();
             runs += 1;
         }
+        if scroll {
+            masks.prime_columns(text);
+        }
+        self.display_batch_stats.reused_mask_lines += masks.translated;
         let (image, quads) = masks.finish();
         if !quads.is_empty() {
+            // Resolve incoming glyphs in one atlas pass while all visible
+            // rows can still share their original compact draw.
+            if scroll && self.glyph_masks.has_pending() {
+                self.glyph_masks.prime_shared_phases(&self.text);
+                if !self.glyph_masks.prepare(&mut self.canvas) {
+                    return Err("failed to prepare scrolling glyph masks".into());
+                }
+                self.display_batch_stats.scroll_mask_passes += 1;
+            }
             crate::glyph_masks::draw_mask_quads(&mut self.canvas, image, quads, &paint);
             xrack_runtime::update_profile::glyph_batch();
             self.display_batch_stats.glyph_batches += 1;
             self.display_batch_stats.text_runs += runs;
             self.display_batch_stats.clipped_text_runs += cropped;
         }
-        true
+        Ok(true)
     }
 
     fn draw_label_batch<'a>(
@@ -2358,7 +2383,7 @@ impl Renderer {
         deferred_passes: usize,
     ) -> Result<(), String> {
         const MAX_DEFERRED_LABELS: usize = 256;
-        if viewport_label_masks && self.draw_resident_labels(&first, rest, transform) {
+        if viewport_label_masks && self.draw_resident_labels(&first, rest, transform)? {
             return Ok(());
         }
         let Primitive::Label {
@@ -4151,6 +4176,10 @@ pub struct DisplayBatchStats {
     pub mixed_dirty_items: u64,
     pub list_rows: u64,
     pub translated_rows: u64,
+    /// Labels reusing clipped coverage after validating the atlas and placement.
+    pub reused_mask_lines: u64,
+    /// Atlas preparation passes for incoming scroll glyphs.
+    pub scroll_mask_passes: u64,
     pub placed_labels: u64,
     pub image_batches: u64,
     pub images: u64,

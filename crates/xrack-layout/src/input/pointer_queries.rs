@@ -244,7 +244,7 @@ impl Interaction {
         self.popups(layout).find(|path| {
             layout
                 .at_path(path)
-                .is_some_and(|item| item.bounds.contains(point))
+                .is_some_and(|item| item.bounds_contain_window_point(point))
         })
     }
 

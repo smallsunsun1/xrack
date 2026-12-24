@@ -657,6 +657,14 @@ pub(crate) struct Overlap {
 
 #[cfg(any(target_os = "macos", test))]
 impl Overlap {
+    #[cfg(target_os = "macos")]
+    pub(crate) fn desktop() -> Self {
+        Self {
+            auto: true,
+            ..Default::default()
+        }
+    }
+
     pub(crate) fn active(&self) -> bool {
         self.auto && self.active
     }

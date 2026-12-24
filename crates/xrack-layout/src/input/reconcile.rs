@@ -387,13 +387,11 @@ impl Interaction {
             self.key_pressed = None;
             self.remember_focus_scope(scene, layout);
         }
-        if self.table_edit.as_ref().is_some_and(|edit| {
-            !scene
-                .interactive_at_path(&edit.target.path)
-                .is_some_and(|node| {
-                    editable_table_cell(node) && node.text("text").unwrap_or("") == edit.original
-                })
-        }) {
+        if self
+            .table_edit
+            .as_ref()
+            .is_some_and(|edit| edit.current_cell(scene).is_none())
+        {
             self.cancel_table_edit();
         }
         if let Some(draft) = &self.spin_draft

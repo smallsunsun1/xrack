@@ -136,7 +136,7 @@ impl EditorState {
         Some(Self {
             anchor,
             focus,
-            composing: !editor.preedit.is_empty(),
+            composing: editor.is_composing(),
             #[cfg(target_os = "android")]
             committed_suggestion: editor.has_committed_suggestion(&text),
             horizontal_drag_scroll: editor.horizontal_drag_scroll(),
@@ -388,7 +388,7 @@ pub(crate) fn project_text(
             .filter(|_| {
                 y + height > viewport.y
                     && y < viewport.y + viewport.height
-                    && editor.is_none_or(|editor| editor.preedit.is_empty())
+                    && editor.is_none_or(|editor| !editor.is_composing())
             })
             .and_then(|visual| character_geometry(visual, count, newline.then_some(size * 0.45)));
 

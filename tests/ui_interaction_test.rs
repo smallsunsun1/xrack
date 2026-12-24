@@ -11950,6 +11950,12 @@ fn table_cell_edit_tracks_row_identity_and_rejects_conflicting_commits() {
     assert_eq!(input.focused.as_ref().unwrap().row_key, edited_key);
     let cell = scene.at_path(&cell_path).unwrap();
     assert_eq!(input.editor.as_ref().unwrap().selection("zulu"), 0..4);
+    // The preedit can be empty between composition start and its first mark.
+    assert!(input.begin_text_composition(&scene, 51));
+    assert!(input.key_route(&scene, &layout).is_none());
+    assert!(!input.commit_table_edit(&mut ui, &scene));
+    assert!(input.table_cell_editing(&cell_path));
+    assert!(input.cancel_text_composition(Some(51)));
     assert!(input.edit_text(
         &mut ui,
         &scene,
@@ -11958,6 +11964,16 @@ fn table_cell_edit_tracks_row_identity_and_rejects_conflicting_commits() {
         now
     ));
     assert_eq!(input.editor_value(cell), "改名");
+    // Replacing a column editor cannot reinterpret a draft in a different type.
+    let mut changed = scene.as_ref().clone();
+    let mut replaced = &mut changed;
+    for &index in &cell_path {
+        replaced = replaced.child_at_mut(index).unwrap();
+    }
+    replaced.table_cell_editor = Some(xrack_runtime::TableCellEditor::Int);
+    let mut stale = input.clone();
+    assert!(!stale.commit_table_edit(&mut ui, &changed));
+    assert!(!stale.table_cell_editing(&cell_path));
     assert_eq!(model.row(0).as_deref(), Some("zulu"));
     assert!(input.replay_text_edit(&mut ui, &scene, false));
     assert_eq!(input.editor_value(cell), "zulu");

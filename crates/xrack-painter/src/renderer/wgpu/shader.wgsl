@@ -196,7 +196,11 @@ fn vs_main(
 @vertex
 fn vs_glyph_strip(@builtin(vertex_index) i: u32,
                   @location(0) lo: vec4f, @location(1) hi: vec4f) -> VertexOutput {
-    return glyphCorner(i, lo, hi, vec2f(0.));
+    // The instance range selects the visible glyphs in a retained page.
+    // Four vertices per instance leave the high bits of first_vertex
+    // available for a signed, integral device-pixel Y translation.
+    let dy = f32(i32(i << 14u) >> 16u);
+    return glyphCorner(i & 3u, lo, hi, vec2f(0., dy));
 }
 
 @vertex
@@ -307,6 +311,15 @@ fn fs_display_image(vertex: VertexOutput) -> @location(0) vec4<f32> {
     let uv = (params.paint_mat * vec3f(vertex.fpos, 1.)).xy / params.extent;
     return textureSampleBias(image_texture, image_sampler, uv, -0.5)
         * (stroke * scissorMask(vertex.fpos, params));
+}
+
+// Nearest-filtered color quads use straight RGBA atlas texels.
+// The generic color-texture path replaces the paint color before blending.
+@fragment
+fn fs_color_quads(vertex: VertexOutput) -> @location(0) vec4f {
+    if strokeMask(vertex, params) < params.stroke_thr { discard; }
+    let color = textureSample(glyph_texture, glyph_sampler, vertex.ftcoord);
+    return vec4f(color.rgb * color.a, color.a) * scissorMask(vertex.fpos, params);
 }
 
 // Plain alpha runs never require the gradient or filter switch.

@@ -7176,6 +7176,50 @@ fn file_drop_snapshot_matches_live_hits_through_transforms_and_scopes() {
 }
 
 #[test]
+fn translated_popup_routes_window_points_and_drop_snapshots_to_the_same_scope() {
+    let mut window = node("Window", "root");
+    let mut back = node("DropArea", "back");
+    length(&mut back, "width", 200.);
+    length(&mut back, "height", 100.);
+    boolean(&mut back, "accept-files", true);
+    let mut panel = node("Rectangle", "popup");
+    length(&mut panel, "width", 50.);
+    length(&mut panel, "height", 40.);
+    panel.set_property(
+        "transform",
+        xrack_runtime::Transform2D::translation(
+            xrack_runtime::Length(80.),
+            xrack_runtime::Length(20.),
+        )
+        .into(),
+    );
+    // An overlay with no accepting target must occlude the one behind it.
+    window.children.extend([back, panel]);
+    let frame = layout(&window, Size::new(200., 100.), &mut Text);
+    let scope = FileDropScope {
+        popups: vec![vec![1]],
+        ..Default::default()
+    };
+    let snapshot = scope.snapshot(&window, &frame);
+    for (point, accepted) in [
+        (Point { x: 10., y: 10. }, true),
+        (Point { x: 90., y: 30. }, false),
+    ] {
+        assert_eq!(
+            frame.children[1].bounds_contain_window_point(point),
+            !accepted
+        );
+        assert_eq!(
+            scope
+                .target_for_extensions(&window, &frame, point, &[None])
+                .is_some(),
+            accepted
+        );
+        assert_eq!(snapshot.target(point).is_some(), accepted);
+    }
+}
+
+#[test]
 fn nested_rounded_clips_require_a_shared_visible_area() {
     let mut root = node("Window", "window");
     let mut outer = node("Rectangle", "outer-clip");
@@ -7308,5 +7352,75 @@ fn moving_shared_hud_rows_reuse_measurements_without_reusing_an_ancestor_transfo
             assert_eq!(last, snapshot);
         }
         prior = Some((layout, direct));
+    }
+}
+
+#[test]
+fn absolute_leaf_reuse_rebinds_transforms_clips_and_hit_geometry() {
+    struct Stable(Rc<()>);
+    impl TextMeasurer for Stable {
+        fn measure(&mut self, text: &str, size: f32, width: f32) -> Size {
+            Text.measure(text, size, width)
+        }
+        fn typography_revision(&self) -> Option<Rc<()>> {
+            Some(self.0.clone())
+        }
+    }
+    let mut metrics = Stable(Rc::new(()));
+    let mut cache = RowLayoutCache::default();
+    let mut scene = node("Window", "root");
+    let mut group = node("Rectangle", "panel");
+    length(&mut group, "width", 120.);
+    length(&mut group, "height", 96.);
+    boolean(&mut group, "clip", true);
+    length(&mut group, "border-radius", 16.);
+    for i in 0..5 {
+        let mut child = Node::new("Rectangle", None);
+        length(&mut child, "x", 0.25 + i as f64 * 19.);
+        length(&mut child, "y", 12.125);
+        length(&mut child, "width", 18.);
+        length(&mut child, "height", 36.);
+        if i == 0 {
+            boolean(&mut child, "clip", true);
+            length(&mut child, "border-radius", 4.);
+        }
+        group.children.push(child);
+    }
+    scene.children.push(group);
+    let input = Interaction::default();
+    for (step, angle) in [30., 90., 270., 12., 0., 90., 0.].into_iter().enumerate() {
+        let group = &mut scene.children[0];
+        length(group, "x", 10.125 + step as f64 * 3.25);
+        group.set_property("transform-rotation", Value::Float(angle));
+        group.set_property(
+            "transform-scale",
+            Value::Float(if step == 3 { 0. } else { 1. }),
+        );
+        if step == 5 {
+            group.children.swap(1, 2);
+            length(&mut group.children[3], "width", 22.);
+        }
+        let before = cache.stats().subtree_reuses;
+        let size = Size::new(250., 160.);
+        let actual = layout_with_input_cached(&scene, size, &mut metrics, &input, &mut cache);
+        let expected = layout_with_input(&scene, size, &mut Text, &input);
+        assert_eq!(actual, expected, "step {step}");
+        if step == 1 || step == 2 {
+            assert!(cache.stats().subtree_reuses - before >= 4);
+        }
+        for (a, b) in actual.children[0]
+            .children
+            .iter()
+            .zip(&expected.children[0].children)
+        {
+            assert_eq!(
+                a.visible_window_bounds(a.bounds),
+                b.visible_window_bounds(b.bounds)
+            );
+            for point in [Point { x: 18., y: 16. }, Point { x: 66., y: 42. }] {
+                assert_eq!(a.map_from_window(point), b.map_from_window(point));
+                assert_eq!(a.contains_clip_point(point), b.contains_clip_point(point));
+            }
+        }
     }
 }

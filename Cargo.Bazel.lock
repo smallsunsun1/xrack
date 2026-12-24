@@ -1,5 +1,5 @@
 {
-  "checksum": "dd22ca29bd9ab361a2738b186e45469de1c49aad8325f3794fb5e057875dcea3",
+  "checksum": "470a80e4300d2c1c5f2f0ab4187bbcde9fd71b527ca9927aee8c3392801ff41a",
   "conditions": {
     "aarch64-apple-darwin": [
       "aarch64-apple-darwin"
@@ -32388,6 +32388,10 @@
             {
               "id": "rustybuzz 0.20.1",
               "target": "rustybuzz"
+            },
+            {
+              "id": "self_cell 1.3.0",
+              "target": "self_cell"
             },
             {
               "id": "slotmap 1.1.1",

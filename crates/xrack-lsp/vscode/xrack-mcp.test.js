@@ -27,7 +27,11 @@ test('MCP queries, waits for and interacts with the live session', {
     const inspection = net.createServer(client => client.end(JSON.stringify({
         version: 1, sourceVersions,
         recording: { version: 1, steps: [{ type: 'click', id: 'submit' }] },
-        updatePlan: { pipelineApplied: true, entries: [{ element: 'submit', decisions: { updateEffect: 'paint' } }] },
+        updatePlan: { pipelineApplied: true, entries: [
+            { element: 'submit', decisions: { updateEffect: 'paint' } },
+            { component: 'Search', element: 'status', decisions: { renderSlot: 0, renderInputs: ['loading'] } },
+            { component: 'Dialog', element: 'status', decisions: { renderSlot: 0, renderInputs: ['loading'] } },
+        ] },
         updates: [{ id: 1, layoutRuns: 0, layoutReuses: 1,
             layoutReasons: [{ reason: 'CompatibleScene', count: 1 }] }],
         properties: [{ name: 'query', kind: 'String', value: 'xr' }],
@@ -75,6 +79,11 @@ test('MCP queries, waits for and interacts with the live session', {
     const profile = await call('get_update_profile', { session: id, element: 'submit' });
     assert.equal(profile.structuredContent.plan.entries[0].decisions.updateEffect, 'paint');
     assert.equal(profile.structuredContent.updates[0].layoutReuses, 1);
+    const planned = await call('get_update_profile', { session: id, inputProperty: 'loading', component: 'Search' });
+    assert.equal(planned.structuredContent.plan.entries.length, 1);
+    assert.equal(planned.structuredContent.plan.entries[0].decisions.renderSlot, 0);
+    const unrelated = await call('get_update_profile', { session: id, inputProperty: 'load' });
+    assert.deepEqual(unrelated.structuredContent.plan.entries, []);
     assert.deepEqual(profile.structuredContent.updates[0].layoutReasons,
         [{ reason: 'CompatibleScene', count: 1 }]);
     const wait = await call('wait_for_property', { session: id, property: 'query', equals: 'xr' });

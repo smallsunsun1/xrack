@@ -354,10 +354,21 @@ struct WordPlan {
     plan: rustybuzz::ShapePlan,
 }
 
+// Keep the font tables tied to the bytes that back them. The default
+// face is immutable. A request with custom axes always works on a copy.
+type DefaultFace<'a> = rustybuzz::Face<'a>;
+self_cell::self_cell!(
+    struct ParsedFont {
+        owner: Box<dyn AsRef<[u8]>>,
+        #[covariant]
+        dependent: DefaultFace,
+    }
+);
+
 pub struct Font {
     word_plans: RefCell<Vec<WordPlan>>,
     word_buffer: RefCell<rustybuzz::UnicodeBuffer>,
-    data: Box<dyn AsRef<[u8]>>,
+    parsed: ParsedFont,
     face_index: u32,
     // swash's table-directory offset and cache key; `None` if swash can't parse the face.
     swash_identity: Option<(u32, swash::CacheKey)>,
@@ -372,8 +383,12 @@ impl Font {
         face_index: u32,
         _text_context: &super::TextContextImpl,
     ) -> Result<Self, ErrorKind> {
-        let ttf_font =
-            TtfFont::parse(data.as_ref(), face_index).map_err(|_| ErrorKind::FontParseError)?;
+        let parsed = ParsedFont::try_new(Box::new(data), |data| {
+            TtfFont::parse(data.as_ref().as_ref(), face_index)
+                .map(rustybuzz::Face::from_face)
+                .map_err(|_| ErrorKind::FontParseError)
+        })?;
+        let ttf_font = parsed.borrow_dependent().as_ref();
 
         let units_per_em = ttf_font.units_per_em();
 
@@ -460,11 +475,14 @@ impl Font {
         };
 
         Ok(Self {
-            swash_identity: swash::FontRef::from_index(data.as_ref(), face_index as usize)
-                .map(|font_ref| (font_ref.offset, font_ref.key)),
+            swash_identity: swash::FontRef::from_index(
+                parsed.borrow_owner().as_ref().as_ref(),
+                face_index as usize,
+            )
+            .map(|font_ref| (font_ref.offset, font_ref.key)),
             word_plans: RefCell::default(),
             word_buffer: RefCell::default(),
-            data: Box::new(data),
+            parsed,
             face_index,
             units_per_em,
             metrics,
@@ -472,15 +490,12 @@ impl Font {
         })
     }
 
-    #[expect(
-        clippy::expect_used,
-        reason = "Construction validated the font face and the owning bytes are immutable."
-    )]
     pub(crate) fn face_ref(&self) -> FontFaceRef<'_> {
-        FontFaceRef(
-            ttf_parser::Face::parse(self.data.as_ref().as_ref(), self.face_index)
-                .expect("Construction validated the font face and the owning bytes are immutable."),
-        )
+        FontFaceRef(self.default_face().as_ref().clone())
+    }
+
+    pub(super) fn default_face(&self) -> &rustybuzz::Face<'_> {
+        self.parsed.borrow_dependent()
     }
 
     pub(super) fn shape_word(
@@ -529,7 +544,7 @@ impl Font {
         // `FontRef` constructor mints a new key, so reuse the one minted at load.
         let (offset, key) = self.swash_identity?;
         Some(swash::FontRef {
-            data: self.data.as_ref().as_ref(),
+            data: self.parsed.borrow_owner().as_ref().as_ref(),
             offset,
             key,
         })

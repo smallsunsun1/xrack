@@ -21,8 +21,8 @@ const tools = {
         schema({ session: string, id: string, generation, text: { type: 'string', minLength: 0, maxLength: 2048 } })],
     get_recording: ['Export the opt-in, named native UI actions as a versioned replay recording.',
         schema({ session: string })],
-    get_update_profile: ['Read the compiler update plan, CPU samples, and 3D viewport statistics from native application updates.',
-        schema({ session: string, element: string }, ['session'])],
+    get_update_profile: ['Read compiler decisions and window samples. Filter planned branches by component, element or exact render input property. Timing samples remain window-wide.',
+        schema({ session: string, element: string, component: string, inputProperty: string }, ['session'])],
     wait_for_property: ['Wait for a typed property value or model row count to equal the requested value.',
         schema({ session: string, nodeKey: string, property: string,
             field: { enum: ['value', 'count'] }, equals: { type: ['string', 'boolean', 'number'] },
@@ -172,7 +172,10 @@ async function call(project, name, args) {
         case 'get_update_profile': {
             if (!snapshot.updatePlan) throw new Error('Launch the live app with XRACK_PROFILE_UI=1');
             const plan = snapshot.updatePlan;
-            const entries = args.element ? plan.entries.filter(entry => entry.element === args.element) : plan.entries;
+            const entries = plan.entries.filter(entry =>
+                (!args.element || entry.element === args.element) &&
+                (!args.component || entry.component === args.component) &&
+                (!args.inputProperty || entry.decisions?.renderInputs?.includes(args.inputProperty)));
             return {
                 ...result,
                 plan: { ...plan, entries },

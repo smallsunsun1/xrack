@@ -4250,3 +4250,82 @@ fn selecting_committed_ime_text_preserves_real_composition_and_avoids_model_writ
         );
     }
 }
+
+#[test]
+fn native_ime_keeps_the_original_selection_and_rejects_late_commits() {
+    struct Fields([String; 2]);
+    impl Component for Fields {
+        fn render(&self) -> Node {
+            let mut scene = Node::new("Window", None);
+            for (i, name) in ["first", "second"].into_iter().enumerate() {
+                let mut field = Node::new("TextEdit", Some(name));
+                field.set_property("text", self.0[i].clone().into());
+                scene.children.push(field);
+            }
+            scene
+        }
+        fn dispatch(&mut self, _: &str, _: &str) -> bool {
+            false
+        }
+        fn edit_at(&mut self, _: &Node, path: &[usize], value: String) -> bool {
+            self.0[path[0]] = value;
+            true
+        }
+    }
+    let mut app = Application::new(
+        Fields(["旧👩‍💻".into(), "第二项".into()]),
+        LocalExecutor::new(|| {}),
+    );
+    app.focus_active = true;
+    let focus = |app: &mut Application<Fields>, i| {
+        app.input.clear_focus();
+        app.input.focused = Some(Target::from_node(
+            vec![i],
+            &app.frame.scene().children[i],
+            true,
+            None,
+        ));
+        app.input.sync_editor(app.frame.scene());
+        app.input
+            .editor
+            .as_mut()
+            .unwrap()
+            .apply_multiline(&app.component.0[i], EditAction::SelectAll);
+    };
+    focus(&mut app, 0);
+    let context = xrack_layout::TextEditContext::capture(&app.input, app.frame.scene()).unwrap();
+    app.pending_clipboard = Some(PendingClipboard::new(42, ClipboardContext::Paste(context)));
+    app.handle_ime(Ime::Preedit("中文👩‍💻".into(), Some((1, 5))));
+    let marked = app.input.editor.as_ref().unwrap();
+    assert_eq!(marked.preedit_selection(), Some(0..6));
+    assert!(app.pending_clipboard.is_none());
+    assert_eq!(app.component.0[0], "旧👩‍💻");
+    app.handle_ime(Ime::Preedit(String::new(), None));
+    focus(&mut app, 1);
+    app.handle_ime(Ime::Commit("误写".into()));
+    assert_eq!(app.component.0[1], "第二项");
+    focus(&mut app, 0);
+    app.handle_ime(Ime::Preedit("z".into(), Some((1, 1))));
+    focus(&mut app, 1);
+    app.handle_ime(Ime::Preedit("zh".into(), Some((2, 2))));
+    assert!(!app.input.editor.as_ref().unwrap().is_composing());
+    app.handle_ime(Ime::Commit("迟到".into()));
+    assert_eq!(app.component.0[1], "第二项");
+    app.handle_ime(Ime::Preedit("zhong".into(), Some((5, 5))));
+    app.handle_ime(Ime::Preedit(String::new(), None));
+    app.handle_ime(Ime::Commit("中文".into()));
+    assert_eq!(app.component.0[1], "中文");
+    focus(&mut app, 0);
+    app.handle_ime(Ime::Preedit("ni".into(), Some((2, 2))));
+    app.handle_ime(Ime::Preedit(String::new(), None));
+    app.input.editor.as_mut().unwrap().set_selection(
+        "旧👩‍💻",
+        0,
+        xrack_layout::TextPosition {
+            offset: 0,
+            trailing: false,
+        },
+    );
+    app.handle_ime(Ime::Commit("迟到".into()));
+    assert_eq!(app.component.0[0], "旧👩‍💻");
+}

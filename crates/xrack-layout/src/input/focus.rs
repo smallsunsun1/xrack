@@ -448,12 +448,7 @@ impl Interaction {
     }
 
     pub fn key_route(&self, scene: &Node, layout: &LayoutNode) -> Option<crate::KeyRoute> {
-        if self.menu_open()
-            || self
-                .editor
-                .as_ref()
-                .is_some_and(|editor| !editor.preedit.is_empty())
-        {
+        if self.menu_open() || self.text_composition_active() {
             return None;
         }
         let focus = self

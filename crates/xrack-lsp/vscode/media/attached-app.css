@@ -73,7 +73,7 @@ ol { margin: 6px 0; padding-left: 18px; }
 
 #calls-section, #update-section { grid-column: 1 / -1; }
 #calls-status:empty { display: none; }
-#calls {
+#calls, #render-input {
     max-width: 100%;
     background: var(--vscode-dropdown-background);
     color: var(--vscode-dropdown-foreground);

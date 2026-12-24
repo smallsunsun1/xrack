@@ -825,7 +825,9 @@ fn display_text<'a>(
                 offset: composition.start + cursor,
                 trailing: cursor > 0,
             });
-            selection = 0..0;
+            selection = edit.preedit_selection().map_or(0..0, |range| {
+                composition.start + range.start..composition.start + range.end
+            });
         }
     }
     let placeholder = content.is_empty();

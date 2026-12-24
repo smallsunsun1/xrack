@@ -159,6 +159,17 @@ impl<C: Component> Application<C> {
         if let Some(s) = &mut span {
             s.resume_in(Phase::Events);
         }
+        // Further redraw requests can arrive while a drawable is pending.
+        // Coalesce them without ticking animations or acquiring another one.
+        #[cfg(target_os = "macos")]
+        if self
+            .state
+            .as_ref()
+            .and_then(|s| s.ui_acquire.as_ref())
+            .is_some_and(metal_presentation::UiAcquire::park)
+        {
+            return Ok(());
+        }
         #[cfg(target_os = "macos")]
         let mut completed = None;
         #[cfg(target_os = "macos")]
@@ -415,6 +426,12 @@ impl<C: Component> Application<C> {
             });
             return Ok(());
         }
+        #[cfg(target_os = "macos")]
+        let mut ready = state
+            .ui_acquire
+            .take()
+            .map(|job| job.finish(&state.surface))
+            .transpose()?;
         if size.width == 0 || size.height == 0 {
             self.session.timers.reset_frame_baselines();
             return Ok(());
@@ -428,10 +445,47 @@ impl<C: Component> Application<C> {
         // Drain and release a prefetched texture before resizing its layer.
         if (state.config.width, state.config.height) != (size.width, size.height) {
             #[cfg(target_os = "macos")]
+            drop(ready.take());
+            #[cfg(target_os = "macos")]
             if let Some(pending) = pending_drawable.take() {
                 drop(pending.finish(&state.surface));
             }
             state.configure_surface(size)?;
+        }
+        // Acquire only after the previous submission has released this
+        // surface. Under pressure, let the event loop serve input and other
+        // windows until Metal has the next drawable. No GPU fence is elided.
+        #[cfg(target_os = "macos")]
+        if pipeline
+            && ready.is_none()
+            && metal_presentation::Pending::enabled(state.ui_overlap.active())
+            && state.renderer.adapter.get_info().backend == wgpu::Backend::Metal
+            && let Some(events) = self.events.clone()
+            && let Some(job) = metal_presentation::UiAcquire::start(
+                &state.surface,
+                &state.renderer.device,
+                self.frame_presentation,
+                events,
+            )
+        {
+            if job.park() {
+                if let Some(s) = &mut span {
+                    s.resume_in(Phase::Drawable);
+                }
+                state.ui_acquire = Some(job);
+                return Ok(());
+            }
+            ready = Some(job.finish(&state.surface)?);
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(output) = &ready {
+            state.ui_overlap.observe(output.waiting);
+            if let Some(profiler) = self.frame_profiler.as_mut() {
+                profiler.drawable_wait(output.elapsed);
+                if output.regular.is_some() {
+                    profiler.drawable(output.waiting, true);
+                }
+            }
         }
         let inspector = self.component.window_inspector(&self.base_scene);
         let profile = inspector.as_ref().filter(|inspector| inspector.profiling());
@@ -446,9 +500,11 @@ impl<C: Component> Application<C> {
         }
         let acquire_start = self.frame_profiler.is_some().then(Instant::now);
         #[cfg(target_os = "macos")]
-        let prefetched = pending_drawable.is_some();
+        let prefetched = pending_drawable.is_some() || ready.is_some();
         #[cfg(target_os = "macos")]
-        let metal_frame = if let Some(pending) = pending_drawable {
+        let metal_frame = if let Some(output) = ready.as_mut() {
+            output.native.take()
+        } else if let Some(pending) = pending_drawable {
             pending.finish(&state.surface)
         } else if self.frame_presentation != PresentationProfile::Disabled {
             metal_presentation::acquire(
@@ -465,6 +521,8 @@ impl<C: Component> Application<C> {
         if let Some(frame) = &metal_frame {
             if let Some(pacer) = &mut state.game_pacer {
                 pacer.overlap.observe(frame.acquire_us);
+            } else if !prefetched {
+                state.ui_overlap.observe(frame.acquire_us);
             }
             if let Some(profile) = &mut self.frame_profiler {
                 profile.drawable(frame.acquire_us, prefetched);
@@ -478,6 +536,18 @@ impl<C: Component> Application<C> {
             #[cfg(target_os = "macos")]
             let acquiring = (self.frame_presentation == PresentationProfile::PresentedAndGpu)
                 .then(Instant::now);
+            #[cfg(target_os = "macos")]
+            let texture = if let Some(texture) = ready.and_then(|output| output.regular) {
+                texture
+            } else {
+                let start = Instant::now();
+                let texture = state.surface.get_current_texture();
+                if pipeline {
+                    state.ui_overlap.observe(start.elapsed().as_micros() as u64);
+                }
+                texture
+            };
+            #[cfg(not(target_os = "macos"))]
             let texture = state.surface.get_current_texture();
             #[cfg(target_os = "macos")]
             if let Some(acquiring) = acquiring {

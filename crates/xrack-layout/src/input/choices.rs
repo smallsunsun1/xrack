@@ -20,7 +20,7 @@ impl Interaction {
         }
         let draft = text_input_value(node);
         let editor = self.editor.as_ref()?;
-        if !editor.preedit.is_empty()
+        if editor.is_composing()
             || editor.caret(draft) != draft.len()
             || !editor.selection(draft).is_empty()
             || self.dismissed_combo_draft.as_deref() == Some(draft)
@@ -96,10 +96,7 @@ impl Interaction {
 
     pub fn open_choice(&mut self, scene: &Node, layout: &LayoutNode, target: Target) -> bool {
         if scene.at_path(&target.path).is_some_and(combo_editable)
-            && self
-                .editor
-                .as_ref()
-                .is_some_and(|edit| !edit.preedit.is_empty())
+            && self.editor.as_ref().is_some_and(|edit| edit.is_composing())
         {
             return false;
         }
@@ -356,10 +353,7 @@ impl Interaction {
         }
         if combo_editable(node) {
             return (key == ChoiceKey::Accept
-                && self
-                    .editor
-                    .as_ref()
-                    .is_none_or(|edit| edit.preedit.is_empty()))
+                && self.editor.as_ref().is_none_or(|edit| !edit.is_composing()))
             .then(|| ControlInput {
                 path: target.path.clone(),
                 action: ControlAction::AcceptComboText,
@@ -409,6 +403,7 @@ impl Interaction {
             return None;
         }
         let focus = self.focused.as_ref()?;
+        focus.node_in(scene)?;
         let view = self.typeahead_view(scene, focus);
         scene
             .interactive_at_path(view)?

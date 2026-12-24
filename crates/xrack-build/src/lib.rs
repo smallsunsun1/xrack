@@ -31,6 +31,50 @@ pub fn export_package(source: &str) -> io::Result<PathBuf> {
     Ok(path)
 }
 
+// A package can inherit a renamed dependency from its workspace. Cargo
+// passes the provider package name via links metadata, but Rust code must
+// refer to the member's local crate identifier.
+fn workspace_providers(file: &Path, doc: &toml::Table) -> io::Result<toml::Table> {
+    let inherited = doc
+        .get("dependencies")
+        .and_then(toml::Value::as_table)
+        .is_some_and(|deps| {
+            deps.values()
+                .any(|d| d.get("workspace").and_then(toml::Value::as_bool) == Some(true))
+        });
+    let Some(root) = file.parent().filter(|_| inherited) else {
+        return Ok(Default::default());
+    };
+    let explicit = doc
+        .get("package")
+        .and_then(|p| p.get("workspace"))
+        .and_then(toml::Value::as_str)
+        .map(|dir| root.join(dir));
+    for dir in explicit
+        .as_deref()
+        .into_iter()
+        .chain(root.ancestors().take_while(|_| explicit.is_none()))
+    {
+        let path = dir.join("Cargo.toml");
+        if !path.is_file() {
+            continue;
+        }
+        let path = path.canonicalize()?;
+        println!("cargo::rerun-if-changed={}", path.display());
+        let manifest = std::fs::read_to_string(path)?
+            .parse::<toml::Table>()
+            .map_err(io::Error::other)?;
+        if let Some(workspace) = manifest.get("workspace") {
+            return Ok(workspace
+                .get("dependencies")
+                .and_then(toml::Value::as_table)
+                .cloned()
+                .unwrap_or_default());
+        }
+    }
+    Ok(Default::default())
+}
+
 fn emit_registrations(out: &Path) -> io::Result<()> {
     let mut providers = std::collections::BTreeSet::new();
     for (key, value) in env::vars_os() {
@@ -55,15 +99,21 @@ fn emit_registrations(out: &Path) -> io::Result<()> {
         )
         .join("Cargo.toml");
         println!("cargo::rerun-if-changed={}", file.display());
-        let manifest = std::fs::read_to_string(file)?
+        let manifest = std::fs::read_to_string(&file)?
             .parse::<toml::Table>()
             .map_err(io::Error::other)?;
+        let workspace = workspace_providers(&file, &manifest)?;
         for package in providers {
             let local = manifest
                 .get("dependencies")
                 .and_then(toml::Value::as_table)
                 .and_then(|deps| {
                     deps.iter().find_map(|(n, d)| {
+                        let d = if d.get("workspace").and_then(toml::Value::as_bool) == Some(true) {
+                            workspace.get(n)?
+                        } else {
+                            d
+                        };
                         (d.get("package").and_then(toml::Value::as_str).unwrap_or(n) == package)
                             .then_some(n)
                     })

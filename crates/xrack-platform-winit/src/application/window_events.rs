@@ -33,6 +33,7 @@ impl<C: Component> Application<C> {
         state.accessibility.process_event(&state.window, &event);
         let scale = state.window.scale_factor();
         let publish_hover = match &event {
+            WindowEvent::ScaleFactorChanged { .. } => self.hover_pointer.is_some(),
             WindowEvent::CursorMoved { position, .. } => {
                 self.hover_pointer =
                     (!matches!(self.scroll_contact, Some(ScrollContact::Touch(..))))
@@ -360,6 +361,22 @@ impl<C: Component> Application<C> {
                     };
                 self.publish_viewport();
                 self.prepare_frame(self.transition_epoch.elapsed());
+                // A stationary pointer can hit a different control when this
+                // window crosses displays. Don't synthesize a pointer press.
+                if let WindowEvent::ScaleFactorChanged { scale_factor, .. } = change
+                    && let Some(position) = self.hover_pointer
+                    && let Some(layout) = self.frame.layout()
+                {
+                    let position = position.to_logical::<f32>(scale_factor);
+                    self.input.pointer_move(
+                        self.frame.scene(),
+                        layout,
+                        Point {
+                            x: position.x,
+                            y: position.y,
+                        },
+                    );
+                }
                 self.refresh_editor_with_caret(CaretFollow::Viewports, request_redraw);
             }
             WindowEvent::RedrawRequested => {
@@ -765,82 +782,14 @@ impl<C: Component> Application<C> {
                 let event = KeyEvent::from(event);
                 self.keyboard_input(&event, is_synthetic);
             }
-            WindowEvent::Ime(Ime::Commit(value)) if !self.input.menu_open() => {
-                if let Some(expected) = self.native_item_ime_focus.take()
-                    && (self.input.focused.as_ref() != Some(&expected)
-                        || expected.node_in(self.frame.scene()).is_none())
-                {
-                    return;
-                }
-                if self.input.send_text_event(
-                    self.frame.scene(),
-                    xrack_runtime::TextClientEvent::Commit(&value),
-                ) {
-                    self.refresh_scene();
-                    return;
-                }
-                if let Some(expected) = self.list_ime_focus.take() {
-                    if self.input.list_typeahead_focus(self.frame.scene()) == Some(&expected) {
-                        self.list_typeahead_text(&value);
-                    }
-                } else if !self.list_typeahead_text(&value) {
-                    self.edit_text_from(EditAction::Insert(&value), EditSource::Ime);
-                }
-            }
-            WindowEvent::Ime(Ime::Preedit(value, cursor)) if !self.input.menu_open() => {
-                if !value.is_empty() {
-                    self.native_item_ime_focus = self
-                        .input
-                        .focused_text_client(self.frame.scene())
-                        .and(self.input.focused.clone());
-                }
-                if self.input.send_text_event(
-                    self.frame.scene(),
-                    xrack_runtime::TextClientEvent::Preedit {
-                        text: &value,
-                        cursor,
-                    },
-                ) {
-                    self.input.cancel_shortcut_sequence();
-                    self.refresh_scene();
-                    return;
-                }
-                self.pending_clipboard = None;
-                if !value.is_empty() {
-                    self.input.cancel_shortcut_sequence();
-                    self.list_ime_focus =
-                        self.input.list_typeahead_focus(self.frame.scene()).cloned();
-                }
-                if !value.is_empty() && self.input.editor.is_some() {
-                    self.input.dismiss_choice();
-                }
-                if let Some(editor) = &mut self.input.editor {
-                    editor.set_preedit(value, cursor);
-                }
-                self.update_editor();
-            }
-            WindowEvent::Ime(Ime::Disabled) => {
-                self.native_item_ime_focus = None;
-                if self
-                    .input
-                    .send_text_event(self.frame.scene(), xrack_runtime::TextClientEvent::Cancel)
-                {
-                    self.refresh_scene();
-                }
-                self.list_ime_focus = None;
-                if let Some(editor) = &mut self.input.editor {
-                    editor.set_preedit(String::new(), None);
-                }
-                if let Some(state) = &self.state {
-                    state.window.request_redraw();
-                }
-            }
+            WindowEvent::Ime(event) => self.handle_ime(event),
             WindowEvent::Focused(focused) => {
                 self.focus_active = focused;
                 #[cfg(any(target_os = "android", target_os = "ios"))]
                 self.sync_permission_readiness();
                 self.input.set_editor_window_active(focused);
                 if !focused {
+                    self.invalidate_ime();
                     #[cfg(target_os = "ios")]
                     {
                         self.pending_text_drop = None;

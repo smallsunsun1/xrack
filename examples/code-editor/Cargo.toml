@@ -7,9 +7,12 @@ publish = false
 [workspace]
 members = ["provider"]
 
+[workspace.dependencies]
+editor_kit = { package = "code-editor", path = "provider" }
+
 [dependencies]
 xrack = { path = "../../crates/xrack" }
-editor_kit = { package = "code-editor", path = "provider" }
+editor_kit.workspace = true
 
 [build-dependencies]
 xrack-build = { path = "../../crates/xrack-build", default-features = false }

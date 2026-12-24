@@ -17,6 +17,7 @@ log = "0.4"
 lru = { version = "0.19", default-features = false }
 rgb.workspace = true
 rustybuzz.workspace = true
+self_cell = "=1.3.0"
 slotmap = "1.0.7"
 swash = "0.2.6"
 ttf-parser.workspace = true

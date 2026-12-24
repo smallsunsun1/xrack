@@ -218,6 +218,7 @@ impl Host {
         let mut windows = Windows::new(Box::new(instance.clone()));
         windows.restore_paused_steps(entry.steps);
         let replacement = Preview {
+            schedule: preview.schedule.clone(),
             filename: preview.filename.clone(),
             component: preview.component.clone(),
             scope: preview.scope,

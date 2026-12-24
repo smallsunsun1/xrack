@@ -10,7 +10,7 @@ impl Interaction {
             .target_at(scene, layout, point)
             .is_some_and(|target| target.path == anchor);
         (!anchor_clicked
-            && !layout.at_path(path)?.bounds.contains(point)
+            && !layout.at_path(path)?.bounds_contain_window_point(point)
             && popup.boolean("close-on-outside", true))
         .then(|| ControlInput {
             path: path.to_vec(),
@@ -87,7 +87,7 @@ impl Interaction {
         let Some(item) = layout.at_path(path) else {
             return false;
         };
-        let outside = !item.bounds.contains(point);
+        let outside = !item.bounds_contain_window_point(point);
         if !outside
             && self
                 .hovered
@@ -111,7 +111,9 @@ impl Interaction {
         let path = self.active_dialog(layout)?;
         let node = scene.at_path(path)?;
         if pressed != path
-            || layout.at_path(path)?.bounds.contains(self.pointer?)
+            || layout
+                .at_path(path)?
+                .bounds_contain_window_point(self.pointer?)
             || self.popup_at(layout, self.pointer?).is_some()
             || !node.boolean(
                 "close-on-outside",
