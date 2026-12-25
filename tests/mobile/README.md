@@ -20,4 +20,4 @@ bazel build --config=android --config=mobile-sdk //tests/mobile:android_sdk_cons
 python3 tests/mobile/ios/make_ios_consumer.py --help
 ```
 
-Use the [independent project walkthrough](../../docs/mobile-sdk.md) for Gradle and Xcode. The [device checklist](../../docs/mobile-validation.md) maps each scenario to its fixture and test options. Legacy `//bindings/mobile/consumer` test labels forward here. Use `bazel-bin/tests/mobile/android_sdk_consumer.apk` for the default Android build.
+Use the [independent project walkthrough](../../docs/mobile-sdk.md) for Gradle and Xcode. The [device checklist](../../docs/testing/mobile.md) maps each scenario to its fixture and test options. Legacy `//bindings/mobile/consumer` test labels forward here. Use `bazel-bin/tests/mobile/android_sdk_consumer.apk` for the default Android build.

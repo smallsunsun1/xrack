@@ -214,7 +214,7 @@ jobs:
       - name: Check Rust formatting through Bazel
         if: runner.os == 'macOS'
         run: |
-          bazel build --config=fmt --lockfile_mode=update //... //tests:gpu_test //tests:ui_frame_benchmark
+          bazel build --config=fmt --lockfile_mode=update //... //tests:gpu_test //benchmarks:ui_frame_benchmark
           bazel run @xrack_rust_host_tools//:rustfmt -- --check --edition 2024 \
             "$GITHUB_WORKSPACE/examples/cargo-consumer/build.rs" \
             "$GITHUB_WORKSPACE/examples/cargo-consumer/src/main.rs" \
@@ -285,10 +285,16 @@ jobs:
             //tests:table_workload_ui //tests:table_workload_probes
           bazel test --lockfile_mode=update --nocache_test_results --test_output=all \
             --test_arg=headless_table_preparation_work_stays_bounded --test_arg=table_batches_with_known_rows \
-            --test_arg=--exact --test_arg=--nocapture //tests:ui_frame_benchmark
+            --test_arg=--exact --test_arg=--nocapture //benchmarks:ui_frame_benchmark
           bazel test --lockfile_mode=update --nocache_test_results --test_output=all \
-            --test_arg=--nocapture //tests:item_property_benchmark
+            --test_arg=--nocapture //benchmarks:item_property_benchmark
           python3 tools/ci/performance.py --output "$RUNNER_TEMP/ui-performance.json" --profile "$RUNNER_TEMP/ui-profile.gz"
+      - name: Check compiler benchmarks and compile hardware-only harnesses
+        if: runner.os == 'macOS'
+        run: |
+          bazel test --lockfile_mode=error --test_output=errors \
+            --test_arg=--ignored --test_arg=benchmark_transform_binding //benchmarks:compiler_benchmark
+          bazel build --lockfile_mode=error //benchmarks:drawing_benchmark //benchmarks:paint_nodes_benchmark
       - name: Archive UI performance and build trace
         if: runner.os == 'macOS' && always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
@@ -302,23 +308,23 @@ jobs:
         run: >-
           bazel test --lockfile_mode=update --nocache_test_results --test_output=all
           --test_arg=--nocapture
-          --test_env=XRACK_SPATIAL_REQUIRE_HARDWARE=1 --test_env=XRACK_SPATIAL_BENCHMARK=1
+          --test_env=XRACK_SPATIAL_REQUIRE_HARDWARE=1
           //tests:ci_hardware
       - name: Measure hardware crowd rendering
-        if: github.event_name == 'workflow_dispatch' && inputs.spatial-gpu && hashFiles('tests/world_gpu_bench.rs') != ''
+        if: github.event_name == 'workflow_dispatch' && inputs.spatial-gpu && hashFiles('benchmarks/world/world_gpu_bench.rs') != ''
         shell: bash
         run: |
-          bazel run --lockfile_mode=update //tests:world_gpu_bench -- \
+          bazel run --lockfile_mode=update //benchmarks:world_gpu_bench -- \
             --uhd --actors 100000 --shard-size 25000 --frames 300 --unique-poses \
             --materials --pbr --lod --distant --single-sided --voxelize --voxel-proxy \
             --distant-voxels --levels 2 --completion --csv "$RUNNER_TEMP/world-completion.csv"
       - name: Measure the mixed 4K city workload
-        if: github.event_name == 'workflow_dispatch' && inputs.spatial-gpu && hashFiles('tests/city_gpu_bench.rs') != ''
+        if: github.event_name == 'workflow_dispatch' && inputs.spatial-gpu && hashFiles('benchmarks/world/city_gpu_bench.rs') != ''
         shell: bash
         run: |
-          bazel run --lockfile_mode=update //tests:city_gpu_bench -- \
+          bazel run --lockfile_mode=update //benchmarks:city_gpu_bench -- \
             --frames 600 --warmup 36 --in-flight 2 --csv "$RUNNER_TEMP/city-full.csv"
-          bazel run --lockfile_mode=update //tests:city_gpu_bench -- \
+          bazel run --lockfile_mode=update //benchmarks:city_gpu_bench -- \
             --frames 600 --warmup 36 --in-flight 2 --shadow-proxy --probe-shadows \
             --lod-scale 0.45 --csv "$RUNNER_TEMP/city-balanced.csv"
       - name: Upload hardware frame samples
@@ -331,7 +337,7 @@ jobs:
             ${{ runner.temp }}/city-full.csv
             ${{ runner.temp }}/city-balanced.csv
       - name: Run Clippy through Bazel
-        run: bazel build --config=lint --lockfile_mode=error --keep_going //... //tests:gpu_test //tests:ui_frame_benchmark
+        run: bazel build --config=lint --lockfile_mode=error --keep_going //... //tests:gpu_test //benchmarks:ui_frame_benchmark
       - name: Run Clippy on the media backend
         run: bazel build --config=lint --config=media --lockfile_mode=error //crates/xrack-media:xrack_media
       - name: Check the Cargo dependency lock

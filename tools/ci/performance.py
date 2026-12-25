@@ -18,8 +18,8 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[2]
 # Guard against code size cliffs. Wall times are artifacts, not runner-independent thresholds.
 SOURCES = {
-    "expressions": ("tests/expressions.xr", 6_350_000),
-    "canvas_clear": ("tests/canvas_clear.xr", 7_650_000),
+    "expressions": ("tests/language/expressions.xr", 6_350_000),
+    "canvas_clear": ("tests/rendering/canvas/canvas_clear.xr", 7_650_000),
     "planners": ("examples/beacon-relay/planner-benchmark.xr", 6_100_000),
 }
 MODES = {"known_row_table", "headless_table"}
@@ -50,9 +50,7 @@ def extract_logs(frames: str, lookup: str) -> dict[str, Any]:
 def run_tool(tool: Path, source: Path, output: Path, *options: str) -> float:
     start = time.perf_counter()
     mode = [] if "--cargo" in options else ["--emit", "rust"]
-    subprocess.run(
-        [tool, *mode, *options, "-o", output, source], cwd=ROOT, check=True
-    )
+    subprocess.run([tool, *mode, *options, "-o", output, source], cwd=ROOT, check=True)
     return (time.perf_counter() - start) * 1000
 
 
@@ -74,9 +72,14 @@ def generation(binary: Path, directory: Path) -> dict[str, Any]:
             raise ValueError(f"{name}: diverging code generators or redundant writes")
         longest = max(map(len, original.splitlines()), default=0)
         if longest > 16_384:
-            raise ValueError(f"{name}: generated a {longest}-byte line, check diagnostic readability")
-        result[name] = {"bytes": len(original), "max_line_bytes": longest,
-                        "median_ms": statistics.median(times)}
+            raise ValueError(
+                f"{name}: generated a {longest}-byte line, check diagnostic readability"
+            )
+        result[name] = {
+            "bytes": len(original),
+            "max_line_bytes": longest,
+            "median_ms": statistics.median(times),
+        }
     source = directory / "groups.xr"
     text = 'export component A inherits Window {} export component B inherits Window { Text { text: "one"; } }'
     source.write_text(text, encoding="utf-8")
@@ -125,7 +128,7 @@ def main() -> None:
     args = parser.parse_args()
     data = extract_logs(
         *[
-            (args.logs / "tests" / target / "test.log").read_text(encoding="utf-8")
+            (args.logs / "benchmarks" / target / "test.log").read_text(encoding="utf-8")
             for target in ("ui_frame_benchmark", "item_property_benchmark")
         ]
     )

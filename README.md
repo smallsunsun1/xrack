@@ -4,11 +4,11 @@
 
 Build native applications in Rust or write a declarative `.xr` interface for Rust, Python, C++, Kotlin or Swift. Both UI paths use the same reactive runtime, layout and wgpu renderer. The `.xr` compiler lowers to MLIR for live interpretation and ahead-of-time Rust generation.
 
-[0.15.0 release notes](docs/release.md#0150-release-candidate) · [Upgrade from 0.14](docs/migration/0.14-to-0.15.md) · [Release checklist](docs/release.md#check-a-candidate-before-tagging) · [Architecture](docs/architecture.md)
+[Release notes](docs/release.md) · [Upgrade from 0.14](docs/migration/0.14-to-0.15.md) · [Release checklist](docs/release.md#check-a-candidate-before-tagging) · [Architecture](docs/architecture.md)
 
-## Try the 0.15.0 release candidate
+## Try XRack 0.15.0
 
-This checkout targets **0.15.0**. Use the Bazel commands below to try it before publication. The pinned Cargo and SDK examples require the matching packages in their registries.
+Use Bazel to run examples directly from this checkout. The pinned Cargo and SDK examples require the matching packages in their registries.
 
 | Try it from the repository root | What to look for |
 | --- | --- |
@@ -127,6 +127,8 @@ bazel run //examples/counter:counter
 
 ## Documentation
 
+[Browse all guides by task](docs/README.md).
+
 | Topic | Contents |
 | --- | --- |
 | [Language reference](docs/language.md) | Syntax, properties, callbacks, built-in functions, and localization |
@@ -142,7 +144,8 @@ bazel run //examples/counter:counter
 | [Mobile SDK](docs/mobile-sdk.md) | Embed XRack in an Android Gradle or iOS Swift Package project |
 | [Android emulator example](examples/android/README.md) | Build and install the touch-friendly to-do app as an ARM64 APK |
 | [iOS simulator example](examples/ios/README.md) | Build and run the touch-friendly to-do app on an iOS simulator |
-| [App UI testing](docs/testing.md) | Headless Cargo tests, interpreter and AOT regression tests, and GPU benchmarks |
+| [App UI testing](docs/testing/README.md) | Headless Cargo tests, interpreter and AOT [regression suites](tests/README.md) |
+| [Performance measurements](docs/benchmarks/README.md) | [Frame profiling](docs/testing/profiling.md), GPU checks and [peer comparisons](benchmarks/README.md) |
 | [Release and CI](docs/release.md) | Cargo packages, compiler archives, and the platform matrix |
 | [Repository development conventions](AGENTS.md) | Backend parity and language-server updates |
 

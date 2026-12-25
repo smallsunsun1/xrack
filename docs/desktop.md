@@ -2,7 +2,7 @@
 
 [Back to the project README](../README.md)
 
-Window events, component state and drawing belong to the UI thread. Use [asynchronous Rust](#asynchronous-rust) for application work and [frame profiling](testing.md#frame-profiling) to measure input, callback, submission and presentation separately. For Android and iOS, see the [standalone app guide](mobile.md) or [embedding SDK](mobile-sdk.md).
+Window events, component state and drawing belong to the UI thread. Use [asynchronous Rust](#asynchronous-rust) for application work and [frame profiling](testing/profiling.md#frame-profiling) to measure input, callback, submission and presentation separately. For Android and iOS, see the [standalone app guide](mobile.md) or [embedding SDK](mobile-sdk.md).
 ## Embed in an existing host
 
 The host owns the window and event loop. With wgpu, use `EmbeddedView::new` to render a generated component or interpreter instance into a texture on the host device. Hosts that use another graphics API can read an RGBA8 bitmap through `offscreen_view`. The C and C++ SDKs expose this path through `xrack_view_*` and `xrack::EmbeddedView`.

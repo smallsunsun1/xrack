@@ -622,7 +622,7 @@ def main() -> int:
     try:
         exe = (
             args.bin_dir.absolute()
-            / "tests"
+            / "benchmarks"
             / ("gpu_bench.exe" if os.name == "nt" else "gpu_bench")
         )
         probe = inspect_device(args, exe, out)

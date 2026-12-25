@@ -18,7 +18,7 @@ The native host and preview translate a key to `NavigationKey`. After host-speci
 
 Start with `out property <int> doubled <- root.count * 2;`. The [semantic dispatcher](../../crates/xrack-ir/src/semantic/expressions/mod.rs) checks the binary expression. [Reference resolution](../../crates/xrack-ir/src/semantic/expressions/references.rs) decides what `root.count` reads. For calls, inspect [call resolution](../../crates/xrack-ir/src/semantic/expressions/calls.rs) before changing a builtin. User names can shadow builtin namespaces.
 
-After lowering and optimization, follow [interpreter evaluation](../../crates/xrack-interpreter/src/evaluate/expressions/mod.rs) or [Rust expression generation](../../crates/xrack-codegen/src/expressions/mod.rs). A helper should evaluate only the operands required by that operation. In particular, a successful model lookup must leave its fallback unevaluated. See [model reads](../../crates/xrack-interpreter/src/evaluate/expressions/models.rs) and the [game query tests](../../tests/game_queries_test.rs).
+After lowering and optimization, follow [interpreter evaluation](../../crates/xrack-interpreter/src/evaluate/expressions/mod.rs) or [Rust expression generation](../../crates/xrack-codegen/src/expressions/mod.rs). A helper should evaluate only the operands required by that operation. In particular, a successful model lookup must leave its fallback unevaluated. See [model reads](../../crates/xrack-interpreter/src/evaluate/expressions/models.rs) and the [game query tests](../../tests/game/game_queries_test.rs).
 
 ## Compare a rendered node
 
@@ -53,7 +53,7 @@ For streamed worlds, start at [`Resources::prepare`](../../crates/xrack-renderer
 | A capture differs from the viewport | [Geometry passes](../../crates/xrack-renderer-wgpu/src/scene3d/draw/capture.rs) | A named target finishes after geometry and optional panels. An effect surface feeds the remaining color and display stages. |
 | The right objects appear in unexpected batches | [Opaque recording](../../crates/xrack-renderer-wgpu/src/scene3d/draw/opaque.rs) and [mesh replay](../../crates/xrack-renderer-wgpu/src/scene3d/mesh_pass.rs) | Check the visible row ranges, then compare cached and direct submission. |
 
-For example, follow `weighted_transparency_is_order_independent_and_reuses_opaque_depth` in the [3D tests](../../tests/scene3d_test.rs). Run the renderer unit tests and the 3D suite together with `bazel test --config=fast-ui //crates/xrack-renderer-wgpu:texture_budget_test //tests:scene3d_test`.
+For example, follow `weighted_transparency_is_order_independent_and_reuses_opaque_depth` in the [3D tests](../../tests/scene3d/scene3d_test.rs). Run the renderer unit tests and the 3D suite together with `bazel test --config=fast-ui //crates/xrack-renderer-wgpu:texture_budget_test //tests:scene3d_test`.
 
 ## Follow an event
 

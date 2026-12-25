@@ -88,7 +88,14 @@ class ReleaseVersionTest(unittest.TestCase):
                 encoding="utf-8"
             )
             self.assertIn(
-                f"<key>CFBundleShortVersionString</key><string>{future}</string>", studio
+                f"<key>CFBundleShortVersionString</key><string>{future}</string>",
+                studio,
+            )
+            self.assertIn(f"## XRack {future}", notes)
+            self.assertIn(f"## Try XRack {future}", (root / "README.md").read_text())
+            self.assertIn(
+                f'xrack-testing = "={future}"',
+                (root / "docs/testing/README.md").read_text(),
             )
             self.assertIn("## 0.13.0 release notes", notes)
             self.assertIn(f"version.py check --tag v{future}", notes)

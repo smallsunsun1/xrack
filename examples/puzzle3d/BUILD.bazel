@@ -270,7 +270,7 @@ exports_files(["lod_fade.xr"], visibility = ["//tests:__pkg__"])
 xr_ui_library(
     name = "lod_fade_ui",
     src = "lod_fade.xr",
-    visibility = ["//tests:__pkg__"],
+    visibility = ["//benchmarks:__pkg__", "//tests:__pkg__"],
 )
 
 rust_binary(
@@ -409,7 +409,7 @@ exports_files(["shadow_atlas.xr"], visibility = ["//tests:__pkg__"])
 xr_ui_library(
     name = "shadow_atlas_ui",
     src = "shadow_atlas.xr",
-    visibility = ["//tests:__pkg__"],
+    visibility = ["//benchmarks:__pkg__", "//tests:__pkg__"],
 )
 
 rust_binary(
@@ -1545,7 +1545,7 @@ xr_ui_library(
     name = "screen_indirect_ui",
     src = "screen_indirect.xr",
     assets = SCREEN_INDIRECT_ASSETS,
-    visibility = ["//tests:__pkg__"],
+    visibility = ["//benchmarks:__pkg__", "//tests:__pkg__"],
 )
 
 rust_binary(
@@ -1572,7 +1572,7 @@ xr_ui_library(
     name = "screen_reflections_ui",
     src = "screen_reflections.xr",
     assets = SCREEN_REFLECTION_ASSETS,
-    visibility = ["//tests:__pkg__"],
+    visibility = ["//benchmarks:__pkg__", "//tests:__pkg__"],
 )
 
 rust_binary(
@@ -5227,10 +5227,16 @@ xr_ui_library(
     visibility = ["//tests:__pkg__"],
 )
 
+filegroup(
+    name = "spatial_items_source",
+    srcs = ["spatial_items.xr"],
+    visibility = ["//benchmarks:__pkg__"],
+)
+
 xr_ui_library(
     name = "spatial_items_ui",
     src = "spatial_items.xr",
-    visibility = ["//tests:__pkg__"],
+    visibility = ["//benchmarks:__pkg__", "//tests:__pkg__"],
 )
 
 rust_binary(

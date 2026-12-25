@@ -64,7 +64,7 @@ RULES: Rules = (
         ("//examples/ironwood:simulation_test", "//examples/ironwood:interaction_test"),
     ),
     (r"templates/", ("//templates:templates_test", "//templates:project_parity_test")),
-    (r"tests/mlir_pass_test", ("//tests:mlir_pass_test", FILECHECK)),
+    (r"tests/mlir/mlir_pass_test", ("//tests:mlir_pass_test", FILECHECK)),
     (r"tests/web/studio\.cjs$", ("//templates:project_parity_test",)),
     (
         r"tools/ci/(?:BUILD\.bazel|function_|README)|\.github/workflows/ci\.yml$",
@@ -108,12 +108,51 @@ RULES: Rules = (
         "mlir/|crates/xrack-mlir/",
         ("//tests:mlir_pass_test", FILECHECK, QUERIES, PARITY),
     ),
-    ("tests/(pass_cases/|mlir_filecheck_test)", (FILECHECK, QUERIES)),
-    ("tests/(interpreter_|parity_|contrib_)", (PARITY,)),
-    ("tests/compiler_", (COMPILER,)),
-    ("tests/ui_interaction_test", (INTERACTION,)),
+    ("tests/mlir/(cases/|mlir_filecheck_test)", (FILECHECK, QUERIES)),
+    ("tests/(ui/parity/|support/parity_)", (PARITY,)),
+    ("tests/compiler/", (COMPILER,)),
     (
-        r"(?:examples/slots/|tests/slots_test|crates/xrack-syntax/src/item_schema/parts\.rs$)",
+        "tests/ui/controls/|tests/support/control_matrix",
+        ("//tests:control_states_test",),
+    ),
+    (
+        "tests/ui/interaction/|tests/support/table_workload",
+        ("//tests:ui_scenario_test",),
+    ),
+    ("tests/ui/components/loader", ("//tests:loader_test",)),
+    ("tests/ui/components/dynamic_children", ("//tests:dynamic_children_test",)),
+    (
+        "tests/language/",
+        (
+            "//tests:expressions_test",
+            "//tests:dsl_features_test",
+            "//tests:enum_payload_test",
+            "//tests:signals_test",
+            "//tests:property_ownership_test",
+        ),
+    ),
+    (
+        "tests/tooling/",
+        (
+            "//tests:ui_log_test",
+            "//tests:ui_motion_timeline_test",
+            "//tests:ui_replay_test",
+        ),
+    ),
+    (
+        "tests/declarative_ui/",
+        (
+            "//tests:declarative_ui_cli_test",
+            "//tests:declarative_ui_aot_test",
+            "//tests:declarative_mobile_aot_test",
+            "//tests:declarative_timeline_aot_test",
+        ),
+    ),
+    ("tests/scene3d/spatial_repeat", ("//tests:spatial_repeat_test",)),
+    ("tests/mlir/mlir_lsp", ("//tests:mlir_lsp_test",)),
+    ("tests/ui/interaction/ui_interaction_test", (INTERACTION,)),
+    (
+        r"(?:examples/slots/|tests/ui/components/slots_test|crates/xrack-syntax/src/item_schema/parts\.rs$)",
         ("//tests:slots_test",),
     ),
     ("examples/ios/touch_parity", ("//examples/ios:touch_parity_test",)),
@@ -125,7 +164,10 @@ RULES: Rules = (
         "examples/mobile-session/library_test",
         ("//examples/mobile-session:library_test",),
     ),
-    ("tests/(game_queries|spatial_queries)", (QUERIES,)),
+    (
+        "tests/game/(game_queries|spatial_queries)|tests/support/query_fixtures",
+        (QUERIES,),
+    ),
     ("tools/dev/", ("//tools/dev:dev_test",)),
     (r"examples/.*\.xr$", (PARITY,)),
     (r"(MODULE\.bazel|\.bazelrc|bazel/|tests/ci_suites\.bzl)", ("//tests:ci_core",)),
@@ -147,13 +189,23 @@ def changed(root: Path, base: str) -> list[str]:
 # GPU suites are recommendations even on a headless checkout. Only an
 # explicit --gpu opts into running them. Graph expansion keeps its own policy.
 GPU_RULES: Rules = (
-    (r"(?:tests/gpu_|crates/xrack-renderer-wgpu/)", ("//tests:gpu_test",)),
     (
-        r"(?:tests/scene3d_test|crates/xrack-(?:renderer-wgpu|runtime)/src/scene3d/)",
+        r"(?:tests/rendering/gpu/|tests/support/control_matrix|crates/xrack-renderer-wgpu/)",
+        ("//tests:gpu_test",),
+    ),
+    ("tests/scene3d/wavefront", ("//tests:wavefront_test",)),
+    ("tests/scene3d/spatial_3d", ("//tests:spatial_3d_test",)),
+    ("tests/support/(projection|city/)", ("//tests:engine_test",)),
+    ("tests/support/gpu_readback", ("//tests:gpu_test", "//tests:scene3d_test")),
+    ("tests/rendering/damage/|tests/support/paint", ("//tests:window_damage_test",)),
+    ("tests/rendering/canvas/", ("//tests:canvas_clear_test",)),
+    ("tests/rendering/transforms/", ("//tests:transform2d_test",)),
+    (
+        r"(?:tests/scene3d/|crates/xrack-(?:renderer-wgpu|runtime)/src/scene3d/)",
         ("//tests:scene3d_test",),
     ),
     (
-        r"(?:tests/(?:engine|custom_render)_test|crates/xrack-renderer-wgpu/src/scene3d/(?:world/|render_world/|draw/|extensions))",
+        r"(?:tests/(?:game/engine_test|rendering/custom/)|crates/xrack-renderer-wgpu/src/scene3d/(?:world/|render_world/|draw/|extensions))",
         ("//tests:custom_render_test", "//tests:engine_test"),
     ),
     (

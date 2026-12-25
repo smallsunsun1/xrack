@@ -8,7 +8,7 @@ use std::{
 use tracing_subscriber::{filter::filter_fn, prelude::*};
 use xrack_runtime::{Component, InputRoute, ItemKind, Node, TimerQueue, Value, WindowStatus};
 
-pub(crate) fn city_step_millis(scene: &Node) -> Result<u64, &'static str> {
+pub fn city_step_millis(scene: &Node) -> Result<u64, &'static str> {
     let registrations = scene.timers();
     if registrations.len() != 1 {
         return Err("expected one active city replay timer");
@@ -23,7 +23,7 @@ pub(crate) fn city_step_millis(scene: &Node) -> Result<u64, &'static str> {
         .ok_or("missing city replay interval")
 }
 
-pub(crate) fn scene_viewport<'a>(scene: &'a Node, id: &str) -> Option<&'a Node> {
+pub fn scene_viewport<'a>(scene: &'a Node, id: &str) -> Option<&'a Node> {
     if scene.element_id() == Some(id) && scene.kind == ItemKind::SceneView3D {
         Some(scene)
     } else {
@@ -34,7 +34,7 @@ pub(crate) fn scene_viewport<'a>(scene: &'a Node, id: &str) -> Option<&'a Node> 
     }
 }
 
-pub(crate) fn viewport_mut<'a>(scene: &'a mut Node, id: &str) -> Option<&'a mut Node> {
+pub fn viewport_mut<'a>(scene: &'a mut Node, id: &str) -> Option<&'a mut Node> {
     if scene.element_id() == Some(id) && scene.kind == ItemKind::SceneView3D {
         return Some(scene);
     }
@@ -47,7 +47,7 @@ pub(crate) fn viewport_mut<'a>(scene: &'a mut Node, id: &str) -> Option<&'a mut 
     viewport_mut(&mut scene.children[index], id)
 }
 
-pub(crate) fn configure_common_lighting(view: &mut Node) {
+pub fn configure_common_lighting(view: &mut Node) {
     // Match the camera projection and GLBs. Use a common lighting profile so
     // renderer-specific fog and shadow filtering do not skew this comparison.
     for name in [
@@ -70,7 +70,7 @@ pub(crate) fn configure_common_lighting(view: &mut Node) {
         .insert("render-mode", Value::from("offscreen".to_owned()));
 }
 
-pub(crate) fn initialize_presentation_trace(
+pub fn initialize_presentation_trace(
     enabled: bool,
 ) -> Result<xrack_platform_winit::FrameProfileOptions, String> {
     if enabled {
@@ -100,7 +100,7 @@ pub(crate) fn initialize_presentation_trace(
 
 /// Use the same viewport lighting as the exported Qt replay while keeping
 /// the component and its real window timer on the normal path.
-pub(crate) struct MatchedCityReplay<C> {
+pub struct MatchedCityReplay<C> {
     app: C,
     read_tick: fn(&C) -> Option<i64>,
     scenes: RefCell<Option<(Rc<Node>, Rc<Node>)>>,
@@ -108,7 +108,7 @@ pub(crate) struct MatchedCityReplay<C> {
 }
 
 impl<C> MatchedCityReplay<C> {
-    pub(crate) fn new(app: C, read_tick: fn(&C) -> Option<i64>) -> Self {
+    pub fn new(app: C, read_tick: fn(&C) -> Option<i64>) -> Self {
         Self {
             app,
             read_tick,

@@ -12,13 +12,13 @@ bazel run //crates/xrack-lsp/vscode:grammar_generator -- --update
 bazel build //site:pages //crates/xrack-renderer-wgpu:xrack_renderer_wgpu
 ```
 
-Open `tests/contrib_rating_bar.xr`. The generated control has three square markers, a two-way `current-index` and a `changed(index)` handler. Clicking the middle marker selects 1. A second click leaves the callback count at one. Change the marker drawing in `rating_bar_marker` in the [retained page indicator](../../crates/xrack-layout/src/item/page_indicator.rs) to give the picker its own appearance. Keep the hit bounds consistent with its geometry. Use the rebuilt compiler and renderer when previewing a new kind.
+Open `tests/ui/parity/contrib_rating_bar.xr`. The generated control has three square markers, a two-way `current-index` and a `changed(index)` handler. Clicking the middle marker selects 1. A second click leaves the callback count at one. Change the marker drawing in `rating_bar_marker` in the [retained page indicator](../../crates/xrack-layout/src/item/page_indicator.rs) to give the picker its own appearance. Keep the hit bounds consistent with its geometry. Use the rebuilt compiler and renderer when previewing a new kind.
 
 ## How it works
 
 The generator allocates the next stable dialect ID and creates a declaration based on [PAGE_INDICATOR](../../crates/xrack-syntax/src/item_schema/controls.rs). Check for ID conflicts when rebasing. The header `RATING_BAR => IndexedSelection` selects shared layout, input, accessibility and backend behavior. The `Focusable` capability exposes focus operations to the language and verifier. The contract needs an integer `count`, boolean `interactive`, two-way integer `current-index` and `changed(index: int)`.
 
-[Selection](../../crates/xrack-runtime/src/controls/behavior/selection.rs) reads availability before count and current index. It rejects an invalidated input and publishes the write before the event. The [test](../../tests/parity_navigation.rs) exercises stale input. If your control needs different semantics, implement a dedicated behavior and bind it in both backends. Keep schema effects conservative until invalidation tests establish a narrower effect.
+[Selection](../../crates/xrack-runtime/src/controls/behavior/selection.rs) reads availability before count and current index. It rejects an invalidated input and publishes the write before the event. The [test](../../tests/ui/parity/parity_navigation.rs) exercises stale input. If your control needs different semantics, implement a dedicated behavior and bind it in both backends. Keep schema effects conservative until invalidation tests establish a narrower effect.
 
 Check the [full built-in guide](../development.md#adding-a-built-in-control), update the example and docs, and verify the new entry in the generated site. Run `bazel test //crates/xrack-lsp:xrack_lsp_test //tests:compiler_test`. Add a GPU test for the custom appearance.
 
@@ -85,7 +85,7 @@ handle an empty node.
 Run `bazel test //crates/xrack-layout:layout_test --test_arg=all_language_items`
 to check coverage, and `bazel test //tests:window_damage_test --test_arg=paint_nodes`
 to check pixels and frame ownership. See the
-[offscreen comparison](../../tests/paint_nodes/README.md) for performance workloads.
+[offscreen comparison](../../benchmarks/paint_nodes/README.md) for performance workloads.
 
 ### Interactive drawing
 

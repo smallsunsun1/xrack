@@ -6,7 +6,7 @@ For a game using ECS, start with [GameRuntime and RenderAsset](open-world.md#uni
 
 Headless pixel tests can also use a software Vulkan adapter such as Mesa's
 llvmpipe. The same workgroup, storage and texture limits apply. For performance
-measurements, set `XRACK_GPU_REQUIRE=hardware` in the [GPU benchmark tool](gpu-benchmarks.md)
+measurements, set `XRACK_GPU_REQUIRE=hardware` in the [GPU benchmark tool](benchmarks/gpu.md)
 to require a physical GPU.
 
 ```xr
@@ -279,10 +279,10 @@ For zero-history submissions with unchanged geometry and blockers, the renderer 
 
 ## Mixed city benchmark
 
-The [city workload](../tests/city_gpu_bench.rs) is a render test with a moving camera in [one viewport](../tests/city/viewport.xr). All geometry is generated locally. The default run isolates rendering. To measure a mixed load, add `--gameplay-agents N` for up to 1,024 existing pedestrian slots. The [simulation](../tests/city_simulation.rs) runs one fixed step per submitted frame and sends the resulting actor poses through the in-memory motion codec before updating the GPU batches. It runs AI with distance tiers, capsule physics, animation events and a positional audio submix. No network socket or audio device is involved. The synthetic flat streets disable stair sweeps for those agents. Use `--stair-sweeps` for the default character behavior or `--supported-stairs` for sweeps that require a supporting rigid body. The street test uses zero gravity and capsule collisions without a rigid support surface. Use the [desktop rehearsal](game-readiness.md#repeatable-desktop-rehearsal) for repeated comparisons.
+The [city workload](../benchmarks/world/city_gpu_bench.rs) is a render test with a moving camera in [one viewport](../tests/support/city/viewport.xr). All geometry is generated locally. The default run isolates rendering. To measure a mixed load, add `--gameplay-agents N` for up to 1,024 existing pedestrian slots. The [simulation](../benchmarks/world/city_simulation.rs) runs one fixed step per submitted frame and sends the resulting actor poses through the in-memory motion codec before updating the GPU batches. It runs AI with distance tiers, capsule physics, animation events and a positional audio submix. No network socket or audio device is involved. The synthetic flat streets disable stair sweeps for those agents. Use `--stair-sweeps` for the default character behavior or `--supported-stairs` for sweeps that require a supporting rigid body. The street test uses zero gravity and capsule collisions without a rigid support surface. Use the [desktop rehearsal](game-readiness.md#repeatable-desktop-rehearsal) for repeated comparisons.
 
 ```sh
-bazel run --config=fast-ui //tests:city_gpu_bench -- --frames 600 --warmup 36 --in-flight 2 --late-input --input-hz 120 --gameplay-agents 1024 --drop-every 7
+bazel run --config=fast-ui //benchmarks:city_gpu_bench -- --frames 600 --warmup 36 --in-flight 2 --late-input --input-hz 120 --gameplay-agents 1024 --drop-every 7
 ```
 
 `--drop-every 7` discards each seventh local datagram. `gameplay_ns` is included in `update_ns`. Frame intervals describe offscreen throughput. `completed_ns` measures the individual frame to GPU retirement, and `input_to_done_ns` includes simulated input age. Neither measures monitor presentation.
@@ -301,9 +301,9 @@ The 100,000 objects are actor entries, not a count of characters or final visibl
 
 ```sh
 out="$(mktemp -d)"
-bazel run --config=fast-ui //tests:city_gpu_bench -- --in-flight 2 --warmup 36 --frames 600 --csv "$out/full.csv" --png "$out/full.png"
-bazel run --config=fast-ui //tests:city_gpu_bench -- --in-flight 2 --warmup 36 --frames 600 --shadow-proxy --probe-shadows --csv "$out/detail.csv" --png "$out/detail.png"
-bazel run --config=fast-ui //tests:city_gpu_bench -- --in-flight 2 --warmup 36 --frames 600 --shadow-proxy --probe-shadows --lod-scale 0.45 --csv "$out/balanced.csv" --png "$out/balanced.png"
+bazel run --config=fast-ui //benchmarks:city_gpu_bench -- --in-flight 2 --warmup 36 --frames 600 --csv "$out/full.csv" --png "$out/full.png"
+bazel run --config=fast-ui //benchmarks:city_gpu_bench -- --in-flight 2 --warmup 36 --frames 600 --shadow-proxy --probe-shadows --csv "$out/detail.csv" --png "$out/detail.png"
+bazel run --config=fast-ui //benchmarks:city_gpu_bench -- --in-flight 2 --warmup 36 --frames 600 --shadow-proxy --probe-shadows --lod-scale 0.45 --csv "$out/balanced.csv" --png "$out/balanced.png"
 ```
 
 All three commands produce 3840 × 2160 output. The second and third use coarser caster geometry where available and cache point shadow visibility at probe centers for buildings and vegetation. Pedestrians retain per-pixel point visibility. The third also biases supporting geometry toward its cheaper levels. `--no-shadows`, `--lights`, `--omit` and `--shadow-size` are diagnostic overrides. Use new file names for every run. Capturing a PNG renders one extra frame with the last pose after timing.
@@ -315,7 +315,7 @@ All three commands produce 3840 × 2160 output. The second and third use coarser
 Use `--terrain` to add gravity, one fixed road and twenty raised crossings to the capsule simulation while keeping the same rendering assets. Physics uses the capsule center and rendering uses its foot. `ground_contacts` counts supported actors across all steps. `crossing_ascents` counts changes from the road to a raised surface. Both counters include warmup. This is a collision stress test, with no additional rendered terrain.
 
 ```sh
-bazel run --config=fast-ui //tests:city_gpu_bench -- --frames 600 --warmup 36 --in-flight 2 --late-input --input-hz 120 --gameplay-agents 1024 --drop-every 7 --terrain --supported-stairs --parallel-characters
+bazel run --config=fast-ui //benchmarks:city_gpu_bench -- --frames 600 --warmup 36 --in-flight 2 --late-input --input-hz 120 --gameplay-agents 1024 --drop-every 7 --terrain --supported-stairs --parallel-characters
 ```
 
 Add `--overlap-simulation` to run a dedicated simulation task on Tokio. The worker owns the game and returns at most one pending pose batch. Render state stays on the main thread. `input_to_done_ns` measures the most recent synthetic camera input through observed GPU completion. `simulation_to_done_ns` starts at the command requesting the matching physics step. In overlap mode `gameplay_ns` measures the worker computation plus the pose upload, outside the synchronous update interval. Neither timestamp includes screen presentation. For immediate camera sampling, the benchmark requests the next simulation step after submitting to the GPU. With `--late-input`, it requests the next independent step as soon as the previous poses are published. This gives the worker the command encoding interval as well as the remaining GPU time. The AI in this test has no dependency on the next camera input. If gameplay needs a new input event, wait for that input before sending a step. Omit `--late-input` to measure the immediate policy. In the acceptance script this option is called `--immediate-input` and applies to gameplay runs only.
@@ -336,8 +336,8 @@ The estimate uses eight recent completion intervals and CPU preparation costs, r
 
 ```sh
 out="$(mktemp -d)"
-bench="$(bazel info bazel-bin)/tests/city_gpu_bench"
-bazel build --config=fast-ui //tests:city_gpu_bench
+bench="$(bazel info bazel-bin)/benchmarks/city_gpu_bench"
+bazel build --config=fast-ui //benchmarks:city_gpu_bench
 "$bench" --in-flight 2 --warmup 60 --frames 3600 --late-input --csv "$out/long.csv" --png "$out/long.png"
 "$bench" --in-flight 2 --warmup 36 --frames 600 --input-hz 240 --csv "$out/early.csv"
 "$bench" --in-flight 2 --warmup 36 --frames 600 --input-hz 240 --late-input --csv "$out/late.csv"
@@ -362,14 +362,14 @@ Each command keeps full caster geometry, per-pixel point light visibility and th
 
 ```sh
 bazel test --config=fast-ui //tests:custom_render_test --test_arg=world_ --test_arg=--nocapture
-bazel run --config=fast-ui //tests:world_gpu_bench -- --actors 10000 --frames 60 --relight --lod --voxelize --particles 4096 --csv /tmp/xrack-gpu.csv
+bazel run --config=fast-ui //benchmarks:world_gpu_bench -- --actors 10000 --frames 60 --relight --lod --voxelize --particles 4096 --csv /tmp/xrack-gpu.csv
 ```
 
 For an independent-phase skeleton stress run, use a fresh output directory.
 
 ```sh
 out="$(mktemp -d)"
-bazel run --config=fast-ui //tests:world_gpu_bench -- --actors 100000 --shard-size 25000 --unique-poses --uhd --materials --pbr --lod --voxelize --levels 2 --frames 60 --csv "$out/frames.csv" --png "$out/final.png"
+bazel run --config=fast-ui //benchmarks:world_gpu_bench -- --actors 100000 --shard-size 25000 --unique-poses --uhd --materials --pbr --lod --voxelize --levels 2 --frames 60 --csv "$out/frames.csv" --png "$out/final.png"
 ```
 
 With `--lod --voxelize`, add `--voxel-proxy` to use the first proxy for occupancy. The API is `world.set_voxel_lod(1)?` before the first draw. The default is zero for full detail. Shorter mesh chains clamp to their coarsest level. This choice is independent of the camera and can change thin blockers, shadowing and particle collisions. Inspect scene-specific pixel differences before opting in.
@@ -380,16 +380,16 @@ For a completion measurement, use a persistent offscreen attachment without per-
 
 ```sh
 out="$(mktemp -d)"
-bazel run --config=fast-ui //tests:world_gpu_bench -- --actors 100000 --shard-size 25000 --unique-poses --uhd --materials --pbr --lod --voxelize --voxel-proxy --levels 2 --completion --frames 600 --csv "$out/frames.csv"
+bazel run --config=fast-ui //benchmarks:world_gpu_bench -- --actors 100000 --shard-size 25000 --unique-poses --uhd --materials --pbr --lod --voxelize --voxel-proxy --levels 2 --completion --frames 600 --csv "$out/frames.csv"
 ```
 
 The reference command uses the 32-triangle distance proxy. Add `--distant --distant-voxels --single-sided` for an 8-triangle, single-sided distant crowd under a seven-pixel projected radius. Add `--mixed-lod` to enlarge one actor per sixteen and exercise mixed geometry. Use `--meshlets` to test cluster compaction and `--independent-gi` to prevent shared lighting solves. The synthetic poses are independent, but the far proxy references only part of the 64-joint rig. These are geometry and feature stress tests.
 
 `host_completed_us` measures the frame update, offscreen layout, recording, submission and an explicit wait for device completion. The GPU columns sum available timestamped passes. For display verification separately record actual presentation intervals. `--max-frame-us 16666` fails on any measured completed frame above the 60 Hz ceiling. `--png` and `--rgba` use the separate screenshot endpoint and are incompatible with `--completion`.
 
-The [benchmark](../tests/world_gpu_bench.rs) uses 16 warm-up frames followed by the requested sample count. The default batch has 64 joints and 384 triangle vertex references per instance. Use `--gltf /absolute/path/mesh.glb --clip 0` to measure a different workload. `--relight` submits a new frame with varying emission. Identical actor data stays resident. `--lod` enables a 96-vertex alternative for the synthetic workload below eight pixels. `--voxelize` enables triangle occupancy and `--particles` accepts up to 65,535 seeds. Without it the scene advances only the animation clock. `--scale 10` requests 960 × 800 physical pixels. Use fresh paths for `--csv` and `--png`.
+The [benchmark](../benchmarks/world/world_gpu_bench.rs) uses 16 warm-up frames followed by the requested sample count. The default batch has 64 joints and 384 triangle vertex references per instance. Use `--gltf /absolute/path/mesh.glb --clip 0` to measure a different workload. `--relight` submits a new frame with varying emission. Identical actor data stays resident. `--lod` enables a 96-vertex alternative for the synthetic workload below eight pixels. `--voxelize` enables triangle occupancy and `--particles` accepts up to 65,535 seeds. Without it the scene advances only the animation clock. `--scale 10` requests 960 × 800 physical pixels. Use fresh paths for `--csv` and `--png`.
 
-For a matched visibility comparison add `--cover` to the baseline, then use `--cover --meshlets` and `--cover --meshlets --hiz` with the same frame and actor counts. The occluding mesh adds one actor. Supply `--levels 3` to test three light grids. Geometry, occlusion and lighting contribute separate timing columns. GPU columns require hardware timestamp queries. They sum recorded pass intervals and can exclude copies and gaps. Blank cells indicate unavailable query results. `host_snapshot_us` includes encoding, submission and waiting for the offscreen image. Neither metric measures presentation rate. The [renderer tests](../tests/custom_render_test.rs) compare actual pixels, page replacement and fallback, occlusion, MSAA, animated glTF geometry and the generated and interpreted hosts.
+For a matched visibility comparison add `--cover` to the baseline, then use `--cover --meshlets` and `--cover --meshlets --hiz` with the same frame and actor counts. The occluding mesh adds one actor. Supply `--levels 3` to test three light grids. Geometry, occlusion and lighting contribute separate timing columns. GPU columns require hardware timestamp queries. They sum recorded pass intervals and can exclude copies and gaps. Blank cells indicate unavailable query results. `host_snapshot_us` includes encoding, submission and waiting for the offscreen image. Neither metric measures presentation rate. The [renderer tests](../tests/rendering/custom/custom_render_test.rs) compare actual pixels, page replacement and fallback, occlusion, MSAA, animated glTF geometry and the generated and interpreted hosts.
 
 ### Exact local lighting and memory limits
 
@@ -408,12 +408,12 @@ Call `step_cloth` once per rendered update. A step contains local acceleration, 
 ## Match the enhanced city shading in an offscreen run
 
 ~~~sh
-bazel run --config=fast-ui //tests:city_gpu_bench -- \
+bazel run --config=fast-ui //benchmarks:city_gpu_bench -- \
   --enhanced --warmup 36 --frames 600 --in-flight 2 --late-input \
   --csv "$out/enhanced.csv" --png "$out/enhanced.png"
 ~~~
 
-The [shared effect settings](../tests/city/lib.rs) apply the same vegetation
+The [shared effect settings](../tests/support/city/lib.rs) apply the same vegetation
 wind, leaf transmission, fabric sheen, indirect response and four-sample
 local lights used in `city_window --enhanced`. The offscreen scene has 100,000
 resident actors and fixed camera phases. The travelling window adds

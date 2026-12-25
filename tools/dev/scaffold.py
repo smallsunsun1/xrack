@@ -85,10 +85,11 @@ def fixture(
     check_ir: bool = False,
 ) -> None:
     module = f"contrib_{key}"
-    rel = f"pass_cases/{key}.xr" if check_ir else f"{module}.xr"
+    rel = f"mlir/cases/{key}.xr" if check_ir else f"ui/parity/{module}.xr"
+    source_path = f"../../{rel}" if check_ir else f"{module}.xr"
     plan.create(f"tests/{rel}", source)
     plan.create(
-        f"tests/{module}.rs",
+        f"tests/ui/parity/{module}.rs",
         f'''use {module}_ui::{export};
 use parity_support::ParityHarness;
 use xrack_testing::Size;
@@ -97,7 +98,7 @@ use xrack_testing::Size;
 fn {key}_matches_both_backends() {{
     let mut ui = ParityHarness::new(
         {export}::new(),
-        include_str!("{rel}"),
+        include_str!("{source_path}"),
         "{key}.xr",
         "{export}",
         Size::new(320., 120.),
@@ -107,29 +108,35 @@ fn {key}_matches_both_backends() {{
 ''',
     )
     plan.insert(
-        "tests/interpreter_parity_test.rs", "mod parity_navigation;", f"mod {module};\n"
+        "tests/ui/parity/interpreter_parity_test.rs",
+        "mod parity_navigation;",
+        f"mod {module};\n",
     )
-    build = "tests/BUILD.bazel"
+    build = "tests/ui/targets.bzl"
     plan.insert(
         build,
-        'rust_test(\n    name = "interpreter_parity_test",',
-        f'''xr_ui_library(
-    name = "{module}_ui",
-    src = "{rel}",
-)
+        '    rust_test(\n        name = "interpreter_parity_test",',
+        f"""    xr_ui_library(
+        name = "{module}_ui",
+        src = "{rel}",
+    )
 
-''',
+""",
     )
-    plan.insert(build, '        "parity_navigation.rs",', f'        "{module}.rs",\n')
     plan.insert(
         build,
-        '        ":parity_support",\n        ":expressions_ui",',
-        f'        ":{module}_ui",\n',
+        '            "ui/parity/parity_navigation.rs",',
+        f'            "ui/parity/{module}.rs",\n',
     )
-    plan.replace(
+    plan.insert(
         build,
-        '        "parity_navigation.rs",\n    ],\n    compile_data = [',
-        f'        "parity_navigation.rs",\n    ],\n    compile_data = [\n        "{rel}",',
+        '            ":parity_support",\n            ":expressions_ui",',
+        f'            ":{module}_ui",\n',
+    )
+    plan.insert(
+        build,
+        '            "language/expressions.xr",\n            "//examples/cargo-consumer:ui/counter.xr",',
+        f'            "{rel}",\n',
     )
     plan.verify = f"bazel test //tests:interpreter_parity_test --test_arg={module}"
 

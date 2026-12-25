@@ -54,8 +54,8 @@ The host can set the value to `reported-speed` (unit: km/h). A negative value wi
 On Apple Silicon, use the Qt macOS SDK with Quick (including Shapes), Quick 3D, Quick Timeline, and Balsam. Below, we run two sets of engines using Qt 6.8.3, CMake, and Python 3.10+. The Qt SDK is used solely for comparison purposes.
 
 ```sh
-bazel build --repo_env=CARGO_BAZEL_ISOLATED=false //examples/driving_sim:driving_sim_bench
-python3.11 examples/driving_sim/benchmark/compare.py \
+bazel build --repo_env=CARGO_BAZEL_ISOLATED=false //benchmarks:driving_sim_bench
+python3.11 benchmarks/driving_sim/compare.py \
   --qt /absolute/path/to/Qt/6.8.3/macos \
   --output .tools/driving-perf/results
 ```
@@ -84,7 +84,7 @@ python3.11 examples/driving_sim/benchmark/compare.py \
 The value of `--case` can be specified repeatedly when running in dense traffic conditions.
 
 ```sh
-python3.11 examples/driving_sim/benchmark/compare.py \
+python3.11 benchmarks/driving_sim/compare.py \
   --qt /absolute/path/to/Qt/6.8.3/macos \
   --output .tools/driving-perf/dense \
   --case dense-48 --case dense-96 --case dense-192 \
@@ -95,7 +95,7 @@ python3.11 examples/driving_sim/benchmark/compare.py \
 These runs cover the updated intersection replay in both viewport-only and dashboard modes.
 
 ```sh
-python3.11 examples/driving_sim/benchmark/compare.py \
+python3.11 benchmarks/driving_sim/compare.py \
   --qt /absolute/path/to/Qt/6.8.3/macos \
   --output .tools/driving-perf/city-review \
   --case city-review --case cockpit-city-review \
@@ -105,7 +105,7 @@ python3.11 examples/driving_sim/benchmark/compare.py \
 The parking reference can simultaneously accommodate both a pure viewport and an entire window.
 
 ```sh
-python3.11 examples/driving_sim/benchmark/compare.py \
+python3.11 benchmarks/driving_sim/compare.py \
   --qt /absolute/path/to/Qt/6.8.3/macos \
   --output .tools/driving-perf/parking \
   --case parking --case cockpit-parking-matched \
@@ -127,8 +127,8 @@ Run the following command in the unlocked macOS desktop session. Each engine wil
 
 ```sh
 bazel build --repo_env=CARGO_BAZEL_ISOLATED=false \
-  //examples/driving_sim:driving_sim //examples/driving_sim:driving_sim_bench
-python3.11 examples/driving_sim/benchmark/native_compare.py \
+  //examples/driving_sim:driving_sim //benchmarks:driving_sim_bench
+python3.11 benchmarks/driving_sim/native_compare.py \
   --qt /absolute/path/to/Qt/6.8.3/macos \
   --output .tools/driving-perf/native --pixel-ratio 2
 ```

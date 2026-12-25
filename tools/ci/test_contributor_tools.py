@@ -11,8 +11,16 @@ ROOT = Path(__file__).resolve().parents[2]
 class ContributorTemplates(unittest.TestCase):
     def test_generator_insertion_points_are_current(self) -> None:
         for kind, name, evidence in [
-            ("control", "ContributorTestPicker", "contrib_contributor_test_picker.xr"),
-            ("pass", "ContributorTestFold", "pass_cases/contributor_test_fold.xr"),
+            (
+                "control",
+                "ContributorTestPicker",
+                "tests/ui/parity/contrib_contributor_test_picker.xr",
+            ),
+            (
+                "pass",
+                "ContributorTestFold",
+                "tests/mlir/cases/contributor_test_fold.xr",
+            ),
             ("builtin", "ContributorTestSquare", "expressions/functions.rs"),
             ("game-system", "ContributorTestClock", "contributor_test_clock.rs"),
         ]:

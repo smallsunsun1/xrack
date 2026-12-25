@@ -21,7 +21,7 @@ rust_binary(
 xr_ui_library(
     name = "table_ui",
     src = "table.xr",
-    visibility = ["//tests:__pkg__"],
+    visibility = ["//benchmarks:__pkg__", "//tests:__pkg__"],
 )
 
 exports_files(["records.xr", "table.xr"], visibility = ["//tests:__pkg__"])

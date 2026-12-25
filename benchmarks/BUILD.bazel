@@ -1,0 +1,432 @@
+load("@rules_cc//cc:objc_library.bzl", "objc_library")
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_test")
+load("//bazel:xrack.bzl", "xr_ui_library")
+
+package(default_visibility = ["//tests:__pkg__"])
+
+# Charts
+xr_ui_library(
+    name = "canvas_benchmark_ui",
+    src = "charts/workload.xr",
+    sources = ["//crates/xrack:ui/canvas.xr"],
+)
+
+rust_test(
+    name = "canvas_benchmark",
+    srcs = ["charts/bench.rs"],
+    data = [
+        "charts/workload.xr",
+        "//crates/xrack:ui/canvas.xr",
+    ],
+    edition = "2024",
+    env = {"XRACK_CANVAS_WORKLOAD": "$(rlocationpath charts/workload.xr)"},
+    tags = [
+        "local",
+        "manual",
+        "no-sandbox",
+        "requires-gpu",
+    ],
+    deps = [
+        ":canvas_benchmark_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-layout:xrack_layout",
+        "//crates/xrack-renderer-wgpu:xrack_renderer_wgpu",
+        "//crates/xrack-runtime:xrack_runtime",
+        "//crates/xrack-testing:xrack_testing",
+        "//tests:gpu_readback",
+        "@crates//:pollster",
+        "@crates//:serde_json",
+        "@crates//:wgpu",
+        "@rules_rust//rust/runfiles",
+    ],
+)
+
+# Compiler
+rust_test(
+    name = "compiler_benchmark",
+    srcs = [
+        "compiler/bench.rs",
+        "compiler/queries.rs",
+        "compiler/spatial.rs",
+        "compiler/transform.rs",
+    ],
+    compile_data = ["//tests:rendering/transforms/transform2d.xr"],
+    crate_root = "compiler/bench.rs",
+    edition = "2024",
+    tags = [
+        "local",
+        "manual",
+    ],
+    deps = [
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-runtime:xrack_runtime",
+        "//tests:batch_queries_ui",
+        "//tests:game_queries_ui",
+        "//tests:query_fixtures",
+        "//tests:spatial_queries_ui",
+        "//tests:transform2d_ui",
+    ],
+)
+
+# Driving sim
+rust_binary(
+    name = "driving_sim_bench",
+    srcs = ["driving_sim/benchmark.rs"],
+    data = ["//examples/driving_sim:benchmark_inputs"],
+    edition = "2024",
+    tags = ["manual"],
+    deps = [
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-layout:xrack_layout",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+        "//crates/xrack-renderer-wgpu:xrack_renderer_wgpu",
+        "//crates/xrack-runtime:xrack_runtime",
+        "//examples/driving_sim:driving_sim_ui",
+        "//examples/driving_sim:replay_scene",
+        "@crates//:clap",
+        "@crates//:serde_json",
+        "@crates//:tracing-subscriber",
+        "@crates//:wgpu",
+    ],
+)
+
+# Gpu
+rust_binary(
+    name = "gpu_bench",
+    testonly = True,
+    srcs = ["gpu/gpu_bench.rs"],
+    edition = "2024",
+    tags = ["manual"],
+    deps = [
+        "//crates/xrack-renderer-wgpu:xrack_renderer_wgpu",
+        "//crates/xrack-runtime:xrack_runtime",
+        "//crates/xrack-testing:xrack_testing",
+        "//examples/puzzle3d:lod_fade_ui",
+        "//examples/puzzle3d:screen_indirect_ui",
+        "//examples/puzzle3d:screen_reflections_ui",
+        "//examples/puzzle3d:shadow_atlas_ui",
+        "//tests:gpu_readback",
+        "@crates//:clap",
+        "@crates//:pollster",
+        "@crates//:serde_json",
+        "@crates//:wgpu",
+    ],
+)
+
+rust_test(
+    name = "drawing_benchmark",
+    srcs = ["gpu/drawing.rs"],
+    edition = "2024",
+    tags = [
+        "local",
+        "manual",
+        "no-sandbox",
+        "requires-gpu",
+    ],
+    deps = [
+        "//crates/xrack-layout:xrack_layout",
+        "//crates/xrack-renderer-wgpu:xrack_renderer_wgpu",
+        "//crates/xrack-runtime:xrack_runtime",
+        "//crates/xrack-testing:xrack_testing",
+        "//examples/navigation:navigation_ui",
+        "//examples/table:table_ui",
+        "//tests:gpu_readback",
+        "//tests:paint_fixtures",
+        "@crates//:pollster",
+        "@crates//:wgpu",
+    ],
+)
+
+# Mlir
+rust_binary(
+    name = "plan_bench",
+    srcs = ["mlir/plan_bench.rs"],
+    crate_root = "mlir/plan_bench.rs",
+    edition = "2024",
+    tags = ["manual"],
+    deps = [
+        "//mlir/xrg:xrg_plans",
+        "@crates//:clap",
+    ],
+)
+
+# Paint nodes
+objc_library(
+    name = "paint_input",
+    testonly = True,
+    srcs = ["paint_nodes/input.mm"],
+    sdk_frameworks = ["AppKit"],
+    target_compatible_with = ["@platforms//os:macos"],
+)
+
+rust_binary(
+    name = "paint_window",
+    testonly = True,
+    srcs = ["paint_nodes/paint_window.rs"],
+    edition = "2024",
+    link_deps = select({
+        "@platforms//os:macos": [":paint_input"],
+        "//conditions:default": [],
+    }),
+    tags = [
+        "manual",
+        "requires-gpu",
+    ],
+    deps = [
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+        "//tests:window_damage_ui",
+    ],
+)
+
+rust_test(
+    name = "paint_nodes_benchmark",
+    srcs = [
+        "paint_nodes/bench.rs",
+        "paint_nodes/paint_nodes.rs",
+    ],
+    compile_data = ["//tests:rendering/damage/window_damage.xr"],
+    crate_root = "paint_nodes/bench.rs",
+    data = [
+        "//crates/xrack:ui/canvas.xr",
+        "//tests:rendering/damage/window_damage.xr",
+    ],
+    edition = "2024",
+    tags = [
+        "local",
+        "manual",
+        "no-sandbox",
+        "requires-gpu",
+    ],
+    deps = [
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-layout:xrack_layout",
+        "//crates/xrack-renderer-wgpu:xrack_renderer_wgpu",
+        "//crates/xrack-runtime:xrack_runtime",
+        "//crates/xrack-testing:xrack_testing",
+        "//tests:gpu_readback",
+        "//tests:paint_fixtures",
+        "//tests:window_damage_ui",
+        "@crates//:pollster",
+        "@crates//:wgpu",
+    ],
+)
+
+# Runtime
+rust_test(
+    name = "item_property_benchmark",
+    size = "small",
+    srcs = ["runtime/item_property_benchmark.rs"],
+    edition = "2024",
+    tags = [
+        "local",
+        "manual",
+    ],
+    deps = ["//crates/xrack-runtime:xrack_runtime"],
+)
+
+# Scene3D
+rust_test(
+    name = "scene3d_benchmark",
+    srcs = [
+        "scene3d/bench.rs",
+        "scene3d/projection.rs",
+    ],
+    crate_root = "scene3d/bench.rs",
+    data = ["//examples/puzzle3d:spatial_items_source"],
+    edition = "2024",
+    tags = [
+        "local",
+        "manual",
+        "no-sandbox",
+        "requires-gpu",
+    ],
+    deps = [
+        "//crates/xrack:xrack_with_game",
+        "//crates/xrack-assets:xrack_assets",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-renderer-wgpu:xrack_renderer_wgpu",
+        "//crates/xrack-runtime:xrack_runtime",
+        "//examples/puzzle3d:spatial_items_ui",
+        "//tests:projection_fixtures",
+        "@crates//:pollster",
+        "@crates//:wgpu",
+    ],
+)
+
+# UI
+rust_test(
+    name = "ui_frame_benchmark",
+    size = "small",
+    srcs = [
+        "ui/frame_benchmark_support.rs",
+        "ui/ui_frame_benchmark.rs",
+    ],
+    args = ["--test-threads=1"],
+    crate_root = "ui/ui_frame_benchmark.rs",
+    edition = "2024",
+    tags = [
+        "local",
+        "manual",
+        "no-sandbox",
+        "requires-gpu",
+    ],
+    deps = [
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-layout:xrack_layout",
+        "//crates/xrack-renderer-wgpu:xrack_renderer_wgpu",
+        "//crates/xrack-runtime:xrack_runtime",
+        "//crates/xrack-testing:xrack_testing",
+        "//tests:table_workload",
+        "//tests:table_workload_ui",
+        "@crates//:pollster",
+        "@crates//:serde_json",
+        "@crates//:wgpu",
+    ],
+)
+
+rust_test(
+    name = "ui_text_benchmark",
+    size = "small",
+    srcs = [
+        "ui/frame_benchmark_support.rs",
+        "ui/ui_text_benchmark.rs",
+    ],
+    args = ["--test-threads=1"],
+    crate_root = "ui/ui_text_benchmark.rs",
+    edition = "2024",
+    tags = [
+        "local",
+        "manual",
+        "no-sandbox",
+        "requires-gpu",
+    ],
+    deps = [
+        "//crates/xrack-layout:xrack_layout",
+        "//crates/xrack-renderer-wgpu:xrack_renderer_wgpu",
+        "//crates/xrack-runtime:xrack_runtime",
+        "@crates//:pollster",
+        "@crates//:serde_json",
+        "@crates//:wgpu",
+    ],
+)
+
+rust_test(
+    name = "transcript_layout_benchmark",
+    srcs = ["ui/transcript_layout_benchmark.rs"],
+    edition = "2024",
+    tags = [
+        "local",
+        "manual",
+        "no-sandbox",
+        "requires-gpu",
+    ],
+    deps = [
+        "//crates/xrack-layout:xrack_layout",
+        "//crates/xrack-renderer-wgpu:xrack_renderer_wgpu",
+        "//crates/xrack-runtime:xrack_runtime",
+        "//tests:gpu_readback",
+        "@crates//:pollster",
+        "@crates//:wgpu",
+    ],
+)
+
+# World
+rust_binary(
+    name = "world_gpu_bench",
+    srcs = ["world/world_gpu_bench.rs"],
+    edition = "2024",
+    tags = ["manual"],
+    deps = [
+        "//crates/xrack-layout:xrack_layout",
+        "//crates/xrack-renderer-wgpu:xrack_renderer_wgpu",
+        "//crates/xrack-runtime:xrack_runtime",
+        "//crates/xrack-scene-import:xrack_scene_import",
+        "//tests:custom_render_ui",
+        "@crates//:clap",
+        "@crates//:pollster",
+        "@crates//:wgpu",
+    ],
+)
+
+rust_binary(
+    name = "xrg_world_gpu_bench",
+    srcs = ["world/world_gpu_bench.rs"],
+    crate_root = "world/world_gpu_bench.rs",
+    edition = "2024",
+    tags = ["manual"],
+    deps = [
+        "//crates/xrack-layout:xrack_layout",
+        "//crates/xrack-renderer-wgpu:xrg_renderer",
+        "//crates/xrack-runtime:xrack_runtime",
+        "//crates/xrack-scene-import:xrack_scene_import",
+        "//tests:custom_render_ui",
+        "@crates//:clap",
+        "@crates//:pollster",
+        "@crates//:wgpu",
+    ],
+)
+
+_CITY_WINDOW_DEPS = [
+    "//tests:city_load",
+    "//tests:city_ui",
+    "//crates/xrack:xrack_with_game",
+    "@crates//:clap",
+    "@crates//:tokio",
+] + select({
+    "@platforms//os:macos": ["@crates//:objc2-foundation-0.3.2"],
+    "//conditions:default": [],
+})
+
+rust_binary(
+    name = "city_window",
+    srcs = ["world/city_window.rs"] + glob(["world/district/*.rs"]),
+    crate_root = "world/city_window.rs",
+    edition = "2024",
+    tags = ["manual"],
+    deps = _CITY_WINDOW_DEPS,
+)
+
+rust_test(
+    name = "city_window_test",
+    srcs = ["world/city_window.rs"] + glob(["world/district/*.rs"]),
+    compile_data = ["//tests:support/city/viewport.xr"],
+    crate_root = "world/city_window.rs",
+    edition = "2024",
+    tags = ["manual"],
+    deps = _CITY_WINDOW_DEPS + [
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-testing:xrack_testing",
+        "@crates//:tempfile",
+    ],
+)
+
+rust_binary(
+    name = "city_gpu_bench",
+    srcs = [
+        "world/city_gpu_bench.rs",
+        "world/city_simulation.rs",
+    ],
+    crate_root = "world/city_gpu_bench.rs",
+    edition = "2024",
+    tags = ["manual"],
+    deps = [
+        "//crates/xrack-ecs:xrack_ecs",
+        "//crates/xrack-game:xrack_game",
+        "//crates/xrack-layout:xrack_layout",
+        "//crates/xrack-renderer-wgpu:xrack_renderer_wgpu",
+        "//crates/xrack-runtime:xrack_runtime",
+        "//tests:city_load",
+        "//tests:city_ui",
+        "@crates//:clap",
+        "@crates//:pollster",
+        "@crates//:tokio",
+        "@crates//:wgpu",
+    ],
+)

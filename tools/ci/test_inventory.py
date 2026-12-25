@@ -16,7 +16,7 @@ SPECIAL = {
     "device": "iOS simulator or Android device, explicit device run",
     "desktop_manual": "interactive Python host and native windows",
     "packaging": "release and VSIX jobs run these targets separately",
-    "performance": "filtered performance commands run on macOS",
+    "performance": "macOS runs CPU cases and builds the hardware-only harnesses",
 }
 
 

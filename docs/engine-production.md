@@ -71,18 +71,18 @@ Continuously update `game.stage.sources`, call `step` or `render_frame`, and che
 
 `world_bench --compare` generates a static 16 × 16 km layout in a temporary directory with 15,625 partitions and 1,000,000 objects. Each of two disjoint regions loads 1,681 partitions, 107,584 static entities and the same number of render slots. With 4 workers and 1 partition per task, two initial loads took 11,423 and 11,509 ms. Switching took 11,774 and 11,890 ms. With 32 partitions per task, loading took 481 and 452 ms, switching 505 and 503 ms. The slowest step still took 52.59 ms. A steady step inspected 0 unchanged instances. Building the entire directory took 104.63 seconds. Reopening the index took about 134 ms. This measured storage, mounting and extraction without submitting GPU frames.
 
-The independent `//tests:city_gpu_bench` runs in triple mode on the Apple M1 Max with an `--in-flight 2 --warmup 16 --frames 64` configuration. It has a resolution of 3840 × 2160, 100,000 instances, 128 lights, three layers of shadows, and an average frame rate of 64.40 FPS when the scene is rendered offscreen. This scenario does not include any gameplay or networking features, and no additional box proxy agents are used for channel reconstruction. It is not possible to infer the performance of millions of objects on a single screen or the actual frame rate of the window from these two independent results.
+The independent `//benchmarks:city_gpu_bench` runs in triple mode on the Apple M1 Max with an `--in-flight 2 --warmup 16 --frames 64` configuration. It has a resolution of 3840 × 2160, 100,000 instances, 128 lights, three layers of shadows, and an average frame rate of 64.40 FPS when the scene is rendered offscreen. This scenario does not include any gameplay or networking features, and no additional box proxy agents are used for channel reconstruction. It is not possible to infer the performance of millions of objects on a single screen or the actual frame rate of the window from these two independent results.
 
 ### A million-object city in a native window
 
-[city_window](../tests/city_window.rs) uses the same disk directory for testing loading, ECS, fixed-step simulation, rendering, and window submission. There are 260 partitions in ten discrete urban areas, with the center of each area being separated by 14 partitions. Each time, 26 partitions are read from the disk. 100,000 rendering entities are created using persistent IDs and partition coordinates. There is also a fixed ground collider. Each area contains 1,024 pedestrians with skeletons, 500 vehicles, 768 buildings, 2,048 trees, and 95,660 pieces of vegetation. The rendering uses 128 moving point light sources and a three-level hierarchy of shadows. Pedestrians move at 20 Hz, while 8 vehicles use rigid body and suspension simulation. The rest move along the lanes. The visible quantities are based on asynchronous GPU feedback.
+[city_window](../benchmarks/world/city_window.rs) uses the same disk directory for testing loading, ECS, fixed-step simulation, rendering, and window submission. There are 260 partitions in ten discrete urban areas, with the center of each area being separated by 14 partitions. Each time, 26 partitions are read from the disk. 100,000 rendering entities are created using persistent IDs and partition coordinates. There is also a fixed ground collider. Each area contains 1,024 pedestrians with skeletons, 500 vehicles, 768 buildings, 2,048 trees, and 95,660 pieces of vegetation. The rendering uses 128 moving point light sources and a three-level hierarchy of shadows. Pedestrians move at 20 Hz, while 8 vehicles use rigid body and suspension simulation. The rest move along the lanes. The visible quantities are based on asynchronous GPU feedback.
 
 [RenderWorld::schema](../crates/xrack/src/engine/render/mod.rs) only copies the projection rules that can be sent. The Tokio worker thread verifies the partition, creates a new region, and calls `prepare` to complete coordinate conversion, sorting, instance array, and default slot index. The window thread calls `publish` to check the world version, rules, shard capacity, and memory budget, and then reuse the existing GPU batch. Results that have expired will be rejected before the batch is modified. Regular updates within the same region continue with incremental extraction. `GameApp::attach_host` ensures that the physical host remains in the window thread. `World::recycle` discards old component values, events, resources, and hierarchy, retains empty columns and slot capacity, and assigns a new world identity.
 
 ```sh
 export CARGO_BAZEL_ISOLATED=false
-bazel build //tests:city_window
-bin="$(bazel info bazel-bin)/tests/city_window"
+bazel build //benchmarks:city_window
+bin="$(bazel info bazel-bin)/benchmarks/city_window"
 dir="$(mktemp -d)"
 "$bin" --world "$dir/map" --cook
 "$bin" --world "$dir/map" --4k --interval 3 --cuts 3 --synchronous --report "$dir/sync"
@@ -91,7 +91,7 @@ dir="$(mktemp -d)"
 mkdir "$dir/gpu"
 "$bin" --world "$dir/map" --4k --gpu --interval 3 --cuts 2 --report "$dir/gpu" >"$dir/gpu/run.log" 2>&1
 python3 tools/profiling/city_window.py "$dir/sync" "$dir/ahead" "$dir/all" "$dir/gpu"
-bazel test //tests:city_window_test //tests:engine_test //crates/xrack:streaming_test
+bazel test //benchmarks:city_window_test //tests:engine_test //crates/xrack:streaming_test
 ```
 
 In each iteration, an empty report directory is used. `--4k` sets the internal dimensions of the 3D viewport, while the window surface size is recorded separately. By default, a preview of the current area is preloaded before switching, and the display continues as if the area is still available. `--synchronous` synchronizes the loading process during switching. Each switch operation resets the local simulation. Testing covers the entire area, but does not cover continuous boundary crossings or saving character states across regions. The native window retains the first frame's pipeline creation records, and the timing starts from the second frame callback.
@@ -116,7 +116,7 @@ The additional 20 seconds of testing covered ten regions, with 9 switches retain
 
 ### Continuous worlds, static instance paging and long runs
 
-[Continuous driving benchmark](../tests/district/route.rs) generates a road that is 5,888 meters long. There are 46 segments of the road, each covering 6 disk partitions. Each segment contains 21,706 static objects, along with 1,524 movable objects, for a total of 1,000,000 persistent IDs. The game retains the same ECS, fixed clock, physical host, and GPU registration. The segments where vehicles are located, as well as the subsequent and preceding segments, have a total of 110,054 rendering instances and one ground collider. The camera moves with the kinematic vehicle, and returns in the same direction as before. Pedestrians and traffic flow cycle around the camera, and 8 independent dynamic vehicles travel back and forth. The demonstration uses a clear driving path, without implementing a city network in any direction.
+[Continuous driving benchmark](../benchmarks/world/district/route.rs) generates a road that is 5,888 meters long. There are 46 segments of the road, each covering 6 disk partitions. Each segment contains 21,706 static objects, along with 1,524 movable objects, for a total of 1,000,000 persistent IDs. The game retains the same ECS, fixed clock, physical host, and GPU registration. The segments where vehicles are located, as well as the subsequent and preceding segments, have a total of 110,054 rendering instances and one ground collider. The camera moves with the kinematic vehicle, and returns in the same direction as before. Pedestrians and traffic flow cycle around the camera, and 8 independent dynamic vehicles travel back and forth. The demonstration uses a clear driving path, without implementing a city network in any direction.
 
 [Static page interface](../crates/xrack/src/engine/render/pages/mod.rs) is suitable for two pages with the same set of prefabricated entities, where each type has an equal number of instances. The backend uses `RenderSchema::prepare_page` to create new pages. When entering the scene for the first time, use `StaticPage::spawn` to place entities and perform standard extraction. Subsequently, `RenderWorld::exchange_page` is called between two extracts. The identity of old entities becomes invalid, and the new static objects use the same GPU slots as before. Pages with additional components, parent-child relationships, unextracted modifications, or different layouts will be rejected. The validation boundary for a single submission is per page. Areas with different layouts should still follow the normal ECS operations for addition, deletion, and extraction. The uniqueness of cross-page IDs is ensured by the content directory and the loader. Simulated entities should have their own distinct identities.
 
@@ -124,8 +124,8 @@ Each segment is divided into eight pages. The loader predicts the next segment a
 
 ```sh
 export CARGO_BAZEL_ISOLATED=false
-bazel build //tests:city_window
-bin="$(bazel info bazel-bin)/tests/city_window"
+bazel build //benchmarks:city_window
+bin="$(bazel info bazel-bin)/benchmarks/city_window"
 dir="$(mktemp -d)"
 "$bin" --world "$dir/road" --travel --cook
 "$bin" --world "$dir/road" --travel --4k --rebuild --report "$dir/full"
@@ -145,8 +145,8 @@ For [Analysis tools](../tools/profiling/city_window.py), the cumulative GPU writ
 The driving package can include a ring of five 128 m terrain tiles. `Terrain::publish` stores each height grid in the same snapshot as the scenery. Before starting, the host checks every adjoining edge and verifies the complete ring. It creates a rigid mesh and a collision height field from each tile. The five mesh variants share one `RenderAsset::rigid_set`, with the mesh selected through `RenderStyle.binding.mesh`. The variants repeat along the road. Each crossing remaps one terrain slot with the scenery, preserving the live vehicle and character identities.
 
 ```sh
-bazel build --config=fast-ui //tests:city_window
-bin="$(bazel info bazel-bin)/tests/city_window"
+bazel build --config=fast-ui //benchmarks:city_window
+bin="$(bazel info bazel-bin)/benchmarks/city_window"
 work="$(mktemp -d)"
 "$bin" --world "$work/road" --travel --cook --relief
 mkdir "$work/run"
@@ -240,8 +240,8 @@ let extensions = game.render.extensions();
 
 ```sh
 export CARGO_BAZEL_ISOLATED=false
-bazel build //tests:city_window
-bin="$(bazel info bazel-bin)/tests/city_window"
+bazel build //benchmarks:city_window
+bin="$(bazel info bazel-bin)/benchmarks/city_window"
 dir="$(mktemp -d)"
 "$bin" --grid --world "$dir/map" --cook
 "$bin" --grid --world "$dir/map" --4k --full-detail --report "$dir/full"
@@ -251,7 +251,7 @@ dir="$(mktemp -d)"
 python3 tools/profiling/city_window.py "$dir/full" "$dir/grid" "$dir/predict" "$dir/fixed"
 ```
 
-[Test program](../tests/district/grid.rs) generates 32 × 32 partitions with different densities, totaling 1 million static objects. Two kinematic vehicles start from nearly the same position and separate along an octagonal path in a two-dimensional plane before converging. The reference coordinate system uses integers starting from one billion units. The origin is automatically changed 7 times according to the position of the first loaded source. Each frame has a maximum of 5,200 rows, 8 submissions, and 6 read requests. The CPU soft budget is 2.4 ms. Each round takes 16 seconds, with one second excluded at the beginning and end. The window uses 3840 × 2160 internal rendering and 2560 × 1440 surface resolution. macOS sampling uses `--activity`, and rounds that overlap with compilation tasks are excluded. `--predict` uses the position 200 milliseconds after the known trajectory. The following are the average values for two rounds on Apple M1 Max. The traditional calculation includes moving instances and sparse indexing, excluding the initial loading phase.
+[Test program](../benchmarks/world/district/grid.rs) generates 32 × 32 partitions with different densities, totaling 1 million static objects. Two kinematic vehicles start from nearly the same position and separate along an octagonal path in a two-dimensional plane before converging. The reference coordinate system uses integers starting from one billion units. The origin is automatically changed 7 times according to the position of the first loaded source. Each frame has a maximum of 5,200 rows, 8 submissions, and 6 read requests. The CPU soft budget is 2.4 ms. Each round takes 16 seconds, with one second excluded at the beginning and end. The window uses 3840 × 2160 internal rendering and 2560 × 1440 surface resolution. macOS sampling uses `--activity`, and rounds that overlap with compilation tasks are excluded. `--predict` uses the position 200 milliseconds after the known trajectory. The following are the average values for two rounds on Apple M1 Max. The traditional calculation includes moving instances and sparse indexing, excluding the initial loading phase.
 
 | Configuration | Peak static instance | Encoding and reading request | Instance upload | Submitted per second | The cumulative time remaining to be processed |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -289,8 +289,8 @@ In `Snapshot::publish_with_hlod`, the proxy index, various placement records, me
 
 ```sh
 export CARGO_BAZEL_ISOLATED=false
-bazel build //tests:city_window
-bin="$(bazel info bazel-bin)/tests/city_window"
+bazel build //benchmarks:city_window
+bin="$(bazel info bazel-bin)/benchmarks/city_window"
 dir="$(mktemp -d)"
 "$bin" --world "$dir/map" --geometry --cook
 "$bin" --world "$dir/map" --geometry --4k --resident-geometry --report "$dir/eager"
@@ -300,7 +300,7 @@ dir="$(mktemp -d)"
 python3 tools/profiling/city_window.py "$dir/eager" "$dir/pages" "$dir/small" "$dir/faster"
 ```
 
-[Test program](../tests/district/buildings.rs) generates 96 buildings with high detail from the city's reference point, producing 12 medium-distance and 12 long-distance proxies. The window comparison only shows medium-distance proxies. The same camera moves back and forth along a street of 620 meters, comparing full residency with on-demand loading. Additional regression tests verify the switching between `WorldGrid` in original objects, medium-distance, long-distance, and exit scenarios. macOS can be added with `--activity`, and `--gpu` adds independent completion markers. When measuring the submission interval, the first and last seconds are removed. The first frame and preparation time are listed separately, and the cumulative transmission includes pages loaded on demand at startup. The rollback ratio is based on the visible instance count observed through asynchronous feedback, and should not be considered as per-pixel errors.
+[Test program](../benchmarks/world/district/buildings.rs) generates 96 buildings with high detail from the city's reference point, producing 12 medium-distance and 12 long-distance proxies. The window comparison only shows medium-distance proxies. The same camera moves back and forth along a street of 620 meters, comparing full residency with on-demand loading. Additional regression tests verify the switching between `WorldGrid` in original objects, medium-distance, long-distance, and exit scenarios. macOS can be added with `--activity`, and `--gpu` adds independent completion markers. When measuring the submission interval, the first and last seconds are removed. The first frame and preparation time are listed separately, and the cumulative transmission includes pages loaded on demand at startup. The rollback ratio is based on the visible instance count observed through asynchronous feedback, and should not be considered as per-pixel errors.
 
 #### Geometry streaming results
 
@@ -331,8 +331,8 @@ These commands target macOS. On other desktop platforms omit `--activity`, skip 
 
 ```sh
 export CARGO_BAZEL_ISOLATED=false
-bazel build //tests:city_window
-bin="$(bazel info bazel-bin)/tests/city_window"
+bazel build //benchmarks:city_window
+bin="$(bazel info bazel-bin)/benchmarks/city_window"
 dir="$(mktemp -d)"
 "$bin" --world "$dir/map" --geometry --clusters --cook
 "$bin" --world "$dir/map" --geometry --4k --activity --report "$dir/whole"
@@ -404,8 +404,8 @@ The following script uses the same window on macOS. For other desktop platforms,
 
 ```sh
 export CARGO_BAZEL_ISOLATED=false
-bazel build //tests:city_window
-bin="$(bazel info bazel-bin)/tests/city_window"
+bazel build //benchmarks:city_window
+bin="$(bazel info bazel-bin)/benchmarks/city_window"
 out="$(mktemp -d)"
 "$bin" --world "$out/tree" --geometry --clusters --cook
 "$bin" --world "$out/dag" --geometry --clusters --cluster-dag --cook
@@ -487,8 +487,8 @@ In [GeometryPolicy](../crates/xrack/src/engine/native/automatic.rs), `vertex_byt
 3. Register with `RenderWorld::add_prepared_mesh` in the renderer's thread. Use `CompiledWorld::register_adaptive_geometry` or `register_adaptive_hlod` for the entire batch. The actual selection and capacity will be determined based on the resources. If the batch registration fails, the installed resources will be revoked. The budget is chosen during registration, and the GPU will determine which pages to request later.
 
 ```sh
-bazel build //tests:city_window
-tour="$(bazel info bazel-bin)/tests/city_window"
+bazel build //benchmarks:city_window
+tour="$(bazel info bazel-bin)/benchmarks/city_window"
 dir="$(mktemp -d)"
 "$tour" --world "$dir/map" --geometry --cook --clusters --cluster-dag
 "$tour" --world "$dir/map" --geometry --geometry-kib 1536 --4k --report "$dir/paged"
@@ -614,7 +614,7 @@ The GPU timestamp covers all 3D viewports from the first to the last one. Geomet
 Use the following commands to reproduce the GPU stress test. Uncomment the three options at the end to test the scenario cost separately. Replace the budget with `4000` to check whether the scheduler can prioritize processing of programs that are about to be used when the budget is exceeded. After the test, report the results of the last frame and the state after the loading queue is emptied. The latter is not included in the FPS calculation.
 
 ```sh
-bazel run //tests:world_gpu_bench -- --actors 100000 --frames 60 --completion \
+bazel run //benchmarks:world_gpu_bench -- --actors 100000 --frames 60 --completion \
   --unique-poses --uhd --lod --mixed-lod --distant --materials --pbr --particles 16384 \
   --warm-programs --compile-variants 32 --gpu-budget-us 11111
 ```
@@ -660,7 +660,7 @@ The default dispatch follows the estimated cycle of the presentation, and only w
 - After the actual display confirmation is stable, the next animation wake-up is delayed only if the latency from submission to display is still high. The slight deviation in the wake-up is carried over from the previous period to avoid cumulative timer jitter. The pause in the delay after missing a frame is re-estimated after continuous frequency changes. The waiting process retains the native event handling and user input.
 - Directly measure `nextDrawable`. When frame fetching waits continuously, use Tokio for prefetching to allow the UI to prepare animations and layouts simultaneously. After a short wait accumulates, return to synchronous frame fetching. Only one prefetch request can occur per window at a time. When the window size changes, release the old result first. If multiple clocks overlap, avoid adding the remaining wait time of the UI to the time required for frame fetching.
 
-Explicitly setting `XRACK_ADAPTIVE_PACING=0` or `XRACK_METAL_PREFETCH=0` can respectively disable the feedback rate limit and prefetching. Setting the latter to `1` will enforce prefetching for windows that meet certain conditions. For details on the sampling field and GPU timestamp, see [Frame performance analysis](testing.md#frame-profiling).
+Explicitly setting `XRACK_ADAPTIVE_PACING=0` or `XRACK_METAL_PREFETCH=0` can respectively disable the feedback rate limit and prefetching. Setting the latter to `1` will enforce prefetching for windows that meet certain conditions. For details on the sampling field and GPU timestamp, see [Frame performance analysis](testing/profiling.md#frame-profiling).
 
 ### Viewport outputs, temporal reconstruction and tiled rendering
 
@@ -778,13 +778,13 @@ There are two rounds of dispatch for each policy without timestamps, with the or
 After adding the command to generate single-component results, retesting was performed in the final program using the same sequence. When no timestamp was used, the respective FPS values were 161.38 and 167.57 for individual tasks and block-level tasks, resulting in a 3.8% increase in throughput. With timestamps enabled, the FPS values were 157.48, 162.98, 159.94, and 159.57 for individual tasks, Rust block-level tasks, automatic tasks, and MLIR block-level tasks. The average time spent on these tasks on the GPU was 0.224, 0.217, 0.234, and 0.235 ms respectively. The automatic group completed a timestamp decision at each round. The order of Rust and MLIR changed during the two measurements, indicating that this dataset does not prove that one of the compilation backends is faster.
 
 ```sh
-bazel build //tests:world_gpu_bench
-bin="$(bazel info bazel-bin)/tests/world_gpu_bench"
+bazel build //benchmarks:world_gpu_bench
+bin="$(bazel info bazel-bin)/benchmarks/world_gpu_bench"
 XRACK_HIZ_REDUCTION=split "$bin" --actors 4096 --cover --meshlets --hiz --uhd --frames 80 --completion --no-timing
 XRACK_HIZ_REDUCTION=tiled "$bin" --actors 4096 --cover --meshlets --hiz --uhd --frames 80 --completion --no-timing
 XRACK_HIZ_REDUCTION=auto "$bin" --actors 4096 --cover --meshlets --hiz --uhd --frames 80 --completion
-bazel build --define=xrg_live=true //tests:xrg_world_gpu_bench
-XRACK_XRG=live-mlir XRACK_XRG_DUMP=1 "$(bazel info bazel-bin)/tests/xrg_world_gpu_bench" --actors 4096 --cover --meshlets --hiz --uhd --frames 80 --completion
+bazel build --define=xrg_live=true //benchmarks:xrg_world_gpu_bench
+XRACK_XRG=live-mlir XRACK_XRG_DUMP=1 "$(bazel info bazel-bin)/benchmarks/xrg_world_gpu_bench" --actors 4096 --cover --meshlets --hiz --uhd --frames 80 --completion
 ```
 
 ### Command replay with animation, shadows and ambient occlusion

@@ -74,6 +74,8 @@ Run the targets relevant to your changes. See [development](docs/development.md)
 | Models, binding, layout and images | `//crates/xrack-runtime:property_test`, `//crates/xrack-layout:layout_test`, `//crates/xrack-assets:assets_test` |
 | Language server, preview and desktop | `//crates/xrack-lsp:xrack_lsp_test`, `//crates/xrack-preview:preview_test`, `//crates/xrack-platform-winit:async_test` |
 
+Organize [regression tests](tests/README.md) by domain. Keep benchmark drivers, timing loops and comparison code for other frameworks under [benchmarks/](benchmarks/README.md). Shared fixtures in `tests/support/` must run without peer SDKs. Register each test once in `tests/ci_suites.bzl`.
+
 GPU tests are tagged `manual`. Run `bazel test //tests:gpu_test` explicitly with a graphics adapter and system fonts. For handwritten Rust tests and examples managed only by Bazel, use `rustfmt --edition 2024 --config skip_children=true --check` on individual files.
 
 After dependency or build rule changes, run `CARGO_BAZEL_ISOLATED=false bazel run //:rust_project -- //... //tests:gpu_test //tests:scene3d_test` to refresh the Rust Analyzer graph. Regenerate C++ commands with `python3 tools/editor/compile_commands.py` after C++ action changes. See [VS Code and preview](docs/editor.md) and [development](docs/development.md) for editor and static analysis configuration.

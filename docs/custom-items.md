@@ -123,7 +123,7 @@ let _program = xrack::renderer::register_mesh_material("chart.fade", r#"
 node.set_material(slot, Fade { strength: 0.6 });
 ```
 
-Uniform fields are `f32` values in declaration order. Missing lanes are zero. One `#[texture]` field may hold an `ImageAsset` or `Option<ImageAsset>`. See the [GPU regression tests](../tests/gpu_paint_mesh.rs).
+Uniform fields are `f32` values in declaration order. Missing lanes are zero. One `#[texture]` field may hold an `ImageAsset` or `Option<ImageAsset>`. See the [GPU regression tests](../tests/rendering/gpu/gpu_paint_mesh.rs).
 
 ### Preparation, IME and accessibility
 

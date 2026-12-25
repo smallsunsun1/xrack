@@ -31,5 +31,5 @@
     "**/bazel-*": true,
     "**/.tools": true
   },
-  "cmake.sourceDirectory": "/Users/sunjiahe/coding/xrack/tests/paint_nodes"
+  "cmake.sourceDirectory": "${workspaceFolder}/benchmarks/paint_nodes"
 }

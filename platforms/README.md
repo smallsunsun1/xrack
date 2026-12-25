@@ -32,4 +32,4 @@ bazel build --config=mobile-sdk //bindings/sdk:XRackMobileCore
 bazel test //bindings/mobile:saved_state_test //tests/mobile:package_sdk_test //crates/xrack-media:mobile_voice_test
 ```
 
-See [Android JNI](../bindings/mobile/android/mod.rs), [iOS C entry points](../bindings/mobile/ios/mod.rs), [SDK packaging](../bindings/sdk/README.md), [consumer fixtures](../tests/mobile/README.md), [Order Desk](../examples/mobile-extensions/README.md) and [device validation](../docs/mobile-validation.md).
+See [Android JNI](../bindings/mobile/android/mod.rs), [iOS C entry points](../bindings/mobile/ios/mod.rs), [SDK packaging](../bindings/sdk/README.md), [consumer fixtures](../tests/mobile/README.md), [Order Desk](../examples/mobile-extensions/README.md) and [device validation](../docs/testing/mobile.md).

@@ -25,7 +25,7 @@ TARGETS = [
     "//examples/ironwood:game_host",
     "//crates/xrack-game:room_bench",
     "//crates/xrack-game:room_server",
-    "//tests:city_gpu_bench",
+    "//benchmarks:city_gpu_bench",
 ]
 
 
@@ -992,7 +992,7 @@ def native_drive(
     speed: int = 128,
 ) -> None:
     """Drive the installed city in a real window, preserving native traces."""
-    city = bin_dir / "tests/city_window"
+    city = bin_dir / "benchmarks/city_window"
     if os.name == "nt":
         city = city.with_suffix(".exe")
     folder = out / "window"
@@ -1253,9 +1253,9 @@ def main() -> None:
         parser.error(
             "Specify --compare-queues and omit other project or window tests with --queues-only"
         )
-    targets = ["//tests:city_gpu_bench"] if opts.queues_only else [*TARGETS]
+    targets = ["//benchmarks:city_gpu_bench"] if opts.queues_only else [*TARGETS]
     if opts.window_span is not None:
-        targets.append("//tests:city_window")
+        targets.append("//benchmarks:city_window")
     out = opts.output.resolve()
     project = opts.studio_project.resolve() if opts.studio_project else None
     replay = opts.studio_replay.resolve() if opts.studio_replay else None
@@ -1281,7 +1281,7 @@ def main() -> None:
     )
     if opts.compare_queues:
         compare_queues(
-            bin_dir / "tests/city_gpu_bench",
+            bin_dir / "benchmarks/city_gpu_bench",
             out / "queues",
             opts.frames,
             opts.agents,
@@ -1297,7 +1297,7 @@ def main() -> None:
         field_kit(bin_dir, out, Path(tmp))
     if opts.compare_lighting:
         lighting_images(
-            bin_dir / "tests/city_gpu_bench", out / "lighting", opts.shadow_bins
+            bin_dir / "benchmarks/city_gpu_bench", out / "lighting", opts.shadow_bins
         )
     standalone_room(bin_dir, out)
     paced_room(bin_dir, out, opts.paced_clients)
@@ -1356,7 +1356,7 @@ def main() -> None:
         elif name.startswith("supported"):
             args.append("--supported-stairs")
         data = out / f"{name}.csv"
-        log = run(bin_dir / "tests/city_gpu_bench", *args, "--csv", data)
+        log = run(bin_dir / "benchmarks/city_gpu_bench", *args, "--csv", data)
         (out / f"{name}.log").write_text(log, encoding="utf-8")
         metrics = frame_metrics(data, opts.frames)
         metrics["startup"] = startup_metrics(log)

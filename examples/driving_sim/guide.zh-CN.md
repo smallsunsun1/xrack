@@ -54,8 +54,8 @@ bazel test --test_env=XRACK_SPATIAL_REQUIRE_HARDWARE=1 //examples/driving_sim:dr
 在 Apple Silicon 上使用带 Quick（含 Shapes）、Quick 3D、Quick Timeline 和 Balsam 的 Qt macOS SDK。下面用 Qt 6.8.3、CMake 和 Python 3.10+ 跑两套引擎。Qt SDK 只用于对照程序。
 
 ```sh
-bazel build --repo_env=CARGO_BAZEL_ISOLATED=false //examples/driving_sim:driving_sim_bench
-python3.11 examples/driving_sim/benchmark/compare.py \
+bazel build --repo_env=CARGO_BAZEL_ISOLATED=false //benchmarks:driving_sim_bench
+python3.11 benchmarks/driving_sim/compare.py \
   --qt /absolute/path/to/Qt/6.8.3/macos \
   --output .tools/driving-perf/results
 ```
@@ -84,7 +84,7 @@ python3.11 examples/driving_sim/benchmark/compare.py \
 只跑密集车流时可重复指定 `--case`。
 
 ```sh
-python3.11 examples/driving_sim/benchmark/compare.py \
+python3.11 benchmarks/driving_sim/compare.py \
   --qt /absolute/path/to/Qt/6.8.3/macos \
   --output .tools/driving-perf/dense \
   --case dense-48 --case dense-96 --case dense-192 \
@@ -95,7 +95,7 @@ python3.11 examples/driving_sim/benchmark/compare.py \
 只测新版路口回放，包括纯视口和车机界面。
 
 ```sh
-python3.11 examples/driving_sim/benchmark/compare.py \
+python3.11 benchmarks/driving_sim/compare.py \
   --qt /absolute/path/to/Qt/6.8.3/macos \
   --output .tools/driving-perf/city-review \
   --case city-review --case cockpit-city-review \
@@ -105,7 +105,7 @@ python3.11 examples/driving_sim/benchmark/compare.py \
 泊车对照可以同时跑纯视口和整窗。
 
 ```sh
-python3.11 examples/driving_sim/benchmark/compare.py \
+python3.11 benchmarks/driving_sim/compare.py \
   --qt /absolute/path/to/Qt/6.8.3/macos \
   --output .tools/driving-perf/parking \
   --case parking --case cockpit-parking-matched \
@@ -127,8 +127,8 @@ bazel run --repo_env=CARGO_BAZEL_ISOLATED=false \
 
 ```sh
 bazel build --repo_env=CARGO_BAZEL_ISOLATED=false \
-  //examples/driving_sim:driving_sim //examples/driving_sim:driving_sim_bench
-python3.11 examples/driving_sim/benchmark/native_compare.py \
+  //examples/driving_sim:driving_sim //benchmarks:driving_sim_bench
+python3.11 benchmarks/driving_sim/native_compare.py \
   --qt /absolute/path/to/Qt/6.8.3/macos \
   --output .tools/driving-perf/native --pixel-ratio 2
 ```

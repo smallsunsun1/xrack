@@ -58,16 +58,34 @@ class DeveloperCommands(unittest.TestCase):
             "subprocess.check_output",
             side_effect=[
                 b"mlir/a.cc\x00tests/other file.rs\x00",
-                b"tests/pass_cases/demo.xr\x00",
+                b"tests/mlir/cases/demo.xr\x00",
             ],
         ):
             files = changed(Path("."), "HEAD")
         self.assertIn("tests/other file.rs", files)
         reasons = checks(files)
-        self.assertEqual(reasons[FILECHECK], ["mlir/a.cc", "tests/pass_cases/demo.xr"])
+        self.assertEqual(reasons[FILECHECK], ["mlir/a.cc", "tests/mlir/cases/demo.xr"])
         self.assertIn(QUERIES, reasons)
         self.assertIn(PARITY, reasons)
         self.assertEqual(checks([]), {})
+
+    def test_domain_sources_and_neutral_fixtures_recommend_their_consumers(
+        self,
+    ) -> None:
+        plan = CheckPlan.for_files(
+            [
+                "tests/ui/components/loader.xr",
+                "tests/ui/parity/contrib_example.rs",
+                "tests/support/query_fixtures.rs",
+                "tests/rendering/damage/paint_nodes.rs",
+                "benchmarks/paint_nodes/paint_nodes.rs",
+            ]
+        )
+        self.assertIn("//tests:loader_test", plan.tests)
+        self.assertIn(PARITY, plan.tests)
+        self.assertIn(QUERIES, plan.tests)
+        self.assertIn("//tests:window_damage_test", plan.gpu)
+        self.assertEqual(plan.unmatched, ["benchmarks/paint_nodes/paint_nodes.rs"])
 
     def test_scene_changes_recommend_manual_gpu_checks_without_running_them(
         self,
@@ -108,7 +126,7 @@ class DeveloperCommands(unittest.TestCase):
                 "examples/agent-workbench/render_test.rs",
                 "//examples/agent-workbench:workbench_parity_test",
             ),
-            ("tests/mlir_pass_test.rs", "//tests:mlir_pass_test"),
+            ("tests/mlir/mlir_pass_test.rs", "//tests:mlir_pass_test"),
             ("examples/ironwood/lib.rs", "//examples/ironwood:interaction_test"),
         ]:
             with self.subTest(path=path):
@@ -126,7 +144,9 @@ class DeveloperCommands(unittest.TestCase):
                 patch(
                     "sys.argv", ["xrack_dev", "check", "--changed", "--run", "--gpu"]
                 ),
-                patch("xrack_dev.changed", return_value=["tests/scene3d_test.rs"]),
+                patch(
+                    "xrack_dev.changed", return_value=["tests/scene3d/scene3d_test.rs"]
+                ),
                 patch("subprocess.call", return_value=7) as command,
                 redirect_stdout(io.StringIO()),
             ):

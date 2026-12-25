@@ -1,6 +1,6 @@
 # Regression coverage and build measurements
 
-Run from the repository root with Python 3.11 or newer.
+Run from the repository root with Python 3.11 or newer. The [regression index](../../tests/README.md) maps sources to checks. The [benchmark index](../../benchmarks/README.md) covers comparison tools. On macOS, CI runs the headless table, property and transform cases and builds the hardware-only drawing harnesses. Measure GPU timing separately on an idle machine.
 
 ```sh
 python3 tools/ci/test_inventory.py
@@ -28,8 +28,8 @@ bazel build --profile=/tmp/xrack-ui.gz --generate_json_trace_profile \
   //tests:table_workload_ui //tests:table_workload_probes
 bazel test --nocache_test_results --test_arg=--exact --test_arg=--nocapture \
   --test_arg=headless_table_preparation_work_stays_bounded \
-  --test_arg=table_batches_with_known_rows //tests:ui_frame_benchmark
-bazel test --nocache_test_results --test_arg=--nocapture //tests:item_property_benchmark
+  --test_arg=table_batches_with_known_rows //benchmarks:ui_frame_benchmark
+bazel test --nocache_test_results --test_arg=--nocapture //benchmarks:item_property_benchmark
 python3 tools/ci/performance.py --profile /tmp/xrack-ui.gz --output /tmp/xrack-ui.json
 ```
 

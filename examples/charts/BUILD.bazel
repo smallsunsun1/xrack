@@ -208,32 +208,3 @@ rust_test(
         "@rules_rust//rust/runfiles",
     ],
 )
-
-xr_ui_library(
-    name = "canvas_benchmark_ui",
-    src = "benchmark/workload.xr",
-    sources = ["//crates/xrack:ui/canvas.xr"],
-)
-
-rust_test(
-    name = "canvas_benchmark",
-    srcs = ["benchmark/bench.rs"],
-    data = ["benchmark/workload.xr", "//crates/xrack:ui/canvas.xr"],
-    edition = "2024",
-    env = {"XRACK_CANVAS_WORKLOAD": "$(rlocationpath benchmark/workload.xr)"},
-    tags = ["local", "manual", "no-sandbox", "requires-gpu"],
-    deps = [
-        ":canvas_benchmark_ui",
-        "//crates/xrack-compiler:xrack_compiler",
-        "//crates/xrack-interpreter:xrack_interpreter",
-        "//crates/xrack-layout:xrack_layout",
-        "//crates/xrack-renderer-wgpu:xrack_renderer_wgpu",
-        "//crates/xrack-runtime:xrack_runtime",
-        "//crates/xrack-testing:xrack_testing",
-        "//tests:gpu_readback",
-        "@crates//:pollster",
-        "@crates//:serde_json",
-        "@crates//:wgpu",
-        "@rules_rust//rust/runfiles",
-    ],
-)

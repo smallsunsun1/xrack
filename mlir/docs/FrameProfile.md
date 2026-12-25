@@ -73,12 +73,12 @@ bazel build --config=fast-ui --define=xrg_live=true \
   //examples/ironwood:frame_bench //examples/ironwood:xrg_frame_bench
 bin="$(bazel info --config=fast-ui --define=xrg_live=true bazel-bin)/examples/ironwood"
 out="$(mktemp -d)"
-python3 mlir/benchmarks/ironwood.py --plain "$bin/frame_bench" \
+python3 benchmarks/mlir/ironwood.py --plain "$bin/frame_bench" \
   --experimental "$bin/xrg_frame_bench" --frame-profile \
   --output "$out/runs" --database "$out/frames.sqlite3"
 ```
 
-[replay script](../benchmarks/ironwood.py) first compares the continuous 16 frames of RGBA8 data for each size and strategy, then performs calibration and recovery in two separate processes. Each process involves executing 112 frames. Formal measurements exclude the readback and diagnostic processes, and separate processes are initiated. `tune` starts with an empty table, while `auto` uses reused calibration records. The addition of `--require-receiver` can be implemented when this optimization is confirmed to be supported. It is necessary to have evidence for specialization, online optimization selection, and cache recovery.
+[replay script](../../benchmarks/mlir/ironwood.py) first compares the continuous 16 frames of RGBA8 data for each size and strategy, then performs calibration and recovery in two separate processes. Each process involves executing 112 frames. Formal measurements exclude the readback and diagnostic processes, and separate processes are initiated. `tune` starts with an empty table, while `auto` uses reused calibration records. The addition of `--require-receiver` can be implemented when this optimization is confirmed to be supported. It is necessary to have evidence for specialization, online optimization selection, and cache recovery.
 
 The JSON for `profiles/` is used for runtime optimization. The SQLite library pointed to by `--database` is used for cross-device offline comparison. If not specified, it will be written to a new output directory. Duplicate runtimes can be processed by providing the same database file and different output directories. Devices are distinguished based on actual adapter information, and frame-by-frame samples, stage time consumption, number of units, and diagnostic logs are recorded. The official frame average can be checked using the following SQL query.
 

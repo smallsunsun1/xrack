@@ -186,8 +186,8 @@ rust_library(
     tags = ["manual"],
     version = "0.15.0",
     visibility = [
+        "//benchmarks:__pkg__",
         "//examples/ironwood:__pkg__",
-        "//tests:__pkg__",
     ],
     deps = _RENDERER_DEPS + ["//mlir/xrg:xrg_plans"],
 )

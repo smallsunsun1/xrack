@@ -241,7 +241,7 @@ fn transcript_gpu_benchmark() -> Result<(), Box<dyn std::error::Error>> {
                         "\n\n渲染和交互测试需要分别执行。".repeat(frame / 6),
                     ))?
                 } else {
-                    writeln!(long_reply, "**输出 {pass}** · `tests/gpu_test.rs:5`\n")?;
+                    writeln!(long_reply, "**输出 {pass}** · `tests/rendering/gpu/gpu_test.rs:5`\n")?;
                     file_references::transcript_document(&long_reply, Some(&mut linked_markdown))
                 };
                 entries.set_row(last, reply);

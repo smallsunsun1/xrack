@@ -31,10 +31,10 @@ bazel test //mlir:operation_schema_test //tests:mlir_pass_test \
     //tests:mlir_filecheck_test //tests:mlir_lsp_test
 bazel test --define=xrg_live=true //mlir/xrg:plan_test \
     //mlir/xrg:builder_types_test //crates/xrack-renderer-wgpu:xrs_shader_test
-bazel build //mlir/xrg:xrg-opt //mlir/xrg:plan_bench
+bazel build //mlir/xrg:xrg-opt //benchmarks:plan_bench
 ```
 
-Review [operation coverage](test/Dialect/XR/operation_schema_test.rs), [IR fixtures](../tests/pass_cases), [graph plan tests](bindings/rust/graph/tests.rs) and [benchmark automation](benchmarks/render_graph.py).
+Review [operation coverage](test/Dialect/XR/operation_schema_test.rs), [IR fixtures](../tests/mlir/cases), [graph plan tests](bindings/rust/graph/tests.rs) and [benchmark automation](../benchmarks/mlir/render_graph.py).
 
 ## Rendering experiments
 

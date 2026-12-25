@@ -361,7 +361,7 @@ def xrack_test_suites():
             "//examples/beacon-relay:tile_lighting_test",
             "//examples/beacon-relay:tile_map_test",
             "//examples/beacon-relay:twin_run_gpu_test",
-            "//examples/charts:canvas_benchmark",
+            "//benchmarks:canvas_benchmark",
             "//examples/charts:canvas_effects_test",
             "//examples/charts:charts3d_gpu_test",
             "//examples/depot-patrol:patrol_render_test",
@@ -385,7 +385,7 @@ def xrack_test_suites():
             "//examples/relay-outpost:switchline_gpu_test",
             "//examples/relay-outpost:vector_stride_gpu_test",
             "//examples/switchyard:navigation_render_test",
-            "//tests:ui_text_benchmark",
+            "//benchmarks:ui_text_benchmark",
         ],
     )
     native.test_suite(
@@ -400,6 +400,7 @@ def xrack_test_suites():
         name = "ci_hardware",
         tags = ["manual"],
         tests = [
+            "//benchmarks:scene3d_benchmark",
             "//tests:spatial_3d_test",
             "//tests:engine_test",
             "//crates/xrack-renderer-wgpu:ray_query_test",
@@ -481,7 +482,7 @@ def xrack_test_suites():
             "//examples/rust-native:subviews_test",
             "//examples/rust-widgets:parity_test",
             "//examples/rust-widgets:widgets_test",
-            "//tests:city_window_test",
+            "//benchmarks:city_window_test",
             "//tests:dsl_features_test",
             "//tests:signals_test",
             "//tests:slots_test",
@@ -519,8 +520,11 @@ def xrack_test_suites():
         name = "ci_performance",
         tags = ["manual"],
         tests = [
-            "//tests:item_property_benchmark",
-            "//tests:ui_frame_benchmark",
+            "//benchmarks:compiler_benchmark",
+            "//benchmarks:drawing_benchmark",
+            "//benchmarks:item_property_benchmark",
+            "//benchmarks:paint_nodes_benchmark",
+            "//benchmarks:ui_frame_benchmark",
         ],
     )
     native.test_suite(
@@ -528,7 +532,7 @@ def xrack_test_suites():
         tags = ["manual"],
         tests = [
             "//tests:canvas_clear_test",
-            "//tests:transcript_layout_benchmark",
+            "//benchmarks:transcript_layout_benchmark",
         ],
     )
     native.test_suite(

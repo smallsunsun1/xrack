@@ -456,9 +456,9 @@ python3 tools/ci/test_inventory.py
 python3 tools/ci/check_boundaries.py
 python3 tools/ci/host_types.py
 python3 -m unittest discover -s tools/ci
-bazel build --config=fmt --lockfile_mode=update //... //tests:gpu_test //tests:ui_frame_benchmark
+bazel build --config=fmt --lockfile_mode=update //... //tests:gpu_test //benchmarks:ui_frame_benchmark
 bazel test --lockfile_mode=update //tests:ci_core //tests:ci_regression
-bazel build --config=lint --lockfile_mode=error --keep_going //... //tests:gpu_test //tests:ui_frame_benchmark
+bazel build --config=lint --lockfile_mode=error --keep_going //... //tests:gpu_test //benchmarks:ui_frame_benchmark
 bazel build --config=lint --config=media --lockfile_mode=error //crates/xrack-media:xrack_media
 ```
 
@@ -476,15 +476,15 @@ See [CI coverage and build measurements](../tools/ci/README.md) for the suite re
 
 `bazel test //tests:ui_interaction_test` drives clicks, keyboard navigation, and text input by control ID in a deterministic layout. It covers counters, modal dialogs, and selection controls, and can run in CI without a GPU. `bazel test //tests:gpu_test` uses a native adapter to check offscreen pixels and draw paths.
 
-`bazel test //tests:ui_text_benchmark --nocache_test_results` measures reflow at 73 widths for a long document mixing Chinese and English, and vertical scrolling of a fixed-width Chinese document. Both cases draw to a 2× offscreen texture and wait for the GPU per frame. They report P50, P95, and P99 starting at frame 17. Keep the device, GPU backend, and system fonts consistent when comparing results.
+`bazel test //benchmarks:ui_text_benchmark --nocache_test_results` measures reflow at 73 widths for a long document mixing Chinese and English, and vertical scrolling of a fixed-width Chinese document. Both cases draw to a 2× offscreen texture and wait for the GPU per frame. They report P50, P95, and P99 starting at frame 17. Keep the device, GPU backend, and system fonts consistent when comparing results.
 
-See `wrapped-document-benchmark.json` and `wrapped-document-scroll-benchmark.json` in `bazel-testlogs/tests/ui_text_benchmark/test.outputs/`. The reports cover 73 reflow frames and 112 scroll frames respectively, including input position, scene preparation, drawing and submission, GPU wait, and total frame time. To measure only scrolling, pass `--test_arg=wrapped_document_scrolls_at_fixed_width`.
+See `wrapped-document-benchmark.json` and `wrapped-document-scroll-benchmark.json` in `bazel-testlogs/benchmarks/ui_text_benchmark/test.outputs/`. The reports cover 73 reflow frames and 112 scroll frames respectively, including input position, scene preparation, drawing and submission, GPU wait, and total frame time. To measure only scrolling, pass `--test_arg=wrapped_document_scrolls_at_fixed_width`.
 
 ### 3D hardware verification
 
-Use a hardware GPU to verify layered glass, clicks on spatial panels, named captures, and probes. The test compares AOT and interpreter pixels and reports AOT render-to-readback times for first draw, steady state, and continuous updates in a fixed scene. Select `spatial-gpu` in a manual GitHub CI run to perform the same check.
+Use a hardware GPU to verify layered glass, clicks on spatial panels, named captures, and probes. Run `//tests:spatial_3d_test` for AOT and interpreter pixel parity. The [spatial benchmark](../benchmarks/scene3d/) reports AOT render-to-readback times for first draw, steady state, and continuous updates in a fixed scene. Select `spatial-gpu` in a manual GitHub CI run to perform the same check.
 
 ```sh
-bazel test //tests:spatial_3d_test --nocache_test_results --test_output=all --test_arg=--nocapture \
-  --test_env=XRACK_SPATIAL_REQUIRE_HARDWARE=1 --test_env=XRACK_SPATIAL_BENCHMARK=1
+bazel test //tests:ci_hardware --nocache_test_results --test_output=all --test_arg=--nocapture \
+  --test_env=XRACK_SPATIAL_REQUIRE_HARDWARE=1
 ```

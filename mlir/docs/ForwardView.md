@@ -57,7 +57,7 @@ bazel build --config=fast-ui --define=xrg_live=true \
   //examples/ironwood:frame_bench //examples/ironwood:xrg_frame_bench
 bin="$(bazel info --config=fast-ui --define=xrg_live=true bazel-bin)/examples/ironwood"
 out="$(mktemp -d)"
-python3 mlir/benchmarks/ironwood.py --plain "$bin/frame_bench" \
+python3 benchmarks/mlir/ironwood.py --plain "$bin/frame_bench" \
   --experimental "$bin/xrg_frame_bench" --output "$out/runs"
 ```
 
@@ -67,7 +67,7 @@ python3 mlir/benchmarks/ironwood.py --plain "$bin/frame_bench" \
 
 The timing starts from before the game update, including UI and layout refresh, scene rendering, HUD display, command submission, and GPU completion waiting. Each frame is synchronized, and the timestamp collection and pixel readback are performed after the main test is completed. `wait_ns` includes queue and driver waiting time. It cannot be used as pure GPU time. This endpoint measures the offscreen completion latency, and it cannot be converted into the frame rate or input to the on-screen latency. The first rendering in a single column includes the cost of the first pipeline creation, and the system driver cache is not cleared.
 
-In [Test script](../benchmarks/ironwood.py), the entire process is rotated in six sequences for each size, with the order of execution affecting the results. Each frame involves checking the simulation steps, the number of friends and enemies, scene rendering, instances, AO, softening, and shadow processing. Each configuration is tested separately using a diagnostic tool, and GPU timestamps are used to determine the work time. RGBA8 is checked byte by byte per frame. The timestamps can overlap, and the total time of all passes is not considered as the time taken for a complete frame.
+In [Test script](../../benchmarks/mlir/ironwood.py), the entire process is rotated in six sequences for each size, with the order of execution affecting the results. Each frame involves checking the simulation steps, the number of friends and enemies, scene rendering, instances, AO, softening, and shadow processing. Each configuration is tested separately using a diagnostic tool, and GPU timestamps are used to determine the work time. RGBA8 is checked byte by byte per frame. The timestamps can overlap, and the total time of all passes is not considered as the time taken for a complete frame.
 
 ## Results
 

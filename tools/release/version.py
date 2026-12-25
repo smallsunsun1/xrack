@@ -43,6 +43,7 @@ def patterns(root: Path) -> dict[Path, list[str]]:
         r'(?m)^    "": \{\s+"name": "xrack",\s+"version": "',
     )
     add("templates/python/requirements.txt", r"^xrack==")
+    add("docs/release.md", r"(?m)^## XRack ")
     add("docs/release.md", r"(?:version\.py set |check --tag v|check-tag v)")
     for glob in (
         "Cargo.toml",
@@ -63,7 +64,7 @@ def patterns(root: Path) -> dict[Path, list[str]]:
     for path in (
         "README.md",
         "docs/cargo.md",
-        "docs/testing.md",
+        "docs/testing/README.md",
         "docs/mobile-sdk.md",
         "bindings/python/README.md",
         f"{VSCODE}/README.md",

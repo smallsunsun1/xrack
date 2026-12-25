@@ -27,7 +27,7 @@ Open the repository root and install the recommended Rust Analyzer and CodeLLDB 
 ```sh
 CARGO_BAZEL_ISOLATED=false bazel run //:rust_project -- //... //tests:gpu_test //tests:scene3d_test \
     //tests:engine_test //tests:custom_render_test \
-    //tests:world_gpu_bench //tests:city_gpu_bench //tests:xrg_world_gpu_bench \
+    //benchmarks:world_gpu_bench //benchmarks:city_gpu_bench //benchmarks:xrg_world_gpu_bench \
     //crates/xrack-game:room_bench //crates/xrack-game:room_load_test \
     //crates/xrack-game:room_server //crates/xrack-game:secure_test \
     //crates/xrack-game:world_bench //crates/xrack-renderer-wgpu:texture_budget_test \
@@ -472,13 +472,13 @@ Open [Character Gait Relay](../examples/relay-outpost/character-gait-relay.xr) f
 
 Open [Platform Carry Relay](../examples/relay-outpost/platform-carry-relay.xr) and choose **Raise deck** to ride while planted. **Walk right** advances the gait relative to the moving platform. [Character gait and platform displacement](controls.md#charactergait2d-and-charactergait3d)
 
-Open [Input Relay's contact replay](../examples/beacon-relay/input-relay.xrtest) or [the 3D orbit replay](../examples/puzzle3d/orbit.xrtest) and run **XRack: Run UI Test**. The editor completes pointer phases and device types in `.xrtest` files. [Pointer replay steps](testing.md#declarative-ui-tests)
+Open [Input Relay's contact replay](../examples/beacon-relay/input-relay.xrtest) or [the 3D orbit replay](../examples/puzzle3d/orbit.xrtest) and run **XRack: Run UI Test**. The editor completes pointer phases and device types in `.xrtest` files. [Pointer replay steps](testing/README.md#declarative-ui-tests)
 
 ### Check a replay and branch from the same tick
 
 Open [Switchline's test](../examples/relay-outpost/switchline.xrtest) and run **XRack: Run UI Test**. It advances 53 ticks, saves `siding` while the bay is reserved, checks the arrival twice and tries a reversal from the same save. [Passing Bay](../examples/beacon-relay/passing-bay.xrtest) also checks the result of closing the bay during a move.
 
-Inside the `name` string of an `expect_checkpoint` or `restore_checkpoint` step, use **Trigger Suggest** to see earlier saves and **Go to Definition** to jump to the original `checkpoint`. The editor marks duplicate names and references to missing or later steps. For a test written in `.xr`, inherit `UiTestCase` from `xrack/ui/test_case.xr` for callback completion and signature help. See [replay steps and save semantics](testing.md#replay-a-game-from-a-checkpoint).
+Inside the `name` string of an `expect_checkpoint` or `restore_checkpoint` step, use **Trigger Suggest** to see earlier saves and **Go to Definition** to jump to the original `checkpoint`. The editor marks duplicate names and references to missing or later steps. For a test written in `.xr`, inherit `UiTestCase` from `xrack/ui/test_case.xr` for callback completion and signature help. See [replay steps and save semantics](testing/README.md#replay-a-game-from-a-checkpoint).
 
 ### Create a project
 
@@ -491,7 +491,7 @@ For Empty, Patrol and Arena, open the generated directory in Studio.
 
 Run **XRack: Create 2D/3D Game Project…**. Choose **Lane Shift** for a standalone preview and UI test with no Cargo setup. For the Cargo starter choose **Switchyard**, select a parent folder and name the project. VS Code creates a Switchyard project and opens its playable preview. Collect the energy cells, reach the exit and continue to the next level. Use WASD, the arrow keys, or the on-screen buttons.
 
-Open `ui/dock.xrstage` or `ui/ridge.xrstage` with **XRack: Open Stage Grid** to edit the levels. Open `switchyard.xrtest` and choose **XRack: Run UI Test** to replay the full two-level scenario. The editor shows JSON completions for test steps, including `key_event`, `pointer_event`, `gamepad` and `advance_frames`. Run `cargo run` in the new project to build the same `.xr` game as a native app and play with a keyboard, gamepad or the on-screen buttons. [Switchyard template](../templates/switchyard) · [Declarative UI tests](testing.md#declarative-ui-tests)
+Open `ui/dock.xrstage` or `ui/ridge.xrstage` with **XRack: Open Stage Grid** to edit the levels. Open `switchyard.xrtest` and choose **XRack: Run UI Test** to replay the full two-level scenario. The editor shows JSON completions for test steps, including `key_event`, `pointer_event`, `gamepad` and `advance_frames`. Run `cargo run` in the new project to build the same `.xr` game as a native app and play with a keyboard, gamepad or the on-screen buttons. [Switchyard template](../templates/switchyard) · [Declarative UI tests](testing/README.md#declarative-ui-tests)
 
 The two Switchyard stages link to the actual game. A valid edit keeps the rover's location, move count and collected pickups. A wall on the rover or a pickup reachable only through the locked exit rejects the draft. Undo the edit in the `.xrstage` editor to resume testing with the previous terrain.
 
@@ -605,15 +605,15 @@ XRACK_REPLAY_FILE=/absolute/path/recording.json \
   bazel run //tests:ui_replay_test -- replay_recorded_actions
 ```
 
-To convert clicks and fills in the same source version into independently run tests at the Attach panel point **Save UI Test**. When you select a saving position, you can add an open attribute or focus to the generated `.xrtest`. Opens the test file and runs **XRack: Run UI Test**, the output panel will show the number of steps passed and the first failed site. Recording with thermal load steps is still available **Copy Recording** for export for exclusive playback. See [Declared UI Test](testing.md#declarative-ui-tests).
+To convert clicks and fills in the same source version into independently run tests at the Attach panel point **Save UI Test**. When you select a saving position, you can add an open attribute or focus to the generated `.xrtest`. Opens the test file and runs **XRack: Run UI Test**, the output panel will show the number of steps passed and the first failed site. Recording with thermal load steps is still available **Copy Recording** for export for exclusive playback. See [Declared UI Test](testing/README.md#declarative-ui-tests).
 
 ### Replay an asynchronous search
 
-[Return to scene](../tests/async_search_scene.json) search sequence `cloud` and `sensor` and change the result line from 30px to 42px. The scene delivers the result of request 2 and then the late request 1. Both backends cross-reference the query, load the status and results at each step. In the interpreter, source version 1 saves 42px layouts after reloading. Rust AOT performs the same input and business assertion, using the layout that it generates when it is constructed.
+[Return to scene](../tests/tooling/async_search_scene.json) search sequence `cloud` and `sensor` and change the result line from 30px to 42px. The scene delivers the result of request 2 and then the late request 1. Both backends cross-reference the query, load the status and results at each step. In the interpreter, source version 1 saves 42px layouts after reloading. Rust AOT performs the same input and business assertion, using the layout that it generates when it is constructed.
 
 ```sh
 mkdir -p .tools
-XRACK_REPLAY_FILE="$PWD/tests/async_search_scene.json" \
+XRACK_REPLAY_FILE="$PWD/tests/tooling/async_search_scene.json" \
 XRACK_REPLAY_REPORT="$PWD/.tools/async-search-replay.html" \
   bazel run //tests:ui_replay_test -- replay_recorded_actions --exact
 ```

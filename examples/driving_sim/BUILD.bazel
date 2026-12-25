@@ -1,10 +1,11 @@
 load("//bazel:xrack.bzl", "xr_ui_library")
-load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_test")
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
 
 ASSETS = glob(["assets/*.glb", "assets/*.hdr"])
 
 xr_ui_library(
     name = "driving_sim_ui",
+    visibility = ["//benchmarks:__pkg__"],
     src = "driving_sim.xr",
     assets = ASSETS,
     sources = ["scenarios.xr"],
@@ -63,24 +64,20 @@ rust_test(
     ],
 )
 
-rust_binary(
-    name = "driving_sim_bench",
-    srcs = ["benchmark.rs", "replay_scene.rs"],
-    crate_root = "benchmark.rs",
-    data = ASSETS + ["driving_sim.xr", "scenarios.xr"],
+filegroup(
+    name = "benchmark_inputs",
+    srcs = ASSETS + ["driving_sim.xr", "scenarios.xr"],
+    visibility = ["//benchmarks:__pkg__"],
+)
+
+rust_library(
+    name = "replay_scene",
+    srcs = ["replay_scene.rs"],
     edition = "2024",
-    tags = ["manual"],
+    visibility = ["//benchmarks:__pkg__"],
     deps = [
-        ":driving_sim_ui",
-        "//crates/xrack-compiler:xrack_compiler",
-        "//crates/xrack-interpreter:xrack_interpreter",
-        "//crates/xrack-layout:xrack_layout",
         "//crates/xrack-platform-winit:xrack_platform_winit",
-        "//crates/xrack-renderer-wgpu:xrack_renderer_wgpu",
         "//crates/xrack-runtime:xrack_runtime",
-        "@crates//:clap",
-        "@crates//:serde_json",
         "@crates//:tracing-subscriber",
-        "@crates//:wgpu",
     ],
 )

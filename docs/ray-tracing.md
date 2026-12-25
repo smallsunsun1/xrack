@@ -151,7 +151,7 @@ trace log to verify activation and compare against ordinary one-bounce GI.
 
 ## Validation
 
-See [headless GPU validation](gpu-benchmarks.md) for adapter selection, strict probes and cross-build regression gates.
+See [headless GPU validation](benchmarks/gpu.md) for adapter selection, strict probes and cross-build regression gates.
 
 For an offscreen comparison in a single process configuration use
 `python3 -B tools/profiling/ironwood_rays.py "$bin/examples/ironwood/frame_bench" /tmp/ironwood-wave --variant wave`.

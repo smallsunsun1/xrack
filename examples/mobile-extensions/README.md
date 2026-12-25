@@ -1,6 +1,6 @@
 # Order Desk on Android and iOS
 
-Run Order Desk on an Android emulator or iOS simulator to check repeated page visits, native controls, message deduplication and background callbacks. See [mobile validation](../../docs/mobile-validation.md) for performance reports and checks on physical devices.
+Run Order Desk on an Android emulator or iOS simulator to check repeated page visits, native controls, message deduplication and background callbacks. See [mobile validation](../../docs/testing/mobile.md) for performance reports and checks on physical devices.
 
 The Kotlin host uses `XRackSurfaceView` and the Swift host uses `XRackView`. Both load [orders.xr](orders.xr) and mount a native button over `portal`. The button calls `open-order` with the current order number. A distinct `OrderEntry.key` preserves a draft for each visit, even for repeated visits to one order. **Previous visit** returns to the preceding draft and is disabled at the root. **Toggle native button** shows or hides the native view.
 
@@ -97,7 +97,7 @@ On iOS, `XRackBackgroundRefresh.register("dev.example.orders.refresh") { ... }` 
 
 ## Frame sampling and device plugins
 
-Use `//tools:order_profile` to automatically start the sampling mode (Android uses `--ez profile-orders true`, and iOS uses `--profile-orders`). The example demonstrates alternating opening and closing of the order 72 times. The tool verifies the submission status and the total number of stages. Then, export the CSV file, and use `--compare` to generate an offline HTML file. For more details, see [Frame sampling](../../docs/mobile-validation.md#frame-sampling).
+Use `//tools:order_profile` to automatically start the sampling mode (Android uses `--ez profile-orders true`, and iOS uses `--profile-orders`). The example demonstrates alternating opening and closing of the order 72 times. The tool verifies the submission status and the total number of stages. Then, export the CSV file, and use `--compare` to generate an offline HTML file. For more details, see [Frame sampling](../../docs/testing/mobile.md#frame-sampling).
 
 - Assign the value `XRackFrameProfiler()` to the host's `frameProfiler`. `summary()` provides information such as the number of samples in the last 600 successful host callbacks, the number of submissions, the number of submissions exceeding the budget, P50/P95, and the maximum time consumption, all measured in milliseconds. The value `budgetMs` can be input based on the refresh rate of the device, for example, 120 Hz, using `1000.0 / 120`. This measures the synchronization work of the UI thread, including submission wait times. The completion time of the GPU and the screen rendering time need to be measured separately. Set it to `null` or `nil` to stop sampling.
 - After obtaining the camera license, return the `XRackCameraPreview.content(host.context, onError = { ... })` from the factory to Android, or the `try XRackCameraPreview.content()` for iOS. The host declares `CAMERA` or `NSCameraUsageDescription`. The preview stops when the view is hidden, and no video is recorded.

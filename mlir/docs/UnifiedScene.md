@@ -49,14 +49,14 @@ tmp=$(mktemp -d)
 cp "$bin/examples/ironwood/frame_bench" "$tmp/native"
 bazel build --config=fast-ui --define=xrg_live=true //examples/ironwood:xrg_frame_bench
 cp "$(bazel info bazel-bin)/examples/ironwood/xrg_frame_bench" "$tmp/mlir"
-python3 -B mlir/benchmarks/ironwood.py --plain "$BASELINE" --native "$tmp/native" \
+python3 -B benchmarks/mlir/ironwood.py --plain "$BASELINE" --native "$tmp/native" \
   --experimental "$tmp/mlir" --output "$OUT" --quiet --require-receiver \
   --check 16 --frames 48 --database "$OUT/frames.sqlite3"
 ```
 
 The three modes operate in six permutations. Each process skips 110 simulation steps, followed by a warm-up of 16 frames, and statistics are taken for 48 frames. Each frame starts from before processing the input, including simulation, layout, command recording, submission, and waiting for the GPU to complete. The execution is offscreen, without display synthesis or vertical synchronization. The independent process checks the RGBA bytes from step 127 to 142 and the execution plan. The script checks the number of units per frame, number of enemies, rendering, instances, AO, and the workload of shadows. When `--quiet` encounters concurrent compilation or heavy searching, the entire group is discarded and re-measured.
 
-In `summary.csv`, `saving` compares the median time spent on 48 frames for each group. `p50_ms` and `p95_ms` use all individual frames after the warm-up. `first_ms` reports the first rendered frame separately. This playback covers both regular viewports and ECS updates. The GPU animations, virtual textures, particles, lighting, and occlusions in the resident batch are verified by special cases such as [engine_test](../../tests/engine_test.rs).
+In `summary.csv`, `saving` compares the median time spent on 48 frames for each group. `p50_ms` and `p95_ms` use all individual frames after the warm-up. `first_ms` reports the first rendered frame separately. This playback covers both regular viewports and ECS updates. The GPU animations, virtual textures, particles, lighting, and occlusions in the resident batch are verified by special cases such as [engine_test](../../tests/game/engine_test.rs).
 
 ### First unified path measurements on 2026-12-17
 
@@ -84,14 +84,14 @@ bazel build --define=xrg_live=true //examples/ironwood:frame_bench //examples/ir
 bin=$(bazel info bazel-bin)
 cp "$bin/examples/ironwood/frame_bench" "$tmp/prod"
 cp "$bin/examples/ironwood/xrg_frame_bench" "$tmp/optprod"
-python3 -B mlir/benchmarks/ironwood_queue.py --reference "$BASELINE" --fast "$tmp/native" \
+python3 -B benchmarks/mlir/ironwood_queue.py --reference "$BASELINE" --fast "$tmp/native" \
   --native "$tmp/prod" --experimental "$tmp/optprod" --output "$OUT/queue" \
   --quiet --check 16 --frames 144
 ```
 
 For [Frame Replay](../../examples/ironwood/frame_bench.rs), use `--queue-depth 2` or `--queue-depth 3` with [OffscreenQueue::submit_with_layout](../../crates/xrack-renderer-wgpu/src/frame/offscreen.rs). Follow the existing layout of the game, with each frame having its own target and completion marker. Empty the warm-up queue first, with the timing covering steps 127 to 270, including the last empty step. Image verification is performed in a separate process. `--queue-depth 0` retains the original serial timing method.
 
-[Queue experiment](../benchmarks/ironwood_queue.py) first compares RGBA8 hashes at steps 127–142 and 205–220. It then rotates four queue configurations and a separate serial baseline in balanced order. Each run covers 144 frames. Each step advances simulation by 50 ms, while replay submits work as fast as the device allows. Throughput measures sustained rendering capacity. It cannot establish the actual window presentation rate or guarantee input latency below 16.67 ms for each frame.
+[Queue experiment](../../benchmarks/mlir/ironwood_queue.py) first compares RGBA8 hashes at steps 127–142 and 205–220. It then rotates four queue configurations and a separate serial baseline in balanced order. Each run covers 144 frames. Each step advances simulation by 50 ms, while replay submits work as fast as the device allows. Throughput measures sustained rendering capacity. It cannot establish the actual window presentation rate or guarantee input latency below 16.67 ms for each frame.
 
 ### Cross-stage optimization results on 2026-12-17
 

@@ -399,7 +399,7 @@ Use the [window rehearsal](#add-a-native-window-to-the-rehearsal) separately to 
 | Progress | Reflected resource data, checkpoint decode and resumption | Upgrade real saves from older releases, interrupted writes, user switching and failed cloud synchronization |
 | Controls and traversal | Engine regressions for context changes and tiled navigation | Focus changes, hotplug, controller prompts, terrain clearance, crowd stress and target-device input latency |
 | Multiplayer | A connected game host loads the project and produces a frame | Actual peer joins, disconnects, latency, host migration, backpressure and deployment in separate networks |
-| Rendering and audio | Validation on installed scene data | [GPU timeline](testing.md#frame-profiling), quality presets, audio routes and frame-time budgets on each supported device |
+| Rendering and audio | Validation on installed scene data | [GPU timeline](testing/profiling.md#frame-profiling), quality presets, audio routes and frame-time budgets on each supported device |
 | Delivery | Local content or host desktop payload, including a staged patch | Platform signing, native entitlements, distribution service, downloadable content and rollback on target devices |
 
 ### Compare lighting and project audio

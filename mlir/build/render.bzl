@@ -181,4 +181,3 @@ def render_libraries(name):
         ],
         visibility = ["//mlir/xrg:__pkg__"],
     )
-    native.exports_files(["benchmarks/plan_bench.rs"], visibility = ["//mlir/xrg:__pkg__"])

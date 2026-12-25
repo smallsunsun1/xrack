@@ -25,7 +25,7 @@ Application / game logic / ECS
 The preparation and rendering of `GpuWorld` are executed within the viewport. The above diagram shows the hierarchy by responsibilities, with different rendering stages overlapping. `GpuWorld` can have its own sub-renderings, and XRG can also be used in regular viewports that are not registered as `GpuWorld`. The GPU context, game ECS, and render graph each have their own lifecycle.
 
 - [Ironwood's viewport](../../examples/ironwood/ironwood.xr) constructs the scene through declarations like `for f in root.figures : Model3D`. The regular path uses GPU rendering, and native GPU culling and indirect rendering can also be performed. Currently, the game does not call `GpuWorld::register_scene`.
-- [Example of registering and submitting an entry on GpuWorld](../../tests/world_gpu_bench.rs) uses `register_scene` to create a batch. `app.set_extensions` passes the name to the viewport. `submit_scene` submits the frame data. The corresponding [SceneExtensionProbe](../../tests/custom_render.xr) binds both the model and the extension at the same time.
+- [Example of registering and submitting an entry on GpuWorld](../../benchmarks/world/world_gpu_bench.rs) uses `register_scene` to create a batch. `app.set_extensions` passes the name to the viewport. `submit_scene` submits the frame data. The corresponding [SceneExtensionProbe](../../tests/rendering/custom/custom_render.xr) binds both the model and the extension at the same time.
 - [Registration code](../../crates/xrack-renderer-wgpu/src/scene3d/world/mod.rs) calls the internal `register_world`. The extension prepares data in `prepare` and participates in color renderinging in `render_pre_color`. It is possible to enable native shadows for the viewport. The host needs to manage batch processing, animations, material mappings, virtual texture pages, and the registered objects of each individual camera. For more details, see [GpuWorld](../../docs/gpu-world.md).
 - [World sub-graphs](../../crates/xrack-renderer-wgpu/src/scene3d/world/graph/mod.rs) uses its own plan by default. After enabling the experiment, the same job description [Projected onto XRG](../../crates/xrack-renderer-wgpu/src/scene3d/world/graph/live.rs) can be used. [Conventional forward view](ForwardView.md) and the instances in the following sub-charts can also be used independently with XRG. The existing [Window submission diagram](../../crates/xrack-painter/src/renderer/graph.rs) is still responsible for determining the order of submission at each stage of the window.
 
@@ -57,13 +57,13 @@ bazel build --config=fast-ui --define=xrg_live=true \
   //crates/xrack-renderer-wgpu:xrg_renderer_test
 bin="$(bazel info --config=fast-ui --define=xrg_live=true bazel-bin)"
 out="$(mktemp -d)"
-python3 -B mlir/benchmarks/culling.py --quiet \
+python3 -B benchmarks/mlir/culling.py --quiet \
   --game "$bin/examples/ironwood/xrg_frame_bench" \
   --tests "$bin/crates/xrack-renderer-wgpu/xrg_renderer_test" \
   --output "$out/runs"
 ```
 
-[Script](../benchmarks/culling.py) represents all six sequences of the three rotation strategies. `--quiet` is used for POSIX hosts that have `ps`. It periodically reads process names and, upon detecting a compiler, reruns the three sets of tests within the same sequence. The original logs that are excluded are kept in `overlaps`. This check cannot eliminate the impact of system thermal states, other GPU operations, or operating system dispatch.
+[Script](../../benchmarks/mlir/culling.py) represents all six sequences of the three rotation strategies. `--quiet` is used for POSIX hosts that have `ps`. It periodically reads process names and, upon detecting a compiler, reruns the three sets of tests within the same sequence. The original logs that are excluded are kept in `overlaps`. This check cannot eliminate the impact of system thermal states, other GPU operations, or operating system dispatch.
 
 Ironwood uses the same experimental binary and `XRACK_XRG_VIEW=prepared`, with the only change being the culling switch. The statistical range covers from the start of the game and layout updates to the frame when the GPU completes the task. The readback and timestamp of the main timer process are disabled. Each process has a warm-up of 16 frames, with 48 frames retained. The separate image check covers steps 127 to 142. Each group is compared against the simulation steps, units, number of enemies, AO, and shadows. The actual visible quantity for indirect rendering is written by the GPU, and does not replace the number of commands submitted by the CPU.
 

@@ -86,7 +86,7 @@ The [item schema](../crates/xrack-syntax/src/item_schema/mod.rs) declares the st
 
 The plan holds permissions for property families. Each changed key must independently match its declaration. A fixed text proof still requires plain text and valid dimensions on both snapshots, and a specialized parent can veto reuse. An image with no size proof can still retain geometry if the runtime establishes matching intrinsic dimensions. The runtime checks actual window layers even after a host overrides the compiled render mode. Missing or unknown metadata takes the runtime checks. A plan never skips publishing a changed value.
 
-Reactive subscriptions and cached values belong to the runtime. The layout cache owns prepared geometry and virtualized content. Neither backend retains a second layout cache. See [frame diagnostics and parity tests](testing.md#frame-preparation-and-layout-regressions).
+Reactive subscriptions and cached values belong to the runtime. The layout cache owns prepared geometry and virtualized content. Neither backend retains a second layout cache. See [frame diagnostics and parity tests](testing/README.md#frame-preparation-and-layout-regressions).
 
 ### Native Rust view boundaries
 
@@ -215,7 +215,7 @@ Both backends use signed 64-bit wrapping addition, subtraction, multiplication a
 
 ### Game decisions and queries
 
-The [dispatch fixture](../tests/pass_cases/game_dispatch.xr) exercises named
+The [dispatch fixture](../tests/mlir/cases/game_dispatch.xr) exercises named
 payloads in a different order from their declaration, nested captures, and
 callbacks with visible effects. Static dispatch requires an immutable value.
 For a dynamic match, equal constant results can share one SSA definition.
@@ -255,12 +255,12 @@ scans on a shared mutable model can build an index. Column maintenance costs
 memory and work on edits, especially inserts near the start of a long list.
 
 Compare `--emit mlir-raw` with `--emit mlir` on
-[`game_queries.xr`](../tests/pass_cases/game_queries.xr). Run
+[`game_queries.xr`](../tests/mlir/cases/game_queries.xr). Run
 `bazel test //tests:mlir_filecheck_test //tests:game_queries_test` for
 the rewrite checks, raw and optimized interpretation, and generated Rust.
 
 For a CPU microbenchmark run
-`bazel test //tests:game_queries_test --test_arg=--ignored --test_arg=benchmark_game_queries --test_output=all`.
+`bazel test //benchmarks:compiler_benchmark --test_arg=--ignored --test_arg=benchmark_game_queries --test_output=all`.
 Use the default optimized build for AOT measurements. The benchmark checks
 the sum of hit points for a fixed target and two alternating targets. It
 reports the first 16 lookups, the next 256 (including possible index
@@ -292,16 +292,16 @@ test keeps zero-trip loops lazy. The pass excludes callbacks, loop-dependent
 queries, mutable guard inputs, world changes and writes to UI properties.
 It does not cache hits across simulation steps.
 
-See the [shared fixture](../tests/pass_cases/spatial_queries.xr) and
-[backend tests](../tests/spatial_queries_test.rs). Run
-`bazel test //tests:game_queries_test --test_arg=--ignored --test_arg=benchmark_spatial_presence --test_output=all`
+See the [shared fixture](../tests/mlir/cases/spatial_queries.xr) and
+[backend tests](../tests/game/spatial_queries_test.rs). Run
+`bazel test //benchmarks:compiler_benchmark --test_arg=--ignored --test_arg=benchmark_spatial_presence --test_output=all`
 to measure repeated queries with a moving probe. The benchmark checks each
 batch's result, excludes setup and rendering, and reports median nanoseconds
 per iteration. Use an optimized build for AOT measurements.
 
 ### Batch queries and scalar loops
 
-The [agent fixture](../tests/pass_cases/batch_queries.xr) contains both
+The [agent fixture](../tests/mlir/cases/batch_queries.xr) contains both
 ray and overlap reductions. An eligible loop has one conditional increment
 of an integer accumulator. The query reads a point column from the current
 row. Its world, direction or rotation, extent, mask and sensor settings are
@@ -328,7 +328,7 @@ that are independent of the induction variable and mutable locals can become
 guarded `xr.local` values. The guard protects zero and negative trip counts.
 The pass skips loops with calls, model edits, short circuits and potentially
 trapping division. Run the manual benchmark with
-`bazel test //tests:game_queries_test --test_arg=--ignored --test_arg=benchmark_agent_batches --test_output=all`.
+`bazel test //benchmarks:compiler_benchmark --test_arg=--ignored --test_arg=benchmark_agent_batches --test_output=all`.
 
 ### Inspecting the pass pipeline
 
@@ -377,9 +377,9 @@ A stable `z` order avoids sorting on each frame. Virtual rows use `RowKey` for i
 
 Window hosts, preview and `UiDriver` share the frame preparation contract. Scene comparison accounts for the mounted item, parent, declaration position and row identity. Enable `XRACK_PROFILE_UI=1` for diagnostic work counts. Native renderers retain eligible subtree meshes automatically.
 
-A paint tree records a compatible group of solid fills in local paint order. The UI thread checks the current scene and relative layout against that record before skipping child painting and tessellation. A clean group submits one indexed draw with a shared transform. The render thread owns the GPU buffer. An in-flight frame keeps its immutable mesh alive if the UI drops or replaces the record. Changes to the display scale, scene generation or cache lifetime discard the UI records. A changed group can still reuse individual ranges of its previous mesh. See [geometry reuse and validation](../tests/paint_nodes/README.md#reuse-and-invalidation).
+A paint tree records a compatible group of solid fills in local paint order. The UI thread checks the current scene and relative layout against that record before skipping child painting and tessellation. A clean group submits one indexed draw with a shared transform. The render thread owns the GPU buffer. An in-flight frame keeps its immutable mesh alive if the UI drops or replaces the record. Changes to the display scale, scene generation or cache lifetime discard the UI records. A changed group can still reuse individual ranges of its previous mesh. See [geometry reuse and validation](../benchmarks/paint_nodes/README.md#reuse-and-invalidation).
 
-For [mixed image and text panels](../tests/paint_nodes/README.md#image-and-text-panels-on-metal), image quads and glyph masks can be replayed separately. The UI checks each leaf’s local placement and the runtime change flags before replay. A text edit leaves image geometry intact. The UI reshapes each changed label using its actual glyph range. Short single-line edits can reuse shaped words across measurements and draws. Layout still checks the line against the available width. Edits in the same panel share a mask preparation pass and can share a staging allocation without uploading unchanged glyphs. The encoder compares its resident glyph slots against the submitted snapshot and copies only the differing spans. A repeatedly edited slot can be drawn from the frame stream. Layout, clipping and material changes can require rebuilding the run. Renewing an atlas lease is required even when all node inputs match.
+For [mixed image and text panels](../benchmarks/paint_nodes/README.md#image-and-text-panels-on-metal), image quads and glyph masks can be replayed separately. The UI checks each leaf’s local placement and the runtime change flags before replay. A text edit leaves image geometry intact. The UI reshapes each changed label using its actual glyph range. Short single-line edits can reuse shaped words across measurements and draws. Layout still checks the line against the available width. Edits in the same panel share a mask preparation pass and can share a staging allocation without uploading unchanged glyphs. The encoder compares its resident glyph slots against the submitted snapshot and copies only the differing spans. A repeatedly edited slot can be drawn from the frame stream. Layout, clipping and material changes can require rebuilding the run. Renewing an atlas lease is required even when all node inputs match.
 
 The renderer groups compatible draws in paint order. Clip and transform changes constrain batching. It can reuse offscreen layers for transitions and opacity changes, keep compatible shadow masks, and return temporary textures to a bounded pool. A change in content, scale or clipping can require new pixels even when the outer bounds stay fixed.
 
@@ -388,11 +388,11 @@ Rich text keeps glyph ink and decoration bounds in local coordinates. Scrolling 
 Run the offscreen benchmarks on a machine with a GPU adapter.
 
 ```sh
-bazel build //tests:gpu_test
-"$(bazel info bazel-bin)/tests/gpu_test" --ignored --nocapture --test-threads=1 benchmark_
+bazel build //benchmarks:drawing_benchmark
+"$(bazel info bazel-bin)/benchmarks/drawing_benchmark" --ignored --nocapture --test-threads=1 benchmark_
 ```
 
-Run LLVM FileCheck with `bazel test //tests:mlir_filecheck_test`. Use the `tests/pass_cases/` example, support `.mlir` and `.xr` files. Validate the optimized result with `CHECK` and `RAW` at the same time verify the IR before the optimization. Tests to optimize primary IR and lower IR from DSL by the same stream line.
+Run LLVM FileCheck with `bazel test //tests:mlir_filecheck_test`. Use the `tests/mlir/cases/` example, support `.mlir` and `.xr` files. Validate the optimized result with `CHECK` and `RAW` at the same time verify the IR before the optimization. Tests to optimize primary IR and lower IR from DSL by the same stream line.
 
 
 ### Indexed models, string concatenation and cached defaults
@@ -401,4 +401,4 @@ Run LLVM FileCheck with `bazel test //tests:mlir_filecheck_test`. Use the `tests
 
 `xr-fuse-string-concats` combines consecutive string additions after visual cache planning. Both backends evaluate operands left to right, borrow static segments and allocate space for the result. The runtime tracks reads used by cached defaults and reevaluates a default when one of those inputs changes.
 
-Local layout caches validate row identity, available size, inherited state and measurement inputs. A text change can require measuring the affected range again. Independent transforms and translated rectangle batches share one geometry cache. It compares freshly prepared commands with a reference mesh. Exact motion needs one placement per root. Coordinate-only changes preserve UVs and fan indices, while incompatible draws stream normally. Materials and clips are evaluated every frame. The separate opaque-layer policy caches pixels for compositing. See the [subtree probe](../tests/paint_nodes/README.md#subtree-geometry-on-metal) for cache limits and comparison instructions.
+Local layout caches validate row identity, available size, inherited state and measurement inputs. A text change can require measuring the affected range again. Independent transforms and translated rectangle batches share one geometry cache. It compares freshly prepared commands with a reference mesh. Exact motion needs one placement per root. Coordinate-only changes preserve UVs and fan indices, while incompatible draws stream normally. Materials and clips are evaluated every frame. The separate opaque-layer policy caches pixels for compositing. See the [subtree probe](../benchmarks/paint_nodes/README.md#subtree-geometry-on-metal) for cache limits and comparison instructions.

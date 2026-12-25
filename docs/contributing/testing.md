@@ -1,6 +1,6 @@
 # Test a contribution
 
-The [parity helper](../../tests/parity_support.rs) pairs a generated Rust component with an interpreter instance constructed from the same source. Each has its own `UiDriver`. Compare the behavior your patch changes explicitly. The helper checks the prepared scene tree, focus and interpreter errors after each step. It compares materialized values, including choice models and image frames.
+The [parity helper](../../tests/support/parity_support.rs) pairs a generated Rust component with an interpreter instance constructed from the same source. Each has its own `UiDriver`. Compare the behavior your patch changes explicitly. The helper checks the prepared scene tree, focus and interpreter errors after each step. It compares materialized values, including choice models and image frames.
 
 ```rust
 let mut ui = navigation_pair();
@@ -12,7 +12,7 @@ ui.assert_property("swipe-page", NavigationDemo::get_swipe_page, 1);
 ui.assert_event_count("indicator-changes", NavigationDemo::get_indicator_changes, 1);
 ```
 
-See [the complete test](../../tests/parity_navigation.rs). A captured target holds the old scene and path for each backend. Use it to simulate input that crosses a state change. Use `click` and `navigate` for fresh input. To verify callback ordering, expose a trace or the value read by the callback and compare it with `assert_property`. Both drivers are available for row lookup, timing and backend-specific setup. For a repeated item, resolve its path by `RowKey` again after model changes.
+See [the complete test](../../tests/ui/parity/parity_navigation.rs). A captured target holds the old scene and path for each backend. Use it to simulate input that crosses a state change. Use `click` and `navigate` for fresh input. To verify callback ordering, expose a trace or the value read by the callback and compare it with `assert_property`. Both drivers are available for row lookup, timing and backend-specific setup. For a repeated item, resolve its path by `RowKey` again after model changes.
 
 | Check | Command |
 | --- | --- |

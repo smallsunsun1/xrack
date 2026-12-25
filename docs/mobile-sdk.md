@@ -6,7 +6,7 @@ The mobile SDK ships a prebuilt XRack interpreter and native host. Gradle and Xc
 
 ## Native view plugins
 
-[Local checks, frame timing and physical-device checklist](mobile-validation.md) · [Optional Firebase Messaging adapter](../bindings/sdk/android/firebase/README.md)
+[Local checks, frame timing and physical-device checklist](testing/mobile.md) · [Optional Firebase Messaging adapter](../bindings/sdk/android/firebase/README.md)
 
 Native plugins retain their original size during rectangular scrolling and clip both drawing and touches to the visible region. A covered or disabled anchor, an unsupported rotation or scale, or a cut through a rounded corner suspends the overlay. Mount a single native control or WebView on each anchor.
 

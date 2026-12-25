@@ -9,7 +9,7 @@ Run the commands below from the repository root. Use Python 3.11 or newer for th
 | [editor](editor/) | Generate clangd and Android Java editor configuration | [Editor setup](../docs/editor.md) |
 | [example_assets](example_assets/) | Package and verify downloadable example resources | [Pack guide](example_assets/README.md) |
 | [mobile](mobile/) | Generate a standalone application from the [templates](../templates/mobile/) | [Mobile setup](../docs/mobile.md) |
-| [profiling](profiling/) | Turn frame CSV captures into HTML and Perfetto reports | [Frame profiling](../docs/testing.md) |
+| [profiling](profiling/) | Turn frame CSV captures into HTML and Perfetto reports | [Frame profiling](../docs/testing/README.md) |
 | [release](release/) | Build compiler archives, SDKs and VSIX packages, test Cargo consumers and publish releases | [Release guide](../docs/release.md) |
 | [licenses](licenses/) | Supply missing upstream notices for distributed packages | [License inventory](licenses/README.md) |
 | [vsce](vsce/) | Pin the VS Code packaging CLI and its Node dependencies | [Bazel target](vsce/BUILD.bazel) |

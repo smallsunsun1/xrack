@@ -1,6 +1,6 @@
 # First MLIR pass
 
-A small change can start with an existing fixture. [Game lookups](../../tests/pass_cases/game_queries.xr) contains a positive example and an important counterexample. An index from a different list cannot be fused with a lookup. [GameQueries.cc](../../mlir/lib/Dialect/XR/Transforms/GameQueries.cc) uses property analysis to prove storage identity.
+A small change can start with an existing fixture. [Game lookups](../../tests/mlir/cases/game_queries.xr) contains a positive example and an important counterexample. An index from a different list cannot be fused with a lookup. [GameQueries.cc](../../mlir/lib/Dialect/XR/Transforms/GameQueries.cc) uses property analysis to prove storage identity.
 
 ```sh
 bazel test //tests:mlir_filecheck_test --test_env=XRACK_PASS_CASE=game_queries.xr
@@ -27,6 +27,6 @@ Inspect the [TableGen definitions](../../mlir/include/xrack/Dialect/XR/Transform
 | Visual planning | Plan invalidations and caches before sharing repeat expressions. |
 | Cleanup | Fuse strings and eliminate unused expressions. |
 
-The FileCheck runner accepts `.xr` and `.mlir` under `tests/pass_cases`. Use `RAW` for the input, `CHECK` for the result and scoped `CHECK-NOT` for unsafe rewrites. An unmatched file name fails the run. Run the full suite without the selector before submitting.
+The FileCheck runner accepts `.xr` and `.mlir` under `tests/mlir/cases`. Use `RAW` for the input, `CHECK` for the result and scoped `CHECK-NOT` for unsafe rewrites. An unmatched file name fails the run. Run the full suite without the selector before submitting.
 
-Use the [game query tests](../../tests/game_queries_test.rs) to compare unoptimized execution, optimized execution after serialization and Rust AOT. Check values, callback order and error paths. For a performance claim, include workload and measurements. See the [benchmark guide](../architecture.md).
+Use the [game query tests](../../tests/game/game_queries_test.rs) to compare unoptimized execution, optimized execution after serialization and Rust AOT. Check values, callback order and error paths. For a performance claim, include workload and measurements. See the [benchmark guide](../architecture.md).

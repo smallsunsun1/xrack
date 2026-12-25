@@ -17,9 +17,9 @@ studio="$(bazel info bazel-bin)/crates/xrack-game-editor/xrack-studio"
 For a compiled world snapshot, `bake-hlod` computes separate medium and far proxy sets for each cell. Explicitly list only decor that may be grouped. The baker leaves other assets and collision-bearing placements separate, strips gameplay collisions from presentation proxies, and keeps material asset and layer identities apart. Each tier chooses the finest power-of-two grid that fits its budget. If even the coarsest grouping is too large, publication fails without replacing the existing catalog. A successful bake publishes a new HLOD catalog for that snapshot revision.
 
 ```sh
-bazel build --config=fast-ui //:studio //tests:city_window
+bazel build --config=fast-ui //:studio //benchmarks:city_window
 work="$(mktemp -d)"
-city="$(bazel info bazel-bin)/tests/city_window"
+city="$(bazel info bazel-bin)/benchmarks/city_window"
 "$city" --grid --world "$work/grid" --cook
 "$studio" bake-hlod --world "$work/grid" --assets 2,3 --medium-rows 192 --far-rows 48
 "$city" --grid --world "$work/grid" --predict --4k
@@ -53,7 +53,7 @@ let (image, sample) = runtime.render_frame(elapsed, &mut renderer, &component, N
     |renderer, root| renderer.snapshot(root, 1280, 720, 1., &Interaction::default()))?;
 ```
 
-Pass `Some("main_view")` to select a viewport when several are present. The callback receives a snapshot with the resident assets attached. It can draw to a render target or, as above, capture an image. Use the original component on every frame. The runtime updates the texture budget and GPU statistics, and retires empty batches. The component keeps its authored objects and extensions. For a host that already runs `advance`, use `runtime.render.scene(&root, target)?` to prepare the snapshot without advancing twice. Low-level hosts can still use `frame` and manage the extension list themselves. See the [AOT and interpreter integration test](../tests/engine_test.rs).
+Pass `Some("main_view")` to select a viewport when several are present. The callback receives a snapshot with the resident assets attached. It can draw to a render target or, as above, capture an image. Use the original component on every frame. The runtime updates the texture budget and GPU statistics, and retires empty batches. The component keeps its authored objects and extensions. For a host that already runs `advance`, use `runtime.render.scene(&root, target)?` to prepare the snapshot without advancing twice. Low-level hosts can still use `frame` and manage the extension list themselves. See the [AOT and interpreter integration test](../tests/game/engine_test.rs).
 
 For larger scenes use `runtime.render.add_asset(key, RenderAsset::mesh(mesh)?.capacity(4096))?`. [RenderAsset](../crates/xrack/src/engine/native/mod.rs) also accepts geometry LODs, occluders, a streaming texture source, lighting volumes and a particle system. `RenderAsset::animated` imports a skinned node and clip with an explicit animation radius. Supply textures separately. The [unified scene guide](../mlir/docs/UnifiedScene.md) describes selection, resource requirements and optional compilation.
 
@@ -92,8 +92,8 @@ For a single stream, call `FrameSample::csv_header` once and `sample.write_csv` 
 ```sh
 bazel test --config=fast-ui //crates/xrack:streaming_test //tests:engine_test
 out="$(mktemp -d)"
-bazel test --config=fast-ui //tests:engine_test --nocache_test_results \
-  --test_filter=render_projection_handles --test_env=XRACK_ENGINE_PROFILE="$out"
+bazel test --config=fast-ui //benchmarks:scene3d_benchmark --nocache_test_results \
+  --test_arg=--ignored --test_arg=benchmark_projection --test_env=XRACK_ENGINE_PROFILE="$out"
 ```
 
 The optional benchmark records CPU extraction, host snapshot time including readback, GPU pass timings and the final image for each run. Full reconciliation and change-driven extraction use identical transforms, one mutable row per frame and the same GPU renderer. The baseline explicitly invalidates the projection every frame. GPU timings describe offscreen work. Window presentation requires its own measurement.
@@ -199,7 +199,7 @@ bazel test --config=fast-ui //crates/xrack-game:game_test //crates/xrack-game:wo
 bazel run --config=fast-ui //crates/xrack-game:world_bench -- --cells 12500 --ticks 10000
 ```
 
-Each cell has eight authored actors. The two sources follow a repeatable route. The first tick is reported separately. The measured loop includes cell planning, synthetic 4 KiB resource blocks, ECS work and network delta encoding and application. It excludes startup, the final archive check, UI rendering and GPU presentation. `cache_bytes` measures resource payloads only. Compare matching routes and machines. Use `--trace /absolute/new-file.csv` to keep completed tick records and `--p99-us N` to enforce a measured threshold on a reference machine. For native frame timings follow the [frame profiling guide](testing.md).
+Each cell has eight authored actors. The two sources follow a repeatable route. The first tick is reported separately. The measured loop includes cell planning, synthetic 4 KiB resource blocks, ECS work and network delta encoding and application. It excludes startup, the final archive check, UI rendering and GPU presentation. `cache_bytes` measures resource payloads only. Compare matching routes and machines. Use `--trace /absolute/new-file.csv` to keep completed tick records and `--p99-us N` to enforce a measured threshold on a reference machine. For native frame timings follow the [frame profiling guide](testing/README.md).
 
 For content production see the [editor workflows](../examples/game-editor/README.md#roads-packages-and-collaboration).
 

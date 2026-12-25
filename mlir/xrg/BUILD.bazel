@@ -1,4 +1,4 @@
-# Stable CLI, benchmark and renderer labels. The native libraries live in
+# Stable CLI and renderer labels. The native libraries live in
 # //mlir and the Rust package lives in //mlir/bindings/rust.
 load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
 load("@rules_rust//rust:defs.bzl", "rust_binary")
@@ -29,23 +29,11 @@ rust_binary(
     ],
 )
 
-rust_binary(
-    name = "plan_bench",
-    srcs = ["//mlir:benchmarks/plan_bench.rs"],
-    crate_root = "//mlir:benchmarks/plan_bench.rs",
-    edition = "2024",
-    tags = ["manual"],
-    deps = [
-        ":xrg_plans",
-        "@crates//:clap",
-    ],
-)
-
 alias(
     name = "xrg_plans",
     actual = "//mlir/bindings/rust:xrg_plans",
     tags = ["manual"],
-    visibility = ["//crates/xrack-renderer-wgpu:__pkg__"],
+    visibility = ["//benchmarks:__pkg__", "//crates/xrack-renderer-wgpu:__pkg__"],
 )
 
 alias(

@@ -4,7 +4,7 @@ load("//bazel:xrack.bzl", "xr_ui_library")
 xr_ui_library(
     name = "navigation_ui",
     src = "navigation.xr",
-    visibility = ["//tests:__pkg__"],
+    visibility = ["//benchmarks:__pkg__", "//tests:__pkg__"],
 )
 
 exports_files(

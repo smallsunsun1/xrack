@@ -47,4 +47,4 @@ lifecycleScope.launch {
 
 The inbox is shared within one app process. Use a single active consumer. Successful handler return acknowledges the head, including an intentionally rejected route. A thrown exception leaves the item queued. Restart the collector on recoverable failure. The foreground listener receives an initial wake and wakes again on durable writes even if the activity never paused. Use idempotent business operations since a process can die between side effects and acknowledgement.
 
-See the [device checklist](../../../../docs/mobile-validation.md) before deployment.
+See the [device checklist](../../../../docs/testing/mobile.md) before deployment.

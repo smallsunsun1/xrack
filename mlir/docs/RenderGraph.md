@@ -62,13 +62,13 @@ fn compile_frame() -> Result<(), String> {
 export CARGO_BAZEL_ISOLATED=false
 bazel test --config=fast-ui --define=xrg_live=true //mlir/xrg:plan_test
 bazel test --config=fast-ui --define=xrg_live=true //crates/xrack-renderer-wgpu:xrg_renderer_test --test_arg=schedule_matches_existing_pass_order
-bazel build --config=fast-ui --define=xrg_live=true //mlir/xrg:xrg-opt //mlir/xrg:plan_bench \
-    //tests:world_gpu_bench //tests:xrg_world_gpu_bench
+bazel build --config=fast-ui --define=xrg_live=true //mlir/xrg:xrg-opt //benchmarks:plan_bench \
+    //benchmarks:world_gpu_bench //benchmarks:xrg_world_gpu_bench
 bin="$(bazel info bazel-bin)"
 XRACK_XRG=live-mlir XRACK_XRG_DUMP=1 XRACK_XRG_TRACE=1 \
-    "$bin/tests/xrg_world_gpu_bench" --relight --levels 4 --frames 12
-"$bin/mlir/xrg/plan_bench" --graphs
-python3 mlir/benchmarks/render_graph.py --live --bin-dir "$bin" /tmp/xrg-live
+    "$bin/benchmarks/xrg_world_gpu_bench" --relight --levels 4 --frames 12
+"$bin/benchmarks/plan_bench" --graphs
+python3 benchmarks/mlir/render_graph.py --live --bin-dir "$bin" /tmp/xrg-live
 ```
 
 `--define=xrg_live=true` only controls whether the experimental library is linked to a native compiler. If it is not enabled, requesting `live-mlir` will result in an error, and the old pre-generated tables will not be used. By default, `mlir/xrg` is not included in the renderer's dependency list. The compiler executes synchronously when the cache is not hit. The first-frame overhead, compilation time for different graphic styles, and memory usage need to be evaluated separately.
@@ -77,10 +77,10 @@ python3 mlir/benchmarks/render_graph.py --live --bin-dir "$bin" /tmp/xrg-live
 
 ### Verify typed APIs
 
-Save the Bazel output directories for the old versions that contain `tests/xrg_world_gpu_bench` and `mlir/xrg/plan_bench`, using the same build configuration as the new versions. When using `--previous-bin-dir`, the old version `live-mlir` serves as the baseline, and the new versions `live-mlir` and `live-rust` are executed alternately in the same round. The two frontend stages of the old version include graph description packaging, C++ import, and verification, or shader text generation, parsing, and verification. The two stages of the new version include direct construction operations and verification. The shared initialization time of the two versions belongs to different processes. The cold start performance can be improved by comparing the sum of the shader generation time and the first graph compilation time of the same process.
+For baselines built before 0.16, the runner also accepts the original Bazel output directories. Save the Bazel output directories for the old versions that contain `benchmarks/xrg_world_gpu_bench` and `benchmarks/plan_bench`, using the same build configuration as the new versions. When using `--previous-bin-dir`, the old version `live-mlir` serves as the baseline, and the new versions `live-mlir` and `live-rust` are executed alternately in the same round. The two frontend stages of the old version include graph description packaging, C++ import, and verification, or shader text generation, parsing, and verification. The two stages of the new version include direct construction operations and verification. The shared initialization time of the two versions belongs to different processes. The cold start performance can be improved by comparing the sum of the shader generation time and the first graph compilation time of the same process.
 
 ```sh
-python3 mlir/benchmarks/render_graph.py --live --bin-dir "$(bazel info bazel-bin)" \
+python3 benchmarks/mlir/render_graph.py --live --bin-dir "$(bazel info bazel-bin)" \
     --previous-bin-dir "$OLD_BIN" /tmp/xrg-typed
 ```
 
@@ -127,17 +127,17 @@ The result directory needs to be a new path.
 ```sh
 export CARGO_BAZEL_ISOLATED=false
 bazel test --config=fast-ui //mlir/xrg:plan_test //crates/xrack-renderer-wgpu:xrs_shader_test //crates/xrack-renderer-wgpu:xrs_gpu_test
-bazel build --config=fast-ui //mlir/xrg:xrg-opt //mlir/xrg:plan_bench \
-    //tests:world_gpu_bench //tests:xrg_world_gpu_bench
+bazel build --config=fast-ui //mlir/xrg:xrg-opt //benchmarks:plan_bench \
+    //benchmarks:world_gpu_bench //benchmarks:xrg_world_gpu_bench
 bin="$(bazel info bazel-bin)"
 "$bin/mlir/xrg/xrg-opt" --dump
 "$bin/mlir/xrg/xrg-opt" --shader-ir-raw
 "$bin/mlir/xrg/xrg-opt" --shader-ir
-XRACK_XRG=mlir-both "$bin/tests/xrg_world_gpu_bench" --relight --levels 4
-python3 mlir/benchmarks/render_graph.py --bin-dir "$bin" /tmp/xrg-results
-python3 mlir/benchmarks/render_graph.py --bin-dir "$bin" --fusion /tmp/xrg-fusion
-python3 mlir/benchmarks/render_graph.py --bin-dir "$bin" --ir /tmp/xrs-results
-python3 mlir/benchmarks/render_graph.py --bin-dir "$bin" --layout /tmp/xrs-layout
+XRACK_XRG=mlir-both "$bin/benchmarks/xrg_world_gpu_bench" --relight --levels 4
+python3 benchmarks/mlir/render_graph.py --bin-dir "$bin" /tmp/xrg-results
+python3 benchmarks/mlir/render_graph.py --bin-dir "$bin" --fusion /tmp/xrg-fusion
+python3 benchmarks/mlir/render_graph.py --bin-dir "$bin" --ir /tmp/xrs-results
+python3 benchmarks/mlir/render_graph.py --bin-dir "$bin" --layout /tmp/xrs-layout
 ```
 
 When `XRACK_XRG` is omitted or replaced with `baseline`, the original loop will be used.

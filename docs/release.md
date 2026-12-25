@@ -2,7 +2,7 @@
 
 [Back to the project README](../README.md)
 
-## 0.15.0 release candidate
+## XRack 0.15.0
 
 This is the candidate for the next shared Cargo, VS Code, Python and SDK release. The commands below verify the checkout. Registry availability and device support require separate checks.
 
@@ -18,7 +18,7 @@ See [Upgrading from 0.14](migration/0.14-to-0.15.md) for version alignment, chan
 - [Pure Rust UI](cargo.md#write-a-native-view-entirely-in-rust) adds typed builders, state selections, property bindings and independently mounted subtrees. Generated SDK widgets use the same one-way setter and two-way link conventions.
 - The compiler and runtime share property effects and update plans. The runtime checks actual changes before reusing geometry. Large Cargo applications can generate separate [AOT groups](cargo.md#split-large-aot-outputs).
 - [Game development](game-development.md) adds optional ECS and game crates, a standalone map editor, deterministic simulation and Ironwood multiplayer. Native gameplay services run through both AOT and the interpreter.
-- The host SDKs cover more system services and typed events. [Mobile validation](mobile-validation.md) covers embedding, application state and platform integration.
+- The host SDKs cover more system services and typed events. [Mobile validation](testing/mobile.md) covers embedding, application state and platform integration.
 
 **Upgrading from 0.13.** Rebuild generated sources, migrate two imports and review callback and signal declarations. See the [0.13 to 0.14 migration guide](migration/0.13-to-0.14.md).
 
@@ -51,7 +51,7 @@ XRack 0.10.0 reduces rendering work in complex interfaces, expands the interacti
 
 When migrating from 0.9.0, change declarations that used `:` to follow an upstream value to `<-`. Keep `:` for one-time initialization. Use `<->` when two properties share writable state and both ends allow the required writes. [Property semantics and examples](language.md#property-initialization-and-binding)
 
-[Performance benchmarks](testing.md) · [3D scene guide](scene3d.md) · [.xr language reference](language.md) · [Cargo integration](cargo.md)
+[Performance benchmarks](testing/README.md) · [3D scene guide](scene3d.md) · [.xr language reference](language.md) · [Cargo integration](cargo.md)
 
 ## 0.9.0 release notes
 
@@ -63,7 +63,7 @@ This release focuses on rendering complex interfaces. XRack reuses more layout a
 - **3D.** Added the wgpu-backed `SceneView3D` with glTF, programmable materials and post-processing, shadows, picking, GPU instancing, particles, and trails. A 3D viewport can sit inside a 2D interface and reuse its rendered texture.
 - **Benchmarks.** Added wide-table, long rich-text, vector-path, and transparent-card animation benchmarks. Reports break out scene preparation, submission, GPU wait, and total time.
 
-[Run the benchmarks](testing.md) · [3D example](../examples/puzzle3d/README.md) · [Agent Workbench](../examples/agent-workbench/README.md)
+[Run the benchmarks](testing/README.md) · [3D example](../examples/puzzle3d/README.md) · [Agent Workbench](../examples/agent-workbench/README.md)
 
 ## 0.8.0 release notes
 
@@ -87,7 +87,7 @@ Each of the five compiler crates depends on a matching, version-pinned `-tail` c
 2. Run the checks below with Python 3.11 or later. The package command shares `BOOTSTRAP_CRATES` with CI and the publisher, including `xrack-core`, `xrack-macros`, `xrack-ecs` and `xrack-game`. It compiles the archived sources. Use `--allow-dirty` only for a local rehearsal. Use `--no-verify` only for archive inventory.
 3. After merging, require successful **CI** and **Python wheels** push runs for the exact main commit. If a hosted runner never acquired a job, retry the failed jobs on that commit.
 4. Run [Release candidate checks](../.github/workflows/release-preflight.yml) manually on main. The read-only workflow verifies five compiler bundles, staged Cargo packages, C++ SDKs, VSIX files and wheels. It [builds and tests both mobile SDKs](../.github/workflows/build-mobile-sdk.yml) without publishing or tagging. Wait for the entire run to pass, then tag that exact commit. The [tag workflow](../.github/workflows/release-mobile-sdk.yml) reuses the successful preflight archives and builds only missing or expired platforms. Repeat preflight if the commit changes.
-5. Check mobile consumer results and the [device matrix](mobile-validation.md). Confirm the registry token can create new crate names. Tag only the verified commit. After publication, verify Gradle and SwiftPM consumers against the public registries.
+5. Check mobile consumer results and the [device matrix](testing/mobile.md). Confirm the registry token can create new crate names. Tag only the verified commit. After publication, verify Gradle and SwiftPM consumers against the public registries.
 
 ```sh
 python3 tools/release/version.py check --tag v0.15.0
