@@ -3,10 +3,12 @@
 use crate::graph::{CompiledGraphs, DecisionGraph, Domain, Plan};
 use crate::{
     FixedTime, Plugin,
+    abilities::{self, AbilityControl},
     combat::{self, CombatEvent, Rejected, Skill, Vitals},
     gameplay::{Behavior, Outcome},
     map::Placement,
-    transform::{GlobalTransform, LocalTransform},
+    perception::{self, Perception},
+    transform::GlobalTransform,
 };
 use std::collections::BTreeMap;
 use xrack_ecs::{Component, Entity, EntityRef, Reflect, Schedule, System, World};
@@ -159,6 +161,8 @@ impl Default for CastTiming {
 
 #[derive(Component, Clone, Copy, Default, Reflect, Debug)]
 pub struct PendingCast {
+    pub slot: u32,
+    automatic: bool,
     target: EntityRef,
     remaining: u32,
     health: u32,
@@ -170,7 +174,8 @@ pub struct CastStarted(pub Entity);
 pub struct CastInterrupted(pub Entity);
 
 pub fn cancel_cast(world: &mut World, actor: Entity) -> bool {
-    if world.remove::<PendingCast>(actor).is_none() {
+    let swing = crate::melee::interrupt(world, actor);
+    if !swing && world.remove::<PendingCast>(actor).is_none() {
         return false;
     }
     if let Some(v) = world.get_mut::<Vitals>(actor) {
@@ -212,6 +217,7 @@ fn choose(
     world: &World,
     id: Entity,
     target: Entity,
+    slot: u32,
     skill: &Skill,
     time: FixedTime,
     graphs: &CompiledGraphs<DecisionGraph, Plan>,
@@ -228,9 +234,11 @@ fn choose(
     // This decision observes a single immutable world snapshot. Never
     // carry readiness across ticks or a subsequent cast.
     let in_range = std::cell::LazyCell::new(|| {
-        active && combat::distance(world, id, target).is_some_and(|r| r <= f64::from(skill.range))
+        active
+            && combat::distance(world, id, target).is_some_and(|r| r <= f64::from(skill.range))
+            && crate::pursuit::clear_shot(world, id, target)
     });
-    let ready = std::cell::LazyCell::new(|| combat::check(world, id, target, skill).is_ok());
+    let ready = std::cell::LazyCell::new(|| combat::check_slot(world, id, target, slot).is_ok());
     let check = |c| match c {
         Condition::Always => true,
         Condition::Remembered(index) => world.get::<Blackboard>(id).is_some_and(|b| b.has(index)),
@@ -284,7 +292,9 @@ fn decide(world: &mut World, graphs: &CompiledGraphs<DecisionGraph, Plan>) {
     };
     if world.query::<Brain>().next().is_none()
         && world.query::<CastOrder>().next().is_none()
+        && !world.query::<AbilityControl>().any(|(_, c)| c.pending)
         && world.query::<PendingCast>().next().is_none()
+        && world.query::<crate::melee::Swing>().next().is_none()
     {
         return;
     }
@@ -292,9 +302,14 @@ fn decide(world: &mut World, graphs: &CompiledGraphs<DecisionGraph, Plan>) {
     let actors: Vec<_> = world
         .entities()
         .filter(|&id| {
-            world.has::<Brain>(id) || world.has::<CastOrder>(id) || world.has::<PendingCast>(id)
+            world.has::<Brain>(id)
+                || world.has::<CastOrder>(id)
+                || world.has::<PendingCast>(id)
+                || world.has::<crate::melee::Swing>(id)
+                || world.get::<AbilityControl>(id).is_some_and(|c| c.pending)
         })
         .collect();
+    let mut candidates = None;
     for id in actors {
         if world.has::<Brain>(id)
             && let Some(motor) = world.get_mut::<crate::physics::CharacterMotor>(id)
@@ -302,8 +317,16 @@ fn decide(world: &mut World, graphs: &CompiledGraphs<DecisionGraph, Plan>) {
             motor.velocity[0] = 0.;
             motor.velocity[2] = 0.;
         }
-        let manual = world.remove::<CastOrder>(id);
-        if world.has::<crate::physics::Rider>(id) {
+        let command = if world.get::<AbilityControl>(id).is_some_and(|c| c.pending) {
+            world.get_mut::<AbilityControl>(id).map(std::mem::take)
+        } else {
+            None
+        };
+        let manual = world
+            .remove::<CastOrder>(id)
+            .map(|o| (0, o.target))
+            .or_else(|| command.map(|c| (c.slot, c.target)));
+        if world.has::<crate::physics::Rider>(id) || crate::melee::staggered(world, id) {
             cancel_cast(world, id);
             if manual.is_some() {
                 world.send(CombatEvent::Rejected {
@@ -313,8 +336,21 @@ fn decide(world: &mut World, graphs: &CompiledGraphs<DecisionGraph, Plan>) {
             }
             continue;
         }
-        let timing = world.get::<CastTiming>(id).copied().unwrap_or_default();
+        let manual = if let Some(swing) = world.get::<crate::melee::Swing>(id) {
+            let target = keys.get(&swing.target).copied();
+            match crate::melee::advance(world, id, target, time, manual) {
+                crate::melee::Progress::Continue => continue,
+                crate::melee::Progress::Follow(slot, key) => Some((slot, key)),
+                crate::melee::Progress::Finish => manual,
+            }
+        } else {
+            manual
+        };
         if let Some(mut cast) = world.get::<PendingCast>(id).copied() {
+            let Ok(timing) = abilities::timing(world, id, cast.slot) else {
+                cancel_cast(world, id);
+                continue;
+            };
             if manual.is_some() {
                 world.send(CombatEvent::Rejected {
                     source: id,
@@ -326,11 +362,13 @@ fn decide(world: &mut World, graphs: &CompiledGraphs<DecisionGraph, Plan>) {
                 Some(key) => keys.get(&key).copied(),
                 None => Some(id),
             };
-            if actor.is_none_or(|v| {
-                !v.alive() || (timing.interrupt_on_damage && v.health < cast.health)
-            }) || target
-                .and_then(|e| world.get::<Vitals>(e))
-                .is_none_or(|v| !v.alive())
+            if cast.automatic && !target.is_some_and(|other| perception::retains(world, id, other))
+                || actor.is_none_or(|v| {
+                    !v.alive() || (timing.interrupt_on_damage && v.health < cast.health)
+                })
+                || target
+                    .and_then(|e| world.get::<Vitals>(e))
+                    .is_none_or(|v| !v.alive())
             {
                 cancel_cast(world, id);
                 continue;
@@ -344,9 +382,9 @@ fn decide(world: &mut World, graphs: &CompiledGraphs<DecisionGraph, Plan>) {
             if let Some(v) = world.get_mut::<Vitals>(id) {
                 v.casting = 0;
             }
-            let result = combat::equipped_skill(world, id).and_then(|skill| {
-                combat::cast(world, id, target.ok_or(Rejected::InvalidTarget)?, &skill)
-            });
+            let result = target
+                .ok_or(Rejected::InvalidTarget)
+                .and_then(|target| combat::cast_slot(world, id, target, cast.slot));
             if let Some(v) = world.get_mut::<Vitals>(id) {
                 v.casting = if result.is_ok() { timing.recovery } else { 0 };
             }
@@ -356,16 +394,29 @@ fn decide(world: &mut World, graphs: &CompiledGraphs<DecisionGraph, Plan>) {
             }
             continue;
         }
-        let skill = match combat::equipped_skill(world, id) {
-            Ok(skill) => skill,
-            Err(reason) => {
-                if manual.is_some() {
-                    world.send(CombatEvent::Rejected { source: id, reason });
+        let automatic = manual.is_none() && world.has::<Perception>(id);
+        let key = if let Some((_, key)) = manual {
+            key
+        } else if automatic {
+            let Some(key) =
+                perception::acquire(world, id, &keys, &mut candidates, time.delta.as_secs_f64())
+            else {
+                if let Some(old) = world.remove::<Decision>(id).and_then(|d| d.active) {
+                    world.send(RuleChanged {
+                        entity: id,
+                        from: Some(old),
+                        to: None,
+                    });
                 }
                 continue;
-            }
+            };
+            key
+        } else {
+            let Ok(primary) = combat::equipped_skill(world, id) else {
+                continue;
+            };
+            primary.target
         };
-        let key = manual.as_ref().map_or(skill.target, |order| order.target);
         let target = match key.id() {
             None => id,
             Some(k) => match keys.get(&k) {
@@ -378,6 +429,19 @@ fn decide(world: &mut World, graphs: &CompiledGraphs<DecisionGraph, Plan>) {
                     continue;
                 }
             },
+        };
+        let slot = manual.map_or_else(|| abilities::choose(world, id, target), |(slot, _)| slot);
+        let (Ok(skill), Ok(timing)) = (
+            abilities::skill(world, id, slot),
+            abilities::timing(world, id, slot),
+        ) else {
+            if manual.is_some() {
+                world.send(CombatEvent::Rejected {
+                    source: id,
+                    reason: Rejected::InvalidSkillSource,
+                });
+            }
+            continue;
         };
         let mut action = manual.map(|_| Task::Cast);
         if action.is_none()
@@ -409,7 +473,7 @@ fn decide(world: &mut World, graphs: &CompiledGraphs<DecisionGraph, Plan>) {
             let selected = if deferred {
                 decision.active.map(|i| (i, decision.last))
             } else {
-                choose(world, id, target, &skill, time, graphs)
+                choose(world, id, target, slot, &skill, time, graphs)
             };
             let active = selected.map(|(i, _)| i);
             decision.last = selected.map_or(Task::Wait, |(_, task)| task);
@@ -432,37 +496,29 @@ fn decide(world: &mut World, graphs: &CompiledGraphs<DecisionGraph, Plan>) {
                     .get::<GlobalTransform>(target)
                     .map(|g| g.current.origin())
                 && id != target
-                && world.parent(id).is_none()
-                && let Some(at) = world.get::<LocalTransform>(id)
             {
-                let p = at.0.origin();
-                let dx = to.x - p.x;
-                let dz = to.z - p.z;
-                let distance = dx.hypot(dz);
-                if distance > 1e-8 {
-                    let step = f64::from(speed) * time.delta.as_secs_f64();
-                    let amount = if action == Some(Task::Withdraw) {
-                        -step
-                    } else {
-                        step.min((distance - 0.5).max(0.))
-                    };
-                    let (x, z) = (amount * dx / distance, amount * dz / distance);
-                    if let Some(motor) = world.get_mut::<crate::physics::CharacterMotor>(id) {
-                        let dt = time.delta.as_secs_f64();
-                        motor.velocity[0] = x / dt;
-                        motor.velocity[2] = z / dt;
-                    } else if let Some(at) = world.get_mut::<LocalTransform>(id) {
-                        let mut matrix = at.0.coefficients();
-                        matrix[9] += x;
-                        matrix[11] += z;
-                        at.0 = xrack_runtime::scene3d::Transform3D::from_coefficients(matrix);
-                    }
-                }
+                perception::move_towards(
+                    world,
+                    id,
+                    [to.x, to.z],
+                    speed,
+                    time.delta.as_secs_f64(),
+                    action == Some(Task::Withdraw),
+                    0.5,
+                );
             }
         }
         if action == Some(Task::Cast) {
-            if timing.windup == 0 {
-                match combat::cast(world, id, target, &skill) {
+            if world
+                .get::<crate::melee::AttackSet>(id)
+                .and_then(|set| set.get(slot))
+                .is_some()
+            {
+                if let Err(reason) = crate::melee::begin(world, id, target, slot, automatic, time) {
+                    world.send(CombatEvent::Rejected { source: id, reason });
+                }
+            } else if timing.windup == 0 {
+                match combat::cast_slot(world, id, target, slot) {
                     Ok(_) => {
                         if let Some(v) = world.get_mut::<Vitals>(id) {
                             v.casting = timing.recovery;
@@ -470,7 +526,7 @@ fn decide(world: &mut World, graphs: &CompiledGraphs<DecisionGraph, Plan>) {
                     }
                     Err(reason) => world.send(CombatEvent::Rejected { source: id, reason }),
                 }
-            } else if let Err(reason) = combat::check(world, id, target, &skill) {
+            } else if let Err(reason) = combat::check_slot(world, id, target, slot) {
                 world.send(CombatEvent::Rejected { source: id, reason });
             } else if let Some(v) = world.get_mut::<Vitals>(id) {
                 v.casting = timing.windup;
@@ -478,6 +534,8 @@ fn decide(world: &mut World, graphs: &CompiledGraphs<DecisionGraph, Plan>) {
                 let _ = world.insert(
                     id,
                     PendingCast {
+                        slot,
+                        automatic,
                         target: key,
                         remaining: timing.windup,
                         health,
@@ -500,7 +558,14 @@ impl Plugin for BrainPlugin {
             System::write(move |world, _| {
                 graphs.refresh(world);
                 decide(world, &graphs);
+                crate::pursuit::integrate(world);
             }),
+        );
+        s.system(
+            "logic.weapon-contacts",
+            &[],
+            System::write(|world, _| crate::melee::resolve(world))
+                .in_stage(xrack_ecs::Stage::PostUpdate),
         );
     }
 }

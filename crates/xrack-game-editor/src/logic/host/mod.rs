@@ -460,6 +460,7 @@ struct Evaluation {
 }
 #[derive(Default)]
 pub struct Actors {
+    reads: fields::ReadCache,
     #[cfg(not(target_arch = "wasm32"))]
     pub preparation: ScriptPreparation,
     #[cfg(not(target_arch = "wasm32"))]
@@ -603,7 +604,7 @@ impl Actors {
         Ok(next.storage)
     }
     fn evaluate(
-        &self,
+        &mut self,
         world: &World,
         frame: u64,
         reg: &Registry,
@@ -614,6 +615,7 @@ impl Actors {
         // Resolve all handles before invoking any component. One isolated
         // receiver per (generation, component) preserves read-after-write and
         // prevents a second caller from staging a stale clone over the first.
+        self.reads.reconcile(world);
         let mut actors = Vec::new();
         let mut slots = BTreeMap::new();
         let mut receivers = Vec::new();
@@ -640,7 +642,14 @@ impl Actors {
                 .bindings
                 .get(&proposed.as_ref().unwrap_or(source).source)
                 .ok_or_else(|| invalid("Compiled artifact not found XRack Component"))?;
-            let mut input = Frame::live(&binding.requests, reg, world, entity, layer)?;
+            let mut input = Frame::live(
+                &binding.requests,
+                reg,
+                world,
+                entity,
+                layer,
+                &mut self.reads,
+            )?;
             for method in &binding.methods {
                 let to = resolve(entity, &method.via)?;
                 let slot = match slots.entry((to, method.native.owner())) {

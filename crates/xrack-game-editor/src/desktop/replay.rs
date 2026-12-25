@@ -411,6 +411,11 @@ enum LocalEvent {
         x: f64,
         z: f64,
     },
+    CastSlot {
+        actor: u32,
+        slot: u32,
+        target: u32,
+    },
     Cast {
         actor: Option<u32>,
     },
@@ -478,6 +483,11 @@ impl LocalEvent {
             Self::Buy { key } | Self::Equip { key, .. } | Self::AssertFact { key, .. } => {
                 !key.is_empty() && key.len() <= 96
             }
+            Self::CastSlot {
+                actor,
+                slot,
+                target,
+            } => *actor != 0 && *target != 0 && (*slot as usize) < xrack_game::abilities::MAX_SLOTS,
             Self::Cast { actor } => *actor != Some(0),
             Self::Choice { actor, .. } => *actor != 0,
         }
@@ -544,6 +554,11 @@ impl LocalEvent {
             Self::Move { actor, x, z } => {
                 return game.direct_ground(map, [x, z], Some(actor));
             }
+            Self::CastSlot {
+                actor,
+                slot,
+                target,
+            } => return game.cast_slot(actor, slot, target),
             Self::Cast { actor } => return game.cast_actor(actor),
             Self::Choice {
                 actor,

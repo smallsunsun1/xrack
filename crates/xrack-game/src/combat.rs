@@ -158,6 +158,11 @@ pub struct SkillActivation {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CombatEvent {
+    Launched {
+        source: Entity,
+        target: Entity,
+        slot: u32,
+    },
     Cast {
         source: Entity,
         target: Entity,
@@ -479,6 +484,7 @@ pub fn modified(world: &World, actor: Entity, attribute: Attribute, key: &str, b
 }
 
 struct CastPlan {
+    delivery: crate::delivery::Delivery,
     skill: Skill,
     extra: Vec<(Entity, Skill)>,
     tags: Option<crate::rules::Tags>,
@@ -489,7 +495,25 @@ fn current_tick(world: &World) -> u64 {
 
 /// Validate both actors before consuming any mana or changing the cooldown.
 pub fn check(world: &World, source: Entity, target: Entity, skill: &Skill) -> Result<(), Rejected> {
-    plan_cast(world, source, target, skill, None, current_tick(world)).map(drop)
+    plan_cast(world, source, target, skill, None, current_tick(world), 0).map(drop)
+}
+pub fn check_slot(
+    world: &World,
+    source: Entity,
+    target: Entity,
+    slot: u32,
+) -> Result<(), Rejected> {
+    let skill = crate::abilities::skill(world, source, slot)?;
+    plan_cast(
+        world,
+        source,
+        target,
+        &skill,
+        None,
+        current_tick(world),
+        slot,
+    )
+    .map(drop)
 }
 fn plan_cast(
     world: &World,
@@ -498,17 +522,29 @@ fn plan_cast(
     skill: &Skill,
     policy: Option<&crate::rules::AbilityPolicy>,
     now: u64,
+    slot: u32,
 ) -> Result<CastPlan, Rejected> {
-    if world.has::<crate::brain::PendingCast>(source) || world.has::<crate::physics::Rider>(source)
+    if crate::melee::staggered(world, source)
+        || world.has::<crate::brain::PendingCast>(source)
+        || world.has::<crate::physics::Rider>(source)
     {
         return Err(Rejected::Busy);
     }
-    let (mut skill, chain) = resolve_skill(world, source, *skill)?;
+    let (mut skill, chain) = if slot == 0 {
+        resolve_skill(world, source, *skill)?
+    } else {
+        let entry = crate::abilities::additional(world, source, slot)?;
+        (entry.skill, Some(&entry.chain))
+    };
     skill.cost = modified(world, source, Attribute::Cost, "", skill.cost);
     skill.cooldown = modified(world, source, Attribute::Cooldown, "", skill.cooldown);
     skill.strength = modified(world, source, Attribute::Strength, "", skill.strength);
     let actor = world.get::<Vitals>(source).ok_or(Rejected::MissingActor)?;
-    if actor.casting > 0 && world.has::<crate::brain::CastTiming>(source) {
+    if actor.casting > 0
+        && (world.has::<crate::brain::CastTiming>(source)
+            || world.has::<crate::abilities::SkillSet>(source)
+            || world.has::<crate::melee::Swing>(source))
+    {
         return Err(Rejected::Busy);
     }
     let other = world.get::<Vitals>(target).ok_or(Rejected::InvalidTarget)?;
@@ -524,7 +560,8 @@ fn plan_cast(
         return Err(Rejected::InvalidTarget);
     }
     if source != target
-        && distance(world, source, target).is_none_or(|d| d > f64::from(skill.range))
+        && (distance(world, source, target).is_none_or(|d| d > f64::from(skill.range))
+            || !crate::pursuit::clear_shot(world, source, target))
     {
         return Err(Rejected::OutOfRange);
     }
@@ -547,9 +584,19 @@ fn plan_cast(
         cost: skill.cost,
         cooldown: skill.cooldown,
     }
-    .check(actor.mana, actor.cooldown, true)
+    .check(
+        actor.mana,
+        crate::abilities::remaining(world, source, slot)?,
+        true,
+    )
     .map_err(Rejected::Gate)?;
-    Ok(CastPlan { skill, extra, tags })
+    let delivery = crate::delivery::preflight(world, source, target, slot, skill.kind)?;
+    Ok(CastPlan {
+        skill,
+        extra,
+        tags,
+        delivery,
+    })
 }
 pub fn cast(
     world: &mut World,
@@ -567,7 +614,45 @@ pub(crate) fn cast_at(
     policy: Option<&crate::rules::AbilityPolicy>,
     now: u64,
 ) -> Result<CombatEvent, Rejected> {
-    let CastPlan { skill, extra, tags } = plan_cast(world, source, target, skill, policy, now)?;
+    let plan = plan_cast(world, source, target, skill, policy, now, 0)?;
+    commit(world, source, target, 0, plan)
+}
+
+/// Immediate release. Use an AbilityControl request to observe cast windup.
+pub fn cast_slot(
+    world: &mut World,
+    source: Entity,
+    target: Entity,
+    slot: u32,
+) -> Result<CombatEvent, Rejected> {
+    let skill = crate::abilities::skill(world, source, slot)?;
+    let plan = plan_cast(
+        world,
+        source,
+        target,
+        &skill,
+        None,
+        current_tick(world),
+        slot,
+    )?;
+    commit(world, source, target, slot, plan)
+}
+
+fn commit(
+    world: &mut World,
+    source: Entity,
+    target: Entity,
+    slot: u32,
+    plan: CastPlan,
+) -> Result<CombatEvent, Rejected> {
+    let CastPlan {
+        skill,
+        extra,
+        tags,
+        delivery,
+    } = plan;
+    let mut timer = crate::abilities::remaining(world, source, slot)?;
+    let recovery = crate::abilities::timing(world, source, slot)?.recovery;
     let actor = world
         .get_mut::<Vitals>(source)
         .ok_or(Rejected::MissingActor)?;
@@ -575,13 +660,30 @@ pub(crate) fn cast_at(
         cost: skill.cost,
         cooldown: skill.cooldown,
     }
-    .commit(&mut actor.mana, &mut actor.cooldown, true)
+    .commit(&mut actor.mana, &mut timer, true)
     .map_err(Rejected::Gate)?;
-    actor.casting = 12;
-    let first = apply_effect(world, source, target, &skill)?;
+    actor.casting = recovery;
+    if slot == 0 {
+        actor.cooldown = timer;
+    } else {
+        crate::abilities::commit(world, source, slot, timer);
+    }
+    crate::delivery::cue(world, source, delivery, true);
+    let first = if delivery.projectile_speed > 0 {
+        crate::delivery::launch(world, source, target, slot, skill, delivery, &extra)
+    } else {
+        crate::delivery::impact(world, source, target, slot, &skill, delivery)?
+    };
     world.send(SkillActivation { source, target });
+    world.send(crate::abilities::SlotActivated {
+        actor: source,
+        target,
+        slot,
+    });
     for (to, effect) in extra {
-        if world.get::<Vitals>(to).is_some_and(Vitals::alive) {
+        if (delivery.projectile_speed == 0 || to == source)
+            && world.get::<Vitals>(to).is_some_and(Vitals::alive)
+        {
             apply_effect(world, source, to, &effect)?;
         }
     }
@@ -590,11 +692,22 @@ pub(crate) fn cast_at(
     }
     Ok(first)
 }
-fn apply_effect(
+pub(crate) fn apply_effect(
     world: &mut World,
     source: Entity,
     target: Entity,
     skill: &Skill,
+) -> Result<CombatEvent, Rejected> {
+    apply_hit(world, source, target, skill, None)
+}
+/// Periodic damage has a fixed power budget, but still goes through the
+/// victim's current armor, shield, interruption, defeat and loot handling.
+pub(crate) fn apply_hit(
+    world: &mut World,
+    source: Entity,
+    target: Entity,
+    skill: &Skill,
+    fixed: Option<u32>,
 ) -> Result<CombatEvent, Rejected> {
     let defense = *world
         .get::<Attributes>(target)
@@ -624,7 +737,9 @@ fn apply_effect(
     let mut absorbed = 0;
     let amount = match skill.kind {
         SkillKind::Damage => {
-            let raw = skill.strength.saturating_add(attack).saturating_sub(armor);
+            let raw = fixed
+                .unwrap_or_else(|| skill.strength.saturating_add(attack))
+                .saturating_sub(armor);
             let report = xrack_runtime::native::game::damage(
                 xrack_runtime::native::game::spawn_health(
                     other.health.into(),
@@ -708,12 +823,23 @@ impl Plugin for CombatPlugin {
                 let Some(time) = world.resource::<FixedTime>().copied() else {
                     return;
                 };
+                crate::abilities::advance(world);
+                let released: Vec<_> = world
+                    .query::<crate::melee::Stagger>()
+                    .filter(|(_, s)| s.until <= time.tick)
+                    .map(|(id, _)| id)
+                    .collect();
+                for id in released {
+                    world.remove::<crate::melee::Stagger>(id);
+                }
                 for (_, tags) in world.query_mut::<crate::rules::Tags>() {
                     tags.expire(time.tick);
                 }
                 for (_, current, stats) in world.join_mut::<Vitals, Attributes>() {
                     current.advance(*stats, time.delta);
                 }
+                crate::pursuit::refresh(world);
+                crate::delivery::step(world, time.delta.as_secs_f64());
             })
             .in_stage(Stage::PreUpdate),
         );

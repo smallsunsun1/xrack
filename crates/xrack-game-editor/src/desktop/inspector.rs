@@ -548,7 +548,7 @@ impl Inspector {
             .profile
             .edit_fields(name, data.get(name), edits)
             .map_err(io::Error::other)?;
-        data.insert(name.to_owned(), inspection.stored);
+        xrack_game::campaign::overrides::edit(&mut data, name, inspection.stored)?;
         map.set_components(id, data)
     }
     pub fn update(
@@ -628,7 +628,7 @@ impl Inspector {
             }
             io::Error::other(e)
         })?;
-        data.insert(name.to_owned(), result.stored);
+        xrack_game::campaign::overrides::edit(&mut data, name, result.stored)?;
         map.set_components(id, data)?;
         super::nodes::validate(map, id, name)
     }

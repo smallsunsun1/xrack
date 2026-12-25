@@ -1,4 +1,7 @@
 // Imported, untextured triangle materials with whole-scene directional lights.
+// Specialize away the plane loop and its discard for ordinary views. This
+// also lets the opaque pass use early depth testing on tiled GPUs.
+override CLIP_SECTIONS: bool = true;
 override GLOBAL_DIRECTIONAL_COUNT: u32 = 0u;
 override ALPHA_COVERAGE: bool = true;
 override USE_VERTEX_COLORS: bool = true;
@@ -69,7 +72,7 @@ fn transform(vertex: CompactVertex) -> CompactVertexOut {
         tint = vec4(tint.rgb * material.base.rgb, tint.a);
     }
     var output = CompactVertexOut(mesh_clip_from_world(world), normal, tint,
-        vertex.metadata.x, vertex.color, select(world.xyz, vec3(0.0), ORTHOGRAPHIC_PROJECTION && globals.section_meta.x == 0u), vertex.metadata.y >> 16u);
+        vertex.metadata.x, vertex.color, select(world.xyz, vec3(0.0), ORTHOGRAPHIC_PROJECTION && !CLIP_SECTIONS), vertex.metadata.y >> 16u);
     // Equal vertex colors and normals per triangle make illumination uniform
     // over the face under directional lights and a parallel view.
     if VERTEX_ILLUMINATION {
@@ -190,7 +193,7 @@ fn shade(vertex: CompactVertexOut, front: bool, alpha: f32) -> vec4<f32> {
 
 @fragment
 fn fragment_opaque(vertex: CompactVertexOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
-    if mesh_section_distance(vertex.world, vertex.section_rank) < 0.0 {
+    if CLIP_SECTIONS && mesh_section_distance(vertex.world, vertex.section_rank) < 0.0 {
         discard;
     }
     if VERTEX_ILLUMINATION {
@@ -219,7 +222,7 @@ fn surface_alpha(vertex: CompactVertexOut) -> f32 {
 
 @fragment
 fn fragment_main(vertex: CompactVertexOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
-    if mesh_section_distance(vertex.world, vertex.section_rank) < 0.0 {
+    if CLIP_SECTIONS && mesh_section_distance(vertex.world, vertex.section_rank) < 0.0 {
         discard;
     }
     if VERTEX_ILLUMINATION {

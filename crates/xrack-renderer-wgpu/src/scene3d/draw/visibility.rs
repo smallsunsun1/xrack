@@ -17,6 +17,39 @@ impl Culling<'_> {
             && self.view.culling_camera.frustum_culling(self.node)
     }
 
+    // A fully contained rigid draw needs no compaction. Keep the original
+    // rows so the color pass can share a camera-facing index list.
+    fn fully_inside(
+        &self,
+        scene: &mut SceneGpu,
+        ctx: &GpuPaintContext<'_>,
+        queue: &wgpu::Queue,
+        instances: Option<&Arc<InstanceSet>>,
+    ) -> bool {
+        if self.filter.is_none()
+            && self.gpu_culling()
+            && self.view.raster == RasterMode::Fill
+            && self.view.region == CaptureRegion::Full
+            && SceneUploads::supported(ctx.device)
+            && let Some((set, objects)) = instances.zip(self.objects)
+            && set.supports_gpu_frustum()
+            && let Some(view) =
+                orthographic_indices::View::new(self.view.culling_camera, self.view.raster_size)
+        {
+            set.draw_ranges().iter().all(|range| {
+                let slice = &objects[range.start as usize..range.end as usize];
+                slice.len() >= orthographic_indices::MIN_INSTANCES
+                    && scene
+                        .meshes
+                        .get(ctx.device, queue, &slice[0].mesh)
+                        .orthographic_indices
+                        .covers_batch(view, slice)
+            })
+        } else {
+            false
+        }
+    }
+
     pub(super) fn frustum(
         &self,
         scene: &mut SceneGpu,
@@ -95,7 +128,7 @@ impl Culling<'_> {
         instances: Option<&Arc<InstanceSet>>,
         frame: &Frame<'_>,
         native: Option<&Arc<SceneVisibility>>,
-        device_culled: bool,
+        frustum_resolved: bool,
     ) -> Masks {
         let geometry = frame.geometry;
         let model = frame.source.model;
@@ -104,7 +137,7 @@ impl Culling<'_> {
         let camera = self.view.culling_camera;
         let culled = geometry
             .zip(instances)
-            .filter(|_| !device_culled && camera.frustum_culling(self.node))
+            .filter(|_| !frustum_resolved && camera.frustum_culling(self.node))
             .map(|(g, set)| {
                 scene
                     .instances
@@ -377,7 +410,12 @@ impl Culling<'_> {
             });
         let keep_casters = node.boolean("shadows", false);
         scene.instances.retain_shadow_rows(keep_casters);
-        let gpu_plan = self.frustum(scene, ctx, queue, stats, instances.as_ref());
+        let covered = self.fully_inside(scene, ctx, queue, instances.as_ref());
+        let gpu_plan = if covered {
+            None
+        } else {
+            self.frustum(scene, ctx, queue, stats, instances.as_ref())
+        };
         let masks = self.visible_rows(
             scene,
             instances.as_ref(),
@@ -386,7 +424,7 @@ impl Culling<'_> {
                 .native
                 .as_ref()
                 .filter(|_| eligibility.has_mesh_draws),
-            gpu_plan.is_some(),
+            covered || gpu_plan.is_some(),
         );
 
         Selection {

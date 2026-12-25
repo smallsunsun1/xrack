@@ -1,9 +1,41 @@
 import { Rules } from "Rules.xr";
+export struct EntityRef { id: int }
+
 export component ActorLogic inherits Object {
-    callback read-int(owner: string, path: string) -> int;
+    private property <int> focus: 0;
+    private property <int> flash: 0;
     signal pose(yaw: int, scale: int);
+    signal target-changed(previous: int, target: int);
+    signal ability-cast(slot: int);
+    signal ability-hit(slot: int);
+    signal weapon-hit(slot: int, frame: int);
+    signal combo-queued(slot: int);
+    callback cast-slot(slot: int, target: EntityRef);
+
+    on root.weapon-hit(slot, frame) => {
+        if slot == 0 && root.focus != 0 {
+            root.cast-slot(1, EntityRef { id: root.focus });
+        }
+    }
+    on root.combo-queued(slot) => {
+        root.flash = 8;
+    }
+
+    on root.target-changed(previous, target) => {
+        root.focus = target;
+    }
+    on root.ability-cast(slot) => {
+        root.flash = slot == 0 ? 6 : 10;
+    }
+
+    on root.ability-hit(slot) => {
+        if slot == 1 {
+            root.flash = 4;
+        }
+    }
     public function tick(frame: int, hp: int) {
-        let period = Rules.clamp(root.read-int("Skill", "cooldown"), 1, 60000);
-        root.pose.emit(frame * 2 % 360, frame % period < 4 ? 110 : 100);
+        let pulse = hp > 0 ? Rules.clamp(root.flash * 2, 0, 20) : 0;
+        root.pose.emit(root.focus == 0 ? frame * 2 % 360 : 0, 100 + pulse);
+        root.flash = Rules.clamp(root.flash - 1, 0, 10);
     }
 }

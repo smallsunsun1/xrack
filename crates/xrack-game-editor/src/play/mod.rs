@@ -60,9 +60,17 @@ use xrack_game::{
     transform::{GlobalTransform, LocalTransform},
 };
 use xrack_game::{
+    abilities::{AbilityControl, SkillSet, SlotActivated, SlotTimers},
     animation::{Animator, AnimatorPlugin, Player},
     brain::{Brain, BrainPlugin, CastOrder, Decision},
     combat::{Attributes, CombatPlugin, Skill, Vitals},
+    delivery::{Afflictions, Delivery, Expired, Flights, Impact},
+    melee::{
+        AttackSet, ComboQueued, Contact as WeaponContact, HurtSphere, Miss, SocketSample, Stagger,
+        Staggered, Swing,
+    },
+    perception::{Engagement, Faction, Perception, TargetChanged},
+    pursuit::{Corridor, Pursuit, PursuitMesh},
 };
 use xrack_runtime::scene3d::Vector3D;
 
@@ -517,6 +525,64 @@ fn expose(r: &mut Registry) -> Result<(), EditError> {
         |e| Some((e.0, ())),
     )?;
     r.register_event::<Skill, SkillActivation, ()>("Skill", "cast", &[], |e| Some((e.source, ())))?;
+    r.register_event::<AttackSet, SocketSample, ([f64; 3], [f64; 3])>(
+        "AttackSet",
+        "weapon-pose",
+        &["grip", "tip"],
+        |e| Some((e.actor, (e.grip, e.tip))),
+    )?;
+    r.register_event::<AttackSet, WeaponContact, (i64, i64)>(
+        "AttackSet",
+        "weapon-hit",
+        &["slot", "frame"],
+        |e| Some((e.source, (e.slot.into(), e.frame.into()))),
+    )?;
+    r.register_event::<AttackSet, Miss, (i64,)>("AttackSet", "weapon-missed", &["slot"], |e| {
+        Some((e.source, (e.slot.into(),)))
+    })?;
+    r.register_event::<AttackSet, ComboQueued, (i64,)>(
+        "AttackSet",
+        "combo-queued",
+        &["slot"],
+        |e| Some((e.actor, (e.slot.into(),))),
+    )?;
+    r.register_event::<Attributes, Staggered, (i64,)>(
+        "Attributes",
+        "staggered",
+        &["ticks"],
+        |e| Some((e.actor, (e.ticks.into(),))),
+    )?;
+    r.register_event::<Skill, Impact, (i64,)>("Skill", "ability-hit", &["slot"], |e| {
+        Some((e.source, (e.slot.into(),)))
+    })?;
+    r.register_event::<Skill, Expired, (i64,)>("Skill", "projectile-expired", &["slot"], |e| {
+        Some((e.source, (e.slot.into(),)))
+    })?;
+    r.register_event::<AbilityControl, SlotActivated, (i64,)>(
+        "AbilityControl",
+        "ability-cast",
+        &["slot"],
+        |e| Some((e.actor, (i64::from(e.slot),))),
+    )?;
+    r.register_event::<Perception, TargetChanged, (i64, i64)>(
+        "Perception",
+        "target-changed",
+        &["previous", "target"],
+        |e| Some((e.actor, (i64::from(e.previous), i64::from(e.target)))),
+    )?;
+    r.register_method::<AbilityControl, (i64, EntityRef), ()>(
+        "AbilityControl",
+        "cast-slot",
+        &["slot", "target"],
+        |control, (slot, target)| {
+            control
+                .request(
+                    u32::try_from(slot).map_err(|_| EditError::InvalidValue)?,
+                    target,
+                )
+                .map_err(|_| EditError::InvalidValue)
+        },
+    )?;
     r.register_event::<Brain, xrack_game::brain::RuleChanged, (i64, i64)>(
         "Brain",
         "rule-changed",
@@ -637,6 +703,28 @@ fn builtin_registry() -> io::Result<Registry> {
     r.register::<xrack_game::combat::Modifiers>("Modifiers")
         .map_err(io::Error::other)?;
     r.register::<Skill>("Skill").map_err(io::Error::other)?;
+    r.register::<Delivery>("Delivery")
+        .map_err(io::Error::other)?;
+    r.require("Delivery", "Skill").map_err(io::Error::other)?;
+    r.register::<SkillSet>("SkillSet")
+        .map_err(io::Error::other)?;
+    r.register::<AbilityControl>("AbilityControl")
+        .map_err(io::Error::other)?;
+    r.register::<Faction>("Faction").map_err(io::Error::other)?;
+    r.register::<Perception>("Perception")
+        .map_err(io::Error::other)?;
+    r.require("AbilityControl", "Skill")
+        .map_err(io::Error::other)?;
+    r.register::<AttackSet>("AttackSet")
+        .map_err(io::Error::other)?;
+    r.register::<HurtSphere>("HurtSphere")
+        .map_err(io::Error::other)?;
+    r.require("HurtSphere", "Attributes")
+        .map_err(io::Error::other)?;
+    r.require("AttackSet", "SkillSet")
+        .map_err(io::Error::other)?;
+    r.require("SkillSet", "AbilityControl")
+        .map_err(io::Error::other)?;
     r.register::<xrack_game::brain::CastTiming>("CastTiming")
         .map_err(io::Error::other)?;
     r.require("CastTiming", "Skill").map_err(io::Error::other)?;
@@ -675,6 +763,9 @@ fn builtin_registry() -> io::Result<Registry> {
         .map_err(io::Error::other)?;
     r.require("Skill", "Attributes").map_err(io::Error::other)?;
     r.require("Brain", "Skill").map_err(io::Error::other)?;
+    r.require("Perception", "Brain").map_err(io::Error::other)?;
+    r.register::<Pursuit>("Pursuit").map_err(io::Error::other)?;
+    r.require("Pursuit", "Brain").map_err(io::Error::other)?;
     r.register::<xrack_game::graph::DecisionGraph>("DecisionGraph")
         .map_err(io::Error::other)?;
     r.register::<xrack_game::graph::MaterialInstance>("MaterialInstance")
@@ -734,6 +825,20 @@ fn runtime_registry(reg: &Registry) -> io::Result<Registry> {
     r.register::<xrack_game::motion::MotionCursor>("studio.motion-cursor")
         .map_err(io::Error::other)?;
     r.register::<Player>("studio.player")
+        .map_err(io::Error::other)?;
+    r.register::<Flights>("studio.flights")
+        .map_err(io::Error::other)?;
+    r.register::<Afflictions>("studio.afflictions")
+        .map_err(io::Error::other)?;
+    r.register::<Corridor>("studio.corridor")
+        .map_err(io::Error::other)?;
+    r.register::<Engagement>("studio.engagement")
+        .map_err(io::Error::other)?;
+    r.register::<Swing>("studio.swing")
+        .map_err(io::Error::other)?;
+    r.register::<Stagger>("studio.stagger")
+        .map_err(io::Error::other)?;
+    r.register::<SlotTimers>("studio.slot-timers")
         .map_err(io::Error::other)?;
     r.register::<Decision>("studio.decision")
         .map_err(io::Error::other)?;
@@ -1864,6 +1969,31 @@ impl Session {
                     "Invalid status, ability policy or attribute modifier",
                 ));
             }
+            if let Some(set) = world.get::<AttackSet>(e) {
+                set.validate()?;
+                let skills = world
+                    .get::<SkillSet>(e)
+                    .ok_or_else(|| invalid("Attack tracks require skill slots"))?;
+                for track in &set.tracks {
+                    if track.slot as usize > skills.additional.len()
+                        || (!track.combo_next.is_empty()
+                            && skills.slot(&track.combo_next).is_none())
+                    {
+                        return Err(invalid("Attack track has a missing skill or combo target"));
+                    }
+                }
+            }
+            if world.get::<Delivery>(e).is_some_and(|d| !d.valid()) {
+                return Err(invalid("Invalid skill delivery"));
+            }
+            if world.get::<Perception>(e).is_some_and(|p| !p.valid()) {
+                return Err(invalid(
+                    "Perception requires a positive sight radius within its home leash",
+                ));
+            }
+            if world.get::<SkillSet>(e).is_some_and(|s| !s.valid()) {
+                return Err(invalid("Invalid, duplicate or excessive skill slots"));
+            }
             if let Some(bag) = world.get::<Inventory>(e) {
                 bag.validate()
                     .map_err(|_| invalid("Invalid inventory, item stack or equipment slot"))?;
@@ -1927,19 +2057,52 @@ impl Session {
                                 && current.is_some_and(|data| data.contains_key("MotionGraph"))
                         }
                         "studio.player" => {
-                            same("Animator") && same("MotionGraph") && same("StateBlends")
+                            same("AttackSet")
+                                && same("SkillSet")
+                                && same("Animator")
+                                && same("MotionGraph")
+                                && same("StateBlends")
                         }
                         "studio.vitals" => same("Attributes"),
                         "studio.rider" => same("CharacterMotor"),
+                        "studio.flights" => {
+                            same("Delivery")
+                                && same("Skill")
+                                && same("SkillSet")
+                                && same("Attributes")
+                        }
+                        "studio.afflictions" => same("Attributes"),
+                        "studio.corridor" => {
+                            same_ground && same("Brain") && same("Pursuit") && same("Perception")
+                        }
+                        "studio.stagger" => same("Attributes"),
+                        "studio.swing" => {
+                            same("AttackSet")
+                                && same("Skill")
+                                && same("SkillSet")
+                                && same("CastTiming")
+                                && same("Attributes")
+                                && same("Brain")
+                        }
+                        "studio.slot-timers" => same("SkillSet") && same("Attributes"),
+                        "studio.engagement" => {
+                            same("Perception") && same("Brain") && same("Faction")
+                        }
                         "studio.windup" => {
-                            same("Skill")
+                            same("AttackSet")
+                                && same("Skill")
+                                && same("SkillSet")
+                                && same("Perception")
                                 && same("CastTiming")
                                 && same("SkillLink")
                                 && same("Attributes")
                         }
                         "Tags" => same("Tags") && same("Attributes"),
-                        "studio.decision" | "studio.cast" => {
-                            same("Brain")
+                        "studio.decision" | "studio.cast" | "AbilityControl" => {
+                            same("AttackSet")
+                                && same("Brain")
+                                && same("SkillSet")
+                                && same("Perception")
                                 && same("DecisionGraph")
                                 && same("Skill")
                                 && same("SkillLink")
@@ -2130,6 +2293,7 @@ impl Session {
             log: Default::default(),
         };
         session.flush_tree_commands()?;
+        session.prepare_pursuit()?;
         session.sample_boom();
         Ok(session)
     }
@@ -2403,16 +2567,47 @@ impl Session {
         }
         Ok(prototype)
     }
+    fn bake_navigation(&self, pursuit: bool) -> Result<SquadNavigation, &'static str> {
+        let (w, h, scale) = dimensions(&self.scene);
+        let bounds = [w / scale, h / scale];
+        let terrain = self.scene.scene.terrain.as_ref();
+        let passable = |[x, z]: [f64; 2]| {
+            terrain.is_none_or(|t| {
+                let [nx, nz] = t.size().map(|a| a as f64 * t.spacing());
+                t.surface([x * scale * nx / w, z * scale * nz / h])
+                    .passable()
+            })
+        };
+        // Formation slots retain their own grid and obstacle membership.
+        // Only the pursuing controller needs exact terrain cell boundaries.
+        match terrain.map(|t| t.size()) {
+            Some(size) if pursuit && size[0].saturating_mul(size[1]) <= 10_000 => {
+                SquadNavigation::bake_cells(bounds, size, passable)
+            }
+            _ => SquadNavigation::bake(bounds, passable),
+        }
+    }
     fn navigation(&mut self) -> Result<(), &'static str> {
         if self.navigation.is_none() {
-            let (w, h, scale) = dimensions(&self.scene);
-            self.navigation = Some(SquadNavigation::bake([w / scale, h / scale], |[x, z]| {
-                self.scene.scene.terrain.as_ref().is_none_or(|t| {
-                    let [nx, nz] = t.size().map(|a| a as f64 * t.spacing());
-                    t.surface([x * scale * nx / w, z * scale * nz / h])
-                        .passable()
-                })
-            })?);
+            self.navigation = Some(self.bake_navigation(false)?);
+        }
+        Ok(())
+    }
+    fn prepare_pursuit(&mut self) -> io::Result<()> {
+        if self.runtime.app.world.resource::<PursuitMesh>().is_none()
+            && self
+                .runtime
+                .app
+                .world
+                .query::<Pursuit>()
+                .any(|(_, p)| p.enabled)
+        {
+            let nav = self.bake_navigation(true).map_err(invalid)?;
+            self.runtime
+                .app
+                .world
+                .insert_resource(PursuitMesh::new(nav));
+            xrack_game::pursuit::refresh(&mut self.runtime.app.world);
         }
         Ok(())
     }
@@ -2426,6 +2621,8 @@ impl Session {
         }
         Destination::advance(&self.scene, &mut self.runtime.app.world);
         let slides = controls::walk(&self.scene, &mut self.runtime.app.world);
+        self.prepare_pursuit()
+            .map_err(|e| xrack_game::GameError::Host(e.to_string()))?;
         if self.runtime.app.world.query::<SquadGoal>().next().is_some() {
             self.navigation()
                 .map_err(|s| xrack_game::GameError::Host(s.into()))?;
@@ -2536,6 +2733,15 @@ impl Session {
                     absorbed,
                 } => record(format!(
                     "#{} → #{}  {kind:?} {amount}  Absorb {absorbed}",
+                    key(source),
+                    key(target)
+                )),
+                CombatEvent::Launched {
+                    source,
+                    target,
+                    slot,
+                } => record(format!(
+                    "#{} → #{}  Projectile {slot}",
                     key(source),
                     key(target)
                 )),
@@ -2766,6 +2972,36 @@ impl Session {
     pub fn cast(&mut self) -> io::Result<()> {
         self.cast_actor(None)
     }
+    /// Queue a zero-based slot on a specific target. Recording stores the
+    /// placement IDs so that playback never depends on ECS allocation order.
+    pub fn cast_slot(&mut self, actor: u32, slot: u32, target: u32) -> io::Result<()> {
+        let source = self
+            .entity(actor)
+            .ok_or_else(|| invalid("Missing caster"))?;
+        let to = self
+            .entity(target)
+            .ok_or_else(|| invalid("Missing cast target"))?;
+        let world = &mut self.runtime.app.world;
+        if !xrack_game::melee::combo_open(world, source, slot, target) {
+            xrack_game::combat::check_slot(world, source, to, slot).map_err(|reason| {
+                io::Error::other(format!("Cannot cast slot {slot}: {reason:?}"))
+            })?;
+        }
+        if world.has::<CastOrder>(source) {
+            return Err(invalid("Commands pending"));
+        }
+        world
+            .get_mut::<AbilityControl>(source)
+            .ok_or_else(|| invalid("Missing AbilityControl"))?
+            .request(slot, EntityRef::new(target))
+            .map_err(|_| invalid("Commands pending"))?;
+        self.trial.order(recording::Order::Slot {
+            actor,
+            slot,
+            target,
+        });
+        Ok(())
+    }
     pub fn cast_actor(&mut self, actor: Option<u32>) -> io::Result<()> {
         let id = actor
             .map_or_else(|| self.hero(), |key| self.entity(key))
@@ -2792,7 +3028,14 @@ impl Session {
                 })
             },
         )?;
-        if self.runtime.app.world.has::<CastOrder>(id) {
+        if self.runtime.app.world.has::<CastOrder>(id)
+            || self
+                .runtime
+                .app
+                .world
+                .get::<AbilityControl>(id)
+                .is_some_and(|c| c.pending)
+        {
             return Err(invalid("Commands pending"));
         }
         self.runtime

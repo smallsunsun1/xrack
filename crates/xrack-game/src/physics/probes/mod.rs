@@ -229,7 +229,64 @@ impl PhysicsBridge {
         Ok(())
     }
 
+    // The swept blade may reach past a solid wall even though the
+    // character controller stopped at it. Test the line to the hurt sphere
+    // on active frames using the same layer mask as ordinary 3D probes.
+    fn melee_cover(&self, w: &mut World) {
+        use crate::melee::{AttackSet, HurtSphere, Swing};
+        let active: Vec<_> = w
+            .query::<Swing>()
+            .filter_map(|(id, s)| {
+                let track = w.get::<AttackSet>(id)?.get(s.slot)?;
+                (!s.hit
+                    && s.frame >= f64::from(track.hit_frame)
+                    && s.previous_frame <= f64::from(track.hit_end))
+                .then_some((id, s.target))
+            })
+            .collect();
+        if active.is_empty() {
+            return;
+        }
+        let ids: BTreeMap<_, _> = w.query::<Placement>().map(|(id, p)| (p.id, id)).collect();
+        let handle = |id| {
+            self.bodies
+                .get(&id)
+                .map(|body| body.id)
+                .or_else(|| self.characters.get(&id).map(|c| c.handle))
+                .unwrap_or_default()
+        };
+        for (source, key) in active {
+            let Some(&target) = ids.get(&key) else {
+                continue;
+            };
+            let a = transform::pose(w, source).origin();
+            let b = transform::pose(w, target).origin();
+            let height = w
+                .get::<HurtSphere>(target)
+                .map_or(1., |v| f64::from(v.height_cm) * 0.01);
+            let from = Point3D::new(a.x, a.y + 1., a.z);
+            let to = Point3D::new(b.x, b.y + height, b.z);
+            let direction = offset(to, from);
+            let length = direction.x.hypot(direction.y).hypot(direction.z);
+            if length <= 1e-8 || !length.is_finite() {
+                continue;
+            }
+            let mask = i64::from(CollisionLayers::of(w, source).mask);
+            let blocker = self
+                .physics
+                .ray_cast_all(from, direction, length, mask, handle(source), false)
+                .into_iter()
+                .next();
+            if blocker.is_some_and(|hit| hit.body != handle(target))
+                && let Some(s) = w.get_mut::<Swing>(source)
+            {
+                s.occluded = true;
+            }
+        }
+    }
+
     pub(super) fn observe(&mut self, w: &mut World, time: FixedTime) -> Result<(), GameError> {
+        self.melee_cover(w);
         let areas = w.query::<Area3D>().next().is_some();
         if !areas && self.sensors.is_empty() && w.query::<RayCast3D>().next().is_none() {
             return Ok(());

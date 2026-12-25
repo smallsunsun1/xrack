@@ -82,7 +82,10 @@ mod actor_trace;
 mod asset_pack;
 mod kits;
 pub use actor_trace::{ActorTrace, TraceReport, trace_actor, trace_actor_with_extension};
-pub use kits::{KitInstall, install_kit};
+pub use kits::{
+    KitInstall, UpgradePlacement, UpgradePreview, install_kit, preview_kit, unbind_kit,
+    uninstall_kit,
+};
 mod picking;
 mod project;
 pub use asset_pack::{PackReport, export_asset_pack, import_asset_pack, reimport_asset_pack};

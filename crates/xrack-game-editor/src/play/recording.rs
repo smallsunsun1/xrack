@@ -39,6 +39,11 @@ pub(super) enum Order {
         actor: u32,
         point: [u64; 2],
     },
+    Slot {
+        actor: u32,
+        slot: u32,
+        target: u32,
+    },
     Cast {
         actor: u32,
     },
@@ -161,6 +166,13 @@ impl ActionReplay {
                     } => {}
                 Order::Move { actor, point }
                     if actor != 0 && point.map(f64::from_bits).into_iter().all(f64::is_finite) => {}
+                Order::Slot {
+                    actor,
+                    slot,
+                    target,
+                } if actor != 0
+                    && target != 0
+                    && (slot as usize) < xrack_game::abilities::MAX_SLOTS => {}
                 Order::Cast { actor } | Order::Choice { actor, .. } if actor != 0 => {}
                 Order::Buy { actor, item } | Order::Equip { actor, item, .. }
                     if actor != 0 && item != 0 => {}
@@ -458,6 +470,11 @@ impl Session {
                     self.order_ground(entity, target)?;
                 }
                 Order::Cast { actor } => self.cast_actor(Some(actor))?,
+                Order::Slot {
+                    actor,
+                    slot,
+                    target,
+                } => self.cast_slot(actor, slot, target)?,
                 Order::Buy { actor, item } => self.edit_item(actor, item, None)?,
                 Order::Equip {
                     actor,
@@ -547,6 +564,30 @@ fn sample(check: &mut u64, id: u32, actor: xrack_ecs::Entity, world: &super::Wor
         for n in [v.health, v.mana, v.cooldown, v.casting, v.hurt] {
             add(n.into());
         }
+    }
+    if let Some(s) = world.get::<super::Swing>(actor) {
+        for state in [
+            s.started,
+            s.slot.into(),
+            s.target.into(),
+            s.frame.to_bits(),
+            u64::from(s.hit),
+            s.queued.map_or(u64::MAX, u64::from),
+        ] {
+            add(state);
+        }
+    }
+    if let Some(s) = world.get::<super::Stagger>(actor) {
+        add(s.until);
+    }
+    if let Some(timers) = world.get::<super::SlotTimers>(actor) {
+        for remaining in &timers.remaining {
+            add((*remaining).into());
+        }
+    }
+    if let Some(focus) = world.get::<super::Engagement>(actor) {
+        add(focus.target.into());
+        add(focus.returning.into());
     }
     if let Some(m) = world.get::<xrack_game::physics::CharacterMotor>(actor)
         && let Some(status) = m.status

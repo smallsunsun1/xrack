@@ -1,4 +1,11 @@
 pub fn locked(name: &str, path: &str) -> bool {
+    if name == xrack_game::campaign::catalog::BINDING
+        || name == "AbilityControl"
+        || name == "SkillSet"
+            && (path == "automatic" || path == "primary" || path.ends_with(".key"))
+    {
+        return true;
+    }
     if name == "Groups" && path.starts_with("pending") {
         return true;
     }

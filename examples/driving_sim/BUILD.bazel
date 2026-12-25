@@ -52,6 +52,7 @@ rust_test(
     tags = ["local", "manual", "no-sandbox", "requires-gpu"],
     deps = [
         ":driving_sim_ui",
+        ":replay_scene",
         "//crates/xrack-compiler:xrack_compiler",
         "//crates/xrack-interpreter:xrack_interpreter",
         "//crates/xrack-layout:xrack_layout",

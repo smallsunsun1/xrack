@@ -2,6 +2,7 @@
 //! Scene objects, signal connections and physics leases never enter the ECS.
 #![forbid(unsafe_code)]
 
+pub mod abilities;
 pub mod activity;
 pub mod animation;
 pub mod app;
@@ -14,10 +15,13 @@ pub mod collaboration;
 pub mod combat;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod content;
+pub mod delivery;
 pub mod effects;
 pub mod locomotion;
+pub mod perception;
 pub mod physics;
 pub mod presentation;
+pub mod pursuit;
 pub mod transform;
 pub mod transit;
 #[cfg(not(target_arch = "wasm32"))]
@@ -33,6 +37,7 @@ pub mod graph;
 pub mod groups;
 pub mod inventory;
 pub mod map;
+pub mod melee;
 pub mod modules;
 pub mod motion;
 pub mod navigation;

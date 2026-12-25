@@ -9,8 +9,46 @@ use super::GpuPart;
 
 pub(super) const MIN_INSTANCES: usize = 16;
 const MIN_ELEMENTS: usize = 1536;
+const DIRECTION_SCALE: f64 = 512.0;
 const DIRECTION_MARGINS: [f64; 2] = [1.0 / 1024.0, 1.0 / 16.0];
-const POSITION_MARGINS: [f64; 4] = [1.0 / 512.0, 1.0 / 256.0, 1.0 / 128.0, 1.0 / 64.0];
+// Round each coefficient up. This keeps the stream reusable across camera
+// jitter without applying the largest rounding error to every edge axis.
+const MARGIN_SCALE: f64 = 4096.0;
+const MAX_MARGIN: f64 = 1. / 64.;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Margins {
+    edges: [u8; 3],
+    area: u8,
+}
+
+impl Margins {
+    fn new(x: [f64; 3], y: [f64; 3], [ex, ey]: [f64; 2], magnitude: f64) -> Option<Self> {
+        let quantize = |value: f64| {
+            (value.is_finite() && value <= MAX_MARGIN).then(|| (value * MARGIN_SCALE).ceil() as u8)
+        };
+        let mut edges = [0; 3];
+        for i in 0..3 {
+            edges[i] = quantize(2. * (ex * y[i].abs() + ey * x[i].abs()) / magnitude)?;
+        }
+        let area = quantize((4. * ex * ey / magnitude).sqrt())?;
+        Some(Self { edges, area })
+    }
+
+    fn union(self, other: Self) -> Self {
+        Self {
+            edges: std::array::from_fn(|i| self.edges[i].max(other.edges[i])),
+            area: self.area.max(other.area),
+        }
+    }
+
+    fn error(self, a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> f64 {
+        // Half the L1 perimeter along each coordinate equals its span.
+        let spans = std::array::from_fn(|i| a[i].max(b[i]).max(c[i]) - a[i].min(b[i]).min(c[i]));
+        dot3(spans, self.edges.map(f64::from)) / MARGIN_SCALE
+            + (f64::from(self.area) / MARGIN_SCALE).powi(2)
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct View {
@@ -77,20 +115,28 @@ impl View {
         if !magnitude.is_finite() || magnitude == 0.0 {
             return None;
         }
-        let cone = DIRECTION_MARGINS
+        // Oblique views can also share an index stream. Normalize by the
+        // dominant axis so rounding the two remaining components introduces
+        // at most half a bin of error, covered by the narrowest cone.
+        let (cone, direction) = match DIRECTION_MARGINS
             .iter()
-            .position(|&margin| (0..3).all(|i| i == axis || axes[i] <= magnitude * margin))?;
+            .position(|&margin| (0..3).all(|i| i == axis || axes[i] <= magnitude * margin))
+        {
+            Some(cone) => (cone, [0; 3]),
+            None => (
+                0,
+                normal.map(|v| (v / normal[axis] * DIRECTION_SCALE).round() as i16),
+            ),
+        };
         let [ex, ey] = std::array::from_fn(|i| rounding[i] + self.pixel_margin[i]);
-        // With at most ex/ey error per projected coordinate, the oriented
-        // double area changes by at most edge_margin * sum(edge lengths)
-        // plus the product of the two edge errors.
-        let edge_margin = 2.0 * (ex * max_abs(y) + ey * max_abs(x)) / magnitude;
-        let area_margin = (8.0 * ex * ey / magnitude).sqrt();
-        let precision = POSITION_MARGINS
-            .iter()
-            .position(|&margin| edge_margin.max(area_margin) <= margin)?;
+        // In the oriented double area, each vertex error multiplies the
+        // opposite edge. Bound its linear contribution per local axis, then
+        // sum over all three edges. The quadratic term is the double area
+        // of three error points in a 2ex by 2ey box, at most 4ex*ey.
+        let precision = Margins::new(x, y, [ex, ey], magnitude)?;
         Some(Direction {
             axis,
+            direction,
             negative: (normal[axis] < 0.0) ^ reverse_winding,
             cone,
             precision,
@@ -110,11 +156,13 @@ impl View {
         let mut merge = |group: &TransformGroup| {
             let mut next = self.direction(group, bounds, reverse_winding)?;
             if let Some(current) = direction {
-                if (current.axis, current.negative) != (next.axis, next.negative) {
+                if (current.axis, current.negative, current.direction)
+                    != (next.axis, next.negative, next.direction)
+                {
                     return None;
                 }
                 next.cone = next.cone.max(current.cone);
-                next.precision = next.precision.max(current.precision);
+                next.precision = next.precision.union(current.precision);
             }
             direction = Some(next);
             model_basis &= group.uses_model_basis();
@@ -189,10 +237,6 @@ fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
 
 fn abs_dot([x, y, z, w]: [f64; 4], extent: [f64; 3]) -> f64 {
     dot3([x.abs(), y.abs(), z.abs()], extent) + w.abs()
-}
-
-fn max_abs([x, y, z]: [f64; 3]) -> f64 {
-    x.abs().max(y.abs()).max(z.abs())
 }
 
 fn cross([ax, ay, az]: [f64; 3], [bx, by, bz]: [f64; 3]) -> [f64; 3] {
@@ -278,8 +322,9 @@ impl BoundsProjection {
 struct Direction {
     axis: usize,
     negative: bool,
+    direction: [i16; 3],
     cone: usize,
-    precision: usize,
+    precision: Margins,
 }
 
 impl Direction {
@@ -287,18 +332,15 @@ impl Direction {
         let ab = std::array::from_fn(|i| b[i] - a[i]);
         let ac = std::array::from_fn(|i| c[i] - a[i]);
         let normal = cross(ab, ac);
-        let directed = if self.negative {
-            -normal[self.axis]
-        } else {
-            normal[self.axis]
-        };
+        let mut facing = self.direction.map(|v| f64::from(v) / DIRECTION_SCALE);
+        facing[self.axis] = 1.0;
+        let area = dot3(facing, normal);
+        let directed = if self.negative { -area } else { area };
         let side = (0..3)
             .filter(|&i| i != self.axis)
             .map(|i| normal[i].abs())
             .sum::<f64>();
-        let edges = ab.into_iter().chain(ac).map(f64::abs).sum::<f64>();
-        let margin = POSITION_MARGINS[self.precision];
-        directed < -(DIRECTION_MARGINS[self.cone] * side + margin * edges + margin * margin)
+        directed < -(DIRECTION_MARGINS[self.cone] * side + self.precision.error(a, b, c))
     }
 }
 
@@ -317,6 +359,36 @@ pub(super) struct Cache {
 }
 
 impl Cache {
+    // Avoid compacting a fully visible rigid batch into an indirect draw:
+    // the direct path can reuse the smaller camera-facing index stream.
+    pub(super) fn covers_batch(&self, view: View, objects: &[SceneObject]) -> bool {
+        let Some(first) = objects.first() else {
+            return false;
+        };
+        let mesh = &first.mesh;
+        if !matches!(mesh, Mesh3D::Imported(_))
+            || mesh.vertices().len() < MIN_ELEMENTS
+            || !mesh
+                .draw_indices()
+                .is_some_and(|i| matches!(i.elements, MeshIndexElements::U16(_)))
+            || mesh.influences().is_some()
+            || mesh.morph_geometry().is_some()
+            || !super::bundle_mesh_compatible(mesh)
+        {
+            return false;
+        }
+        let mut group = TransformGroup::from_rows(first.transform_rows());
+        for object in &objects[1..] {
+            let rows = object.transform_rows();
+            if group.basis != rows.map(|[x, y, z, _]| [x, y, z]) {
+                return false;
+            }
+            group.include(rows.map(|r| r[3]));
+        }
+        let bounds = *self.bounds.get_or_init(|| Bounds::new(mesh));
+        view.direction(&group, bounds, false).is_some()
+    }
+
     pub fn select(
         &self,
         device: &wgpu::Device,
@@ -424,15 +496,55 @@ fn prepare(
 
 #[cfg(test)]
 mod tests {
-    use super::Direction;
+    use super::{Bounds, Direction, Margins, TransformGroup, View};
+
+    #[test]
+    fn merged_projection_bounds_are_conservative_on_each_axis() {
+        let a = Margins::new([1., 0., 0.], [0., 1., 0.], [0.00041, 0.001], 1.).unwrap();
+        let b = Margins::new([0., 0., 1.], [1., 0., 0.], [0.00016, 0.002], 1.).unwrap();
+        let merged = a.union(b);
+        assert_eq!(merged.edges, [9, 4, 17]);
+        assert_eq!(merged.area, a.area.max(b.area));
+        assert!(Margins::new([1., 0., 0.], [0., 1., 0.], [0.1, 0.1], 1.).is_none());
+        assert!(a.error([0.; 3], [0., 0., 10.], [0., 1., 0.]) < 0.001);
+    }
+
+    #[test]
+    fn oblique_batches_require_a_common_direction_and_full_clip_coverage() {
+        let view = View {
+            clip: [[0.5, 0., 0., 0.], [0., 0.4, -0.2, 0.], [0., 0.1, 0.2, 0.5]],
+            pixel_margin: [1e-5; 2],
+        };
+        let bounds = Bounds::from_extrema([-0.5; 3], [0.5; 3]);
+        let mut group =
+            TransformGroup::from_rows([[1., 0., 0., 0.], [0., 1., 0., 0.], [0., 0., 1., 0.]]);
+        let facing = view.direction(&group, bounds, false).unwrap();
+        // An XZ face is edge-on along Z but not from this oblique view.
+        let back = [[0., 0., 0.], [0.5, 0., 0.], [0., 0., 0.5]];
+        assert!(facing.back_face(back));
+        assert!(
+            !view
+                .direction(&group, bounds, true)
+                .unwrap()
+                .back_face(back)
+        );
+        let silhouette = [[0., 0., 0.], [0.5, 0., 0.], [0., 0.25, 0.5]];
+        assert!(!facing.back_face(silhouette));
+        group.include([1.5, 0., 0.]);
+        assert!(view.direction(&group, bounds, false).is_none());
+    }
 
     #[test]
     fn direction_keeps_silhouettes_and_small_triangles() {
         let facing = Direction {
             axis: 2,
             negative: false,
+            direction: [0; 3],
             cone: 1,
-            precision: 1,
+            precision: Margins {
+                edges: [12; 3],
+                area: 12,
+            },
         };
         let back = [[0.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]];
         assert!(facing.back_face(back));

@@ -261,7 +261,8 @@ impl Kit {
         if kit.manifest.resources.keys().any(|s| s.contains("::")) {
             return Err(invalid("Define resources with unqualified local keys"));
         }
-        catalog::validate_imports(&kit.manifest.resources, external)?;
+        catalog::validate_imports(&kit.manifest.resources, external)
+            .map_err(|e| io::Error::other(format!("{}: {e}", kit.name())))?;
         for (actor, key) in &kit.manifest.bindings {
             if !kit.scripts.contains_key(actor) || !catalog::key(key) {
                 return Err(invalid("Invalid actor resource binding"));
@@ -391,8 +392,17 @@ impl Kit {
             result.insert(format!("{}::{key}", self.name()), value);
         }
         catalog::validate(&result)?;
+        // A binding promises a usable Studio actor. Exercise the same range,
+        // item ID and timing checks as an actual attach, before publishing.
         for name in self.manifest.bindings.keys() {
-            self.definition(name, &result)?;
+            if let Some(key) = self.definition(name, &result)? {
+                catalog::materialize_enemy(
+                    &result,
+                    &key,
+                    super::super::play::TICKS_PER_SECOND,
+                    &mut Default::default(),
+                )?;
+            }
         }
         Ok(result)
     }

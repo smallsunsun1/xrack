@@ -387,7 +387,106 @@ fn sensors(count: usize) -> Result<(), xrack_game::GameError> {
     Ok(())
 }
 
+/// Reproducible simulation-only workload. A cohort has a stationary
+/// objective and guards alternating close and ranged attacks.
+fn guards(count: usize) -> Result<(), xrack_game::GameError> {
+    use xrack_game::{
+        GameApp,
+        abilities::{SkillSet, SkillSlot, SlotActivated},
+        brain::{Brain, BrainPlugin, CastTiming},
+        combat::{Attributes, CombatPlugin, Skill},
+        map::Placement,
+        perception::{Faction, Perception},
+        transform::LocalTransform,
+    };
+    let mut app = GameApp::new(std::time::Duration::from_millis(20))?;
+    let mut key = 0;
+    let mut placement = || {
+        key += 1;
+        Placement {
+            id: key,
+            kind: String::new(),
+            at: [0, 0],
+        }
+    };
+    for i in 0..count {
+        let x = (i / 10) as f64 * 50.;
+        if i % 10 == 0 {
+            app.world.spawn((
+                placement(),
+                LocalTransform::at(x, 0., 0.),
+                Attributes {
+                    health: 100_000,
+                    ..Default::default()
+                },
+            ));
+        }
+        let pos = 1. + (i % 10) as f64 * 0.45;
+        let actor = app.world.spawn((
+            placement(),
+            LocalTransform::at(x, 0., pos),
+            Attributes::default(),
+            Faction { team: 1 },
+            Perception::default(),
+            Brain::default(),
+        ));
+        let skill = Skill {
+            cost: 0,
+            cooldown: 30,
+            range: 2,
+            ..Default::default()
+        };
+        app.world.insert(actor, skill).unwrap();
+        app.world.insert(actor, CastTiming::default()).unwrap();
+        app.world
+            .insert(
+                actor,
+                SkillSet {
+                    primary: "slash".into(),
+                    automatic: true,
+                    additional: vec![SkillSlot {
+                        key: "bash".into(),
+                        skill: Skill {
+                            range: 6,
+                            cooldown: 40,
+                            ..skill
+                        },
+                        ..Default::default()
+                    }],
+                },
+            )
+            .unwrap();
+    }
+    app.add_plugin(CombatPlugin)?.add_plugin(BrainPlugin)?;
+    let mut times = Vec::with_capacity(180);
+    let mut casts = 0;
+    for i in 0..210 {
+        let begin = Instant::now();
+        app.step()?;
+        if i >= 30 {
+            times.push(begin.elapsed().as_secs_f64() * 1e6);
+            casts += app.world.current_events::<SlotActivated>().len();
+        }
+    }
+    assert!(casts >= count);
+    times.sort_by(f64::total_cmp);
+    println!(
+        "{count},{casts},{:.3},{:.3},{:.3},{}",
+        times[89],
+        times[170],
+        times[178],
+        times.iter().filter(|&&v| v > 20_000.).count()
+    );
+    Ok(())
+}
 fn main() -> Result<(), xrack_game::GameError> {
+    if std::env::args().nth(1).as_deref() == Some("--guards") {
+        println!("guards,casts,p50_us,p95_us,p99_us,over_20ms");
+        for n in [100, 1000, 3000] {
+            guards(n)?;
+        }
+        return Ok(());
+    }
     println!("entities,operation,p50_us,p95_us");
     for n in [100, 1_000, 10_000] {
         bench(n)

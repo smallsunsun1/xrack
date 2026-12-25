@@ -49,6 +49,21 @@ impl Playback<'_> {
     }
 }
 
+/// A baked attack uses the facing captured at windup. The mesh carries
+/// its own root channel, so the extracted movement must be removed once.
+pub fn attack_transform(session: &Session, id: u32, mesh: &MeshAsset3D) -> Option<(f64, [f64; 2])> {
+    let world = &session.runtime.app.world;
+    let e = session.entity(id)?;
+    let swing = world.get::<xrack_game::melee::Swing>(e)?;
+    let track = world
+        .get::<xrack_game::melee::AttackSet>(e)?
+        .get(swing.slot)?;
+    if mesh.animation_duration(&track.clip) <= 0. {
+        return None;
+    }
+    xrack_game::melee::model_pose(world, e, session.display_alpha())
+}
+
 pub fn playback<'a>(
     grids: &mut Grids,
     session: &'a Session,
@@ -57,6 +72,28 @@ pub fn playback<'a>(
 ) -> Option<Playback<'a>> {
     let world = &session.runtime.app.world;
     let e = session.entity(id)?;
+    if let Some(swing) = world.get::<xrack_game::melee::Swing>(e)
+        && let Some(track) = world
+            .get::<xrack_game::melee::AttackSet>(e)?
+            .get(swing.slot)
+        && mesh.animation_duration(&track.clip) > 0.
+    {
+        let frame =
+            swing.previous_frame + (swing.frame - swing.previous_frame) * session.display_alpha();
+        return Some(Playback {
+            sample: ClipSample {
+                source: &track.clip,
+                source_time: frame / f64::from(track.fps),
+                source_loop: false,
+                target: "",
+                target_time: 0.,
+                target_loop: false,
+                blend: 0.,
+            },
+            mix: None,
+            layers: vec![],
+        });
+    }
     let player = world.get::<Player>(e)?;
     let clock = session.runtime.app.time();
     let alpha = session.display_alpha();

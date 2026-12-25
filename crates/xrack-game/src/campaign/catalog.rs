@@ -1,8 +1,11 @@
 //! Typed content shared with the compiler, runtime and game hosts.
 use crate::{
+    abilities::{AbilityControl, SkillSet, SkillSlot},
+    brain::Brain,
     brain::CastTiming,
     combat::{Attributes, Skill, SkillKind},
     inventory::{DropEntry, Item, LootTable},
+    perception::{Faction, Perception},
 };
 use std::io;
 use xrack_ecs::{Component, ComponentData, Inspection, Reflect};
@@ -16,6 +19,7 @@ pub struct EnemyResource {
     // effects and drops without clearing an actor's unrelated components.
     pub owns_effect: bool,
     pub owns_loot: bool,
+    pub overrides: Vec<super::overrides::InheritedField>,
 }
 
 pub(super) fn inventory_item(resource: &Resource) -> Option<Item> {
@@ -51,25 +55,136 @@ pub fn materialize_enemy(
     rate: u32,
     data: &mut ComponentData,
 ) -> io::Result<()> {
+    let mut candidate = data.clone();
+    project_with_overrides(catalog, key, rate, &mut candidate)?;
+    *data = candidate;
+    Ok(())
+}
+
+fn project_with_overrides(
+    catalog: &Catalog,
+    key: &str,
+    rate: u32,
+    data: &mut ComponentData,
+) -> io::Result<()> {
+    let local = super::overrides::strip(data)?;
+    project_enemy(catalog, key, rate, data)?;
+    super::overrides::reapply(data, local)
+}
+
+/// Compile the same base skill and ordered effects for every attack slot.
+/// Gameplay definitions use milliseconds. ECS components hold simulation ticks.
+fn load_skill(
+    catalog: &Catalog,
+    key: &str,
+    rate: u32,
+    mut skill: Skill,
+    mut timing: CastTiming,
+) -> io::Result<SkillSlot> {
+    use crate::combat::{EffectChain, Recipient, SkillEffect};
+    let Resource::Ability {
+        damage,
+        cooldown,
+        windup,
+        recovery,
+        delivery,
+        range,
+        cost,
+        effect,
+        effects,
+        ..
+    } = resolve(catalog, key, "ability")?
+    else {
+        return Err(io::Error::other("Invalid ability"));
+    };
+    skill.kind = SkillKind::Damage;
+    skill.strength = *damage;
+    skill.cooldown = cooldown.ticks(rate);
+    if let Some(n) = range {
+        skill.range = *n;
+    }
+    if let Some(n) = cost {
+        skill.cost = *n;
+    }
+    timing.windup = windup.ticks(rate);
+    timing.recovery = recovery.unwrap_or(Millis(240)).ticks(rate);
+    let mut chain = EffectChain::default();
+    for name in effect_keys(effect, effects) {
+        let Resource::Effect {
+            duration,
+            power,
+            operation,
+            recipient,
+        } = resolve(catalog, name, "effect")?
+        else {
+            return Err(io::Error::other("Invalid effect"));
+        };
+        let duration = duration.ticks(rate).max(1);
+        let strength =
+            u32::try_from(*power).map_err(|_| io::Error::other("Invalid effect power"))?;
+        if duration > 60_000 || !(1..=100_000).contains(&strength) {
+            return Err(io::Error::other(format!("Invalid effect {name}")));
+        }
+        if chain.effects.is_empty() {
+            skill.duration = duration;
+        }
+        chain.effects.push(SkillEffect {
+            kind: match operation {
+                EffectKind::Empower => SkillKind::Empower,
+                EffectKind::Shield => SkillKind::Shield,
+                EffectKind::Heal => SkillKind::Heal,
+                EffectKind::Damage => SkillKind::Damage,
+            },
+            recipient: match recipient {
+                EffectTarget::Caster => Recipient::Caster,
+                EffectTarget::Target => Recipient::Target,
+            },
+            duration,
+            strength,
+            ..Default::default()
+        });
+    }
+    if !(1..=10_000).contains(&skill.strength)
+        || skill.cost > 10_000
+        || !(1..=10_000).contains(&skill.range)
+        || !(1..=60_000).contains(&skill.cooldown)
+        || timing.windup > 3_600
+        || timing.recovery > 3_600
+        || !(1..=60_000).contains(&skill.duration)
+        || chain.effects.len() > MAX_EFFECTS
+    {
+        return Err(io::Error::other(format!(
+            "Out-of-range combat definition {key}"
+        )));
+    }
+    let delivery = crate::delivery::Delivery::from_spec(delivery.unwrap_or_default(), rate)?;
+    Ok(SkillSlot {
+        delivery,
+        key: key.into(),
+        skill,
+        timing,
+        chain,
+    })
+}
+
+fn project_enemy(
+    catalog: &Catalog,
+    key: &str,
+    rate: u32,
+    data: &mut ComponentData,
+) -> io::Result<()> {
     if rate == 0 {
         return Err(io::Error::other("Invalid simulation rate"));
     }
     let Resource::Enemy {
         health,
         ability,
+        abilities,
+        behavior,
         loot,
     } = resolve(catalog, key, "enemy")?
     else {
         return Err(io::Error::other("Invalid enemy"));
-    };
-    let Resource::Ability {
-        damage,
-        cooldown,
-        windup,
-        effect,
-    } = resolve(catalog, ability, "ability")?
-    else {
-        return Err(io::Error::other("Invalid ability"));
     };
     let prior = read::<EnemyResource>(data, BINDING)?;
     let mut attributes = read::<Attributes>(data, "Attributes")?;
@@ -78,51 +193,134 @@ pub fn materialize_enemy(
         attributes.armor = 0;
     }
     attributes.health = *health;
-    let mut skill = read::<Skill>(data, "Skill")?;
-    skill.kind = SkillKind::Damage;
-    skill.strength = *damage;
-    skill.cooldown = cooldown.ticks(rate);
+    let mut local = read::<Skill>(data, "Skill")?;
     if !data.contains_key("Skill") {
-        skill.cost = 0;
+        local.cost = 0;
     }
-    let mut timing = read::<CastTiming>(data, "CastTiming")?;
-    timing.windup = windup.ticks(rate);
     if prior.owns_effect {
-        skill.duration = Skill::default().duration;
+        local.duration = Skill::default().duration;
     }
-    let mut extra = None;
-    if let Some(effect) = effect
-        && let Resource::Effect { duration, power } = resolve(catalog, effect, "effect")?
-    {
-        skill.duration = duration.ticks(rate);
-        if *power != 0 {
-            use crate::combat::{EffectChain, Recipient, SkillEffect};
-            let bonus = u32::try_from(*power)
-                .map_err(|_| io::Error::other("Empower requires nonnegative strength"))?;
-            if bonus > 100000 {
-                return Err(io::Error::other("Empower strength exceeds the ECS limit"));
-            }
-            extra = Some(EffectChain {
-                effects: vec![SkillEffect {
-                    kind: SkillKind::Empower,
-                    recipient: Recipient::Caster,
-                    strength: bonus,
-                    duration: skill.duration,
-                    ..Default::default()
-                }],
-            });
+    let mut attacks = crate::melee::AttackSet::default();
+    for (slot, id) in ability_keys(ability, abilities).enumerate() {
+        if let Resource::Ability {
+            attack: Some(spec), ..
+        } = resolve(catalog, id, "ability")?
+        {
+            attacks
+                .tracks
+                .push(crate::melee::Strike::from_spec(slot as u32, spec));
         }
     }
-    if attributes.health > 100_000
-        || attributes.health == 0
-        || skill.strength == 0
-        || skill.strength > 10_000
-        || skill.cooldown > 60_000
-        || skill.cooldown == 0
-        || timing.windup > 3_600
-        || skill.duration > 60_000
-        || skill.duration == 0
-    {
+    attacks.validate()?;
+    let melee = !attacks.tracks.is_empty();
+    if melee {
+        data.insert("AttackSet".into(), Inspection::collect(&attacks).stored);
+    } else if !prior.key.is_empty() {
+        data.remove("AttackSet");
+    }
+    let mut keys = ability_keys(ability, abilities);
+    let primary = keys
+        .next()
+        .ok_or_else(|| io::Error::other("Empty enemy skill set"))?;
+    let SkillSlot {
+        skill,
+        timing,
+        chain,
+        delivery,
+        ..
+    } = load_skill(
+        catalog,
+        primary,
+        rate,
+        local,
+        read::<CastTiming>(data, "CastTiming")?,
+    )?;
+    if delivery != Default::default() {
+        data.insert("Delivery".into(), Inspection::collect(&delivery).stored);
+    } else if !prior.key.is_empty() {
+        data.remove("Delivery");
+    }
+    let extra = (!chain.effects.is_empty()).then_some(chain);
+    let additional = keys
+        .map(|name| {
+            load_skill(
+                catalog,
+                name,
+                rate,
+                Skill {
+                    cost: 0,
+                    ..Default::default()
+                },
+                CastTiming::default(),
+            )
+        })
+        .collect::<io::Result<Vec<_>>>()?;
+    let was_automatic = read::<SkillSet>(data, "SkillSet")?.automatic;
+    if !additional.is_empty() || behavior.is_some() || melee {
+        let set = SkillSet {
+            primary: primary.into(),
+            automatic: behavior.is_some(),
+            additional,
+        };
+        if attacks
+            .tracks
+            .iter()
+            .any(|track| !track.combo_next.is_empty() && set.slot(&track.combo_next).is_none())
+        {
+            return Err(io::Error::other(
+                "Combo target missing from actor skill set",
+            ));
+        }
+        if !set.valid() {
+            return Err(io::Error::other("Invalid skill set"));
+        }
+        data.insert("SkillSet".into(), Inspection::collect(&set).stored);
+        data.entry("AbilityControl".into())
+            .or_insert_with(|| Inspection::collect(&AbilityControl::default()).stored);
+    } else if !prior.key.is_empty() && data.contains_key("SkillSet") {
+        data.remove("SkillSet");
+        data.remove("AbilityControl");
+    }
+    if let Some(name) = behavior {
+        let Resource::Behavior {
+            team,
+            sight,
+            leash,
+            speed,
+            navigate,
+        } = resolve(catalog, name, "behavior")?
+        else {
+            return Err(io::Error::other("Invalid behavior"));
+        };
+        if *navigate {
+            data.insert(
+                "Pursuit".into(),
+                Inspection::collect(&crate::pursuit::Pursuit::default()).stored,
+            );
+        } else if was_automatic {
+            data.remove("Pursuit");
+        }
+        let mut brain = read::<Brain>(data, "Brain")?;
+        brain.speed = *speed;
+        let eyes = Perception {
+            sight: *sight,
+            leash: *leash,
+        };
+        if !eyes.valid() || !(1..=24).contains(speed) || *team == 0 {
+            return Err(io::Error::other("Invalid guard behavior"));
+        }
+        data.insert("Brain".into(), Inspection::collect(&brain).stored);
+        data.insert("Perception".into(), Inspection::collect(&eyes).stored);
+        data.insert(
+            "Faction".into(),
+            Inspection::collect(&Faction { team: *team }).stored,
+        );
+    } else if was_automatic {
+        for name in ["Brain", "Perception", "Faction", "Pursuit"] {
+            data.remove(name);
+        }
+    }
+    if attributes.health > 100_000 || attributes.health == 0 {
         return Err(io::Error::other(format!(
             "Out-of-range combat definition {key}"
         )));
@@ -160,6 +358,7 @@ pub fn materialize_enemy(
             key: key.into(),
             owns_effect,
             owns_loot: loot.is_some(),
+            overrides: Vec::new(),
         })
         .stored,
     );
@@ -186,7 +385,7 @@ pub fn materialize_scene<'a>(
         };
         let id = read::<EnemyResource>(original, BINDING)?.key;
         let mut data = original.clone();
-        materialize_enemy(resources, &id, rate, &mut data)?;
+        project_with_overrides(resources, &id, rate, &mut data)?;
         if &data != original {
             output.to_mut().set_components(row.id, data)?;
         }

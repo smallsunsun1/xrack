@@ -115,6 +115,16 @@ struct Args {
     /// Render this many device pixels per logical pixel along each axis.
     #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..))]
     pixel_ratio: u32,
+    /// Render a UHD-capable interpreter fixture at 3840 x 2160.
+    #[arg(long, conflicts_with = "present")]
+    uhd: bool,
+    /// Stream unpadded RGBA8 to stdout. Do not use capture runs for timing.
+    #[arg(long, conflicts_with_all=["present","warm_replay","diagnose"])]
+    rgba_stream: bool,
+    /// Measure completed UHD frames with one to three frames in flight.
+    #[arg(long, requires="uhd", value_parser=clap::value_parser!(u8).range(1..=3),
+          conflicts_with_all=["present","rgba_stream","warm_replay","diagnose","copy_target","reuse_viewport_texture"])]
+    queue_depth: Option<u8>,
     /// Override the viewport cache for an A/B run.
     #[arg(long)]
     cache: Option<bool>,
@@ -156,7 +166,11 @@ impl Simulation {
                     filename,
                     None,
                 )?;
-                Self::Interpreter(program.create("DrivingSimulator")?)
+                let app = program.create("DrivingSimulator")?;
+                if args.uhd {
+                    app.set("uhd", Value::Bool(true))?;
+                }
+                Self::Interpreter(app)
             }
         })
     }
@@ -559,7 +573,16 @@ fn trace(
         return Err("missing prepared scene".into());
     };
     let split = matches!(workload, Workload::Parking);
-    let camera = camera_trace(view, if split { PARK_VIEW_SIZE } else { VIEW_SIZE })?;
+    let camera = camera_trace(
+        view,
+        if split {
+            PARK_VIEW_SIZE
+        } else if args.uhd {
+            [1920, 1080]
+        } else {
+            VIEW_SIZE
+        },
+    )?;
     let mut lights = Vec::new();
     if let Some(Value::SceneLights(source)) = view.properties.get("lights") {
         for light in source.resolve(Some(model)).iter() {
@@ -727,6 +750,82 @@ fn present_replay(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+fn queued_replay(
+    simulation: &mut Simulation,
+    renderer: &mut Renderer,
+    args: &Args,
+    size: [u32; 2],
+    depth: u8,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use xrack_renderer_wgpu::OffscreenQueue;
+    let input = Interaction::default();
+    let mut ring = OffscreenQueue::new(renderer, size, usize::from(depth))?;
+    let mut hashes = Vec::new();
+    // Drain all warm-up work before timing. Include both filling and
+    // draining the queue in the measured interval.
+    for warmup in [true, false] {
+        simulation.reset(args.workload, true)?;
+        let mut completed = 0;
+        let start = Instant::now();
+        for i in 0..args
+            .frames
+            .checked_add(u32::from(depth))
+            .ok_or("frame count overflow")?
+        {
+            let scene = if i < args.frames {
+                simulation.step(args, i)?;
+                Some(measure_scene(simulation.scene()?, args, Some(i))?)
+            } else {
+                None
+            };
+            if ring.is_full() || (scene.is_none() && !ring.is_empty()) {
+                let (tag, hash) = ring
+                    .retire(Duration::from_secs(60), |tag, frame| {
+                        let hash = if args.verify_pixels && !warmup {
+                            let pixels = read_pixels(renderer, frame.texture())?;
+                            let mut h = DefaultHasher::new();
+                            pixels.hash(&mut h);
+                            Some(format!("{:016x}", h.finish()))
+                        } else {
+                            None
+                        };
+                        Ok::<_, Box<dyn std::error::Error>>((tag, hash))
+                    })?
+                    .ok_or("missing queued frame")??;
+                if tag != completed {
+                    return Err("unexpected retirement order".into());
+                }
+                completed += 1;
+                if let Some(hash) = hash {
+                    hashes.push(hash);
+                }
+            }
+            if let Some(scene) = scene {
+                ring.submit(renderer, &scene, args.pixel_ratio as f32, &input, i)?;
+            }
+        }
+        let elapsed = start.elapsed();
+        let stats = renderer.scene_draw_stats();
+        if completed != args.frames
+            || !ring.is_empty()
+            || stats.last_raster_size != size
+            || stats.last_sample_count != 4
+        {
+            return Err("incomplete UHD replay or unexpected raster settings".into());
+        }
+        if !warmup {
+            let report = json!({"size":size,"frames":completed,"depth":depth,
+                "completed_fps":(!args.verify_pixels).then(||f64::from(completed)/elapsed.as_secs_f64()),
+                "pixel_hashes":hashes});
+            fs::write(
+                args.output.join("queued.json"),
+                serde_json::to_vec_pretty(&report)?,
+            )?;
+        }
+    }
+    Ok(())
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let entry = Instant::now();
     let args = Args::parse();
@@ -755,7 +854,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("--matched-parking requires --workload parking --profile cockpit".into());
     }
     fs::create_dir_all(&args.output)?;
+    if args.uhd
+        && !matches!(
+            (args.backend, args.profile, args.workload, args.pixel_ratio),
+            (
+                Backend::Interpreter,
+                Profile::Viewport,
+                Workload::Intersection,
+                2
+            )
+        )
+    {
+        return Err(
+            "--uhd requires a single interpreter scenario viewport and --pixel-ratio 2".into(),
+        );
+    }
     let logical_size = match args.profile {
+        Profile::Viewport if args.uhd => [1920, 1080],
         Profile::Viewport => VIEW_SIZE,
         Profile::Cockpit => WINDOW_SIZE,
     };
@@ -793,6 +908,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         return Err(format!("benchmark dimensions {size:?} exceed the GPU texture limit").into());
     }
+    if let Some(depth) = args.queue_depth {
+        return queued_replay(&mut simulation, &mut renderer, &args, size, depth);
+    }
     let target = renderer.device.create_texture(&wgpu::TextureDescriptor {
         label: Some("Pilot comparison"),
         size: wgpu::Extent3d {
@@ -819,7 +937,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .then(|| city_step_millis(&first_scene))
         .transpose()?;
     let review = matches!(args.workload, Workload::CityReview);
-    let trace_replay = matches!(args.profile, Profile::Viewport) || review || args.matched_parking;
+    let trace_replay = !args.rgba_stream
+        && (matches!(args.profile, Profile::Viewport) || review || args.matched_parking);
     let assets = if trace_replay && args.workload.scenario() != 0 {
         simulation.replay_assets()?
     } else {
@@ -927,11 +1046,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if first_trace.is_some() && !args.warm_replay {
             frames.push(trace(&scene, &simulation, &args, &assets)?);
         }
-        if args.verify_pixels || (!args.warm_replay && i == args.frames / 2) {
+        if args.rgba_stream || args.verify_pixels || (!args.warm_replay && i == args.frames / 2) {
             let pixels = read_pixels(
                 &renderer,
                 output.as_ref().map_or(&target, |frame| frame.texture()),
             )?;
+            if args.rgba_stream {
+                use std::io::Write;
+                std::io::stdout().lock().write_all(&pixels)?;
+            }
             if args.verify_pixels {
                 let mut hash = DefaultHasher::new();
                 pixels.hash(&mut hash);
@@ -954,7 +1077,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         logical_size
     };
     let viewport_size = logical_viewport.map(|side| side * args.pixel_ratio);
-    if trace_replay && (stats.last_raster_size != viewport_size || stats.last_sample_count != 4) {
+    if (trace_replay || args.uhd)
+        && (stats.last_raster_size != viewport_size || stats.last_sample_count != 4)
+    {
         return Err(format!(
             "expected a {viewport_size:?} viewport at 4× MSAA, rendered {:?} at {}×",
             stats.last_raster_size, stats.last_sample_count

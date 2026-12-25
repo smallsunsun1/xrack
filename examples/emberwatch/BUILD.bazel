@@ -2,7 +2,13 @@ load("//bazel:mobile_app.bzl", "xr_mobile_application")
 load("//bazel:xrack.bzl", "xr_ui_library")
 load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_test")
 
-_GAME_UI = ["//crates/xrack:ui/" + f + ".xr" for f in ["game2d", "health", "animation_timeline", "crowd_motion"]]
+_GAME_UI = ["//crates/xrack:ui/" + f + ".xr" for f in ["game2d", "health", "campaign", "animation_timeline", "crowd_motion"]]
+
+filegroup(
+    name = "warden_kit",
+    srcs = ["kit.json", "Rules.xr", "Warden.xr"],
+    visibility = ["//examples/game-editor:__pkg__"],
+)
 
 xr_ui_library(
     name = "ember_ui",
@@ -40,6 +46,8 @@ rust_test(
         "//crates/xrack-interpreter:xrack_interpreter",
         "//crates/xrack-runtime:xrack_runtime",
         "//crates/xrack-testing:xrack_testing",
+        "//crates/xrack-game:xrack_game",
+        "//crates/xrack-scene-import:xrack_scene_import",
         "@crates//:tempfile",
         "@crates//:serde_json",
     ],

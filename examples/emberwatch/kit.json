@@ -1,6 +1,6 @@
 {
   "name": "emberwatch",
-  "revision": 2,
+  "revision": 5,
   "actors": ["Warden"],
   "bindings": {"Warden": "warden"},
   "resources": {
@@ -13,10 +13,30 @@
     "reward": {"kind":"loot","item":"sigil","count":1},
     "slash": {"kind":"ability","damage":8,"cooldown":"900ms","windup":"350ms"},
     "heavy": {"kind":"ability","damage":10,"cooldown":"900ms","windup":"350ms"},
-    "cleave": {"kind":"ability","damage":19,"cooldown":"550ms","windup":"220ms"},
+    "cleave": {"kind":"ability","damage":19,"range":2,"cooldown":"550ms","windup":"220ms",
+      "attack":{"clip":"Finish","socket":"BladeGrip","fps":50,"hit_frame":3,"hit_end":6,"radius_cm":15,"stagger":"160ms","combo":{"open":3,"close":9,"next":"bash"},"motion_root":"Pelvis",
+        "samples":[
+          {"frame":0,"grip":[34,141,-33],"tip":[19,257,24],"root":[0,0]},
+          {"frame":1,"grip":[37,129,-47],"tip":[24,256,-68],"root":[0,-5]},
+          {"frame":2,"grip":[38,113,-56],"tip":[32,204,-148],"root":[0,-11]},
+          {"frame":3,"grip":[40,95,-60],"tip":[39,115,-189],"root":[0,-16]},
+          {"frame":4,"grip":[40,84,-59],"tip":[40,72,-189],"root":[0,-18]},
+          {"frame":5,"grip":[40,77,-57],"tip":[40,58,-185],"root":[0,-18]},
+          {"frame":6,"grip":[40,70,-53],"tip":[40,43,-180],"root":[0,-18]},
+          {"frame":7,"grip":[40,65,-48],"tip":[40,43,-176],"root":[0,-17]},
+          {"frame":8,"grip":[40,61,-41],"tip":[40,69,-171],"root":[0,-13]},
+          {"frame":9,"grip":[40,58,-34],"tip":[40,96,-158],"root":[0,-10]},
+          {"frame":10,"grip":[40,56,-25],"tip":[40,121,-138],"root":[0,-6]},
+          {"frame":11,"grip":[40,55,-17],"tip":[40,144,-112],"root":[0,-2]},
+          {"frame":12,"grip":[40,54,-11],"tip":[40,157,-91],"root":[0,0]}
+        ]}},
     "scout": {"kind":"enemy","health":24,"ability":"slash","loot":"reward"},
     "sentinel": {"kind":"enemy","health":32,"ability":"heavy","loot":"reward"},
-    "warden": {"kind":"enemy","health":96,"ability":"cleave"},
-    "camp": {"kind":"data","schema":"economy","fields":{"gold":8,"forge":8,"heal":4,"potion":25,"recovery":40}}
+    "guard": {"kind":"effect","operation":"shield","recipient":"caster","duration":"800ms","power":6},
+    "bash": {"kind":"ability","damage":6,"range":5,"cooldown":"2s","recovery":"180ms","effects":["guard","ember"],
+      "delivery":{"projectile_speed":12,"radius":2,"knockback_cm":45,"tick_damage":4,"interval":"200ms","duration":"600ms"}},
+    "watch": {"kind":"behavior","team":1,"sight":18,"leash":28,"speed":4,"navigate":true},
+    "warden": {"kind":"enemy","health":96,"abilities":["cleave","bash"],"behavior":"watch"},
+    "camp": {"kind":"data","schema":"economy","fields":{"revision":2,"gold":8,"forge":8,"heal":4,"potion":25,"recovery":40}}
   }
 }

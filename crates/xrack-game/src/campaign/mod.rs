@@ -2,6 +2,7 @@
 //! Save only the declared fields. Device and entity handles belong to a live world.
 pub mod catalog;
 mod controls;
+pub mod overrides;
 mod progress;
 mod travel;
 use crate::scenes::SceneCatalog;

@@ -76,6 +76,9 @@ struct Args {
     /// Save every measured frame as unpadded RGBA8, outside the timer.
     #[arg(long)]
     capture: Option<PathBuf>,
+    /// Pipe queued RGBA8 frames to an encoder instead of reporting timings.
+    #[arg(long,requires="queue_depth",conflicts_with_all=["capture","retire_trace","pass_csv","profile"])]
+    rgba_stream: bool,
     #[arg(long, default_value_t = 101)]
     skip: u32,
     /// Use a bounded ring for throughput. Zero measures serial completion latency.
@@ -139,7 +142,7 @@ fn replay(game: &mut Game) -> Result<()> {
 fn save(
     gpu: &Renderer,
     target: &wgpu::Texture,
-    path: PathBuf,
+    path: Option<PathBuf>,
     preview: Option<&Game>,
 ) -> Result<()> {
     let stride = target.width() * 4;
@@ -170,17 +173,23 @@ fn save(
     });
     gpu.device.poll(wgpu::PollType::wait_indefinitely())?;
     rx.recv()??;
-    let data = dst.slice(..).get_mapped_range()?.to_vec();
+    let data = dst.slice(..).get_mapped_range()?;
+    let Some(path) = path else {
+        use std::io::Write;
+        std::io::stdout().lock().write_all(&data)?;
+        return Ok(());
+    };
     std::fs::write(&path, &data)?;
     if let Some(game) = preview {
         xrack_renderer_wgpu::Snapshot {
             width: target.width(),
             height: target.height(),
-            rgba: data,
+            rgba: data.to_vec(),
             layout: game.layout().clone(),
         }
         .save_png(path.with_extension("png"))?;
     }
+    drop(data);
     dst.unmap();
     Ok(())
 }
@@ -219,13 +228,13 @@ fn throughput(
                 if args.retire_trace && tick > first {
                     retired.push(Instant::now());
                 }
-                if tick > first
-                    && let Some(dir) = &args.capture
-                {
+                if tick > first && (args.rgba_stream || args.capture.is_some()) {
                     save(
                         renderer,
                         frame.texture(),
-                        dir.join(format!("{tick}.rgba")),
+                        args.capture
+                            .as_ref()
+                            .map(|dir| dir.join(format!("{tick}.rgba"))),
                         (tick == stop).then_some(game),
                     )?;
                 }
@@ -367,7 +376,7 @@ fn throughput(
             (pair[1] - pair[0]).as_nanos()
         );
     }
-    if args.capture.is_none() {
+    if args.capture.is_none() && !args.rgba_stream {
         println!("depth,frames,elapsed_ns,fps");
         println!(
             "{},{},{},{}",
@@ -388,6 +397,9 @@ fn replay_input(game: &mut Game, tick: u32, args: &Args) {
 
 fn main() -> Result<()> {
     let args = Args::parse();
+    if args.rgba_stream && args.queue_depth == 0 {
+        return Err("--rgba-stream requires a positive --queue-depth".into());
+    }
     if args.retire_trace && args.queue_depth == 0 {
         return Err("--retire-trace requires a positive --queue-depth".into());
     }
@@ -651,7 +663,7 @@ fn main() -> Result<()> {
             save(
                 &gpu,
                 &target,
-                dir.join(format!("{tick}.rgba")),
+                Some(dir.join(format!("{tick}.rgba"))),
                 (tick == stop).then_some(&game),
             )?;
         }

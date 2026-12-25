@@ -10,7 +10,11 @@ use std::{
     path::Path,
 };
 use xrack_ecs::{ComponentData, EntityRef, Inspection, Registry};
-use xrack_game::{campaign::GameSettings, map::WorldMap, scenes::SceneCatalog};
+use xrack_game::{
+    campaign::{GameSettings, overrides},
+    map::WorldMap,
+    scenes::SceneCatalog,
+};
 
 const LOCK: &str = "kits.lock.json";
 const MAX_LOCK: usize = 4 << 20;
@@ -90,6 +94,24 @@ fn read_lock(root: &Path) -> io::Result<Installed> {
     Ok(packages)
 }
 
+/// A project copy remains editable. Runtime bundles are assembled separately.
+pub(super) fn copy_lock(root: &Path, output: &Path) -> io::Result<()> {
+    let packages = read_lock(root)?;
+    if !packages.is_empty() {
+        order(&packages)?;
+        write_lock(output, &packages)?;
+    }
+    Ok(())
+}
+
+fn write_lock(root: &Path, packages: &Installed) -> io::Result<()> {
+    let bytes = serde_json::to_vec(packages)?;
+    if bytes.len() > MAX_LOCK {
+        return Err(invalid("Installed kit metadata too large"));
+    }
+    fs::write(root.join(LOCK), bytes)
+}
+
 fn detach(settings: &mut GameSettings, old: &GameSettings) -> io::Result<()> {
     for (k, v) in &old.resources {
         if settings.resources.remove(k).as_ref() != Some(v) {
@@ -157,20 +179,33 @@ fn link(
 }
 
 impl Mount {
-    fn apply(
-        &mut self,
-        kit: &Kit,
-        map: &mut WorldMap,
-        registry: &Registry,
-        settings: &GameSettings,
-    ) -> io::Result<()> {
+    /// Restore just this placement's inherited components. Explicit instance
+    /// edits are carried across rebindings. Other direct edits remain conflicts.
+    fn take(&self, map: &WorldMap) -> io::Result<(ComponentData, overrides::InstanceEdits)> {
         let mut data = map
             .scene
             .components(self.placement)
             .cloned()
             .unwrap_or_default();
+        let local = if self.applied.is_empty() {
+            Default::default()
+        } else {
+            overrides::strip(&mut data)?
+        };
         for (key, expected) in &self.applied {
-            if data.remove(key).as_ref() != Some(expected) {
+            let mut actual = data.remove(key);
+            // Reflect emits an explicit zero for an empty list. A project
+            // authored before instance overrides has no such field.
+            if key == xrack_game::campaign::catalog::BINDING
+                && !expected.contains_key("overrides.len")
+                && let Some(fields) = actual.as_mut()
+                && fields
+                    .get("overrides.len")
+                    .is_some_and(|count| count == "0")
+            {
+                fields.remove("overrides.len");
+            }
+            if actual.as_ref() != Some(expected) {
                 return Err(io::Error::other(format!(
                     "Locally modified {key} on {} #{}",
                     self.level, self.placement
@@ -178,6 +213,16 @@ impl Mount {
             }
         }
         data.extend(self.original.clone());
+        Ok((data, local))
+    }
+    fn apply(
+        &mut self,
+        kit: &Kit,
+        map: &mut WorldMap,
+        registry: &Registry,
+        settings: &GameSettings,
+    ) -> io::Result<()> {
+        let (mut data, local) = self.take(map)?;
         let base = data.clone();
         if let Some(prototype) = self.prototype {
             if prototype == self.placement || prototype == 0 {
@@ -212,15 +257,29 @@ impl Mount {
             .into_iter()
             .filter(|(k, _)| self.applied.contains_key(k))
             .collect();
+        if !local.is_empty() {
+            let mut edited = after.clone();
+            overrides::reapply(&mut edited, local)?;
+            map.set_components(self.placement, edited)?;
+        }
         Ok(())
     }
 }
 
+#[derive(Default)]
+struct Retired {
+    mounts: Vec<Mount>,
+    additions: GameSettings,
+}
+
+/// The same transaction handles binding, upgrade, preview and removal. All
+/// map mutations and project checks precede the single publish rename.
 fn publish(
     root: &Path,
     output: &Path,
     profile: GameProfile,
     mut packages: Installed,
+    retired: Retired,
 ) -> io::Result<()> {
     if output.try_exists()? {
         return Err(io::ErrorKind::AlreadyExists.into());
@@ -243,36 +302,47 @@ fn publish(
     } else {
         GameSettings::default()
     };
+    detach(&mut settings, &retired.additions)?;
     link(&mut packages, &mut settings, &catalog)?;
     let mut scenes = BTreeMap::new();
     let mut assigned = BTreeSet::new();
+    let mut apply = |mount: &mut Mount, kit: Option<&Kit>| -> io::Result<()> {
+        if !assigned.insert((mount.level.clone(), mount.placement)) {
+            return Err(invalid("Duplicate kit placement"));
+        }
+        let index = catalog
+            .names()
+            .iter()
+            .position(|n| n == &mount.level)
+            .ok_or_else(|| invalid("Unknown kit scene"))?;
+        let file = candidate.join(catalog.file(index)?);
+        let map = match scenes.entry(file) {
+            std::collections::btree_map::Entry::Vacant(v) => {
+                let map = WorldMap::from_scene(&fs::read(v.key())?)?;
+                v.insert(map)
+            }
+            std::collections::btree_map::Entry::Occupied(o) => o.into_mut(),
+        };
+        if let Some(kit) = kit {
+            mount.apply(kit, map, editor.inspector.registry(), &settings)
+        } else {
+            let (base, _) = mount.take(map)?;
+            map.set_components(mount.placement, base)
+        }
+    };
+    for mut mount in retired.mounts {
+        apply(&mut mount, None)?;
+    }
     for receipt in packages.values_mut() {
         for mount in &mut receipt.mounts {
-            if !assigned.insert((mount.level.clone(), mount.placement)) {
-                return Err(invalid("Duplicate kit placement"));
-            }
-            let index = catalog
-                .names()
-                .iter()
-                .position(|n| n == &mount.level)
-                .ok_or_else(|| invalid("Unknown kit scene"))?;
-            let file = candidate.join(catalog.file(index)?);
-            let map = match scenes.entry(file) {
-                std::collections::btree_map::Entry::Vacant(v) => {
-                    let map = WorldMap::from_scene(&fs::read(v.key())?)?;
-                    v.insert(map)
-                }
-                std::collections::btree_map::Entry::Occupied(o) => o.into_mut(),
-            };
-            mount.apply(&receipt.kit, map, editor.inspector.registry(), &settings)?;
+            apply(mount, Some(&receipt.kit))?;
         }
     }
-    let lock = serde_json::to_vec(&packages)?;
     let bytes = serde_json::to_vec(&settings)?;
-    if lock.len() > MAX_LOCK || bytes.len() > GameSettings::MAX_BYTES {
+    if bytes.len() > GameSettings::MAX_BYTES {
         return Err(invalid("Installed kit metadata too large"));
     }
-    fs::write(candidate.join(LOCK), lock)?;
+    write_lock(&candidate, &packages)?;
     fs::write(settings_path, bytes)?;
     for (file, map) in scenes {
         fs::write(file, map.to_scene()?)?;
@@ -315,7 +385,7 @@ pub fn install_kit(
 ) -> io::Result<()> {
     let mut packages = read_lock(root)?;
     register(&mut packages, kit, upgrade)?;
-    publish(root, output, profile, packages)
+    publish(root, output, profile, packages, Retired::default())
 }
 impl KitInstall<'_> {
     fn mount(&self, entry: &mut Receipt) -> io::Result<()> {
@@ -344,7 +414,7 @@ impl KitInstall<'_> {
             .get_mut(name)
             .ok_or_else(|| invalid("Install the kit before binding its actor"))?;
         self.mount(entry)?;
-        publish(root, output, profile, packages)
+        publish(root, output, profile, packages, Retired::default())
     }
     pub fn publish(
         &self,
@@ -378,6 +448,148 @@ impl KitInstall<'_> {
         } else {
             self.mount(entry)?;
         }
-        publish(root, output, profile, packages)
+        publish(root, output, profile, packages, Retired::default())
     }
+}
+
+/// Restore the original components of one placement, keeping the kit installed.
+pub fn unbind_kit(
+    name: &str,
+    level: &str,
+    placement: u32,
+    root: &Path,
+    output: &Path,
+    profile: GameProfile,
+) -> io::Result<()> {
+    let mut packages = read_lock(root)?;
+    let mounts = &mut packages
+        .get_mut(name)
+        .ok_or_else(|| invalid("Unknown kit"))?
+        .mounts;
+    let i = mounts
+        .iter()
+        .position(|m| m.level == level && m.placement == placement)
+        .ok_or_else(|| invalid("Unknown kit placement"))?;
+    let retired = Retired {
+        mounts: vec![mounts.remove(i)],
+        ..Default::default()
+    };
+    publish(root, output, profile, packages, retired)
+}
+
+/// Refuse dangling dependencies. The source project always stays intact.
+pub fn uninstall_kit(
+    name: &str,
+    root: &Path,
+    output: &Path,
+    profile: GameProfile,
+) -> io::Result<()> {
+    let mut packages = read_lock(root)?;
+    let removed = packages
+        .remove(name)
+        .ok_or_else(|| invalid("Unknown kit"))?;
+    order(&packages)?;
+    let retired = Retired {
+        mounts: removed.mounts,
+        additions: removed.additions,
+    };
+    publish(root, output, profile, packages, retired)
+}
+
+#[derive(Serialize)]
+pub struct UpgradePreview {
+    pub name: String,
+    pub from: u32,
+    pub to: u32,
+    pub dependents: Vec<String>,
+    pub placements: Vec<UpgradePlacement>,
+}
+
+#[derive(Serialize)]
+pub struct UpgradePlacement {
+    pub kit: String,
+    pub actor: String,
+    pub level: String,
+    pub placement: u32,
+    pub changed: Vec<String>,
+}
+
+/// Rehearse the actual relink and simulation in a private project. Return
+/// effective component differences, including transitive dependents.
+pub fn preview_kit(kit: &Kit, root: &Path, profile: GameProfile) -> io::Result<UpgradePreview> {
+    let mut packages = read_lock(root)?;
+    let from = packages
+        .get(kit.name())
+        .ok_or_else(|| invalid("Unknown kit"))?
+        .kit
+        .revision();
+    register(&mut packages, kit, true)?;
+    let mut affected = BTreeSet::from([kit.name().to_string()]);
+    for name in order(&packages)? {
+        if packages[&name]
+            .kit
+            .requires()
+            .keys()
+            .any(|n| affected.contains(n))
+        {
+            affected.insert(name);
+        }
+    }
+    let tmp = tempfile::tempdir()?;
+    let output = tmp.path().join("preview");
+    publish(root, &output, profile, packages, Retired::default())?;
+    let packages = read_lock(&output)?;
+    let catalog = SceneCatalog::decode(&fs::read(root.join("scenes.json"))?)?;
+    let mut scenes = BTreeMap::new();
+    let mut placements = Vec::new();
+    for (name, receipt) in &packages {
+        if !affected.contains(name) {
+            continue;
+        }
+        for m in &receipt.mounts {
+            let pair = match scenes.entry(m.level.clone()) {
+                std::collections::btree_map::Entry::Vacant(v) => {
+                    let index = catalog
+                        .names()
+                        .iter()
+                        .position(|n| n == &m.level)
+                        .ok_or_else(|| invalid("Missing scene"))?;
+                    let file = catalog.file(index)?;
+                    let read = |dir: &Path| WorldMap::from_scene(&fs::read(dir.join(&file))?);
+                    v.insert((read(root)?, read(&output)?))
+                }
+                std::collections::btree_map::Entry::Occupied(o) => o.into_mut(),
+            };
+            let data = |map: &WorldMap| {
+                map.scene
+                    .components(m.placement)
+                    .cloned()
+                    .unwrap_or_default()
+            };
+            let (before, after) = (data(&pair.0), data(&pair.1));
+            let changed = before
+                .keys()
+                .chain(after.keys())
+                .filter(|k| before.get(*k) != after.get(*k))
+                .cloned()
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect();
+            placements.push(UpgradePlacement {
+                kit: name.clone(),
+                actor: m.actor.clone(),
+                level: m.level.clone(),
+                placement: m.placement,
+                changed,
+            });
+        }
+    }
+    affected.remove(kit.name());
+    Ok(UpgradePreview {
+        name: kit.name().to_string(),
+        from,
+        to: kit.revision(),
+        dependents: affected.into_iter().collect(),
+        placements,
+    })
 }

@@ -271,6 +271,14 @@ impl Play {
             }
             let [pitch, yaw, roll] = angles;
             let yaw = (yaw + seconds * f64::from(look.spin)) % 360.;
+            let (yaw, offset) =
+                xrack_game_editor::motion::compose::attack_transform(session, p.id, &asset)
+                    .unwrap_or((yaw, [0.; 2]));
+            let (x, z) = if imported {
+                (x - offset[0], z - offset[1])
+            } else {
+                (x, z)
+            };
             let camp = !imported && p.kind == "camp";
             let size = if tree {
                 [1.65; 3]
@@ -361,6 +369,13 @@ impl Play {
                 blend: clip.blend,
             });
         }
+        let particles = effects
+            .iter()
+            .map(|layer| layer.max_particles as usize)
+            .sum();
+        session.visit_projectiles(effects.len(), particles, |effect, at| {
+            append_effect(&mut effects, effect, at)
+        });
         self.pieces.update(ids, pieces).map_err(io::Error::other)?;
         if !effects.is_empty() {
             ui.set_effect_time(seconds);

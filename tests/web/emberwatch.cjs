@@ -92,7 +92,8 @@ async function run() {
         await page.mouse.click(653,528);
         await page.waitForFunction(()=>!!localStorage.getItem("xrack.emberwatch.v1"));
         const data=await page.evaluate(()=>JSON.parse(localStorage.getItem("xrack.emberwatch.v1")));
-        assert.deepEqual([data[0],data[1],data[2],data[4],data[5]],[1,1,0,1,1]);
+        assert.deepEqual([data[0],data[1],data[2],data[4],data[5]],[2,1,0,1,1]);
+        assert.deepEqual(data.slice(7),[1,2,42,43]);
         await page.reload();
         await phase(0);
         await page.mouse.click(747,36);

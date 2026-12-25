@@ -391,7 +391,7 @@ fn kit_edit_changes_the_actual_boss_and_checks_links_before_play() -> Result {
         }
     }
     assert_eq!(live.get("life")?, Value::Int(48));
-    config["resources"]["warden"]["ability"] = "sigil".into();
+    config["resources"]["warden"]["abilities"][0] = "sigil".into();
     assert!(build(&config).is_err());
     Ok(())
 }
@@ -441,5 +441,260 @@ fn health_commit_precedes_damage_and_defeat_on_both_paths() -> Result {
     step(&mut native, &live, 0, 0, 1)?;
     assert_eq!(*left.borrow(), recorded);
     assert_eq!(*right.borrow(), recorded);
+    Ok(())
+}
+
+// Recompile only the catalog. Both reward variants must still enter patrol two.
+fn with_catalog(json: &serde_json::Value) -> Result<Instance> {
+    const ENTRY: &str = "examples/emberwatch/game.xr";
+    let preview = xrack_compiler::prepare_preview_with_ui_modules(
+        include_str!("game.xr"),
+        ENTRY,
+        [(
+            std::path::PathBuf::from("examples/emberwatch/kit.json"),
+            json.to_string(),
+        )]
+        .into(),
+        Some(std::path::Path::new("crates/xrack/ui")),
+    )?;
+    let live = Program::from_module_with_file_resources(&preview.module, ENTRY, None)?
+        .0
+        .create("Emberwatch")?;
+    live.set("realtime", Value::Bool(false))?;
+    Ok(live)
+}
+
+#[test]
+fn campaign_progress_is_independent_of_drops_and_balance_updates() -> Result {
+    for amount in [0, 2] {
+        let mut catalog: serde_json::Value =
+            serde_json::from_slice(&std::fs::read("examples/emberwatch/kit.json")?)?;
+        let resources = &mut catalog["resources"];
+        if amount == 0 {
+            resources["scout"].as_object_mut().unwrap().remove("loot");
+        } else {
+            resources["reward"]["count"] = amount.into();
+        }
+        let live = with_catalog(&catalog)?;
+        live.invoke("enter", &[])?;
+        for _ in 0..180 {
+            live.invoke("advance", &[Value::Int(0), Value::Int(0), Value::Int(1)])?;
+            if live.get("phase")? != Value::Int(1) {
+                break;
+            }
+        }
+        assert_eq!(live.get("phase")?, Value::Int(2));
+        assert_eq!(live.get("shards")?, Value::Int(amount));
+        assert_eq!(live.invoke("save", &[])?, Some(Value::Bool(true)));
+        let checkpoint = live.get("checkpoint")?;
+        live.invoke("enter", &[])?;
+        assert_eq!(live.get("wave")?, Value::Int(2));
+        catalog["resources"]["camp"]["fields"]["gold"] = 10.into();
+        catalog["resources"]["camp"]["fields"]["heal"] = 5.into();
+        let upgraded = with_catalog(&catalog)?;
+        for saved in [checkpoint, Value::IntList(vec![1, 1, 8, 100, 0, 0, 1])] {
+            upgraded.set("checkpoint", saved)?;
+            assert_eq!(upgraded.invoke("resume", &[])?, Some(Value::Bool(true)));
+            assert_eq!(upgraded.get("coins")?, Value::Int(8));
+            upgraded.invoke("enter", &[])?;
+            assert_eq!(upgraded.get("wave")?, Value::Int(2));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn checkpoint_migration_is_atomic_and_preserves_rewards_on_both_backends() -> Result {
+    let (mut a, b) = game()?;
+    let legacy = vec![1, 2, 8, 65, 1, 1, 2];
+    a.set_checkpoint(legacy.clone());
+    b.set("checkpoint", Value::IntList(legacy))?;
+    assert!(a.invoke_resume());
+    assert_eq!(b.invoke("resume", &[])?, Some(Value::Bool(true)));
+    assert!(a.invoke_save());
+    assert_eq!(b.invoke("save", &[])?, Some(Value::Bool(true)));
+    let saved = a.get_checkpoint();
+    assert_eq!(saved.first(), Some(&2));
+    assert_eq!(b.get("checkpoint")?, Value::IntList(saved.clone()));
+    for (field, invalid) in [
+        (0, 99),
+        (1, 3),
+        (2, -1),
+        (6, 3),
+        (7, -1),
+        (8, 999),
+        (9, 8877),
+        (10, 9988),
+    ] {
+        let mut bad = saved.clone();
+        bad[field] = invalid;
+        a.set_checkpoint(bad.clone());
+        b.set("checkpoint", Value::IntList(bad))?;
+        assert!(!a.invoke_resume());
+        assert_eq!(b.invoke("resume", &[])?, Some(Value::Bool(false)));
+        assert_eq!((a.get_life(), a.get_wave(), a.get_coins()), (65, 2, 8));
+        check(&a, &b)?;
+    }
+    a.invoke_enter();
+    b.invoke("enter", &[])?;
+    assert_eq!(a.get_wave(), 3);
+    check(&a, &b)?;
+    Ok(())
+}
+
+#[test]
+fn aot_checkpoint_rebases_historical_items_and_uses_the_new_catalog_on_next_save() -> Result {
+    let (mut native, _) = game()?;
+    native.set_checkpoint(vec![1, 2, 8, 65, 1, 1, 2]);
+    assert!(native.invoke_resume());
+    assert!(native.invoke_save());
+    let saved = native.get_checkpoint();
+    let mut catalog: serde_json::Value =
+        serde_json::from_slice(&std::fs::read("examples/emberwatch/kit.json")?)?;
+    catalog["resources"]["camp"]["fields"]["revision"] = 3.into();
+    catalog["resources"]["sunsteel"]["id"] = 142.into();
+    catalog["resources"]["sigil"]["id"] = 143.into();
+    let next = with_catalog(&catalog)?;
+    next.set("checkpoint", Value::IntList(saved.clone()))?;
+    assert_eq!(next.invoke("resume", &[])?, Some(Value::Bool(true)));
+    assert_eq!(next.get("checkpoint")?, Value::IntList(saved));
+    assert_eq!(next.invoke("save", &[])?, Some(Value::Bool(true)));
+    assert_eq!(
+        next.get("checkpoint")?,
+        Value::IntList(vec![2, 2, 8, 65, 1, 1, 2, 2, 3, 142, 143])
+    );
+    Ok(())
+}
+
+#[test]
+fn typed_warden_skill_data_reaches_native_and_interpreted_components() -> Result {
+    let (mut a, b) = game()?;
+    let saved = vec![1, 2, 8, 75, 1, 1, 2];
+    a.set_checkpoint(saved.clone());
+    b.set("checkpoint", Value::IntList(saved))?;
+    assert!(a.invoke_resume());
+    b.invoke("resume", &[])?;
+    a.invoke_enter();
+    b.invoke("enter", &[])?;
+    let native = a.get_enemy();
+    let Value::Record(enemy) = b.get("enemy")? else {
+        panic!("missing typed enemy")
+    };
+    let Some(Value::RecordList(slots)) = enemy.field("abilities") else {
+        panic!("missing skill list")
+    };
+    let Some(Value::Record(behavior)) = enemy.field("behavior") else {
+        panic!("missing behavior")
+    };
+    assert_eq!(native.abilities.len(), 2);
+    assert_eq!(slots.model().len(), 2);
+    assert_eq!(
+        behavior.field("sight"),
+        Some(&Value::Int(native.behavior.sight))
+    );
+    assert_eq!(native.behavior.sight, 18);
+    let cleave = native.abilities.row(0).unwrap();
+    assert_eq!(cleave.attack.socket, "BladeGrip");
+    assert_eq!(cleave.attack.hit_frame, 3);
+    assert_eq!(cleave.attack.motion_root, "Pelvis");
+    assert_eq!(cleave.attack.samples.len(), 13);
+    let first = slots.model().row(0).unwrap();
+    let Some(Value::Record(track)) = first.field("attack") else {
+        panic!("missing attack")
+    };
+    assert_eq!(track.field("hit-frame"), Some(&Value::Int(3)));
+    assert_eq!(
+        track.field("socket"),
+        Some(&Value::String("BladeGrip".into()))
+    );
+    let Some(Value::RecordList(keys)) = track.field("samples") else {
+        panic!("missing socket samples")
+    };
+    assert_eq!(keys.model().len(), 13);
+    let bash = native.abilities.row(1).unwrap();
+    assert_eq!(bash.damage, 6);
+    assert_eq!(bash.delivery.projectile_speed, 12);
+    assert_eq!(bash.delivery.interval_ms, 200);
+    assert!(native.behavior.navigate);
+    let row = slots.model().row(1).unwrap();
+    let Some(Value::Record(delivery)) = row.field("delivery") else {
+        panic!("missing delivery")
+    };
+    assert_eq!(delivery.field("tick-damage"), Some(&Value::Int(4)));
+    assert_eq!(row.field("damage"), Some(&Value::Int(bash.damage)));
+    let Some(Value::RecordList(effects)) = row.field("effects") else {
+        panic!("missing effects")
+    };
+    assert_eq!(effects.model().len(), 2);
+    assert_eq!(bash.effects.len(), 2);
+    assert_eq!(
+        effects.model().row(0).unwrap().field("power"),
+        Some(&Value::Int(6))
+    );
+    let mut catalog: serde_json::Value =
+        serde_json::from_slice(&std::fs::read("examples/emberwatch/kit.json")?)?;
+    for invalid in [
+        serde_json::json!([]),
+        serde_json::json!(["cleave", "cleave"]),
+        serde_json::json!(["cleave", "sigil"]),
+    ] {
+        catalog["resources"]["warden"]["abilities"] = invalid;
+        assert!(with_catalog(&catalog).is_err());
+    }
+    catalog["resources"]["warden"]["abilities"] = serde_json::json!(["cleave", "bash"]);
+    catalog["resources"]["watch"]["leash"] = 1.into();
+    assert!(with_catalog(&catalog).is_err());
+    Ok(())
+}
+
+#[test]
+fn real_blade_socket_bakes_into_a_portable_root_relative_track() -> Result {
+    use xrack_game::melee::Strike;
+    let mesh =
+        xrack_scene_import::load_mesh_file("examples/emberwatch/warden.glb", Default::default())?
+            .asset;
+    let mut track = Strike {
+        slot: 0,
+        clip: "Finish".into(),
+        socket: "BladeGrip".into(),
+        fps: 50,
+        hit_frame: 5,
+        hit_end: 9,
+        radius_cm: 15,
+        ..Default::default()
+    };
+    track.bake_socket(&mesh, Some("Pelvis"), 130)?;
+    let spec = track.definition();
+    let kit: serde_json::Value =
+        serde_json::from_slice(&std::fs::read("examples/emberwatch/kit.json")?)?;
+    let published = &kit["resources"]["cleave"]["attack"];
+    assert_eq!(serde_json::to_value(&spec.samples)?, published["samples"]);
+    assert!(spec.valid());
+    let restored = Strike::from_spec(0, &serde_json::from_str(&serde_json::to_string(&spec)?)?);
+    let mut moved = false;
+    let first = restored.sample(0.).unwrap();
+    for key in &track.samples {
+        let pose = restored.sample(f64::from(key.frame)).unwrap();
+        let t = (f64::from(key.frame) / 50.).min(mesh.animation_duration("Finish"));
+        let grip = mesh.animation_node("Finish", t, "BladeGrip");
+        assert!(grip.valid());
+        assert!((pose.grip[0] + pose.root[0] - grip.origin.x).abs() <= 0.011);
+        assert!((pose.grip[1] - grip.origin.y).abs() <= 0.006);
+        assert!((pose.grip[2] + pose.root[1] - grip.origin.z).abs() <= 0.011);
+        let length = pose
+            .tip
+            .iter()
+            .zip(pose.grip)
+            .map(|(t, g)| (t - g).powi(2))
+            .sum::<f64>()
+            .sqrt();
+        assert!((length - 1.3).abs() < 0.018);
+        moved |= pose.tip != first.tip;
+    }
+    assert!(moved);
+    track.socket = "missing-grip".into();
+    let before = track.definition();
+    assert!(track.bake_socket(&mesh, None, 130).is_err());
+    assert_eq!(track.definition(), before);
     Ok(())
 }

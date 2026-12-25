@@ -1,5 +1,6 @@
 import { GameData, EnemyResource } from "kit.json";
 import { HealthRules, DamageMode, DamageReport, GameHealthState } from "xrack/ui/health.xr";
+import { GameCampaign, GameLevel } from "xrack/ui/campaign.xr";
 import { Rules } from "Rules.xr";
 import { TouchActionButton2D, VirtualJoystick2D } from "xrack/ui/game2d.xr";
 
@@ -20,9 +21,17 @@ export component Emberwatch inherits Window {
     callback store(data: [int]) -> bool => {
         true
     }
+    // Defeating an encounter advances the campaign, regardless of the loot roll.
+    route := GameCampaign {
+        levels: [
+            GameLevel { id: "scout", title: "First patrol" },
+            GameLevel { id: "sentinel", title: "Second patrol" },
+            GameLevel { id: "warden", title: "Vault" }
+        ];
+    }
     // 0 at the forge, 1 fighting, 2 loot, 3 victory, 4 defeat.
     private property <int> rate: 30;
-    private property <EnemyResource> enemy <- root.wave == 3 ? GameData.warden :
+    out property <EnemyResource> enemy <- root.wave == 3 ? GameData.warden :
     root.wave == 2 ? GameData.sentinel : GameData.scout;
     private property <int> windup-steps <- Native.game-ticks(root.enemy.ability.windup-ms, root.rate);
     private property <int> cooldown-steps <- Native.game-ticks(root.enemy.ability.cooldown-ms, root.rate);
@@ -65,15 +74,18 @@ export component Emberwatch inherits Window {
     private property <int> dash-cooldown: 0;
     private property <int> stun: 0;
     private property <int> notice: 0;
+    private property <string> load-error <- root.notice == -2 ? "Invalid checkpoint" :
+    root.notice == -3 ? "Unsupported save version" : root.notice == -4 ? "Missing saved item" : "";
     private property <int> last-x: 0;
     private property <int> last-z: -1;
     private property <bool> active <- root.phase == 1 && !root.paused;
     private property <bool> boss <- root.wave == 3;
+    private property <bool> vault-open <- root.wave >= 2 && (root.phase == 2 || root.boss);
     private property <int> distance <- Rules.abs-int(root.hero-x - root.ex) + Rules.abs-int(root.pz - root.ez);
     private property <bool> vault <- root.wave == 3;
     private property <string> objective <- root.paused ? "Paused" :
-    root.phase == 0 ? "Keeper  /  Bring back two seals to open the vault." :
-    root.phase == 2 ? (root.shards == 2 ? "Vault unlocked. Enter when ready." : "First seal won. Forge a blade for 8 gold.") :
+    root.phase == 0 ? "Keeper  /  Clear both patrols to open the vault." :
+    root.phase == 2 ? (root.vault-open ? "Vault unlocked. Enter when ready." : Strings.format("Patrol cleared. Forge a blade for {} gold.", GameData.camp.forge)) :
     root.phase == 3 ? "The last watch is over. The valley is safe." :
     root.phase == 4 ? "You fell. Return to a checkpoint or restart." :
     root.windup > 0 ? "Incoming strike   /   Dodge now" : root.boss ? "Break the Warden's guard" : "Defeat the sentinel";
@@ -126,7 +138,14 @@ export component Emberwatch inherits Window {
         if root.phase != 0 && root.phase != 2 {
             return;
         }
-        root.wave = root.shards + 1;
+        if root.phase == 0 {
+            if !route.start() {
+                return;
+            }
+        } else if !route.advance() {
+            return;
+        }
+        root.wave = route.index + 1;
         root.clear-timers();
         root.hero-x = 0;
         root.pz = 24;
@@ -172,7 +191,12 @@ export component Emberwatch inherits Window {
         if root.phase != 2 {
             return false;
         }
-        let data = [1, root.shards, root.coins, root.life, root.sword ? 1 : 0, root.equipped ? 1 : 0, root.tonics];
+        // Format 2 separates cleared patrols from inventory and records the
+        // content revision and stable inventory IDs for migration.
+        let data = [2, route.completed-count, root.coins, root.life, root.sword ? 1 : 0, root.equipped ? 1 : 0,
+            root.tonics, root.shards, GameData.camp.revision, root.sword ? GameData.sunsteel.id : 0,
+            root.shards > 0 ? GameData.sigil.id : 0
+        ];
         if !root.store(data) {
             root.notice = -1;
             return false;
@@ -183,24 +207,61 @@ export component Emberwatch inherits Window {
     }
     public function resume() -> bool {
         let data = root.checkpoint;
-        if Model.count(data) != 7 || Model.at(data, 0, 0) != 1 {
+        let version = Model.at(data, 0, 0);
+        let legacy = version == 1;
+        if !legacy && version != 2 {
+            root.notice = -3;
             return false;
         }
-        let seals = Model.at(data, 1, 0);
+        if Model.count(data) != (legacy ? 7 : 11) {
+            root.notice = -2;
+            return false;
+        }
+        let cleared = Model.at(data, 1, 0);
         let money = Model.at(data, 2, 0);
         let hp = Model.at(data, 3, 0);
         let bought = Model.at(data, 4, 0);
         let wearing = Model.at(data, 5, 0);
         let potions = Model.at(data, 6, 0);
-        if potions < 0 || potions > seals || seals < 1 || seals > 2 || hp < 1 || hp > 100 || bought < 0 || bought > 1 || wearing < 0 || wearing > bought
-        || money < 0 || money > seals * GameData.camp.gold - bought * GameData.camp.forge || GameData.camp.heal <= 0 || (seals * GameData.camp.gold - bought * GameData.camp.forge - money) % GameData.camp.heal != 0 {
+        let seals = Model.at(data, 7, cleared);
+        let revision = Model.at(data, 8, 1);
+        let blade = Model.at(data, 9, bought == 1 ? 42 : 0);
+        let token = Model.at(data, 10, seals > 0 ? 43 : 0);
+        if revision < 1 || revision > GameData.camp.revision {
+            root.notice = -3;
+            return false;
+        }
+        // Each cleared encounter can award one unsigned 32-bit stack.
+        let max-stack = 4294967295;
+        if cleared < 1 || cleared > 2 || potions < 0 || potions > cleared || hp < 1 || hp > 100
+        || bought < 0 || bought > 1 || wearing < 0 || wearing > bought || seals < 0 || seals > cleared * max-stack
+        || money < 0 || money > max-stack {
+            root.notice = -2;
+            return false;
+        }
+        // V1 always awarded 8 gold per patrol, charged 8 for the blade
+        // and 4 for a heal. Never apply today's shop prices to old saves.
+        if legacy && (money > cleared * 8 - bought * 8 || money % 4 != 0) {
+            root.notice = -2;
+            return false;
+        }
+        if (bought == 0 && blade != 0) || (bought == 1 && blade != GameData.sunsteel.id && blade != 42)
+        || (seals == 0 && token != 0) || (seals > 0 && token != GameData.sigil.id && token != 43) {
+            root.notice = -4;
+            return false;
+        }
+        // GameCampaign validates the entire route before replacing it.
+        let progress = cleared == 1 ? ["xrack-campaign-2", "scout", "cleared", "scout"] :
+        ["xrack-campaign-2", "sentinel", "cleared", "scout", "sentinel"];
+        if !route.load-state(progress) {
+            root.notice = -2;
             return false;
         }
         root.reset();
         root.phase = 2;
         root.shards = seals;
         root.tonics = potions;
-        root.wave = seals;
+        root.wave = route.index + 1;
         root.life = hp;
         root.coins = money;
         root.sword = bought == 1;
@@ -309,6 +370,9 @@ export component Emberwatch inherits Window {
                     root.windup = 0;
                 }
                 if root.foe == 0 {
+                    if !route.complete(route.ticket) {
+                        return;
+                    }
                     root.defeated.emit("hero");
                     root.coins += GameData.camp.gold;
                     root.windup = 0;
@@ -522,7 +586,7 @@ export component Emberwatch inherits Window {
             mesh: "primitive:box";
             scale: Vector3D.new(3.4, 3.75, 0.15);
             position: Point3D.new(0, 1.85, -5.4);
-            color <- root.shards == 2 ? #abd4cf : #233047;
+            color <- root.vault-open ? #abd4cf : #233047;
         }
         for side in 2: Node3D {
             position <- Point3D.new(side * 5.5 - 2.75, 0, 0);
@@ -756,8 +820,8 @@ export component Emberwatch inherits Window {
                 y <- root.compact ? 27px : 38px;
                 color: #ecf6ff;
                 font-size <- root.compact ? 12px : 13px;
-                text <- root.compact ? Strings.format("{} HP  {}g  {}/2", root.life, root.coins, root.shards) :
-                Strings.format("HP {}   Gold {}   Seals {}/2", root.life, root.coins, root.shards);
+                text <- root.compact ? Strings.format("{} HP  {}g  Seals {}", root.life, root.coins, root.shards) :
+                Strings.format("HP {}   Gold {}   Seals {}", root.life, root.coins, root.shards);
             }
             Text {
                 visible <- !root.narrow;
@@ -817,10 +881,11 @@ export component Emberwatch inherits Window {
                 vertical-alignment: center;
                 font-size <- root.narrow ? 13px : 14px;
                 color: #ffebc3;
-                text <- root.narrow && root.phase == 0 ? "Keeper  /  Recover both seals" :
+                text <- root.load-error != "" ? root.load-error :
+                root.narrow && root.phase == 0 ? "Keeper  /  Clear both patrols" :
                 root.windup > 0 && root.active ? "Dodge the amber strike" :
                 root.phase == 1 ? Strings.format("{}   /   {} HP", root.boss ? "ASH WARDEN" : "SENTINEL", root.foe) :
-                root.narrow && root.phase == 2 ? (root.shards == 2 ? "Vault open" : "First seal won") :
+                root.narrow && root.phase == 2 ? (root.vault-open ? "Vault open" : "First patrol cleared") :
                 root.narrow && root.phase == 3 ? "The valley is safe" :
                 root.narrow && root.phase == 4 ? "Fallen  /  Load or restart" : root.objective;
             }
@@ -849,7 +914,7 @@ export component Emberwatch inherits Window {
                 font-size: 12px;
                 color: #d0dfeb;
                 text <- root.phase == 3 ? "Warden defeated" : root.phase == 4 ? "Dodge as the hammer falls" :
-                root.notice == 1 ? "Checkpoint saved" : root.notice < 0 ? "Save unavailable" :
+                root.notice == 1 ? "Checkpoint saved" : root.notice == -1 ? "Save unavailable" :
                 root.trading ? Strings.format("Pack  /  {} tonic(s)  /  {} gold", root.tonics, root.coins) :
                 root.narrow ? "Open the gate and defeat the Warden" : "Defeat the sentinels and challenge the Warden";
             }
@@ -882,7 +947,7 @@ export component Emberwatch inherits Window {
                 y <- root.narrow && root.trading ? 10px : 19px;
                 height: 44px;
                 width <- root.trading ? (root.narrow ? root.half-row : 126px) : 202px;
-                text <- root.phase == 0 ? "Take the oath" : root.trading ? (root.shards == 2 ? "Enter vault" : "Next patrol") : "Play again";
+                text <- root.phase == 0 ? "Take the oath" : root.trading ? (root.vault-open ? "Enter vault" : "Next patrol") : "Play again";
                 clicked => {
                     root.enter();
                 }

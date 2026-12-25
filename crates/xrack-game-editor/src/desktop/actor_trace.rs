@@ -180,7 +180,21 @@ pub fn trace_actor_with_extension(
             let monitor = &session.actors.monitor;
             if let Some(history) = monitor.history(id) {
                 for sample in history.iter().filter(|s| s.tick == report.last_tick) {
+                    let position = session.position(id);
+                    let entity = session.entity(id);
+                    let world = &session.runtime.app.world;
+                    let weapon=entity.and_then(|actor|{
+                        let swing=world.get::<xrack_game::melee::Swing>(actor)?;
+                        let clip=world.get::<xrack_game::melee::AttackSet>(actor)?.get(swing.slot)?;
+                        let pose=xrack_game::melee::socket(world,actor,&clip.socket)?;
+                        Some(serde_json::json!({"clip":clip.clip,"socket":clip.socket,"frame":swing.frame,"grip":pose.grip,"tip":pose.tip,"hit":swing.hit,"queued":swing.queued}))
+                    });
+                    let projectiles = entity
+                        .and_then(|e| world.get::<xrack_game::delivery::Flights>(e))
+                        .map(|f| f.shots.iter().map(|p| p.position).collect::<Vec<_>>())
+                        .unwrap_or_default();
                     let row = serde_json::json!({"schema":1,"scene":name,"actor":id,"tick":sample.tick,
+                        "position":position,"projectiles":projectiles,"weapon":weapon,
                         "event":sample.trace.entry.as_deref().unwrap_or("tick"),"arguments":sample.args,
                         "watched":sample.watches,"accesses":sample.trace.fields,"stops":sample.trace.steps,
                         "signals":sample.trace.emissions,"omitted_signals":sample.trace.omitted,"output":sample.trace.output,"hit_step":sample.hit});

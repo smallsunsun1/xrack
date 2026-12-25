@@ -301,6 +301,16 @@ impl World {
     pub fn get<T: Component>(&self, id: Entity) -> Option<&T> {
         self.column::<T>()?.get(id)
     }
+    /// Last write to this exact component instance. The world and entity
+    /// generation are checked, so a cached read cannot cross a despawn.
+    pub fn row_revision<T: Component>(&self, id: Entity) -> Option<Revision> {
+        let column = self.column::<T>()?;
+        let index = column.index(id)?;
+        Some(Revision {
+            world: self.id,
+            value: column.changed[index],
+        })
+    }
     /// Resolve a column once for many random or creation-ordered reads.
     pub fn lookup<'a, T: Component>(&'a self) -> impl Fn(Entity) -> Option<&'a T> + 'a {
         let column = self.column::<T>();

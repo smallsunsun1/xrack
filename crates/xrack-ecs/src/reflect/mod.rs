@@ -218,6 +218,7 @@ struct Entry {
     validate: Validate,
     ty: TypeId,
     present: fn(&World, Entity) -> bool,
+    revision: fn(&World, Entity) -> Option<crate::Revision>,
     receiver: calls::Make,
     properties: &'static [Property],
     read: fn(&World, Entity, &str) -> Option<String>,
@@ -318,6 +319,7 @@ impl Registry {
                 capture: |world, id| Some(Inspection::collect(world.get::<T>(id)?).stored),
                 ty: TypeId::of::<T>(),
                 present: World::has::<T>,
+                revision: World::row_revision::<T>,
                 receiver: calls::receiver::<T>,
                 // Validate once without constructing inspector rows. A custom
                 // decoder owns the whole record, so never replay its setters
@@ -532,6 +534,9 @@ impl Registry {
     }
     pub fn properties(&self, component: &str) -> Option<&'static [Property]> {
         Some(self.0.get(component)?.properties)
+    }
+    pub fn row_revision(&self, w: &World, id: Entity, component: &str) -> Option<crate::Revision> {
+        (self.0.get(component)?.revision)(w, id)
     }
     pub fn read(&self, w: &World, id: Entity, component: &str, field: &str) -> Option<String> {
         (self.0.get(component)?.read)(w, id, field)

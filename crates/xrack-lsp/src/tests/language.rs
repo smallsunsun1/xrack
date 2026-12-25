@@ -986,7 +986,8 @@ fn kit_json_offers_typed_resources_including_unsaved_changes() {
     std::fs::write(root.join("kit.json"), r#"{"resources":{}}"#).unwrap();
     let raw = r#"{"resources":{
   "strike":{"kind":"ability","damage":12,"cooldown":"500ms"},
-  "warden":{"kind":"enemy","health":96,"ability":"strike"}
+  "warden":{"kind":"enemy","health":96,"abilities":["strike"],"behavior":"watch"},
+  "watch":{"kind":"behavior","team":1,"speed":3,"sight":10,"leash":20}
 }}"#;
     let ws = completion::Workspace::new(&uri, [(kit.as_str(), raw)].into_iter()).unwrap();
     let code = r#"import { GameData } from "kit.json";
@@ -1003,6 +1004,28 @@ export component Test inherits Window { out property <int> hp <- GameData.|; }"#
     );
     assert_eq!(decl["uri"], kit);
     assert_eq!(decl["range"]["start"]["line"], 2);
+    let member = code.replace("GameData.|", "GameData.warden.|");
+    let (before, after) = member.split_once('|').unwrap();
+    let (line, column) = analysis::Source::new(&member).coordinates(before.len());
+    let items = completion::complete(&format!("{before}{after}"), line, column, Some(&ws));
+    for name in ["abilities", "behavior", "ability"] {
+        assert!(items.iter().any(|i| i["label"] == name), "{items:?}");
+    }
+    let member = code.replace("GameData.|", "GameData.warden.ability.attack.|");
+    let (before, after) = member.split_once('|').unwrap();
+    let (line, column) = analysis::Source::new(&member).coordinates(before.len());
+    let fields = completion::complete(&format!("{before}{after}"), line, column, Some(&ws));
+    for name in ["combo-next", "hit-frame", "socket", "samples"] {
+        assert!(fields.iter().any(|i| i["label"] == name), "{fields:?}");
+    }
+    let member = code.replace("GameData.|", "GameData.warden.ability.delivery.|");
+    let (before, after) = member.split_once('|').unwrap();
+    let (line, column) = analysis::Source::new(&member).coordinates(before.len());
+    let fields = completion::complete(&format!("{before}{after}"), line, column, Some(&ws));
+    assert!(
+        fields.iter().any(|i| i["label"] == "projectile-speed"),
+        "{fields:?}"
+    );
     assert!(
         complete_at("component Test inherits Window { property <int> cd: Native.game-ti|; }")
             .iter()

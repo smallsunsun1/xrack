@@ -324,6 +324,32 @@ pub fn validate(requests: &[Access], rows: &[Field]) -> io::Result<()> {
     Ok(())
 }
 
+/// Cache decoded inputs only. Receivers, writes, subscriptions and all
+/// callbacks remain local to the current evaluation.
+#[derive(Default)]
+pub(crate) struct ReadCache {
+    rows: std::collections::BTreeMap<Entity, Vec<CachedRead>>,
+    last: xrack_ecs::Revision,
+    #[cfg(test)]
+    pub(crate) decodes: usize,
+}
+struct CachedRead {
+    access: Access,
+    link: Option<(xrack_ecs::Revision, u32)>,
+    target: Entity,
+    revision: xrack_ecs::Revision,
+    value: Value,
+}
+impl ReadCache {
+    pub(crate) fn reconcile(&mut self, world: &World) {
+        if world.structure_changed(self.last) {
+            self.rows
+                .retain(|id, _| world.has::<super::ActorSource>(*id));
+        }
+        self.last = world.revision();
+    }
+}
+
 #[derive(Default)]
 pub struct Frame {
     values: Vec<(Access, Value)>,
@@ -388,43 +414,92 @@ impl Frame {
             true,
         )
     }
-    pub fn live(
+    pub(crate) fn live(
         requests: &[Access],
         reg: &Registry,
         world: &World,
         entity: Entity,
         layer: &xrack_game::map::ObjectLayer,
+        cache: &mut ReadCache,
     ) -> io::Result<Self> {
-        Self::prepare(
-            requests,
-            |req| {
-                let target = if let Some((owner, path)) = &req.via {
+        if requests.is_empty() {
+            return Ok(Self::default());
+        }
+        let rows = cache.rows.entry(entity).or_default();
+        let mut frame = Self::default();
+        for req in requests.iter().filter(|q| !q.write) {
+            let i = frame.values.len();
+            let cached = rows.get(i).filter(|c| &c.access == req);
+            let link = if let Some((owner, path)) = &req.via {
+                let revision = reg
+                    .row_revision(world, entity, owner)
+                    .ok_or_else(|| invalid("Missing linked owner"))?;
+                let key = if let Some((_, key)) = cached
+                    .and_then(|c| c.link)
+                    .filter(|(rev, _)| *rev == revision)
+                {
+                    key
+                } else {
                     let reference = reg
                         .inspect_live(world, entity, owner)
                         .map_err(io::Error::other)?;
-                    let key = super::ports::reference(&reference, owner, path)?;
-                    let target = layer
-                        .entity(key)
-                        .filter(|e| world.contains(*e))
-                        .ok_or_else(|| io::Error::other(format!("Target #{key} Detached")))?;
-                    let fields = reg
-                        .inspect_live(world, target, &req.owner)
-                        .map_err(io::Error::other)?;
-                    if !fields
-                        .iter()
-                        .any(|(p, meta, _)| p == req.path && Kind::of(meta) == Some(req.kind))
-                    {
-                        return Err(invalid("Linked field type changed"));
-                    }
-                    target
-                } else {
-                    entity
+                    super::ports::reference(&reference, owner, path)?
                 };
+                Some((revision, key))
+            } else {
+                None
+            };
+            let target = match link {
+                Some((_, key)) => layer
+                    .entity(key)
+                    .filter(|e| world.contains(*e))
+                    .ok_or_else(|| io::Error::other(format!("Target #{key} Detached")))?,
+                None => entity,
+            };
+            let missing = || io::Error::other(format!("Load {} Failed", req.full_name()));
+            let revision = reg
+                .row_revision(world, target, &req.owner)
+                .ok_or_else(missing)?;
+            if let Some(c) =
+                cached.filter(|c| c.target == target && c.revision == revision && c.link == link)
+            {
+                frame.values.push((req.clone(), c.value.clone()));
+                continue;
+            }
+            let text = if link.is_some() {
+                let fields = reg
+                    .inspect_live(world, target, &req.owner)
+                    .map_err(io::Error::other)?;
+                let (_, _, text) = fields
+                    .iter()
+                    .find(|(path, meta, _)| *path == req.path && Kind::of(meta) == Some(req.kind))
+                    .ok_or_else(|| invalid("Linked field type changed"))?;
+                text.to_owned()
+            } else {
                 reg.read(world, target, &req.owner, &req.path)
-                    .ok_or_else(|| io::Error::other(format!("Load {} Failed", req.full_name())))
-            },
-            false,
-        )
+                    .ok_or_else(missing)?
+            };
+            let value = req.kind.decode(&text)?;
+            #[cfg(test)]
+            {
+                cache.decodes += 1;
+            }
+            let entry = CachedRead {
+                access: req.clone(),
+                link,
+                target,
+                revision,
+                value: value.clone(),
+            };
+            if i < rows.len() {
+                rows[i] = entry
+            } else {
+                rows.push(entry)
+            }
+            frame.values.push((req.clone(), value));
+        }
+        rows.truncate(frame.values.len());
+        Ok(frame)
     }
     pub fn record(&mut self) {
         self.recording = true;
@@ -646,4 +721,78 @@ pub fn catalog_for(
         rows.extend(linked(reg, map, id, live, Some(requests))?);
     }
     Ok(rows)
+}
+
+#[test]
+fn field_snapshot_reuses_only_the_exact_row_and_follows_link_changes() -> io::Result<()> {
+    use xrack_game::{
+        combat::{Attributes, Skill},
+        map::ObjectLayer,
+    };
+    let mut registry = Registry::default();
+    registry
+        .register::<Attributes>("Attributes")
+        .map_err(io::Error::other)?;
+    registry
+        .register::<Skill>("Skill")
+        .map_err(io::Error::other)?;
+    let mut map = WorldMap::new([20, 20], [100, 100])?;
+    let a = map.place("caster", [100, 100])?;
+    let b = map.place("first", [200, 100])?;
+    let c = map.place("second", [300, 100])?;
+    let mut layer = ObjectLayer::default();
+    let mut world = World::new();
+    layer.sync(&mut world, &map)?;
+    let caster = layer.entity(a).unwrap();
+    let other = layer.entity(b).unwrap();
+    let third = layer.entity(c).unwrap();
+    for (id, health) in [(caster, 100), (other, 40), (third, 50)] {
+        world
+            .insert(
+                id,
+                Attributes {
+                    health,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+    }
+    world
+        .insert(
+            caster,
+            Skill {
+                target: xrack_ecs::EntityRef::new(b),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let direct = Access {
+        via: None,
+        owner: "Attributes".into(),
+        path: "health".into(),
+        kind: Kind::Int,
+        write: false,
+    };
+    let requests = [
+        direct.clone(),
+        Access {
+            via: Some(("Skill".into(), "target".into())),
+            ..direct
+        },
+    ];
+    let mut cache = ReadCache::default();
+    let mut sample = |world: &World| -> io::Result<_> {
+        let f = Frame::live(&requests, &registry, world, caster, &layer, &mut cache)?;
+        Ok((f.values[0].1.clone(), f.values[1].1.clone(), cache.decodes))
+    };
+    assert_eq!(sample(&world)?, (Value::Int(100), Value::Int(40), 2));
+    world.get_mut::<Attributes>(third).unwrap().health = 55;
+    assert_eq!(sample(&world)?, (Value::Int(100), Value::Int(40), 2));
+    world.get_mut::<Attributes>(other).unwrap().health = 41;
+    assert_eq!(sample(&world)?, (Value::Int(100), Value::Int(41), 3));
+    world.get_mut::<Skill>(caster).unwrap().target = xrack_ecs::EntityRef::new(c);
+    assert_eq!(sample(&world)?, (Value::Int(100), Value::Int(55), 4));
+    world.despawn(third);
+    assert!(sample(&world).is_err());
+    Ok(())
 }

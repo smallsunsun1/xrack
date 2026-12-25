@@ -1462,3 +1462,338 @@ fn wave_batch_is_atomic_and_matches_scalar_sessions() -> Result<(), Box<dyn std:
     }
     Ok(())
 }
+
+#[test]
+fn kit_skills_replay_and_restore_a_pending_cast_with_the_same_target()
+-> Result<(), Box<dyn std::error::Error>> {
+    use xrack_ecs::Inspection;
+    use xrack_game::{
+        abilities,
+        activity::InputActions,
+        brain::PendingCast,
+        campaign::{GameSettings, catalog},
+    };
+    let mut profile = GameProfile::new()?;
+    let settings = GameSettings {
+        resources: serde_json::from_str(
+            r#"{
+        "kit::ward":{"kind":"effect","operation":"shield","power":6,"duration":"800ms"},
+        "kit::boost":{"kind":"effect","operation":"empower","power":3,"duration":"600ms"},
+        "kit::slash":{"kind":"ability","damage":12,"cooldown":"1s","range":2},
+        "kit::bash":{"kind":"ability","damage":5,"cooldown":"400ms","windup":"60ms","range":10,"cost":4,"effects":["kit::ward","kit::boost"]},
+        "kit::ai":{"kind":"behavior","team":1,"sight":12,"leash":16,"speed":4},
+        "kit::guard":{"kind":"enemy","health":96,"abilities":["kit::slash","kit::bash"],"behavior":"kit::ai"}
+    }"#,
+        )?,
+        ..Default::default()
+    };
+    let mut map = WorldMap::new([36, 24], [100, 100])?;
+    let guard = map.place("guard", [1200, 500])?;
+    let hero = map.place("hero", [1300, 500])?;
+    let mut data = xrack_ecs::ComponentData::new();
+    catalog::materialize_enemy(
+        &settings.resources,
+        "kit::guard",
+        TICKS_PER_SECOND,
+        &mut data,
+    )?;
+    map.set_components(guard, data)?;
+    map.set_components(
+        hero,
+        [
+            (
+                "Attributes".into(),
+                Inspection::collect(&Attributes::default()).stored,
+            ),
+            (
+                "InputActions".into(),
+                Inspection::collect(&InputActions::default()).stored,
+            ),
+        ]
+        .into(),
+    )?;
+    profile.configure_settings(&Default::default(), settings)?;
+    let mut game = profile.start(&map, Default::default())?;
+    game.record_actions("arena")?;
+    assert!(game.cast_slot(guard, 2, hero).is_err());
+    game.cast_slot(guard, 1, hero)?;
+    assert!(game.cast_slot(guard, 0, hero).is_err());
+    game.step()?;
+    let id = game.entity(guard).unwrap();
+    assert_eq!(
+        game.runtime.app.world.get::<PendingCast>(id).unwrap().slot,
+        1
+    );
+    let mut copy = game.fork(&map)?;
+    for _ in 0..3 {
+        game.step()?;
+        copy.step()?;
+    }
+    let tape = game.finish_recording()?;
+    let mut replay = profile.start(&map, Default::default())?;
+    replay.replay_actions("arena", tape)?;
+    for _ in 0..4 {
+        replay.step()?;
+    }
+    let restored = game.fork(&map)?;
+    for session in [&game, &copy, &replay, &restored] {
+        let world = &session.runtime.app.world;
+        let actor = session.entity(guard).unwrap();
+        let victim = session.entity(hero).unwrap();
+        let stats = world.get::<Vitals>(actor).unwrap();
+        assert_eq!(
+            (stats.mana, stats.shield.amount, stats.power.amount),
+            (96, 6, 3)
+        );
+        assert_eq!(abilities::remaining(world, actor, 1), Ok(20));
+        assert_eq!(world.get::<Vitals>(victim).unwrap().health, 97);
+    }
+    Ok(())
+}
+
+#[test]
+fn actor_command_selects_a_secondary_skill_and_receives_one_release_event()
+-> Result<(), Box<dyn std::error::Error>> {
+    use xrack_ecs::Inspection;
+    use xrack_game::campaign::catalog;
+    let mut map = WorldMap::new([36, 24], [100, 100])?;
+    let caster = map.place("caster", [500, 500])?;
+    let target = map.place("target", [600, 500])?;
+    assert_eq!(target, 2);
+    let resources: catalog::Catalog = serde_json::from_str(
+        r#"{
+        "hit":{"kind":"ability","damage":9,"cooldown":"1s"},
+        "zap":{"kind":"ability","damage":22,"cooldown":"2s","cost":10},
+        "mage":{"kind":"enemy","health":120,"abilities":["hit","zap"]}
+    }"#,
+    )?;
+    let mut data = xrack_ecs::ComponentData::new();
+    catalog::materialize_enemy(&resources, "mage", TICKS_PER_SECOND, &mut data)?;
+    let script = logic::ActorSource {
+        source: r#"
+        export struct EntityRef { id: int }
+        export component ActorLogic inherits Object {
+            callback cast-slot(slot: int, target: EntityRef);
+            signal ability-cast(slot:int);
+            callback turn-by(degrees:int) -> int;
+            on root.ability-cast(slot) => { let yaw = root.turn-by(slot + 1); }
+            public function tick(frame:int,hp:int) {
+                if frame == 1 {root.cast-slot(1,EntityRef {id:2});}
+            }
+        }
+        "#
+        .into(),
+        ..Default::default()
+    };
+    data.insert(logic::NAME.into(), Inspection::collect(&script).stored);
+    data.insert(
+        "Appearance".into(),
+        Inspection::collect(&Appearance::default()).stored,
+    );
+    map.set_components(caster, data)?;
+    map.set_components(
+        target,
+        [(
+            "Attributes".into(),
+            Inspection::collect(&Attributes::default()).stored,
+        )]
+        .into(),
+    )?;
+    let mut game = GameProfile::new()?.start(&map, Default::default())?;
+    for _ in 0..6 {
+        game.step()?;
+    }
+    let world = &game.runtime.app.world;
+    let caster = game.entity(caster).unwrap();
+    assert_eq!(
+        world
+            .get::<Vitals>(game.entity(target).unwrap())
+            .unwrap()
+            .health,
+        80
+    );
+    assert_eq!(world.get::<Vitals>(caster).unwrap().mana, 90);
+    assert_eq!(world.get::<Appearance>(caster).unwrap().yaw, 2);
+    Ok(())
+}
+
+#[test]
+fn launched_skill_and_active_burn_survive_checkpoint_without_duplicate_hits()
+-> Result<(), Box<dyn std::error::Error>> {
+    use xrack_ecs::Inspection;
+    use xrack_game::campaign::catalog;
+    let config: catalog::Catalog = serde_json::from_str(
+        r#"{
+        "orb":{"kind":"ability","damage":10,"range":15,"cost":8,"cooldown":"2s","delivery":{"projectile_speed":5,"radius":2,"tick_damage":5,"interval":"100ms","duration":"500ms"}},
+        "mage":{"kind":"enemy","health":80,"ability":"orb"}
+    }"#,
+    )?;
+    let mut map = WorldMap::new([36, 24], [100, 100])?;
+    let source = map.place("mage", [800, 500])?;
+    let target = map.place("target", [1200, 500])?;
+    let mut data = xrack_ecs::ComponentData::new();
+    catalog::materialize_enemy(&config, "mage", TICKS_PER_SECOND, &mut data)?;
+    data.insert(
+        "AbilityControl".into(),
+        Inspection::collect(&AbilityControl::default()).stored,
+    );
+    map.set_components(source, data)?;
+    map.set_components(
+        target,
+        [(
+            "Attributes".into(),
+            Inspection::collect(&Attributes::default()).stored,
+        )]
+        .into(),
+    )?;
+    let profile = GameProfile::new()?;
+    let mut game = profile.start(&map, Default::default())?;
+    game.cast_slot(source, 0, target)?;
+    for _ in 0..10 {
+        game.step()?;
+    }
+    let mut flying = game.fork(&map)?;
+    for session in [&game, &flying] {
+        let mut visuals = Vec::new();
+        session.visit_projectiles(0, 0, |effect, point| {
+            assert_eq!(effect.layers.len(), 1);
+            visuals.push(point);
+        });
+        assert_eq!(visuals.len(), 1);
+        session.visit_projectiles(0, 8192, |_, _| panic!("particle budget exhausted"));
+    }
+    let health = |s: &Session| {
+        s.runtime
+            .app
+            .world
+            .get::<Vitals>(s.entity(target).unwrap())
+            .unwrap()
+            .health
+    };
+    assert_eq!(health(&flying), 100);
+    for _ in 0..38 {
+        game.step()?;
+        flying.step()?;
+        assert_eq!(health(&game), health(&flying));
+    }
+    assert_eq!(health(&game), 89);
+    game.visit_projectiles(0, 0, |_, _| panic!("projectile outlived impact"));
+    let mut burning = game.fork(&map)?;
+    for _ in 0..30 {
+        game.step()?;
+        burning.step()?;
+        flying.step()?;
+        assert_eq!(health(&game), health(&burning));
+        assert_eq!(health(&game), health(&flying));
+    }
+    assert_eq!(health(&game), 77);
+    Ok(())
+}
+
+#[test]
+fn animated_attack_saved_before_and_after_hit_replays_once()
+-> Result<(), Box<dyn std::error::Error>> {
+    use xrack_ecs::Inspection;
+    use xrack_game::{activity::InputActions, campaign::catalog, melee};
+    let resources: catalog::Catalog = serde_json::from_str(
+        r#"{
+        "cut":{"kind":"ability","damage":13,"cost":5,"range":3,"cooldown":"1s",
+            "attack":{"clip":"Cut","socket":"BladeGrip","fps":50,"hit_frame":3,"hit_end":5,"radius_cm":8,"stagger":"120ms",
+                "combo":{"open":3,"close":5,"next":"back"},
+                "samples":[{"frame":0,"grip":[0,100,0],"tip":[0,100,-160]},
+                {"frame":3,"grip":[0,100,-10],"tip":[0,100,-180],"root":[0,-24]},
+                {"frame":7,"grip":[0,100,0],"tip":[0,100,-180],"root":[0,-40]}]}},
+        "back":{"kind":"ability","damage":11,"cooldown":"500ms","range":3},
+        "fighter":{"kind":"enemy","health":100,"abilities":["cut","back"]}
+    }"#,
+    )?;
+    catalog::validate(&resources)?;
+    let mut map = WorldMap::new([36, 24], [100, 100])?;
+    let a = map.place("spawn", [1000, 500])?;
+    let b = map.place("target", [1200, 500])?;
+    let mut data = xrack_ecs::ComponentData::new();
+    catalog::materialize_enemy(&resources, "fighter", TICKS_PER_SECOND, &mut data)?;
+    data.insert(
+        "InputActions".into(),
+        Inspection::collect(&InputActions::default()).stored,
+    );
+    data.insert(
+        "Animator".into(),
+        Inspection::collect(&Animator::default()).stored,
+    );
+    map.set_components(a, data)?;
+    map.set_components(
+        b,
+        [(
+            "Attributes".into(),
+            Inspection::collect(&Attributes::default()).stored,
+        )]
+        .into(),
+    )?;
+    let profile = GameProfile::new()?;
+    let mut game = profile.start(&map, Default::default())?;
+    let hp = |s: &Session| {
+        s.runtime
+            .app
+            .world
+            .get::<Vitals>(s.entity(b).unwrap())
+            .unwrap()
+            .health
+    };
+    let hand = |s: &Session| melee::socket(&s.runtime.app.world, s.entity(a).unwrap(), "BladeGrip");
+    game.record_actions("duel")?;
+    game.cast_slot(a, 0, b)?;
+    game.step()?;
+    game.step()?;
+    assert!(game.cast_slot(a, 1, b).is_err());
+    let mut before = game.fork(&map)?;
+    assert_eq!(hand(&game), hand(&before));
+    assert!(hand(&before).is_some());
+    for s in [&mut game, &mut before] {
+        s.step()?;
+        assert_eq!(hp(s), 100);
+        s.step()?;
+        assert_eq!(hp(s), 89);
+        assert!(melee::staggered(&s.runtime.app.world, s.entity(b).unwrap()));
+        assert_eq!(
+            s.runtime.app.world.current_events::<melee::Contact>()[0].frame,
+            3
+        );
+        s.cast_slot(a, 1, b)?;
+        s.step()?;
+    }
+    let mut after = game.fork(&map)?;
+    let mut edited = map.clone();
+    edited.place("unrelated", [300, 300])?;
+    let mut migrated = game.migrate(&map, &edited, Default::default(), Default::default())?;
+    for s in [&mut game, &mut before, &mut after, &mut migrated] {
+        let entity = s.entity(a).unwrap();
+        assert_eq!(
+            s.runtime.app.world.get::<Swing>(entity).unwrap().queued,
+            Some(1)
+        );
+        for _ in 0..8 {
+            s.step()?;
+        }
+        assert_eq!(hp(s), 80);
+        assert!(!s.runtime.app.world.has::<Swing>(entity));
+        assert!(!melee::staggered(
+            &s.runtime.app.world,
+            s.entity(b).unwrap()
+        ));
+        let start = map.map_position(&map.objects[0], 0.);
+        assert!((s.position(a).unwrap()[0] - start[0] - 0.40).abs() < 1e-6);
+    }
+    let tape = game.finish_recording()?;
+    let mut replay = profile.start(&map, Default::default())?;
+    replay.replay_actions("duel", tape)?;
+    for _ in 0..13 {
+        replay.step()?;
+    }
+    assert_eq!(hp(&replay), 80);
+    assert_eq!(
+        replay.checkpoint(&map)?.state_digest()?,
+        game.checkpoint(&map)?.state_digest()?
+    );
+    Ok(())
+}

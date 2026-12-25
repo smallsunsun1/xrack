@@ -118,7 +118,14 @@ impl MeshPass<'_> {
                 bindings.clone(),
                 opaque_output,
                 orthographic_indices::View::new(self.raster_camera, draws.point_extent)
-                    .filter(|_| !shaded),
+                    // Only the camera color pass uses these indices. Shadow
+                    // casters must keep the full mesh seen from the light.
+                    .filter(|_| {
+                        !shaded
+                            || (draws.region == CaptureRegion::Full
+                                && draws.triangles.is_none()
+                                && draws.geometry.deformations.iter().all(Option::is_none))
+                    }),
             )
         });
         let transparent =

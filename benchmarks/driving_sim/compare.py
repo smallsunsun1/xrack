@@ -39,7 +39,7 @@ def run(*args: str | Path) -> None:
     subprocess.run(args, cwd=ROOT, check=True)
 
 
-def import_scene(qt: Path, output: Path) -> Path:
+def import_scene(qt: Path, output: Path, *, vehicle: Path | None = None) -> Path:
     scene = output / "qml"
     scene.mkdir(exist_ok=True)
     assets = scene / "assets"
@@ -51,7 +51,9 @@ def import_scene(qt: Path, output: Path) -> Path:
             qt / "bin" / "balsam",
             "-o",
             asset,
-            EXAMPLE / "assets" / f"{kind.lower()}.glb",
+            vehicle
+            if kind == "Vehicle" and vehicle is not None
+            else EXAMPLE / "assets" / f"{kind.lower()}.glb",
         )
     activate_asset_parameters(assets)
     shutil.copyfile(BENCHMARK / "Scenario.qml", scene / "Scenario.qml")
@@ -327,6 +329,12 @@ def summarize(
                 f"Snapshot pixels changed between runs on {first['adapter']}"
             )
         variation["snapshot_variation"] = check_cockpit_snapshots(qt_cockpit_dirs)
+    return {**summarize_timings(runs), **variation}
+
+
+def summarize_timings(runs: list[dict[str, Any]]) -> dict[str, object]:
+    """Aggregate only after the workload has checked its reference images."""
+    first = runs[0]
     p50, p95, full_p50, full_p95 = map(
         statistics.median, zip(*map(steady_times, runs), strict=True)
     )
@@ -356,7 +364,6 @@ def summarize(
         "repeats": len(runs),
         "frames_per_run": len(first["render_ms"]),
         "rgba": first["rgba"],
-        **variation,
         "render_p50_ms": p50,
         "render_p95_ms": p95,
         "prepare_and_render_p50_ms": full_p50,

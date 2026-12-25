@@ -8,7 +8,11 @@ use std::{
     io::{self, Read},
     path::Path,
 };
-use xrack_ecs::{FieldEdit, FieldKind};
+use xrack_ecs::{FieldEdit, FieldKind, Reflect};
+use xrack_game::campaign::{
+    catalog::{BINDING, EnemyResource},
+    overrides,
+};
 pub(super) const MAX_ROWS: usize = 65536;
 const LIMIT: usize = 16 * 1024 * 1024;
 
@@ -21,6 +25,11 @@ struct Row {
     field: String,
     original: String,
     value: String,
+    /// Present only for a pinned field. Compare this too when detecting stale edits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    inherited: Option<String>,
+    #[serde(default)]
+    inherit: bool,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -41,11 +50,21 @@ impl Editor {
     pub(super) fn apply_values<'a>(
         &mut self,
         component: &str,
-        values: impl IntoIterator<Item = (u32, &'a str, &'a str)>,
+        values: impl IntoIterator<Item = (u32, &'a str, Option<&'a str>)>,
     ) -> io::Result<bool> {
         let inspector = &self.inspector;
         self.doc.transaction("Apply balance sheet", |map| {
             for (actor, field, value) in values {
+                let Some(value) = value else {
+                    let mut data = map
+                        .scene
+                        .components(actor)
+                        .cloned()
+                        .ok_or_else(|| invalid("Missing binding"))?;
+                    overrides::reset(&mut data, component, field)?;
+                    map.set_components(actor, data)?;
+                    continue;
+                };
                 inspector
                     .update(map, actor, component, Some(FieldEdit::Set(field, value)))
                     .map_err(|e| {
@@ -70,6 +89,13 @@ impl Editor {
                 else {
                     continue;
                 };
+                let binding = map
+                    .scene
+                    .components(actor.id)
+                    .and_then(|c| c.get(BINDING))
+                    .map(EnemyResource::from_fields)
+                    .transpose()
+                    .map_err(io::Error::other)?;
                 let record = self
                     .inspector
                     .registry()
@@ -87,6 +113,11 @@ impl Editor {
                         actor: actor.id,
                         kind: actor.kind.clone(),
                         field: field.into(),
+                        inherited: binding
+                            .as_ref()
+                            .and_then(|b| overrides::inherited(b, component, field))
+                            .map(String::from),
+                        inherit: false,
                         original: value.into(),
                         value: value.into(),
                     });
@@ -143,16 +174,21 @@ pub fn apply_balance_sheet(
     let mut changes = BTreeMap::<usize, Vec<&Row>>::new();
     for row in &patch.rows {
         let key = (&row.level, row.actor, &row.field);
-        let before = lookup
-            .get(&key)
-            .filter(|b| b.kind == row.kind && b.original == row.original);
+        let before = lookup.get(&key).filter(|b| {
+            b.kind == row.kind && b.original == row.original && b.inherited == row.inherited
+        });
         if before.is_none() || !seen.insert(key) {
             return Err(io::Error::other(format!(
                 "Missing, stale or duplicate field {} #{} {}",
                 row.level, row.actor, row.field
             )));
         }
-        if row.value == row.original {
+        if row.inherit && (row.inherited.is_none() || row.value != row.original) {
+            return Err(invalid(
+                "Restore only an overridden field, without changing its value",
+            ));
+        }
+        if !row.inherit && row.value == row.original {
             continue;
         }
         let i = editor
@@ -169,8 +205,13 @@ pub fn apply_balance_sheet(
         editor.switch_level(index)?;
         editor.apply_values(
             &patch.component,
-            rows.into_iter()
-                .map(|r| (r.actor, r.field.as_str(), r.value.as_str())),
+            rows.into_iter().map(|r| {
+                (
+                    r.actor,
+                    r.field.as_str(),
+                    (!r.inherit).then_some(r.value.as_str()),
+                )
+            }),
         )?;
     }
     if let Some(dest) = export {

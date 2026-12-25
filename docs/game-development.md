@@ -198,6 +198,22 @@ A map stores arbitrary-depth parent edges independently of prefab membership. Us
 
 [`GameSession`](../crates/xrack-game/src/session.rs) lets a headless `GameApp`, native `GameRuntime` and Studio play session use the same absolute tick and pause contract. `drive_to(target, limit)` checks the catch-up window before starting and stops at a pause or breakpoint. `step_checked()` explicitly advances one step and verifies the clock. A host should take its own checkpoint at the same boundary as the scene and restore both before continuing.
 
+## Measure the fixed-step guard workload
+
+Run the optimized CPU workload on an idle host.
+
+```sh
+bazel run --config=fast-ui //crates/xrack-game:bench -- --guards
+```
+
+Each ten guards share a stationary target. Groups are 50 world units apart. The guard brains acquire a hostile, approach and select between two attacks with independent cooldowns. The harness warms up for 30 fixed steps, times 180 more at a 20 ms simulation step and prints the cast count, P50, P95 and P99 in microseconds and the number of steps above budget. A minimum cast count guards against accidentally measuring an idle scene. Repeat the binary several times without concurrent compilation.
+
+This workload measures the headless ECS and direct steering. It excludes obstacle planning, projectiles, script execution, rendering, presentation and audio. For the smaller scenario with a navigation mesh and projectile attacks, follow the [two-guard Studio walkthrough](game-kits.md#give-an-enemy-skills-and-a-territory).
+
+## Animation-driven melee
+
+Use the built-in [GameAttack](../crates/xrack/ui/attack.xr) for window-owned 2D or 3D scenes such as [Motion Strike](../examples/relay-outpost/motion-strike.xr). Studio and Rust ECS hosts can attach an [attack track](game-kits.md#connect-a-melee-attack-to-an-animation) to a skill. The track shares the character controller and combat services with the rest of the world. Use `CombatPlugin` before `BrainPlugin`, then add `AnimatorPlugin` for pose playback. The default Studio profile installs all three.
+
 ## Gameplay and rules
 
 ### Equipment, rewards and presentation cues

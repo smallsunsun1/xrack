@@ -175,6 +175,9 @@ impl Editor {
                 crate::desktop::logic::files::export(output, map)?;
             }
             if !stream {
+                if let Some(root) = &self.levels.directory {
+                    super::kits::copy_lock(root, output)?;
+                }
                 self.index_sources(output)?;
             }
             self.levels.blueprints.export(output)?;

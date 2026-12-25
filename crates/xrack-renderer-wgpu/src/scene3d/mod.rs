@@ -4339,7 +4339,11 @@ impl MeshColorDraws<'_> {
                     output.reverse_winding ^ reflected,
                 )?;
                 meshes.transfers.index_bytes += uploaded;
-                let projection = if !reflected && model_basis {
+                // A fully visible GPU batch can now take the direct path.
+                // Keep its original shader math; only its index list changes.
+                let projection = if self.set.supports_gpu_frustum() {
+                    output.compact_projection
+                } else if !reflected && model_basis {
                     CompactProjection::OrthographicModelBasis
                 } else {
                     CompactProjection::Orthographic

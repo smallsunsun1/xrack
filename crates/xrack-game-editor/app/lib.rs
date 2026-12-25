@@ -35,6 +35,35 @@ enum Task {
         #[arg(long)]
         output: PathBuf,
     },
+    /// Validate an upgrade and report affected scenes without publishing.
+    PreviewKit {
+        #[arg(long)]
+        project: PathBuf,
+        #[arg(long)]
+        kit: PathBuf,
+    },
+    /// Restore one placement while leaving the package installed.
+    UnbindKit {
+        #[arg(long)]
+        project: PathBuf,
+        #[arg(long)]
+        name: String,
+        #[arg(long)]
+        level: String,
+        #[arg(long)]
+        placement: u32,
+        #[arg(long)]
+        output: PathBuf,
+    },
+    /// Remove an unused package and its bindings in a new project.
+    UninstallKit {
+        #[arg(long)]
+        project: PathBuf,
+        #[arg(long)]
+        name: String,
+        #[arg(long)]
+        output: PathBuf,
+    },
     /// Attach an installed actor to another placement without reinstalling its package.
     BindKit {
         #[arg(long)]
@@ -708,6 +737,33 @@ fn dispatch_task(
                 serde_json::to_string_pretty(&result).map_err(|e| e.to_string())?
             );
             return Ok(());
+        }
+        Some(Task::PreviewKit { project, kit }) => {
+            let kit = studio::logic::kit::Kit::load(kit).map_err(|e| e.to_string())?;
+            let report = studio::preview_kit(&kit, project, profile).map_err(|e| e.to_string())?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?
+            );
+            return Ok(());
+        }
+        Some(Task::UnbindKit {
+            project,
+            name,
+            level,
+            placement,
+            output,
+        }) => {
+            return studio::unbind_kit(name, level, *placement, project, output, profile)
+                .map_err(|e| e.to_string());
+        }
+        Some(Task::UninstallKit {
+            project,
+            name,
+            output,
+        }) => {
+            return studio::uninstall_kit(name, project, output, profile)
+                .map_err(|e| e.to_string());
         }
         Some(Task::InstallKit {
             project,

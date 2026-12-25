@@ -150,3 +150,58 @@ impl Session {
         OrbitRig::from_boom(size, next)
     }
 }
+
+impl Session {
+    /// Both 3D players and the editor consume the same simulation positions.
+    /// Authored emitters have priority. Exhausting the visual budget never
+    /// drops a projectile, changes a collision or advances the game clock.
+    pub fn visit_projectiles(
+        &self,
+        layers: usize,
+        particles: usize,
+        mut emit: impl FnMut(&xrack_game::effects::ParticleEffect, [f64; 3]),
+    ) {
+        use xrack_game::{
+            delivery::Flights,
+            effects::{Emitter, ParticleEffect},
+            transform::GlobalTransform,
+        };
+        use xrack_runtime::scene3d::{MAX_PARTICLE_EMITTERS, MAX_PARTICLES};
+        let world = &self.runtime.app.world;
+        if layers >= MAX_PARTICLE_EMITTERS || world.query::<Flights>().next().is_none() {
+            return;
+        }
+        let layer = Emitter {
+            rate: 100,
+            lifetime: 110,
+            spread: 8,
+            lift: 0,
+            gravity: 0,
+            size: 23,
+            end_size: 7,
+            intensity: 180,
+            rgba: [255, 165, 65, 247],
+            trail: 0,
+            burst: 0,
+            delay: 0,
+            ..Default::default()
+        };
+        let available = (MAX_PARTICLES as usize).saturating_sub(particles) / layer.capacity();
+        let mut left = (MAX_PARTICLE_EMITTERS - layers).min(available);
+        let effect = ParticleEffect {
+            layers: vec![layer],
+        };
+        for (id, flights) in world.ordered::<Flights>() {
+            let height = world
+                .get::<GlobalTransform>(id)
+                .map_or(0., |g| g.current.origin().y);
+            for shot in &flights.shots {
+                if left == 0 {
+                    return;
+                }
+                emit(&effect, [shot.position[0], height + 0.8, shot.position[1]]);
+                left -= 1;
+            }
+        }
+    }
+}

@@ -20,7 +20,7 @@ use xrack_runtime::{
 #[derive(Default, Clone, Reflect, Component)]
 pub struct SquadGoal {
     pub target: [f64; 2],
-    path: Vec<[f64; 2]>,
+    pub(crate) path: Vec<[f64; 2]>,
     next: usize,
     waiting: u32,
     retry: u32,
@@ -40,7 +40,7 @@ pub struct RouteStats {
 pub struct SquadNavigation {
     replans: usize,
     stats: RouteStats,
-    mesh: NavigationMesh,
+    pub(crate) mesh: NavigationMesh,
     solver: CrowdSolver,
     obstacles: Vec<NavigationMeshObstacle3D>,
 }
@@ -61,6 +61,25 @@ impl SquadNavigation {
         }
         let nx = (w / 0.75).ceil().clamp(1., 100.) as usize;
         let nz = (h / 0.75).ceil().clamp(1., 100.) as usize;
+        Self::bake_cells([w, h], [nx, nz], passable)
+    }
+    /// Align to the authored terrain when possible. A coarser sampling
+    /// can close a narrow pass even if both actors start on open cells.
+    pub fn bake_cells(
+        [w, h]: [f64; 2],
+        [nx, nz]: [usize; 2],
+        passable: impl Fn([f64; 2]) -> bool,
+    ) -> Result<Self, &'static str> {
+        if !w.is_finite()
+            || !h.is_finite()
+            || w <= 0.
+            || h <= 0.
+            || nx == 0
+            || nz == 0
+            || nx.saturating_mul(nz) > 10_000
+        {
+            return Err("invalid navigation grid");
+        }
         let position = |x: f64, z: f64| [(x / nx as f64 - 0.5) * w, (z / nz as f64 - 0.5) * h];
         let mut vertices = Vec::new();
         let mut triangles = Vec::new();
@@ -96,7 +115,7 @@ impl SquadNavigation {
             stats: RouteStats::default(),
         })
     }
-    fn refresh(&mut self, w: &World, members: &[Entity]) -> Result<bool, &'static str> {
+    pub(crate) fn refresh(&mut self, w: &World, members: &[Entity]) -> Result<bool, &'static str> {
         let ids: BTreeSet<_> = members.iter().copied().collect();
         let mut next: Vec<_> = w
             .ordered::<Body>()
@@ -152,7 +171,7 @@ impl SquadNavigation {
         self.obstacles = next;
         Ok(self.mesh.revision() != old)
     }
-    fn route(&self, w: &World, id: Entity, target: [f64; 2]) -> Option<SquadGoal> {
+    pub(crate) fn route(&self, w: &World, id: Entity, target: [f64; 2]) -> Option<SquadGoal> {
         let plan = self
             .mesh
             .plan(current(w, id)?, point(target), 0.1, &[], false);

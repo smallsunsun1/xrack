@@ -953,6 +953,11 @@ fn package_install_bind_shared_data_and_atomic_upgrade() -> io::Result<()> {
         )
     };
     ok(&["new", "base", "--template", "field-kit"])?;
+    package("oversized", 1, 100_001, "strike", serde_json::json!({}))?;
+    let rejected = run(&["build-kit", "--source", "oversized", "--output", "invalid"])?;
+    assert!(!rejected.status.success());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("Invalid enemy definition unit"));
+    assert!(!dir.path().join("invalid").exists());
     package("combat", 1, 96, "strike", serde_json::json!({}))?;
     ok(&[
         "install-kit",
@@ -992,6 +997,69 @@ fn package_install_bind_shared_data_and_atomic_upgrade() -> io::Result<()> {
         assert_eq!(obj["components"]["Skill"]["cooldown"], "28");
         assert_eq!(obj["components"]["CastTiming"]["windup"], "11");
     }
+    let tune = |from: &str, out: &str, health: Option<&str>| -> io::Result<()> {
+        let result = run(&["balance", "--project", from, "--component", "Attributes"])?;
+        assert!(result.status.success());
+        let mut sheet: serde_json::Value = serde_json::from_slice(&result.stdout)?;
+        let row = sheet["rows"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|r| r["level"] == "arena" && r["actor"] == 4 && r["field"] == "health")
+            .unwrap();
+        if let Some(n) = health {
+            row["value"] = n.into();
+        } else {
+            row["inherit"] = true.into();
+        }
+        fs::write(dir.path().join("change.json"), serde_json::to_vec(&sheet)?)?;
+        ok(&[
+            "balance",
+            "--project",
+            from,
+            "--apply",
+            "change.json",
+            "--export",
+            out,
+        ])
+    };
+    // Reproduce an already installed project from before overrides existed.
+    for (file, pointer) in [
+        ("kits.lock.json", "/combat/mounts/0/applied/EnemyResource"),
+        ("arena.xrscene", "/objects/3/components/EnemyResource"),
+    ] {
+        let path = dir.path().join("two").join(file);
+        let mut data: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
+        data.pointer_mut(pointer)
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .remove("overrides.len");
+        fs::write(path, serde_json::to_vec(&data)?)?;
+    }
+    tune("two", "edited", Some("133"))?;
+    assert!(dir.path().join("edited/kits.lock.json").is_file());
+    bind("edited", "combat", "5", "pair")?;
+    let hp = |project: &str, expected: &str| -> io::Result<()> {
+        let trace = format!("{project}.jsonl");
+        ok(&[
+            "debug-actor",
+            "--project",
+            project,
+            "--scene",
+            "1",
+            "--actor",
+            "4",
+            "--ticks",
+            "2",
+            "--output",
+            &trace,
+        ])?;
+        let text = fs::read_to_string(dir.path().join(trace))?;
+        assert!(text.contains(&format!("hp = {expected}")), "{text}");
+        Ok(())
+    };
+    hp("pair", "133")?;
     let install = |from: &str, name: &str, out: &str| {
         ok(&[
             "install-kit",
@@ -1055,6 +1123,87 @@ fn package_install_bind_shared_data_and_atomic_upgrade() -> io::Result<()> {
         "dependent",
     ])?;
     package("combat", 2, 120, "strike", serde_json::json!({}))?;
+    let preview = run(&["preview-kit", "--project", "dependent", "--kit", "combat"])?;
+    assert!(
+        preview.status.success(),
+        "{}",
+        String::from_utf8_lossy(&preview.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&preview.stdout)?;
+    assert_eq!(report["from"], 1);
+    assert_eq!(report["to"], 2);
+    assert_eq!(report["dependents"], serde_json::json!(["patrol"]));
+    assert_eq!(report["placements"].as_array().unwrap().len(), 3);
+    assert_eq!(
+        scene("dependent")?["objects"][3]["components"]["Attributes"]["health"],
+        "96"
+    );
+    let blocked = run(&[
+        "uninstall-kit",
+        "--project",
+        "dependent",
+        "--name",
+        "combat",
+        "--output",
+        "denied",
+    ])?;
+    assert!(!blocked.status.success());
+    assert!(!dir.path().join("denied").exists());
+    assert!(upgrade("pair", "combat", "updated")?.status.success());
+    hp("updated", "133")?;
+    let upgraded = scene("updated")?;
+    assert_eq!(
+        upgraded["objects"][3]["components"]["Skill"]["strength"],
+        "14"
+    );
+    assert_eq!(
+        upgraded["objects"][4]["components"]["Attributes"]["health"],
+        "120"
+    );
+    tune("updated", "inherited", None)?;
+    hp("inherited", "120")?;
+    ok(&[
+        "unbind-kit",
+        "--project",
+        "updated",
+        "--name",
+        "combat",
+        "--level",
+        "arena",
+        "--placement",
+        "4",
+        "--output",
+        "single",
+    ])?;
+    assert_eq!(scene("single")?["objects"][3], scene("base")?["objects"][3]);
+    assert_eq!(
+        scene("single")?["objects"][4],
+        scene("updated")?["objects"][4]
+    );
+    bind("single", "combat", "4", "rebound")?;
+    hp("rebound", "120")?;
+    ok(&[
+        "uninstall-kit",
+        "--project",
+        "rebound",
+        "--name",
+        "combat",
+        "--output",
+        "clean",
+    ])?;
+    assert_eq!(scene("clean")?, scene("base")?);
+    let play: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.path().join("clean/play.json"))?)?;
+    assert!(play["resources"].get("combat::unit").is_none());
+    install("clean", "combat", "again")?;
+    let raw = run(&["--project", "updated", "--export", "copy"])?;
+    assert!(
+        raw.status.success(),
+        "{}",
+        String::from_utf8_lossy(&raw.stderr)
+    );
+    assert!(dir.path().join("copy/kits.lock.json").is_file());
+    hp("copy", "133")?;
     let done = upgrade("dependent", "combat", "seven")?;
     assert!(
         done.status.success(),
@@ -1086,6 +1235,11 @@ fn package_install_bind_shared_data_and_atomic_upgrade() -> io::Result<()> {
     edited["objects"][4]["components"]["Attributes"]["health"] = "88".into();
     fs::write(&path, serde_json::to_vec(&edited)?)?;
     package("combat", 3, 200, "strike", serde_json::json!({}))?;
+    assert!(
+        !run(&["preview-kit", "--project", "seven", "--kit", "combat"])?
+            .status
+            .success()
+    );
     assert!(!upgrade("seven", "combat", "conflict")?.status.success());
     assert!(!dir.path().join("conflict").exists());
     assert_eq!(scene("seven")?, edited);
@@ -1111,5 +1265,195 @@ fn package_install_bind_shared_data_and_atomic_upgrade() -> io::Result<()> {
         scene("stats-play")?["objects"][3]["components"]["Skill"]["strength"],
         "12"
     );
+    Ok(())
+}
+
+#[test]
+fn warden_kit_selects_hostiles_and_replays_explicit_skill_slots() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    let studio = PathBuf::from(std::env::var_os("XRACK_TEST_STUDIO").unwrap()).canonicalize()?;
+    let kit = root.join("source");
+    fs::create_dir(&kit)?;
+    for file in ["kit.json", "Rules.xr", "Warden.xr"] {
+        fs::copy(
+            PathBuf::from("examples/emberwatch").join(file),
+            kit.join(file),
+        )?;
+    }
+    let ok = |args: &[&str]| -> io::Result<Vec<u8>> {
+        let result = Command::new(&studio)
+            .current_dir(root)
+            .env("HOME", root)
+            .args(args)
+            .output()?;
+        assert!(
+            result.status.success(),
+            "{args:?} {} {}",
+            String::from_utf8_lossy(&result.stdout),
+            String::from_utf8_lossy(&result.stderr)
+        );
+        Ok(result.stdout)
+    };
+    ok(&["new", "base", "--template", "field-kit"])?;
+    ok(&[
+        "build-kit",
+        "--source",
+        kit.to_str().unwrap(),
+        "--output",
+        "guards",
+    ])?;
+    ok(&[
+        "install-kit",
+        "--project",
+        "base",
+        "--kit",
+        "guards",
+        "--output",
+        "installed",
+    ])?;
+    for (src, id, dest) in [("installed", "4", "one"), ("one", "5", "pair")] {
+        ok(&[
+            "bind-kit",
+            "--project",
+            src,
+            "--name",
+            "emberwatch",
+            "--actor",
+            "Warden",
+            "--level",
+            "arena",
+            "--placement",
+            id,
+            "--output",
+            dest,
+        ])?;
+    }
+    ok(&[
+        "debug-actor",
+        "--project",
+        "pair",
+        "--scene",
+        "1",
+        "--actor",
+        "4",
+        "--ticks",
+        "360",
+        "--output",
+        "trace.jsonl",
+    ])?;
+    let trace = fs::read_to_string(root.join("trace.jsonl"))?;
+    let rows = trace
+        .lines()
+        .map(serde_json::from_str::<serde_json::Value>)
+        .collect::<Result<Vec<_>, _>>()?;
+    assert!(rows.iter().any(|v| {
+        v["event"] == "target-changed"
+            && v["arguments"]
+                .as_str()
+                .is_some_and(|s| s.ends_with("target = 2"))
+    }));
+    let blade = rows.iter().find(|r| r["event"] == "weapon-hit").unwrap();
+    assert_eq!(blade["weapon"]["socket"], "BladeGrip");
+    assert_eq!(blade["weapon"]["hit"], true);
+    assert!(
+        blade["weapon"]["frame"]
+            .as_f64()
+            .is_some_and(|n| (3.0..=6.0).contains(&n))
+    );
+    assert_ne!(blade["weapon"]["grip"], blade["weapon"]["tip"]);
+    assert!(rows.iter().any(|r| r["event"] == "combo-queued"));
+    let launch = rows
+        .iter()
+        .find(|r| r["event"] == "ability-cast" && r["arguments"] == "slot = 1")
+        .unwrap();
+    let hit = rows
+        .iter()
+        .find(|r| r["event"] == "ability-hit" && r["arguments"] == "slot = 1")
+        .unwrap();
+    assert!(hit["tick"].as_u64().unwrap() > launch["tick"].as_u64().unwrap());
+    assert!(rows.iter().any(|row| {
+        row["projectiles"]
+            .as_array()
+            .is_some_and(|shots| !shots.is_empty())
+    }));
+    for slot in [0, 1] {
+        let index = rows
+            .iter()
+            .position(|v| {
+                v["event"] == "ability-cast" && v["arguments"] == format!("slot = {slot}")
+            })
+            .unwrap();
+        // An instant impact can have its own signal row in the same tick.
+        // Inspect the first pose evaluation after the cast.
+        let next = rows[index + 1..]
+            .iter()
+            .find(|row| row["event"] == "tick")
+            .unwrap();
+        assert_eq!(
+            next["tick"].as_u64(),
+            rows[index]["tick"].as_u64().map(|tick| tick + 1)
+        );
+        assert!(next["output"]["pose"][1].as_i64().unwrap() > 100);
+    }
+    // Put the manual attacker in the clear east-west corridor. Range alone
+    // cannot make a projectile cross the rock ridge around its spawn.
+    let scene_file = root.join("pair/arena.xrscene");
+    let mut scene: serde_json::Value = serde_json::from_slice(&fs::read(&scene_file)?)?;
+    let actor = scene["objects"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|o| o["id"] == 4)
+        .unwrap();
+    actor["space"]["point"] = serde_json::json!([520, 322]);
+    fs::write(&scene_file, serde_json::to_vec(&scene)?)?;
+    // Give the manual scenario enough range to attack on the first tick,
+    // and exercise nested instance overrides on a secondary skill.
+    let mut sheet: serde_json::Value = serde_json::from_slice(&ok(&[
+        "balance",
+        "--project",
+        "pair",
+        "--component",
+        "SkillSet",
+    ])?)?;
+    let row = sheet["rows"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|row| {
+            row["level"] == "arena"
+                && row["actor"] == 4
+                && row["field"] == "additional[0].skill.range"
+        })
+        .unwrap();
+    row["value"] = "20".into();
+    fs::write(root.join("range.json"), serde_json::to_vec(&sheet)?)?;
+    ok(&[
+        "balance",
+        "--project",
+        "pair",
+        "--apply",
+        "range.json",
+        "--export",
+        "manual",
+    ])?;
+    fs::write(
+        root.join("manual.json"),
+        r#"[{"steps":12,"events":[{"type":"cast_slot","actor":4,"slot":1,"target":2}]}]"#,
+    )?;
+    ok(&[
+        "--project",
+        "manual",
+        "--trial-scene",
+        "arena",
+        "--trial-input",
+        "manual.json",
+        "--check",
+        "12",
+        "--record-replay",
+        "tape.xrreplay",
+    ])?;
+    ok(&["--project", "manual", "--verify-replay", "tape.xrreplay"])?;
     Ok(())
 }

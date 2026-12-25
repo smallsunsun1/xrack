@@ -162,6 +162,9 @@ pub fn playback(
     clock: xrack_game::FixedTime,
     seconds: f64,
 ) -> Option<SpaceMix> {
+    if world.has::<xrack_game::melee::Swing>(e) {
+        return None;
+    }
     let player = world.get::<Player>(e)?;
     let dt = clock.delta.as_secs_f64();
     let fraction = (seconds / dt - clock.tick.saturating_sub(1) as f64).clamp(0., 1.);

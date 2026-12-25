@@ -90,6 +90,72 @@ fn vehicle_point(scene: &PreviewScene, id: &str, camera: &str) -> Result<Point, 
 }
 
 #[test]
+fn dense_vehicle_clipping_switches_pipelines_without_stale_pixels()
+-> Result<(), Box<dyn std::error::Error>> {
+    use xrack_runtime::Vector3D;
+
+    let mut app = DrivingSimulator::new();
+    app.invoke_set_scenario(1);
+    app.invoke_set_density(192);
+    let cockpit = app.render();
+    let mut viewport = replay_scene::scene_viewport(&cockpit, "viewport")
+        .ok_or("missing vehicle viewport")?
+        .clone();
+    replay_scene::configure_common_lighting(&mut viewport);
+    for property in ["x", "y", "background", "clip"] {
+        viewport.properties.remove(property);
+    }
+    viewport
+        .properties
+        .insert("cache-rendering", Value::Bool(false));
+    let mut window = Node::new(ItemKind::Window, None);
+    window.children.push(viewport);
+
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut renderer = Renderer::with_device(device)?;
+    let mut render = |normal: Option<f64>| -> Result<Vec<u8>, String> {
+        let props = &mut window.children[0].properties;
+        if let Some(x) = normal {
+            props.insert("section-normal", Value::Vector3D(Vector3D::new(x, 0., 0.)));
+        } else {
+            props.remove("section-normal");
+        }
+        Ok(renderer
+            .snapshot(&window, 1174, 550, 1., &Default::default())?
+            .rgba)
+    };
+
+    // Reuse the camera, geometry and renderer. A cached unsectioned pipeline
+    // would draw both lanes even when the plane should remove half the scene.
+    let full = render(None)?;
+    let east = render(Some(1.))?;
+    let west = render(Some(-1.))?;
+    let restored = render(None)?;
+    assert!(
+        full == restored,
+        "removing the plane must restore every pixel"
+    );
+    let mut changed = [0; 2];
+    for (i, pixel) in full.chunks_exact(4).enumerate() {
+        let range = 4 * i..4 * i + 4;
+        let a = &east[range.clone()];
+        let b = &west[range];
+        if a != b {
+            assert!(pixel == a || pixel == b, "unexpected clipped pixel {i}");
+            changed[usize::from(pixel == a)] += 1;
+        }
+    }
+    assert!(
+        changed.into_iter().all(|n| n > 1000),
+        "missing half: {changed:?}"
+    );
+    Ok(())
+}
+
+#[test]
 fn driving_simulator_matches_aot_and_interpreter() -> Result<(), Box<dyn std::error::Error>> {
     const SOURCE: &str = "examples/driving_sim/driving_sim.xr";
     let prepared = xrack_compiler::prepare_preview(

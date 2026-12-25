@@ -791,6 +791,15 @@ impl Editor {
                         .session
                         .as_ref()
                         .and_then(|s| Some((&s.runtime.app.world, s.entity(p.id)?)));
+                    let (yaw, [dx, dz]) = self
+                        .session
+                        .as_ref()
+                        .filter(|_| stage.is_none())
+                        .and_then(|session| {
+                            crate::motion::compose::attack_transform(session, p.id, &model)
+                        })
+                        .unwrap_or((yaw, [0.; 2]));
+                    let (x, z) = (x - dx, z - dz);
                     let vitals = actor.and_then(|(w, e)| w.get::<xrack_game::combat::Vitals>(e));
                     let attrs = actor.and_then(|(w, e)| w.get::<xrack_game::combat::Attributes>(e));
                     let health = vitals.zip(attrs).map_or(-1., |(v, a)| {
@@ -987,6 +996,15 @@ impl Editor {
                 .collect()
         };
 
+        if let Some(session) = &self.session {
+            let particles = effects
+                .iter()
+                .map(|layer| layer.max_particles as usize)
+                .sum();
+            session.visit_projectiles(effects.len(), particles, |effect, at| {
+                workbench::effects::append(&mut effects, effect, at)
+            });
+        }
         SceneRows {
             markers,
             effects,

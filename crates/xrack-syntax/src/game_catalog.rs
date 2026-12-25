@@ -2,14 +2,175 @@
 //! belong to the world, references use stable keys rather than array slots.
 
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, io};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io,
+};
+
+pub const MAX_ABILITIES: usize = 8;
+
+/// Socket positions are root-relative centimetres. Root motion is cumulative
+/// and uses the same local XZ axes, with -Z pointing forwards.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WeaponKey {
+    pub frame: u32,
+    pub grip: [i32; 3],
+    pub tip: [i32; 3],
+    #[serde(default)]
+    pub root: [i32; 2],
+}
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ComboWindow {
+    pub open: u32,
+    pub close: u32,
+    pub next: String,
+}
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AttackSpec {
+    pub clip: String,
+    pub socket: String,
+    #[serde(default)]
+    pub motion_root: String,
+    pub fps: u32,
+    pub hit_frame: u32,
+    pub hit_end: u32,
+    pub radius_cm: u32,
+    #[serde(default)]
+    pub stagger: Millis,
+    #[serde(default)]
+    pub combo: Option<ComboWindow>,
+    pub samples: Vec<WeaponKey>,
+}
+impl AttackSpec {
+    pub fn valid(&self) -> bool {
+        let Some(last) = self.samples.last() else {
+            return false;
+        };
+        let name =
+            |s: &str| !s.trim().is_empty() && s.len() <= 128 && !s.chars().any(char::is_control);
+        name(&self.clip)
+            && name(&self.socket)
+            && (self.motion_root.is_empty() || name(&self.motion_root))
+            && (1..=240).contains(&self.fps)
+            && (2..=64).contains(&self.samples.len())
+            && self.samples[0].frame == 0
+            && self.samples[0].root == [0; 2]
+            && last.frame <= self.fps * 10
+            && (1..=self.hit_end).contains(&self.hit_frame)
+            && self.hit_end <= last.frame
+            && (1..=200).contains(&self.radius_cm)
+            && self.stagger.0 <= 10_000
+            && self.samples.iter().all(|k| {
+                k.grip != k.tip
+                    && k.grip
+                        .iter()
+                        .chain(&k.tip)
+                        .chain(&k.root)
+                        .all(|n| n.unsigned_abs() <= 10_000)
+            })
+            && self.samples.windows(2).all(|pair| {
+                let (a, b) = (&pair[0], &pair[1]);
+                a.frame < b.frame
+                    && f64::from(a.root[0].abs_diff(b.root[0]))
+                        .hypot(f64::from(a.root[1].abs_diff(b.root[1])))
+                        * f64::from(self.fps)
+                        <= 10_000.0 * f64::from(b.frame - a.frame)
+            })
+            && self.combo.as_ref().is_none_or(|c| {
+                c.open >= self.hit_frame
+                    && c.open <= c.close
+                    && c.close <= last.frame
+                    && key(&c.next)
+            })
+    }
+}
+
+/// Distances are world units except for the explicit centimetre displacement.
+/// A missing delivery is an immediate single-target strike.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DeliverySpec {
+    pub projectile_speed: u32,
+    pub radius: u32,
+    pub knockback_cm: u32,
+    pub tick_damage: u32,
+    pub interval: Millis,
+    pub duration: Millis,
+    pub launch_sound: u32,
+    pub launch_particles: u32,
+    pub hit_sound: u32,
+    pub hit_particles: u32,
+}
+impl DeliverySpec {
+    pub fn valid(self) -> bool {
+        self.projectile_speed <= 10_000
+            && self.radius <= 1_000
+            && self.knockback_cm <= 10_000
+            && (if self.tick_damage == 0 {
+                self.duration.0 == 0 && self.interval.0 == 0
+            } else {
+                self.tick_damage <= 10_000
+                    && self.interval.0 > 0
+                    && self.duration.0 >= self.interval.0
+                    && self.duration.0 <= 600_000
+                    && self.duration.0 / self.interval.0 <= 1_000
+            })
+    }
+}
+pub const MAX_EFFECTS: usize = 8;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EffectKind {
+    Damage,
+    Heal,
+    Shield,
+    #[default]
+    Empower,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EffectTarget {
+    Target,
+    #[default]
+    Caster,
+}
+
+pub fn ability_keys<'a>(
+    ability: &'a str,
+    abilities: &'a [String],
+) -> impl Iterator<Item = &'a str> {
+    (!ability.is_empty())
+        .then_some(ability)
+        .into_iter()
+        .chain(abilities.iter().map(String::as_str))
+}
+
+pub fn effect_keys<'a>(
+    effect: &'a Option<String>,
+    effects: &'a [String],
+) -> impl Iterator<Item = &'a str> {
+    effect
+        .as_deref()
+        .into_iter()
+        .chain(effects.iter().map(String::as_str))
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Resource {
     Effect {
+        #[serde(default)]
         duration: Millis,
         power: i32,
+        #[serde(default)]
+        operation: EffectKind,
+        #[serde(default)]
+        recipient: EffectTarget,
     },
     Ability {
         damage: u32,
@@ -18,10 +179,35 @@ pub enum Resource {
         windup: Millis,
         #[serde(default)]
         effect: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        effects: Vec<String>,
+        #[serde(default)]
+        range: Option<u32>,
+        #[serde(default)]
+        cost: Option<u32>,
+        #[serde(default)]
+        recovery: Option<Millis>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        delivery: Option<DeliverySpec>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        attack: Option<AttackSpec>,
+    },
+    Behavior {
+        team: u32,
+        sight: u32,
+        leash: u32,
+        speed: u32,
+        #[serde(default)]
+        navigate: bool,
     },
     Enemy {
         health: u32,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
         ability: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        abilities: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        behavior: Option<String>,
         #[serde(default)]
         loot: Option<String>,
     },
@@ -139,10 +325,34 @@ impl Resource {
     ) -> io::Result<()> {
         match self {
             Self::Ability {
-                effect: Some(id), ..
-            } => *id = bind(id, "effect")?,
-            Self::Enemy { ability, loot, .. } => {
-                *ability = bind(ability, "ability")?;
+                effect,
+                effects,
+                attack,
+                ..
+            } => {
+                if let Some(combo) = attack.as_mut().and_then(|a| a.combo.as_mut()) {
+                    combo.next = bind(&combo.next, "ability")?;
+                }
+                for id in effect.iter_mut().chain(effects.iter_mut()) {
+                    *id = bind(id, "effect")?;
+                }
+            }
+            Self::Enemy {
+                ability,
+                abilities,
+                behavior,
+                loot,
+                ..
+            } => {
+                if !ability.is_empty() {
+                    *ability = bind(ability, "ability")?;
+                }
+                for id in abilities {
+                    *id = bind(id, "ability")?;
+                }
+                if let Some(id) = behavior {
+                    *id = bind(id, "behavior")?;
+                }
                 if let Some(id) = loot {
                     *id = bind(id, "loot")?;
                 }
@@ -164,6 +374,7 @@ impl Resource {
         match self {
             Self::Effect { .. } => "effect",
             Self::Ability { .. } => "ability",
+            Self::Behavior { .. } => "behavior",
             Self::Enemy { .. } => "enemy",
             Self::Item { .. } => "item",
             Self::Loot { .. } => "loot",
@@ -203,25 +414,105 @@ pub fn validate_imports(catalog: &Catalog, external: impl Fn(&str) -> bool) -> i
             return Err(invalid("Invalid resource key"));
         }
         let valid = match entry {
-            Resource::Effect { duration, .. } => duration.0 > 0,
-            Resource::Ability {
-                cooldown, effect, ..
+            Resource::Effect {
+                duration,
+                power,
+                operation,
+                recipient,
             } => {
-                if let Some(id) = effect {
+                (1..=100_000).contains(power)
+                    && match operation {
+                        EffectKind::Damage => *recipient == EffectTarget::Target,
+                        EffectKind::Heal => true,
+                        EffectKind::Shield | EffectKind::Empower => duration.0 > 0,
+                    }
+            }
+            Resource::Ability {
+                damage,
+                cooldown,
+                effect,
+                effects,
+                range,
+                cost,
+                delivery,
+                attack,
+                windup,
+                ..
+            } => {
+                if let Some(combo) = attack.as_ref().and_then(|a| a.combo.as_ref()) {
+                    require(&combo.next, "ability")?;
+                }
+                for id in effect_keys(effect, effects) {
                     require(id, "effect")?;
                 }
                 cooldown.0 > 0
+                    && delivery.is_none_or(|d| d.valid() && *damage > 0)
+                    && attack.as_ref().is_none_or(|a| {
+                        a.valid()
+                            && *damage > 0
+                            && delivery.is_none_or(|d| d.projectile_speed == 0)
+                            && (windup.0 == 0
+                                || u64::from(windup.0)
+                                    >= (u64::from(a.hit_frame) * 1000).div_ceil(u64::from(a.fps)))
+                    })
+                    && *damage <= 10_000
+                    && effects.len() <= MAX_EFFECTS
+                    && (effects.is_empty() || effect.is_none())
+                    && range.is_none_or(|n| (1..=10_000).contains(&n))
+                    && cost.is_none_or(|n| n <= 10_000)
+            }
+            Resource::Behavior {
+                team,
+                sight,
+                leash,
+                speed,
+                ..
+            } => {
+                *team > 0
+                    && *sight > 0
+                    && leash >= sight
+                    && *leash <= 10_000
+                    && (1..=24).contains(speed)
             }
             Resource::Enemy {
                 health,
                 ability,
+                abilities,
+                behavior,
                 loot,
             } => {
-                require(ability, "ability")?;
+                let mut seen = BTreeSet::new();
+                for id in ability_keys(ability, abilities) {
+                    require(id, "ability")?;
+                    if !seen.insert(id) {
+                        return Err(io::Error::other(format!(
+                            "Duplicate ability {id} on {name}"
+                        )));
+                    }
+                }
+                for id in &seen {
+                    if let Some(Resource::Ability {
+                        attack: Some(a), ..
+                    }) = catalog.get(*id)
+                        && let Some(c) = &a.combo
+                        && !seen.contains(c.next.as_str())
+                        && !external(&c.next)
+                    {
+                        return Err(io::Error::other(format!(
+                            "{name} has no combo skill {}",
+                            c.next
+                        )));
+                    }
+                }
+                if let Some(id) = behavior {
+                    require(id, "behavior")?;
+                }
                 if let Some(id) = loot {
                     require(id, "loot")?;
                 }
-                *health > 0
+                (1..=100_000).contains(health)
+                    && (1..=MAX_ABILITIES).contains(&seen.len())
+                    && (abilities.is_empty() || ability.is_empty())
             }
             Resource::Item { limit, id, .. } => *limit > 0 && *id != Some(0),
             Resource::Loot { item, count } => {
@@ -241,7 +532,7 @@ pub fn validate_imports(catalog: &Catalog, external: impl Fn(&str) -> bool) -> i
                 key(schema)
                     && !matches!(
                         schema.as_str(),
-                        "item" | "loot" | "ability" | "effect" | "enemy"
+                        "item" | "loot" | "ability" | "effect" | "enemy" | "behavior"
                     )
                     && fields.keys().all(|k| key(k))
             }

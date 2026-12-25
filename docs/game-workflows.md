@@ -16,6 +16,8 @@ game="$work/Field.xrgame"
 
 ## Share code and isolate state
 
+Actor input snapshots reuse a decoded field while its exact ECS component row is unchanged. Linked reads also check the link's revision and the current placement mapping. Writing a different entity's component does not invalidate that input. Mutable access to the same component counts as a write. Event delivery, callback receivers and staged mutations stay local to each evaluation. The cache is discarded with the actor host and is never serialized.
+
 Select the gate in the board scene, open **Blueprint**, and inspect its linked file. A portable actor exports one `ActorLogic inherits Object` with a public `tick(frame: int, hp: int)`. Add output signals only when needed. An input configures an instance. An in-out property or private stored property can change across ticks. Locals last for one invocation.
 
 ```xr

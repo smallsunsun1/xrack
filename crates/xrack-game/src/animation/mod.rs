@@ -74,6 +74,9 @@ impl Animator {
 pub struct Player {
     pub state: Pose,
     pub node: u32,
+    attack_clip: String,
+    attack_seconds: f64,
+    attack_started: u64,
     pub prior_node: u32,
     fade: u32,
     pub ticks: u32,
@@ -120,8 +123,28 @@ pub struct MotionTransition {
     pub blend: u32,
 }
 
+struct FrameInput<'a> {
+    position: [f64; 3],
+    vitals: Option<&'a Vitals>,
+    restart: bool,
+}
 impl Player {
-    pub fn sample<'a>(&self, settings: &'a Animator, step: std::time::Duration) -> ClipSample<'a> {
+    pub fn sample<'a>(
+        &'a self,
+        settings: &'a Animator,
+        step: std::time::Duration,
+    ) -> ClipSample<'a> {
+        if !self.attack_clip.is_empty() {
+            return ClipSample {
+                source: &self.attack_clip,
+                source_time: self.attack_seconds,
+                source_loop: false,
+                target: "",
+                target_time: 0.,
+                target_loop: false,
+                blend: 0.,
+            };
+        }
         let seconds = step.as_secs_f64();
         if let Some(from) = self.previous.filter(|_| self.ticks < settings.blend_ticks) {
             let t = f64::from(self.ticks) / f64::from(settings.blend_ticks);
@@ -147,11 +170,14 @@ impl Player {
         }
     }
     pub fn sample_graph<'a>(
-        &self,
+        &'a self,
         settings: &'a Animator,
         graph: Option<&'a MotionGraph>,
         step: std::time::Duration,
     ) -> ClipSample<'a> {
+        if !self.attack_clip.is_empty() {
+            return self.sample(settings, step);
+        }
         let Some(graph) = graph else {
             return self.sample(settings, step);
         };
@@ -195,7 +221,7 @@ impl Player {
     /// Evaluate at the same sub-frame phase as GlobalTransform. Keep all
     /// event cursors and graph edges on the authoritative fixed clock.
     pub fn sample_at<'a>(
-        &self,
+        &'a self,
         settings: &'a Animator,
         graph: Option<&'a MotionGraph>,
         step: std::time::Duration,
@@ -225,17 +251,22 @@ impl Player {
         &mut self,
         id: Entity,
         settings: &Animator,
-        position: [f64; 3],
-        vitals: Option<&Vitals>,
+        frame: FrameInput<'_>,
         graph: Option<(transitions::View<'_>, Option<transitions::Step<'_>>)>,
         mut emit: impl FnMut(AnimationEvent),
     ) -> Option<MotionTransition> {
+        let FrameInput {
+            position,
+            vitals,
+            restart,
+        } = frame;
         let moving = self
             .last_position
             .is_some_and(|p| p.iter().zip(position).any(|(a, b)| (a - b).abs() > 1e-7));
         self.last_position = Some(position);
         let next = match vitals {
             Some(v) if !v.alive() => Pose::Fallen,
+            Some(_) if !self.attack_clip.is_empty() => Pose::Cast,
             Some(v) if v.hurt > 0 => Pose::Hurt,
             Some(v) if v.casting > 0 => Pose::Cast,
             _ if moving => Pose::Travel,
@@ -270,7 +301,7 @@ impl Player {
         } else {
             (0, next, settings.blend_ticks)
         };
-        if next != self.state || self.node != node || transition.is_some() {
+        if restart || next != self.state || self.node != node || transition.is_some() {
             emit(AnimationEvent::Changed {
                 entity: id,
                 from: self.state,
@@ -347,12 +378,31 @@ impl Plugin for AnimatorPlugin {
                         world.get::<MotionPlayback>(id).copied().unwrap_or_default();
                     let mut request = prior_request;
                     let (directed, result) = plans.drive(world, id, &player, &mut request);
-                    let view = plans.view(world, id);
+                    let active = world.get::<crate::melee::Swing>(id).and_then(|s| {
+                        let track = world.get::<crate::melee::AttackSet>(id)?.get(s.slot)?;
+                        Some((s, track))
+                    });
+                    let restart = active.is_some_and(|(s, _)| s.started != player.attack_started);
+                    if let Some((s, track)) = active {
+                        player.attack_started = s.started;
+                        player.attack_clip.clone_from(&track.clip);
+                        player.attack_seconds = s.frame / f64::from(track.fps);
+                    } else {
+                        player.attack_clip.clear();
+                    }
+                    let view = if active.is_some() {
+                        None
+                    } else {
+                        plans.view(world, id)
+                    };
                     let transition = player.advance(
                         id,
                         settings,
-                        [position.x, position.y, position.z],
-                        world.get::<Vitals>(id),
+                        FrameInput {
+                            position: [position.x, position.y, position.z],
+                            vitals: world.get::<Vitals>(id),
+                            restart,
+                        },
                         view.map(|g| (g, directed)),
                         |event| out.send(event),
                     );
@@ -362,6 +412,7 @@ impl Plugin for AnimatorPlugin {
                     if let Some(sprite) = world.get::<crate::atlas::Flipbook>(id)
                         && sprite.follow_pose
                         && ((initial && sprite.active.is_empty())
+                            || restart
                             || player.state != prior_state
                             || transition.is_some())
                         && let Some(clip) = view
@@ -369,6 +420,7 @@ impl Plugin for AnimatorPlugin {
                                 NodeKind::State { clip, .. } => sprite.named(clip),
                                 _ => None,
                             })
+                            .or_else(|| active.and_then(|(_, t)| sprite.named(&t.clip)))
                             .or_else(|| sprite.named(settings.clip(player.state)))
                     {
                         let name = clip.name.clone();

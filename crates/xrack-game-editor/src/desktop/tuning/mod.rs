@@ -532,7 +532,7 @@ impl Table {
                     .map(|&i| &self.actors[i])
                     .filter(|a| a.id == *id || verb == "fill")
                     .filter(|a| a.values.contains_key(path))
-                    .map(|a| (a.id, path.as_str(), value));
+                    .map(|a| (a.id, path.as_str(), Some(value)));
                 if editor.apply_values(&self.name, edits)? {
                     editor.plugin_event(PluginEvent::SceneChanged);
                     editor.draw(ui, false);

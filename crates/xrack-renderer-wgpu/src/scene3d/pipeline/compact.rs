@@ -31,6 +31,7 @@ pub(in crate::scene3d) struct CompactPipelineKey {
     selection_highlight: bool,
     encode_srgb: bool,
     stenciled: bool,
+    clip_sections: bool,
     reverse_depth: bool,
     reverse_winding: bool,
 }
@@ -96,6 +97,7 @@ impl CompactPipelineKey {
             selection_highlight: output.selection_highlight,
             encode_srgb: output.encode_srgb,
             stenciled: output.stenciled(),
+            clip_sections: !output.no_sections,
             reverse_depth: output.reverse_depth,
             reverse_winding: output.reverse_winding,
         })
@@ -114,6 +116,7 @@ impl CompactPipelineKey {
                 | CompactProjection::FlatOrthographic
         );
         let fragment_constants = [
+            ("CLIP_SECTIONS", f64::from(self.clip_sections)),
             (
                 "GLOBAL_DIRECTIONAL_COUNT",
                 f64::from(self.directional_lights),
@@ -134,7 +137,7 @@ impl CompactPipelineKey {
             ("UNLIT_PRIMITIVE", f64::from(self.unlit_primitive)),
             ("ENCODE_SRGB", f64::from(self.encode_srgb)),
         ];
-        let vertex_constants: [(_, _); 11] = std::array::from_fn(|index| {
+        let vertex_constants: [(_, _); 12] = std::array::from_fn(|index| {
             fragment_constants.get(index).copied().unwrap_or((
                 "NORMAL_USES_MODEL_BASIS",
                 f64::from(self.projection == CompactProjection::OrthographicModelBasis),

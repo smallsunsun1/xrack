@@ -3801,6 +3801,26 @@ fn qualified<'a>(
             return;
         };
         index.typed_member(owner, field)
+    } else if index.imported_globals.contains(first) {
+        // A global exposes properties whose record types may be private to
+        // its defining module. Resolve the remaining path in that module.
+        fields.next().and_then(|field| {
+            let member = index
+                .imported_members
+                .get(first)?
+                .iter()
+                .find(|m| m.name == field)?;
+            Some((member.ty.clone()?, member.type_file.clone()))
+        })
+    } else if let Some(global) = index.declared_component(first)
+        && matches!(
+            index.scopes[global].role,
+            Role::Component { base: "global", .. }
+        )
+    {
+        fields
+            .next()
+            .and_then(|field| index.typed_member(global, field))
     } else if first == "option-data" {
         index
             .combo_option_data(scope)

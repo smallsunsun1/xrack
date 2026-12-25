@@ -1,0 +1,82 @@
+// Use the scenario replay interface, with one rigid mesh shared by every row.
+struct Pose { position: point3d, orientation: quaternion3d, scale: vector3d, color: color }
+struct Group {
+    id: string, mesh: string, instance-table: instancetable3d,
+    x: float, y: float, z: float, yaw: float, pitch: float, roll: float,
+    scale-x: float, scale-y: float, scale-z: float, color: color,
+}
+struct SceneEntry {
+    id: string, camera-kind: string, mesh: string, camera-height: float,
+    x: float, y: float, z: float, yaw: float, pitch: float, roll: float,
+    scale-x: float, scale-y: float, scale-z: float, color: color,
+}
+struct Sun {
+    kind: string, yaw: float, elevation: float, color: color, intensity: float,
+    x: float, y: float, z: float, range: float, inner-angle: float, outer-angle: float,
+}
+
+export component DrivingSimulator inherits Window {
+    in property <bool> uhd: false;
+    width <- root.uhd ? 1920px : 1174px;
+    height <- root.uhd ? 1080px : 550px;
+    in property <string> selected;
+    private property <int> ticks: 0;
+    // Four groups share a single 125 by 20 instance table.
+    private property <instancetable3d> fleet;
+    out property <scenemodel3d> replay-assets <- Scene3D.prepare([
+        SceneEntry {
+            id: "vehicle", camera-kind: "", camera-height: 0, mesh: @mesh-url("vehicle.glb"),
+            x: 0, y: 0, z: 0, yaw: 0, pitch: 0, roll: 0,
+            scale-x: 1, scale-y: 1, scale-z: 1, color: #fff,
+        }
+    ]);
+    public function set-scenario(scenario: int) {
+        root.ticks = 0;
+        let mut rows: [Pose] = [];
+        for i in 2500 {
+            Model.append(rows, Pose {
+                position: Point3D.new((i % 125 - 62) * 2.6, (Math.floor(i / 125) - 9.5) * 1.8, 0),
+                orientation: Quaternion3D.from-euler(Vector3D.new(23, 0, 0)),
+                scale: Vector3D.new(1, 1, 1), color: #ffffff,
+            });
+        }
+        root.fleet = Scene3D.instance-table(rows);
+    }
+    public function advance() { root.ticks += 1; }
+    public function toggle-replay() { root.ticks = 0; }
+    private property <scenemodel3d> eye-model <- Scene3D.prepare([
+        SceneEntry {
+            id: "eye", mesh: "", camera-kind: "orthographic", camera-height: root.uhd ? 192 : 156,
+            x: 0, y: 0, z: 52, yaw: 0, pitch: 0, roll: 0,
+            scale-x: 1, scale-y: 1, scale-z: 1, color: #fff,
+        }
+    ]);
+    private pure function band(name: string, offset: float) -> Group {
+        Group {
+            id: name, mesh: @mesh-url("vehicle.glb"), instance-table: root.fleet,
+            x: 0.8 * Math.sin(root.ticks * 0.21), y: offset, z: 0,
+            yaw: 0, pitch: 0, roll: 0, scale-x: 1, scale-y: 1, scale-z: 1, color: #fff,
+        }
+    }
+    private property <scenemodel3d> models <- Scene3D.prepare([
+        root.band("fleet0", -54), root.band("fleet1", -18),
+        root.band("fleet2", 18), root.band("fleet3", 54),
+    ]);
+    viewport := SceneView3D {
+        width <- root.uhd ? 1920px : 1174px; height <- root.uhd ? 1080px : 550px;
+        scene-background: #d3e3dd;
+        multisample-count: 4;
+        lights: [
+            Sun {
+                x: 0, y: 0, z: 0, range: 0, inner-angle: 0, outer-angle: 45,
+                kind: "directional", yaw: 29, elevation: 49, color: #f6fff9, intensity: 2.2,
+            },
+            Sun {
+                x: 0, y: 0, z: 0, range: 0, inner-angle: 0, outer-angle: 45,
+                kind: "directional", yaw: -130, elevation: 24, color: #adddcc, intensity: 0.52,
+            }
+        ];
+        camera: "eye";
+        model <- Scene3D.combine(root.eye-model, root.models);
+    }
+}

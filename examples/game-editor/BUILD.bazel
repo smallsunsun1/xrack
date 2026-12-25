@@ -306,7 +306,7 @@ rust_test(
 rust_test(
     name = "export_test",
     srcs = ["export_test.rs"],
-    data = [":editor", ":hybrid", "//crates/xrack-game-editor:xrack-studio"] + _SAMPLE,
+    data = [":editor", ":hybrid", "//crates/xrack-game-editor:xrack-studio", "//examples/emberwatch:warden_kit"] + _SAMPLE,
     deps = ["@crates//:serde_json", "@crates//:tempfile", "//crates/xrack-game:xrack_game"],
     edition = "2024",
     env = _SAMPLE_ENV | {
