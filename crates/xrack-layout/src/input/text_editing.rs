@@ -411,6 +411,7 @@ impl Interaction {
         }
         if let Some(draft) = draft {
             draft.history.observe(&draft.draft);
+            draft.validation_hint = None;
             draft.draft = next.clone();
             draft.history.push(next, record, group, now);
         } else {
@@ -531,6 +532,7 @@ impl Interaction {
             self.editor
                 .get_or_insert_with(|| TextEdit::at_end(&edit.draft))
                 .restore_selection(&next, selection);
+            edit.validation_hint = None;
             edit.draft = next.clone();
             edit.history.commit_replay(next, redo);
             return true;

@@ -20,6 +20,7 @@ cargo run --manifest-path examples/document-editor/Cargo.toml
 ## Try it
 
 1. Select text across a paragraph break. Toggle **Bold** and **Italic** independently, then undo just the italic formatting.
+   Use **Code** for monospace text. **Color…** applies a foreground color across the selection, and **Auto color** removes only that color. Canceling the picker restores the original anchor and caret. If the draft changes while the picker is open, the editor discards the old range.
 2. Find `kite`, replace all occurrences and undo once. The original formatting should return with the words.
 3. Click the word counter. Its Rust instance switches to a grapheme count and signals the host.
 4. Open a UTF-8 text or Markdown file. Save as `.xrdoc`, reopen it and check the formatting and links. Markdown input is parsed into the editor's supported styles. Saving requires a new `.xrdoc` path for an imported document.

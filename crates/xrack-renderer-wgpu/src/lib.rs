@@ -2293,7 +2293,10 @@ impl Renderer {
             self.start_frame_canvas(target, scale, &mut canvas_started);
             handle.paint(&mut self.canvas, color(theme.focus));
         }
-        if let Some(popup) = input.tooltip_popup(scene, layout) {
+        if let Some(popup) = input
+            .table_validation_popup(scene, layout)
+            .or_else(|| input.tooltip_popup(scene, layout))
+        {
             self.start_frame_canvas(target, scale, &mut canvas_started);
             let viewport = Rect::new(
                 0.0,

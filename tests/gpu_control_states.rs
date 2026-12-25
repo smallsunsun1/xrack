@@ -449,3 +449,57 @@ fn ime_anchor_respects_the_visible_part_of_the_editor() {
     assert!(visible.width > 0. && visible.height > 0.);
     assert!(visible.x + visible.width <= 76. && visible.y + visible.height <= 25.);
 }
+
+#[test]
+fn pinned_band_is_pixel_stable_at_fractional_scroll_and_matches_both_backends() {
+    use control_states_ui::BatchCells;
+    let (mut a, mut b) = renderers();
+    let mut compiled = BatchCells::new();
+    compiled.set_pinned_rows(1);
+    compiled.set_pinned_columns(1);
+    let live = interpret_example("tests/control_states.xr")
+        .create("BatchCells")
+        .unwrap();
+    live.set("pinned-rows", 1_i64.into()).unwrap();
+    live.set("pinned-columns", 1_i64.into()).unwrap();
+    fn frames(ui: impl Component, renderer: &mut Renderer) -> Vec<Snapshot> {
+        let mut d = UiDriver::headless(ui, Size::new(460., 200.));
+        let mut frames = Vec::new();
+        let top = d.layout_at(&[0, 0]).unwrap().bounds;
+        for delta in [0., 17.5, 200.] {
+            if delta > 0. {
+                assert!(d.scroll("grid", xrack_layout::Point { x: 0., y: delta }));
+            }
+            assert_eq!(d.layout_at(&[0, 0]).unwrap().bounds, top);
+            frames.push(
+                renderer
+                    .snapshot_prepared(d.scene(), d.layout().clone(), 920, 400, 2., d.input())
+                    .unwrap(),
+            );
+        }
+        let band = |frame: &Snapshot, y: f32| {
+            let y = (y * 2.) as usize;
+            (y + 2..y + 66)
+                .flat_map(|row| {
+                    frame.rgba[row * 920 * 4..(row * 920 + 760) * 4]
+                        .iter()
+                        .copied()
+                })
+                .collect::<Vec<_>>()
+        };
+        for frame in &frames[1..] {
+            assert!(
+                band(&frames[0], top.y) == band(frame, top.y),
+                "scrolled pixels leaked under pinned rows"
+            );
+            assert!(
+                band(&frames[0], top.y + top.height) != band(frame, top.y + top.height),
+                "scrolling rows did not advance"
+            );
+        }
+        frames
+    }
+    for (left, right) in frames(compiled, &mut a).iter().zip(frames(live, &mut b)) {
+        assert_same_pixels(left, &right);
+    }
+}

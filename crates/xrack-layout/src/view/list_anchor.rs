@@ -33,7 +33,7 @@ impl ListAnchor {
         path: &[usize],
         previous: &BTreeMap<Vec<usize>, Self>,
     ) -> Option<Self> {
-        let list = node.list?;
+        node.list?;
         if !layout.visible
             || !node.boolean("preserve-scroll-anchor", false)
             || node.row_locator().is_none() && node.tree.is_none()
@@ -63,11 +63,12 @@ impl ListAnchor {
             .children
             .iter()
             .enumerate()
+            .skip(node.frozen_row_count)
             .filter_map(|(slot, row)| {
                 if row.kind != ItemKind::ListRow {
                     return None;
                 }
-                Some((row.row_key?, list.first_row.checked_add(slot)?))
+                Some((row.row_key?, node.row_for_slot(slot)?))
             })
             .collect();
         if rows.is_empty() {

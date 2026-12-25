@@ -40,6 +40,7 @@ pub(crate) struct ViewCells {
     sections: Option<Arc<[ListSection]>>,
     section_height: f32,
     sticky_sections: bool,
+    requested_frozen_rows: usize,
 }
 
 impl ViewCells {
@@ -62,6 +63,13 @@ impl ViewCells {
                     .unwrap_or(28.0)
                     .clamp(16.0, 128.0),
                 sticky_sections: node.boolean("sticky-section-headers", false),
+                requested_frozen_rows: if node.kind == ItemKind::TableView {
+                    usize::try_from(node.int("frozen-rows").unwrap_or_default())
+                        .unwrap_or_default()
+                        .min(node.list.map_or(0, |list| list.row_count))
+                } else {
+                    0
+                },
             };
         }
         let width = node
@@ -83,6 +91,7 @@ impl ViewCells {
             sections: None,
             section_height: 0.0,
             sticky_sections: false,
+            requested_frozen_rows: 0,
         }
     }
 
@@ -112,7 +121,25 @@ impl ViewCells {
             .and_then(|index| sections.get(index))
     }
 
+    /// Leave room for a scrolling row even after a resize. Use the same
+    /// height prefix as variable-height row layout and hit testing.
+    pub(crate) fn frozen_rows(&self, viewport: f32) -> usize {
+        if self.requested_frozen_rows == 0 {
+            return 0;
+        }
+        let limit = f64::from((viewport - 12.0).max(0.));
+        boundary(self.requested_frozen_rows, |i| self.top(i + 1) <= limit)
+    }
+
     pub(crate) fn leading_clearance(&self, index: usize, viewport: f32) -> f32 {
+        if self.requested_frozen_rows > 0 {
+            let pinned = self.frozen_rows(viewport);
+            return if index < pinned {
+                0.
+            } else {
+                self.top(pinned) as f32
+            };
+        }
         if self.sticky_sections
             && self.section_height < viewport
             && self
@@ -126,6 +153,9 @@ impl ViewCells {
     }
 
     pub(crate) fn reveal(&self, scroll: ScrollLayout, index: usize, viewport: f32) -> ScrollLayout {
+        if index < self.frozen_rows(viewport) {
+            return scroll;
+        }
         let leading = self.leading_clearance(index, viewport);
         let positioned = ScrollLayout::new(scroll.offset + leading, scroll.max_offset + leading)
             .revealing(
@@ -210,6 +240,11 @@ impl ViewCells {
 
     pub(crate) fn bounds(&self, index: usize, viewport: Rect, offset: f32) -> Rect {
         let x = (index % self.columns) as f32 * (self.width + self.spacing);
+        let offset = if index < self.frozen_rows(viewport.height) {
+            0.
+        } else {
+            offset
+        };
         let y = (self.top(index) - f64::from(offset)) as f32;
         Rect::new(
             viewport.x + x,
@@ -237,6 +272,12 @@ impl ViewCells {
     }
 
     pub(crate) fn page(&self, row: usize, viewport: f32, count: usize, forward: bool) -> usize {
+        let pinned = self.frozen_rows(viewport);
+        let viewport = if pinned > 0 {
+            (viewport - self.top(pinned) as f32).max(1.)
+        } else {
+            viewport
+        };
         if self.row_heights.is_some() || self.sections.is_some() {
             let height = f64::from(viewport);
             let y = self.top(row) + if forward { height } else { -height };

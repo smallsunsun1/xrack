@@ -522,3 +522,108 @@ export component TreeBranchesDemo inherits Window {
         Text { text <- "Edit on both sides, Changes stay in sync"; color <- #acc0db; }
     }
 }
+
+component BranchDropTile inherits Rectangle {
+    in property <string> label;
+    in property <bool> folder;
+    in property <bool> dragging;
+    callback begin();
+    callback finish();
+    callback receive();
+    private property <bool> hovered: false;
+
+    background <- root.hovered ? #305c74 : (root.dragging ? #253954 : #1d2d44);
+    border-radius: 5px;
+    destination := DropArea {
+        width: 100%; height: 100%;
+        enabled <- root.folder;
+        keys: ["branch"];
+        drop-action: move;
+        entered(data, action) => { root.hovered = true; }
+        exited => { root.hovered = false; }
+        dropped(data, action) => { root.hovered = false; root.receive(); }
+    }
+    source := DragArea {
+        width: 100%; height: 100%;
+        data <- root.label;
+        drag-key: "branch";
+        allow-copy: false; allow-move: true;
+        drag-started => { root.begin(); }
+        drag-finished(action) => { root.finish(); }
+        Text {
+            x: 12px; width: 88%; height: 100%;
+            vertical-alignment: center;
+            text <- root.label;
+            color: #f1f5fc;
+        }
+    }
+}
+
+export struct FileBranch {
+    key: int, parent: int, name: string, folder: bool,
+}
+
+export component BranchMoveDemo inherits Window {
+    title: "XRack · Move branches";
+    width: 520px; height: 428px;
+    background: #142033;
+    in-out property <[FileBranch]> files: [
+        FileBranch { key: 1, parent: -1, name: "Workspace", folder: true },
+        FileBranch { key: 2, parent: 1, name: "Sources", folder: true },
+        FileBranch { key: 3, parent: 2, name: "editor.xr", folder: false },
+        FileBranch { key: 4, parent: 1, name: "Notes.md", folder: false },
+        FileBranch { key: 5, parent: -1, name: "Archive", folder: true },
+        FileBranch { key: 6, parent: 5, name: "Readme.md", folder: false },
+    ];
+    in-out property <int> current: 2;
+    out property <int> dragging: -1;
+    out property <int> destination: -2;
+    out property <int> moves: 0;
+    out property <string> message: "Drop a branch on a folder or on Top level.";
+    callback begin-move(int);
+    callback move-into(int,int) -> bool;
+    callback finish-move();
+    callback initialize();
+    initialize => { directory.expand-recursively(-1,-1); }
+    private function drop-on(parent: int) {
+        root.destination = parent;
+        if root.dragging >= 0 && root.move-into(root.dragging, parent) {
+            root.current = root.dragging;
+            directory.expand-to(root.current);
+            root.moves += 1;
+            root.message = "Branch moved";
+        } else {
+            root.message = "This move is not available.";
+        }
+    }
+    Text { x: 20px; y: 12px; width: 480px; height: 32px; text <- root.message; color: #dce7fc; }
+    directory := TreeView {
+        x: 16px; y: 52px; width: 488px; height: 296px;
+        row-height: 44px; indentation: 22px;
+        current-key <-> root.current;
+        for file in root.files: TreeRow {
+            key <- file.key; parent-key <- file.parent;
+            BranchDropTile {
+                width: 100%; height: 40px;
+                label <- file.name;
+                folder <- file.folder;
+                dragging <- root.dragging == file.key;
+                begin => {
+                    root.dragging = file.key;
+                    root.begin-move(file.key);
+                }
+                receive => { root.drop-on(file.key); }
+                finish => { root.dragging = -1; root.finish-move(); }
+            }
+        }
+    }
+    top-level := DropArea {
+        x: 16px; y: 358px; width: 488px; height: 48px;
+        keys: ["branch"]; drop-action: move;
+        dropped(data, action) => { root.drop-on(-1); }
+        Rectangle {
+            width: 100%; height: 100%; background: #243b54;
+            Text { x: 14px; y: 12px; text: "Top level"; color: #ffffff; }
+        }
+    }
+}

@@ -19,6 +19,18 @@ The macOS C++ sample places a native label and an XRack subview in one AppKit wi
 
 ## Edit rich documents
 
+Use `RichDocument::selection_mark` and `selection_color` to inspect the current selection. Both return a `SelectionAttribute` inside a `Result`. `Empty` means the range contains no text, `Mixed` means the attribute varies, and `Uniform(value)` means all selected text shares the value. `Uniform(None)` for color indicates inherited text color.
+
+```rust
+use xrack::{Color, DocumentError, RichDocument};
+
+fn tint(doc: &mut RichDocument) -> Result<(), DocumentError> {
+    doc.set_text_color(Some(Color(0x1953adff)))
+}
+```
+
+Use `set_text_color(None)` to restore inherited color without clearing bold, italic, monospace or link ranges. Each change is one undo step, including selections spanning paragraphs. Applying the same color again leaves undo and redo history intact.
+
 `DocumentModel` exposes revisioned paragraph changes and checked UTF-8 replacements. `RichDocument` retains formatting and image blocks. `TextDocument` is a plain-text model with a byte-length index and shared paragraph storage. Within-line edits update one paragraph and logarithmically many counters. Line-count changes rebuild the index. `changes_since` returns `None` when the caller needs a full resync after history expiry. The [CodeEditor example](../examples/code-editor/README.md) draws visible lines. String properties and OS text snapshots still require flattening a changed document.
 
 

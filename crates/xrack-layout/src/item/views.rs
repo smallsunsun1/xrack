@@ -335,6 +335,20 @@ impl VisibleRows<'_> {
             table,
             space,
         } = self;
+        let split = table.filter(|_| node.frozen_row_count > 0).map(|table| {
+            let rows = table.rows_area();
+            let height = cells.top(node.frozen_row_count) as f32;
+            let pane = |y, h| {
+                Rc::new(PaneClip {
+                    bounds: Rect::new(rows.x, y, rows.width, h),
+                    space: space.clone(),
+                })
+            };
+            (
+                pane(rows.y, height),
+                pane(rows.y + height, (rows.height - height).max(0.)),
+            )
+        });
         let panes = table.and_then(|table| {
             if table.row_header.width == 0.0 {
                 table.frozen_boundary()?;
@@ -354,7 +368,8 @@ impl VisibleRows<'_> {
                 if list.row_count == 0 && row.kind == ItemKind::EmptyState {
                     return Placement::plain(viewport);
                 }
-                let bounds = cells.bounds(list.first_row + slot, viewport, offset);
+                let index = node.row_for_slot(slot).unwrap_or(slot);
+                let bounds = cells.bounds(index, viewport, offset);
                 let bounds = if grid {
                     place_in_direction(bounds, viewport, direction)
                 } else {
@@ -367,7 +382,13 @@ impl VisibleRows<'_> {
                 };
                 Placement {
                     bounds,
-                    clip: None,
+                    clip: split.as_ref().map(|(pinned, scrolling)| {
+                        if slot < node.frozen_row_count {
+                            pinned.clone()
+                        } else {
+                            scrolling.clone()
+                        }
+                    }),
                     row_children: table.zip(delegate).map(|(table, row)| {
                         RowPlacements::Cells(
                             row.materialized_children()

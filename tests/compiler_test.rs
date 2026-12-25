@@ -3954,7 +3954,7 @@ fn table_row_heights_lower_to_a_typed_layout_effect() {
 }
 
 #[test]
-fn frozen_columns_are_typed_on_tables_only() {
+fn frozen_rows_and_columns_are_typed_on_tables_only() {
     let source = r#"struct Entry { label: string }
     component Demo inherits Window {
         property <[Entry]> rows;
@@ -3962,11 +3962,20 @@ fn frozen_columns_are_typed_on_tables_only() {
             model <- root.rows;
             enabled <- true;
             frozen-columns <- 1;
+            frozen-rows <- 2;
             TableColumn { field <- "label"; }
         }
     }"#;
     let compiled = compile(source, "frozen-columns.xr").unwrap();
     assert!(compiled.mlir.contains("name = \"frozen-columns\""));
+    assert!(compiled.mlir.contains("name = \"frozen-rows\""));
+    assert!(
+        compile(
+            &source.replace("frozen-rows <- 2", "frozen-rows <- true"),
+            "rows.xr"
+        )
+        .is_err()
+    );
     let invalid = source.replace(" <- 1", " <- true");
     assert!(
         compile(&invalid, "frozen-columns.xr")
@@ -3975,6 +3984,12 @@ fn frozen_columns_are_typed_on_tables_only() {
             .contains("type mismatch")
     );
     let raw = lower(source, "frozen-columns.xr");
+    let invalid = raw.replace("name = \"enabled\"", "name = \"frozen-rows\"");
+    assert!(
+        mlir::process(&invalid)
+            .unwrap_err()
+            .contains("frozen-rows requires an integer on a table")
+    );
     let invalid = raw.replace("name = \"enabled\"", "name = \"frozen-columns\"");
     assert!(
         mlir::process(&invalid)
@@ -11058,7 +11073,7 @@ fn virtual_views_can_be_instantiated_inside_component_delegates() {
         result
             .rust
             .to_string()
-            .matches("ListRowRenderer :: with_columns")
+            .matches("ListRowRenderer :: with_window_in_scene")
             .count(),
         6
     );

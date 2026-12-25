@@ -4,7 +4,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 mod editor;
 mod model;
-pub use editor::DocumentMark;
+pub use editor::{DocumentMark, SelectionAttribute};
 pub use model::{DocumentChange, DocumentModel, TextDocument};
 
 const HISTORY_LIMIT: usize = 64;

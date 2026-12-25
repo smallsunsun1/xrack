@@ -95,6 +95,9 @@ fn command(
                 Bold => doc.toggle_mark(DocumentMark::Bold)?,
                 Italic => doc.toggle_mark(DocumentMark::Italic)?,
                 Strike => doc.toggle_mark(DocumentMark::Strikethrough)?,
+                Mono => doc.toggle_mark(DocumentMark::Monospace)?,
+                Ink => doc.set_text_color(Some(ui.get_ink()))?,
+                ResetInk => doc.set_text_color(None)?,
                 Underline => doc.toggle_mark(DocumentMark::Underline)?,
                 Clear => doc.apply_style(TextStyle::default())?,
                 _ => return Ok(()),
@@ -290,6 +293,53 @@ mod tests {
         assert!(!ui.get_modified());
         assert!(!ui.get_undo_ready());
         assert_eq!(ui.get_formatted().runs().len(), 2);
+    }
+
+    #[test]
+    fn color_picker_preserves_reverse_selection_and_records_one_edit() {
+        let _registration = word_meter::register().unwrap();
+        let mut ui = UiDriver::headless(
+            editor(RichDocument::from_text("North\nSouth")).unwrap(),
+            Size::new(920., 600.),
+        );
+        ui.update(|app| app.invoke_select_range(9, 1));
+        ui.click("bold");
+        let bold = ui.component().get_formatted();
+        assert_eq!(ui.component().get_caret(), 1);
+        ui.click("pick-ink");
+        ui.fill_focused("#1953AD");
+        ui.escape();
+        assert_eq!(ui.component().get_formatted(), bold);
+        assert_eq!(ui.component().get_caret(), 1);
+        assert_eq!(ui.component().get_selected_end(), 9);
+        ui.click("pick-ink");
+        ui.fill_focused("#1953AD");
+        let mut path = ui.path("ink-picker");
+        path.extend([1, 1]);
+        ui.click_at_path(&path);
+        let colored = ui.component().get_formatted();
+        assert_eq!(colored.runs().len(), 2);
+        assert!(
+            colored
+                .runs()
+                .iter()
+                .all(|run| run.style.bold && run.style.color == Some(xrack::Color(0x1953adff)))
+        );
+        assert_eq!(ui.component().get_caret(), 1);
+        ui.click("undo");
+        assert_eq!(ui.component().get_formatted(), bold);
+        ui.click("redo");
+        assert_eq!(ui.component().get_formatted(), colored);
+        ui.click("reset-ink");
+        assert_eq!(ui.component().get_formatted(), bold);
+        ui.click("mono");
+        assert!(
+            ui.component()
+                .get_formatted()
+                .runs()
+                .iter()
+                .all(|r| r.style.bold && r.style.monospace)
+        );
     }
 
     #[test]

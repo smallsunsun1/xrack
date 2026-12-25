@@ -292,6 +292,7 @@ export component StandardTableDemo inherits Window {
     in property <bool> filter-tools: false;
     in-out property <string> filter-query: "";
     in property <bool> paste-cells: false;
+    in property <int> pinned-rows: 0;
     in property <bool> lock-refresh-time: false;
     in property <bool> auto-sort-fields: false;
     in property <bool> multiple: true;
@@ -353,6 +354,7 @@ export component StandardTableDemo inherits Window {
             movable-rows <- root.move-rows;
             copyable <- true;
             pasteable <- root.paste-cells;
+            frozen-rows <- root.pinned-rows;
             undoable <- root.edit-columns;
             frozen-columns <- root.pinned;
             multi-select <- root.multiple;

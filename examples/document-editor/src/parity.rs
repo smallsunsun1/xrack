@@ -117,3 +117,74 @@ fn native_widget_observes_independent_aot_and_interpreter_inputs() {
     assert!(!handles[1].set(true));
     assert!(handles[0].set(true));
 }
+
+#[test]
+fn picker_uses_the_original_selection_and_ignores_stale_drafts_in_both_backends() {
+    let _guard = word_meter::register().unwrap();
+    let compiled = xrack_compiler::prepare_preview(
+        include_str!("../editor.xr"),
+        "examples/document-editor/editor.xr",
+        Default::default(),
+    )
+    .unwrap();
+    let live = Program::from_module(&compiled.module)
+        .unwrap()
+        .create("Editor")
+        .unwrap();
+    let mut generated = Editor::new();
+    let text = "北风\nDraft";
+    live.set("draft", Value::String(text.into())).unwrap();
+    generated.set_draft(text.into());
+    let calls = Rc::new(RefCell::new(Vec::new()));
+    let record = calls.clone();
+    generated.on_command(move |command, anchor, caret| {
+        assert_eq!(command, EditCommand::Ink);
+        record.borrow_mut().push((anchor, caret));
+    });
+    let record = calls.clone();
+    live.on(
+        "command",
+        Rc::new(move |args| {
+            let [_, Value::Int(anchor), Value::Int(caret)] = args else {
+                panic!("unexpected format arguments")
+            };
+            record.borrow_mut().push((*anchor, *caret));
+            Ok(None)
+        }),
+    )
+    .unwrap();
+    let mut a = UiDriver::headless(generated, Size::new(920., 600.));
+    let mut b = UiDriver::headless(live, Size::new(920., 600.));
+    for stale in [false, true] {
+        a.update(|app| app.invoke_select_range(10, 3));
+        b.update(|app| {
+            app.invoke("select-range", &[Value::Int(10), Value::Int(3)])
+                .unwrap();
+        });
+        a.click("pick-ink");
+        b.click("pick-ink");
+        if stale {
+            a.update(|app| app.set_draft("new".into()));
+            b.update(|app| app.set("draft", Value::String("new".into())).unwrap());
+        }
+        assert!(a.component().get_picking_ink(), "AOT stale={stale}");
+        assert_eq!(b.component().get("picking-ink").unwrap(), Value::Bool(true));
+        let hex = if stale { "#C15217" } else { "#4567AB" };
+        a.fill_focused(hex);
+        b.fill_focused(hex);
+        let mut accept = a.path("ink-picker");
+        accept.extend([1, 1]);
+        a.click_at_path(&accept);
+        b.click_at_path(&accept);
+        assert_eq!(
+            a.component().get_ink(),
+            xrack::Color(if stale { 0xc15217ff } else { 0x4567abff })
+        );
+        assert_eq!(
+            b.component().get("ink").unwrap(),
+            Value::Color(a.component().get_ink())
+        );
+        assert_eq!(*calls.borrow(), [(10, 3), (10, 3)]);
+        assert_eq!(b.component().take_error(), None);
+    }
+}

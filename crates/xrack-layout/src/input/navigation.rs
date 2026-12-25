@@ -128,7 +128,7 @@ impl Interaction {
             if scene.at_path(&target.path)?.boolean("table-editor", false) {
                 return None;
             }
-            let index = scene.at_path(view)?.list?.first_row.checked_add(slot)?;
+            let index = scene.at_path(view)?.row_for_slot(slot)?;
             return Some(ControlInput {
                 path: view.to_vec(),
                 action: ControlAction::Select(index),
@@ -180,7 +180,7 @@ impl Interaction {
         }
         let (&slot, path) = target.path.split_last()?;
         let node = scene.at_path(path)?;
-        let index = node.list?.first_row.checked_add(slot)?;
+        let index = node.row_for_slot(slot)?;
         let tree = node.tree.as_ref()?;
         if tree.is_filtering() {
             return None;
@@ -365,7 +365,7 @@ impl Interaction {
         target.row_key?;
         let (path, slot) = list_item_delegate_row(scene, &target.path)?;
         let view = scene.interactive_at_path(path)?;
-        let row = view.list?.first_row.checked_add(slot)?;
+        let row = view.row_for_slot(slot)?;
         (view.table_selection.is_some() || view.int("current-index") != Some(row as i64)).then_some(
             ControlInput {
                 path: path.to_vec(),

@@ -40,7 +40,7 @@ impl<'a> Generator<'a> {
             out.extend(quote! {
                 #name.set_list_row_renderer(self.__state.#field.get_or_init(|| {
                     let __xr_weak = ::std::rc::Rc::downgrade(&self.__state);
-                    ::xrack_runtime::ListRowRenderer::with_columns_in_scene(move |__range, __xr_columns, __xr_scene| {
+                    ::xrack_runtime::ListRowRenderer::with_window_in_scene(move |__range, __xr_columns, __xr_scene| {
                         __xr_weak.upgrade().map_or_else(::std::vec::Vec::new, |__state| {
                             Self { __state }.#method(__range, __xr_columns, __xr_scene)
                         })

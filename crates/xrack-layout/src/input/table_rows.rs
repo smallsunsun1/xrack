@@ -10,7 +10,7 @@ impl Interaction {
     ) -> Option<ControlInput> {
         let (path, slot) = Self::visible_table_row_header(scene, layout, target)?;
         let table = scene.at_path(path)?;
-        let index = table.list?.first_row.checked_add(slot)?;
+        let index = table.row_for_slot(slot)?;
         let action =
             table
                 .table_selection
@@ -194,7 +194,7 @@ impl Interaction {
         }
         Some(TableRowMove {
             table: Target::from_node(path.to_vec(), node, true, scene.row_key_at(path)),
-            from: node.list?.first_row.checked_add(slot)?,
+            from: node.row_for_slot(slot)?,
             row: node.children.get(slot)?.row_key?,
             stamp: node.standard_list_stamp?,
             start,
@@ -214,7 +214,7 @@ impl Interaction {
     ) -> Option<ControlInput> {
         let (path, slot) = Self::visible_table_row_header(scene, layout, target)?;
         let node = scene.interactive_at_path(path)?;
-        let from = node.list?.first_row.checked_add(slot)?;
+        let from = node.row_for_slot(slot)?;
         let row = node.children.get(slot)?.row_key?;
         self.adjacent_table_row_move(layout, node, path, from, row, direction)
     }
@@ -247,7 +247,7 @@ impl Interaction {
         (height != current).then_some(ControlInput {
             path: path.to_vec(),
             action: ControlAction::ResizeRow {
-                row: node.list?.first_row.checked_add(slot)?,
+                row: node.row_for_slot(slot)?,
                 key: node.children.get(slot)?.row_key?,
                 height: height as u32,
             },
@@ -272,10 +272,9 @@ impl Interaction {
         let path =
             table_cell_row(scene, &focused.path).map_or(focused.path.as_slice(), |(path, _)| path);
         let node = scene.interactive_at_path(path)?;
-        let list = node.list?;
         let from = usize::try_from(node.int("current-row")?).ok()?;
-        let row = from
-            .checked_sub(list.first_row)
+        let row = node
+            .slot_for_row(from)
             .and_then(|slot| node.children.get(slot)?.row_key)
             .or_else(|| node.row_locator().as_ref()?.key_at(from))?;
         self.adjacent_table_row_move(layout, node, path, from, row, direction)
@@ -338,7 +337,7 @@ impl Interaction {
                 if !cell.boolean("table-delegate-cell", false) {
                     return None;
                 }
-                let row = node.list?.first_row.checked_add(*slot)?;
+                let row = node.row_for_slot(*slot)?;
                 let action = match node.selection_target() {
                     SelectionTarget::Rows => TableSelectionAction::Row {
                         index: row,

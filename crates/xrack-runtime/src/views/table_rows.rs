@@ -1012,7 +1012,7 @@ fn try_table_cell_edit_target_with<M: ListModel + Clone, A, E>(
     let Some(stamp) = view.standard_list_stamp else {
         return Ok(None);
     };
-    let Some(visual) = view.list.and_then(|list| list.first_row.checked_add(slot)) else {
+    let Some(visual) = view.row_for_slot(slot) else {
         return Ok(None);
     };
     let Some(key) = view.child_at(slot).and_then(|row| row.row_key) else {

@@ -314,6 +314,18 @@ pub struct TooltipPopup<'a> {
     layout_direction: Option<xrack_runtime::LayoutDirection>,
 }
 
+impl<'a> TooltipPopup<'a> {
+    pub(crate) fn anchored(node: &'a Node, item: &LayoutNode) -> Option<Self> {
+        let owner = item.visible_window_bounds(item.bounds);
+        (item.visible && item.enabled && owner.width > 0. && owner.height > 0.).then_some(Self {
+            node,
+            anchor: Anchor::Focus,
+            owner,
+            layout_direction: item.layout_direction_override(),
+        })
+    }
+}
+
 /// Place a tooltip surface in window coordinates, using the normal text and layout engine.
 pub fn layout_tooltip(
     popup: TooltipPopup<'_>,

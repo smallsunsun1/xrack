@@ -952,15 +952,21 @@ impl<'a> Generator<'a> {
             let field = list_renderer_field(key);
             let method = list_rows_method(key);
             let body = self.list_row_body(view)?;
+            let rows = match view.require_item_kind()? {
+                ItemKind::TableView => quote!(__window.indices()),
+                ItemKind::StandardTableView => quote!(__window),
+                _ => quote!(__window.scrolling),
+            };
             fields.extend(quote!(#field: ::std::cell::OnceCell<::xrack_runtime::ListRowRenderer>,));
             defaults.extend(quote!(#field: ::core::default::Default::default(),));
             methods.extend(quote! {
                 fn #method(
                     &self,
-                    __range: ::core::ops::Range<::core::primitive::usize>,
+                    __window: ::xrack_runtime::ViewRowWindow,
                     __xr_columns: &::xrack_runtime::TableColumnWindow,
                     __xr_scene: ::core::option::Option<&::xrack_runtime::Node>,
                 ) -> ::std::vec::Vec<::xrack_runtime::Node> {
+                    let __range = #rows;
                     #body
                 }
             });

@@ -53,7 +53,7 @@ impl Interaction {
         crate::table_drag_selection::TableDragSelection::new(
             path.to_vec(),
             table,
-            (table.list?.first_row + slot, column),
+            (table.row_for_slot(slot)?, column),
             point,
             additive,
             scene.row_key_at(path),
@@ -429,8 +429,8 @@ impl Interaction {
 
     fn table_drag_scroll_delta(&self, scene: &Node, layout: &LayoutNode) -> Option<Point> {
         let drag = self.table_drag_selection.as_ref()?;
-        let (_, item, point) = self.table_drag_route(scene, layout, drag, self.pointer?)?;
-        let delta = drag.scroll_delta(item, point);
+        let (node, item, point) = self.table_drag_route(scene, layout, drag, self.pointer?)?;
+        let delta = drag.scroll_delta(node, item, point);
         (delta != Point::default()).then_some(delta)
     }
 

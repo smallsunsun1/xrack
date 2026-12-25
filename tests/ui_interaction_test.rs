@@ -12274,12 +12274,29 @@ fn standard_table_tab_editing_keeps_invalid_drafts_and_follows_sorted_identity()
     assert!(driver.begin_table_edit());
     driver.fill_focused("invalid");
     let original = driver.input().focused.clone().unwrap();
+    assert!(
+        driver
+            .input()
+            .table_validation_popup(driver.scene(), driver.layout())
+            .is_none()
+    );
     driver.tab();
     assert_eq!(driver.input().focused.as_ref(), Some(&original));
+    let popup = driver
+        .input()
+        .table_validation_popup(driver.scene(), driver.layout())
+        .unwrap();
+    assert_eq!(popup.node.text("text"), Some("Enter a whole number."));
     assert!(driver.input().table_cell_editing(&original.path));
     assert_eq!(model.row(0).unwrap().units, 10);
 
     driver.fill_focused("500");
+    assert!(
+        driver
+            .input()
+            .table_validation_popup(driver.scene(), driver.layout())
+            .is_none()
+    );
     driver.tab();
     assert_eq!(model.row(0).unwrap().units, 500);
     let target = driver.input().focused.as_ref().unwrap();
@@ -14040,4 +14057,119 @@ fn standard_table_fills_in_sorted_filtered_order_and_undo_keeps_hidden_rows() {
     assert_eq!(units(), [10, 20, 10]);
     assert!(driver.replay_table_edit(false));
     assert_eq!(units(), [30, 20, 10]);
+}
+
+#[test]
+fn deep_standard_table_retains_only_pinned_and_visible_rows_and_routes_edits() {
+    use xrack_runtime::{Length, ScrollAlignment};
+    let mut ui = StandardTableDemo::new();
+    ui.set_edit_columns(true);
+    ui.set_pinned(1);
+    ui.set_pinned_rows(2);
+    ui.set_resize_rows(true);
+    ui.set_row_header_size(Length(54.));
+    ui.set_inventory(
+        (0..50_000)
+            .map(|index| InventoryRow {
+                name: format!("Row {index}"),
+                units: index,
+                ..Default::default()
+            })
+            .collect(),
+    );
+    let model = ui.model_inventory();
+    ui.invoke_set_height(0, Length(48.));
+    let mut driver = UiDriver::new(ui, FixedText, Size::new(620., 380.));
+    let table = driver.path("inventory-table");
+    let pinned_rect = driver.layout_at(&table).unwrap().children[1].bounds;
+    driver.update(|app| app.invoke_center_row(40_000));
+    let grid = driver.node("inventory-table");
+    assert_eq!(grid.frozen_row_count, 2);
+    assert!(
+        grid.children.len() < 20,
+        "a jump must not build the intermediate delegates"
+    );
+    assert_eq!(grid.children[0].row_key, model.row_key(0));
+    assert_eq!(grid.children[1].row_key, model.row_key(1));
+    let slot = grid.slot_for_row(40_000).unwrap();
+    assert_eq!(grid.children[slot].row_key, model.row_key(40_000));
+    assert_eq!(grid.row_for_slot(slot), Some(40_000));
+    assert!(grid.slot_for_row(999).is_none());
+    assert_eq!(
+        driver.layout_at(&table).unwrap().children[1].bounds,
+        pinned_rect
+    );
+    let scroll = driver.component().get_table_y();
+    assert!(scroll.0 < -1_000_000., "content-y was {scroll:?}");
+    driver.update(|ui| ui.invoke_position_row(0, ScrollAlignment::Beginning));
+    assert_eq!(driver.component().get_table_y(), scroll);
+    for (index, name) in [(0, "Pinned"), (40_000, "Deep")] {
+        driver.update(|app| app.invoke_edit_inventory_cell(index, 0));
+        driver.fill_focused(name);
+        assert_eq!(
+            driver.finish_table_edit(),
+            xrack_testing::TableEditCommit::Changed
+        );
+        assert_eq!(model.row(index as usize).unwrap().name, name);
+    }
+    assert_eq!(model.row(39_999).unwrap().name, "Row 39999");
+    driver.update(|ui| ui.set_pinned_rows(i64::MAX));
+    let grid = driver.node("inventory-table");
+    assert!(grid.frozen_row_count > 0 && grid.frozen_row_count < 20);
+    assert!(grid.children.len() < 20);
+}
+
+#[test]
+fn table_row_windows_remain_bounded_while_freezing_resizing_and_jumping() {
+    let mut ui = StandardTableDemo::new();
+    ui.set_resize_rows(true);
+    ui.set_inventory(
+        (0..4096)
+            .map(|index| InventoryRow {
+                name: format!("row {index}"),
+                ..InventoryRow::default()
+            })
+            .collect(),
+    );
+    let model = ui.model_inventory();
+    let mut d = UiDriver::new(ui, FixedText, Size::new(620., 380.));
+    let mut seed = 0x9717_a017u32;
+    for step in 0..256 {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        let index = (seed as usize) % 4096;
+        let frozen = ((seed >> 15) % 5) as usize;
+        d.update(|ui| {
+            ui.set_pinned_rows(frozen as i64);
+            ui.set_pinned(i64::from(seed % 2));
+            ui.invoke_set_height(0, xrack_runtime::Length(18. + f64::from(seed % 31)));
+            ui.invoke_center_row(index as i64);
+        });
+        let table = d.node("inventory-table");
+        assert_eq!(table.frozen_row_count, frozen, "step {step}");
+        assert!(table.children.len() <= 18, "step {step}");
+        let mut previous = None;
+        for (slot, row) in table.children.iter().enumerate() {
+            let logical = table.row_for_slot(slot).unwrap();
+            assert_eq!(table.slot_for_row(logical), Some(slot));
+            assert!(
+                previous.is_none_or(|i| logical > i),
+                "overlap at step {step}"
+            );
+            assert_eq!(
+                row.row_key,
+                model.row_key(logical),
+                "wrong key at step {step}"
+            );
+            if slot < frozen {
+                assert_eq!(logical, slot);
+            }
+            previous = Some(logical);
+        }
+        assert!(
+            table.slot_for_row(index).is_some(),
+            "missing requested index {index} at step {step}"
+        );
+    }
 }

@@ -602,6 +602,68 @@ impl TreeSnapshot {
                 .eq(other.rows().iter().map(identity))
     }
 
+    /// Move a visible branch by updating only its parent field. Capture the
+    /// source at drag start, resolve the destination at drop, and call this on
+    /// the current snapshot. None moves a branch to the top level.
+    ///
+    /// The roles must agree with the view's key and parent-key expressions.
+    /// Filters and scoped roots are excluded because their apparent hierarchy
+    /// may omit ancestors. A rejected edit leaves the model untouched.
+    pub fn reparent<T: Clone + PartialEq>(
+        &self,
+        model: &VecModel<T>,
+        source: TreeItem,
+        parent: Option<TreeItem>,
+        roles: impl Fn(&T) -> (i64, i64),
+        set_parent: impl FnOnce(&mut T, i64),
+    ) -> bool {
+        if self.is_filtering() || self.root_key() != -1 || model.is_read_only() {
+            return false;
+        }
+        let stamp = model.edit_stamp();
+        let resolve = |item: TreeItem| {
+            let current = self.rows().get(self.visible_index(item.key)?)?;
+            if current.row != item.row || current.parent != item.parent {
+                return None;
+            }
+            let index = model.row_index(current.row)?;
+            let value = model.row(index)?;
+            (roles(&value) == (item.key, current.parent.unwrap_or(-1))).then_some((index, value))
+        };
+        let Some((index, before)) = resolve(source) else {
+            return false;
+        };
+        let next_parent = parent.map_or(-1, |p| p.key);
+        if next_parent == source.key
+            || source.parent.unwrap_or(-1) == next_parent
+            || self.is_descendant(next_parent, source.key)
+        {
+            return false;
+        }
+        // Check the full path against live model rows. Even a previously
+        // valid target might now lead back into the source subtree.
+        let mut cursor = parent;
+        while let Some(item) = cursor {
+            if resolve(item).is_none() {
+                return false;
+            }
+            cursor = match item.parent {
+                Some(key) => {
+                    let Some(row) = self.visible_index(key) else {
+                        return false;
+                    };
+                    self.rows().get(row).copied()
+                }
+                None => None,
+            };
+        }
+        let mut after = before.clone();
+        set_parent(&mut after, next_parent);
+        roles(&after) == (source.key, next_parent)
+            && model.edit_stamp() == stamp
+            && model.set_row_if_current(index, source.row, &before, after)
+    }
+
     pub fn is_descendant(&self, key: i64, ancestor: i64) -> bool {
         let Some(index) = self.entry_index(key) else {
             return false;
@@ -1622,6 +1684,42 @@ impl TreeState {
 mod tests {
     use super::*;
     use std::cell::Cell;
+
+    #[test]
+    fn reparent_preserves_row_keys_and_rejects_cycles_and_stale_drags() {
+        let model = Rc::new(VecModel::from(vec![(1, -1), (2, 1), (3, 2), (4, -1)]));
+        let state = TreeState::default();
+        let roles = |v: &(i64, i64)| *v;
+        let tree = || state.snapshot(|| model.clone(), roles);
+        assert!(
+            state
+                .command(
+                    &tree(),
+                    TreeCommand::ExpandRecursively { key: -1, depth: -1 }
+                )
+                .is_some()
+        );
+        let [root, branch, leaf, archive]: [TreeItem; 4] = tree().rows().try_into().unwrap();
+        let apply = |source, parent| tree().reparent(&model, source, parent, roles, |v, k| v.1 = k);
+        assert!(!apply(root, Some(leaf)));
+        assert!(!apply(branch, Some(branch)));
+        assert!(!apply(branch, Some(root)));
+        assert!(model.move_row(1, 2));
+        assert!(apply(branch, Some(archive)));
+        assert!(!apply(branch, None));
+        assert_eq!(model.row_key(2), Some(branch.row));
+        assert!(tree().is_descendant(leaf.key, archive.key));
+        assert!(!tree().is_descendant(leaf.key, root.key));
+        state.command(&tree(), TreeCommand::Expand(archive.key));
+        let restored = tree().rows()[tree().visible_index(branch.key).unwrap()];
+        assert!(apply(restored, None));
+        assert_eq!(model.row(2), Some((2, -1)));
+        let captured = tree().rows()[tree().visible_index(branch.key).unwrap()];
+        model.remove(2);
+        model.push((2, -1));
+        assert!(!apply(captured, Some(archive)));
+        assert_eq!(model.row(3), Some((2, -1)));
+    }
 
     #[test]
     fn projection_handles_cycles_orphans_and_duplicates_without_rebuilding_on_expand() {

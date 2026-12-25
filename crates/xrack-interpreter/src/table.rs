@@ -2,7 +2,7 @@ use crate::{
     repeat::{Model, RepeatState, ViewModel},
     *,
 };
-use std::{cmp::Ordering, ops::Range};
+use std::cmp::Ordering;
 use xrack_mlir::TableRead;
 use xrack_runtime::ItemKind;
 use xrack_runtime::{
@@ -283,7 +283,7 @@ impl Instance {
     pub(crate) fn standard_table_rows(
         &self,
         view: &Element,
-        range: Range<usize>,
+        range: xrack_runtime::ViewRowWindow,
         window: &TableColumnWindow,
         stamp: Option<(u64, u64)>,
     ) -> Result<Vec<Node>> {

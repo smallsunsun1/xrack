@@ -1,6 +1,6 @@
 import { WordMeter } from "word-meter.xr";
 
-export enum EditCommand { Bold, Italic, Underline, Strike, Clear, Undo, Redo, Find, Replace, ReplaceAll }
+export enum EditCommand { Bold, Italic, Underline, Strike, Mono, Ink, ResetInk, Clear, Undo, Redo, Find, Replace, ReplaceAll }
 
 component Tool inherits Button {
     in property <string> caption;
@@ -87,6 +87,14 @@ export component Editor inherits Window {
     out property <int> last-count: -1;
     out property <int> selected-start <- body.selection-start-offset;
     out property <int> selected-end <- body.selection-end-offset;
+    out property <int> caret <- body.cursor-offset;
+    private property <int> anchor <- root.caret == root.selected-start ? root.selected-end : root.selected-start;
+    private property <bool> can-format <- root.selected-start != root.selected-end && !body.input-method-composing;
+    in-out property <color> ink: #175ca8;
+    in-out property <bool> picking-ink: false;
+    private property <string> ink-source: "";
+    private property <int> ink-anchor: 0;
+    private property <int> ink-caret: 0;
     callback edit(string);
     callback command(EditCommand, int, int);
     public function select-range(anchor: int, caret: int) {
@@ -94,7 +102,28 @@ export component Editor inherits Window {
         body.set-selection-offsets(anchor, caret);
     }
     private function run-command(action: EditCommand) {
-        root.command(action, root.selected-start, root.selected-end);
+        root.command(action, root.anchor, root.caret);
+    }
+    ink-picker := ColorPickerPopup {
+        title: "Text color";
+        width: 380px;
+        open <-> root.picking-ink;
+        color <-> root.ink;
+        show-color-plane: true;
+        accept-text: "Apply";
+        cancel-text: "Cancel";
+        accepted(value) => {
+            if root.ink-source == root.draft {
+                root.command(EditCommand::Ink, root.ink-anchor, root.ink-caret);
+            }
+            root.ink-source = "";
+        }
+        canceled => {
+            if root.ink-source == root.draft {
+                root.select-range(root.ink-anchor, root.ink-caret);
+            }
+            root.ink-source = "";
+        }
     }
     Shortcut { sequence: "Primary+B"; activated => { root.run-command(EditCommand::Bold); } }
     Shortcut { sequence: "Primary+I"; activated => { root.run-command(EditCommand::Italic); } }
@@ -127,6 +156,18 @@ export component Editor inherits Window {
             italic := Tool { caption: "Italic"; emphasis: true; triggered => { root.run-command(EditCommand::Italic); } }
             underline := Tool { caption: "Underline"; triggered => { root.run-command(EditCommand::Underline); } }
             strike := Tool { caption: "Strike"; triggered => { root.run-command(EditCommand::Strike); } }
+            mono := Tool { caption: "Code"; triggered => { root.run-command(EditCommand::Mono); } }
+            pick-ink := Tool {
+                caption: "Color…";
+                available <- root.can-format;
+                triggered => {
+                    root.ink-source = root.draft;
+                    root.ink-anchor = root.anchor;
+                    root.ink-caret = root.caret;
+                    root.picking-ink = true;
+                }
+            }
+            reset-ink := Tool { caption: "Auto color"; available <- root.can-format; triggered => { root.run-command(EditCommand::ResetInk); } }
             clear := Tool { caption: "Clear style"; triggered => { root.run-command(EditCommand::Clear); } }
             Rectangle { horizontal-stretch: 1; }
         }

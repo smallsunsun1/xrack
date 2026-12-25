@@ -233,7 +233,8 @@ pub use image_asset::WeakLoadedImage;
 pub use image_asset::{ImageAsset, ImageIdentity, ImagePixels, LoadedAnimation, LoadedImage};
 pub use input::document::{
     DocumentBlock, DocumentBlockId, DocumentBlockKind, DocumentChange, DocumentError, DocumentMark,
-    DocumentModel, DocumentPosition, DocumentSelection, RichDocument, TextDocument,
+    DocumentModel, DocumentPosition, DocumentSelection, RichDocument, SelectionAttribute,
+    TextDocument,
 };
 pub use input::gamepad::GamepadEvent;
 pub use input_mask::{InputMask, MaskDelete, MaskEdit};
@@ -253,7 +254,7 @@ pub use list::{ListMetrics, RowKey};
 #[doc(hidden)]
 pub use list::{
     ListModel, ListRowLocator, ListRowRenderer, ListTextSearch, RowLifetime, StandardTableRowCache,
-    TableCellEditor, TableColumnWindow, TableField, project_standard_table_rows,
+    TableCellEditor, TableColumnWindow, TableField, ViewRowWindow, project_standard_table_rows,
     render_standard_table_rows, standard_list_rows, standard_list_rows_in_view,
     standard_table_rows, standard_table_rows_in_order, standard_table_rows_with_editors_in_order,
     standard_table_rows_with_header, try_project_standard_table_rows, try_render_rows_from_source,
@@ -2271,6 +2272,9 @@ pub struct NodeMetadata {
     #[doc(hidden)]
     pub key_handlers: u8,
     pub list: Option<ListMetrics>,
+    /// Number of leading slots pinned before the scrolling window.
+    #[doc(hidden)]
+    pub frozen_row_count: usize,
     #[doc(hidden)]
     pub row_heights: Option<Arc<RowHeights>>,
     #[doc(hidden)]

@@ -108,6 +108,9 @@ fn run_standard(mode: Option<&str>) -> Result<(), String> {
     let mut ui = StandardTableDemo::new();
     if mode == Some("--frozen") {
         ui.set_pinned(1);
+        ui.set_pinned_rows(2);
+        ui.set_target(SelectionTarget::Cells);
+        ui.set_edit_columns(true);
         ui.set_window_width(Length(480.0));
     }
     if matches!(mode, Some("--row-headers" | "--move-rows")) {

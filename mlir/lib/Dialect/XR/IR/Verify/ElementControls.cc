@@ -354,9 +354,9 @@ LogicalResult ElementVerifier::verifyActionsAndViews(BindOp bind) {
   if (name == "movable-rows" &&
       (!table || !isa<BoolType>(bind.getInput().getType())))
     return child.emitOpError("movable-rows requires a boolean on a table");
-  if (name == "frozen-columns" &&
+  if ((name == "frozen-columns" || name == "frozen-rows") &&
       (!table || !isa<IntType>(bind.getInput().getType())))
-    return child.emitOpError("frozen-columns requires an integer on a table");
+    return child.emitOpError() << name << " requires an integer on a table";
   if (name == "row-header-width" &&
       (!table || !isa<LengthType>(bind.getInput().getType())))
     return child.emitOpError("row-header-width requires a length on a table");

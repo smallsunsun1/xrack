@@ -8880,10 +8880,23 @@ fn standard_table_shows_the_invalid_typed_draft_until_it_is_corrected() {
         EditSource::Atomic,
         std::time::Instant::now()
     ));
+    let before_error = renderer.snapshot(&scene, 620, 380, 1.0, &input).unwrap();
     assert!(!input.commit_table_edit(&mut ui, &scene));
+    assert_eq!(
+        input
+            .table_validation_popup(&scene, &layout)
+            .unwrap()
+            .node
+            .text("text"),
+        Some("Enter a whole number.")
+    );
     assert_eq!(ui.model_inventory().row(0).unwrap().units, 12);
     assert!(input.table_cell_editing(&path));
     let frame = renderer.snapshot(&scene, 620, 380, 1.0, &input).unwrap();
+    assert!(
+        before_error.rgba != frame.rgba,
+        "validation explanation did not paint"
+    );
     assert!(
         frame
             .rgba

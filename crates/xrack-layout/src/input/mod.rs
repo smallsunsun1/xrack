@@ -489,6 +489,7 @@ struct WindowMovePress {
 struct TableEdit {
     target: Target,
     editor_kind: Option<xrack_runtime::TableCellEditor>,
+    validation_hint: Option<Node>,
     original: String,
     draft: String,
     history: TextHistory,
@@ -1487,7 +1488,7 @@ struct ListRowHit {
 fn list_row(scene: &Node, target: &Target) -> Option<ListRowHit> {
     let (&slot, parent) = target.path.split_last()?;
     let list = scene.at_path(parent)?;
-    let index = list.list?.first_row + slot;
+    let index = list.row_for_slot(slot)?;
     (list.children.get(slot)?.kind == ItemKind::ListRow).then(|| ListRowHit {
         index,
         view_id: ElementId::of(list),
@@ -1519,7 +1520,7 @@ fn table_cell_target(
     if !matches!(item_paint(view), ItemPaint::TableView) || row >= list.row_count {
         return None;
     }
-    let slot = row.checked_sub(list.first_row)?;
+    let slot = view.slot_for_row(row)?;
     let mut path = table.to_vec();
     path.extend([slot, 0, column]);
     crate::focus_scope::target_at(scene, layout, &path)
@@ -1610,7 +1611,7 @@ pub(crate) fn scroll_selection(node: &Node) -> Option<usize> {
 
 fn current_list_slot(node: &Node) -> Option<usize> {
     let index = usize::try_from(ListMetrics::selection(node)?).ok()?;
-    index.checked_sub(node.list?.first_row)
+    node.slot_for_row(index)
 }
 
 fn table_hit_row<'a>(scene: &Node, path: &'a [usize]) -> Option<(&'a [usize], usize)> {

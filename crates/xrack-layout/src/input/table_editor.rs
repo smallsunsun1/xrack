@@ -14,12 +14,51 @@ impl TableEdit {
 
 impl Interaction {
     pub fn table_cell_edit_invalid(&self, node: &Node, path: &[usize]) -> bool {
-        self.table_edit.as_ref().is_some_and(|edit| {
-            edit.target.path == path
-                && node
-                    .table_cell_editor
-                    .is_some_and(|editor| !editor.accepts(&edit.draft))
+        self.table_cell_validation_hint(node, path).is_some()
+    }
+
+    /// Return the expected format without disclosing any of the user's draft.
+    pub fn table_cell_validation_hint(&self, node: &Node, path: &[usize]) -> Option<&'static str> {
+        use xrack_runtime::TableCellEditor::*;
+        let edit = self.table_edit.as_ref()?;
+        let kind = node.table_cell_editor?;
+        if edit.target.path != path
+            || !edit.target.matches_node(node)
+            || edit.editor_kind != Some(kind)
+            || kind.accepts(&edit.draft)
+        {
+            return None;
+        }
+        Some(match kind {
+            String => return None,
+            Int => "Enter a whole number.",
+            Float => "Enter a finite number.",
+            Bool => "Enter true, false, 1 or 0.",
+            Date => "Enter a valid date (YYYY-MM-DD).",
+            Time => "Enter a valid time (HH:MM:SS).",
         })
+    }
+
+    /// Validation follows the visible cell, not a saved screen position. It
+    /// does not take focus or consume Escape like a separate popup.
+    pub fn table_validation_popup(
+        &self,
+        scene: &Node,
+        layout: &LayoutNode,
+    ) -> Option<crate::TooltipPopup<'_>> {
+        let edit = self.table_edit.as_ref()?;
+        let hint = edit.validation_hint.as_ref()?;
+        if self.menu_open()
+            || self.choice_open()
+            || self.editor_window_inactive
+            || self.text_composition_active()
+            || self.focused.as_ref() != Some(&edit.target)
+            || !self.allows_popup(layout, &edit.target.path)
+            || edit.current_cell(scene).is_none()
+        {
+            return None;
+        }
+        crate::TooltipPopup::anchored(hint, layout.at_path(&edit.target.path)?)
     }
 
     pub fn is_text_editor(&self, node: &Node, target: &Target) -> bool {
@@ -191,6 +230,7 @@ impl Interaction {
         self.table_edit = Some(TableEdit {
             target,
             editor_kind: cell.table_cell_editor,
+            validation_hint: None,
             draft: original.clone(),
             original,
             history: TextHistory::default(),
@@ -236,6 +276,14 @@ impl Interaction {
             && editor != xrack_runtime::TableCellEditor::String
         {
             let Some(draft) = editor.parse(&edit.draft) else {
+                if edit.validation_hint.is_none()
+                    && let Some(text) = self.table_cell_validation_hint(cell, &edit.target.path)
+                    && let Some(edit) = &mut self.table_edit
+                {
+                    let mut hint = Node::new(ItemKind::Tooltip, None);
+                    hint.set_property("text", text.to_owned().into());
+                    edit.validation_hint = Some(hint);
+                }
                 return TableEditCommit::Kept;
             };
             unchanged = editor.parse(&edit.original) == Some(draft);
@@ -266,7 +314,7 @@ impl Interaction {
             table: table.to_vec(),
             viewport: view.viewport_handle()?,
             position: TableEditPosition {
-                row: view.list?.first_row.checked_add(slot)?,
+                row: view.row_for_slot(slot)?,
                 column: *edit.target.path.last()?,
                 key: view.children.get(slot)?.row_key?,
             },
@@ -323,8 +371,7 @@ impl Interaction {
         }
         let position = target.position;
         if view
-            .list
-            .and_then(|list| position.row.checked_sub(list.first_row))
+            .slot_for_row(position.row)
             .and_then(|slot| view.children.get(slot))
             .and_then(|row| row.row_key)
             != Some(position.key)

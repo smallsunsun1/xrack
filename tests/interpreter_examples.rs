@@ -581,7 +581,8 @@ fn all_example_exports_match_generated_scenes_layout_and_input_routes() {
             TreeDisclosureDemo,
             TreeCommandsDemo,
             TreeBatchSelectionDemo,
-            TreeBranchesDemo
+            TreeBranchesDemo,
+            BranchMoveDemo
         ]
     );
     check!("video/video.xr", video_ui, [VideoDemo]);

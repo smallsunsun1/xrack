@@ -807,7 +807,7 @@ impl Builder<'_> {
         let [table @ .., slot, 0, column] = path else {
             return None;
         };
-        let list = self.scene.at_path(table)?.list?;
+        let row_index = self.scene.at_path(table)?.row_for_slot(*slot)?;
         let visual = self
             .layout
             .at_path(table)?
@@ -819,7 +819,7 @@ impl Builder<'_> {
         let id = self.id(key);
         let mut cell = AccessibleNode::new(Role::Cell);
         cell.set_bounds(bounds(item.visible_window_bounds(item.bounds), self.scale));
-        cell.set_row_index(list.first_row + slot);
+        cell.set_row_index(row_index);
         cell.set_column_index(visual);
         cell.set_selected(node.boolean("table-selected", false));
         cell.set_children(vec![content]);
@@ -1124,13 +1124,17 @@ impl Builder<'_> {
             &mut children,
         );
 
+        if let Some(hint) = self.input.table_cell_validation_hint(node, path) {
+            accessible.set_invalid(Invalid::True);
+            if accessible.description().is_none() {
+                accessible.set_description(hint);
+            }
+        }
         let ios_cell_editing = self.ios && self.input.table_cell_editing(path);
         if ios_cell_editing {
             accessible.set_role(Role::TextInput);
             accessible.set_value(self.input.editor_value(node).as_ref());
-            if self.input.table_cell_edit_invalid(node, path) {
-                accessible.set_invalid(Invalid::True);
-            }
+
             if node.text("accessible-name").is_none() {
                 let column_title = if let [table @ .., _, 0, column] = path.as_slice() {
                     self.scene
@@ -1491,20 +1495,21 @@ impl Builder<'_> {
             Role::ListItem | Role::TreeItem | Role::Row => {
                 accessible.set_selected(node.boolean("selected", false));
                 if let Some((&slot, parent)) = path.split_last()
-                    && let Some(list) = self.scene.at_path(parent).and_then(|view| view.list)
+                    && let Some(row_index) = self
+                        .scene
+                        .at_path(parent)
+                        .and_then(|view| view.row_for_slot(slot))
                 {
                     if role == Role::Row && view == Some(ItemKind::TableView) {
-                        accessible.set_row_index(list.first_row + slot);
-                        if let Some(header) =
-                            self.table_row_header(node, path, row, list.first_row + slot)
-                        {
+                        accessible.set_row_index(row_index);
+                        if let Some(header) = self.table_row_header(node, path, row, row_index) {
                             children.insert(0, header);
                             has_row_header = true;
                         }
                     } else if role == Role::TreeItem
                         || role == Role::ListItem && view == Some(ItemKind::ListView)
                     {
-                        accessible.set_position_in_set(list.first_row + slot);
+                        accessible.set_position_in_set(row_index);
                     }
                 }
                 if node.boolean("tree-has-children", false) {
@@ -1529,9 +1534,12 @@ impl Builder<'_> {
             }
             Role::Cell if view == Some(ItemKind::TableView) => {
                 if let [table @ .., slot, 0, column] = path
-                    && let Some(list) = self.scene.at_path(table).and_then(|table| table.list)
+                    && let Some(row_index) = self
+                        .scene
+                        .at_path(table)
+                        .and_then(|table| table.row_for_slot(*slot))
                 {
-                    accessible.set_row_index(list.first_row + slot);
+                    accessible.set_row_index(row_index);
                     if let Some(visual) = self
                         .layout
                         .at_path(table)
@@ -1545,9 +1553,6 @@ impl Builder<'_> {
                 if node.table_cell_editor.is_some() {
                     if self.input.table_cell_editing(path) {
                         accessible.set_value(self.input.editor_value(node).into_owned());
-                        if self.input.table_cell_edit_invalid(node, path) {
-                            accessible.set_invalid(Invalid::True);
-                        }
                     } else {
                         accessible.set_value(node.text("text").unwrap_or_default());
                     }
@@ -6692,6 +6697,10 @@ mod tests {
             assert_eq!(editor.role(), Role::TextInput);
             assert_eq!(editor.value(), Some(text));
             assert_eq!(editor.invalid(), invalid);
+            assert_eq!(
+                editor.description(),
+                invalid.map(|_| "Enter a whole number.")
+            );
             assert!(editor.text_selection().is_some());
         }
         assert!(input.cancel_table_edit());
@@ -6859,6 +6868,47 @@ mod tests {
                 backward
             );
         }
+    }
+
+    #[test]
+    fn frozen_rows_and_scrolled_cells_report_absolute_accessible_indices() {
+        use xrack_runtime::ListModel;
+        let mut table = Node::new("TableView", Some("stock"));
+        table.set_property("frozen-rows", 1_i64.into());
+        table.set_property("row-height", xrack_runtime::Length(32.).into());
+        table.frozen_row_count = 1;
+        table.list = Some(ListMetrics {
+            row_count: 50000,
+            first_row: 200,
+        });
+        table.table_header = Some(Box::new(xrack_runtime::TableHeader {
+            columns: vec![Node::new("TableColumn", None)],
+            sort: None,
+            column_widths: vec![],
+        }));
+        for (i, title) in [(0, "Pinned"), (200, "Scrolling")] {
+            let mut cell = Node::new("TableCell", None);
+            cell.set_property("text", title.to_string().into());
+            let mut inner = Node::new("TableRow", None);
+            inner.children.push(cell);
+            let mut row = Node::new("ListRow", None);
+            row.row_key = Some(50000_i64.row_key(i));
+            row.children.push(inner);
+            table.children.push(row);
+        }
+        let scene = Rc::new(table);
+        let frame = Rc::new(xrack_layout::layout_with_scroll(
+            &scene,
+            Size::new(280., 140.),
+            &mut Text,
+            &BTreeMap::from([(Vec::new(), 6368.)]),
+        ));
+        let mut projection = Projection::default();
+        let update = projection
+            .update(&scene, &frame, &Interaction::default(), 1., None)
+            .unwrap();
+        assert_eq!(named(&update, "Pinned").1.row_index(), Some(0));
+        assert_eq!(named(&update, "Scrolling").1.row_index(), Some(200));
     }
 
     #[test]

@@ -154,7 +154,6 @@ impl TableDragSelection {
             return None;
         }
         let point = item.map_from_window(point)?;
-        let list = node.list?;
         let (slot, _) = visible_rows(node, item, body).min_by(|(_, a), (_, b)| {
             distance(point.y, a.y, a.height).total_cmp(&distance(point.y, b.y, b.height))
         })?;
@@ -165,11 +164,11 @@ impl TableDragSelection {
                 distance(point.x, a.x, a.width).total_cmp(&distance(point.x, b.x, b.width))
             })?
             .0;
-        Some((list.first_row + slot, column))
+        Some((node.row_for_slot(slot)?, column))
     }
 
     pub fn preview(&self, node: &Node, item: &LayoutNode, point: Point) -> Vec<Rect> {
-        let (Some(table), Some(list), Some(end)) = (
+        let (Some(table), Some(_), Some(end)) = (
             item.table.as_ref(),
             node.list,
             self.endpoint(node, item, point),
@@ -181,8 +180,9 @@ impl TableDragSelection {
             body
         } else {
             let rows = span(self.anchor.0, end.0);
-            let mut visible = visible_rows(node, item, body)
-                .filter_map(|(slot, rect)| rows.contains(&(list.first_row + slot)).then_some(rect));
+            let mut visible = visible_rows(node, item, body).filter_map(|(slot, rect)| {
+                rows.contains(&node.row_for_slot(slot)?).then_some(rect)
+            });
             let Some(first) = visible.next() else {
                 return Vec::new();
             };
@@ -218,7 +218,7 @@ impl TableDragSelection {
         panes.into_iter().flatten().collect()
     }
 
-    pub fn scroll_delta(&self, item: &LayoutNode, point: Point) -> Point {
+    pub fn scroll_delta(&self, node: &Node, item: &LayoutNode, point: Point) -> Point {
         let Some((table, local)) = item.table.as_ref().zip(item.map_from_window(point)) else {
             return Point::default();
         };
@@ -239,7 +239,7 @@ impl TableDragSelection {
         let y = if self.target == SelectionTarget::Columns {
             0.0
         } else {
-            edge_delta(local.y, body.y, body.height)
+            row_edge_delta(node, item, body, local.y)
         };
         Point {
             x: scrollable_delta(item, Orientation::Horizontal, table.logical_delta(x)),
@@ -282,9 +282,18 @@ fn handles_for_range(
             if view.target() == SelectionTarget::Columns {
                 body
             } else {
-                let slot = row.checked_sub(node.list?.first_row)?;
+                let slot = node.slot_for_row(row)?;
                 let row = item.children.get(slot)?;
-                row.visible.then_some(row.bounds)?
+                let bounds = row.visible.then_some(row.bounds)?;
+                let edge = if leading {
+                    bounds.y
+                } else {
+                    bounds.y + bounds.height
+                };
+                if edge < row.clip.y || edge > row.clip.y + row.clip.height {
+                    return None;
+                }
+                bounds
             },
             if view.target() == SelectionTarget::Rows {
                 body
@@ -346,6 +355,23 @@ fn span(a: usize, b: usize) -> std::ops::RangeInclusive<usize> {
     a.min(b)..=a.max(b)
 }
 
+pub(crate) fn row_edge_delta(node: &Node, item: &LayoutNode, body: Rect, y: f32) -> f32 {
+    if let Some(last) = node
+        .frozen_row_count
+        .checked_sub(1)
+        .and_then(|i| item.children.get(i))
+    {
+        let boundary = last.bounds.y + last.bounds.height;
+        let top = body.y.max(boundary);
+        let height = body.y + body.height - top;
+        if y < boundary || height <= 0. {
+            return 0.;
+        }
+        return edge_delta(y, top, height);
+    }
+    edge_delta(y, body.y, body.height)
+}
+
 fn visible_rows<'a>(
     node: &'a Node,
     item: &'a LayoutNode,
@@ -356,7 +382,7 @@ fn visible_rows<'a>(
         .zip(&item.children)
         .enumerate()
         .filter_map(move |(slot, (row, item))| {
-            let rect = item.bounds.intersect(body);
+            let rect = item.clip_rect(item.bounds.intersect(body));
             (row.kind == ItemKind::ListRow && item.visible && rect.height > 0.0)
                 .then_some((slot, rect))
         })

@@ -2255,7 +2255,11 @@ fn prepare_scene_with_offsets(
     (scene, layout)
 }
 
-fn visible_view_rows(node: &Node, layout: &LayoutNode, row_count: usize) -> std::ops::Range<usize> {
+fn visible_view_rows(
+    node: &Node,
+    layout: &LayoutNode,
+    row_count: usize,
+) -> (usize, std::ops::Range<usize>) {
     let viewport = layout
         .table
         .as_ref()
@@ -2271,11 +2275,24 @@ fn visible_view_rows(node: &Node, layout: &LayoutNode, row_count: usize) -> std:
         && clipped.width > 0.0
         && clipped.height > 0.0
     {
-        let top = f64::from(scroll.offset) + f64::from(clipped.y - viewport.y);
-        let bottom = top + f64::from(clipped.height);
-        ViewCells::new(node, viewport.width).visible(top, bottom, row_count)
+        let cells = ViewCells::new(node, viewport.width);
+        let pinned = cells.frozen_rows(viewport.height);
+        let start = f64::from(clipped.y - viewport.y);
+        let top = f64::from(scroll.offset)
+            + if pinned > 0 {
+                start.max(cells.top(pinned))
+            } else {
+                start
+            };
+        let bottom = f64::from(scroll.offset) + start + f64::from(clipped.height);
+        if top >= bottom {
+            return (pinned, pinned..pinned);
+        }
+        let mut visible = cells.visible(top, bottom, row_count);
+        visible.start = visible.start.max(pinned);
+        (pinned, visible)
     } else {
-        0..0
+        (0, 0..0)
     }
 }
 
@@ -2541,7 +2558,7 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
                     .first()
                     .is_some_and(|child| child.kind == ItemKind::EmptyState))
         {
-            let range = visible_view_rows(node, layout, list.row_count);
+            let (pinned, range) = visible_view_rows(node, layout, list.row_count);
             list.first_row = range.start;
             let selected = ListMetrics::selection(node);
             let selection = node.table_selection.as_ref();
@@ -2557,19 +2574,20 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
                 .as_ref()
                 .filter(|_| self.row_key.is_some())
                 .map_or(0, xrack_runtime::ListRowRenderer::scope);
-            let expects_rows = !range.is_empty();
+            let expects_rows = pinned != 0 || !range.is_empty();
             // Pass geometry's visible rows and columns across the component
             // boundary, then place the returned delegates in the same frame.
+            let columns = layout
+                .table
+                .as_ref()
+                .map_or_else(xrack_runtime::TableColumnWindow::default, |table| {
+                    table.column_window(layout.clip_rect(table.body))
+                });
+            let window = xrack_runtime::ViewRowWindow::new(pinned, range);
             let delegates = if let Some(renderer) = renderer {
-                let columns = layout
-                    .table
-                    .as_ref()
-                    .map_or_else(xrack_runtime::TableColumnWindow::default, |table| {
-                        table.column_window(layout.clip_rect(table.body))
-                    });
-                renderer.render_in_scene(node, range, &columns)
+                renderer.render_window_in_scene(node, window, &columns)
             } else {
-                component.list_rows(&self.path, range)
+                window.render(|range| component.list_rows(&self.path, range))
             };
             xrack_runtime::update_profile::rows(node.element_id(), delegates.len());
             let missing_list_rows = expects_rows && delegates.is_empty();
@@ -2581,7 +2599,8 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
                 && tree.is_none()
                 && tree_selection.is_none()
                 && !row_headers;
-            let visible = list.first_row..list.first_row.saturating_add(delegates.len());
+            let scrolling = delegates.len().saturating_sub(pinned);
+            let visible = list.first_row..list.first_row.saturating_add(scrolling);
             let mut prepared_rows = if plain_list {
                 self.row_layouts
                     .as_deref_mut()
@@ -2613,7 +2632,11 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
                     {
                         delegate = populated;
                     }
-                    let index = list.first_row + slot;
+                    let index = if slot < pinned {
+                        slot
+                    } else {
+                        list.first_row + (slot - pinned)
+                    };
                     let current = selected == Some(index as i64);
                     let tree_item = tree.and_then(|tree| tree.rows().get(index));
                     let is_selected = if let Some(keys) = tree_selection {
@@ -2716,6 +2739,7 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
             }
             node.children = children;
             node.list = Some(list);
+            node.frozen_row_count = pinned;
             let (incoming_clip, incoming_shapes, incoming_space) =
                 if let Some(placement) = layout.transform_placement() {
                     (

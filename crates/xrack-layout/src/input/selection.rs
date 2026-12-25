@@ -204,7 +204,7 @@ impl Interaction {
                     }
                 } else {
                     let row = if let Some((_, slot)) = cell_row {
-                        list.first_row.checked_add(slot)?
+                        node.row_for_slot(slot)?
                     } else {
                         usize::try_from(node.int("current-row")?).ok()?
                     };

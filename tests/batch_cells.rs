@@ -193,3 +193,45 @@ fn select_all_can_paste_without_a_previously_focused_cell() {
     replay(&mut p, false, true);
     check(&p, "A\tB\t1\nC\tD\t2\nE\tF\t3\nG\tH\t4");
 }
+
+#[test]
+fn frozen_and_scrolling_rows_keep_independent_identities_during_edits() {
+    let mut p = grid();
+    p.set("pinned-rows", 1_i64, |ui| ui.set_pinned_rows(1));
+    p.set("pinned-columns", 1_i64, |ui| ui.set_pinned_columns(1));
+    let before = p.aot.layout_at(&[0, 0]).unwrap().bounds;
+    let delta = xrack_testing::Point { x: 0., y: 900. };
+    assert!(p.aot.scroll("grid", delta));
+    assert!(p.interpreter.scroll("grid", delta));
+    let table = p.aot.node("grid");
+    assert_eq!(table.frozen_row_count, 1);
+    assert_eq!(table.row_for_slot(0), Some(0));
+    assert!(table.slot_for_row(1).is_none());
+    assert_eq!(before, p.aot.layout_at(&[0, 0]).unwrap().bounds);
+    let slot = table.slot_for_row(3).unwrap();
+    assert_eq!(table.row_for_slot(slot), Some(3));
+    let body = p.aot.layout_at(&[0, slot]).unwrap();
+    assert!(body.clip_rect(body.bounds).y >= before.y + before.height);
+    for (index, slot, name) in [(3, slot, "Last"), (0, 0, "First")] {
+        let path = [0, slot, 0, 0];
+        p.aot.click_at_path(&path);
+        p.interpreter.click_at_path(&path);
+        p.assert_property("current", BatchCells::get_current, index);
+        assert!(p.aot.begin_table_edit() && p.interpreter.begin_table_edit());
+        p.aot.fill_focused(name);
+        p.interpreter.fill_focused(name);
+        assert_eq!(
+            p.aot.finish_table_edit(),
+            xrack_testing::TableEditCommit::Changed
+        );
+        assert_eq!(
+            p.interpreter.finish_table_edit(),
+            xrack_testing::TableEditCommit::Changed
+        );
+    }
+    select(&mut p, [0, 0, 3, 0]);
+    check(&p, "First\nC\nE\nLast");
+    p.set("pinned-rows", 0_i64, |ui| ui.set_pinned_rows(0));
+    assert_eq!(p.aot.node("grid").frozen_row_count, 0);
+    assert_eq!(p.interpreter.node("grid").frozen_row_count, 0);
+}

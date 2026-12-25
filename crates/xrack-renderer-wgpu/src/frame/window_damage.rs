@@ -524,6 +524,7 @@ impl Scene {
                 .is_some_and(crate::StackTransitions::is_active)
             || input.overlay_layers(layout).next().is_some()
             || input.opening_drawer_preview(scene, layout).is_some()
+            || input.table_validation_popup(scene, layout).is_some()
             || input.tooltip_popup(scene, layout).is_some()
             || input.touch_selection_target().is_some()
             || input.choice_menu(scene, layout).is_some()

@@ -453,3 +453,20 @@ fn list_selection_key_bindings_are_available_on_the_three_list_controls() {
         }
     }
 }
+
+#[test]
+fn freeze_properties_complete_in_both_table_bodies() {
+    for kind in ["TableView", "StandardTableView"] {
+        let items = complete_at(&format!(
+            "component Demo inherits Window {{ {kind} {{ frozen-| }} }}"
+        ));
+        for name in ["frozen-columns", "frozen-rows"] {
+            assert!(items.iter().any(|i| i["label"] == name), "{kind}.{name}");
+        }
+    }
+    assert!(
+        !complete_at("component Demo inherits Window { ScrollView { | } }")
+            .iter()
+            .any(|i| i["label"] == "frozen-rows")
+    );
+}

@@ -268,6 +268,12 @@ Virtual line components can contain their own `ListView`, `GridView` or `Standar
 
 Line components can also be embedded `TableView`, `StandardTableView` and `TreeView`. The vertical scrolling of tables, the history of selections and editing, and the growth of trees are kept with the example of the row to which they belong. Tab edits, copys, pastes and undos the internal table along the same assembly path. Once the step paste is completed, the outer layer and target model are again verified. Run `bazel run //examples/list:list -- --nested-data` to see the shared records table and directory tree.
 
+### Move a branch between parents
+
+Run `bazel run --config=fast-ui //examples/tree:tree -- --move`. Drag **Sources** onto **Archive** and then onto **Top level**. Its children move with it. A drop on a file or on a descendant cannot create a new parent link.
+
+The [row delegate](../examples/tree/tree.xr) owns the drag and drop handlers. The [Rust host](../examples/tree/main.rs) captures a `TreeItem` when dragging starts and resolves the destination against a fresh snapshot on drop. Call `TreeSnapshot::reparent` with the writable model, captured source, optional destination, a key/parent reader and a parent writer. `None` moves the branch to the root. Only the source record changes. The operation preserves row identities and the underlying sibling order. A filtered or scoped tree, stale identity, invalid ancestor chain or read-only model rejects the move. The application decides which items accept children.
+
 ## Tables
 
 `TableView` Use static `TableColumn` and one `for … : TableRow`. Each row states a cell display in column order to support text, images and embedded layouts. Column width support `width`, `min-width`, `preferred-width`, `max-width` and `horizontal-stretch`. In hyperwide, you can use trackpad or Shift+roller to synchronize the scrolling headers and cells. The header is fixed above the vertical scroll area and only visible rows are created. `current-row` supports two-way binding, mouse selection or keyboard navigation trigger `current-row-changed(int)`. Sortable table header rotations `sort-ascending(int)` and `sort-descending(int)` apply the `VecModel::sort_by` available to stabilize the sorting and keep line identifiers.
@@ -351,7 +357,32 @@ export component Report inherits Window {
 
 Run `bazel run //examples/table:table -- --dynamic-columns` to see column additions, deletions, title changes, rearranges, type edits and freeze columns. [Examples of dynamic reports](../examples/table/dynamic_columns.xr)
 
+### Freeze rows and columns
+
+Both `TableView` and `StandardTableView` support integer `frozen-rows` and `frozen-columns` bindings. They default to zero. Set both to keep the top-left cell visible while scrolling on either axis. In a right-to-left layout the leading columns stay on the right.
+
+```xr
+export struct Product { name: string, units: int }
+export component Inventory inherits Window {
+    in-out property <[Product]> stock;
+    StandardTableView {
+        width: 460px; height: 300px;
+        model <- root.stock;
+        frozen-rows: 2;
+        frozen-columns: 1;
+        TableColumn { title: "Product"; field: "name"; width: 300px; }
+        TableColumn { title: "Units"; field: "units"; width: 240px; }
+    }
+}
+```
+
+The row count excludes the heading and uses the current display order after filtering and sorting. Row height overrides apply to both regions. The table limits the pinned height to leave at least 12 logical pixels for scrolling. A request to reveal a pinned row leaves the vertical offset unchanged. Run `bazel run --config=fast-ui //examples/table:table -- --frozen` to try a 50,000-row model.
+
+A prepared virtual table can contain two disjoint ranges. Rust hosts should use `node.row_for_slot(slot)` and `node.slot_for_row(index)` when mapping between child slots and visible model indices. Offscreen rows do not have a slot. Keep the stable row key for deferred changes.
+
 ### Table interactions
+
+An invalid typed cell stays in edit mode when Enter or Tab is pressed. A hint beside the cell explains the expected integer, number, boolean, date or time format. The next edit clears that hint. Assistive technology receives the invalid flag and a format description unless the application already supplied a description.
 
 Read-only properties `current-sort-column`, `current-sort-descending` of `TableView` and `StandardTableView` provide the current sorting tag. Index to `-1` column without sorting tags. The call `sort-by(column, descending)` in the callback set the mark and triggers the corresponding sorting callback when the state changes. The column parameters and reading results are indexed with declarations. `clear-sort()` Clears tags. Rust can read or set the same state by `table_sort(id)` and `set_table_sort(id, sort)`. Defaults the order of the application 's sorting back to the model. Run `bazel run //examples/table:table -- --sort-state` experience.
 

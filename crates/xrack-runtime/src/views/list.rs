@@ -156,7 +156,54 @@ impl RowKey {
     }
 }
 
-type RenderRows = dyn Fn(Range<usize>, &TableColumnWindow, Option<&Node>) -> Vec<Node>;
+/// The pinned prefix and the scrolling range belong to one frame. Stateful
+/// delegates must see both ranges together before retiring old row instances.
+#[doc(hidden)]
+#[derive(Clone, Debug)]
+pub struct ViewRowWindow {
+    pinned: usize,
+    pub scrolling: Range<usize>,
+}
+
+impl From<Range<usize>> for ViewRowWindow {
+    fn from(scrolling: Range<usize>) -> Self {
+        Self {
+            pinned: 0,
+            scrolling,
+        }
+    }
+}
+
+impl ViewRowWindow {
+    pub fn new(pinned: usize, scrolling: Range<usize>) -> Self {
+        Self {
+            pinned: pinned.min(scrolling.start),
+            scrolling,
+        }
+    }
+
+    pub fn indices(self) -> impl Iterator<Item = usize> {
+        (0..self.pinned).chain(self.scrolling)
+    }
+
+    /// Adaptor for stateless row providers that accept only contiguous ranges.
+    pub fn render(self, render: impl Fn(Range<usize>) -> Vec<Node>) -> Vec<Node> {
+        if self.pinned == 0 {
+            return render(self.scrolling);
+        }
+        if self.scrolling.start == self.pinned {
+            return render(0..self.scrolling.end);
+        }
+        let mut rows = render(0..self.pinned);
+        if rows.len() != self.pinned {
+            return Vec::new();
+        }
+        rows.extend(render(self.scrolling));
+        rows
+    }
+}
+
+type RenderRows = dyn Fn(ViewRowWindow, &TableColumnWindow, Option<&Node>) -> Vec<Node>;
 
 struct RowRenderer {
     scope: u64,
@@ -202,10 +249,38 @@ impl Node {
         })
     }
 
+    /// Map a materialized child slot to a visual row. Pinned rows precede the
+    /// scrolling range, even when a large gap separates them in the model.
+    pub fn row_for_slot(&self, slot: usize) -> Option<usize> {
+        let list = self.list?;
+        let index = if slot < self.frozen_row_count {
+            slot
+        } else {
+            list.first_row.checked_add(slot - self.frozen_row_count)?
+        };
+        (index < list.row_count).then_some(index)
+    }
+
+    /// Inverse of row_for_slot. A row in the skipped middle has no slot.
+    pub fn slot_for_row(&self, index: usize) -> Option<usize> {
+        let list = self.list?;
+        if index >= list.row_count {
+            return None;
+        }
+        let slot = if index < self.frozen_row_count {
+            index
+        } else {
+            index
+                .checked_sub(list.first_row)?
+                .checked_add(self.frozen_row_count)?
+        };
+        (slot < self.children.len()).then_some(slot)
+    }
+
     /// Recover the visual index, source key and delegate from a prepared row.
     #[doc(hidden)]
     pub fn list_event_row(&self, slot: usize) -> Option<(usize, RowKey, &Node)> {
-        let index = self.list?.first_row.checked_add(slot)?;
+        let index = self.row_for_slot(slot)?;
         let row = self.child_at(slot)?;
         Some((index, row.row_key?, row.child_at(0)?))
     }
@@ -240,12 +315,21 @@ impl ListRowRenderer {
     }
 
     #[doc(hidden)]
+    pub fn with_columns_in_scene(
+        rows: impl Fn(Range<usize>, &TableColumnWindow, Option<&Node>) -> Vec<Node> + 'static,
+    ) -> Self {
+        Self::with_window_in_scene(move |window, columns, scene| {
+            window.render(|range| rows(range, columns, scene))
+        })
+    }
+
+    #[doc(hidden)]
     #[expect(
         clippy::expect_used,
         reason = "virtual view IDs must stay unique even if the counter reaches its limit"
     )]
-    pub fn with_columns_in_scene(
-        rows: impl Fn(Range<usize>, &TableColumnWindow, Option<&Node>) -> Vec<Node> + 'static,
+    pub fn with_window_in_scene(
+        rows: impl Fn(ViewRowWindow, &TableColumnWindow, Option<&Node>) -> Vec<Node> + 'static,
     ) -> Self {
         static NEXT_VIEW: AtomicU64 = AtomicU64::new(1);
         let scope = NEXT_VIEW
@@ -265,7 +349,7 @@ impl ListRowRenderer {
     }
 
     pub fn render_in_columns(&self, rows: Range<usize>, columns: &TableColumnWindow) -> Vec<Node> {
-        (self.0.rows)(rows, columns, None)
+        (self.0.rows)(rows.into(), columns, None)
     }
 
     /// Materialize against the projection recorded by the scene that requested the rows.
@@ -274,6 +358,16 @@ impl ListRowRenderer {
         &self,
         scene: &Node,
         rows: Range<usize>,
+        columns: &TableColumnWindow,
+    ) -> Vec<Node> {
+        self.render_window_in_scene(scene, rows.into(), columns)
+    }
+
+    #[doc(hidden)]
+    pub fn render_window_in_scene(
+        &self,
+        scene: &Node,
+        rows: ViewRowWindow,
         columns: &TableColumnWindow,
     ) -> Vec<Node> {
         with_row_source_watch(|watch| {
@@ -919,7 +1013,7 @@ impl StandardTableRowCache {
     pub fn render<T: Clone + PartialEq>(
         &self,
         rows: impl FnOnce() -> TableRows<VecModel<T>>,
-        range: Range<usize>,
+        range: impl Into<ViewRowWindow>,
         columns: &TableColumnWindow,
         expected_stamp: Option<(u64, u64)>,
         column_count: usize,
@@ -944,7 +1038,7 @@ impl StandardTableRowCache {
     pub fn try_render<T: Clone + PartialEq, E>(
         &self,
         rows: impl FnOnce() -> Result<TableRows<VecModel<T>>, E>,
-        range: Range<usize>,
+        range: impl Into<ViewRowWindow>,
         columns: &TableColumnWindow,
         expected_stamp: Option<(u64, u64)>,
         column_count: usize,
@@ -969,7 +1063,7 @@ impl StandardTableRowCache {
 fn try_render_table_rows<T: Clone + PartialEq, E>(
     cache: Option<&StandardTableRowCache>,
     rows: impl FnOnce() -> Result<TableRows<VecModel<T>>, E>,
-    range: Range<usize>,
+    range: impl Into<ViewRowWindow>,
     columns: &TableColumnWindow,
     expected_stamp: Option<(u64, u64)>,
     column_count: usize,
@@ -983,8 +1077,12 @@ fn try_render_table_rows<T: Clone + PartialEq, E>(
             return Ok(Vec::new());
         }
         let row_count = rows.row_count();
-        let range = range.start..range.end.min(row_count);
-        if range.is_empty() || reads.changed() {
+        let mut range = range.into();
+        range.scrolling.end = range.scrolling.end.min(row_count);
+        if range.pinned > row_count
+            || (range.scrolling.is_empty() && range.pinned == 0)
+            || reads.changed()
+        {
             return Ok(Vec::new());
         }
         let mut visible = Vec::new();
@@ -1014,7 +1112,7 @@ fn try_render_table_rows<T: Clone + PartialEq, E>(
 
 fn materialize_standard_table_rows<T>(
     rows: &TableRows<VecModel<T>>,
-    range: Range<usize>,
+    range: ViewRowWindow,
     columns: &TableColumnWindow,
     visible: &[(usize, Option<TableCellEditor>)],
     header: impl Fn(&T) -> Option<String>,
@@ -1023,6 +1121,7 @@ fn materialize_standard_table_rows<T>(
 ) -> Vec<Node> {
     let model = rows.source();
     range
+        .indices()
         .filter_map(|index| {
             let index = rows.positions().source_index(index)?;
             let key = model.row_key(index)?;

@@ -226,6 +226,8 @@ export component BatchCells inherits Window {
         BatchRecord { first: "G", last: "H", quantity: 4 },
     ];
     in-out property <bool> locked: false;
+    in-out property <int> pinned-rows: 0;
+    in-out property <int> pinned-columns: 0;
     in-out property <bool> can-paste: true;
     in-out property <bool> can-copy: true;
     in-out property <int> current: 0;
@@ -243,6 +245,8 @@ export component BatchCells inherits Window {
         selection-target: cells;
         movable-columns: true;
         current-row <-> root.current;
+        frozen-rows <- root.pinned-rows;
+        frozen-columns <- root.pinned-columns;
         copyable <- root.can-copy;
         pasteable <- root.can-paste;
         undoable: true;

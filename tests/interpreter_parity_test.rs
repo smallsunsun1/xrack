@@ -35835,3 +35835,112 @@ fn async_search_status_rebuilds_only_when_its_loading_dependency_changes() {
         previous = Some(current);
     }
 }
+
+#[test]
+fn branch_drop_moves_the_entire_subtree_in_both_backends() {
+    use std::rc::Rc;
+    use xrack_layout::{Interaction, Point, Size};
+    use xrack_runtime::{DragAction, RecordValue, TreeSnapshot};
+    let mut compiled = tree_ui::BranchMoveDemo::new();
+    let mut interpreted = interpret_tree_fixture("BranchMoveDemo");
+    compiled.invoke_initialize();
+    interpreted.invoke("initialize", &[]).unwrap();
+    let resolve = |tree: &TreeSnapshot, key| tree.rows()[tree.visible_index(key).unwrap()];
+    let weak = compiled.as_weak();
+    compiled.on_move_into(move |from, to| {
+        let ui = weak.upgrade().unwrap();
+        let tree = ui.tree_snapshot("directory").unwrap();
+        tree.reparent(
+            &ui.model_files(),
+            resolve(&tree, from),
+            (to != -1).then(|| resolve(&tree, to)),
+            |file| (file.key, file.parent),
+            |file, parent| file.parent = parent,
+        )
+    });
+    let weak = interpreted.as_weak();
+    interpreted
+        .on(
+            "move-into",
+            Rc::new(move |args| {
+                let [Value::Int(from), Value::Int(to)] = args else {
+                    panic!("invalid move request")
+                };
+                let ui = weak.upgrade().unwrap();
+                let tree = ui.tree_snapshot("directory").unwrap();
+                let list = ui.record_model("files").unwrap();
+                let roles = |file: &RecordValue| {
+                    let (Some(Value::Int(key)), Some(Value::Int(parent))) =
+                        (file.field("key"), file.field("parent"))
+                    else {
+                        panic!("invalid tree row")
+                    };
+                    (*key, *parent)
+                };
+                let moved = tree.reparent(
+                    list.model(),
+                    resolve(&tree, *from),
+                    (*to != -1).then(|| resolve(&tree, *to)),
+                    roles,
+                    |file, parent| {
+                        *file = file.with_field(&["parent".into()], parent.into()).unwrap();
+                    },
+                );
+                Ok(Some(moved.into()))
+            }),
+        )
+        .unwrap();
+
+    fn drag(ui: &mut impl Component, from: i64, to: i64) {
+        let mut input = Interaction::default();
+        let size = Size::new(520., 428.);
+        let (scene, layout) = prepare_list(ui, &input, size);
+        let point = |key| {
+            if key == -1 {
+                return Point { x: 180., y: 379. };
+            }
+            let tree = scene.children[1].tree.as_deref().unwrap();
+            let item = layout
+                .at_path(&[1, tree.visible_index(key).unwrap()])
+                .unwrap();
+            Point {
+                x: 180.,
+                y: item.bounds.y + 16.,
+            }
+        };
+        let start = point(from);
+        let end = point(to);
+        input.pointer_move(&scene, &layout, start);
+        input.pointer_press_in_scene(&scene, &layout);
+        input.arm_drag(&scene, &layout, start);
+        let action = Some(DragAction::Move);
+        let motion = input.drag_motion(&scene, &layout, end, action);
+        assert!(motion.captured, "start {start:?} end {end:?}");
+        for event in motion.events {
+            event.apply(ui, &scene);
+        }
+        let (scene, layout) = prepare_list(ui, &input, size);
+        let release = input.finish_drag(&scene, &layout, end, action);
+        assert!(release.captured);
+        for event in release.events {
+            event.apply(ui, &scene);
+        }
+    }
+    for (source, target, count, expected) in [
+        (1, 2, 0, vec![1, 2, 3, 4, 5, 6]),
+        (2, 5, 1, vec![1, 4, 5, 2, 3, 6]),
+        (2, -1, 2, vec![1, 4, 2, 3, 5, 6]),
+    ] {
+        drag(&mut compiled, source, target);
+        drag(&mut interpreted, source, target);
+        assert_eq!(interpreted.take_error(), None);
+        assert_eq!(compiled.get_moves(), count, "{source} -> {target}");
+        assert_eq!(interpreted.get("moves").unwrap(), Value::Int(count));
+        assert_eq!(compiled.get_dragging(), -1);
+        let aot = compiled.render_shared();
+        let live = interpreted.render_shared();
+        assert_eq!(tree_keys(&aot, &[1]), expected);
+        assert_eq!(tree_keys(&live, &[1]), expected);
+        assert_same_scene(&live, &aot);
+    }
+}

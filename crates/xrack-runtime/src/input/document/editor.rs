@@ -12,6 +12,15 @@ pub enum DocumentMark {
     Monospace,
 }
 
+/// A selection can cover plain text, formatted runs and multiple paragraphs.
+/// Empty ranges and paragraph separators alone have no formatting.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SelectionAttribute<T> {
+    Empty,
+    Uniform(T),
+    Mixed,
+}
+
 impl DocumentMark {
     fn flag(self, style: &mut TextStyle) -> &mut bool {
         match self {
@@ -300,11 +309,48 @@ impl RichDocument {
         Ok(true)
     }
 
+    fn selected_attribute<T: Copy + PartialEq>(
+        &self,
+        read: impl Fn(TextStyle) -> T,
+    ) -> Result<SelectionAttribute<T>, DocumentError> {
+        use SelectionAttribute::*;
+        let mut result = Empty;
+        self.selected_runs(|_, _, style| {
+            let value = read(style);
+            result = match result {
+                Empty => Uniform(value),
+                Uniform(previous) if previous == value => result,
+                _ => Mixed,
+            };
+        })?;
+        Ok(result)
+    }
+
+    /// Read one flag independently of other formatting on the same runs.
+    pub fn selection_mark(
+        &self,
+        mark: DocumentMark,
+    ) -> Result<SelectionAttribute<bool>, DocumentError> {
+        self.selected_attribute(|mut style| *mark.flag(&mut style))
+    }
+
+    /// Uniform(None) means every glyph inherits its color from the editor.
+    pub fn selection_color(
+        &self,
+    ) -> Result<SelectionAttribute<Option<crate::Color>>, DocumentError> {
+        self.selected_attribute(|style| style.color)
+    }
+
+    /// Change only the foreground color. None restores the inherited color.
+    /// One undo restores every affected paragraph and the selection direction.
+    pub fn set_text_color(&mut self, color: Option<crate::Color>) -> Result<(), DocumentError> {
+        self.format_selection(|style| TextStyle { color, ..style })
+    }
+
     /// Enable a mark over a mixed selection, or remove it if every character
     /// already carries it. A single undo restores the entire operation.
     pub fn toggle_mark(&mut self, mark: DocumentMark) -> Result<(), DocumentError> {
-        let mut all = true;
-        self.selected_runs(|_, _, mut style| all &= *mark.flag(&mut style))?;
+        let all = self.selection_mark(mark)? == SelectionAttribute::Uniform(true);
         self.format_selection(|mut style| {
             *mark.flag(&mut style) = !all;
             style

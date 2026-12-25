@@ -369,6 +369,7 @@ pub(crate) const TABLE: &[PropertyDecl] = properties! {
     "edit-on-tab": Bool => Binding,
     "edit-on-typing": Bool => Binding,
     "frozen-columns": Int => Binding,
+    "frozen-rows": Int => Binding,
     "header-height": Length => Binding,
     "horizontal-scroll-bar-policy": ScrollBarPolicy => Binding,
     "movable-columns": Bool => Binding,

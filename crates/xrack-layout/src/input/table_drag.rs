@@ -101,8 +101,11 @@ impl Interaction {
             });
         let mut edge = None;
         for (slot, (_, item)) in rows {
-            let row = item.bounds;
-            let index = list.first_row + slot;
+            let row = item.clip_rect(item.bounds);
+            if row.height <= 0. {
+                continue;
+            }
+            let index = node.row_for_slot(slot)?;
             if point.y < row.y + row.height * 0.5 {
                 edge = Some((index, row.y));
                 break;
@@ -156,7 +159,12 @@ impl Interaction {
         }
         let item = layout.at_path(path)?;
         let (visible, point) = Self::row_move_position(drag, scene.at_path(path)?, item, point)?;
-        let delta = crate::table_drag_selection::edge_delta(point.y, visible.y, visible.height);
+        let delta = crate::table_drag_selection::row_edge_delta(
+            scene.at_path(path)?,
+            item,
+            visible,
+            point.y,
+        );
         let scroll = item.scroll?;
         ((scroll.offset + delta).clamp(0.0, scroll.max_offset) != scroll.offset).then_some(delta)
     }
@@ -437,7 +445,7 @@ impl Interaction {
             .children
             .iter()
             .position(|row| row.row_key == Some(drag.key))?;
-        let row = node.list?.first_row.checked_add(slot)?;
+        let row = node.row_for_slot(slot)?;
         let point = item.map_from_window(self.pointer?)?;
         let height = drag.height + point.y - drag.pointer_y;
         if !height.is_finite() {

@@ -39,6 +39,7 @@ struct PaintView {
 #[derive(Clone, Copy)]
 pub(crate) struct RowAddress {
     view: usize,
+    pinned: usize,
     first: usize,
 }
 
@@ -78,9 +79,12 @@ impl RowPaintCache {
     // Resolve the view once, then address retained rows by logical index,
     // independently of how the painter orders the visible children.
     pub(crate) fn begin_list(&mut self, node: &Node) -> Option<RowAddress> {
+        // Retain the contiguous scrolling range in model coordinates. The
+        // fixed prefix is independent of this moving cache window.
         let first = node.list?.first_row;
         let scope = node.list_row_renderer()?.scope();
-        let count = node.children.len();
+        let pinned = node.frozen_row_count;
+        let count = node.children.len().checked_sub(pinned)?;
         if count == 0 || count > 512 {
             return None;
         }
@@ -102,7 +106,11 @@ impl RowPaintCache {
         self.slots = slots;
         self.views[view].frame = self.frame;
         self.views[view].rows.move_to(first..end);
-        Some(RowAddress { view, first })
+        Some(RowAddress {
+            view,
+            first,
+            pinned,
+        })
     }
 }
 
@@ -3457,6 +3465,9 @@ impl Renderer {
             return self.flatten_list_row(row, placed, display, theme);
         };
         let Some(key) = row.routing_row_key() else {
+            return self.flatten_list_row(row, placed, display, theme);
+        };
+        let Some(index) = index.checked_sub(address.pinned) else {
             return self.flatten_list_row(row, placed, display, theme);
         };
         let Some(position) = address.first.checked_add(index) else {

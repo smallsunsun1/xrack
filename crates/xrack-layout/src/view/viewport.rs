@@ -957,6 +957,9 @@ impl Interaction {
         }
         let view = viewport(item);
         let cells = ViewCells::new(node, view.width);
+        if index < cells.frozen_rows(view.height) {
+            return false;
+        }
         self.position_axis(
             path,
             item,

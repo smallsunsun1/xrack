@@ -570,7 +570,7 @@ impl RepeatState {
             .get_or_init(|| {
                 let owner = Rc::downgrade(&owner.0);
                 let key = view.key.clone();
-                ListRowRenderer::with_columns_in_scene(move |range, columns, scene| {
+                ListRowRenderer::with_window_in_scene(move |range, columns, scene| {
                     let Some(owner) = owner.upgrade().map(Instance::from_state) else {
                         return Vec::new();
                     };
@@ -1033,7 +1033,7 @@ impl Instance {
     pub(crate) fn view_rows(
         &self,
         view: &Element,
-        range: Range<usize>,
+        range: xrack_runtime::ViewRowWindow,
         columns: &TableColumnWindow,
         scene: Option<&Node>,
     ) -> Result<Vec<Node>> {
@@ -1045,7 +1045,7 @@ impl Instance {
             if !tree.matches_scene_order(scene) {
                 return Ok(Vec::new());
             }
-            let rows = tree.rows_in_range(range);
+            let rows = tree.rows_in_range(range.scrolling);
             let state = self.repeat_state(template);
             return state.render_indices(
                 self,
@@ -1072,7 +1072,7 @@ impl Instance {
             return Ok(Vec::new());
         }
         if let Some(list) = &view.standard_list {
-            return model.standard_rows(&list.label, range);
+            return model.standard_rows(&list.label, range.scrolling);
         }
         let template = view
             .view_template()
@@ -1081,7 +1081,9 @@ impl Instance {
             .source
             .as_ref()
             .ok_or_else(|| Error::Invalid("missing view row model".into()))?;
-        let indices = range.filter_map(|index| model.source_index(index));
+        let indices = range
+            .indices()
+            .filter_map(|index| model.source_index(index));
         self.repeat_state(template)
             .render_indices(self, template, source, indices, columns)
     }

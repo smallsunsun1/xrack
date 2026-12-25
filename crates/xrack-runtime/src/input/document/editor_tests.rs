@@ -136,3 +136,39 @@ fn replace_all_keeps_untouched_blocks_and_matches_plain_replacement() {
         }
     }
 }
+
+#[test]
+fn color_formatting_round_trips_mixed_marks_links_and_reverse_unicode_selections() {
+    use SelectionAttribute::{Empty, Mixed, Uniform};
+    let text =
+        StyledText::from_markdown("**北风** [kite](https://example.org)\n\n*👩‍🚀* tail").unwrap();
+    let mut doc = RichDocument::from_styled_text(text).unwrap();
+    let before = doc.styled_text().unwrap();
+    let end = before.text().find(" tail").unwrap();
+    let start = "北".len();
+    let ink = crate::Color(0x2060cfff);
+    assert_eq!(doc.selection_color().unwrap(), Empty);
+    doc.select_offsets(end, start).unwrap();
+    assert_eq!(doc.selection_color().unwrap(), Uniform(None));
+    assert_eq!(doc.selection_mark(DocumentMark::Bold).unwrap(), Mixed);
+    doc.set_text_color(Some(ink)).unwrap();
+    assert_eq!(doc.selection_color().unwrap(), Uniform(Some(ink)));
+    let colored = doc.styled_text().unwrap();
+    assert_eq!(before.links(), colored.links());
+    assert_eq!(before.text(), colored.text());
+    doc.set_text_color(Some(ink)).unwrap();
+    assert!(doc.undo());
+    assert!(!doc.can_undo());
+    assert_eq!(doc.styled_text().unwrap(), before);
+    assert_eq!(doc.selection_offsets().unwrap(), (end, start));
+    assert!(doc.redo());
+    doc.select_offsets(0, end).unwrap();
+    assert_eq!(doc.selection_color().unwrap(), Mixed);
+    doc.set_text_color(None).unwrap();
+    assert_eq!(doc.styled_text().unwrap(), before);
+    assert!(doc.undo());
+    assert_eq!(doc.styled_text().unwrap(), colored);
+    doc.select_offsets(start, start).unwrap();
+    doc.set_text_color(Some(ink)).unwrap();
+    assert!(doc.can_redo());
+}

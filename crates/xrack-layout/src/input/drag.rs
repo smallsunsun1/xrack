@@ -145,7 +145,7 @@ impl VirtualSource {
         }
         let row = row.row_key?;
         let renderer = viewport.list_row_renderer()?;
-        let index_hint = viewport.list?.first_row + source.path[depth - 1];
+        let index_hint = viewport.row_for_slot(source.path[depth - 1])?;
         viewport.displayed_row_for_key(row, index_hint)?;
         Some(Self {
             viewport: Target::from_node(
@@ -175,13 +175,7 @@ impl VirtualSource {
         let Some(index) = viewport.displayed_row_for_key(self.row, self.index_hint) else {
             return false;
         };
-        let Some(list) = viewport.list else {
-            return false;
-        };
-        if let Some(slot) = index
-            .checked_sub(list.first_row)
-            .filter(|&slot| slot < viewport.children.len())
-        {
+        if let Some(slot) = viewport.slot_for_row(index) {
             let mut target = source.clone();
             target.path[depth] = slot;
             return context
