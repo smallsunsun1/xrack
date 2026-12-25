@@ -101,44 +101,34 @@ fn prepared_ideographs_preserve_missing_glyph_fallback() -> Result<(), Box<dyn s
         .with_font_size(17.25)
         .with_letter_spacing(0.125);
     let text: String = (0x4e00..0x5e00).filter_map(char::from_u32).collect();
-    assert!(context.cached_ideograph_placement('一', &paint).is_none());
-    let mut advances = vec![f32::NAN; 0x1000];
-    let capacity = NonZeroUsize::new(8192).unwrap();
-    context.resize_shaped_words_cache(capacity);
-    context.prepare_ideographs(&text, &paint, &mut advances);
-    let parallel = std::thread::available_parallelism().is_ok_and(|workers| workers.get() > 1);
+    // Exercise the current text context through shaping, eviction and font
+    // registration, including both whole-run and individual word caches.
+    context.resize_shaped_words_cache(NonZeroUsize::new(8192).unwrap());
+    let run = context.measure_text(0.0, 0.0, &text, &paint)?;
+    assert_eq!(run.glyphs.len(), 4096);
     for word in ["一", "丁", "以"] {
-        if parallel {
-            let character = word.chars().next().unwrap();
-            assert!(
-                context
-                    .cached_ideograph_placement(character, &paint)
-                    .is_some()
-            );
-        }
         let measured = context.measure_text(0.0, 0.0, word, &paint)?;
         assert_eq!(measured.glyphs.len(), 1);
         let glyph = &measured.glyphs[0];
-        assert_eq!(glyph.font_id, first);
-        assert_eq!(glyph.glyph_id, 0);
-        if parallel {
-            assert_eq!(
-                advances[(u32::from(glyph.c) - 0x4e00) as usize],
-                measured.width()
-            );
+        let prepared = &run.glyphs[(u32::from(glyph.c) - 0x4e00) as usize];
+        assert_eq!(prepared.c, glyph.c);
+        for placement in [prepared, glyph] {
+            assert_eq!(placement.font_id, first);
+            assert_eq!(placement.glyph_id, 0);
         }
-        assert_eq!(
-            context.cached_ideograph_placement(glyph.c, &paint),
-            Some((first, 0, [glyph.advance_y, glyph.offset_y]))
-        );
+        assert_eq!(prepared.advance_x, glyph.advance_x);
+        assert_eq!(prepared.advance_y, glyph.advance_y);
+        assert_eq!(prepared.offset_y, glyph.offset_y);
     }
-    if parallel {
-        context.add_font_mem(&data)?;
-        assert!(context.cached_ideograph_placement('一', &paint).is_none());
-        context.prepare_ideographs(&text, &paint, &mut advances);
-        assert!(context.cached_ideograph_placement('一', &paint).is_some());
+    let cjk = fs::read("/System/Library/Fonts/Hiragino Sans GB.ttc")?;
+    let fallback = context.add_font_mem(&cjk)?;
+    for word in ["一", "丁", "一"] {
+        let measured = context.measure_text(0.0, 0.0, word, &paint)?;
+        assert_eq!(measured.glyphs.len(), 1);
+        assert_eq!(measured.glyphs[0].font_id, fallback);
+        assert_ne!(measured.glyphs[0].glyph_id, 0);
+        context.resize_shaping_run_cache(NonZeroUsize::MIN);
         context.resize_shaped_words_cache(NonZeroUsize::MIN);
-        assert!(context.cached_ideograph_placement('一', &paint).is_none());
     }
     Ok(())
 }
@@ -157,11 +147,19 @@ fn width_probe_keeps_full_ink_metrics_available() -> Result<(), Box<dyn std::err
     let text = "Ag17汉";
     let (cached, paint) = make_context()?;
     let (fresh, reference) = make_context()?;
-    let width = cached.measure_text_width(text, &paint.clone().with_font_size(12.0))?;
+    let probe = paint.clone().with_font_size(12.0);
     let expected_width = fresh
         .measure_text(0.0, 0.0, text, &reference.clone().with_font_size(12.0))?
         .width();
-    assert_eq!(width, expected_width);
+    assert_eq!(
+        cached.break_text(expected_width + 0.01, text, &probe)?,
+        text.len()
+    );
+    assert!(cached.break_text(expected_width * 0.5, text, &probe)? < text.len());
+    assert_eq!(
+        cached.measure_text(0.0, 0.0, text, &probe)?.width(),
+        expected_width
+    );
     let measured = cached.measure_text(3.5, 7.25, text, &paint.with_font_size(26.5))?;
     let expected = fresh.measure_text(3.5, 7.25, text, &reference.with_font_size(26.5))?;
 
