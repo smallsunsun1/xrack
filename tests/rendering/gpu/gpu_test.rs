@@ -6278,24 +6278,29 @@ fn table_heading_artwork_uses_the_column_slot_and_keeps_the_semantic_title() {
     );
 }
 
+fn table_region(frame: &xrack_renderer_wgpu::Snapshot, bounds: xrack_layout::Rect) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    for y in bounds.y as u32..(bounds.y + bounds.height) as u32 {
+        for x in bounds.x as u32..(bounds.x + bounds.width) as u32 {
+            if let Some(color) = frame.pixel(x, y) {
+                bytes.extend_from_slice(&color);
+            }
+        }
+    }
+    bytes
+}
+
 fn changed_table_region(
     renderer: &Renderer,
     before: &xrack_renderer_wgpu::Snapshot,
     after: &xrack_renderer_wgpu::Snapshot,
     bounds: xrack_layout::Rect,
 ) -> bool {
-    let crop = |frame: &xrack_renderer_wgpu::Snapshot| {
-        let mut bytes = Vec::new();
-        for y in bounds.y as u32..(bounds.y + bounds.height) as u32 {
-            for x in bounds.x as u32..(bounds.x + bounds.width) as u32 {
-                if let Some(color) = frame.pixel(x, y) {
-                    bytes.extend_from_slice(&color);
-                }
-            }
-        }
-        bytes
-    };
-    !gpu_readback::same_composite(software_vulkan(renderer), &crop(before), &crop(after))
+    !gpu_readback::same_composite(
+        software_vulkan(renderer),
+        &table_region(before, bounds),
+        &table_region(after, bounds),
+    )
 }
 
 #[test]
@@ -6738,11 +6743,11 @@ fn scrolling_a_nested_table_preserves_its_frozen_column_and_the_next_table() {
     use list_ui::NestedDataDemo;
     use xrack_runtime::Orientation;
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    // Compare two second frames. The first frame also populates text and
+    // layer caches, even when the application receives no scroll event.
+    let (mut renderer, mut reference) = parity_renderers();
+    let stationary = NestedDataDemo::new();
+    let idle = Interaction::default();
     let ui = NestedDataDemo::new();
     let viewport = Size::new(720.0, 364.0);
     let mut input = Interaction::default();
@@ -6750,6 +6755,11 @@ fn scrolling_a_nested_table_preserves_its_frozen_column_and_the_next_table() {
     let b = [1, 1, 0, 1];
     let (initial, layout) = renderer.prepare_scene(&ui, ui.render_shared(), viewport, &input);
     let before = renderer.snapshot(&initial, 720, 364, 1.0, &input).unwrap();
+    let (control, _) =
+        reference.prepare_scene(&stationary, stationary.render_shared(), viewport, &idle);
+    let cold = reference.snapshot(&control, 720, 364, 1.0, &idle).unwrap();
+    assert_same_pixels(&before, &cold);
+
     let original = layout.at_path(&a).unwrap().table.as_ref().unwrap();
     assert!(input.accessibility_scroll_to(&layout, &a, Orientation::Horizontal, 75.0));
     let (scrolled, after_layout) =
@@ -6763,9 +6773,28 @@ fn scrolling_a_nested_table_preserves_its_frozen_column_and_the_next_table() {
         other.scroll_on(Orientation::Horizontal).unwrap().offset,
         0.0
     );
-    let changes = |bounds| changed_table_region(&renderer, &before, &after, bounds);
-    assert!(changes(after_layout.at_path(&a).unwrap().bounds));
-    assert!(!changes(other.bounds));
+    let (control, control_layout) =
+        reference.prepare_scene(&stationary, stationary.render_shared(), viewport, &idle);
+    let steady = reference.snapshot(&control, 720, 364, 1.0, &idle).unwrap();
+    let sibling = control_layout.at_path(&b).unwrap();
+    assert_eq!(other.bounds, sibling.bounds);
+    assert_eq!(other.table, sibling.table);
+    assert!(changed_table_region(
+        &renderer,
+        &steady,
+        &after,
+        after_layout.at_path(&a).unwrap().bounds
+    ));
+    let untouched = table_region(&steady, sibling.bounds);
+    let observed = table_region(&after, other.bounds);
+    assert!(!untouched.is_empty());
+    assert_composite(
+        software_vulkan(&renderer),
+        &observed,
+        &untouched,
+        0,
+        "unscrolled sibling table",
+    );
 }
 
 #[test]
