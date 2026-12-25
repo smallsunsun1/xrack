@@ -183,10 +183,18 @@ impl<'a> Lighting<'a> {
         lights: LightSet,
         shadow: shadow::ShadowFrame<'a>,
         shaded_replay: bool,
+        cache_rendering: bool,
     ) -> Self {
         stats.last_forward_lights = lights.lights().len() as u32;
         let lights = if shaded_replay {
-            buffers.live(ctx.device, ctx.encoder, uploads, lights, shadow.atlas.slots)
+            buffers.live(
+                ctx.device,
+                ctx.encoder,
+                uploads,
+                lights,
+                shadow.atlas.slots,
+                cache_rendering,
+            )
         } else {
             buffers.get(ctx.device, lights, shadow.atlas.slots)
         };

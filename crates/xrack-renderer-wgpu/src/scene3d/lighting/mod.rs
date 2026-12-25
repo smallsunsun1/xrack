@@ -11,6 +11,7 @@ use xrack_runtime::{
 use super::{append_floats, buffer, shadow::MAX_SHADOW_MAPS};
 
 const MAX_CACHED_LIGHT_SETS: usize = 8;
+const MAX_DIRECT_LIGHTS: usize = 16;
 mod bins;
 use bins::{Grid, Policy};
 
@@ -70,7 +71,7 @@ fn encode_grid_with(
     policy: Policy,
     gpu: bool,
 ) {
-    if lights.len() <= 16 {
+    if lights.len() <= MAX_DIRECT_LIGHTS {
         bytes.resize(UNIFORM_BYTES, 0);
         return;
     }
@@ -446,11 +447,18 @@ impl LightBuffers {
         uploads: &mut super::SceneUploads,
         mut state: LightSet,
         slots: [u8; MAX_SCENE_LIGHTS],
+        cache_rendering: bool,
     ) -> wgpu::Buffer {
-        state.shadow_slots = slots;
         let count = state.lights().len();
+        // Cached views may alternate between several static light sets. Reuse
+        // their immutable buffers even when the mesh pass replays a bundle.
+        // Clustered lighting still needs the live buffer and grid dispatch.
+        if cache_rendering && count <= MAX_DIRECT_LIGHTS {
+            return self.get(device, state, slots);
+        }
+        state.shadow_slots = slots;
         let gpu = Policy::selected() == Policy::Gpu
-            && count > 16
+            && count > MAX_DIRECT_LIGHTS
             && supports_gpu_grid(&device.limits())
             && std::env::var_os("XRACK_TIGHT_LIGHTS").is_none_or(|v| v != "0");
         let current = self

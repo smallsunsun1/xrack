@@ -284,6 +284,7 @@ impl<'a> Passes<'_, 'a> {
             illumination.lights,
             shadow,
             shaded_replay,
+            shaded_replay && source.node.boolean("cache-rendering", false),
         );
         if !joint.ao_first {
             occlusion.record(ctx, &mut gpu, &mut scene.occlusion);
