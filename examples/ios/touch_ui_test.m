@@ -20,11 +20,11 @@
 - (void)tapKeyboardKey:(XCUIElement *)key inApp:(XCUIApplication *)app {
   NSPredicate *onScreen = [NSPredicate predicateWithBlock:^BOOL(id object, NSDictionary *bindings) {
     XCUIElement *element = (XCUIElement *)object;
-    return element.exists && CGRectContainsRect(app.frame, element.frame);
+    return element.exists && element.hittable && CGRectContainsRect(app.frame, element.frame);
   }];
   [self expectationForPredicate:onScreen evaluatedWithObject:key handler:nil];
   [self waitForExpectationsWithTimeout:5 handler:nil];
-  [[key coordinateWithNormalizedOffset:CGVectorMake(0.5, 0.5)] tap];
+  [key tap];
 }
 
 - (XCUIElement *)visibleKeyboardInApp:(XCUIApplication *)app {
@@ -413,10 +413,25 @@
     [[saveAll coordinateWithNormalizedOffset:CGVectorMake(0.5, 0.5)] pressForDuration:0.12];
   };
   openExport();
-  // The document picker exposes this as Other on some UIKit versions.
-  XCUIElement *cancel = [app descendantsMatchingType:XCUIElementTypeAny][@"Cancel"];
-  XCTAssertTrue([cancel waitForExistenceWithTimeout:10], @"%@", app.debugDescription);
-  [cancel tap];
+  // UIKit can expose both the container and its button as "Cancel".
+  // Wait for an actionable match in the current presentation.
+  void (^cancelPicker)(void) = ^{
+    __block XCUIElement *cancel = nil;
+    NSPredicate *ready = [NSPredicate predicateWithBlock:^BOOL(id object, NSDictionary *bindings) {
+      for (XCUIElementQuery *query in @[app.buttons, app.otherElements]) {
+        XCUIElement *candidate = [query matchingIdentifier:@"Cancel"].firstMatch;
+        if (candidate.exists && candidate.hittable) {
+          cancel = candidate;
+          return YES;
+        }
+      }
+      return NO;
+    }];
+    [self expectationForPredicate:ready evaluatedWithObject:app handler:nil];
+    [self waitForExpectationsWithTimeout:12 handler:nil];
+    [cancel tap];
+  };
+  cancelPicker();
   XCTAssertTrue([app.staticTexts[@"Save canceled"] waitForExistenceWithTimeout:8]);
   XCTAssertTrue(secondPreview.exists);
   XCTAssertTrue(saveAll.enabled);
@@ -435,8 +450,7 @@
   [self waitForExpectationsWithTimeout:5 handler:nil];
   XCTAssertTrue(app.staticTexts[@"2 originals saved"].exists);
   [choose tap];
-  XCTAssertTrue([cancel waitForExistenceWithTimeout:10], @"%@", app.debugDescription);
-  [cancel tap];
+  cancelPicker();
   XCTAssertTrue([app.staticTexts[@"Photo selection canceled"] waitForExistenceWithTimeout:5]);
   XCTAssertTrue(secondPreview.exists);
   XCTAssertTrue(app.staticTexts[@"Photo 2 of 2"].exists);
