@@ -33,7 +33,7 @@ bazel run --config=ios-sim --repo_env=CARGO_BAZEL_ISOLATED=false //examples/mobi
   --@rules_apple//apple/build_settings:ios_simulator_version=18.2
 
 python3.11 tests/mobile/ios/make_ios_consumer.py \
-  --calendar-editor --local-package /path/to/XRackMobile --version 0.15.0 \
+  --calendar-editor --local-package /path/to/XRackMobile --version 0.16.0 \
   --out /tmp/xrack-calendar-editor
 TEST_RUNNER_XRACK_TEST_STANDALONE_CALENDAR=1 xcodebuild \
   -project /tmp/xrack-calendar-editor/XRackConsumer.xcodeproj -scheme XRackConsumer \

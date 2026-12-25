@@ -5789,7 +5789,7 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 
 [[package]]
 name = "xrack"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "js-sys",
  "wasm-bindgen",
@@ -5808,7 +5808,7 @@ dependencies = [
 
 [[package]]
 name = "xrack-assets"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "naga",
  "png",
@@ -5823,18 +5823,18 @@ dependencies = [
 
 [[package]]
 name = "xrack-build"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "toml",
 ]
 
 [[package]]
 name = "xrack-core"
-version = "0.15.0"
+version = "0.16.0"
 
 [[package]]
 name = "xrack-layout"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "nalgebra",
  "unicode-bidi",
@@ -5846,7 +5846,7 @@ dependencies = [
 
 [[package]]
 name = "xrack-painter"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "bitflags 2.13.2",
  "bytemuck",
@@ -5870,7 +5870,7 @@ dependencies = [
 
 [[package]]
 name = "xrack-pdf"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "hayro",
  "thiserror 2.0.21",
@@ -5880,7 +5880,7 @@ dependencies = [
 
 [[package]]
 name = "xrack-platform-winit"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "accesskit",
  "accesskit_ios",
@@ -5926,7 +5926,7 @@ dependencies = [
 
 [[package]]
 name = "xrack-renderer-wgpu"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "base64",
  "flate2",
@@ -5972,7 +5972,7 @@ dependencies = [
 
 [[package]]
 name = "xrack-runtime"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "astc-decode",
  "basisu",
@@ -6008,7 +6008,7 @@ dependencies = [
 
 [[package]]
 name = "xrack-scene-import"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "base64",
  "bevy_mikktspace",
@@ -6029,7 +6029,7 @@ dependencies = [
 
 [[package]]
 name = "xrack-syntax"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "serde",
  "xrack-core",

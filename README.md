@@ -4,17 +4,17 @@
 
 Build native applications in Rust or write a declarative `.xr` interface for Rust, Python, C++, Kotlin or Swift. Both UI paths use the same reactive runtime, layout and wgpu renderer. The `.xr` compiler lowers to MLIR for live interpretation and ahead-of-time Rust generation.
 
-[Release notes](docs/release.md) · [Upgrade from 0.14](docs/migration/0.14-to-0.15.md) · [Release checklist](docs/release.md#check-a-candidate-before-tagging) · [Architecture](docs/architecture.md)
+[Release notes](docs/release.md) · [Upgrade from 0.15](docs/migration/0.15-to-0.16.md) · [Release checklist](docs/release.md#check-a-candidate-before-tagging) · [Architecture](docs/architecture.md)
 
-## Try XRack 0.15.0
+## Try XRack 0.16.0
 
 Use Bazel to run examples directly from this checkout. The pinned Cargo and SDK examples require the matching packages in their registries.
 
 | Try it from the repository root | What to look for |
 | --- | --- |
-| `bazel run //examples/layout:layout -- --hand` | Lift a card and move it. Its state follows the row as the other cards close the gap. |
-| `bazel run //examples/layout:layout -- --deal` | [Sequence, stagger and reverse animations](docs/controls.md#animationsequence-and-springcurve) using a shared clock. |
-| `bazel run //examples/layout:layout -- --gestures` | [Sweep to select](docs/models.md#rangegesturehandler), reverse to shrink the range, then drag up to play the cards. |
+| `bazel run //examples/table:records` | Edit inventory records and try [frozen columns](docs/models.md#tables). |
+| `bazel run //examples/code-editor:code-editor` | Try text selection and IME composition in a [native Rust control](docs/custom-items.md). |
+| `bazel run --config=fast-ui //examples/emberwatch:play` | [Emberwatch](examples/emberwatch/README.md) combines 3D combat, save files and replay. |
 | `bazel run //:studio` | Create a scene, inspect live entities and test a project in [XRack Studio](crates/xrack-game-editor/README.md). |
 
 For larger interfaces, see [modular AOT and incremental builds](docs/development.md#modular-aot-for-a-single-root). For 3D work, see [GPU world streaming](docs/gpu-world.md), the [render graph and shader dialects](mlir/README.md) and [experimental ray tracing](docs/ray-tracing.md).
@@ -74,10 +74,10 @@ Add matching versions of the runtime and build helper to `Cargo.toml`.
 
 ```toml
 [dependencies]
-xrack = "=0.15.0"
+xrack = "=0.16.0"
 
 [build-dependencies]
-xrack-build = "=0.15.0"
+xrack-build = "=0.16.0"
 ```
 
 Put your interface in `ui/counter.xr` and compile it from `build.rs`.

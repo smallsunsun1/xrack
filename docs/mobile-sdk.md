@@ -1326,7 +1326,7 @@ bazel build --config=mobile-sdk --repo_env=CARGO_BAZEL_ISOLATED=false \
 framework="$(bazel cquery --config=mobile-sdk --repo_env=CARGO_BAZEL_ISOLATED=false --output=files \
   //bindings/sdk:XRackMobileCore | grep '\.zip$')"
 bazel run --repo_env=CARGO_BAZEL_ISOLATED=false //bindings/sdk:package_sdk -- release \
-  --version 0.15.0 --android-aar "$android_aar" --ios-framework "$(realpath "$framework")" \
+  --version 0.16.0 --android-aar "$android_aar" --ios-framework "$(realpath "$framework")" \
   --android-sources "$PWD/platforms/android" \
   --apple-compiler "$(realpath bazel-bin/crates/xrack-compiler/xrackc)" \
   --license "$PWD/LICENSE-APACHE" --license "$PWD/LICENSE-MIT" --out "$PWD/.tools/mobile-sdk-release"
@@ -1345,7 +1345,7 @@ Use separate projects outside the repository. Both projects compile [the same UI
 Copy [the Gradle consumer](../tests/mobile/android/gradle) to an empty directory and copy the contents of [the shared fixture](../tests/mobile/fixtures/sdk_ui) into its `src/main/xr/`. Run the following commands there with Gradle 8.14.9 and JDK 21. Set `version` to the SDK version under test.
 
 ```sh
-version=0.15.0
+version=0.16.0
 gradle -PxrackVersion="$version" assembleDebug assembleRelease bundleRelease
 ```
 
@@ -1371,7 +1371,7 @@ Extract the Swift package, set `sdk` to its directory and `device` to an availab
 ```sh
 work="$(mktemp -d)"
 python3 tests/mobile/ios/make_ios_consumer.py \
-  --version 0.15.0 --packaged-sdk --local-package "$sdk" --out "$work/app"
+  --version 0.16.0 --packaged-sdk --local-package "$sdk" --out "$work/app"
 cd "$work/app"
 xcodebuild -project XRackConsumer.xcodeproj -scheme XRackConsumer \
   -configuration Release -destination "id=$device" -skipPackagePluginValidation \

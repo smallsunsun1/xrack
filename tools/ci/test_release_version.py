@@ -46,7 +46,7 @@ class ReleaseVersionTest(unittest.TestCase):
             root = Path(directory)
             for source in [
                 *release.patterns(ROOT),
-                ROOT / "Cargo.lock",
+                *(ROOT / lock for lock in release.CARGO_LOCKS),
                 ROOT / "Cargo.Bazel.lock",
             ]:
                 path = root / source.relative_to(ROOT)
@@ -98,6 +98,13 @@ class ReleaseVersionTest(unittest.TestCase):
                 (root / "docs/testing/README.md").read_text(),
             )
             self.assertIn("## 0.13.0 release notes", notes)
+            for lock in release.CARGO_LOCKS:
+                self.assertTrue(
+                    any(
+                        s.startswith(f"{lock.as_posix()}: xrack ")
+                        for s in release.lock_errors(root, future)
+                    )
+                )
             self.assertIn(f"version.py check --tag v{future}", notes)
             self.assertTrue(
                 any(

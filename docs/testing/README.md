@@ -10,7 +10,7 @@ Add the version of `xrack-testing` that matches your runtime and compiler to the
 
 ```toml
 [dev-dependencies]
-xrack-testing = "=0.15.0"
+xrack-testing = "=0.16.0"
 ```
 
 Place the code below in `tests/ui_test.rs`. The [counter UI](../../examples/cargo-consumer/ui/counter.xr) declares the `increment` button, and `build.rs` generates the component. Run `cargo test`.

@@ -8,4 +8,4 @@ publish = false
 [workspace]
 
 [dependencies]
-xrack = "=0.15.0"
+xrack = "=0.16.0"

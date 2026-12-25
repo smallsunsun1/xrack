@@ -24,7 +24,7 @@ bazel run --config=ios-sim --repo_env=CARGO_BAZEL_ISOLATED=false //examples/mobi
   --@rules_apple//apple/build_settings:ios_simulator_version=18.2
 
 python3.11 tests/mobile/ios/make_ios_consumer.py \
-  --pdf-printing --local-package /path/to/XRackMobile --version 0.15.0 --out /tmp/xrack-pdf-printing
+  --pdf-printing --local-package /path/to/XRackMobile --version 0.16.0 --out /tmp/xrack-pdf-printing
 xcodebuild -project /tmp/xrack-pdf-printing/XRackConsumer.xcodeproj -scheme XRackConsumer \
   -destination "id=$simulator_id" -parallel-testing-enabled NO \
   -skipPackagePluginValidation CODE_SIGN_IDENTITY=- test

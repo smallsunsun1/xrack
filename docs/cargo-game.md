@@ -4,7 +4,7 @@ The game owns its executable, assets, Rust modules and scene files. Studio build
 
 ## Try an external game
 
-For a development checkout build the two tools once. The registry packages currently published under 0.15.0 predate this workflow. Use the checkout as a Cargo patch until a release includes the new features.
+This workflow requires XRack 0.16 or later. To try it from a source checkout, build Studio and the compiler once. The `--source` option below points Cargo at the local crates.
 
 ```sh
 bazel build --config=fast-ui //:studio //crates/xrack-compiler:xrackc

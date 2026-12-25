@@ -25,6 +25,6 @@ Use these commands to package on macOS. Choose an output directory that does not
 ```sh
 sh tools/release/bundle-macos-app.sh \
   .tools/cargo-build/release/xrack-inspection-workbench \
-  ".tools/inspection-workbench/Inspection Workbench.app" dev.xrack.inspections 0.15.0
+  ".tools/inspection-workbench/Inspection Workbench.app" dev.xrack.inspections 0.16.0
 open ".tools/inspection-workbench/Inspection Workbench.app"
 ```

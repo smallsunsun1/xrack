@@ -2,9 +2,17 @@
 
 [Back to the project README](../README.md)
 
-## XRack 0.15.0
+## XRack 0.16.0
 
-This is the candidate for the next shared Cargo, VS Code, Python and SDK release. The commands below verify the checkout. Registry availability and device support require separate checks.
+- **Controls and input.** [Tables](models.md#tables) can freeze rows and validate edits. Tree delegates can move items between parents. [Native editors](custom-items.md#preparation-ime-and-accessibility) report the committed document revision and selection so a late IME commit can be rejected after the document changes.
+- **Rendering.** MLIR records which scene updates depend on a changed property. The renderer can reuse prepared rows, text geometry and retained subtrees. Use [frame profiling](testing/profiling.md) to inspect the work performed for a particular scene.
+- **Games.** Open a [Cargo game](cargo-game.md) in Studio, share [game kits](game-kits.md) across levels or run [Emberwatch](../examples/emberwatch/README.md) on desktop, mobile or web.
+- **Development.** [Regression suites](../tests/README.md) group fixtures and rules by feature. The [benchmark index](../benchmarks/README.md) lists standalone comparison programs, GPU requirements and new Bazel labels.
+- **Release checks.** The mobile publication workflow reuses verified Android and iOS archives from a passing preflight for the tagged commit.
+
+See [Upgrading from 0.15](migration/0.15-to-0.16.md) for native control changes, package alignment and renamed performance targets.
+
+## 0.15.0 release notes
 
 - **Interaction and motion.** Repeated items retain motion across inserts, removals and moves. [Range selection](models.md#rangegesturehandler) supports overlapping items, cancellation and upward activation. [Animation sequences](controls.md#animationsequence-and-springcurve) combine named tracks on one frame clock.
 - **Compiler.** Split a large application into [AOT compilation units](development.md#modular-aot-for-a-single-root), separate value changes from implementation changes and reuse an [incremental compilation session](development.md#incremental-aot-sessions). The ordinary single-component path remains available.
@@ -83,15 +91,15 @@ Each of the five compiler crates depends on a matching, version-pinned `-tail` c
 
 ### Check a candidate before tagging
 
-1. Freeze the intended changes. Run `python3 tools/release/version.py set 0.15.0` when changing versions. This updates package manifests, templates, examples and lockfiles. Review both Cargo and Bazel locks for unrelated upgrades.
+1. Freeze the intended changes. Run `python3 tools/release/version.py set 0.16.0` when changing versions. This updates package manifests, templates, examples and lockfiles, including the separate Emberwatch workspace. Review both Cargo and Bazel locks for unrelated upgrades.
 2. Run the checks below with Python 3.11 or later. The package command shares `BOOTSTRAP_CRATES` with CI and the publisher, including `xrack-core`, `xrack-macros`, `xrack-ecs` and `xrack-game`. It compiles the archived sources. Use `--allow-dirty` only for a local rehearsal. Use `--no-verify` only for archive inventory.
 3. After merging, require successful **CI** and **Python wheels** push runs for the exact main commit. If a hosted runner never acquired a job, retry the failed jobs on that commit.
 4. Run [Release candidate checks](../.github/workflows/release-preflight.yml) manually on main. The read-only workflow verifies five compiler bundles, staged Cargo packages, C++ SDKs, VSIX files and wheels. It [builds and tests both mobile SDKs](../.github/workflows/build-mobile-sdk.yml) without publishing or tagging. Wait for the entire run to pass, then tag that exact commit. The [tag workflow](../.github/workflows/release-mobile-sdk.yml) reuses the successful preflight archives and builds only missing or expired platforms. Repeat preflight if the commit changes.
 5. Check mobile consumer results and the [device matrix](testing/mobile.md). Confirm the registry token can create new crate names. Tag only the verified commit. After publication, verify Gradle and SwiftPM consumers against the public registries.
 
 ```sh
-python3 tools/release/version.py check --tag v0.15.0
-python3 tools/release/package_vscode.py check-tag v0.15.0
+python3 tools/release/version.py check --tag v0.16.0
+python3 tools/release/package_vscode.py check-tag v0.16.0
 python3 tools/release/version.py package
 python3 -m unittest discover -s tools/ci
 bazel test //tools:publish_crates_test //tests/mobile:package_sdk_test

@@ -14,6 +14,8 @@ from publish_crates import BOOTSTRAP_CRATES
 
 VERSION = r"(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)"
 VSCODE = "crates/xrack-lsp/vscode"
+# The web launcher is a separate workspace with local XRack path dependencies.
+CARGO_LOCKS = (Path("Cargo.lock"), Path("examples/emberwatch/Cargo.lock"))
 # Match release fields, not example application versions or historical notes.
 DEPENDENCY = r'(?m)^xrack(?:c)?(?:-[\w-]+)?\s*=\s*(?:\{[^}\n]*?\bversion\s*=\s*)?"=?'
 BAZEL = r'(?m)^\s*version\s*=\s*"'
@@ -98,16 +100,19 @@ def updates(root: Path, version: str) -> dict[Path, str]:
 
 
 def lock_errors(root: Path, version: str) -> list[str]:
-    cargo = tomllib.loads((root / "Cargo.lock").read_text(encoding="utf-8"))
-    bazel = json.loads((root / "Cargo.Bazel.lock").read_text(encoding="utf-8"))
     errors = []
-    for package in cargo["package"]:
-        if (
-            "source" not in package
-            and package["name"].startswith("xrack")
-            and package["version"] != version
-        ):
-            errors.append(f"Cargo.lock: {package['name']} {package['version']}")
+    for lock in CARGO_LOCKS:
+        cargo = tomllib.loads((root / lock).read_text(encoding="utf-8"))
+        for package in cargo["package"]:
+            if (
+                "source" not in package
+                and package["name"].startswith("xrack")
+                and package["version"] != version
+            ):
+                errors.append(
+                    f"{lock.as_posix()}: {package['name']} {package['version']}"
+                )
+    bazel = json.loads((root / "Cargo.Bazel.lock").read_text(encoding="utf-8"))
     for key in bazel["workspace_members"]:
         if key.startswith("xrack") and not key.endswith(f" {version}"):
             errors.append(f"Cargo.Bazel.lock: {key}")
@@ -138,7 +143,10 @@ def main() -> None:
     if args.command == "set":
         for path, text in changes.items():
             path.write_bytes(text.encode("utf-8"))
-        subprocess.run(["cargo", "update", "--workspace"], cwd=ROOT, check=True)
+        for lock in CARGO_LOCKS:
+            subprocess.run(
+                ["cargo", "update", "--workspace"], cwd=ROOT / lock.parent, check=True
+            )
         env = dict(
             os.environ, CARGO_BAZEL_REPIN="workspace", CARGO_BAZEL_REPIN_ONLY="crates"
         )
@@ -146,8 +154,10 @@ def main() -> None:
             [
                 "bazel",
                 "query",
+                "--lockfile_mode=update",
                 "--repo_env=CARGO_BAZEL_ISOLATED=false",
-                "@crates//:tokio",
+                # The root version also affects the local Python tool extension.
+                "@crates//:tokio + @xrack_python_tools//tools/ruff",
             ],
             cwd=ROOT,
             env=env,
