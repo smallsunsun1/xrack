@@ -1,5 +1,49 @@
 use xrack_renderer_wgpu::{Renderer, Snapshot};
 
+pub fn software_vulkan(renderer: &Renderer) -> bool {
+    let info = renderer.adapter.get_info();
+    info.backend == wgpu::Backend::Vulkan
+        && info.device_type == wgpu::DeviceType::Cpu
+        && info.driver == "llvmpipe"
+}
+
+/// A cached RGBA8 layer and a direct draw can round an edge differently on
+/// llvmpipe. Limit that exception to sparse, one-code-point differences.
+/// A uniform shift or a two-step error still fails on normal-sized frames.
+pub fn same_composite(software: bool, actual: &[u8], expected: &[u8]) -> bool {
+    if actual == expected {
+        return true;
+    }
+    if !software || actual.len() != expected.len() || !actual.len().is_multiple_of(4) {
+        return false;
+    }
+    let mut budget = (actual.len() / 4).div_ceil(1024);
+    for (a, b) in actual.chunks_exact(4).zip(expected.chunks_exact(4)) {
+        if a != b {
+            if budget == 0 || a.iter().zip(b).any(|(x, y)| x.abs_diff(*y) > 1) {
+                return false;
+            }
+            budget -= 1;
+        }
+    }
+    true
+}
+
+#[track_caller]
+pub fn assert_recomposited(
+    renderer: &Renderer,
+    actual: &Snapshot,
+    expected: &Snapshot,
+    context: impl std::fmt::Display,
+) {
+    if (actual.width, actual.height) == (expected.width, expected.height)
+        && same_composite(software_vulkan(renderer), &actual.rgba, &expected.rgba)
+    {
+        return;
+    }
+    assert_frame(actual, expected, context);
+}
+
 /// Keep failures small even when an entire frame differs on a software GPU.
 #[track_caller]
 pub fn assert_frame(actual: &Snapshot, expected: &Snapshot, context: impl std::fmt::Display) {

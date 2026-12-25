@@ -233,15 +233,7 @@ fn clipped_hinted_layer_reuses_a_previous_paint_state() -> Result<(), String> {
 }
 
 // Two different compositing paths may round at different RGBA8 boundaries.
-// Mesa's software Vulkan adapter rounds an intermediate blend separately.
-// Limit the extra code point to these comparisons; backend parity, geometry,
-// batch counts, cache reuse and all other adapters keep their exact checks.
-fn software_vulkan(renderer: &Renderer) -> bool {
-    let info = renderer.adapter.get_info();
-    info.backend == wgpu::Backend::Vulkan
-        && info.device_type == wgpu::DeviceType::Cpu
-        && info.driver == "llvmpipe"
-}
+use gpu_readback::{assert_recomposited, software_vulkan};
 
 #[track_caller]
 fn assert_composite(
@@ -290,6 +282,23 @@ fn assert_composite_stages(
         expected[at],
         squared as f64 / actual.len() as f64,
     );
+}
+
+#[test]
+fn only_sparse_single_step_composite_rounding_is_accepted_on_software_vulkan() {
+    use gpu_readback::same_composite;
+    let expected = vec![0; 1024 * 4];
+    let mut edge = expected.clone();
+    edge[0] = 1;
+    assert!(same_composite(true, &edge, &expected));
+    assert!(!same_composite(false, &edge, &expected));
+    assert!(!same_composite(true, &edge[4..], &expected));
+    edge[0] = 2;
+    assert!(!same_composite(true, &edge, &expected));
+    edge[0] = 1;
+    edge[4] = 1;
+    assert!(!same_composite(true, &edge, &expected));
+    assert!(!same_composite(true, &[1; 4096], &expected));
 }
 
 #[test]
@@ -6269,6 +6278,26 @@ fn table_heading_artwork_uses_the_column_slot_and_keeps_the_semantic_title() {
     );
 }
 
+fn changed_table_region(
+    renderer: &Renderer,
+    before: &xrack_renderer_wgpu::Snapshot,
+    after: &xrack_renderer_wgpu::Snapshot,
+    bounds: xrack_layout::Rect,
+) -> bool {
+    let crop = |frame: &xrack_renderer_wgpu::Snapshot| {
+        let mut bytes = Vec::new();
+        for y in bounds.y as u32..(bounds.y + bounds.height) as u32 {
+            for x in bounds.x as u32..(bounds.x + bounds.width) as u32 {
+                if let Some(color) = frame.pixel(x, y) {
+                    bytes.extend_from_slice(&color);
+                }
+            }
+        }
+        bytes
+    };
+    !gpu_readback::same_composite(software_vulkan(renderer), &crop(before), &crop(after))
+}
+
 #[test]
 fn wide_table_draws_newly_materialized_columns_beside_its_frozen_column() {
     use table_ui::WideTableDemo;
@@ -6298,15 +6327,10 @@ fn wide_table_draws_newly_materialized_columns_beside_its_frozen_column() {
     let after = renderer.snapshot(&scrolled, 620, 320, 1.0, &input).unwrap();
     renderer.set_display_batching_enabled(false);
     let direct = renderer.snapshot(&scrolled, 620, 320, 1.0, &input).unwrap();
-    assert_same_pixels(&after, &direct);
+    assert_recomposited(&renderer, &after, &direct, "after vs direct");
     let fixed = layout.at_path(&[1, 0, 0, 0]).unwrap().bounds;
     let moving = layout.at_path(&[1, 0, 0, 11]).unwrap().bounds;
-    let changes = |rect: xrack_layout::Rect| {
-        (rect.y as u32..(rect.y + rect.height) as u32).any(|y| {
-            (rect.x as u32..(rect.x + rect.width) as u32)
-                .any(|x| before.pixel(x, y) != after.pixel(x, y))
-        })
-    };
+    let changes = |bounds| changed_table_region(&renderer, &before, &after, bounds);
     assert!(!changes(fixed));
     assert!(changes(moving));
 }
@@ -6397,8 +6421,8 @@ fn table_cells_batch_around_clipped_text_with_matching_pixels() {
             let direct = renderer
                 .snapshot(&scene, width, height, scale, &input)
                 .unwrap();
-            assert_same_pixels(&cold, &direct);
-            assert_same_pixels(&batched, &direct);
+            assert_recomposited(&renderer, &cold, &direct, "cold vs direct");
+            assert_recomposited(&renderer, &batched, &direct, "batched vs direct");
             if offset == 0.0 && scale == 2.0 {
                 check_table_glyph_mask_formats(&mut renderer, &scene, viewport, &input);
             }
@@ -6712,7 +6736,6 @@ fn table_header_dividers_share_a_batch_with_identical_pixels() {
 #[test]
 fn scrolling_a_nested_table_preserves_its_frozen_column_and_the_next_table() {
     use list_ui::NestedDataDemo;
-    use xrack_layout::Rect;
     use xrack_runtime::Orientation;
 
     let mut renderer = pollster::block_on(Renderer::new(
@@ -6740,12 +6763,7 @@ fn scrolling_a_nested_table_preserves_its_frozen_column_and_the_next_table() {
         other.scroll_on(Orientation::Horizontal).unwrap().offset,
         0.0
     );
-    let changes = |bounds: Rect| {
-        (bounds.y as u32..(bounds.y + bounds.height) as u32).any(|y| {
-            (bounds.x as u32..(bounds.x + bounds.width) as u32)
-                .any(|x| before.pixel(x, y) != after.pixel(x, y))
-        })
-    };
+    let changes = |bounds| changed_table_region(&renderer, &before, &after, bounds);
     assert!(changes(after_layout.at_path(&a).unwrap().bounds));
     assert!(!changes(other.bounds));
 }
@@ -11067,7 +11085,7 @@ fn clipped_long_styled_text_preserves_selection_ink_through_transforms()
             let expected = direct.snapshot(&scene, width, height, scale, &input)?;
             let before = renderer.styled_text_culled_fragments();
             let clipped = renderer.snapshot(&scene, width, height, scale, &input)?;
-            assert_same_pixels(&clipped, &expected);
+            assert_recomposited(&renderer, &clipped, &expected, "clipped vs expected");
             assert_eq!(clipped.layout, expected.layout);
             let scrolled = clipped.layout.children[0].children[0]
                 .styled_text
@@ -11094,6 +11112,7 @@ fn batched_rectangles_preserve_clipping_and_paint_order() -> Result<(), Box<dyn 
         None,
     ))?;
     let mut optimized = Renderer::with_device(gpu.clone())?;
+    let mut preview = Renderer::with_device(gpu.clone())?;
     let mut direct = Renderer::with_device(gpu)?;
     direct.set_rectangle_optimization_enabled(false);
     let input = Interaction::default();
@@ -11137,9 +11156,10 @@ fn batched_rectangles_preserve_clipping_and_paint_order() -> Result<(), Box<dyn 
             );
         }
         assert_eq!(actual.layout, expected.layout);
-        let interpreted = optimized.snapshot(&interpreter.render(), 192, 144, 2.0, &input)?;
+        let before_preview = batch_draws(&preview);
+        let interpreted = preview.snapshot(&interpreter.render(), 192, 144, 2.0, &input)?;
         if !rounded {
-            assert_eq!(batch_draws(&optimized) - before, 4);
+            assert_eq!(batch_draws(&preview) - before_preview, 2);
         }
         assert_same_pixels(&actual, &interpreted);
         for (index, (actual_pixel, expected_pixel)) in actual
@@ -14994,9 +15014,13 @@ fn changing_solid_and_capsule_layers_batch_in_paint_order() -> Result<(), Box<dy
             warmed,
             "fill={fill}"
         );
-        for (index, (actual, expected)) in actual.rgba.iter().zip(&expected.rgba).enumerate() {
-            assert!(actual.abs_diff(*expected) <= 1, "fill={fill} byte={index}");
-        }
+        assert_composite(
+            software_vulkan(&optimized),
+            &actual.rgba,
+            &expected.rgba,
+            1,
+            format_args!("fill={fill}"),
+        );
     }
 
     // RGB changes reuse the same alpha tiles. A forced packing reset must
@@ -16970,7 +16994,7 @@ fn controls_state_matrix_keeps_aot_and_interpreter_pixels_and_focus_in_sync() {
     let path = [2, 1];
     for dpi in [1, 2] {
         let mut inputs = [Interaction::default(), Interaction::default()];
-        let mut original = None;
+        let mut original: Option<xrack_renderer_wgpu::Snapshot> = None;
         for state in [
             "idle", "hover", "pressed", "focused", "disabled", "restored",
         ] {
@@ -17022,13 +17046,13 @@ fn controls_state_matrix_keeps_aot_and_interpreter_pixels_and_focus_in_sync() {
             assert_same_pixels(&a, &b);
             if let Some(idle) = &original {
                 if matches!(state, "focused" | "disabled") {
-                    assert!(a.rgba != *idle, "missing {state} appearance at {dpi}x");
+                    assert!(a.rgba != idle.rgba, "missing {state} appearance at {dpi}x");
                 }
                 if state == "restored" {
-                    assert!(a.rgba == *idle);
+                    assert_recomposited(&generated, &a, idle, format_args!("restored at {dpi}x"));
                 }
             } else {
-                original = Some(a.rgba);
+                original = Some(a);
             }
         }
     }
@@ -20813,13 +20837,19 @@ fn inherited_text_alignment_keeps_drawn_text_links_and_editor_hits_in_sync() {
     assert_eq!(interpreted.take_error(), None);
 }
 
+// Exercise both backends from the same cache history. Sharing the painter
+// would compare a cold frame against an already cached rendering of it.
+fn parity_renderers() -> (Renderer, Renderer) {
+    let device = paint_fixtures::device().unwrap();
+    (
+        Renderer::with_device(device.clone()).unwrap(),
+        Renderer::with_device(device).unwrap(),
+    )
+}
+
 #[test]
 fn inherited_rtl_mirrors_slider_fill_and_preserves_interval_fill() {
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let (mut renderer, mut preview_renderer) = parity_renderers();
     let mut native = controls_ui::DirectionalSlidersDemo::new();
     let source = include_str!("../../../examples/controls/controls.xr");
     let compiled =
@@ -20838,7 +20868,7 @@ fn inherited_rtl_mirrors_slider_fill_and_preserves_interval_fill() {
         let native = renderer
             .snapshot(&native.render(), 400, 260, 1.0, &input)
             .unwrap();
-        let interpreter = renderer
+        let interpreter = preview_renderer
             .snapshot(&interpreter.render(), 400, 260, 1.0, &input)
             .unwrap();
         assert_same_pixels(&interpreter, &native);
@@ -20926,11 +20956,7 @@ fn rtl_tab_headers_paint_on_the_selected_logical_side_in_both_backends() {
 fn rtl_feedback_mirrors_default_and_custom_indicators_in_both_backends() {
     use xrack_layout::{PageIndicatorGeometry, ToggleGeometry};
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let (mut renderer, mut preview_renderer) = parity_renderers();
     let mut native = controls_ui::DirectionalFeedbackDemo::new();
     let source = include_str!("../../../examples/controls/controls.xr");
     let compiled =
@@ -20947,7 +20973,7 @@ fn rtl_feedback_mirrors_default_and_custom_indicators_in_both_backends() {
         interpreter.set("rtl", rtl.into()).unwrap();
         let scene = native.render();
         let native = renderer.snapshot(&scene, 464, 310, 1.0, &input).unwrap();
-        let interpreted = renderer
+        let interpreted = preview_renderer
             .snapshot(&interpreter.render(), 464, 310, 1.0, &input)
             .unwrap();
         assert_same_pixels(&interpreted, &native);
@@ -21091,7 +21117,7 @@ fn system_switch_labels_follow_state_and_direction_in_both_backends() {
         assert!(!renderer.set_system_switch_labels(true));
         assert!(renderer.set_system_switch_labels(false));
         let restored = renderer.snapshot(&scene, 928, 620, 2.0, &input).unwrap();
-        assert_same_pixels(&restored, &before);
+        assert_recomposited(&renderer, &restored, &before, "restored vs before");
     }
 }
 
@@ -21181,7 +21207,7 @@ fn switch_thumb_follows_the_drag_before_the_bound_value_changes() {
     );
     input.cancel_scroll_gesture();
     let restored = renderer.snapshot(&scene, 464, 310, 1.0, &input).unwrap();
-    assert_same_pixels(&restored, &before);
+    assert_recomposited(&renderer, &restored, &before, "restored vs before");
 }
 
 #[test]
@@ -21256,7 +21282,7 @@ fn switch_thumb_paints_above_its_custom_track_in_both_backends() {
 
     input.cancel_scroll_gesture();
     let restored = renderer.snapshot(&scene, 464, 310, 1.0, &input).unwrap();
-    assert_same_pixels(&restored, &before);
+    assert_recomposited(&renderer, &restored, &before, "restored vs before");
 }
 
 #[test]
@@ -21429,11 +21455,7 @@ fn rtl_menus_paint_mirrored_icons_and_cascades_in_both_backends() {
 #[test]
 fn rtl_calendar_templates_paint_the_same_day_on_the_mirrored_cell() {
     use xrack_layout::CalendarGeometry;
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let (mut renderer, mut preview_renderer) = parity_renderers();
     let mut native = controls_ui::DirectionalCalendarDemo::new();
     let source = include_str!("../../../examples/controls/controls.xr");
     let preview =
@@ -21449,7 +21471,7 @@ fn rtl_calendar_templates_paint_the_same_day_on_the_mirrored_cell() {
         interpreted.set("rtl", rtl.into()).unwrap();
         let scene = native.render();
         let frame = renderer.snapshot(&scene, 724, 362, 1.0, &input).unwrap();
-        let interpreted = renderer
+        let interpreted = preview_renderer
             .snapshot(&interpreted.render(), 724, 362, 1.0, &input)
             .unwrap();
         assert_same_pixels(&interpreted, &frame);

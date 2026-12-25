@@ -37,6 +37,14 @@ The JSON report includes phase timings, property lookup data, code generation me
 
 To verify incremental compilation locally, build both table targets twice. Change a literal in `PropertyEffectProbe` only, rebuild with `--execution_log_json_file=/tmp/xrack-actions.json`, and inspect the `Rustc` target labels. Only `table_workload_probes` should need a new Rust compilation. Both generation actions may run. Restore your edit afterward.
 
+## Software Vulkan pixel regressions
+
+Linux runs one Rust test at a time on llvmpipe. For AOT and interpreter parity, use matching renderer histories and compare the rendered bytes exactly. [GPU readback helpers](../../tests/support/gpu_readback.rs) report the worst pixel instead of printing both images.
+
+Use `assert_recomposited` only when comparing a cached draw with a differently composited reference. Only the CPU Vulkan driver named `llvmpipe` may differ by one RGBA8 step, at up to one pixel per 1,024 pixels rounded up. Hardware comparisons remain exact. Multi-stage opacity tests separately check channel peaks and mean squared error. Layout, material order and cache counter assertions are independent of these checks.
+
+The default synchronous readback deadline is 15 seconds. On a CPU Vulkan timeout, XRack continues waiting on the same submission for a total of up to 120 seconds. Explicit frame queue deadlines are unchanged.
+
 ## Function length
 
 Run `bazel run //tools/ci:function_length` from any directory in the workspace. CI runs this on Linux for pull requests and pushes to main. Bazel supplies Python and the parsers. Run `bazel test //tools/ci:function_length_test` to check the policy itself.

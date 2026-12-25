@@ -775,8 +775,13 @@ fn subtree_geometry_clipped_panel_matches_aot_and_interpreter() -> TestResult {
             assert!(after.position_draws > before.position_draws);
             assert_eq!(after.geometry_bytes, before.geometry_bytes);
         }
-        gpu_readback::assert_frame(&actual, &expected, format_args!("AOT at {index}"));
-        gpu_readback::assert_frame(&other, &expected, format_args!("interpreter at {index}"));
+        gpu_readback::assert_recomposited(
+            &renderer,
+            &actual,
+            &expected,
+            format_args!("AOT at {index}"),
+        );
+        gpu_readback::assert_frame(&other, &actual, format_args!("backend parity at {index}"));
     }
     assert!(renderer.subtree_geometry_stats().reused_draws > 0);
     assert!(live.subtree_geometry_stats().reused_draws > 0);
@@ -852,15 +857,26 @@ fn subtree_replay_preserves_translucent_order_and_rebuilds_after_edits() -> Test
         live.set("changed", (step >= 3).into())?;
         let scene = aot.render_shared();
         let expected = reference.snapshot(&scene, 512, 288, 1., &input)?;
+        let mut first = None;
         for (renderer, tree) in [(&mut native, scene), (&mut dynamic, live.render_shared())] {
             let old = renderer.subtree_geometry_stats();
             let actual = renderer.snapshot(&tree, 512, 288, 1., &input)?;
             let stats = renderer.subtree_geometry_stats();
-            gpu_readback::assert_frame(
-                &actual,
-                &expected,
-                format_args!("different pixels at {step}"),
-            );
+            if let Some(compiled) = &first {
+                gpu_readback::assert_frame(
+                    &actual,
+                    compiled,
+                    format_args!("backend parity at {step}"),
+                );
+            } else {
+                gpu_readback::assert_recomposited(
+                    renderer,
+                    &actual,
+                    &expected,
+                    format_args!("replay at {step}"),
+                );
+                first = Some(actual);
+            }
             if matches!(step, 1 | 2 | 7 | 9 | 10) {
                 assert_eq!(
                     stats.replayed_fills - old.replayed_fills,
@@ -943,7 +959,12 @@ fn subtree_replay_respects_screen_scale_and_fractional_motion() -> TestResult {
         let old = cached.subtree_geometry_stats();
         let actual = cached.snapshot(&scene, 512 * dpi, 288 * dpi, dpi as f32, &input)?;
         let expected = reference.snapshot(&scene, 512 * dpi, 288 * dpi, dpi as f32, &input)?;
-        gpu_readback::assert_frame(&actual, &expected, format_args!("pixels at step {i}"));
+        gpu_readback::assert_recomposited(
+            &cached,
+            &actual,
+            &expected,
+            format_args!("pixels at step {i}"),
+        );
         let stats = cached.subtree_geometry_stats();
         if i != 8 {
             assert_eq!(

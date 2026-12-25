@@ -4202,13 +4202,28 @@ impl PixelReadback {
             return Ok(pixels);
         }
         let started = Instant::now();
-        device
-            .poll(wgpu::PollType::Wait {
+        let mut budget = Duration::from_secs(15);
+        let poll = |timeout| {
+            device.poll(wgpu::PollType::Wait {
                 submission_index: self.fence.clone(),
-                timeout: Some(Duration::from_secs(15)),
+                timeout: Some(timeout),
             })
-            .map_err(|error| error.to_string())?;
-        self.wait_pixels(Duration::from_secs(15).saturating_sub(started.elapsed()))?
+        };
+        // Cold shader compilation on a software Vulkan device can outlast the
+        // normal readback deadline. Keep the same submission and only query
+        // adapter details on timeout. Explicit caller deadlines stay separate.
+        if let Err(error) = poll(budget) {
+            if !matches!(error, wgpu::PollError::Timeout) {
+                return Err(error.to_string());
+            }
+            let info = device.adapter_info();
+            if info.backend != wgpu::Backend::Vulkan || info.device_type != wgpu::DeviceType::Cpu {
+                return Err(error.to_string());
+            }
+            budget = Duration::from_secs(120);
+            poll(budget.saturating_sub(started.elapsed())).map_err(|error| error.to_string())?;
+        }
+        self.wait_pixels(budget.saturating_sub(started.elapsed()))?
             .ok_or_else(|| "GPU readback timed out".to_owned())
     }
 
