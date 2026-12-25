@@ -4,11 +4,13 @@ import ImageIO
 import Vision
 
 let screenshot = FileHandle.standardInput.readDataToEndOfFile()
-let fullSize = CommandLine.arguments.dropFirst().contains("--full-size")
+// The retry pass also samples an intermediate scale for narrow digits.
+let thumbnailSize = CommandLine.arguments.contains("--full-size") ? 2400
+  : (CommandLine.arguments.contains("--medium-size") ? 1800 : 1200)
 let thumbnailOptions =
   [
     kCGImageSourceCreateThumbnailFromImageAlways: true,
-    kCGImageSourceThumbnailMaxPixelSize: fullSize ? 2400 : 1200,
+    kCGImageSourceThumbnailMaxPixelSize: thumbnailSize,
   ] as CFDictionary
 guard let source = CGImageSourceCreateWithData(screenshot as CFData, nil),
   let image = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbnailOptions)

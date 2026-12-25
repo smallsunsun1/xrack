@@ -133,14 +133,28 @@ class Emulator:
         if not png.startswith(b"\x89PNG\r\n\x1a\n"):
             raise RuntimeError("ADB did not return a PNG screenshot")
         width, height = struct.unpack_from(">II", png, 16)
-        command: list[str | Path] = [self.recognize]
-        if self.full_size:
-            command.append("--full-size")
-        output = subprocess.check_output(command, input=png, timeout=20)
         labels: list[Label] = []
-        for line in output.decode().splitlines():
-            x, y, text = line.split("\t", 2)
-            labels.append(Label(float(x), float(y), text))
+        # Use a single screenshot for all passes. Different scales can lose
+        # different words, but combining labels across frames would hide races.
+        passes: tuple[str, ...] = (
+            ("", "--medium-size", "--full-size") if self.full_size else ("",)
+        )
+        for detail in passes:
+            command: list[str | Path] = [self.recognize]
+            if detail:
+                command.append(detail)
+            output: bytes = subprocess.check_output(command, input=png, timeout=20)
+            for line in output.decode().splitlines():
+                x, y, text = line.split("\t", 2)
+                item: Label = Label(float(x), float(y), text)
+                if detail and any(
+                    normalize(other.text) == normalize(text)
+                    and abs(other.x - item.x) < 0.02
+                    and abs(other.y - item.y) < 0.01
+                    for other in labels
+                ):
+                    continue
+                labels.append(item)
         return Screen(png, width, height, labels)
 
     def wait_for(
@@ -179,6 +193,27 @@ class Emulator:
             lambda screen: all(screen.find(text) for text in texts),
             timeout=timeout,
         )
+
+    def settled(self, text: str, *also_visible: str) -> Screen:
+        """Wait for the same target in two frames after a window or IME transition."""
+        previous: Label | None = None
+
+        def ready(screen: Screen) -> bool:
+            nonlocal previous
+            current: Label | None = screen.find(text)
+            stable: bool = (
+                current is not None
+                and previous is not None
+                and abs(current.y - previous.y) * screen.height <= 5
+                and abs(current.x - previous.x) * screen.width <= 5
+            )
+            previous = current
+            return stable and all(screen.find(label) for label in also_visible)
+
+        return self.wait_for(f"{text} settles after layout", ready)
+
+    def tap_settled(self, text: str, *also_visible: str) -> None:
+        self.tap(self.settled(text, *also_visible), text)
 
     def tap(self, screen: Screen, text: str, *, hold_ms: int = 0) -> None:
         label = screen.require(text)
@@ -303,8 +338,7 @@ class Emulator:
             if "inputConfig=0x0," not in line:
                 continue
             if not any(
-                f"name={name}, id=" in line
-                for name in (focus[1], f"'{focus[1]}'")
+                f"name={name}, id=" in line for name in (focus[1], f"'{focus[1]}'")
             ):
                 continue
             region = re.search(
@@ -847,6 +881,18 @@ def test_input_method(adb: Callable[..., bytes], keyboard_apk: Path) -> Iterator
         adb("uninstall", "dev.xrack.share_test")
 
 
+def tap_ime_key(ui: Emulator, title: str, first_line: str) -> None:
+    # The test IME wraps long button titles on smaller windows. Either
+    # recognition must identify the same key, never a substring on another key.
+    screen: Screen = ui.wait_for(
+        title,
+        lambda frame: (
+            frame.find(title) is not None or frame.find(first_line) is not None
+        ),
+    )
+    ui.tap(screen, title if screen.find(title) is not None else first_line)
+
+
 def exercise_ime(ui: Emulator, keyboard_apk: Path) -> None:
     with test_input_method(ui.call, keyboard_apk):
         ui.tap(ui.visible("Open 9", "Notes", timeout=75), "Notes")
@@ -873,7 +919,7 @@ def exercise_ime(ui: Emulator, keyboard_apk: Path) -> None:
         )
         ui.tap(ui.visible("Backspace key"), "Backspace key")
         ui.visible("Editor buffer n")
-        ui.tap(ui.visible("Capture"), "Capture")
+        tap_ime_key(ui, "Capture connection", "Capture")
         ui.tap(ui.visible("Tasks"), "Tasks")
         ui.tap(ui.visible("Notes"), "Notes")
         ui.tap(ui.visible(placeholder), placeholder)
@@ -887,7 +933,7 @@ def exercise_ime(ui: Emulator, keyboard_apk: Path) -> None:
         ui.tap(ui.visible("Reverse select"), "Reverse select")
         ui.tap(ui.visible("Compose ni"), "Compose ni")
         ui.tap(ui.visible("Commit Unicode"), "Commit Unicode")
-        ui.tap(ui.visible("Delete code"), "Delete code")
+        tap_ime_key(ui, "Delete code point", "Delete code")
         ui.tap(ui.visible("New line"), "New line")
         ui.wait_for(
             "committed text is rendered",
@@ -1060,7 +1106,7 @@ def exercise_contact_ime(ui: Emulator, keyboard_apk: Path) -> None:
         assert invalid.find("Telephone keyboard Next") is None
 
         ui.type_text("lab@x")
-        ui.tap(ui.visible("Capture"), "Capture")
+        tap_ime_key(ui, "Capture connection", "Capture")
         ui.tap(ui.visible("Submit"), "Submit")
         emailed = ui.visible("Email: lab@x", "Telephone keyboard Next")
         ui.tap(emailed, "Old commit")
@@ -1495,19 +1541,21 @@ def exercise(
         locked = ui.visible("Android share note", "Recorded", "Read-only")
 
         ui.tap(locked, "Recorded", hold_ms=1600)
-        ui.tap(ui.visible("Copy"), "Copy")
+        ui.tap_settled("Copy")
         ui.tap(ui.visible("Tasks"), "Tasks")
         ui.tap(ui.visible("New task"), "New task", hold_ms=1600)
-        ui.tap(ui.visible("Paste"), "Paste")
-        ui.tap(ui.visible("Round progress"), "Round progress")
+        ui.tap_settled("Paste")
+        # A focus change invalidates the pending clipboard transaction.
+        ui.tap(ui.visible("Recorded", "Round progress"), "Round progress")
         pasted = ui.visible("Recorded", "Add")
 
         ui.tap(pasted, "Recorded", hold_ms=1600)
-        ui.tap(ui.visible("Cut"), "Cut")
-        ui.tap(ui.visible("Round progress"), "Round progress")
+        ui.tap_settled("Cut")
+        ui.tap(ui.visible("New task", "Round progress"), "Round progress")
         ui.tap(ui.visible("New task"), "New task", hold_ms=1600)
-        ui.tap(ui.visible("Paste"), "Paste")
-        ui.tap(ui.visible("Round progress"), "Round progress")
+        ui.tap_settled("Paste")
+        # A focus change invalidates the pending clipboard transaction.
+        ui.tap(ui.visible("Recorded", "Round progress"), "Round progress")
         ui.tap(ui.visible("Recorded", "Add"), "Add")
         ui.visible("Open 11", "Recorded")
     finally:

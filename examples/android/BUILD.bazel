@@ -373,6 +373,7 @@ android_device_test(
     ],
     env = {"PYTHONDONTWRITEBYTECODE": "1"},
     env_inherit = ["HOME"],
+    extra_apks = {"keyboard-apk": "share_receiver"},
     main = "navigation_ui_test.py",
     python_version = "3.11",
     tags = [
@@ -931,6 +932,7 @@ android_device_test(
     ],
     env = {"PYTHONDONTWRITEBYTECODE": "1"},
     env_inherit = ["HOME"],
+    extra_apks = {"keyboard-apk": "share_receiver"},
     main = "controls_ui_test.py",
     python_version = "3.11",
     tags = [
@@ -1558,7 +1560,10 @@ android_device_test(
     ],
     env = {"PYTHONDONTWRITEBYTECODE": "1"},
     env_inherit = ["HOME"],
-    extra_apks = {"navigation-apk": "navigation_app"},
+    extra_apks = {
+        "keyboard-apk": "share_receiver",
+        "navigation-apk": "navigation_app",
+    },
     main = "keyboard_ui_test.py",
     python_version = "3.11",
     tags = [

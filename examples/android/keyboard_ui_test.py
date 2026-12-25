@@ -5,7 +5,7 @@ import subprocess
 import tempfile
 import time
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 from examples.android.navigation_ui_test import ACTIVITY as NAVIGATION_ACTIVITY
@@ -17,6 +17,7 @@ from examples.android.simulator_ui_test import (
     Emulator,
     Label,
     Screen,
+    test_input_method,
 )
 
 
@@ -34,7 +35,7 @@ class KeyboardEmulator(NavigationEmulator):
 
 
 def combo(ui: Emulator, *keys: str) -> None:
-    ui.call("shell", "input", "keycombination", *keys)
+    ui.call("shell", "input", "keycombination", "-t", "120", *keys)
 
 
 def ctrl(ui: Emulator, letter: str, *, shift: bool = False) -> None:
@@ -146,8 +147,10 @@ def editing_shortcuts(ui: Emulator, apk: Path) -> None:
     ui.call("shell", "am", "start", "-W", "-f", "0x10008000", "-n", ACTIVITY)
     ui.tap(ui.visible("Open 9", "New task", timeout=75), "New task")
     ui.type_text("First")
+    draft(ui, "First", "the first draft is committed before selecting it")
     ctrl(ui, "A")
     ui.type_text("New")
+    draft(ui, "New", "replacement applies before clipboard shortcuts")
     ctrl(ui, "A")
     ctrl(ui, "C")
     ctrl(ui, "X")
@@ -164,6 +167,7 @@ def editing_shortcuts(ui: Emulator, apk: Path) -> None:
     draft(ui, "New", "paste restores the copied value")
     combo(ui, "KEYCODE_SHIFT_LEFT", "KEYCODE_DPAD_LEFT")
     ui.type_text("t")
+    draft(ui, "Net", "Shift+Left selects the last letter")
     ui.tap(ui.visible("Add"), "Add")
     ui.visible("Open 10", "Net")
 
@@ -225,6 +229,7 @@ def main() -> None:
         description="Exercise Android editing and application shortcuts"
     )
     parser.add_argument("--serial", required=True)
+    parser.add_argument("--keyboard-apk", type=Path)
     parser.add_argument("--apk", required=True, type=Path)
     parser.add_argument("--adb", required=True, type=Path)
     parser.add_argument("--navigation-apk", required=True, type=Path)
@@ -252,7 +257,12 @@ def main() -> None:
         try:
             ui.call("shell", "cmd", "window", "user-rotation", "lock", "0")
             application_shortcuts(ui, args.navigation_apk.resolve())
-            editing_shortcuts(ui, args.apk.resolve())
+            with (
+                test_input_method(ui.call, args.keyboard_apk)
+                if args.keyboard_apk
+                else nullcontext()
+            ):
+                editing_shortcuts(ui, args.apk.resolve())
             ui.call("shell", "am", "start", "-W", "-n", NAVIGATION_ACTIVITY)
             final = ui.visible("Settings page", "Hotkeys 3")
             (artifacts / "keyboard-action.png").write_bytes(final.png)

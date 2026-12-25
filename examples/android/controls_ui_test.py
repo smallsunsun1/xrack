@@ -216,18 +216,21 @@ def touch_transforms(ui: Emulator, frame: Surface) -> None:
     ready = ui.visible("Gesture idle", "Taps 1", "Starts 0", "Zoom 100", "Angle 0")
     pin = ready.require("Tap pad")
     first = (round(pin.x * ready.width), round(pin.y * ready.height))
-    second = (first[0] + round(60 * frame.scale), first[1])
+    # Derive both spans from one even physical-pixel baseline. Rounding
+    # 60dp and 90dp independently yields a 149% gesture at 420 dpi.
+    radius: int = 2 * round(30 * frame.scale)
+    second = (first[0] + radius, first[1])
 
-    def move_second_down(distance: float) -> None:
+    def move_second_down(distance: int) -> None:
         ui.send_touch(
             "EV_ABS:ABS_MT_SLOT:1",
-            *frame.touch_position((first[0], first[1] + round(distance * frame.scale))),
+            *frame.touch_position((first[0], first[1] + distance)),
         )
 
     with pressed_contact(ui, frame, 0, first):
         with pressed_contact(ui, frame, 1, second):
             ui.visible("Gesture active", "Starts 1", "Ends 0", "Cancels 0", "Taps 1")
-            move_second_down(90)
+            move_second_down(radius * 3 // 2)
             active = ui.visible("Gesture active", "Zoom 150", "Angle 90", "Taps 1")
             (ui.artifacts / "gesture-active.png").write_bytes(active.png)
         ui.visible("Gesture idle", "Starts 1", "Ends 1", "Cancels 0", "Taps 1")
@@ -235,7 +238,7 @@ def touch_transforms(ui: Emulator, frame: Surface) -> None:
     with pressed_contact(ui, frame, 0, first):
         with pressed_contact(ui, frame, 1, second):
             ui.visible("Gesture active", "Starts 2", "Ends 1", "Taps 1")
-            move_second_down(60)
+            move_second_down(radius)
             ui.visible("Gesture active", "Zoom 150", "Angle 180")
             ui.call("shell", "input", "keyevent", "KEYCODE_HOME")
             ui.wait_for(
@@ -378,7 +381,9 @@ def exercise_dial(ui: Emulator, frame: Surface) -> None:
             ),
         )
     ui.call("shell", "am", "start", "-W", "-n", ACTIVITY)
-    resumed = state(70, 3, "Dial controls", "Mode vertical", "Horizontal", last_release=85)
+    resumed = state(
+        70, 3, "Dial controls", "Mode vertical", "Horizontal", last_release=85
+    )
     # A task preview can show the previous dial before input reaches the
     # resumed window. Confirm an idempotent mode change before the next drag.
     for attempt in range(3):
@@ -683,10 +688,7 @@ def exercise_connection_profile(ui: Emulator, initial: Screen, frame: Surface) -
         round(apply.x * frame.width), round(apply.y * frame.height - 52 * frame.scale)
     )
     keyboard_visible(ui, True)
-    ui.tap(
-        ui.visible("Editing target", "Draft devhost", "Disable delivery"),
-        "Disable delivery",
-    )
+    ui.tap_settled("Disable delivery", "Editing target", "Draft devhost")
     keyboard_visible(ui, False)
     # Android can report the IME hidden before the dialog recenters.
     disabled = ui.wait_for(
@@ -1135,12 +1137,18 @@ def exercise_password_panel(ui: Emulator, initial: Screen) -> None:
 
     def ctrl(letter: str) -> None:
         ui.call(
-            "shell", "input", "keycombination", "KEYCODE_CTRL_LEFT", f"KEYCODE_{letter}"
+            "shell",
+            "input",
+            "keycombination",
+            "-t",
+            "120",
+            "KEYCODE_CTRL_LEFT",
+            f"KEYCODE_{letter}",
         )
 
     def shows(screen: Screen, value: str) -> bool:
         # Vision occasionally includes the input caret in the recognized text.
-        spellings = {value, value + "i", value + "l", value + "|"}
+        spellings = {value, value + "i", value + "l", value + "|", value + "1"}
         return any(
             label.text.casefold().replace(" ", "") in spellings
             for label in screen.labels
@@ -1149,11 +1157,11 @@ def exercise_password_panel(ui: Emulator, initial: Screen) -> None:
     def masked(screen: Screen) -> bool:
         return shows(screen, "xxxxx") and not shows(screen, "moss7")
 
-    ui.tap(ui.visible("Password privacy", "Probe sentinel", "checkpad"), "checkpad")
+    ui.tap_settled("checkpad", "Password privacy", "Probe sentinel")
     keyboard_visible(ui, True)
     ctrl("A")
     ctrl("C")
-    ui.tap(ui.visible("Clear probe", "Probe sentinel"), "Clear probe")
+    ui.tap_settled("Clear probe", "Probe sentinel")
     ui.visible("Probe empty")
     ctrl("V")
     ui.tap(ui.visible("Probe sentinel", "Clear probe"), "Clear probe")
@@ -1216,6 +1224,7 @@ def exercise(
     delay_confirmation_only: bool = False,
     click_routes_only: bool = False,
     password_only: bool = False,
+    password_keyboard: Path | None = None,
     format_keyboard: Path | None = None,
 ) -> None:
     rotation = ui.call("shell", "cmd", "window", "user-rotation").decode().split()
@@ -1258,7 +1267,11 @@ def exercise(
             exercise_click_routes(ui, initial, frame)
             return
         if password_only:
-            exercise_password_panel(ui, initial)
+            if password_keyboard is not None:
+                with test_input_method(ui.call, password_keyboard):
+                    exercise_password_panel(ui, initial)
+            else:
+                exercise_password_panel(ui, initial)
             return
         if format_keyboard is not None:
             exercise_tag_format(ui, initial, format_keyboard)
@@ -1421,6 +1434,7 @@ def main() -> None:
             delay_confirmation_only=args.delay_confirmation_only,
             click_routes_only=args.click_routes_only,
             password_only=args.password_only,
+            password_keyboard=args.keyboard_apk if args.password_only else None,
             format_keyboard=args.keyboard_apk if args.tag_format_only else None,
         )
 

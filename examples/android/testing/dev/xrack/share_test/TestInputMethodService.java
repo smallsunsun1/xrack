@@ -3,6 +3,7 @@ package dev.xrack.share_test;
 import android.inputmethodservice.InputMethodService;
 import android.text.InputType;
 import android.view.View;
+import android.view.WindowInsets;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
 import android.widget.Button;
@@ -21,6 +22,15 @@ public final class TestInputMethodService extends InputMethodService {
     public View onCreateInputView() {
         LinearLayout layout = new LinearLayout(this);
         layout.setOrientation(LinearLayout.VERTICAL);
+        // An edge-to-edge IME window extends under the navigation controls.
+        // Keep the last row of actual keys tappable in both navigation modes.
+        layout.setOnApplyWindowInsetsListener((view, insets) -> {
+            int bottom = android.os.Build.VERSION.SDK_INT >= 30
+                    ? insets.getInsetsIgnoringVisibility(WindowInsets.Type.navigationBars()).bottom
+                    : insets.getStableInsetBottom();
+            view.setPadding(0, 0, 0, bottom);
+            return insets;
+        });
         layout.setBackgroundColor(0xffeeeeee);
         status = new TextView(this);
         status.setText("XRack test keyboard");

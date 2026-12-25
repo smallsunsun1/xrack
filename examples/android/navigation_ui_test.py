@@ -60,11 +60,15 @@ class NavigationEmulator(Emulator):
             radio = re.fullmatch(r"[O0●○◉]\s+(Balanced|Fast|Quiet)", text)
             if radio is not None:
                 text = radio[1]
-            # Vision can merge the two status labels on this workshop row.
-            focus = re.fullmatch(r"Memo disabled (Focus code|Focus outside)", text)
-            if focus is not None:
-                labels.append(Label(label.x, label.y, "Memo disabled"))
-                text = focus[1]
+            # Vision can merge the toggle and its adjacent focus status.
+            # The toggle shares its center column with the entry button.
+            focus = re.fullmatch(
+                r"(Memo disabled|Disable memo) (Focus code|Focus memo|Focus outside)",
+                text,
+            )
+            if focus is not None and (entry := screen.find("Enter fields")):
+                labels.append(Label(entry.x, label.y, focus[1]))
+                text = focus[2]
             labels.append(Label(label.x, label.y, text))
         return Screen(screen.png, screen.width, screen.height, labels)
 
@@ -674,7 +678,7 @@ def exercise_focus_routes(ui: Emulator, initial: Screen) -> None:
     ui.tap(resumed, "Disable memo")
     ui.tap(at_rest("Focus outside", "Memo disabled"), "Enter fields")
     fallback = ui.visible("Focus code", "Code a", "Memo b", "Memo disabled")
-    ui.tap(fallback, "Leave fields")
+    ui.tap_settled("Leave fields", "Focus code", "Memo disabled")
     ui.visible("Focus outside")
     keyboard_visible(ui, False)
     press("BACK")
@@ -1040,6 +1044,7 @@ def exercise(
     popup_parity: Path | None = None,
     command_menu_only: bool = False,
     focus_routes_only: bool = False,
+    focus_keyboard_apk: Path | None = None,
     layouts_only: bool = False,
     document_tabs_only: bool = False,
     calendar_fields_only: bool = False,
@@ -1079,7 +1084,13 @@ def exercise(
             exercise_workshop_menu(ui, initial)
             return
         if focus_routes_only:
-            exercise_focus_routes(ui, initial)
+            # A predictive IME can consume Tab for candidate selection. Test
+            # focus traversal with a non-predictive keyboard while it is visible.
+            if focus_keyboard_apk is not None:
+                with test_input_method(ui.call, focus_keyboard_apk):
+                    exercise_focus_routes(ui, initial)
+            else:
+                exercise_focus_routes(ui, initial)
             return
         if layouts_only:
             exercise_layout_workshop(ui, initial)
@@ -1274,6 +1285,7 @@ def main() -> None:
             else None,
             command_menu_only=args.command_menu_only,
             focus_routes_only=args.focus_routes_only,
+            focus_keyboard_apk=args.keyboard_apk if args.focus_routes_only else None,
             layouts_only=args.layouts_only,
             document_tabs_only=args.document_tabs_only,
             calendar_fields_only=args.calendar_fields_only,

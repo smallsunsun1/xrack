@@ -85,7 +85,7 @@ def replace_selected(ui: Emulator, screen: Screen, label: Label, value: str) -> 
     ui.touch(
         round(label.x * screen.width), round(label.y * screen.height), hold_ms=1600
     )
-    ui.tap(ui.visible("Select all"), "Select all")
+    ui.tap_settled("Select all")
     ui.type_text(value)
 
 
@@ -118,18 +118,31 @@ def family(ui: Emulator) -> None:
 
 
 def number(ui: Emulator, frame: Surface, caption: str, value: str) -> None:
-    screen = ui.visible("Text font", caption)
+    screen = ui.settled(caption, "Text font")
     label = screen.require(caption)
     x = label.x * screen.width + 80 * frame.scale
     ui.touch(round(x), round(label.y * screen.height))
-    screen = above_keyboard(ui, frame, "Text font", "Save font")
+    above_keyboard(ui, frame, "Text font", "Save font")
+    screen = ui.settled(caption, "Text font", "Save font")
     label = screen.require(caption)
     editor = Label(
         (label.x * screen.width + 80 * frame.scale) / screen.width, label.y, caption
     )
     replace_selected(ui, screen, editor, value)
-    hide_keyboard(ui)
+
+    def draft_ready(current: Screen) -> bool:
+        row: Label | None = current.find(caption)
+        # A focused field can include the caret in Vision's last glyph.
+        # The exact committed values are checked again after leaving the field.
+        return row is not None and any(
+            abs(candidate.y - row.y) * current.height < 12 * frame.scale
+            and candidate.text in {value, value + "1", value + "I", value + "|"}
+            for candidate in current.labels
+        )
+
+    ui.wait_for(f"{caption} draft reaches {value}", draft_ready)
     ui.call("shell", "input", "keyevent", "KEYCODE_ENTER")
+    hide_keyboard(ui)
 
 
 def exercise_images(ui: Emulator, initial: Screen, frame: Surface) -> None:
@@ -609,7 +622,7 @@ def exercise(
         family(ui)
         number(ui, frame, "Size (px)", "24.0")
         number(ui, frame, "Weight", "500")
-        ui.tap(ui.visible("Regular", "Save font"), "Regular")
+        ui.tap_settled("Regular", "Save font")
         ui.tap(ui.visible("Italic"), "Italic")
         font = ui.visible("Roboto", "24.0", "500", "Italic", "Save font")
         (ui.artifacts / "theme-font.png").write_bytes(font.png)
