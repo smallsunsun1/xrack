@@ -12,6 +12,7 @@ pub mod contacts;
 pub mod crowd;
 pub mod economy;
 pub mod effects;
+pub use xrack_syntax::game_catalog;
 pub mod game;
 pub mod gameplay;
 pub mod graphics;

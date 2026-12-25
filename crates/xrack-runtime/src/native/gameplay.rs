@@ -1,6 +1,16 @@
 //! Common ability and fixed-step effect rules for ECS storage and UI controllers.
 use crate::world::CastGate;
 
+/// Fixed-step services consume a nonnegative elapsed count before actions.
+/// Paused frames pass zero, and an already expired timer remains expired.
+pub fn remaining(ticks: i64, elapsed: i64) -> i64 {
+    ticks.saturating_sub(elapsed.max(0)).max(0)
+}
+
+pub fn ready(enabled: bool, remaining: i64) -> bool {
+    check(enabled, remaining, 1, 0, 0) == CastGate::Ready
+}
+
 pub fn check(enabled: bool, remaining: i64, charges: i64, energy: i64, cost: i64) -> CastGate {
     if !enabled {
         CastGate::Disabled
@@ -58,7 +68,4 @@ impl Effect {
 }
 pub(super) fn stack(current: i64, amount: i64, limit: i64) -> i64 {
     current.saturating_add(amount).min(limit)
-}
-pub(super) fn remaining(ticks: i64, elapsed: i64) -> i64 {
-    ticks.saturating_sub(elapsed).max(0)
 }

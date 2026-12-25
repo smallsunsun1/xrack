@@ -638,6 +638,10 @@ clicked => {
 
 Both the generated Rust and the interpreter send `xrack::ui` a `tracing` event with a component name, file and row number. VS Code previews all levels to **XRack Preview** output panel in real time. Independent Rust uses its own `tracing` subscriber to receive and filter these events.
 
+## Game resources
+
+A local [game catalog](game-kits.md#resource-definitions-and-namespaces) named `kit.json` exports `GameData` and typed records. Use `import { GameData } from "kit.json";` and read `GameData.warden.ability.cooldown-ms` in a binding. The file is a declared source dependency. Resource keys must form XR identifiers after replacing dots with underscores. The fixed-step helpers `Native.game-ticks(milliseconds, rate)`, `Native.game-remaining(ticks, elapsed)` and `Native.game-ready(enabled, remaining)` share the Rust gameplay implementation. Author time in milliseconds or seconds and convert at the simulation boundary.
+
 ## Text resources
 
 `@text-file("levels/relay.xrstage")` returns the UTF-8 file content, type `string`, and maintains a line break. Paths follow the same rule when importing components relative to the `.xr` file in which the expression is written. Bazel states in `xr_ui_library` `assets` that Cargo build will track file changes. The compiler will embed the contents in Rust AOT and export MLIR, and the program after release will read the embedded string directly.

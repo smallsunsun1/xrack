@@ -129,7 +129,7 @@ static NSItemProvider *FilePromise(NSURL *source, NSString *name, NSTimeInterval
   [delegate dropInteraction:interaction sessionDidEnd:valid];
 
   NSPredicate *delivered = [NSPredicate predicateWithBlock:^BOOL(UIView *view, NSDictionary *bindings) {
-    return AccessibleElement(view, @"文档 · 已接收 1 批") != nil;
+    return AccessibleElement(view, @"Documents · Received 1 batches") != nil;
   }];
   [self expectationForPredicate:delivered evaluatedWithObject:host handler:nil];
   [self waitForExpectationsWithTimeout:10 handler:nil];
@@ -169,13 +169,13 @@ static NSItemProvider *FilePromise(NSURL *source, NSString *name, NSTimeInterval
                  UIDropOperationCopy);
   [delegate dropInteraction:interaction performDrop:partial];
   [delegate dropInteraction:interaction sessionDidEnd:partial];
-  NSString *message = @"接收失败 · Could not read one or more dropped files.";
+  NSString *message = @"Receive failed · Could not read one or more dropped files.";
   NSPredicate *failed = [NSPredicate predicateWithBlock:^BOOL(UIView *view, NSDictionary *bindings) {
     return AccessibleElement(view, message) != nil;
   }];
   [self expectationForPredicate:failed evaluatedWithObject:host handler:nil];
   [self waitForExpectationsWithTimeout:5 handler:nil];
-  XCTAssertNotNil(AccessibleElement(host, @"文档 · 已接收 1 批"));
+  XCTAssertNotNil(AccessibleElement(host, @"Documents · Received 1 batches"));
   XCTAssertNotNil(AccessibleElement(host, paths[0]));
   XCTAssertNil(FindAccessibleElement(host, ^BOOL(id element) {
     return [[element accessibilityLabel] hasSuffix:@"/first.txt"];
@@ -187,7 +187,7 @@ static NSItemProvider *FilePromise(NSURL *source, NSString *name, NSTimeInterval
   [delegate dropInteraction:interaction performDrop:retry];
   [delegate dropInteraction:interaction sessionDidEnd:retry];
   NSPredicate *recovered = [NSPredicate predicateWithBlock:^BOOL(UIView *view, NSDictionary *bindings) {
-    return AccessibleElement(view, @"文档 · 已接收 2 批") != nil &&
+    return AccessibleElement(view, @"Documents · Received 2 batches") != nil &&
            AccessibleElement(view, message) == nil;
   }];
   [self expectationForPredicate:recovered evaluatedWithObject:host handler:nil];

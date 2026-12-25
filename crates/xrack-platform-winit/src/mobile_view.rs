@@ -4,17 +4,14 @@ use std::{ffi::c_void, ptr::NonNull};
 #[cfg(target_os = "android")]
 use xrack_layout::{FileDragInput, Point, Target};
 use xrack_renderer_wgpu::{EmbeddedPresent, EmbeddedView, Renderer};
-use xrack_runtime::{Component, ItemKind, Node};
+use xrack_runtime::{Component, Node};
 
 #[cfg(target_os = "ios")]
 pub(crate) const MAX_DROP_BYTES: u64 = 64 * 1024 * 1024;
 pub(crate) const MAX_DROP_FILES: usize = 32;
 
 pub(crate) fn has_file_drop_target(node: &Node) -> bool {
-    (node.kind == ItemKind::DropArea
-        && node.boolean("accept-files", false)
-        && node.boolean("enabled", true))
-        || node.children.iter().any(has_file_drop_target)
+    crate::host::capabilities().accepts_files(node)
 }
 
 /// The layer or window used to create a mobile graphics surface.

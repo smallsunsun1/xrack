@@ -95,8 +95,25 @@ impl<C: Component> Application<C> {
         }
     }
 
+    #[cfg(any(target_os = "ios", target_os = "android"))]
+    fn native_editor_current(&mut self) -> bool {
+        self.refresh_dependencies();
+        if self
+            .state
+            .as_ref()
+            .is_some_and(|state| state.host.editor.stale(&self.input, self.frame.scene()))
+        {
+            self.update_editor();
+            return false;
+        }
+        true
+    }
+
     #[cfg(target_os = "android")]
     pub(super) fn commit_android_text(&mut self, edit: android::text::Edit) {
+        if !self.native_editor_current() {
+            return;
+        }
         let Some(target) = self.input.focused.clone() else {
             return;
         };
@@ -115,6 +132,9 @@ impl<C: Component> Application<C> {
             .is_some_and(|native| native.accept(&target, &edit));
         if !accepted {
             return;
+        }
+        if let Some(state) = &mut self.state {
+            state.host.editor.accepted();
         }
         self.apply_android_text(&target, edit);
         if let Some(native) = self
@@ -205,8 +225,9 @@ impl<C: Component> Application<C> {
 
     #[cfg(target_os = "ios")]
     pub(super) fn commit_ios_text(&mut self, edit: ios::text::NativeEdit) {
-        // Apply pending model and focus changes before accepting a UIKit snapshot.
-        self.refresh_dependencies();
+        if !self.native_editor_current() {
+            return;
+        }
         let Some(target) = self.input.focused.clone() else {
             return;
         };
@@ -219,6 +240,9 @@ impl<C: Component> Application<C> {
         };
         if !editor.accept(&target, &edit) {
             return;
+        }
+        if let Some(state) = &mut self.state {
+            state.host.editor.accepted();
         }
         let committed = match edit.input {
             ios::text::NativeInput::Command(command) => {

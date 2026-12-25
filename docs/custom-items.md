@@ -129,7 +129,11 @@ Uniform fields are `f32` values in declaration order. Missing lanes are zero. On
 
 `polish_mut` prepares instance-local resources before a measurement or paint. Identical data, revision and captured inputs share preparation for that mount. Use `changed_mut` for placement and mount notifications. `release_resources` runs when the observed mount leaves the scene. Drop UI-side references there and let the renderer retire device resources.
 
-For editable controls, implement `text_input` and return a `TextClient` with committed text, UTF-8 selection endpoints, a local caret rectangle, multiline status, edit permissions and composition status. Handle `CustomItemEvent::Text` for marked text, commit, cancellation, range replacement and selection. Keep IME preedit separate from the committed document and signal a caret move only after updating the document. Window hosts translate the local caret rectangle to window coordinates. AccessKit uses the selection and accessible text to expose the editor. See the [CodeEditor control](../examples/code-editor/provider/src/lib.rs).
+For editable controls, implement `text_input` and return a `TextClient` with committed text, a document `revision: u64`, UTF-8 selection endpoints, a local caret rectangle, multiline status, edit permissions and composition status. Handle `CustomItemEvent::Text` for marked text, commit, cancellation, range replacement and selection. Keep IME preedit separate from the committed document and signal a caret move only after updating the document. Window hosts translate the local caret rectangle to window coordinates. AccessKit uses the selection and accessible text to expose the editor. See the [CodeEditor control](../examples/code-editor/provider/src/lib.rs).
+
+Keep the revision stable while preedit, scrolling or caret geometry changes. Increment it when committed text changes through editing, undo, redo or external replacement. The revision belongs to the mounted editor and survives replacement of its document object. A selection can change independently. Hosts validate its anchor and focus separately, including the direction. When an old IME or clipboard reply arrives after a document has changed away and back, the revision prevents it from editing the restored text.
+
+The [editor tests](../examples/code-editor/src/tests.rs) replay composition through `UiDriver` in both backends. Use a fresh session ID per composition. An empty preedit may precede a valid commit. Finish with an empty string to cancel.
 
 ### Typed records and slots
 

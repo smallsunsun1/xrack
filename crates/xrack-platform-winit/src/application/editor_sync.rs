@@ -16,6 +16,7 @@ impl<C: Component> Application<C> {
         request_redraw: fn(&Window),
     ) {
         self.flush_swipe_events(None);
+        self.reconcile_native_ime();
         if self.frame.layout().is_some()
             && self.loader_events_scene.as_ptr() != Rc::as_ptr(self.frame.scene())
         {
@@ -70,6 +71,23 @@ impl<C: Component> Application<C> {
         if let Some(layout) = self.frame.layout() {
             self.input.remember_focus_scope(self.frame.scene(), layout);
         }
+        #[cfg(any(target_os = "ios", target_os = "android"))]
+        let custom_changed = self.state.as_mut().is_some_and(|state| {
+            state
+                .host
+                .editor
+                .synchronize(&self.input, self.frame.scene())
+        });
+        #[cfg(target_os = "android")]
+        if custom_changed
+            && let Some(native) = self
+                .state
+                .as_mut()
+                .and_then(|state| state.android_text.as_mut())
+        {
+            native.invalidate_client();
+            self.pending_clipboard = None;
+        }
         #[cfg(target_os = "ios")]
         if let Some(target) = &self.input.focused
             && let Some(node) = target.node_in(self.frame.scene())
@@ -77,7 +95,11 @@ impl<C: Component> Application<C> {
                 .state
                 .as_mut()
                 .and_then(|state| state.ios_text.as_mut())
-            && native.discard_stale_edits(target, &self.input.editor_value(node))
+            && (if node.text_client().is_some() {
+                custom_changed && native.discard_stale_edits(target, None)
+            } else {
+                native.discard_stale_edits(target, Some(&self.input.editor_value(node)))
+            })
         {
             self.pending_clipboard = None;
             if let Some(editor) = &mut self.input.editor {
@@ -166,10 +188,7 @@ impl<C: Component> Application<C> {
         };
         #[cfg(target_os = "ios")]
         if ime_allowed && state.ios_text.is_none() {
-            state.ios_text = self
-                .events
-                .as_ref()
-                .and_then(|events| ios::text::TextInput::new(&state.window, events));
+            state.ios_text = ios::text::TextInput::new(&state.window, &state.host.events);
         }
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
         let native_active = false;
@@ -514,17 +533,8 @@ impl<C: Component> Application<C> {
         else {
             return;
         };
-        fn accepts_drop(node: &Node) -> bool {
-            node.kind == ItemKind::DropArea && node.boolean("accept-files", false)
-                || cfg!(target_os = "ios")
-                    && (xrack_runtime::is_text_input(node.kind) || combo_editable(node))
-                || node.children.iter().any(accepts_drop)
-        }
-        if accepts_drop(self.frame.scene()) {
-            let Some(events) = self.events.clone() else {
-                return;
-            };
-            match file_drop::FileDropBridge::new(&state.window, events) {
+        if crate::host::capabilities().needs_drop_bridge(self.frame.scene()) {
+            match file_drop::FileDropBridge::new(&state.window, state.host.events.clone()) {
                 Ok(bridge) => state.file_drop = Some(bridge),
                 Err(error) => self.fail(error),
             }

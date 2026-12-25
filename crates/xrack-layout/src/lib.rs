@@ -20,7 +20,7 @@ pub use delay_button::ButtonHoldEvent;
 pub use drag::{DragDispatch, DragUpdate};
 #[doc(hidden)]
 pub use edit::selection_drag_axis;
-pub use edit::{EditAction, TextEdit, TextEditContext, TextPosition};
+pub use edit::{CustomEditContext, EditAction, TextEdit, TextEditContext, TextPosition};
 use engine::{anchors, clip, flow, frame, frame_projection, geometry, grid, linear, transform};
 pub use file_drop::{FileDragInput, FileDropScope, FileDropTargets, TextDrop};
 pub use focus_observers::{FocusDelivery, FocusObservers};

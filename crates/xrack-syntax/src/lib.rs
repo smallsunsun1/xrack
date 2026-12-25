@@ -1,6 +1,7 @@
 pub mod ast;
 pub mod builtins;
 pub mod field;
+pub mod game_catalog;
 pub mod gltf_metadata;
 pub mod item_schema;
 pub mod module_manifest;

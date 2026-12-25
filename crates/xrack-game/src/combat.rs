@@ -126,9 +126,9 @@ impl Vitals {
         self.health != 0
     }
     fn advance(&mut self, stats: Attributes, delta: std::time::Duration) {
-        self.cooldown = self.cooldown.saturating_sub(1);
-        self.casting = self.casting.saturating_sub(1);
-        self.hurt = self.hurt.saturating_sub(1);
+        self.cooldown = xrack_runtime::native::gameplay::remaining(self.cooldown.into(), 1) as u32;
+        self.casting = xrack_runtime::native::gameplay::remaining(self.casting.into(), 1) as u32;
+        self.hurt = xrack_runtime::native::gameplay::remaining(self.hurt.into(), 1) as u32;
         self.shield.tick();
         self.power.tick();
         self.health = self.health.min(stats.health);
@@ -625,21 +625,33 @@ fn apply_effect(
     let amount = match skill.kind {
         SkillKind::Damage => {
             let raw = skill.strength.saturating_add(attack).saturating_sub(armor);
-            absorbed = raw.min(other.shield.amount);
-            other.shield.amount -= absorbed;
-            let n = (raw - absorbed).min(other.health);
-            other.health -= n;
+            let report = xrack_runtime::native::game::damage(
+                xrack_runtime::native::game::spawn_health(
+                    other.health.into(),
+                    other.shield.amount.into(),
+                ),
+                raw.into(),
+                xrack_runtime::world::DamageMode::ShieldFirst,
+                String::new(),
+                0.,
+            );
+            absorbed = report.shield_lost as u32;
+            other.shield.amount = report.remaining.shield as u32;
+            other.health = report.remaining.health as u32;
+            let n = report.health_lost as u32;
             if n > 0 {
                 other.hurt = 8;
             }
             n
         }
         SkillKind::Heal => {
-            let n = skill
-                .strength
-                .min(defense.health.saturating_sub(other.health));
-            other.health += n;
-            n
+            let mut state = xrack_runtime::native::game::spawn_health(defense.health.into(), 0);
+            state.health = other.health.into();
+            let result =
+                xrack_runtime::native::game::restore_health(state, skill.strength.into(), 0);
+            let gained = (result.health as u32).saturating_sub(other.health);
+            other.health += gained;
+            gained
         }
         SkillKind::Shield => {
             other.shield.add(

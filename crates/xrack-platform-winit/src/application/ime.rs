@@ -1,20 +1,18 @@
 //! Route marked text to its original editor across focus and scene changes.
 use super::*;
-use xrack_layout::TextEditContext;
+use xrack_layout::{CustomEditContext, TextEditContext};
 
 pub(crate) enum ImeOwner {
     Editor(TextEditContext),
-    Native(Target),
+    Native(CustomEditContext),
     List(Target),
     Cancelled,
 }
 
 impl ImeOwner {
     fn capture(input: &Interaction, scene: &Node) -> Self {
-        if let Some(target) = input.focused.as_ref()
-            && input.focused_text_client(scene).is_some()
-        {
-            return Self::Native(target.clone());
+        if input.focused_text_client(scene).is_some() {
+            return CustomEditContext::capture(input, scene).map_or(Self::Cancelled, Self::Native);
         }
         if let Some(list) = input.list_typeahead_focus(scene) {
             return Self::List(list.clone());
@@ -27,13 +25,7 @@ impl ImeOwner {
     fn current(&self, input: &Interaction, scene: &Node) -> bool {
         match self {
             Self::Editor(context) => context.can_compose(input, scene),
-            Self::Native(target) => {
-                input.focused.as_ref() == Some(target)
-                    && target
-                        .node_in(scene)
-                        .and_then(Node::text_client)
-                        .is_some_and(|c| !c.read_only)
-            }
+            Self::Native(context) => context.is_current(input, scene),
             Self::List(target) => input.list_typeahead_focus(scene) == Some(target),
             Self::Cancelled => false,
         }
@@ -41,11 +33,22 @@ impl ImeOwner {
 }
 
 impl<C: Component> Application<C> {
+    pub(super) fn reconcile_native_ime(&mut self) {
+        if let Some(ImeOwner::Native(context)) = &self.ime_owner
+            && !context.is_current(&self.input, self.frame.scene())
+        {
+            self.invalidate_ime();
+        }
+    }
+
     pub(super) fn invalidate_ime(&mut self) {
         if matches!(self.ime_owner, Some(ImeOwner::Editor(_)))
             && let Some(editor) = self.input.editor.as_mut()
         {
             editor.set_preedit(String::new(), None);
+        }
+        if let Some(ImeOwner::Native(context)) = &self.ime_owner {
+            context.cancel(self.frame.scene());
         }
         if self.ime_owner.is_some() {
             self.ime_owner = Some(ImeOwner::Cancelled);
@@ -61,15 +64,15 @@ impl<C: Component> Application<C> {
             Ime::Disabled => {
                 let composing = self.input.text_composition_active();
                 self.ime_marked = false;
-                let cancel_native = self.ime_owner.as_ref().is_none_or(|owner| {
-                    matches!(owner, ImeOwner::Native(_))
-                        && owner.current(&self.input, self.frame.scene())
-                });
+                let had_native = matches!(self.ime_owner, Some(ImeOwner::Native(_)));
+                let unowned = self.ime_owner.is_none();
                 self.invalidate_ime();
-                if cancel_native
-                    && self
-                        .input
-                        .send_text_event(self.frame.scene(), xrack_runtime::TextClientEvent::Cancel)
+                if had_native
+                    || (unowned
+                        && self.input.send_text_event(
+                            self.frame.scene(),
+                            xrack_runtime::TextClientEvent::Cancel,
+                        ))
                 {
                     self.refresh_scene();
                 }

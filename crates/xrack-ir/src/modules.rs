@@ -744,7 +744,9 @@ impl Loader<'_> {
             let packaged =
                 relative.file_name().and_then(|name| name.to_str()) == Some(MANIFEST_FILE);
             if relative.is_absolute()
-                || (!packaged && relative.extension().and_then(|ext| ext.to_str()) != Some("xr"))
+                || (!packaged
+                    && !crate::game_module::is_kit(relative)
+                    && relative.extension().and_then(|ext| ext.to_str()) != Some("xr"))
             {
                 return Err(diagnostic(
                     "imports require a relative .xr path or xrack-module.json".into(),
@@ -854,6 +856,14 @@ impl Loader<'_> {
                             diagnostic(format!("could not read {path:?}: {error}"))
                         })?;
                         &disk
+                    };
+                    let kit;
+                    let source = if crate::game_module::is_kit(&input) {
+                        kit = crate::game_module::source(source)
+                            .map_err(|err| diagnostic(format!("{path}: {err}")))?;
+                        &kit
+                    } else {
+                        source
                     };
                     if let Some(cache) = self.lookup.cache.as_deref_mut() {
                         cache.parse(&canonical, &input, source)?

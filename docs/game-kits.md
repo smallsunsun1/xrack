@@ -13,42 +13,52 @@ work="$(mktemp -d)"
 "$studio" build-kit --source examples/game-editor/samples --output "$work/waves"
 ```
 
-A kit directory holds [kit.json](../examples/game-editor/samples/kit.json) and its actor sources. Names are unique file stems, ignoring ASCII case. Choose a positive revision and one to 32 actor entries. A module can import up to 16 sibling files and the linked actor can include up to 32 distinct dependencies at depth 16. Each library exports one record or a stateless global containing public pure functions. The linker rejects cycles, conflicting exports, aliases, symlinks and paths outside the directory. The regular compiler and actor execution budgets apply after linking.
+A kit directory holds [kit.json](../examples/game-editor/samples/kit.json) and its actor sources. Names are unique file stems, ignoring ASCII case. Choose a positive revision and up to 32 actor entries. A resource-only kit can omit actors. A module can import up to 16 sibling files and the linked actor can include up to 32 distinct dependencies at depth 16. Each library exports one record or a stateless global containing public pure functions. The linker rejects cycles, conflicting exports, aliases, symlinks and paths outside the directory. The regular compiler and actor execution budgets apply after linking.
 
 Use `KitBuilder::build` repeatedly in a watch process. It compares the actual bytes of each actor and its transitive dependencies. Only affected entries pass through the linker again. The existing actor program cache reuses identical results. Inspect `builder.rebuilt` after a successful build. A failed build preserves the old graph. The one-shot CLI starts a fresh builder on each invocation.
 
-## Install and upgrade with Studio
+## Install once, then bind placements
 
-Build the kit above and choose the placement that owns the spawner. A second placement defines its prototype. The following example uses the arena in the Field Kit.
+Installation resolves the resource graph and records the package source in `kits.lock.json`. A binding selects a scene, placement and one exported actor. The same installed actor can appear at many placements and in multiple levels. Instances own their own state and keep separate component data.
+
+From the repository root, build Studio as shown above and use two spare placements in the Field Kit arena.
 
 ```sh
 "$studio" new "$work/demo.xrgame" --template field-kit
-"$studio" install-kit --project "$work/demo.xrgame" --kit "$work/waves" \
-  --level arena --placement 4 --prototype 5 --actor wave --output "$work/first.xrgame"
-"$studio" preflight --project "$work/first.xrgame" --target content --ticks 6
+"$studio" build-kit --source examples/emberwatch --output "$work/guards"
+"$studio" install-kit --project "$work/demo.xrgame" --kit "$work/guards" \
+  --output "$work/installed.xrgame"
+"$studio" bind-kit --project "$work/installed.xrgame" --name emberwatch \
+  --level arena --placement 4 --actor Warden --output "$work/first.xrgame"
+"$studio" bind-kit --project "$work/first.xrgame" --name emberwatch \
+  --level arena --placement 5 --actor Warden --output "$work/pair.xrgame"
+"$studio" preflight --project "$work/pair.xrgame" --target content --ticks 60
 ```
 
-Studio exports a fresh authoring project. The new directory contains `kits.lock.json`, the installed source and the resources owned by each kit. Keep the lock with the project. Other files outside Studio's export set remain in the original directory. Declare minimum revisions in the manifest with `"requires": {"combat": 2}`. Install dependencies first. Studio rejects missing versions, cycles and duplicate placements.
+Binding preserves the placement's geometry. Add a model separately for the desired appearance. A Wave binding also needs `--prototype` to select an external authored root. The original combined `install-kit --level ... --placement ... --actor ...` command remains available.
 
-To upgrade, rebuild the kit with a higher revision and use `install-kit --upgrade` on the installed project with a new output directory, the same level, placement and actor. The command checks the old source and definitions, validates the new project and advances the simulation before publication. A conflict leaves the input intact. It never executes an arbitrary installation script.
+To upgrade, rebuild with a greater revision and run `install-kit --upgrade` on the last project with a fresh output directory. Studio checks all package versions and rematerializes affected actors and dependents, including placements in other scenes. If an installed component or owned resource was changed locally, the transaction fails before publishing the output. Keep the authoring lock file with the project. The previous single-placement lock format is not accepted. Retain a copy of your source project and install again from the clean source for this development revision.
 
-## Resource definitions
+## Resource definitions and namespaces
 
-A [resource catalog](../crates/xrack-game/src/campaign/catalog.rs) can be embedded in either the kit manifest or play.json as `resources`. [Emberwatch](../examples/emberwatch/kit.json) links a Warden to a combat ability, an effect, loot and an item. Each definition has a stable key. Reference types and quantities are validated at load. A custom data record can mix scalar values and checked references.
+Define resources once in [kit.json](../examples/emberwatch/kit.json). The `bindings` object maps actor names to enemy keys. For example, binding Warden to warden adds a resource reference, Attributes, Skill and CastTiming. A loot resource can create a LootTable. Items in live inventory require stable numeric IDs. A shop and a drop can share an ID when their stack size, equipment slot and bonuses agree. Conflicting definitions are rejected before installation. New sessions evaluate resource-backed components against the active catalog. Restoring a checkpoint retains the saved state.
+
+Each package owns `kit::key` in the installed project. Within a package, a local name wins. An unqualified external name must match exactly one direct dependency. Use an explicit name when two packages export the same key. A dependent manifest can contain the following declaration alongside its actor names and revision.
 
 ```json
 {
-  "kind": "data",
-  "schema": "encounter",
-  "fields": {
-    "boss": {"target": "warden", "schema": "enemy"},
-    "reward_gold": 8,
-    "repeatable": false
+  "requires": {"emberwatch": 2},
+  "resources": {
+    "sentry": {"kind": "enemy", "health": 40, "ability": "emberwatch::cleave"}
   }
 }
 ```
 
-A host can resolve a typed reference with `catalog::resolve(&settings.resources, "warden", "enemy")?`. Instance state such as remaining health and cooldowns belongs to the simulation.
+A build checks local types, names and source. References into declared dependencies resolve at installation using minimum revisions. Missing dependencies, cycles, ambiguous references, wrong schemas and conflicting defaults reject the transaction. The package loader only reads data and XRack code. Native plugins are registered by the host.
+
+A self-contained Window imports its local catalog with `import { GameData, EnemyResource } from "kit.json";`. The compiler checks references, creates typed declarations before lowering to MLIR, and tracks the JSON input. `GameData.warden.health` and `GameData.warden.ability.damage` work in AOT and interpreter builds. Name the file in Bazel `sources`. A standalone Window requires a closed catalog. Dependency resolution across installed packages belongs to Studio. See [Emberwatch](../examples/emberwatch/game.xr).
+
+Durations are written with units such as `"550ms"` or `"1.5s"`. The minimum resolution is one millisecond. At 30 Hz the first duration becomes 17 ticks, at 50 Hz it becomes 28. Both paths round up once. The runtime owns mutable health, inventory and cooldowns. The common rules consume elapsed steps before accepting new actions. An accepted hit updates health before damage notification, and a lethal hit sends defeat after damage. A paused simulation consumes no steps.
 
 ## Use the SDK
 

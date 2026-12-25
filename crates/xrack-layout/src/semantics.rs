@@ -1,6 +1,8 @@
 //! Platform-independent accessibility roles, derived from item behavior.
 use crate::{Target, input::focusable};
-use xrack_runtime::{InputType, ItemKind, Node, RowKey, combo_editable};
+use xrack_runtime::{
+    ControlBehavior as Behavior, InputType, ItemKind, Node, RowKey, combo_editable,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Role {
@@ -49,6 +51,31 @@ pub fn role(node: &Node, view: Option<ItemKind>) -> Role {
     if xrack_runtime::is_exclusive_push_option(node) {
         return Role::RadioButton;
     }
+    // Shared behavior owns the default semantics. Visual variants and custom
+    // content cannot change these roles. Resolve structural parts below.
+    match node.kind.behavior() {
+        Behavior::PushButton
+        | Behavior::DelayButton
+        | Behavior::DialogButton
+        | Behavior::SwipeDelegate => return Role::Button,
+        Behavior::CheckBox => return Role::CheckBox,
+        Behavior::Switch => return Role::Switch,
+        Behavior::RadioButton => return Role::RadioButton,
+        Behavior::RadioGroup => return Role::RadioGroup,
+        Behavior::TextEntry if node.is_password() => return Role::PasswordInput,
+        Behavior::TextEntry if node.input_type() == InputType::Search => return Role::SearchInput,
+        Behavior::TextEntry => return Role::TextInput,
+        Behavior::SearchField => return Role::SearchInput,
+        Behavior::MultilineEntry => return Role::MultilineTextInput,
+        Behavior::ComboBox if combo_editable(node) => return Role::EditableComboBox,
+        Behavior::ComboBox => return Role::ComboBox,
+        Behavior::Slider | Behavior::Dial => return Role::Slider,
+        Behavior::SpinBox | Behavior::DoubleSpinBox => return Role::SpinButton,
+        Behavior::TreeView => return Role::Tree,
+        Behavior::TableSelection => return Role::Table,
+        Behavior::TabOption => return Role::Tab,
+        _ => {}
+    }
     match node.kind {
         ItemKind::CustomItem if node.text_client().is_some_and(|c| c.multiline) => {
             Role::MultilineTextInput
@@ -62,17 +89,7 @@ pub fn role(node: &Node, view: Option<ItemKind>) -> Role {
             Some(xrack_runtime::CustomItemRole::Image) => Role::Image,
             _ => Role::Group,
         },
-        ItemKind::Button
-        | ItemKind::ToolButton
-        | ItemKind::RoundButton
-        | ItemKind::DelayButton
-        | ItemKind::DialogButton
-        | ItemKind::TouchArea
-        | ItemKind::SwipeDelegate => Role::Button,
-        ItemKind::CheckBox => Role::CheckBox,
-        ItemKind::Switch => Role::Switch,
-        ItemKind::RadioButton => Role::RadioButton,
-        ItemKind::RadioGroup => Role::RadioGroup,
+        ItemKind::TouchArea => Role::Button,
         ItemKind::StyledText if node.selectable_styled_text() => Role::MultilineTextInput,
         ItemKind::StyledText
             if node
@@ -89,18 +106,8 @@ pub fn role(node: &Node, view: Option<ItemKind>) -> Role {
         {
             Role::Image
         }
-        ItemKind::TextInput | ItemKind::LineEdit if node.is_password() => Role::PasswordInput,
-        ItemKind::TextInput | ItemKind::LineEdit if node.input_type() == InputType::Search => {
-            Role::SearchInput
-        }
-        ItemKind::TextInput | ItemKind::LineEdit => Role::TextInput,
-        ItemKind::SearchField => Role::SearchInput,
-        ItemKind::TextEdit | ItemKind::TextArea => Role::MultilineTextInput,
-        ItemKind::ComboBox if combo_editable(node) => Role::EditableComboBox,
-        ItemKind::ComboBox => Role::ComboBox,
-        ItemKind::Slider | ItemKind::Dial | ItemKind::RangeThumb => Role::Slider,
+        ItemKind::RangeThumb => Role::Slider,
         ItemKind::SplitHandle => Role::Splitter,
-        ItemKind::SpinBox | ItemKind::DoubleSpinBox => Role::SpinButton,
         ItemKind::ProgressIndicator | ItemKind::Spinner | ItemKind::BusyIndicator => {
             Role::ProgressIndicator
         }
@@ -109,19 +116,39 @@ pub fn role(node: &Node, view: Option<ItemKind>) -> Role {
         ItemKind::ToolBar => Role::Toolbar,
         ItemKind::Dialog | ItemKind::Drawer | ItemKind::PopupWindow => Role::Dialog,
         ItemKind::TabWidget | ItemKind::TabBar => Role::TabList,
-        ItemKind::Tab | ItemKind::TabButton => Role::Tab,
         ItemKind::Tumbler | ItemKind::PathView | ItemKind::StandardListView => Role::ListBox,
         ItemKind::ListView | ItemKind::GridView => Role::List,
         ItemKind::ScrollView | ItemKind::Flickable => Role::ScrollView,
         ItemKind::ScrollBar => Role::ScrollBar,
-        ItemKind::TableView => Role::Table,
-        ItemKind::TreeView => Role::Tree,
         ItemKind::ListRow if view == Some(ItemKind::TableView) => Role::Row,
         ItemKind::ListRow if view == Some(ItemKind::TreeView) => Role::TreeItem,
         ItemKind::ListRow if view == Some(ItemKind::StandardListView) => Role::ListBoxOption,
         ItemKind::ListRow => Role::ListItem,
         ItemKind::TableCell | ItemKind::TreeCell => Role::Cell,
         _ => Role::Group,
+    }
+}
+
+/// The native accessibility adapter and contract tests must resolve radio
+/// group membership and tri-state values using the same owner and row.
+pub fn checked(scene: &Node, path: &[usize], node: &Node) -> Option<xrack_runtime::CheckState> {
+    match role(node, None) {
+        Role::CheckBox | Role::Switch => Some(node.check_state()),
+        Role::RadioButton if node.button_group.is_none() => Some(
+            path.split_last()
+                .is_some_and(|(&index, parent)| {
+                    scene.at_path(parent).and_then(xrack_runtime::group_index) == Some(index)
+                })
+                .into(),
+        ),
+        Role::RadioButton => Some(node.check_state()),
+        Role::Button
+            if node.kind.behavior() == Behavior::DelayButton
+                || node.boolean("checkable", false) =>
+        {
+            Some(node.boolean("checked", false).into())
+        }
+        _ => None,
     }
 }
 
@@ -132,23 +159,20 @@ pub fn supports_click(node: &Node) -> bool {
             .is_some_and(xrack_runtime::CustomItemRole::activatable);
     }
     matches!(
+        node.kind.behavior(),
+        Behavior::PushButton
+            | Behavior::DelayButton
+            | Behavior::GroupBox
+            | Behavior::Expander
+            | Behavior::DialogButton
+            | Behavior::SwipeDelegate
+            | Behavior::CheckBox
+            | Behavior::Switch
+            | Behavior::RadioButton
+            | Behavior::ComboBox
+            | Behavior::TabOption
+    ) || matches!(
         node.kind,
-        ItemKind::Button
-            | ItemKind::ToolButton
-            | ItemKind::RoundButton
-            | ItemKind::DelayButton
-            | ItemKind::GroupBox
-            | ItemKind::Expander
-            | ItemKind::DialogButton
-            | ItemKind::TouchArea
-            | ItemKind::SwipeDelegate
-            | ItemKind::CheckBox
-            | ItemKind::Switch
-            | ItemKind::RadioButton
-            | ItemKind::ComboBox
-            | ItemKind::Menu
-            | ItemKind::Tab
-            | ItemKind::TabButton
-            | ItemKind::ListRow
+        ItemKind::TouchArea | ItemKind::Menu | ItemKind::ListRow
     )
 }

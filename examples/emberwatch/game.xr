@@ -1,3 +1,5 @@
+import { GameData, EnemyResource } from "kit.json";
+import { HealthRules, DamageMode, DamageReport, GameHealthState } from "xrack/ui/health.xr";
 import { Rules } from "Rules.xr";
 import { TouchActionButton2D, VirtualJoystick2D } from "xrack/ui/game2d.xr";
 
@@ -19,6 +21,14 @@ export component Emberwatch inherits Window {
         true
     }
     // 0 at the forge, 1 fighting, 2 loot, 3 victory, 4 defeat.
+    private property <int> rate: 30;
+    private property <EnemyResource> enemy <- root.wave == 3 ? GameData.warden :
+    root.wave == 2 ? GameData.sentinel : GameData.scout;
+    private property <int> windup-steps <- Native.game-ticks(root.enemy.ability.windup-ms, root.rate);
+    private property <int> cooldown-steps <- Native.game-ticks(root.enemy.ability.cooldown-ms, root.rate);
+    private property <int> ward-steps <- Native.game-ticks(GameData.flare.effect.duration-ms, root.rate);
+    signal damaged(report: DamageReport);
+    signal defeated(source: string);
     out property <int> phase: 0;
     out property <int> wave: 0;
     out property <int> life: 100;
@@ -122,7 +132,7 @@ export component Emberwatch inherits Window {
         root.pz = 24;
         root.ez = root.wave == 3 ? -13 : -28;
         root.ex = root.wave == 2 ? 16 : 0;
-        root.foe = Rules.health(root.wave);
+        root.foe = root.enemy.health;
         root.phase = 1;
         root.paused = false;
     }
@@ -131,26 +141,31 @@ export component Emberwatch inherits Window {
             return;
         }
         if !root.sword {
-            if root.coins < 8 {
+            if root.coins < GameData.camp.forge {
                 return;
             }
-            root.coins -= 8;
+            root.coins -= GameData.camp.forge;
             root.sword = true;
             root.equipped = true;
         } else {
             root.equipped = !root.equipped;
         }
     }
+    private function recover(amount: int) {
+        let state = GameHealthState { health: root.life, max-health: 100, shield: 0, max-shield: 0, protection: 0 };
+        let result = HealthRules.restore(state, amount, 0);
+        root.life = result.health;
+    }
     public function drink() {
         if root.paused && root.tonics > 0 && root.life < 100 {
             root.tonics -= 1;
-            root.life = Rules.clamp(root.life + 25, 0, 100);
+            root.recover(GameData.camp.potion);
         }
     }
     public function heal() {
-        if root.phase == 2 && root.coins >= 4 && root.life < 100 {
-            root.coins -= 4;
-            root.life = Rules.clamp(root.life + 40, 0, 100);
+        if root.phase == 2 && root.coins >= GameData.camp.heal && root.life < 100 {
+            root.coins -= GameData.camp.heal;
+            root.recover(GameData.camp.recovery);
         }
     }
     public function save() -> bool {
@@ -178,7 +193,7 @@ export component Emberwatch inherits Window {
         let wearing = Model.at(data, 5, 0);
         let potions = Model.at(data, 6, 0);
         if potions < 0 || potions > seals || seals < 1 || seals > 2 || hp < 1 || hp > 100 || bought < 0 || bought > 1 || wearing < 0 || wearing > bought
-        || money < 0 || money > seals * 8 - bought * 8 || money % 4 != 0 {
+        || money < 0 || money > seals * GameData.camp.gold - bought * GameData.camp.forge || GameData.camp.heal <= 0 || (seals * GameData.camp.gold - bought * GameData.camp.forge - money) % GameData.camp.heal != 0 {
             return false;
         }
         root.reset();
@@ -198,6 +213,23 @@ export component Emberwatch inherits Window {
             root.paused = !root.paused;
         }
     }
+    private function resolve-strike() {
+        if root.distance <= 16 && root.roll == 0 {
+            let result = HealthRules.damage(HealthRules.spawn(root.life, 0), root.enemy.ability.damage, DamageMode::ShieldFirst, "enemy", 0);
+            root.incoming = result.health-lost;
+            root.life = result.remaining.health;
+            root.damaged.emit(result);
+            root.hurt = 5;
+            if root.life == 0 {
+                root.phase = 4;
+                root.defeated.emit("enemy");
+            }
+        }
+        if root.roll > 0 && root.distance <= 16 {
+            root.evaded = 10;
+        }
+        root.enemy-cooldown = root.cooldown-steps;
+    }
     // One command per fixed step. The same entry point drives the recorded playthrough.
     public function advance(dx: int, dz: int, action: int) {
         if !root.active {
@@ -205,46 +237,46 @@ export component Emberwatch inherits Window {
         }
         root.ticks += 1;
         if root.hit-frames > 0 {
-            root.hit-frames -= 1;
+            root.hit-frames = Native.game-remaining(root.hit-frames, 1);
         }
         if root.evaded > 0 {
-            root.evaded -= 1;
+            root.evaded = Native.game-remaining(root.evaded, 1);
         }
         root.chasing = false;
         if root.arc > 0 {
-            root.arc -= 1;
+            root.arc = Native.game-remaining(root.arc, 1);
         }
         if root.roll > 0 {
-            root.roll -= 1;
+            root.roll = Native.game-remaining(root.roll, 1);
         }
         if root.ward > 0 {
-            root.ward -= 1;
+            root.ward = Native.game-remaining(root.ward, 1);
         }
         if root.hurt > 0 {
-            root.hurt -= 1;
+            root.hurt = Native.game-remaining(root.hurt, 1);
         }
         if root.stun > 0 {
-            root.stun -= 1;
+            root.stun = Native.game-remaining(root.stun, 1);
         }
         if root.focus > 0 {
-            root.focus -= 1;
+            root.focus = Native.game-remaining(root.focus, 1);
         }
         if root.dash-cooldown > 0 {
-            root.dash-cooldown -= 1;
+            root.dash-cooldown = Native.game-remaining(root.dash-cooldown, 1);
         }
         if root.recovery > 0 {
-            root.recovery -= 1;
+            root.recovery = Native.game-remaining(root.recovery, 1);
         }
         if root.enemy-cooldown > 0 {
-            root.enemy-cooldown -= 1;
+            root.enemy-cooldown = Native.game-remaining(root.enemy-cooldown, 1);
         }
         if dx != 0 || dz != 0 {
             root.last-x = Rules.direction(dx);
             root.last-z = Rules.direction(dz);
         }
-        if action == 2 && root.dash-cooldown == 0 {
-            root.roll = 5;
-            root.dash-cooldown = 18;
+        if action == 2 && Native.game-ready(true, root.dash-cooldown) {
+            root.roll = Native.game-ticks(GameData.roll.windup-ms, root.rate);
+            root.dash-cooldown = Native.game-ticks(GameData.roll.cooldown-ms, root.rate);
         }
         let vx = root.roll > 0 ? 3 * root.last-x : Rules.direction(dx);
         let vz = root.roll > 0 ? 3 * root.last-z : Rules.direction(dz);
@@ -256,25 +288,29 @@ export component Emberwatch inherits Window {
         if root.moving && root.roll == 0 {
             root.gait = (root.gait + 1) % 20;
         }
-        if action == 3 && root.focus == 0 && root.roll == 0 {
-            root.ward = 45;
-            root.focus = 110;
+        if action == 3 && Native.game-ready(root.roll == 0, root.focus) {
+            root.ward = root.ward-steps;
+            root.focus = Native.game-ticks(GameData.flare.cooldown-ms, root.rate);
         }
-        if action == 1 && root.recovery == 0 && root.roll == 0 {
+        if action == 1 && Native.game-ready(root.roll == 0, root.recovery) {
             root.chain = root.arc == 0 ? 1 : root.chain % 3 + 1;
             root.arc = 16;
-            root.recovery = 7;
+            root.recovery = Native.game-ticks(GameData.strike.cooldown-ms, root.rate);
             if root.distance <= 16 {
-                let damage = 5 + (root.equipped ? 4 : 0) + (root.chain == 3 ? 6 : 0) + (root.ward > 0 ? 4 : 0);
-                root.dealt = Rules.clamp(damage, 0, root.foe);
+                let damage = GameData.strike.damage + (root.equipped ? GameData.sunsteel.power : 0)
+                + (root.chain == 3 ? 6 : 0) + (root.ward > 0 ? GameData.flare.effect.power : 0);
+                let result = HealthRules.damage(HealthRules.spawn(root.foe, 0), damage, DamageMode::ShieldFirst, "hero", 0);
+                root.dealt = result.health-lost;
                 root.hit-frames = 6;
-                root.foe = Rules.clamp(root.foe - damage, 0, 200);
+                root.foe = result.remaining.health;
+                root.damaged.emit(result);
                 if root.chain == 3 {
                     root.stun = 5;
                     root.windup = 0;
                 }
                 if root.foe == 0 {
-                    root.coins += 8;
+                    root.defeated.emit("hero");
+                    root.coins += GameData.camp.gold;
                     root.windup = 0;
                     root.hurt = 0;
                     root.arc = 0;
@@ -283,7 +319,7 @@ export component Emberwatch inherits Window {
                     if root.boss {
                         root.phase = 3;
                     } else {
-                        root.shards += 1;
+                        root.shards += root.enemy.loot.count;
                         root.tonics += 1;
                         root.phase = 2;
                     }
@@ -295,24 +331,16 @@ export component Emberwatch inherits Window {
             return;
         }
         if root.windup > 0 {
-            root.windup -= 1;
+            root.windup = Native.game-remaining(root.windup, 1);
             if root.windup == 0 {
-                if root.distance <= 16 && root.roll == 0 {
-                    root.incoming = Rules.clamp(Rules.power(root.wave), 0, root.life);
-                    root.life = Rules.clamp(root.life - Rules.power(root.wave), 0, 100);
-                    root.hurt = 5;
-                    if root.life == 0 {
-                        root.phase = 4;
-                    }
-                }
-                if root.roll > 0 && root.distance <= 16 {
-                    root.evaded = 10;
-                }
-                root.enemy-cooldown = Rules.cooldown(root.wave);
+                root.resolve-strike();
             }
         } else if root.distance <= 12 {
-            if root.enemy-cooldown == 0 {
-                root.windup = root.boss ? 7 : 11;
+            if Native.game-ready(true, root.enemy-cooldown) {
+                root.windup = root.windup-steps;
+                if root.windup == 0 {
+                    root.resolve-strike();
+                }
             }
         } else {
             root.chasing = true;
@@ -349,7 +377,7 @@ export component Emberwatch inherits Window {
     private property <bool> reduced <- System.reduce-motion();
     private property <bool> slash <- root.arc > 9;
     private property <bool> close-hit <- root.hit-frames > 0 && root.phase == 1;
-    private property <bool> casting <- root.ward > 38;
+    private property <bool> casting <- root.ward > 0 && root.ward > root.ward-steps - 7;
     private property <float> recoil <- root.reduced || !root.active ? 0.0 :
     (root.ticks % 2 == 0 ? 1.0 : -1.0) * (root.hurt > 0 ? root.hurt * 0.023 : root.hit-frames * 0.006);
     private property <float> facing <- root.distance == 0 ? 0.0 :
@@ -359,19 +387,19 @@ export component Emberwatch inherits Window {
     root.casting ? "Channel" : root.moving ? "Stride" : "Watch";
     out property <float> hero-time <- (root.phase != 1 ? 0.0 : root.roll > 0 ? 5.0 - root.roll :
         root.hurt > 0 ? 5.0 - root.hurt : root.slash ? (16 - root.arc) * 0.82 + 1.95 :
-        root.casting ? 45.0 - root.ward : root.moving ? root.gait * 1.0 : (root.ticks % 48) * 1.0
+        root.casting ? root.ward-steps * 1.0 - root.ward : root.moving ? root.gait * 1.0 : (root.ticks % 48) * 1.0
     ) / 30.0;
-    private property <int> enemy-swing <- Rules.cooldown(root.wave) - root.enemy-cooldown;
+    private property <int> enemy-swing <- root.cooldown-steps - root.enemy-cooldown;
     out property <string> enemy-clip <- root.close-hit ? "Flinch" : root.windup > 0 ? "Threat" :
     root.enemy-swing < 5 ? "Finish" : root.chasing ? "Stride" : "Watch";
     private property <float> enemy-time <- (root.close-hit ? (6 - root.hit-frames) * 0.96 :
-        root.windup > 0 ? ((root.boss ? 7 : 11) - root.windup) * (root.boss ? 1.5 : 1.0) :
+        root.windup > 0 ? ((root.windup-steps) - root.windup) * (root.boss ? 1.5 : 1.0) :
         root.enemy-swing < 5 ? root.enemy-swing + 2.0 : root.chasing ? root.enemy-gait * 1.0 : (root.ticks % 48) * 1.0
     ) / 30.0;
     private property <bool> trading <- root.phase == 2;
     clock := GameClock {
         running <- root.realtime && root.active;
-        steps-per-second: 30;
+        steps-per-second <- root.rate;
         step(dt, time, tick) => {
             let dx = (keys.action-pressed("east") || stick.horizontal > 0.22 ? 1 : 0) -
             (keys.action-pressed("west") || stick.horizontal < -0.22 ? 1 : 0);
@@ -737,7 +765,7 @@ export component Emberwatch inherits Window {
                 y <- root.compact ? 8px : 15px;
                 font-size: 14px;
                 color: #ffdd9c;
-                text <- root.equipped ? "Sunsteel +4" : "Travel blade";
+                text <- root.equipped ? Strings.format("Sunsteel +{}", GameData.sunsteel.power) : "Travel blade";
             }
             Text {
                 visible <- !root.narrow;
@@ -806,7 +834,7 @@ export component Emberwatch inherits Window {
                 border-radius: 3px;
                 Rectangle {
                     height: 6px;
-                    width <- (root.status-width - 44px) * root.foe / Rules.health(root.wave);
+                    width <- (root.status-width - 44px) * root.foe / root.enemy.health;
                     border-radius: 3px;
                     background <- root.windup > 0 ? #ffca64 : #ef7964;
                 }
@@ -865,8 +893,8 @@ export component Emberwatch inherits Window {
                 y <- root.narrow ? 10px : 19px;
                 width <- root.narrow ? root.half-row : 148px;
                 height: 44px;
-                text <- root.sword ? (root.equipped ? "Unequip" : "Equip") : "Forge / 8g";
-                enabled <- root.sword || root.coins >= 8;
+                text <- root.sword ? (root.equipped ? "Unequip" : "Equip") : Strings.format("Forge / {}g", GameData.camp.forge);
+                enabled <- root.sword || root.coins >= GameData.camp.forge;
                 clicked => {
                     root.forge();
                 }
@@ -877,8 +905,8 @@ export component Emberwatch inherits Window {
                 y <- root.narrow ? 62px : 19px;
                 width <- root.narrow ? root.half-row : 90px;
                 height: 44px;
-                text: "Heal 4g";
-                enabled <- root.coins >= 4 && root.life < 100;
+                text <- Strings.format("Heal {}g", GameData.camp.heal);
+                enabled <- root.coins >= GameData.camp.heal && root.life < 100;
                 clicked => {
                     root.heal();
                 }
@@ -921,7 +949,7 @@ export component Emberwatch inherits Window {
                 y: 96px;
                 width <- (root.pack-width - 50px) / 2;
                 height: 46px;
-                text <- root.narrow ? "Drink +25" : "Drink +25 HP";
+                text <- root.narrow ? Strings.format("Drink +{}", GameData.camp.potion) : Strings.format("Drink +{} HP", GameData.camp.potion);
                 enabled <- root.tonics > 0 && root.life < 100;
                 clicked => {
                     root.drink();

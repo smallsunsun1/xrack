@@ -19,6 +19,8 @@ use xrack_runtime::{
 };
 
 mod batch;
+mod contract;
+pub use contract::{ClipboardAccess, ControlSnapshot};
 mod mobile;
 mod pointer;
 mod scenario;
@@ -1346,7 +1348,11 @@ impl<C: Component, T: TextMeasurer> UiDriver<C, T> {
     pub fn try_escape(&mut self) -> bool {
         self.input.cancel_shortcut_sequence();
         self.input.reset_list_typeahead();
-        if self.input.cancel_text_composition(None) || self.input.dismiss_tooltip() {
+        if self
+            .input
+            .cancel_text_composition_in(self.frame.scene(), None)
+            || self.input.dismiss_tooltip()
+        {
             self.refresh();
             return true;
         }
@@ -1397,17 +1403,11 @@ impl<C: Component, T: TextMeasurer> UiDriver<C, T> {
         );
     }
 
-    /// Start an IME session in the focused built-in editor. Use a fresh id for each session.
+    /// Start an IME session in the focused built-in or custom editor.
     pub fn begin_composition(&mut self, id: u64) -> bool {
-        if self.input.editor.is_none() {
-            return false;
-        }
-        self.input.begin_text_composition(self.frame.scene(), id);
+        let started = self.input.begin_text_composition(self.frame.scene(), id);
         self.refresh();
-        self.input
-            .editor
-            .as_ref()
-            .is_some_and(|editor| editor.is_composing())
+        started && self.input.text_composition_active()
     }
 
     /// Replace the marked text without committing it to the bound value.
@@ -1423,8 +1423,10 @@ impl<C: Component, T: TextMeasurer> UiDriver<C, T> {
     pub fn finish_composition(&mut self, id: u64, text: &str) -> bool {
         let _focus = self.focus_requests.enter();
         let _scroll = self.scroll_requests.enter();
-        let (ended, commit) = self.input.finish_text_composition(self.frame.scene(), id);
-        if commit && !text.is_empty() {
+        let (ended, insert) = self
+            .input
+            .resolve_text_composition(self.frame.scene(), id, text);
+        if insert {
             self.input.edit_text(
                 &mut self.component,
                 self.frame.scene(),

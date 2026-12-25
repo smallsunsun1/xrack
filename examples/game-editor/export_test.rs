@@ -904,3 +904,212 @@ fn field_kit_installed_input_recording_uses_the_same_campaign_on_restart() -> io
     assert!(String::from_utf8_lossy(&failed.stderr).contains("difference at frame 1"));
     Ok(())
 }
+
+#[test]
+fn package_install_bind_shared_data_and_atomic_upgrade() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let studio = PathBuf::from(std::env::var_os("XRACK_TEST_STUDIO").unwrap()).canonicalize()?;
+    let run = |args: &[&str]| {
+        Command::new(&studio)
+            .current_dir(dir.path())
+            .env("HOME", dir.path())
+            .args(args)
+            .output()
+    };
+    let ok = |args: &[&str]| -> io::Result<()> {
+        let result = run(args)?;
+        assert!(
+            result.status.success(),
+            "{args:?} {} {}",
+            String::from_utf8_lossy(&result.stdout),
+            String::from_utf8_lossy(&result.stderr)
+        );
+        Ok(())
+    };
+    let source = r#"export component ActorLogic inherits Object {
+        callback read-int(owner:string,path:string)->int;
+        signal pose(yaw:int,scale:int);
+        public function tick(frame:int,hp:int){root.pose.emit(frame%root.read-int("Skill","cooldown"),100);}
+    }"#;
+    let package = |name: &str,
+                   revision: u32,
+                   health: i64,
+                   ability: &str,
+                   requires: serde_json::Value|
+     -> io::Result<()> {
+        let path = dir.path().join(name);
+        fs::create_dir_all(&path)?;
+        fs::write(path.join("Guard.xr"), source)?;
+        let mut resources =
+            serde_json::json!({"unit":{"kind":"enemy","health":health,"ability":ability}});
+        if name != "patrol" {
+            resources["strike"] = serde_json::json!({"kind":"ability","damage":revision*7,"cooldown":"550ms","windup":"220ms"});
+        }
+        fs::write(
+            path.join("kit.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "name":name,"revision":revision,"actors":["Guard"],"bindings":{"Guard":"unit"},"resources":resources,"requires":requires
+            }))?,
+        )
+    };
+    ok(&["new", "base", "--template", "field-kit"])?;
+    package("combat", 1, 96, "strike", serde_json::json!({}))?;
+    ok(&[
+        "install-kit",
+        "--project",
+        "base",
+        "--kit",
+        "combat",
+        "--output",
+        "one",
+    ])?;
+    let bind = |base: &str, name: &str, id: &str, out: &str| {
+        ok(&[
+            "bind-kit",
+            "--name",
+            name,
+            "--project",
+            base,
+            "--level",
+            "arena",
+            "--placement",
+            id,
+            "--actor",
+            "Guard",
+            "--output",
+            out,
+        ])
+    };
+    bind("one", "combat", "4", "two")?;
+    bind("two", "combat", "5", "three")?;
+    let scene = |name: &str| -> io::Result<serde_json::Value> {
+        Ok(serde_json::from_slice(&fs::read(
+            dir.path().join(name).join("arena.xrscene"),
+        )?)?)
+    };
+    for obj in &scene("three")?["objects"].as_array().unwrap()[3..5] {
+        assert_eq!(obj["components"]["Attributes"]["health"], "96");
+        assert_eq!(obj["components"]["Skill"]["cooldown"], "28");
+        assert_eq!(obj["components"]["CastTiming"]["windup"], "11");
+    }
+    let install = |from: &str, name: &str, out: &str| {
+        ok(&[
+            "install-kit",
+            "--project",
+            from,
+            "--kit",
+            name,
+            "--output",
+            out,
+        ])
+    };
+    package("patrol", 1, 32, "strike", serde_json::json!({"combat":1}))?;
+    install("three", "patrol", "four")?;
+    package("other", 1, 55, "strike", serde_json::json!({}))?;
+    install("four", "other", "five")?;
+    let upgrade = |from: &str, name: &str, out: &str| {
+        run(&[
+            "install-kit",
+            "--project",
+            from,
+            "--kit",
+            name,
+            "--upgrade",
+            "--output",
+            out,
+        ])
+    };
+    package(
+        "patrol",
+        2,
+        32,
+        "strike",
+        serde_json::json!({"combat":1,"other":1}),
+    )?;
+    let failure = upgrade("five", "patrol", "bad")?;
+    assert!(!failure.status.success());
+    assert!(String::from_utf8_lossy(&failure.stderr).contains("Ambiguous"));
+    assert!(!dir.path().join("bad").exists());
+    package(
+        "patrol",
+        2,
+        32,
+        "combat::strike",
+        serde_json::json!({"combat":1,"other":1}),
+    )?;
+    assert!(upgrade("five", "patrol", "six")?.status.success());
+    // The dependency used by this actor is mounted in a different level.
+    ok(&[
+        "bind-kit",
+        "--project",
+        "six",
+        "--level",
+        "scene",
+        "--placement",
+        "4",
+        "--actor",
+        "Guard",
+        "--name",
+        "patrol",
+        "--output",
+        "dependent",
+    ])?;
+    package("combat", 2, 120, "strike", serde_json::json!({}))?;
+    let done = upgrade("dependent", "combat", "seven")?;
+    assert!(
+        done.status.success(),
+        "{}",
+        String::from_utf8_lossy(&done.stderr)
+    );
+    let dependent: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.path().join("seven/scene.xrscene"))?)?;
+    let guard = &dependent["objects"][3]["components"];
+    assert_eq!(guard["Attributes"]["health"], "32");
+    assert_eq!(guard["Skill"]["strength"], "14");
+    let new = scene("seven")?;
+    for obj in &new["objects"].as_array().unwrap()[3..5] {
+        assert_eq!(obj["components"]["Attributes"]["health"], "120");
+        assert_eq!(obj["components"]["Skill"]["strength"], "14");
+    }
+    let settings: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.path().join("seven/play.json"))?)?;
+    assert_eq!(
+        settings["resources"]["patrol::unit"]["ability"],
+        "combat::strike"
+    );
+    assert_eq!(
+        settings["resources"]["other::unit"]["ability"],
+        "other::strike"
+    );
+    let path = dir.path().join("seven/arena.xrscene");
+    let mut edited = new.clone();
+    edited["objects"][4]["components"]["Attributes"]["health"] = "88".into();
+    fs::write(&path, serde_json::to_vec(&edited)?)?;
+    package("combat", 3, 200, "strike", serde_json::json!({}))?;
+    assert!(!upgrade("seven", "combat", "conflict")?.status.success());
+    assert!(!dir.path().join("conflict").exists());
+    assert_eq!(scene("seven")?, edited);
+    let only = dir.path().join("stats");
+    fs::create_dir(&only)?;
+    fs::write(
+        only.join("kit.json"),
+        r#"{"name":"stats","revision":1,"resources":{
+        "strike":{"kind":"ability","damage":12,"cooldown":"1s"}
+    }}"#,
+    )?;
+    install("base", "stats", "stats-installed")?;
+    package(
+        "patrol",
+        1,
+        32,
+        "stats::strike",
+        serde_json::json!({"stats":1}),
+    )?;
+    install("stats-installed", "patrol", "stats-linked")?;
+    bind("stats-linked", "patrol", "4", "stats-play")?;
+    assert_eq!(
+        scene("stats-play")?["objects"][3]["components"]["Skill"]["strength"],
+        "12"
+    );
+    Ok(())
+}

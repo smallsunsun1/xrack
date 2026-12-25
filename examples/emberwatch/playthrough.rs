@@ -357,3 +357,89 @@ fn native_checkpoint_survives_relaunch_and_ignores_malformed_files() -> Result {
     }
     Ok(())
 }
+
+#[test]
+fn kit_edit_changes_the_actual_boss_and_checks_links_before_play() -> Result {
+    const ENTRY: &str = "examples/emberwatch/game.xr";
+    const KIT: &str = "examples/emberwatch/kit.json";
+    let mut config: serde_json::Value = serde_json::from_slice(&std::fs::read(KIT)?)?;
+    let build = |json: &serde_json::Value| {
+        xrack_compiler::prepare_preview_with_ui_modules(
+            include_str!("game.xr"),
+            ENTRY,
+            [(std::path::PathBuf::from(KIT), json.to_string())].into(),
+            Some(std::path::Path::new("crates/xrack/ui")),
+        )
+    };
+    let initial = build(&config)?;
+    config["resources"]["warden"]["health"] = 120.into();
+    config["resources"]["cleave"]["damage"] = 27.into();
+    let changed = build(&config)?;
+    assert_ne!(initial.module.to_mlir(), changed.module.to_mlir());
+    let live = Program::from_module_with_file_resources(&changed.module, ENTRY, None)?
+        .0
+        .create("Emberwatch")?;
+    live.set("realtime", Value::Bool(false))?;
+    live.set("checkpoint", Value::IntList(vec![1, 2, 8, 75, 1, 1, 2]))?;
+    assert_eq!(live.invoke("resume", &[])?, Some(Value::Bool(true)));
+    live.invoke("enter", &[])?;
+    assert_eq!(live.get("foe")?, Value::Int(120));
+    for _ in 0..70 {
+        live.invoke("advance", &[Value::Int(0), Value::Int(0), Value::Int(0)])?;
+        if live.get("life")? != Value::Int(75) {
+            break;
+        }
+    }
+    assert_eq!(live.get("life")?, Value::Int(48));
+    config["resources"]["warden"]["ability"] = "sigil".into();
+    assert!(build(&config).is_err());
+    Ok(())
+}
+
+#[test]
+fn health_commit_precedes_damage_and_defeat_on_both_paths() -> Result {
+    use std::{cell::RefCell, rc::Rc};
+    let (mut native, live) = game()?;
+    let left = Rc::new(RefCell::new(Vec::<String>::new()));
+    let right = Rc::new(RefCell::new(Vec::<String>::new()));
+    let log = left.clone();
+    let _one = native
+        .damaged()
+        .connect(move |report| log.borrow_mut().push(format!("hit:{}", report.health_lost)));
+    let log = left.clone();
+    let _two = native
+        .defeated()
+        .connect(move |source| log.borrow_mut().push(format!("end:{source}")));
+    let log = right.clone();
+    let _three = live.connect("damaged", move |args| {
+        let [Value::Record(report)] = args else {
+            panic!("missing report")
+        };
+        if let Some(Value::Int(loss)) = report.field("health-lost") {
+            log.borrow_mut().push(format!("hit:{loss}"))
+        }
+    })?;
+    let log = right.clone();
+    let _four = live.connect("defeated", move |args| {
+        if let [Value::String(source)] = args {
+            log.borrow_mut().push(format!("end:{source}"))
+        }
+    })?;
+    native.invoke_enter();
+    live.invoke("enter", &[])?;
+    for _ in 0..180 {
+        step(&mut native, &live, 0, 0, 1)?;
+        if native.get_phase() != 1 {
+            break;
+        }
+    }
+    assert_eq!(native.get_phase(), 2);
+    let recorded = left.borrow().clone();
+    assert_eq!(*right.borrow(), recorded);
+    assert_eq!(recorded.last().map(String::as_str), Some("end:hero"));
+    assert!(recorded[recorded.len() - 2].starts_with("hit:"));
+    step(&mut native, &live, 0, 0, 1)?;
+    assert_eq!(*left.borrow(), recorded);
+    assert_eq!(*right.borrow(), recorded);
+    Ok(())
+}

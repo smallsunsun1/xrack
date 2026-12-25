@@ -160,10 +160,12 @@ impl<C: Component> HostedWindow for Application<C> {
             .events
             .as_ref()
             .ok_or("window events are unavailable")?;
+        let host = crate::host::WindowHost::attach(events, window.scale_factor());
+        let events = host.events.clone();
         let adapter = events.accessibility(event_loop, &window)?;
         let mut state = WindowState::new(
             window,
-            adapter,
+            (host, adapter),
             graphics,
             &self.base_scene,
             owner,
@@ -263,6 +265,10 @@ impl<C: Component> HostedWindow for Application<C> {
         Ok(id)
     }
     fn suspend(&mut self) {
+        self.invalidate_ime();
+        self.ime_marked = false;
+        self.input
+            .cancel_text_composition_in(self.frame.scene(), None);
         #[cfg(not(any(target_os = "android", target_os = "ios", target_family = "wasm")))]
         if let Some(state) = &mut self.state {
             match state.pipeline.drain() {

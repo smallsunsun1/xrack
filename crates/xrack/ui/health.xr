@@ -9,7 +9,7 @@ export struct DamageReport {
     outcome: DamageOutcome, source: string, health-lost: int, shield-lost: int, remaining: GameHealthState,
 }
 
-global HealthRules {
+export global HealthRules {
     private property <GameHealthState> empty;
     private property <DamageReport> report;
 

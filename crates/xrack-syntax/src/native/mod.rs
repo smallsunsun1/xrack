@@ -115,6 +115,9 @@ macro_rules! native_calls {
         ChartFraction "chart-fraction" graphics::fraction(value:f64,minimum:f64,maximum:f64,clamped:bool) -> f64 "Convert a chart coordinate to its domain fraction.";
         ChartFit "chart-fit" graphics::fit(low:Point3D,high:Point3D) -> f64 "Fit a chart camera to the 3D data box.";
         CrowdClear "crowd-clear" navigation::clear_map(input:TileSweep,tiles:IntRows,blocking:IntList) -> bool "Sweep a circular footprint over the visible tile range without copying the map.";
+        GameRemaining "game-remaining" gameplay::remaining(ticks:i64,elapsed:i64) -> i64 "Advance a fixed-step timer without going below zero.";
+        GameReady "game-ready" gameplay::ready(enabled:bool,remaining:i64) -> bool "Check the shared availability and cooldown gates.";
+        GameTicks "game-ticks" game::game_ticks(milliseconds:i64,rate:i64) -> i64 "Convert a duration to fixed steps, rounding up once. Nonpositive inputs yield zero.";
         TileInterval "tile-interval" navigation::interval(start:f64,travel:f64,low:f64,high:f64) -> TileCrowdInterval @TileCrowdInterval "Get the open time interval of an axis sweep.";
         GroundProbes "ground-probes" navigation::ground_probes(a:Point3D,b:Point3D,origin:Point3D,size:f64) -> GroundProbes @GroundProbes "Plan floor probes at grid seams and regular intervals.";
         GroundNear "ground-near" navigation::ground_near(a:Point3D,b:Point3D,radius:f64,height:f64) -> bool "Check horizontal and vertical reach independently.";

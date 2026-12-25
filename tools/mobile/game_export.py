@@ -121,8 +121,12 @@ def export_game(
             ),
             encoding="utf-8",
         )
-    sources = sorted(k for k in paths if k != main and k.endswith(".xr"))
-    assets = sorted(k for k in paths if not k.endswith(".xr"))
+    sources = sorted(
+        k
+        for k in paths
+        if k != main and (k.endswith(".xr") or Path(k).name == "kit.json")
+    )
+    assets = sorted(paths.keys() - {main} - set(sources))
     data["source"] = main
     (project / "main.xrtest").write_text(
         json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"

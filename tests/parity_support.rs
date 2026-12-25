@@ -44,6 +44,71 @@ impl<C: Component> ParityHarness<C> {
             self.aot.focused(),
             "focus at {step}"
         );
+        assert_eq!(
+            self.aot.input().choice_open(),
+            self.interpreter.input().choice_open(),
+            "popup at {step}"
+        );
+        assert_eq!(
+            self.aot.menus().len(),
+            self.interpreter.menus().len(),
+            "menu depth at {step}"
+        );
+        assert_eq!(
+            self.aot.input().text_composition_active(),
+            self.interpreter.input().text_composition_active(),
+            "IME at {step}"
+        );
+    }
+
+    /// Check the public state of one control without exposing native handles.
+    #[track_caller]
+    pub fn control_snapshot(&self, id: &str) -> xrack_testing::ControlSnapshot {
+        let observed = self.aot.control_snapshot(id);
+        assert_eq!(
+            observed,
+            self.interpreter.control_snapshot(id),
+            "control {id}"
+        );
+        observed
+    }
+
+    #[track_caller]
+    pub fn escape(&mut self) -> bool {
+        let handled = self.aot.try_escape();
+        assert_eq!(self.interpreter.try_escape(), handled, "escape");
+        self.check("escape");
+        handled
+    }
+
+    #[track_caller]
+    pub fn activate(&mut self, key: xrack_testing::ActivationKey) -> bool {
+        let handled = self.aot.activate(key);
+        assert_eq!(
+            self.interpreter.activate(key),
+            handled,
+            "activation {key:?}"
+        );
+        self.check("activation");
+        handled
+    }
+
+    #[track_caller]
+    pub fn clipboard(
+        &mut self,
+        command: xrack_runtime::TextCommand,
+        clipboard: &mut String,
+    ) -> bool {
+        let mut other = clipboard.clone();
+        let handled = self.aot.text_clipboard(command, clipboard);
+        assert_eq!(
+            self.interpreter.text_clipboard(command, &mut other),
+            handled,
+            "{command:?}"
+        );
+        assert_eq!(&other, clipboard, "clipboard after {command:?}");
+        self.check("clipboard");
+        handled
     }
 
     #[track_caller]

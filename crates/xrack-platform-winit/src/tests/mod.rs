@@ -4387,3 +4387,142 @@ fn native_ime_keeps_the_original_selection_and_rejects_late_commits() {
     app.handle_ime(Ime::Commit("迟到".into()));
     assert_eq!(app.component.0[0], "旧👩‍💻");
 }
+
+#[test]
+fn custom_editor_rejects_stale_native_ime_and_clipboard_transactions() {
+    use xrack_runtime::{
+        CustomItem, CustomItemContext, CustomItemData, CustomItemEvent, CustomItemPlacement,
+        GeometryHandle, TextClient, TextClientEvent,
+    };
+
+    #[derive(Clone, Default)]
+    struct Editor {
+        revision: Rc<Cell<u64>>,
+        reversed: Rc<Cell<bool>>,
+        composing: Rc<Cell<bool>>,
+        commits: Rc<Cell<usize>>,
+    }
+
+    impl CustomItem for Editor {
+        fn focusable(&self, _: CustomItemData<'_>) -> bool {
+            true
+        }
+        fn text_input(&self, _: CustomItemData<'_>) -> Option<TextClient> {
+            let (anchor, focus) = if self.reversed.get() { (3, 0) } else { (0, 3) };
+            Some(TextClient {
+                revision: self.revision.get(),
+                text: "你".into(),
+                anchor,
+                focus,
+                caret: Default::default(),
+                multiline: false,
+                read_only: false,
+                composing: self.composing.get(),
+            })
+        }
+        fn event(
+            &self,
+            _: CustomItemContext<'_>,
+            event: CustomItemEvent<'_>,
+        ) -> xrack_runtime::EventResult {
+            match event {
+                CustomItemEvent::Text(TextClientEvent::Preedit { text, .. }) => {
+                    self.composing.set(!text.is_empty())
+                }
+                CustomItemEvent::Text(TextClientEvent::Commit(_)) => {
+                    self.composing.set(false);
+                    self.commits.set(self.commits.get() + 1);
+                }
+                CustomItemEvent::Text(TextClientEvent::Cancel) => self.composing.set(false),
+                _ => return xrack_runtime::EventResult::Reject,
+            }
+            xrack_runtime::EventResult::Accept
+        }
+    }
+
+    struct WindowWithEditor(GeometryHandle);
+    impl Component for WindowWithEditor {
+        fn render(&self) -> Node {
+            let mut window = Node::new("Window", None);
+            let mut node = Node::new("CustomItem", Some("native"));
+            node.set_property("implementation", "ime-client-test".to_owned().into());
+            node.set_geometry_handle(&self.0);
+            window.children.push(node);
+            window
+        }
+        fn dispatch(&mut self, _: &str, _: &str) -> bool {
+            false
+        }
+    }
+    let client = Editor::default();
+    let _guard = xrack_runtime::register_custom_item("ime-client-test", client.clone()).unwrap();
+    let geometry = GeometryHandle::default();
+    geometry.publish_custom_item_placement(CustomItemPlacement {
+        enabled: true,
+        visible: true,
+        ..Default::default()
+    });
+    let mut app = Application::new(WindowWithEditor(geometry), LocalExecutor::new(|| {}));
+    app.focus_active = true;
+    app.input.focused = Some(Target::from_node(
+        vec![0],
+        &app.frame.scene().children[0],
+        true,
+        None,
+    ));
+    let mut mobile = crate::host::EditorSession::default();
+    assert!(!mobile.synchronize(&app.input, app.frame.scene()));
+    let preedit = || Ime::Preedit("候选".into(), Some((0, 3)));
+    app.handle_ime(preedit());
+    assert!(client.composing.get());
+    app.keyboard_input(
+        &KeyEvent {
+            logical_key: Key::Named(NamedKey::Tab),
+            unmodified_key: Key::Named(NamedKey::Tab),
+            state: ElementState::Pressed,
+            repeat: false,
+            text: None,
+        },
+        false,
+    );
+    assert!(client.composing.get());
+    assert!(app.input.is_focused(&[0]));
+    client.reversed.set(true);
+    assert!(mobile.stale(&app.input, app.frame.scene()));
+    app.handle_ime(Ime::Commit("迟到".into()));
+    assert!(mobile.synchronize(&app.input, app.frame.scene()));
+    assert!(!client.composing.get());
+    assert_eq!(client.commits.get(), 0);
+
+    app.handle_ime(preedit());
+    app.handle_ime(Ime::Preedit(String::new(), None));
+    client.revision.set(1);
+    assert!(mobile.stale(&app.input, app.frame.scene()));
+    app.handle_ime(Ime::Commit("旧版本".into()));
+    assert_eq!(client.commits.get(), 0);
+
+    let context = xrack_layout::CustomEditContext::capture(&app.input, app.frame.scene()).unwrap();
+    app.pending_clipboard = Some(PendingClipboard::new(
+        19,
+        ClipboardContext::NativeEditor {
+            context,
+            cut: false,
+        },
+    ));
+    mobile.accepted();
+    client.revision.set(2);
+    assert!(!mobile.synchronize(&app.input, app.frame.scene()));
+    app.accept_clipboard_reply(
+        ClipboardReply {
+            id: 19,
+            result: Ok(ClipboardValue::Text("旧粘贴".into())),
+        },
+        true,
+    );
+    assert_eq!(client.commits.get(), 0);
+
+    app.handle_ime(preedit());
+    app.handle_ime(Ime::Preedit(String::new(), None));
+    app.handle_ime(Ime::Commit("有效".into()));
+    assert_eq!(client.commits.get(), 1);
+}

@@ -94,6 +94,20 @@ pub fn spawn_health(health: i64, shield: i64) -> GameHealthState {
         protection: 0.,
     }
 }
+/// Resolution shared by the DSL health service and ECS combat.
+/// Returns health and shield loss, capped at the current balances.
+pub fn split_damage(health: i64, shield: i64, amount: i64) -> (i64, i64) {
+    let amount = amount.max(0);
+    let absorbed = amount.min(shield.max(0));
+    ((amount - absorbed).min(health.max(0)), absorbed)
+}
+pub fn game_ticks(ms: i64, hz: i64) -> i64 {
+    match (u32::try_from(ms), u32::try_from(hz)) {
+        (Ok(ms), Ok(rate)) if rate > 0 => i64::from(super::game_catalog::Millis(ms).ticks(rate)),
+        _ => 0,
+    }
+}
+
 pub fn damage(
     mut before: GameHealthState,
     amount: i64,
@@ -111,10 +125,12 @@ pub fn damage(
     } else if before.protection > 0. {
         Invulnerable
     } else {
-        if mode == DamageMode::ShieldFirst {
-            shield_lost = amount.min(before.shield.max(0));
-        }
-        health_lost = (amount - shield_lost).min(before.health);
+        let available = if mode == DamageMode::ShieldFirst {
+            before.shield
+        } else {
+            0
+        };
+        (health_lost, shield_lost) = split_damage(before.health, available, amount);
         before.health -= health_lost;
         before.shield -= shield_lost;
         before.protection = if before.health != 0 && protection.is_finite() {

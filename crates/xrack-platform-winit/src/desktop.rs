@@ -81,7 +81,7 @@ pub(crate) enum DesktopEvent {
     DocumentsReady(crate::open_documents::Delivery),
     #[cfg(target_os = "ios")]
     RestoreSessionState(Vec<u8>),
-    Window(WindowKey, UserEvent),
+    Window(WindowKey, Option<crate::host::Ticket>, UserEvent),
     Tray(WindowKey, TrayEvent),
 }
 
@@ -135,13 +135,28 @@ impl TrayEvents {
 #[derive(Clone)]
 pub(crate) struct WindowEvents {
     key: WindowKey,
+    ticket: Option<crate::host::Ticket>,
     proxy: EventLoopProxy<DesktopEvent>,
 }
 
 impl WindowEvents {
+    pub(crate) fn for_surface(&self, ticket: crate::host::Ticket) -> Self {
+        Self {
+            ticket: Some(ticket),
+            ..self.clone()
+        }
+    }
+
     pub(crate) fn post(&self, event: UserEvent) -> bool {
+        if self
+            .ticket
+            .as_ref()
+            .is_some_and(crate::host::Ticket::expired)
+        {
+            return false;
+        }
         self.proxy
-            .send_event(DesktopEvent::Window(self.key, event))
+            .send_event(DesktopEvent::Window(self.key, self.ticket.clone(), event))
             .is_ok()
     }
 
@@ -381,6 +396,7 @@ impl Commands {
     fn events(&self, key: WindowKey) -> WindowEvents {
         WindowEvents {
             key,
+            ticket: None,
             proxy: self.proxy.clone(),
         }
     }
@@ -774,11 +790,7 @@ impl Desktop {
         &self,
         component: C,
     ) -> Result<DesktopTray, String> {
-        if !cfg!(any(
-            target_os = "linux",
-            target_os = "macos",
-            target_os = "windows"
-        )) {
+        if !crate::host::capabilities().tray_menu {
             return Err(system_tray::unsupported());
         }
         let commands = self.0.upgrade().ok_or("the XRack desktop is closed")?;
@@ -2889,7 +2901,14 @@ impl ApplicationHandler<DesktopEvent> for DesktopRuntime {
                 self.apply_session_state(&bytes);
                 return;
             }
-            DesktopEvent::Window(key, event) => (key, event),
+            // A window may be recreated after an OS reply was posted but
+            // before it reached this queue. Application tasks have no ticket.
+            DesktopEvent::Window(key, ticket, event) => {
+                if ticket.as_ref().is_some_and(crate::host::Ticket::expired) {
+                    return;
+                }
+                (key, event)
+            }
             DesktopEvent::Tray(key, event) => {
                 match event {
                     TrayEvent::Activated(event) if self.resumed && self.sync_tray(key) => {

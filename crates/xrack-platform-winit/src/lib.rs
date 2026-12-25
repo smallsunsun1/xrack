@@ -25,6 +25,7 @@ mod file_drop;
 mod frame;
 mod frame_profiler;
 mod game_pacing;
+pub mod host;
 #[cfg(not(any(target_os = "android", target_os = "ios", target_family = "wasm")))]
 mod window_pipeline;
 pub use game_pacing::GameWindowOptions;
@@ -406,6 +407,7 @@ enum CaretFollow {
 }
 
 struct WindowState {
+    host: host::WindowHost,
     // Drain before the surface, renderer and native window are released.
     #[cfg(not(any(target_os = "android", target_os = "ios", target_family = "wasm")))]
     pipeline: window_pipeline::WindowPipeline,
@@ -709,7 +711,7 @@ impl WindowState {
 
     fn new(
         window: Arc<Window>,
-        accessibility: WindowAccessibility,
+        (host, accessibility): (host::WindowHost, WindowAccessibility),
         graphics: &mut DesktopGraphics,
         initial_scene: &Node,
         owner: Option<&Window>,
@@ -789,6 +791,7 @@ impl WindowState {
         surface.configure(&renderer.device, &config);
         let owner = WindowOwner::new(&window, owner)?;
         Ok(Self {
+            host,
             #[cfg(not(any(target_os = "android", target_os = "ios", target_family = "wasm")))]
             pipeline: Default::default(),
             game_pacer: game_window.map(game_pacing::Pacer::new),
@@ -1280,8 +1283,7 @@ enum ClipboardShortcut {
 
 enum ClipboardContext {
     NativeEditor {
-        target: xrack_layout::Target,
-        snapshot: xrack_runtime::TextClient,
+        context: xrack_layout::CustomEditContext,
         cut: bool,
     },
     Cut(xrack_layout::TextEditContext),

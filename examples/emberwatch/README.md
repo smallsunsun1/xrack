@@ -14,7 +14,7 @@ Choose **Take the oath**. Move with **W A S D**, strike with **J**, dodge with *
 
 A patrol drops a seal, a healing tonic and eight gold. At camp, forge the Sunsteel blade for eight gold or pay four to heal. In combat **Bag** freezes the clock and lets you drink a tonic or switch weapons. Save between encounters. Desktop saves live under `~/.emberwatch/checkpoint.json`. Chrome uses local storage for the site origin. The repository’s iOS and Android hosts use [the same atomic save writer](saves.rs) in the application data directory.
 
-[game.xr](game.xr) owns the entire simulation and scene. [Rules.xr](Rules.xr) is shared with the standalone [Warden actor](Warden.xr). The game uses a single Window with two arena configurations and fixed 30 Hz gameplay. The Studio kit is a separate reusable actor and resource sample. It can be built with `xrack-studio build-kit --source examples/emberwatch --output /tmp/warden-kit`.
+[game.xr](game.xr) owns the entire simulation and scene. [Rules.xr](Rules.xr) is shared with the standalone [Warden actor](Warden.xr). The game uses a single Window with two arena configurations and fixed 30 Hz gameplay. The Window and the Studio actor share [one resource catalog](kit.json). Change warden.health there and rebuild to change the boss in both. The Window runs at 30 Hz and Studio at 50 Hz. Durations are converted at the fixed-step boundary. The [installation guide](../../docs/game-kits.md) shows how to bind a second actor without reinstalling the package. It can be built with `xrack-studio build-kit --source examples/emberwatch --output /tmp/warden-kit`.
 
 ## Character animation
 

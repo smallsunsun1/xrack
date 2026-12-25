@@ -114,6 +114,7 @@ class Emulator:
         self.adb = adb
         self.serial = serial
         self.recognize = recognize
+        self.full_size: bool = False
         self.artifacts = artifacts
 
     def call(self, *args: str) -> bytes:
@@ -132,7 +133,10 @@ class Emulator:
         if not png.startswith(b"\x89PNG\r\n\x1a\n"):
             raise RuntimeError("ADB did not return a PNG screenshot")
         width, height = struct.unpack_from(">II", png, 16)
-        output = subprocess.check_output([self.recognize], input=png, timeout=20)
+        command: list[str | Path] = [self.recognize]
+        if self.full_size:
+            command.append("--full-size")
+        output = subprocess.check_output(command, input=png, timeout=20)
         labels: list[Label] = []
         for line in output.decode().splitlines():
             x, y, text = line.split("\t", 2)
@@ -147,8 +151,16 @@ class Emulator:
         timeout: float = 35,
     ) -> Screen:
         deadline = time.monotonic() + timeout
+        attempt: int = 0
         while True:
-            screen = self.screen()
+            # Vision can drop a short label when downsampling high-DPI screens.
+            # Keep the exact predicate and retry at native resolution.
+            self.full_size = attempt % 3 == 1
+            try:
+                screen = self.screen()
+            finally:
+                self.full_size = False
+            attempt += 1
             if matches(screen):
                 print(f"PASS {description}", flush=True)
                 return screen
@@ -286,7 +298,14 @@ class Emulator:
         if focus is None or not focus[1].endswith(f" {activity}"):
             return False
         for line in dispatcher.splitlines():
-            if f"name='{focus[1]}', id=" not in line or "inputConfig=0x0," not in line:
+            # Android 36 quotes FocusedWindows but can omit the quotes
+            # on the corresponding dispatcher window. Match the full token.
+            if "inputConfig=0x0," not in line:
+                continue
+            if not any(
+                f"name={name}, id=" in line
+                for name in (focus[1], f"'{focus[1]}'")
+            ):
                 continue
             region = re.search(
                 r"touchableRegion=\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\],", line

@@ -1333,7 +1333,7 @@ pub struct Interaction {
     choice_typeahead: Typeahead,
     list_typeahead: Typeahead,
     pub(crate) list_composition: Option<(u64, Target)>,
-    custom_composition: Option<(u64, Target)>,
+    custom_composition: Option<(u64, edit::CustomEditContext)>,
     painted_combo_completion: Option<ComboCompletion>,
     dismissed_combo_draft: Option<String>,
     menu: Option<MenuPopup>,

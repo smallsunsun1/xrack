@@ -9,13 +9,4 @@ export global Rules {
     public pure function direction(n: int) -> int {
         n < 0 ? -1 : n > 0 ? 1 : 0
     }
-    public pure function health(wave: int) -> int {
-        wave == 3 ? 96 : 16 + wave * 8
-    }
-    public pure function power(wave: int) -> int {
-        wave == 3 ? 19 : 6 + 2 * wave
-    }
-    public pure function cooldown(wave: int) -> int {
-        wave == 3 ? 17 : 27
-    }
 }

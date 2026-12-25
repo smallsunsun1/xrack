@@ -26,55 +26,33 @@ fn renderers() -> (Renderer, Renderer) {
 fn retained_control_states_match_a_clean_draw_and_restore_idle_pixels() {
     let (mut retained, mut fresh) = renderers();
     for kind in control_matrix::controls() {
-        let original = control_matrix::window(kind);
-        let path = control_matrix::target_path(kind);
-        let mut input = Interaction::default();
+        use control_matrix::Stage;
         let mut idle = None;
-        for state in [
-            "idle", "hover", "pressed", "focused", "disabled", "hidden", "restored",
-        ] {
-            let mut scene = original.clone();
-            if state == "disabled" {
-                scene.children[0].set_property("enabled", false.into());
-            }
-            if state == "hidden" {
-                scene.children[0].set_property("visible", false.into());
-            }
-            let frame = retained.layout_with_input(&scene, Size::new(200., 100.), &input);
-            input.reconcile(&scene, &frame);
-            if matches!(state, "hover" | "pressed" | "focused") {
-                let target = input
-                    .accessibility_target(&scene, &frame, path)
-                    .unwrap_or_else(|| panic!("missing {kind}"));
-                match state {
-                    "hover" => input.hovered = Some(target),
-                    "pressed" => input.pressed = Some(target),
-                    _ => {
-                        input = Interaction::default();
-                        input.focus_target(&scene, &frame, target);
-                    }
+        control_matrix::exercise(
+            kind,
+            &mut retained,
+            |renderer, scene, input| {
+                renderer.layout_with_input(scene, control_matrix::VIEWPORT, input)
+            },
+            |retained, stage, scene, input, snapshot| {
+                let draw = |r: &mut Renderer| {
+                    r.snapshot_at(scene, 200, 100, 1., input, Duration::ZERO)
+                        .unwrap()
+                };
+                let actual = draw(retained);
+                fresh.trim_render_caches();
+                let expected = draw(&mut fresh);
+                assert!(
+                    actual.rgba == expected.rgba,
+                    "{kind} stale pixels during {stage:?}: {snapshot:?}"
+                );
+                if stage == Stage::Idle {
+                    idle = Some(actual.rgba);
+                } else if stage == Stage::Restored {
+                    assert!(Some(actual.rgba) == idle, "{kind} failed to restore");
                 }
-            }
-            if state == "restored" {
-                input = Interaction::default();
-            }
-            let draw = |r: &mut Renderer| {
-                r.snapshot_at(&scene, 200, 100, 1., &input, Duration::ZERO)
-                    .unwrap()
-            };
-            let actual = draw(&mut retained);
-            fresh.trim_render_caches();
-            let expected = draw(&mut fresh);
-            assert!(
-                actual.rgba == expected.rgba,
-                "{kind} stale pixels during {state}"
-            );
-            if state == "idle" {
-                idle = Some(actual.rgba);
-            } else if state == "restored" {
-                assert!(Some(actual.rgba) == idle, "{kind} failed to restore");
-            }
-        }
+            },
+        );
     }
 }
 

@@ -4,6 +4,17 @@ impl<C: Component> Application<C> {
     pub(super) fn request_clipboard(&mut self, shortcut: ClipboardShortcut) {
         self.pending_clipboard = None;
         self.input.break_text_edit_group();
+        let command = match shortcut {
+            ClipboardShortcut::Copy => xrack_runtime::TextCommand::Copy,
+            ClipboardShortcut::Cut => xrack_runtime::TextCommand::Cut,
+            ClipboardShortcut::Paste => xrack_runtime::TextCommand::Paste,
+        };
+        if !self
+            .input
+            .allows_text_clipboard(self.frame.scene(), command)
+        {
+            return;
+        }
         if let Some(target) = self.input.focused.clone()
             && let Some(snapshot) = target
                 .node_in(self.frame.scene())
@@ -11,32 +22,36 @@ impl<C: Component> Application<C> {
         {
             let cut = matches!(shortcut, ClipboardShortcut::Cut);
             let copy = matches!(shortcut, ClipboardShortcut::Copy);
-            if snapshot.composing || (snapshot.read_only && !copy) {
-                return;
-            }
+            let context = if copy {
+                None
+            } else {
+                let Some(context) =
+                    xrack_layout::CustomEditContext::capture(&self.input, self.frame.scene())
+                else {
+                    return;
+                };
+                Some(context)
+            };
             let operation = if cut || copy {
                 let selection =
                     snapshot.anchor.min(snapshot.focus)..snapshot.anchor.max(snapshot.focus);
-                if selection.is_empty() {
-                    return;
-                }
                 clipboard::Operation::Write(snapshot.text[selection].to_owned())
             } else {
                 clipboard::Operation::Read
             };
-            if let (Some(port), Some(events)) = (&self.clipboard, &self.events) {
+            if let (Some(port), Some(events)) = (
+                &self.clipboard,
+                self.state.as_ref().map(|state| &state.host.events),
+            ) {
                 match port.borrow_mut().request(events, operation) {
-                    Ok(id) if !copy => {
-                        self.pending_clipboard = Some(PendingClipboard::new(
-                            id,
-                            ClipboardContext::NativeEditor {
-                                target,
-                                snapshot,
-                                cut,
-                            },
-                        ))
+                    Ok(id) => {
+                        self.pending_clipboard = context.map(|context| {
+                            PendingClipboard::new(
+                                id,
+                                ClipboardContext::NativeEditor { context, cut },
+                            )
+                        });
                     }
-                    Ok(_) => {}
                     Err(error) => eprintln!("XRack clipboard: {error}"),
                 }
             }
@@ -47,7 +62,10 @@ impl<C: Component> Application<C> {
         else {
             return;
         };
-        let (Some(clipboard), Some(events)) = (&self.clipboard, &self.events) else {
+        let (Some(clipboard), Some(events)) = (
+            &self.clipboard,
+            self.state.as_ref().map(|state| &state.host.events),
+        ) else {
             return;
         };
         match clipboard.borrow_mut().request(events, operation) {
@@ -105,30 +123,15 @@ impl<C: Component> Application<C> {
             self.refresh_scene();
         }
         match (request.context, result) {
-            (
-                ClipboardContext::NativeEditor {
-                    target,
-                    snapshot,
-                    cut,
-                },
-                reply,
-            ) => {
-                // A delayed clipboard reply must still refer to the same
-                // mount, committed text and selection that issued the request.
-                if self.input.focused.as_ref() != Some(&target) {
+            (ClipboardContext::NativeEditor { context, cut }, reply) => {
+                let scene = self.frame.scene();
+                if !context.is_current(&self.input, scene) {
                     return;
                 }
-                let Some(node) = target.node_in(self.frame.scene()) else {
+                let Some(node) = self.input.focused_text_client(scene) else {
                     return;
                 };
-                let Some(now) = node.text_client() else {
-                    return;
-                };
-                if now.composing
-                    || now.read_only
-                    || now.text != snapshot.text
-                    || (now.anchor, now.focus) != (snapshot.anchor, snapshot.focus)
-                {
+                if node.text_client().is_none_or(|client| client.composing) {
                     return;
                 }
                 let text = match (cut, reply) {
@@ -181,7 +184,7 @@ impl<C: Component> Application<C> {
             return;
         }
         let result = clipboard::perform_ios(clipboard::Operation::Read);
-        if let Some(events) = &self.events {
+        if let Some(events) = self.state.as_ref().map(|state| &state.host.events) {
             events.post(UserEvent::Clipboard(ClipboardReply { id, result }));
         }
     }
@@ -252,10 +255,12 @@ impl<C: Component> Application<C> {
         };
         if pressed {
             self.pending_clipboard = None;
-            if let (Some(clipboard), Some(events)) = (&self.clipboard, &self.events)
-                && let Some(text) =
-                    self.component
-                        .copy_table_at(self.frame.scene(), &path, &columns)
+            if let (Some(clipboard), Some(events)) = (
+                &self.clipboard,
+                self.state.as_ref().map(|state| &state.host.events),
+            ) && let Some(text) =
+                self.component
+                    .copy_table_at(self.frame.scene(), &path, &columns)
                 && let Err(error) = clipboard
                     .borrow_mut()
                     .request(events, clipboard::Operation::Write(text))
@@ -296,8 +301,10 @@ impl<C: Component> Application<C> {
         };
         if pressed {
             self.pending_clipboard = None;
-            if let (Some(clipboard), Some(events)) = (&self.clipboard, &self.events)
-                && let Some(apply) = destination.prepare(&self.component, self.frame.scene())
+            if let (Some(clipboard), Some(events)) = (
+                &self.clipboard,
+                self.state.as_ref().map(|state| &state.host.events),
+            ) && let Some(apply) = destination.prepare(&self.component, self.frame.scene())
             {
                 match clipboard
                     .borrow_mut()

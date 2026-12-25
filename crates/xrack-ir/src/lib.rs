@@ -1,5 +1,6 @@
 pub mod builtin_schema;
 mod debug_hir;
+pub mod game_module;
 mod loader;
 pub mod model;
 pub mod modules;

@@ -16,22 +16,39 @@ enum Task {
         #[arg(long)]
         output: PathBuf,
     },
-    /// Produce a checked project with a new or upgraded kit on a named placement.
+    /// Install resources and actor sources once. Optional placement arguments also bind one actor.
     InstallKit {
         #[arg(long)]
         project: PathBuf,
         #[arg(long)]
         kit: PathBuf,
-        #[arg(long)]
-        level: String,
-        #[arg(long)]
-        placement: u32,
-        #[arg(long)]
-        actor: String,
-        #[arg(long)]
+        #[arg(long,requires_all=["actor","placement"])]
+        level: Option<String>,
+        #[arg(long, requires = "level")]
+        placement: Option<u32>,
+        #[arg(long, requires = "level")]
+        actor: Option<String>,
+        #[arg(long, requires = "level")]
         prototype: Option<u32>,
         #[arg(long)]
         upgrade: bool,
+        #[arg(long)]
+        output: PathBuf,
+    },
+    /// Attach an installed actor to another placement without reinstalling its package.
+    BindKit {
+        #[arg(long)]
+        project: PathBuf,
+        #[arg(long)]
+        name: String,
+        #[arg(long)]
+        level: String,
+        #[arg(long)]
+        actor: String,
+        #[arg(long)]
+        placement: u32,
+        #[arg(long)]
+        prototype: Option<u32>,
         #[arg(long)]
         output: PathBuf,
     },
@@ -696,23 +713,48 @@ fn dispatch_task(
             project,
             kit,
             level,
-            placement,
             actor,
+            placement,
             prototype,
             upgrade,
             output,
         }) => {
             let kit = studio::logic::kit::Kit::load(kit).map_err(|e| e.to_string())?;
+            match (level, actor, placement) {
+                (Some(level), Some(actor), Some(placement)) => studio::KitInstall {
+                    level,
+                    actor,
+                    placement: *placement,
+                    prototype: *prototype,
+                    upgrade: *upgrade,
+                }
+                .publish(&kit, project, output, profile),
+                (None, None, None) => studio::install_kit(&kit, project, output, profile, *upgrade),
+                _ => return Err("Provide level, actor and placement together".into()),
+            }
+            .map_err(|e| e.to_string())?;
+            println!("Installed {} revision {}", kit.name(), kit.revision());
+            return Ok(());
+        }
+        Some(Task::BindKit {
+            project,
+            name,
+            level,
+            actor,
+            placement,
+            prototype,
+            output,
+        }) => {
             studio::KitInstall {
                 level,
                 actor,
                 placement: *placement,
                 prototype: *prototype,
-                upgrade: *upgrade,
+                upgrade: false,
             }
-            .publish(&kit, project, output, profile)
+            .bind(name, project, output, profile)
             .map_err(|e| e.to_string())?;
-            println!("Installed {} revision {}", kit.name(), kit.revision());
+            println!("Bound {name} / {actor} to {level} #{placement}");
             return Ok(());
         }
         Some(Task::BuildKit { source, output }) => {

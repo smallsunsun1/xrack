@@ -1381,34 +1381,16 @@ impl Builder<'_> {
                     }
                 }
             }
-            Role::CheckBox => accessible.set_toggled(match node.check_state() {
-                CheckState::Unchecked => Toggled::False,
-                CheckState::PartiallyChecked => Toggled::Mixed,
-                CheckState::Checked => Toggled::True,
-            }),
-            Role::Switch | Role::RadioButton => {
-                let checked = if role == Role::RadioButton && node.button_group.is_none() {
-                    path.split_last().is_some_and(|(&index, parent)| {
-                        self.scene.at_path(parent).and_then(group_index) == Some(index)
-                    })
-                } else {
-                    node.check_state() == CheckState::Checked
-                };
-                accessible.set_toggled(if checked {
-                    Toggled::True
-                } else {
-                    Toggled::False
-                });
-            }
-            Role::Button
-                if node.kind == ItemKind::DelayButton || node.boolean("checkable", false) =>
-            {
-                let checked = node.boolean("checked", false);
-                accessible.set_toggled(if checked {
-                    Toggled::True
-                } else {
-                    Toggled::False
-                });
+            Role::CheckBox | Role::Switch | Role::RadioButton | Role::Button => {
+                let state = xrack_layout::semantics::checked(self.scene, path, node);
+                if let Some(value) = state {
+                    accessible.set_toggled(match value {
+                        CheckState::Unchecked => Toggled::False,
+                        CheckState::PartiallyChecked => Toggled::Mixed,
+                        CheckState::Checked => Toggled::True,
+                    });
+                }
+                let checked = state == Some(CheckState::Checked);
                 if node.kind == ItemKind::DelayButton {
                     let confirmation = self
                         .input
@@ -4123,6 +4105,7 @@ mod tests {
                 _: xrack_runtime::CustomItemData<'_>,
             ) -> Option<xrack_runtime::TextClient> {
                 Some(xrack_runtime::TextClient {
+                    revision: 0,
                     text: "你好\nXRack".into(),
                     anchor: 0,
                     focus: 6,

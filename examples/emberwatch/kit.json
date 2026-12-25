@@ -1,12 +1,22 @@
 {
   "name": "emberwatch",
-  "revision": 1,
+  "revision": 2,
   "actors": ["Warden"],
+  "bindings": {"Warden": "warden"},
   "resources": {
-    "ember": {"kind":"effect","duration_ticks":45,"power":4},
-    "cleave": {"kind":"ability","damage":19,"cooldown_ticks":17,"effect":"ember"},
-    "sigil": {"kind":"item","limit":2,"slot":0,"power":0,"armor":0},
+    "ember": {"kind":"effect","duration":"1.5s","power":4},
+    "flare": {"kind":"ability","damage":0,"cooldown":"3650ms","effect":"ember"},
+    "strike": {"kind":"ability","damage":5,"cooldown":"220ms"},
+    "roll": {"kind":"ability","damage":0,"cooldown":"600ms","windup":"160ms"},
+    "sunsteel": {"kind":"item","id":42,"limit":1,"slot":1,"power":4,"armor":0},
+    "sigil": {"kind":"item","id":43,"limit":2,"slot":0,"power":0,"armor":0},
     "reward": {"kind":"loot","item":"sigil","count":1},
-    "warden": {"kind":"enemy","health":96,"ability":"cleave","loot":"reward"}
+    "slash": {"kind":"ability","damage":8,"cooldown":"900ms","windup":"350ms"},
+    "heavy": {"kind":"ability","damage":10,"cooldown":"900ms","windup":"350ms"},
+    "cleave": {"kind":"ability","damage":19,"cooldown":"550ms","windup":"220ms"},
+    "scout": {"kind":"enemy","health":24,"ability":"slash","loot":"reward"},
+    "sentinel": {"kind":"enemy","health":32,"ability":"heavy","loot":"reward"},
+    "warden": {"kind":"enemy","health":96,"ability":"cleave"},
+    "camp": {"kind":"data","schema":"economy","fields":{"gold":8,"forge":8,"heal":4,"potion":25,"recovery":40}}
   }
 }

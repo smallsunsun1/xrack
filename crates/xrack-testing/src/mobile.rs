@@ -117,7 +117,8 @@ impl<C: Component, T: TextMeasurer> UiDriver<C, T> {
         if state != ApplicationState::Active {
             self.cancel_contacts();
             self.input.cancel_press();
-            self.input.cancel_text_composition(None);
+            self.input
+                .cancel_text_composition_in(self.frame.scene(), None);
             self.input.suspend_scroll_motion();
         }
         self.application_state = Some(state);

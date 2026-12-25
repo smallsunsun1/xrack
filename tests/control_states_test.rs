@@ -38,11 +38,7 @@ fn escape_closes_one_choice_before_its_dialog() {
 }
 
 fn escape(p: &mut Pair, handled: bool) {
-    assert_eq!(p.aot.try_escape(), handled);
-    assert_eq!(p.interpreter.try_escape(), handled);
-    parity_support::assert_same_scene(p.interpreter.scene(), p.aot.scene());
-    assert_eq!(p.aot.focused(), p.interpreter.focused());
-    assert_eq!(p.interpreter.component().take_error(), None);
+    assert_eq!(p.escape(), handled);
 }
 
 fn choice(p: &Pair, open: bool) {
@@ -51,9 +47,7 @@ fn choice(p: &Pair, open: bool) {
 }
 
 fn enter(p: &mut Pair) {
-    assert!(p.aot.activate(ActivationKey::Enter));
-    assert!(p.interpreter.activate(ActivationKey::Enter));
-    parity_support::assert_same_scene(p.interpreter.scene(), p.aot.scene());
+    assert!(p.activate(ActivationKey::Enter));
 }
 
 #[test]
@@ -62,6 +56,9 @@ fn dialog_combo_navigates_without_committing_then_accepts_once() {
     p.click("launch");
     assert_eq!(p.aot.focused(), Some("picker"));
     p.click("picker");
+    let picker = p.control_snapshot("picker");
+    assert!(picker.focused && picker.choice_open);
+    assert_eq!(picker.role, xrack_layout::semantics::Role::ComboBox);
     assert!(p.navigate(Key::End));
     choice(&p, true);
     p.assert_property("selected", InteractionStates::get_selected, 0);
@@ -270,6 +267,36 @@ fn table_combo_selection_stays_local_and_does_not_click_through() {
         InteractionStates::get_background_clicks,
         0,
     );
+}
+
+#[test]
+fn interaction_contract_is_independent_of_paint() {
+    for kind in control_matrix::controls() {
+        control_matrix::exercise(
+            kind,
+            &mut xrack_testing::FixedText,
+            |text, scene, _| xrack_layout::layout(scene, control_matrix::VIEWPORT, text),
+            |_, _, _, _, snapshot| {
+                use xrack_layout::semantics::Role;
+                use xrack_runtime::ControlBehavior::*;
+                match snapshot.behavior {
+                    ComboBox => assert!(matches!(
+                        snapshot.role,
+                        Role::ComboBox | Role::EditableComboBox
+                    )),
+                    TreeView => assert_eq!(snapshot.role, Role::Tree),
+                    TableSelection => assert_eq!(snapshot.role, Role::Table),
+                    SearchField => assert_eq!(snapshot.role, Role::SearchInput),
+                    TextEntry => assert!(matches!(
+                        snapshot.role,
+                        Role::TextInput | Role::SearchInput | Role::PasswordInput
+                    )),
+                    MultilineEntry => assert_eq!(snapshot.role, Role::MultilineTextInput),
+                    _ => {}
+                }
+            },
+        );
+    }
 }
 
 #[test]
@@ -619,21 +646,7 @@ fn pointer_contacts_do_not_survive_an_inactive_ancestor() {
             }
             continue;
         }
-        // Headers, handles and delegates do not necessarily include the center.
-        let Some(point) = (0..100)
-            .step_by(4)
-            .flat_map(|y| {
-                (0..200).step_by(4).map(move |x| Point {
-                    x: x as f32 + 1.,
-                    y: y as f32 + 1.,
-                })
-            })
-            .find(|point| {
-                input
-                    .target_at(&scene, &frame, *point)
-                    .is_some_and(|t| t.path == path)
-            })
-        else {
+        let Some(point) = control_matrix::hit_point(&scene, &frame, &input, path) else {
             missing.push(kind);
             continue;
         };
@@ -830,6 +843,7 @@ fn tri_state_cycle_keeps_keyboard_and_pointer_edits_in_order() {
             p.click("cycle");
         }
         p.assert_property("cycle-state", CheckStateDemo::get_cycle_state, state);
+        assert_eq!(p.control_snapshot("cycle").checked, Some(state));
         p.assert_event_count(
             "cycle-edits",
             CheckStateDemo::get_cycle_edits,
@@ -1157,5 +1171,61 @@ fn seeded_unicode_editor_trace_preserves_focus_selection_and_ime_invariants() {
             state(p.interpreter.input()),
             "editor at {step}"
         );
+    }
+}
+
+#[test]
+fn editor_clipboard_contract_tracks_selection_lock_and_availability() {
+    use xrack_runtime::TextCommand::{Copy, Cut, Paste};
+    use xrack_testing::ClipboardAccess;
+    for id in ["field0", "field1", "field2", "field3", "field4"] {
+        let mut p = editors();
+        p.click(id);
+        assert!(p.control_snapshot(id).focused, "{id}");
+        let select_all = |p: &mut ParityHarness<EditingStates>| {
+            p.aot.edit_focused(EditAction::SelectAll);
+            p.interpreter.edit_focused(EditAction::SelectAll);
+        };
+        select_all(&mut p);
+        assert_eq!(
+            p.control_snapshot(id).clipboard,
+            ClipboardAccess {
+                copy: true,
+                cut: true,
+                paste: true
+            },
+            "{id}"
+        );
+        let mut contents = String::new();
+        assert!(p.clipboard(Copy, &mut contents));
+        assert_eq!(contents, "Base");
+        p.assert_event_count("edits", EditingStates::get_edits, 0);
+        assert!(p.clipboard(Cut, &mut contents));
+        p.assert_property("draft", EditingStates::get_draft, String::new());
+        p.assert_event_count("edits", EditingStates::get_edits, 1);
+        contents = "中文 👋".into();
+        assert!(p.clipboard(Paste, &mut contents));
+        p.assert_property("draft", EditingStates::get_draft, contents.clone());
+        p.assert_event_count("edits", EditingStates::get_edits, 2);
+        p.set("locked", true, |ui| ui.set_locked(true));
+        select_all(&mut p);
+        assert_eq!(
+            p.control_snapshot(id).clipboard,
+            ClipboardAccess {
+                copy: true,
+                cut: false,
+                paste: false
+            },
+            "{id}"
+        );
+        assert!(!p.clipboard(Cut, &mut contents));
+        assert!(!p.clipboard(Paste, &mut contents));
+        assert!(p.clipboard(Copy, &mut contents));
+        p.set("blocked", true, |ui| ui.set_blocked(true));
+        let blocked = p.control_snapshot(id);
+        assert!(!blocked.focused && !blocked.reachable);
+        assert_eq!(blocked.clipboard, ClipboardAccess::default());
+        assert!(!p.clipboard(Paste, &mut contents));
+        p.assert_event_count("edits", EditingStates::get_edits, 2);
     }
 }

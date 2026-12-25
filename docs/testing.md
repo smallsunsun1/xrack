@@ -47,6 +47,12 @@ Call `ui.navigate(xrack_testing::NavigationKey::End)` after focusing a control. 
 
 `ui.click("page-indicator")` targets the center of the visible control. For a three-marker indicator, this selects the middle marker. For explicit selection and stale input tests, see the [framework parity harness](contributing/testing.md).
 
+### Check a control contract
+
+Use `ui.control_snapshot("picker")` to inspect the role, accessibility target, focus, hover, press, popup ownership, composition and clipboard actions from one prepared frame. The snapshot excludes document contents. Use `ui.text_clipboard(TextCommand::Copy, &mut buffer)` with a test-owned string. Select text first and check the return value as well as the bound value and notification count. Use `paste_table` for table selections.
+
+The [shared matrix](../tests/control_matrix.rs) runs the same hit tests and pointer, focus and keyboard actions with fixed metrics and renderer metrics. Extend the fixture when a control needs a special parent or an item delegate. Keep behavior in `ControlBehavior` and the input host. Applications choose the visual content. The [parity harness](../tests/parity_support.rs) also compares menu depth, choices, focus and IME state after each shared input.
+
 ### Test overlapping interactions
 
 Call `ui.escape()` when a dismissal is required. Use `ui.try_escape()` to check whether the input was handled. Check the open state, focused element and callback count after **each** input. For example, when the dropdown of a `ComboBox` inside a `Dialog` is open, the first Escape closes only the list. The second can reject the dialog. In an editable table, close a context menu before canceling the cell edit. Use `ui.can_hit(id)` to check reachability without a click. Clicking an obscured control may dismiss an overlay instead of activating the control.
@@ -59,7 +65,7 @@ The [control matrix](../tests/control_matrix.rs) selects built-in focus targets 
 | [AOT and interpreter fixture](../tests/control_states.xr) | Combo selection, nested menus and dialogs, modal and nonmodal outside clicks, drawers, editing in both directions between a tree and table, reordered and removed rows, read-only editors and callback counts. |
 | [Control examples](../examples/controls/controls.xr) | Date, time, color and font picker cancellation, reopen and focus restoration. |
 | [Interaction tests](../tests/ui_interaction_test.rs) and [interpreter parity](../tests/interpreter_parity_test.rs) | Delegated controls, action groups, shortcuts, drag and drop, gestures, scrolling, split handles, custom parts, keyboard routes and host dialog events. |
-| [Offscreen GPU tests](../tests/gpu_control_states.rs) | Compare retained and freshly prepared pixels across seven states, compare AOT and interpreted overlays at 1× and 2×, and exercise embedded touch, keyboard and Back. |
+| [Offscreen GPU tests](../tests/gpu_control_states.rs) | Compare retained and freshly prepared pixels across eight states, compare AOT and interpreted overlays at 1× and 2×, and exercise embedded touch, keyboard and Back. |
 
 Run the headless tests with Bazel. The second command requires a GPU adapter and system fonts.
 

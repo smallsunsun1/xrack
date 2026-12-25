@@ -357,9 +357,8 @@ impl<C: Component> Application<C> {
         #[cfg(target_os = "ios")]
         if self.input.menu_open() {
             if state.ios_edit_menu.is_none() {
-                state.ios_edit_menu = self.events.as_ref().and_then(|events| {
-                    ios::edit_menu::EditMenu::new(&state.window, events.clone())
-                });
+                state.ios_edit_menu =
+                    ios::edit_menu::EditMenu::new(&state.window, state.host.events.clone());
             }
             if let Some(menu) = &state.ios_edit_menu
                 && let Some(snapshot) = self.input.take_native_text_menu()

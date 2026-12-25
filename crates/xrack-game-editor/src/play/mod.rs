@@ -74,6 +74,7 @@ use xrack_game::{
 };
 /// Simulation interval shared by local Play, recorded inputs and offline capture.
 pub const STEP: Duration = Duration::from_millis(20);
+pub const TICKS_PER_SECOND: u32 = 1_000_000_000 / STEP.as_nanos() as u32;
 const NAME: &str = "Motion";
 
 #[derive(Component, Reflect, Default, Clone, Copy)]
@@ -615,6 +616,10 @@ fn builtin_registry() -> io::Result<Registry> {
     r.register::<Visual>("Visual").map_err(io::Error::other)?;
     r.register::<Behavior>("Behavior")
         .map_err(io::Error::other)?;
+    r.register::<xrack_game::campaign::catalog::EnemyResource>(
+        xrack_game::campaign::catalog::BINDING,
+    )
+    .map_err(io::Error::other)?;
     r.register::<Attributes>("Attributes")
         .map_err(io::Error::other)?;
     r.register::<xrack_game::objectives::QuestLog>("QuestLog")
@@ -1603,6 +1608,16 @@ impl GameProfile {
         self.restore(map, &SceneSave::read(path)?, plan)
     }
 
+    fn effective_map<'a>(&self, map: &'a WorldMap) -> io::Result<std::borrow::Cow<'a, WorldMap>> {
+        match &self.settings {
+            Some((settings, _)) => xrack_game::campaign::catalog::materialize_scene(
+                map,
+                &settings.resources,
+                TICKS_PER_SECOND,
+            ),
+            None => Ok(std::borrow::Cow::Borrowed(map)),
+        }
+    }
     pub(crate) fn start_with_health(
         &self,
         map: &WorldMap,
@@ -1610,9 +1625,10 @@ impl GameProfile {
         health: HostHealth,
     ) -> io::Result<Session> {
         super::materials::validate(map)?;
-        let (mut world, layer) = map.instantiate_world(self)?;
+        let effective = self.effective_map(map)?;
+        let (mut world, layer) = effective.instantiate_world(self)?;
         world.insert_resource(health);
-        Session::build(map, world, layer, self, None, plan, None)
+        Session::build(&effective, world, layer, self, None, plan, None)
     }
     pub(crate) fn restore_with_health(
         &self,
@@ -1760,6 +1776,10 @@ impl Session {
         health: HostHealth,
     ) -> io::Result<Self> {
         super::materials::validate(next)?;
+        // Compare resolved defaults on both sides. Otherwise an unrelated edit
+        // can reset live health or leave a new placement without its skill.
+        let old = self.profile.effective_map(old)?;
+        let next = self.profile.effective_map(next)?;
         let (mut world, layer) = next.instantiate_world(&self.profile)?;
         world.insert_resource(health);
         let previous = &self.runtime.app.world;
@@ -1771,13 +1791,13 @@ impl Session {
         }
         let resources = self.profile.resource_schema().capture(previous)?;
         let mut migrated = Self::build(
-            next,
+            &next,
             world,
             layer,
             &self.profile,
             Some((self.runtime.app.time(), &resources)),
             plan,
-            Some((self, old)),
+            Some((self, &old)),
         )?;
         migrated.campaign = self.campaign.clone();
         Ok(migrated)

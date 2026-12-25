@@ -44,3 +44,25 @@ Run `bazel run //tools/ci:function_length` from any directory in the workspace. 
 The limit is **1,000 physical lines per function**. Both endpoints count, as do comments and blank lines inside the function. A 1,001-line function fails the check. Extract a named operation with its inputs and results. For example, keep the order of Studio commands in the dispatcher and move document edits into their own handler.
 
 The check scans Git-tracked files and new unignored files, including tests and examples. Tree-sitter identifies Rust functions and methods, C/C++ definitions and JavaScript functions, methods and arrows. Python uses its standard AST. Nested functions count toward the containing function and are checked individually. Rust conditional branches are parsed together. Macro expansions and generated Bazel outputs are outside this source check.
+
+## Host contracts
+
+The [host contract runner](host_contracts.py) groups existing Bazel tests by the environment they require. The test inventory still owns each target once. Use the desktop group on Linux, Windows and macOS. Use the pixels group on machines with an adapter and system fonts.
+
+```sh
+python3.12 -B tools/ci/host_contracts.py desktop
+python3.12 -B tools/ci/host_contracts.py pixels
+python3.12 -B tools/ci/host_contracts.py ios --device "iPhone 16 Pro" --version 18.2
+python3.12 -B tools/ci/host_contracts.py android --serial emulator-5570
+```
+
+The iOS group queries registered XCTest targets in `//tests:ci_device`. Supply one or more explicit labels to narrow the run. The remote-image case gets a temporary loopback server on a free port. It can read only the test photograph. The Android group runs the [APK suite](../../examples/android/guide.md) against a dedicated emulator. Python tests that require preinstalled SDK consumers, special permissions or separate app fixtures still use their own runners.
+
+| Contract | Main evidence |
+| --- | --- |
+| Control behavior | Focus, hover, press, recovery after disable or hide, popup ownership and accessible roles in the shared control matrix |
+| Editing | Native IME preedit and commit, reversed selection, external replacement, stale clipboard replies and application suspension |
+| Window host | Independent DPI coordinates and callback lifetime per native window, platform menu and accessibility routes |
+| Painting | Retained and uncached snapshots after the same real input sequence |
+
+The native adapter exposes `xrack::platform::host::capabilities()` for service discovery. A selected backend can still return a permission error. Cross-platform policy tests check routing on every host. Actual OS behavior requires that platform's integration tests.

@@ -737,7 +737,106 @@ impl TextEditContext {
     }
 }
 
+/// Original owner and committed editing state of a native custom editor.
+/// Geometry and marked text can change independently during a composition.
+#[derive(Clone)]
+pub struct CustomEditContext {
+    target: Target,
+    owner: Option<xrack_runtime::CustomItemId>,
+    revision: u64,
+    text: std::rc::Rc<str>,
+    anchor: usize,
+    focus: usize,
+}
+
+impl std::fmt::Debug for CustomEditContext {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CustomEditContext")
+            .field("target", &self.target)
+            .field("revision", &self.revision)
+            .finish_non_exhaustive()
+    }
+}
+
+impl CustomEditContext {
+    pub fn capture(input: &Interaction, scene: &Node) -> Option<Self> {
+        let target = input.focused.as_ref()?;
+        let owner = target.node_in(scene)?;
+        let client = owner.text_client()?;
+        if input.menu_open()
+            || client.read_only
+            || scene.interactive_at_path(&target.path).is_none()
+        {
+            return None;
+        }
+        Some(Self {
+            target: target.clone(),
+            owner: owner.custom_item_data().id,
+            revision: client.revision,
+            text: client.text,
+            anchor: client.anchor,
+            focus: client.focus,
+        })
+    }
+
+    pub fn is_current(&self, input: &Interaction, scene: &Node) -> bool {
+        !input.menu_open()
+            && input.focused.as_ref() == Some(&self.target)
+            && scene.interactive_at_path(&self.target.path).is_some()
+            && self.target.node_in(scene).is_some_and(|node| {
+                node.custom_item_data().id == self.owner
+                    && node.text_client().is_some_and(|client| {
+                        !client.read_only
+                            && client.revision == self.revision
+                            && client.anchor == self.anchor
+                            && client.focus == self.focus
+                            && (std::rc::Rc::ptr_eq(&client.text, &self.text)
+                                || client.text == self.text)
+                    })
+            })
+    }
+
+    /// Never send a late cancellation to the newly focused client.
+    pub fn cancel(&self, scene: &Node) -> bool {
+        self.target.node_in(scene).is_some_and(|node| {
+            node.custom_item_data().id == self.owner
+                && node.text_client().is_some_and(|client| client.composing)
+                && node.send_text_event(xrack_runtime::TextClientEvent::Cancel)
+        })
+    }
+}
+
 impl Interaction {
+    /// Common capability check for native shortcuts, accessibility and tests.
+    /// Delayed writes must also validate their original editor context.
+    pub fn allows_text_clipboard(&self, scene: &Node, command: TextCommand) -> bool {
+        if self.menu_open() || self.text_composition_active() {
+            return false;
+        }
+        let Some(target) = self.focused.as_ref() else {
+            return false;
+        };
+        let Some(node) = target
+            .node_in(scene)
+            .filter(|_| scene.interactive_at_path(&target.path).is_some())
+        else {
+            return false;
+        };
+        if let Some(client) = node.text_client() {
+            let selected = client.anchor != client.focus;
+            return !client.composing
+                && match command {
+                    TextCommand::Copy => selected,
+                    TextCommand::Cut => selected && !client.read_only,
+                    TextCommand::Paste => !client.read_only,
+                    _ => false,
+                };
+        }
+        current(self, scene).is_some_and(|(_, _, selection, _)| {
+            TextEditContext::clipboard_allowed(node, command, !selection.is_empty())
+        })
+    }
+
     /// Includes the period after composition starts, before the first mark.
     #[doc(hidden)]
     pub fn text_composition_active(&self) -> bool {
@@ -749,41 +848,40 @@ impl Interaction {
     /// Keys used to navigate or confirm an IME candidate must not also
     /// activate the editor's default action or change the focused control.
     pub fn composition_owns_key(&self, key: &str) -> bool {
-        self.text_composition_active()
-            && matches!(
-                key,
-                "Enter"
-                    | "Tab"
-                    | "Escape"
-                    | " "
-                    | "Space"
-                    | "Backspace"
-                    | "Delete"
-                    | "ArrowLeft"
-                    | "ArrowRight"
-                    | "ArrowUp"
-                    | "ArrowDown"
-                    | "Home"
-                    | "End"
-                    | "PageUp"
-                    | "PageDown"
-                    | "Shift"
-                    | "Control"
-                    | "Meta"
-                    | "Alt"
-            )
+        self.text_composition_active() && Self::is_composition_key(key)
+    }
+
+    /// Native hosts can receive preedit without a numbered preview session.
+    pub fn is_composition_key(key: &str) -> bool {
+        matches!(
+            key,
+            "Enter"
+                | "Tab"
+                | "Escape"
+                | " "
+                | "Space"
+                | "Backspace"
+                | "Delete"
+                | "ArrowLeft"
+                | "ArrowRight"
+                | "ArrowUp"
+                | "ArrowDown"
+                | "Home"
+                | "End"
+                | "PageUp"
+                | "PageDown"
+                | "Shift"
+                | "Control"
+                | "Meta"
+                | "Alt"
+        )
     }
 
     pub fn begin_text_composition(&mut self, scene: &Node, id: u64) -> bool {
-        let cancelled = self.cancel_text_composition(None);
-        if !self.menu_open()
-            && self
-                .focused_text_client(scene)
-                .and_then(Node::text_client)
-                .is_some_and(|c| !c.read_only)
-        {
+        let cancelled = self.cancel_text_composition_in(scene, None);
+        if let Some(context) = CustomEditContext::capture(self, scene) {
             self.cancel_shortcut_sequence();
-            self.custom_composition = self.focused.clone().map(|t| (id, t));
+            self.custom_composition = Some((id, context));
             return true;
         }
         if let Some(focus) = self.list_typeahead_focus(scene).cloned() {
@@ -807,17 +905,20 @@ impl Interaction {
     }
 
     pub fn update_text_composition(&mut self, scene: &Node, id: u64, text: String) -> bool {
-        if let Some((active, target)) = &self.custom_composition {
-            return *active == id
-                && self.focused.as_ref() == Some(target)
-                && !self.menu_open()
-                && self.send_text_event(
-                    scene,
-                    xrack_runtime::TextClientEvent::Preedit {
-                        text: &text,
-                        cursor: Some((text.len(), text.len())),
-                    },
-                );
+        if let Some((active, context)) = &self.custom_composition {
+            if *active != id {
+                return false;
+            }
+            if !context.is_current(self, scene) {
+                return self.cancel_text_composition_in(scene, Some(id));
+            }
+            return self.send_text_event(
+                scene,
+                xrack_runtime::TextClientEvent::Preedit {
+                    text: &text,
+                    cursor: Some((text.len(), text.len())),
+                },
+            );
         }
         let (current_id, valid) = match self.text_composition(scene) {
             Some(composition) => composition,
@@ -827,7 +928,7 @@ impl Interaction {
             return false;
         }
         if !valid {
-            return self.cancel_text_composition(Some(id));
+            return self.cancel_text_composition_in(scene, Some(id));
         }
         if let Some(editor) = &mut self.editor {
             let end = text.len();
@@ -838,10 +939,44 @@ impl Interaction {
 
     pub fn finish_text_composition(&mut self, scene: &Node, id: u64) -> (bool, bool) {
         let commit = self.text_composition(scene) == Some((id, true));
-        let ended = self.cancel_text_composition(Some(id));
+        if commit && self.custom_composition.take().is_some() {
+            return (true, true);
+        }
+        let ended = self.cancel_text_composition_in(scene, Some(id));
         (ended, commit)
     }
 
+    /// Resolve an IME session once. Only a built-in editor or typeahead may
+    /// consume the returned insertion. Custom clients receive their own event.
+    pub fn resolve_text_composition(&mut self, scene: &Node, id: u64, text: &str) -> (bool, bool) {
+        let custom = self.custom_composition.is_some();
+        let (ended, commit) = self.finish_text_composition(scene, id);
+        if custom && commit {
+            use xrack_runtime::TextClientEvent;
+            self.send_text_event(
+                scene,
+                if text.is_empty() {
+                    TextClientEvent::Cancel
+                } else {
+                    TextClientEvent::Commit(text)
+                },
+            );
+        }
+        (ended, commit && !custom && !text.is_empty())
+    }
+
+    /// Cancel a live session using the current scene. Never retain a Node from
+    /// the previous frame: reading its widget fields can restore obsolete data.
+    pub fn cancel_text_composition_in(&mut self, scene: &Node, id: Option<u64>) -> bool {
+        if let Some((active, context)) = &self.custom_composition
+            && id.is_none_or(|id| id == *active)
+        {
+            context.cancel(scene);
+        }
+        self.cancel_text_composition(id)
+    }
+
+    /// Clear bookkeeping when a host no longer has a scene.
     pub fn cancel_text_composition(&mut self, id: Option<u64>) -> bool {
         if self
             .custom_composition
@@ -871,21 +1006,13 @@ impl Interaction {
 
     pub(crate) fn reconcile_text_composition(&mut self, scene: &Node) {
         if let Some((id, false)) = self.text_composition(scene) {
-            self.cancel_text_composition(Some(id));
+            self.cancel_text_composition_in(scene, Some(id));
         }
     }
 
     fn text_composition(&self, scene: &Node) -> Option<(u64, bool)> {
-        if let Some((id, target)) = &self.custom_composition {
-            return Some((
-                *id,
-                self.focused.as_ref() == Some(target)
-                    && !self.menu_open()
-                    && target
-                        .node_in(scene)
-                        .and_then(Node::text_client)
-                        .is_some_and(|c| !c.read_only),
-            ));
+        if let Some((id, context)) = &self.custom_composition {
+            return Some((*id, context.is_current(self, scene)));
         }
         if let Some((id, focus)) = &self.list_composition {
             return Some((*id, self.list_typeahead_focus(scene) == Some(focus)));

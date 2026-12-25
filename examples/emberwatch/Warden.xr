@@ -1,9 +1,9 @@
 import { Rules } from "Rules.xr";
 export component ActorLogic inherits Object {
-    in property <int> wave: 3;
+    callback read-int(owner: string, path: string) -> int;
     signal pose(yaw: int, scale: int);
     public function tick(frame: int, hp: int) {
-        let period = Rules.cooldown(root.wave);
+        let period = Rules.clamp(root.read-int("Skill", "cooldown"), 1, 60000);
         root.pose.emit(frame * 2 % 360, frame % period < 4 ? 110 : 100);
     }
 }

@@ -168,6 +168,32 @@ class MobileProjectTest(TestCase):
                 manifest["checks"],
             )
 
+    def test_game_catalog_is_a_source_in_the_standalone_build(self) -> None:
+        compiler = Path(os.environ["XRACK_GAME_COMPILER"]).resolve()
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            game = root / "input"
+            game.mkdir()
+            (game / "kit.json").write_text(
+                '{"resources":{"cut":{"kind":"ability","damage":19,"cooldown":"550ms"}}}'
+            )
+            (game / "game.xr").write_text(
+                'import { GameData } from "kit.json";'
+                "export component Trial inherits Window {"
+                "width: 320px; height: 480px; out property <int> hit <- GameData.cut.damage; }"
+            )
+            scenario = game / "trial.xrtest"
+            scenario.write_text(
+                '{"version":1,"source":"game.xr","component":"Trial","viewport":[320,480],'
+                '"steps":[{"type":"expect_property","name":"hit","value":19}]}'
+            )
+            out = root / "staged"
+            initialize(out, game=scenario, compiler=compiler)
+            manifest = json.loads((out / "game-inputs.json").read_text())
+            self.assertEqual(manifest["sources"], ["game/kit.json"])
+            self.assertEqual(manifest["assets"], [])
+            self.assertEqual(manifest["checks"]["completed_steps"], 1)
+
     def test_game_errors_leave_no_published_project(self) -> None:
         compiler = Path(os.environ["XRACK_GAME_COMPILER"]).resolve()
         with TemporaryDirectory() as folder:

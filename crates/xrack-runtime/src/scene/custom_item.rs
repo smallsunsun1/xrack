@@ -131,6 +131,9 @@ pub enum CustomItemChange {
 /// boundaries. The caret is local to this item, in logical pixels.
 #[derive(Clone, Debug)]
 pub struct TextClient {
+    /// Monotonic within one mount. Advance on document replacement and undo,
+    /// including edits that restore the same text. Preedit alone leaves it stable.
+    pub revision: u64,
     pub text: Rc<str>,
     pub anchor: usize,
     pub focus: usize,

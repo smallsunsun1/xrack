@@ -696,7 +696,9 @@ impl TextInput {
         }
     }
 
-    pub(crate) fn discard_stale_edits(&mut self, target: &Target, value: &str) -> bool {
+    /// Custom editors pass None when their revision or selection changed
+    /// even if the current string matches the previous string.
+    pub(crate) fn discard_stale_edits(&mut self, target: &Target, value: Option<&str>) -> bool {
         let Some((_, mode)) = self
             .focused
             .as_ref()
@@ -705,12 +707,14 @@ impl TextInput {
             return false;
         };
         let mode = *mode;
-        if self.revision.active.get() != Some(mode) || self.observed_value == value {
+        if self.revision.active.get() != Some(mode)
+            || value.is_some_and(|value| self.observed_value == value)
+        {
             return false;
         }
         // SAFETY: The installed responder is owned by the UIKit main thread.
         let marked = unsafe { self.responder(mode).input().markedTextRange().is_some() };
-        if !marked && self.applied == self.revision.serial.get() {
+        if value.is_some() && !marked && self.applied == self.revision.serial.get() {
             return false;
         }
 

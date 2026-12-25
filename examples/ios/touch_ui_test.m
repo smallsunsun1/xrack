@@ -33,7 +33,10 @@
   NSPredicate *onScreen = [NSPredicate predicateWithBlock:^BOOL(id object, NSDictionary *bindings) {
     for (XCUIElement *keyboard in app.keyboards.allElementsBoundByIndex) {
       CGRect frame = keyboard.frame;
-      if (!CGRectIsEmpty(frame) && CGRectContainsRect(screen, frame)) {
+      // UIKit can extend the keyboard below the safe area. Ignore the
+      // outgoing keyboard during transitions, but accept an on-screen center.
+      if (!CGRectIsEmpty(frame) &&
+          CGRectContainsPoint(screen, CGPointMake(CGRectGetMidX(frame), CGRectGetMidY(frame)))) {
         visible = keyboard;
         return YES;
       }
@@ -106,13 +109,18 @@
   XCTAssertTrue([row waitForExistenceWithTimeout:15]);
   XCUIElement *progress = app.otherElements[@"Round progress"];
   XCTAssertTrue([progress waitForExistenceWithTimeout:5]);
-  XCTAssertEqualWithAccuracy([[progress value] doubleValue], 3.0, 0.001);
+  // The iOS accessibility value is a localized percentage of the range.
+  NSString *(^percentage)(double) = ^NSString *(double completed) {
+    return [NSNumberFormatter localizedStringFromNumber:@(completed / 12.0)
+                                             numberStyle:NSNumberFormatterPercentStyle];
+  };
+  XCTAssertEqualObjects(progress.value, percentage(3));
 
   [row tap];
   XCTAssertTrue([app.staticTexts[@"4 / 12"] waitForExistenceWithTimeout:5]);
   NSPredicate *finished = [NSPredicate predicateWithBlock:^BOOL(id object, NSDictionary *bindings) {
     XCUIElement *element = (XCUIElement *)object;
-    return fabs([[element value] doubleValue] - 4.0) < 0.001;
+    return [element.value isEqual:percentage(4)];
   }];
   [self expectationForPredicate:finished evaluatedWithObject:progress handler:nil];
   [self waitForExpectationsWithTimeout:5 handler:nil];
@@ -405,7 +413,8 @@
     [[saveAll coordinateWithNormalizedOffset:CGVectorMake(0.5, 0.5)] pressForDuration:0.12];
   };
   openExport();
-  XCUIElement *cancel = app.buttons[@"Cancel"];
+  // The document picker exposes this as Other on some UIKit versions.
+  XCUIElement *cancel = [app descendantsMatchingType:XCUIElementTypeAny][@"Cancel"];
   XCTAssertTrue([cancel waitForExistenceWithTimeout:10], @"%@", app.debugDescription);
   [cancel tap];
   XCTAssertTrue([app.staticTexts[@"Save canceled"] waitForExistenceWithTimeout:8]);
@@ -662,8 +671,12 @@
   XCTAssertTrue([app.keyboards.firstMatch waitForExistenceWithTimeout:5]);
 
   [app typeKey:@"a" modifierFlags:XCUIKeyModifierCommand];
-  [app typeKey:@"7" modifierFlags:XCUIKeyModifierNone];
   XCTAssertEqualObjects(count.value, @"0");
+  [app typeKey:@"7" modifierFlags:XCUIKeyModifierNone];
+  // VoiceOver reads the visible editor draft before the step is committed.
+  [self expectationForPredicate:[NSPredicate predicateWithFormat:@"value MATCHES %@", @"0?7"]
+           evaluatedWithObject:count handler:nil];
+  [self waitForExpectationsWithTimeout:5 handler:nil];
   [app typeKey:XCUIKeyboardKeyUpArrow modifierFlags:XCUIKeyModifierNone];
   [self expectationForPredicate:[NSPredicate predicateWithFormat:@"value == %@", @"8"]
            evaluatedWithObject:count handler:nil];

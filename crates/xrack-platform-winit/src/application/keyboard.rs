@@ -19,14 +19,16 @@ impl<C: Component> Application<C> {
                 }
             }
         }
-        if self.input.text_composition_active()
+        if (self.input.text_composition_active()
+            || self.ime_marked && matches!(self.ime_owner, Some(ImeOwner::Native(_))))
             && let Key::Named(key) = &event.logical_key
-            && self.input.composition_owns_key(&format!("{key:?}"))
+            && xrack_layout::Interaction::is_composition_key(&format!("{key:?}"))
         {
             if *key == NamedKey::Escape && event.state == ElementState::Pressed {
                 self.invalidate_ime();
                 self.ime_marked = false;
-                self.input.cancel_text_composition(None);
+                self.input
+                    .cancel_text_composition_in(self.frame.scene(), None);
                 self.update_editor();
             }
             return;

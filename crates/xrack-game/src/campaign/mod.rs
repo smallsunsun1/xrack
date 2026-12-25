@@ -123,6 +123,26 @@ impl GameSettings {
             return Err(invalid("Each local input device needs a single owner"));
         }
         catalog::validate(&self.resources)?;
+        // Namespaces distinguish resource keys. Live stacks and saves identify
+        // an item by its numeric ID, including items purchased from the shop.
+        let mut definitions = BTreeMap::new();
+        for item in self
+            .resources
+            .values()
+            .filter_map(catalog::inventory_item)
+            .chain(self.shop.iter().map(Purchase::definition))
+        {
+            if definitions
+                .get(&item.id)
+                .is_some_and(|prior| prior != &item)
+            {
+                return Err(io::Error::other(format!(
+                    "Conflicting inventory item ID {}",
+                    item.id
+                )));
+            }
+            definitions.insert(item.id, item);
+        }
         let mut items = BTreeSet::new();
         let mut names = BTreeSet::new();
         for p in &self.shop {

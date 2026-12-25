@@ -10,7 +10,7 @@ use std::{
 };
 use xrack_game::activity::{InputActions, InputPlayback, InputRecorder, InputRecording};
 
-const RATE: u16 = (1000 / super::STEP.as_millis()) as u16;
+const RATE: u16 = super::TICKS_PER_SECOND as u16;
 const MAX_ORDERS: usize = 36_000;
 const MAX_BYTES: usize = 8 << 20;
 // Bound aggregate live memory even for scenes with many local inputs.

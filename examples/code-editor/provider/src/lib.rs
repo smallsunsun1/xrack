@@ -51,6 +51,7 @@ pub struct CodeEditor {
     #[signal]
     style_changed: Signal<EditorStyle>,
     document: TextDocument,
+    document_revision: u64,
     published: Option<Rc<String>>,
     anchor: usize,
     caret: usize,
@@ -76,6 +77,7 @@ impl Default for CodeEditor {
             cursor_changed: Signal::new(),
             style_changed: Signal::new(),
             document: TextDocument::new(""),
+            document_revision: 0,
             published: None,
             anchor: 0,
             caret: 0,
@@ -102,6 +104,7 @@ impl CustomItem for CodeEditor {
         {
             if self.document.shared_text().as_ref() != source.as_str() {
                 self.document = TextDocument::new(&source);
+                self.document_revision = self.document_revision.wrapping_add(1);
                 self.caret = 0;
                 self.anchor = 0;
                 self.first = 0;
@@ -134,6 +137,7 @@ impl CustomItem for CodeEditor {
     }
     fn text_input(&self, _: CustomItemData<'_>) -> Option<TextClient> {
         Some(TextClient {
+            revision: self.document_revision,
             text: self.document.shared_text(),
             anchor: self.anchor,
             focus: self.caret,
@@ -176,6 +180,7 @@ impl CustomItem for CodeEditor {
             return EventResult::Reject;
         }
         if before != self.document.revision() {
+            self.document_revision = self.document_revision.wrapping_add(1);
             let value = self.document.shared_text();
             if !self.text.set(value.to_string()) {
                 return EventResult::Reject;

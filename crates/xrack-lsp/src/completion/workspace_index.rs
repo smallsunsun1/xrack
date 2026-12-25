@@ -418,7 +418,8 @@ impl Index {
             } else {
                 normalize(&path)
             };
-            let inside_root = path.extension().is_some_and(|ext| ext == "xr")
+            let inside_root = (xrack_ir::game_module::is_kit(&path)
+                || path.extension().is_some_and(|ext| ext == "xr"))
                 && self.roots.iter().any(|root| {
                     path.strip_prefix(root).is_ok_and(|relative| {
                         relative
@@ -575,7 +576,13 @@ impl Index {
             }
             if let Some((text, module)) = text.zip(module) {
                 self.imports.insert(path.clone(), inputs);
-                let parsed = xrack_parser::parse(&text).ok();
+                let parsed = if xrack_ir::game_module::is_kit(&path) {
+                    xrack_ir::game_module::source(&text)
+                        .ok()
+                        .and_then(|generated| xrack_parser::parse(&generated).ok())
+                } else {
+                    xrack_parser::parse(&text).ok()
+                };
                 if self.parsed_sources.contains(&path) != parsed.is_some() {
                     changed_interfaces.push(path.clone());
                 }
@@ -720,7 +727,13 @@ impl Index {
             if self.parsed_sources.contains(&path)
                 && !self.parsed.contains_key(&path)
                 && let Some(text) = self.texts.get(&path)
-                && let Ok(document) = xrack_parser::parse(text)
+                && let Some(document) = if xrack_ir::game_module::is_kit(&path) {
+                    xrack_ir::game_module::source(text)
+                        .ok()
+                        .and_then(|generated| xrack_parser::parse(&generated).ok())
+                } else {
+                    xrack_parser::parse(text).ok()
+                }
             {
                 self.parsed.insert(path.clone(), document);
             }

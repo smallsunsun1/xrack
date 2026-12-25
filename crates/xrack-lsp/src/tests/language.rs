@@ -976,3 +976,37 @@ export component ActorLogic inherits Object {
     assert_eq!(result["uri"], paths.uri(&root.join("WaveGrid.xr")).unwrap());
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn kit_json_offers_typed_resources_including_unsaved_changes() {
+    let root = workspace_fixture("kit-resource-completion");
+    let paths = completion::Workspace::new(&fixture_uri("battle.xr"), std::iter::empty()).unwrap();
+    let uri = paths.uri(&root.join("battle.xr")).unwrap();
+    let kit = paths.uri(&root.join("kit.json")).unwrap();
+    std::fs::write(root.join("kit.json"), r#"{"resources":{}}"#).unwrap();
+    let raw = r#"{"resources":{
+  "strike":{"kind":"ability","damage":12,"cooldown":"500ms"},
+  "warden":{"kind":"enemy","health":96,"ability":"strike"}
+}}"#;
+    let ws = completion::Workspace::new(&uri, [(kit.as_str(), raw)].into_iter()).unwrap();
+    let code = r#"import { GameData } from "kit.json";
+export component Test inherits Window { out property <int> hp <- GameData.|; }"#;
+    let (before, after) = code.split_once('|').unwrap();
+    let (line, column) = analysis::Source::new(code).coordinates(before.len());
+    let items = completion::complete(&format!("{before}{after}"), line, column, Some(&ws));
+    assert!(items.iter().any(|i| i["label"] == "warden"), "{items:?}");
+    let decl = request_at(
+        "textDocument/definition",
+        &uri,
+        &code.replace("GameData.|", "GameData.wa|rden.health"),
+        Some(&ws),
+    );
+    assert_eq!(decl["uri"], kit);
+    assert_eq!(decl["range"]["start"]["line"], 2);
+    assert!(
+        complete_at("component Test inherits Window { property <int> cd: Native.game-ti|; }")
+            .iter()
+            .any(|i| i["label"] == "game-ticks")
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}

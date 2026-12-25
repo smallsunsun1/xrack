@@ -364,8 +364,8 @@ impl<C: Component> Application<C> {
             if let Ok(mut targets) = bridge.callbacks.targets.lock() {
                 *targets = frame;
             }
-        } else if let Some(events) = self.events.clone() {
-            match Bridge::new(state.android_app.clone(), events, frame) {
+        } else {
+            match Bridge::new(state.android_app.clone(), state.host.events.clone(), frame) {
                 Ok(bridge) => state.android_file_drop = Some(bridge),
                 Err(error) => self.fail(error),
             }

@@ -368,6 +368,12 @@ impl TextInput {
         true
     }
 
+    pub(crate) fn invalidate_client(&mut self) {
+        self.epoch = self.epoch.wrapping_add(1);
+        self.serial = 0;
+        self.composing = false;
+    }
+
     pub fn finish_event(&mut self) {
         self.applying = false;
     }

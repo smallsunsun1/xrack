@@ -66,7 +66,7 @@ impl Interaction {
             return;
         };
         if candidates.next().is_none() {
-            self.cancel_text_composition(None);
+            self.cancel_text_composition_in(scene, None);
             self.set_focus_with_reason(Some(next), xrack_runtime::FocusReason::LayoutChange);
         }
     }

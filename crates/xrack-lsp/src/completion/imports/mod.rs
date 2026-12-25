@@ -479,6 +479,57 @@ impl Module {
     }
 
     pub(super) fn new(path: &Path, text: &str) -> Self {
+        if xrack_ir::game_module::is_kit(path) {
+            let Ok(generated) = xrack_ir::game_module::source(text) else {
+                return Self::default();
+            };
+            let mut module =
+                Self::from_tokens(path, &editor_tokens::scan(&generated), generated.len());
+            // Definitions should point to the declaration in the user's JSON,
+            // never offsets inside the generated XR interface.
+            let mut keys = BTreeMap::new();
+            let tokens = editor_tokens::scan(text);
+            let mut in_resources = false;
+            let mut depth = 0;
+            for window in tokens.windows(2) {
+                let t = &window[0];
+                match t.text {
+                    "{" => depth += 1,
+                    "}" => {
+                        depth -= 1;
+                        if depth == 1 {
+                            in_resources = false;
+                        }
+                    }
+                    _ if t.quoted() && window[1].text == ":" => {
+                        let key = t.text.trim_matches('"');
+                        if depth == 1 && key == "resources" {
+                            in_resources = true;
+                        }
+                        if key == "resources" || in_resources {
+                            let name = key.replace("::", "__").replace('.', "_");
+                            keys.entry(name)
+                                .or_insert(t.range.start + 1..t.range.end - 1);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let base = keys.get("resources").cloned().unwrap_or_default();
+            for group in module.components.values_mut() {
+                group.range = base.clone();
+                for prop in &mut group.members {
+                    prop.range = keys.get(&prop.name).unwrap_or(&base).clone();
+                }
+            }
+            for record in module.records.values_mut() {
+                record.range = base.clone();
+                for field in &mut record.fields {
+                    field.range = keys.get(&field.name).unwrap_or(&base).clone();
+                }
+            }
+            return module;
+        }
         Self::from_tokens(path, &editor_tokens::scan(text), text.len())
     }
 
@@ -757,7 +808,8 @@ pub(super) fn module_import_paths(
                 if path.is_dir() {
                     add(label, true);
                 } else if path != current
-                    && (path.extension().is_some_and(|ext| ext == "xr")
+                    && (xrack_ir::game_module::is_kit(&path)
+                        || path.extension().is_some_and(|ext| ext == "xr")
                         || xrack_ir::modules::package_entry(&path)
                             .is_ok_and(|entry| entry.is_some()))
                 {
@@ -770,7 +822,10 @@ pub(super) fn module_import_paths(
                 let mut parts = relative.components();
                 if let Some(entry) = parts.next().and_then(|part| part.as_os_str().to_str()) {
                     let folder = parts.next().is_some();
-                    if folder || path.extension().is_some_and(|ext| ext == "xr") {
+                    if folder
+                        || xrack_ir::game_module::is_kit(path)
+                        || path.extension().is_some_and(|ext| ext == "xr")
+                    {
                         add(entry, folder);
                     }
                 }
@@ -788,7 +843,11 @@ fn import_input(path: &Path, source: &str, available: impl Fn(&Path) -> bool) ->
     let requested = xrack_ir::modules::resolve_import_path(path, &relative, available);
     match xrack_ir::modules::package_entry(&requested).ok()? {
         Some(entry) => Some(entry),
-        None if requested.extension().is_some_and(|ext| ext == "xr") => Some(requested),
+        None if xrack_ir::game_module::is_kit(&requested)
+            || requested.extension().is_some_and(|ext| ext == "xr") =>
+        {
+            Some(requested)
+        }
         None => None,
     }
 }

@@ -268,11 +268,11 @@ impl PreviewScene {
         }
         if self.input.composition_owns_key(&event.key) {
             if pressed && event.key == "Escape" {
-                self.input.cancel_text_composition(None);
+                self.cancel_composition_session(None);
             }
             return true;
         }
-        let cancelled = pressed && self.input.cancel_text_composition(None);
+        let cancelled = pressed && self.cancel_composition_session(None);
         let _scroll = self.scroll.enter();
         let _focus = self.focus.enter();
         let Some((scene, layout)) = self.frame.as_ref().map(PreparedFrame::parts) else {
@@ -1022,20 +1022,8 @@ impl PreviewScene {
         let Some((scene, _)) = self.frame.as_ref().map(PreparedFrame::parts) else {
             return false;
         };
-        let (ended, commit) = self.input.finish_text_composition(scene, id);
-        if commit
-            && self.input.send_text_event(
-                scene,
-                if text.is_empty() {
-                    xrack_runtime::TextClientEvent::Cancel
-                } else {
-                    xrack_runtime::TextClientEvent::Commit(text)
-                },
-            )
-        {
-            return true;
-        }
-        if commit && !text.is_empty() && !self.list_typeahead_text(text) {
+        let (ended, insert) = self.input.resolve_text_composition(scene, id, text);
+        if insert && !self.list_typeahead_text(text) {
             self.edit_from(EditAction::Insert(text), EditSource::Ime);
         }
         ended
@@ -1057,12 +1045,16 @@ impl PreviewScene {
         true
     }
 
-    pub fn cancel_text_composition(&mut self, id: u64) -> bool {
-        let cancelled = self.input.cancel_text_composition(Some(id));
-        if cancelled && let Some(frame) = self.frame.as_ref() {
-            self.input
-                .send_text_event(frame.scene(), xrack_runtime::TextClientEvent::Cancel);
+    fn cancel_composition_session(&mut self, id: Option<u64>) -> bool {
+        if let Some(frame) = &self.frame {
+            self.input.cancel_text_composition_in(frame.scene(), id)
+        } else {
+            self.input.cancel_text_composition(id)
         }
+    }
+
+    pub fn cancel_text_composition(&mut self, id: u64) -> bool {
+        let cancelled = self.cancel_composition_session(Some(id));
         self.reveal_editor_caret |= cancelled;
         cancelled
     }
@@ -2206,7 +2198,7 @@ impl PreviewScene {
     fn begin_pointer_for_device(&mut self, point: Point, touch: bool, additive: bool) -> bool {
         let cancelled = self.cancel_pointer_captures()
             | self.cancel_delay_key()
-            | self.input.cancel_text_composition(None);
+            | self.cancel_composition_session(None);
         let Some((scene, layout)) = self.frame.as_ref().map(PreparedFrame::parts) else {
             return cancelled;
         };
@@ -2814,7 +2806,7 @@ impl PreviewScene {
     }
 
     pub fn escape(&mut self) {
-        if self.input.cancel_text_composition(None) || self.input.dismiss_tooltip() {
+        if self.cancel_composition_session(None) || self.input.dismiss_tooltip() {
             return;
         }
         let _scroll = self.scroll.enter();
@@ -3105,7 +3097,7 @@ impl PreviewScene {
         previous: Option<ButtonClick<bool>>,
         replay: bool,
     ) {
-        self.input.cancel_text_composition(None);
+        self.cancel_composition_session(None);
         let Some((scene, layout)) = self.frame.as_ref().map(PreparedFrame::parts) else {
             return;
         };
@@ -4833,7 +4825,7 @@ impl PreviewScene {
             self.clipboard_edit = None;
             self.embedded_text_menu = None;
             self.input.set_touch_selection_handles(false);
-            self.input.cancel_text_composition(None);
+            self.cancel_composition_session(None);
             self.cancel_touch_stream();
             self.direct_pointers.clear();
             self.drag_contact = None;

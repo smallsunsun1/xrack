@@ -16,7 +16,11 @@ use xrack_game::{
 struct Manifest {
     name: String,
     revision: u32,
+    #[serde(default)]
     actors: Vec<String>,
+    /// Actor name to enemy definition. Entries may use dependency-qualified keys.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    bindings: BTreeMap<String, String>,
     #[serde(default)]
     globals: BTreeMap<String, i64>,
     #[serde(default)]
@@ -28,6 +32,7 @@ struct Manifest {
 }
 
 /// A validated portable package. No native modules are loaded by this API.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Kit {
     manifest: Manifest,
     scripts: BTreeMap<String, String>,
@@ -196,6 +201,22 @@ impl Kit {
     pub fn revision(&self) -> u32 {
         self.manifest.revision
     }
+    pub(crate) fn validate_source(&self) -> io::Result<()> {
+        if self.scripts.len() != self.manifest.actors.len()
+            || (self.scripts.is_empty() && self.manifest.resources.is_empty())
+            || self.scripts.len() > 32
+        {
+            return Err(invalid("Invalid installed kit"));
+        }
+        for name in &self.manifest.actors {
+            host::check_source(
+                self.scripts
+                    .get(name)
+                    .ok_or_else(|| invalid("Missing actor source"))?,
+            )?;
+        }
+        Ok(())
+    }
     pub fn actors(&self) -> &BTreeMap<String, String> {
         &self.scripts
     }
@@ -213,10 +234,11 @@ impl Kit {
                 .requires
                 .iter()
                 .any(|(n, r)| !filename(n) || n == &manifest.name || *r == 0)
-            || !(1..=32).contains(&manifest.actors.len())
+            || manifest.actors.len() > 32
+            || (manifest.actors.is_empty() && manifest.resources.is_empty())
         {
             return Err(invalid(
-                "Supply a kit name, positive revision and 1–32 actors",
+                "Supply a kit name, positive revision and resources or up to 32 actors",
             ));
         }
         let mut scripts = BTreeMap::new();
@@ -229,7 +251,28 @@ impl Kit {
             scripts.insert(name.clone(), linked);
         }
         let kit = Self { manifest, scripts };
-        kit.install_resources(&mut GameSettings::default(), &SceneCatalog::default())?;
+        use xrack_game::campaign::catalog;
+        let external = |key: &str| match key.split_once("::") {
+            Some((namespace, _)) => {
+                kit.requires().contains_key(namespace) || namespace == kit.name()
+            }
+            None => !kit.requires().is_empty(),
+        };
+        if kit.manifest.resources.keys().any(|s| s.contains("::")) {
+            return Err(invalid("Define resources with unqualified local keys"));
+        }
+        catalog::validate_imports(&kit.manifest.resources, external)?;
+        for (actor, key) in &kit.manifest.bindings {
+            if !kit.scripts.contains_key(actor) || !catalog::key(key) {
+                return Err(invalid("Invalid actor resource binding"));
+            }
+            if kit.manifest.resources.contains_key(key) || !external(key) {
+                catalog::resolve(&kit.manifest.resources, key, "enemy")?;
+            }
+        }
+        if kit.requires().is_empty() {
+            kit.install_resources(&mut GameSettings::default(), &SceneCatalog::default())?;
+        }
         Ok(kit)
     }
     /// Attach one actor to an existing placement. Check all reflected
@@ -241,6 +284,17 @@ impl Kit {
         map: &mut xrack_game::map::WorldMap,
         registry: &xrack_ecs::Registry,
     ) -> io::Result<()> {
+        let resources = self.linked_catalog(&Default::default())?;
+        self.attach_linked(name, placement, map, registry, &resources)
+    }
+    pub fn attach_linked(
+        &self,
+        name: &str,
+        placement: xrack_ecs::EntityRef,
+        map: &mut xrack_game::map::WorldMap,
+        registry: &xrack_ecs::Registry,
+        resources: &xrack_game::campaign::catalog::Catalog,
+    ) -> io::Result<()> {
         let id = placement
             .id()
             .ok_or_else(|| invalid("Missing actor placement"))?;
@@ -251,6 +305,14 @@ impl Kit {
         let mut data = map.scene.components(id).cloned().unwrap_or_default();
         if data.contains_key(super::NAME) {
             return Err(invalid("Placement already has actor logic"));
+        }
+        if let Some(key) = self.definition(name, resources)? {
+            xrack_game::campaign::catalog::materialize_enemy(
+                resources,
+                &key,
+                super::super::play::TICKS_PER_SECOND,
+                &mut data,
+            )?;
         }
         let actor = super::ActorSource {
             source: source.clone(),
@@ -267,6 +329,80 @@ impl Kit {
         *map = staged;
         Ok(())
     }
+    pub fn definition(
+        &self,
+        name: &str,
+        resources: &xrack_game::campaign::catalog::Catalog,
+    ) -> io::Result<Option<String>> {
+        self.manifest
+            .bindings
+            .get(name)
+            .map(|key| self.reference(key, "enemy", resources))
+            .transpose()
+    }
+    fn reference(
+        &self,
+        key: &str,
+        schema: &str,
+        resources: &xrack_game::campaign::catalog::Catalog,
+    ) -> io::Result<String> {
+        use xrack_game::campaign::catalog::resolve;
+        let qualified = if let Some((prefix, _)) = key.split_once("::") {
+            if prefix != self.name() && !self.requires().contains_key(prefix) {
+                return Err(io::Error::other(format!("Undeclared dependency {prefix}")));
+            }
+            key.to_string()
+        } else if self.manifest.resources.contains_key(key) {
+            format!("{}::{key}", self.name())
+        } else {
+            let mut matches = self
+                .requires()
+                .keys()
+                .map(|n| format!("{n}::{key}"))
+                .filter(|k| resources.contains_key(k));
+            let first = matches.next().ok_or_else(|| {
+                io::Error::other(format!("Unknown resource {key} for {}", self.name()))
+            })?;
+            if matches.next().is_some() {
+                return Err(io::Error::other(format!(
+                    "Ambiguous resource {key}, qualify it with kit::name"
+                )));
+            }
+            first
+        };
+        resolve(resources, &qualified, schema)?;
+        Ok(qualified)
+    }
+    pub fn linked_catalog(
+        &self,
+        dependencies: &xrack_game::campaign::catalog::Catalog,
+    ) -> io::Result<xrack_game::campaign::catalog::Catalog> {
+        use xrack_game::campaign::catalog;
+        let mut result = dependencies.clone();
+        for (key, item) in &self.manifest.resources {
+            let id = format!("{}::{key}", self.name());
+            if result.insert(id.clone(), item.clone()).is_some() {
+                return Err(io::Error::other(format!("Duplicate resource {id}")));
+            }
+        }
+        for (key, item) in &self.manifest.resources {
+            let mut value = item.clone();
+            value.rebind(|path, schema| self.reference(path, schema, &result))?;
+            result.insert(format!("{}::{key}", self.name()), value);
+        }
+        catalog::validate(&result)?;
+        for name in self.manifest.bindings.keys() {
+            self.definition(name, &result)?;
+        }
+        Ok(result)
+    }
+    pub(crate) fn shop(&self) -> &[Purchase] {
+        &self.manifest.shop
+    }
+    pub(crate) fn globals(&self) -> &BTreeMap<String, i64> {
+        &self.manifest.globals
+    }
+
     /// Stage before committing. A kit cannot change another package's
     /// defaults, numeric item identities, or ownership of a named offer.
     pub fn install_resources(
@@ -284,15 +420,7 @@ impl Kit {
                 return Err(invalid("Conflicting global default in game kit"));
             }
         }
-        for (name, resource) in &self.manifest.resources {
-            if next
-                .resources
-                .insert(name.clone(), resource.clone())
-                .is_some()
-            {
-                return Err(invalid("Resource already installed"));
-            }
-        }
+        next.resources = self.linked_catalog(&target.resources)?;
         for offer in &self.manifest.shop {
             if offer.key.is_none() {
                 return Err(invalid("Kit offers require a resource key"));

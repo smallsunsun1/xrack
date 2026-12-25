@@ -31,6 +31,11 @@ impl<C: Component> Application<C> {
         };
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
         state.accessibility.process_event(&state.window, &event);
+        if let WindowEvent::ScaleFactorChanged { scale_factor, .. } = &event
+            && !state.host.session.update_scale(*scale_factor)
+        {
+            return;
+        }
         let scale = state.window.scale_factor();
         let publish_hover = match &event {
             WindowEvent::ScaleFactorChanged { .. } => self.hover_pointer.is_some(),
@@ -363,19 +368,13 @@ impl<C: Component> Application<C> {
                 self.prepare_frame(self.transition_epoch.elapsed());
                 // A stationary pointer can hit a different control when this
                 // window crosses displays. Don't synthesize a pointer press.
-                if let WindowEvent::ScaleFactorChanged { scale_factor, .. } = change
+                if matches!(change, WindowEvent::ScaleFactorChanged { .. })
                     && let Some(position) = self.hover_pointer
+                    && let Some(state) = &self.state
+                    && let Some(point) = state.host.session.logical_point(position.x, position.y)
                     && let Some(layout) = self.frame.layout()
                 {
-                    let position = position.to_logical::<f32>(scale_factor);
-                    self.input.pointer_move(
-                        self.frame.scene(),
-                        layout,
-                        Point {
-                            x: position.x,
-                            y: position.y,
-                        },
-                    );
+                    self.input.pointer_move(self.frame.scene(), layout, point);
                 }
                 self.refresh_editor_with_caret(CaretFollow::Viewports, request_redraw);
             }

@@ -37,6 +37,69 @@ impl GameModule for Economy {
 }
 
 #[test]
+fn bound_enemy_survives_live_edits_and_checkpoint_without_resetting_vitals()
+-> Result<(), Box<dyn std::error::Error>> {
+    use xrack_ecs::Inspection;
+    use xrack_game::campaign::{
+        GameSettings,
+        catalog::{BINDING, EnemyResource},
+    };
+    let mut profile = GameProfile::new()?;
+    let settings = GameSettings {
+        resources: serde_json::from_str(
+            r#"{
+            "pack::cut":{"kind":"ability","damage":10,"cooldown":"550ms"},
+            "pack::boss":{"kind":"enemy","health":120,"ability":"pack::cut"}
+        }"#,
+        )?,
+        ..Default::default()
+    };
+    profile.configure_settings(&Default::default(), settings)?;
+    let mut map = WorldMap::new([36, 24], [100, 100])?;
+    let spawn = |map: &mut WorldMap, x| -> io::Result<u32> {
+        let id = map.place("guard", [x, 500])?;
+        let binding = EnemyResource {
+            key: "pack::boss".into(),
+            ..Default::default()
+        };
+        map.set_components(
+            id,
+            [(BINDING.into(), Inspection::collect(&binding).stored)].into(),
+        )?;
+        Ok(id)
+    };
+    let first = spawn(&mut map, 500)?;
+    let mut game = profile.start(&map, Default::default())?;
+    game.step()?;
+    let entity = game.entity(first).unwrap();
+    let vitals = game.runtime.app.world.get_mut::<Vitals>(entity).unwrap();
+    assert_eq!(vitals.health, 120);
+    vitals.health = 37;
+    vitals.cooldown = 7;
+    let mut next = map.clone();
+    let second = spawn(&mut next, 900)?;
+    let moved = game.migrate(&map, &next, Default::default(), Default::default())?;
+    let new_id = moved.entity(second).unwrap();
+    assert_eq!(
+        moved
+            .runtime
+            .app
+            .world
+            .get::<Skill>(new_id)
+            .unwrap()
+            .cooldown,
+        28
+    );
+    for copy in [game.fork(&map)?, moved] {
+        let old = copy.entity(first).unwrap();
+        let stored = copy.runtime.app.world.get::<Vitals>(old).unwrap();
+        assert_eq!((stored.health, stored.cooldown), (37, 7));
+    }
+    assert!(!map.scene.components(first).unwrap().contains_key("Skill"));
+    Ok(())
+}
+
+#[test]
 fn module_resources_survive_disk_fork_and_live_reconfiguration() -> io::Result<()> {
     let profile = GameProfile::new()?.with::<Economy>()?;
     let mut map = WorldMap::new([36, 24], [100, 100])?;

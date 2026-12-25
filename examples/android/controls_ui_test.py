@@ -67,6 +67,10 @@ class Surface:
     def point(self, x: float, y: float) -> tuple[int, int]:
         return round(x * self.scale), round(self.top + y * self.scale)
 
+    def priority_arrow(self) -> tuple[int, int]:
+        # The priority field is fixed at x=24, width=342 even on wider screens.
+        return self.point(24 + 342 - 14, 466 + 22)
+
     def slider(self, fraction: float, *, interval: bool = False) -> tuple[int, int]:
         # The shared SliderGeometry reserves eight logical pixels per endpoint.
         x = 32 + fraction * 326
@@ -374,7 +378,7 @@ def exercise_dial(ui: Emulator, frame: Surface) -> None:
             ),
         )
     ui.call("shell", "am", "start", "-W", "-n", ACTIVITY)
-    resumed = state(70, 3, "Dial controls", "Mode vertical", last_release=85)
+    resumed = state(70, 3, "Dial controls", "Mode vertical", "Horizontal", last_release=85)
     # A task preview can show the previous dial before input reaches the
     # resumed window. Confirm an idempotent mode change before the next drag.
     for attempt in range(3):
@@ -1299,10 +1303,10 @@ def exercise(
         ui.visible("Count 3")
         keyboard_visible(ui, False)
         # Open the ComboBox through its arrow and choose a real popup row.
-        ui.touch(*frame.point(frame.width / frame.scale - 38, 488))
+        ui.touch(*frame.priority_arrow())
         ui.tap(ui.visible("Normal", "Urgent", "Deferred"), "Urgent")
         selected = ui.visible("Priority Urgent")
-        ui.touch(*frame.point(frame.width / frame.scale - 38, 488))
+        ui.touch(*frame.priority_arrow())
         ui.visible("Normal", "Deferred")
         ui.call("shell", "input", "keyevent", "KEYCODE_BACK")
         selected = ui.wait_for(
@@ -1321,7 +1325,7 @@ def exercise(
             frame.slider(0.40, interval=True),
             frame.slider(0.60, interval=True),
         )
-        ui.touch(*frame.point(frame.width / frame.scale - 38, 488))
+        ui.touch(*frame.priority_arrow())
         time.sleep(0.6)
         locked = ui.visible("Count 3", "Gain 1", "Range 40 - 75", "Priority Urgent")
         if locked.find("Normal") or locked.find("Deferred"):
