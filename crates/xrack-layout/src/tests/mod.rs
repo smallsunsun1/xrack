@@ -3798,6 +3798,60 @@ fn stack_layout_measures_the_stack_and_places_only_the_current_child() {
 }
 
 #[test]
+fn reentering_a_page_with_tab_skips_an_opted_out_remembered_control() {
+    for kind in ["StackLayout", "FocusScope"] {
+        let mut root = node("Window", "root");
+        let mut page = node(
+            if kind == "StackLayout" {
+                "StackItem"
+            } else {
+                "FocusScope"
+            },
+            "page",
+        );
+        let mut last = button("last");
+        length(&mut last, "y", 46.);
+        page.children.extend([button("first"), last]);
+        let mut remembered = vec![1];
+        if kind == "StackLayout" {
+            let mut stack = node(kind, "stack");
+            stack.children.push(page);
+            page = stack;
+            remembered.push(0);
+        }
+        remembered.push(1);
+        length(&mut page, "width", 200.);
+        length(&mut page, "height", 120.);
+        root.children.extend([button("outside"), page]);
+        let size = Size::new(300., 160.);
+        let mut input = Interaction::default();
+        let frame = layout_with_input(&root, size, &mut Text, &input);
+        let last = input
+            .accessibility_target(&root, &frame, &remembered)
+            .unwrap();
+        let outside = input.accessibility_target(&root, &frame, &[0]).unwrap();
+        input.focus_target(&root, &frame, last.clone());
+        input.focus_target(&root, &frame, outside.clone());
+        input.focus_next(&root, &frame, false);
+        assert!(input.is_focused(&remembered), "{kind}");
+        input.focus_target(&root, &frame, outside);
+        let mut leaf = &mut root;
+        for &i in &remembered {
+            leaf = &mut leaf.children[i];
+        }
+        boolean(leaf, "focus-on-tab-navigation", false);
+        let frame = layout_with_input(&root, size, &mut Text, &input);
+        input.reconcile(&root, &frame);
+        input.focus_next(&root, &frame, false);
+        let mut first = remembered.clone();
+        *first.last_mut().unwrap() = 0;
+        assert!(input.is_focused(&first), "{kind}");
+        input.focus_target(&root, &frame, last);
+        assert!(input.is_focused(&remembered), "{kind} accessibility");
+    }
+}
+
+#[test]
 fn page_focus_skips_disabled_controls_and_replaced_rows() {
     use xrack_runtime::VecModel;
 

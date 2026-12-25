@@ -68,6 +68,12 @@ impl Default for GameSettings {
 }
 impl GameSettings {
     pub const MAX_BYTES: usize = 64 * 1024;
+    pub fn offer(&self, name: &str) -> io::Result<&Purchase> {
+        self.shop
+            .iter()
+            .find(|entry| entry.key.as_deref() == Some(name))
+            .ok_or_else(|| invalid("Unknown shop resource key"))
+    }
     pub fn decode(bytes: &[u8], catalog: &SceneCatalog) -> io::Result<Self> {
         if bytes.len() > Self::MAX_BYTES {
             return Err(invalid("Gameplay settings exceed 64 KiB"));
@@ -113,7 +119,13 @@ impl GameSettings {
             return Err(invalid("Each local input device needs a single owner"));
         }
         let mut items = BTreeSet::new();
+        let mut names = BTreeSet::new();
         for p in &self.shop {
+            if let Some(name) = &p.key
+                && (!key(name) || !names.insert(name))
+            {
+                return Err(invalid("Invalid or duplicate shop resource key"));
+            }
             if !items.insert(p.item) || !p.valid(self) {
                 return Err(invalid("Invalid item, price or currency in shop"));
             }

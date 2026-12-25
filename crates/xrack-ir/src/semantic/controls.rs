@@ -520,6 +520,8 @@ pub fn item_focus_property(kind: ItemKind, property: &str) -> bool {
     let kind = kind.delegate_base().unwrap_or(kind);
     (property == "pressed" && kind.is_push_button())
         || property == "has-focus" && kind.is_focus_target()
+        || property == "visual-focus" && kind.declaration().has(Capability::Focusable)
+        || property == "input-method-composing" && builtins::item_text_editor(kind)
         || property == "focus-within" && kind == ItemKind::FocusScope
 }
 

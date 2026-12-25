@@ -2,32 +2,63 @@
 //! callbacks. Requests are resolved in placement order after all scripts ran.
 use super::*;
 
+/// Actor commands are applied in placement order at the end of the simulation step.
+const MAX_REQUESTS: usize = 64;
+const MAX_DEPTH: usize = 4;
+
 #[derive(Clone, Default, Reflect, Component)]
 pub struct TreeSpawner {
-    /// Only this authored root may be spawned. Each spawner owns one live tree.
     pub prototype: EntityRef,
     #[inspect(skip)]
-    pending: Option<Request>,
+    pending: Vec<Request>,
+    // Derived from persisted Ownership on restore. Never serialize allocator handles.
+    #[inspect(skip)]
+    live: Vec<EntityRef>,
 }
 
 impl TreeSpawner {
     pub fn new(prototype: u32) -> Self {
         Self {
             prototype: EntityRef::new(prototype),
-            pending: None,
+            ..Default::default()
         }
+    }
+    pub(super) fn forget(&mut self, id: u32) {
+        self.live.retain(|entry| entry.id() != Some(id));
+    }
+    fn enqueue(&mut self, request: Request) -> Result<(), EditError> {
+        if self.pending.len() >= MAX_REQUESTS {
+            return Err(EditError::InvalidValue);
+        }
+        self.pending.push(request);
+        Ok(())
     }
 }
 
 #[derive(Clone, Copy)]
 enum Request {
     Create([u32; 2]),
-    Recycle,
+    Recycle(Option<EntityRef>),
 }
 
 #[derive(Clone, Default, Reflect, Component)]
 pub(super) struct Ownership {
-    owner: u32,
+    pub(super) owner: u32,
+}
+
+/// Session-local, owner-scoped placement reference. Resolve before each use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TreeHandle {
+    owner: EntityRef,
+    root: EntityRef,
+}
+impl TreeHandle {
+    pub fn root(self) -> EntityRef {
+        self.root
+    }
+    pub fn owner(self) -> EntityRef {
+        self.owner
+    }
 }
 
 pub(super) fn expose(r: &mut Registry) -> Result<(), EditError> {
@@ -37,58 +68,145 @@ pub(super) fn expose(r: &mut Registry) -> Result<(), EditError> {
         "spawn-tree",
         &["x", "y"],
         |s, (x, y)| {
-            if s.prototype.id().is_none() || s.pending.is_some() {
+            if s.prototype.id().is_none() {
                 return Err(EditError::InvalidValue);
             }
-            let x = u32::try_from(x).map_err(|_| EditError::InvalidValue)?;
-            let y = u32::try_from(y).map_err(|_| EditError::InvalidValue)?;
-            s.pending = Some(Request::Create([x, y]));
-            Ok(())
+            let at = [
+                u32::try_from(x).map_err(|_| EditError::InvalidValue)?,
+                u32::try_from(y).map_err(|_| EditError::InvalidValue)?,
+            ];
+            s.enqueue(Request::Create(at))
         },
     )?;
     r.register_method::<TreeSpawner, (), ()>("TreeSpawner", "recycle-tree", &[], |s, ()| {
-        if s.pending.is_some() {
-            return Err(EditError::InvalidValue);
-        }
-        s.pending = Some(Request::Recycle);
-        Ok(())
-    })
+        s.enqueue(Request::Recycle(None))
+    })?;
+    r.register_query::<TreeSpawner, (), i64>("TreeSpawner", "tree-count", &[], |s, ()| {
+        Ok(s.live.len() as i64)
+    })?;
+    r.register_query::<TreeSpawner, (i64,), i64>(
+        "TreeSpawner",
+        "tree-at",
+        &["index"],
+        |s, (index,)| {
+            Ok(usize::try_from(index)
+                .ok()
+                .and_then(|i| s.live.get(i)?.id())
+                .map_or(0, i64::from))
+        },
+    )?;
+    r.register_method::<TreeSpawner, (i64,), ()>(
+        "TreeSpawner",
+        "recycle-instance",
+        &["id"],
+        |s, (id,)| {
+            let key = EntityRef::new(u32::try_from(id).map_err(|_| EditError::InvalidValue)?);
+            if !s.live.contains(&key) {
+                return Err(EditError::InvalidValue);
+            }
+            s.enqueue(Request::Recycle(Some(key)))
+        },
+    )
 }
 
+pub(super) fn refresh_handles(world: &mut World) {
+    if world.query::<TreeSpawner>().next().is_none() {
+        return;
+    }
+    let mut live = BTreeMap::<u32, Vec<EntityRef>>::new();
+    for (_, o, p) in world.join::<Ownership, Placement>() {
+        live.entry(o.owner).or_default().push(EntityRef::new(p.id));
+    }
+    for (_, s, p) in world.join_mut::<TreeSpawner, Placement>() {
+        s.live = live.remove(&p.id).unwrap_or_default();
+        s.live.sort_unstable();
+    }
+}
 impl Session {
-    pub fn spawned_tree(&self, owner: u32) -> Option<u32> {
-        self.runtime
+    pub fn spawned_trees(&self, owner: u32) -> Vec<TreeHandle> {
+        let mut live = self
+            .runtime
             .app
             .world
             .join::<Ownership, Placement>()
-            .find_map(|(_, o, p)| (o.owner == owner).then_some(p.id))
+            .filter(|(_, o, _)| o.owner == owner)
+            .map(|(_, _, p)| TreeHandle {
+                owner: EntityRef::new(owner),
+                root: EntityRef::new(p.id),
+            })
+            .collect::<Vec<_>>();
+        live.sort_unstable_by_key(|h| h.root);
+        live
+    }
+    pub fn resolve_tree(&self, handle: TreeHandle) -> Option<xrack_ecs::Entity> {
+        let entity = self.entity(handle.root.id()?)?;
+        let owner = self.runtime.app.world.get::<Ownership>(entity)?.owner;
+        (owner == handle.owner.id()?).then_some(entity)
+    }
+    pub fn recycle_tree(&mut self, handle: TreeHandle) -> io::Result<u32> {
+        self.resolve_tree(handle)
+            .ok_or_else(|| invalid("Stale tree handle"))?;
+        self.retire(
+            handle
+                .root
+                .id()
+                .ok_or_else(|| invalid("Missing tree root"))?,
+        )
+    }
+    pub fn spawned_tree(&self, owner: u32) -> Option<u32> {
+        self.spawned_trees(owner).first()?.root.id()
+    }
+    fn check_owner_chain(&self, mut key: u32, prototype: u32) -> io::Result<()> {
+        for _ in 0..MAX_DEPTH {
+            while let Some(parent) = self.scene.scene.parent_id(key) {
+                key = parent;
+            }
+            if key == prototype || self.prototype(key) == Some(prototype) {
+                return Err(invalid("Recursive hierarchy spawn"));
+            }
+            let e = self.entity(key).ok_or_else(|| invalid("Unknown spawner"))?;
+            let Some(link) = self.runtime.app.world.get::<Ownership>(e) else {
+                return Ok(());
+            };
+            key = link.owner;
+        }
+        Err(invalid("Spawn ownership depth exceeded"))
     }
     pub(super) fn flush_tree_commands(&mut self) -> io::Result<()> {
         let mut requests = vec![];
         for (_, spawner, point) in self.runtime.app.world.join_mut::<TreeSpawner, Placement>() {
-            if let Some(request) = spawner.pending.take() {
-                requests.push((point.id, spawner.prototype, request));
+            if !spawner.pending.is_empty() {
+                requests.push((
+                    point.id,
+                    spawner.prototype,
+                    std::mem::take(&mut spawner.pending),
+                ));
             }
         }
         requests.sort_by_key(|r| r.0);
-        for (owner, prototype, request) in requests {
+        for (owner, prototype, queue) in requests {
             if self.entity(owner).is_none() {
                 continue;
             }
-            let existing = self.spawned_tree(owner);
-            match request {
-                Request::Create(at) if existing.is_none() => {
-                    let root = prototype
-                        .id()
-                        .ok_or_else(|| invalid("Select a hierarchy prototype"))?;
-                    self.spawn_tree_owned(root, at, Some(owner))?;
-                }
-                Request::Recycle => {
-                    if let Some(id) = existing {
-                        self.retire(id)?;
+            for request in queue {
+                match request {
+                    Request::Create(at) => {
+                        let root = prototype
+                            .id()
+                            .ok_or_else(|| invalid("Select a hierarchy prototype"))?;
+                        self.check_owner_chain(owner, root)?;
+                        self.spawn_tree_owned(root, at, Some(owner))?;
+                    }
+                    Request::Recycle(key) => {
+                        if let Some(handle) = self
+                            .spawned_trees(owner)
+                            .into_iter()
+                            .find(|h| key.is_none_or(|k| h.root == k))
+                        {
+                            self.recycle_tree(handle)?;
+                        }
                     }
                 }
-                _ => {}
             }
         }
         Ok(())
@@ -115,8 +233,13 @@ impl Session {
             |world, layer, map, rows| {
                 let poses = map.scene_matrices(|key| pivot(map, key))?;
                 for &(key, e) in rows {
-                    if world.has::<TreeSpawner>(e) {
-                        return Err(invalid("A spawned tree cannot own a spawner"));
+                    if let Some(s) = world.get::<TreeSpawner>(e)
+                        && let Some(target) = s.prototype.id()
+                        && layer.entity(target).is_none_or(|t| world.has::<Spawned>(t))
+                    {
+                        return Err(invalid(
+                            "Nested spawners must reference an external authored prototype",
+                        ));
                     }
                     pivots.insert(key, pivot(map, key));
                     configure_actor(world, map, e, key, poses.local(key)?, false)?;
@@ -135,6 +258,11 @@ impl Session {
                 Ok(())
             },
         )?;
+        if let Some(entity) = owner.and_then(|id| self.entity(id))
+            && let Some(s) = self.runtime.app.world.get_mut::<TreeSpawner>(entity)
+        {
+            s.live.push(EntityRef::new(created[0].0));
+        }
         self.pivots.extend(pivots);
         if self.actors.listens("ready") {
             for &(key, e) in &created {

@@ -60,6 +60,34 @@ impl Script {
         // Private methods are local XRack code, never ECS ports. Keep their
         // bodies available for cost and capability checks at each call site.
         let mut helpers = BTreeMap::new();
+        // Linked libraries are ordinary XRack globals. Only stateless pure
+        // methods are allowed. Charge every call against the same budget.
+        for module in doc.components.iter().filter(|c| c.global) {
+            if !module.exported || module.members.is_empty() {
+                return Err(invalid("Expected an exported helper library"));
+            }
+            for pair in module.members.chunks(2) {
+                let [Member::Callback(cb), Member::Handler(body)] = pair else {
+                    return Err(invalid(
+                        "Actor libraries contain only public pure functions",
+                    ));
+                };
+                let name = format!("{}.{}", module.name, cb.name);
+                if !cb.pure
+                    || cb.private
+                    || !cb.method
+                    || cb.signal
+                    || cb.alias.is_some()
+                    || body.name != cb.name
+                    || body.signal_source.is_some()
+                    || helpers.len() >= 64
+                    || helpers.insert(name, body.clone()).is_some()
+                {
+                    return Err(at(cb.span, "Invalid or duplicate library function"));
+                }
+            }
+        }
+        doc.components.retain(|c| !c.global);
         if let [component] = doc.components.as_mut_slice() {
             let mut members = std::mem::take(&mut component.members).into_iter();
             while let Some(member) = members.next() {
@@ -321,9 +349,10 @@ impl Budget<'_> {
                 } => {
                     let count = match &iteration.model.kind {
                         ExprKind::Array(items) => Some(items.len()),
+                        ExprKind::Literal { ty: Type::Int, value } => value.parse::<usize>().ok().filter(|n|*n<=256),
                         ExprKind::Reference(name) => arrays.get(name).copied(),
                         _ => None,
-                    }.ok_or_else(|| at(span, "Use a bounded array literal or an immutable array local in actor loops"))?;
+                    }.ok_or_else(|| at(span, "Use an integer literal up to 256, a bounded array literal or an immutable array local in actor loops"))?;
                     self.expression(&iteration.model, weight, false)?;
                     let mut local = arrays.clone();
                     local.remove(&iteration.item);

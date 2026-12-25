@@ -41,6 +41,12 @@ SAMPLE = """export component PreviewProbe inherits Window {
     in-out property <int> count: 21;
     out property <int> doubled <- count * 2;
     Text { text <- "Count: " + root.doubled; }
+    field := LineEdit { y: 22px; width: 116px; height: 28px; }
+    Button {
+        y: 52px; height: 26px;
+        focus-on-tab-navigation <- !field.input-method-composing;
+        text <- field.visual-focus ? "Editing" : "Save";
+    }
 }
 """
 SERVER_NAMES = ("xrack-lsp", "xrack-preview")

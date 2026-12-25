@@ -4,7 +4,8 @@ These conventions apply throughout the repository. Start with `git status --shor
 
 ## Workflow
 
-- Do not propose, plan or implement a general-purpose visual UI designer for XRack. Maintain the existing source editor, LSP, live preview and domain-specific tooling within their respective scopes.
+- Preset control styles and theme packs are out of scope. Do not propose, plan or implement them. Let applications own their visual design through custom control content, styling properties and accessible interaction states.
+- A general-purpose UI Designer for XRack is out of scope. Do not propose, plan or implement one. Maintain the existing source editor, LSP, live preview and domain-specific tooling within their respective scopes.
 
 | Change | Repository skill |
 | --- | --- |

@@ -496,7 +496,11 @@ LogicalResult ElementVerifier::verifyEditors(BindOp bind) {
          kind == ItemKind::TreeCell)))
     return child.emitOpError(
         "context-menu-enabled requires a boolean on a text editor");
-  if ((name == "has-focus" && focusTargetKind(kind)) ||
+  if (name == "focus-on-tab-navigation" &&
+      (!focusTargetKind(kind) || kind == ItemKind::Loader || !isa<BoolType>(type)))
+    return child.emitOpError("focus-on-tab-navigation requires a boolean on a focusable control");
+  if (((name == "has-focus" || name == "visual-focus") && focusTargetKind(kind)) ||
+      (name == "input-method-composing" && isTextEditor(kind)) ||
       (name == "focus-within" && kind == ItemKind::FocusScope))
     return child.emitOpError("focus state is read-only");
   if (kind == ItemKind::Area2D &&
@@ -523,7 +527,7 @@ LogicalResult ElementVerifier::verifyEditors(BindOp bind) {
     return child.emitOpError("native window state is read-only");
   if (kind == ItemKind::FocusScope &&
       (name == "enabled" || name == "focus-on-click" ||
-       name == "focus-on-tab-navigation" || name == "restore-focus" ||
+       name == "restore-focus" ||
        name == "game-enabled" || name == "game-key-capture") &&
       !isa<BoolType>(type))
     return child.emitOpError("FocusScope policy requires a boolean");

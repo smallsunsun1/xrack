@@ -23,11 +23,12 @@ fn field(name: &str) -> Option<ValueType> {
     use ValueType::*;
     Some(match name {
         "view-width" | "view-height" => Length,
-        "level" | "notice" | "dialogue" | "accept-text" | "decline-text" => String,
-        "paused" | "loading" | "can-back" | "has-skill" | "quest-complete" => Bool,
+        "move-speed" | "vertical-speed" => Float,
+        "locomotion" | "level" | "notice" | "dialogue" | "accept-text" | "decline-text" => String,
+        "grounded" | "paused" | "loading" | "can-back" | "has-skill" | "quest-complete" => Bool,
         "quest-stage" | "quest-progress" | "quest-target" | "quest-count" => Int,
         "offer-ids" | "offer-prices" => IntList,
-        "offer-currencies" => StringList,
+        "offer-keys" | "offer-currencies" => StringList,
         "tick" | "health" | "max-health" | "mana" | "gold" | "players" => Int,
         "item-ids" | "item-counts" | "equipped" | "fact-values" | "setting-values" => IntList,
         "fact-keys" | "setting-keys" => StringList,

@@ -137,6 +137,8 @@ impl<'a> Generator<'a> {
         let handle = focus_handle(owner(op));
         let getter = match value {
             "has-focus" => quote!(has_focus),
+            "visual-focus" => quote!(visual_focus),
+            "input-method-composing" => quote!(input_method_composing),
             "focus-within" => quote!(focus_within),
             _ => return Err("unknown focus state property".into()),
         };

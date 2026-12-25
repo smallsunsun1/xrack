@@ -15,6 +15,19 @@ impl Interaction {
         focus: Option<Target>,
         reason: xrack_runtime::FocusReason,
     ) {
+        // Switching input modality on the same control must not reset its
+        // selection, draft or popup, or emit a second focus-gained event.
+        if self.focused == focus
+            && focus.is_some()
+            && matches!(
+                reason,
+                xrack_runtime::FocusReason::PointerClick
+                    | xrack_runtime::FocusReason::TabNavigation
+                    | xrack_runtime::FocusReason::Accessibility
+            )
+        {
+            self.focus_reason = reason;
+        }
         if self.focused != focus {
             self.touch_selection_handles = None;
             self.calendar_page_focus = None;
@@ -199,11 +212,17 @@ impl Interaction {
                     targets.iter().position(|entry| entry.path == view)
                 })
         });
-        let index = match current {
-            Some(i) if reverse => (i + targets.len() - 1) % targets.len(),
-            Some(i) => (i + 1) % targets.len(),
-            None if reverse => targets.len() - 1,
-            None => 0,
+        // Keep skipped targets as anchors. A click or focus() may have
+        // placed focus on one, and Tab must continue from that position.
+        let start = current.unwrap_or(if reverse { 0 } else { targets.len() - 1 });
+        let Some(index) = (1..=targets.len())
+            .map(|step| {
+                let offset = if reverse { targets.len() - step } else { step };
+                (start + offset) % targets.len()
+            })
+            .find(|&i| tab_stop_enabled(scene, &targets[i]))
+        else {
+            return false;
         };
         let next = self
             .page_focus
@@ -283,10 +302,11 @@ impl Interaction {
             return [None, None];
         };
         let editable = |target: &&Target| {
-            target.node_in(scene).is_some_and(|node| {
-                !node.text_read_only()
-                    && (is_text_input(node.kind) || combo_editable(node) || spin_editable(node))
-            })
+            tab_stop_enabled(scene, target)
+                && target.node_in(scene).is_some_and(|node| {
+                    !node.text_read_only()
+                        && (is_text_input(node.kind) || combo_editable(node) || spin_editable(node))
+                })
         };
         [
             targets[..index].iter().rev().find(editable).cloned(),

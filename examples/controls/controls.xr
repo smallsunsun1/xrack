@@ -2081,3 +2081,51 @@ export component DirectionalCalendarDemo inherits Window {
         }
     }
 }
+
+// Keyboard users can skip the redundant clear button and still reach Save.
+export component KeyboardFormDemo inherits Window {
+    title: "XRack · Keyboard and IME";
+    width: 480px; height: 288px;
+    color-scheme: system;
+    in-out property <string> name: "";
+    in-out property <bool> include-clear: false;
+    out property <string> saved: "";
+    out property <bool> composing <- editor.input-method-composing;
+    out property <bool> keyboard-focus <- editor.visual-focus;
+    out property <bool> high-contrast <- System.increased-contrast();
+    out property <bool> reduced-motion <- System.reduce-motion();
+
+    Text { x: 24px; y: 20px; text: "Display name"; font-size: 20px; }
+    editor := LineEdit {
+        x: 24px; y: 60px; width: 324px; height: 44px;
+        accessible-name: "Display name";
+        text <-> root.name;
+        placeholder-text: "Enter a name";
+    }
+    clear := Button {
+        x: 360px; y: 60px; width: 96px; height: 44px;
+        text: "Clear";
+        focus-on-tab-navigation <- root.include-clear;
+        clicked => { root.name = ""; editor.focus(); }
+    }
+    status := Text {
+        x: 24px; y: 116px; width: 430px; height: 28px;
+        text <- root.composing ? "Composing…" : (root.keyboard-focus ? "Tab to move on" : "Saved name: " + root.saved);
+    }
+    save := Button {
+        x: 24px; y: 150px; width: 132px; height: 40px;
+        enabled <- !root.composing;
+        text: "Save";
+        clicked => { root.saved = root.name; }
+    }
+    CheckBox {
+        x: 172px; y: 150px; width: 284px; height: 40px;
+        text: "Include Clear in tab order";
+        checked <-> root.include-clear;
+    }
+    preferences := Text {
+        x: 24px; y: 221px; width: 432px; height: 36px;
+        text <- (root.high-contrast ? "High contrast" : "Normal contrast")
+            + (root.reduced-motion ? " · Reduced motion" : " · Motion enabled");
+    }
+}

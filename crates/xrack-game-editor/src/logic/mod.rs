@@ -7,6 +7,8 @@ pub(crate) mod files;
 pub mod functions;
 pub mod host;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod kit;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod marks;
 pub mod ports;
 #[cfg(not(target_arch = "wasm32"))]

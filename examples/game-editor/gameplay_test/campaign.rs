@@ -55,7 +55,7 @@ fn setup(dir: &Path, broken: bool) -> io::Result<()> {
     fs::write(dir.join("play.json"),br#"{
         "version":1,"hud":"ui/hud.xr","fade_ms":32,
         "players":[{"id":"p1","actors":{"board":1,"arena":2,"platform":1},"carry":["Inventory"],"keyboard":true,"touch":true,"gamepad":true}],
-        "globals":{"gold":35,"quest":0},"shop":[{"item":42,"price":10,"currency":"gold","power":4,"slot":1}]
+        "globals":{"gold":35,"quest":0},"shop":[{"key":"blade","item":42,"price":10,"currency":"gold","power":4,"slot":1}]
     }"#)
 }
 fn state(s: &Session) -> io::Result<(String, i64, u32, u32)> {
@@ -225,6 +225,20 @@ fn project_hud_emits_identical_commands_in_aot_and_interpreter()
     live.set_locale_context(locale.clone());
     native.set_level("scene".into());
     native.set_gold(35);
+    native.set_offer_keys(vec!["other".into(), "blade".into()]);
+    native.set_offer_ids(vec![42, 73]);
+    native.set_offer_prices(vec![11, 35]);
+    native.set_offer_currencies(vec!["silver".into(), "gold".into()]);
+    live.set(
+        "offer-keys",
+        Value::StringList(vec!["other".into(), "blade".into()]),
+    )?;
+    live.set("offer-ids", Value::IntList(vec![42, 73]))?;
+    live.set("offer-prices", Value::IntList(vec![11, 35]))?;
+    live.set(
+        "offer-currencies",
+        Value::StringList(vec!["silver".into(), "gold".into()]),
+    )?;
     live.set("level", Value::String("scene".into()))?;
     live.set("gold", Value::Int(35))?;
     let log = Rc::new(RefCell::new(Vec::new()));
@@ -261,7 +275,7 @@ fn project_hud_emits_identical_commands_in_aot_and_interpreter()
         x.click(name);
         y.click(name);
     }
-    assert_eq!(*log.borrow(), ["board:true", "42"]);
+    assert_eq!(*log.borrow(), ["board:true", "73"]);
     assert_eq!(*log.borrow(), *other.borrow());
     Ok(())
 }
@@ -641,7 +655,21 @@ fn reuse_asset_pack_with_a_namespace_and_preserve_the_project_on_conflict() -> i
     assert!(db.source("prism.gltf").is_none());
     assert_eq!(studio::check_project(&dest, 2)?, 2);
     assert!(studio::import_asset_pack(&dest, &export, Some("shared"), true).is_err());
-    assert_eq!(fs::read(path)?, bytes);
+    assert_eq!(fs::read(&path)?, bytes);
+    assert!(studio::reimport_asset_pack(&dest, &export, Some("missing"), true).is_err());
+    let preview = studio::reimport_asset_pack(&dest, &export, Some("shared"), false)?;
+    assert!(!preview.published);
+    assert_eq!(fs::read(&path)?, bytes);
+    let old = db.source("shared.beacon.obj").unwrap().file.clone();
+    let update = studio::reimport_asset_pack(&dest, &export, Some("shared"), true)?;
+    assert!(update.published);
+    let live = xrack_assets::AssetDatabase::from_manifest(&fs::read(&path)?)?;
+    assert_ne!(live.source("shared.beacon.obj").unwrap().file, old);
+    assert_eq!(
+        live.source("beacon.obj").unwrap().file,
+        db.source("beacon.obj").unwrap().file
+    );
+    assert_eq!(studio::check_project(&dest, 2)?, 2);
     Ok(())
 }
 
@@ -990,5 +1018,28 @@ fn input_fingerprints_report_ambiguity_without_guessing_or_mutating() -> io::Res
             .iter()
             .all(|i| i.existing)
     );
+    Ok(())
+}
+
+#[test]
+fn pack_upgrade_rejects_a_changed_animation_binding_before_install() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().join("import");
+    let dest = tmp.path().join("dest");
+    let bundle = tmp.path().join("candidate");
+    projects::create(&root, "arena")?;
+    projects::create(&dest, "arena")?;
+    let db = xrack_assets::AssetDatabase::from_manifest(&fs::read(root.join("assets.json"))?)?;
+    let file = root.join(&db.source("prism.gltf").unwrap().file);
+    let mut source: serde_json::Value = serde_json::from_slice(&fs::read(&file)?)?;
+    source["animations"][0]["name"] = "RenamedByArtist".into();
+    fs::write(file, serde_json::to_vec(&source)?)?;
+    studio::export_asset_pack(&root, &["prism.gltf".into()], &bundle)?;
+    let original = fs::read(dest.join("assets.json"))?;
+    for apply in [false, true] {
+        let err = studio::reimport_asset_pack(&dest, &bundle, None, apply).unwrap_err();
+        assert!(err.to_string().contains("clip"), "{err}");
+        assert_eq!(fs::read(dest.join("assets.json"))?, original);
+    }
     Ok(())
 }

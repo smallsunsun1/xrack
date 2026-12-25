@@ -79,6 +79,8 @@ To record the first isolated trial, run the following command, give orders, then
 
 ### Record a local input trial
 
+For a checked purchase against the actual installed directory, see [the Field Kit preflight command](game-kits.md#check-a-fresh-installation).
+
 Use the same JSON batch structure for a saved Studio scene that has a
 local actor with `InputActions`. Pass `--trial-scene` to select a level
 by name without changing the startup level. Omit it for the entry scene.
@@ -101,6 +103,9 @@ a specific placement. Local trials can also use the following events.
 
 | Event | Example | Behavior |
 | --- | --- | --- |
+| Buy | `{"type":"buy","key":"blade"}` | Resolve a named offer in the local campaign. |
+| Equip | `{"type":"equip","key":"blade","enabled":true}` | Apply a validated inventory change. |
+| Assertion | `{"type":"assert_fact","key":"gold","value":25}` | Require an existing fact with this value at this point in the event sequence. |
 | Named input | `{"type":"action","actor":1,"name":"interact","down":true}` | Press or release an action independently of its keyboard binding. |
 | Virtual stick | `{"type":"stick","actor":2,"x":0.5,"z":-0.8}` | Use components in −1 to 1. Send two zeros to release. |
 | Destination | `{"type":"move","actor":2,"x":7,"z":3}` | Give a placement a target in world units. |

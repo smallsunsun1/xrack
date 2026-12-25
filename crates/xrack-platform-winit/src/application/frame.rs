@@ -332,7 +332,27 @@ impl<C: Component> Application<C> {
         reduced || text_changed
     }
 
-    #[cfg(any(target_os = "ios", target_os = "android", test))]
+    #[cfg(target_os = "macos")]
+    pub(super) fn sync_mac_display_options(&mut self) {
+        let Some(state) = self.state.as_mut() else {
+            return;
+        };
+        let options = macos_appearance::display_options();
+        let scheme = color_scheme(state.window.theme());
+        if state
+            .renderer
+            .set_system_differentiate_without_color(options.differentiate)
+        {
+            state.window.request_redraw();
+        }
+        let motion_changed = self.set_reduce_motion(options.reduce_motion);
+        self.update_system_appearance(scheme, Some(options.contrast));
+        if motion_changed && self.frame.layout().is_some() {
+            self.relayout();
+        }
+    }
+
+    #[cfg(any(target_os = "ios", target_os = "android", target_os = "macos", test))]
     pub(crate) fn set_reduce_motion(&mut self, reduced: bool) -> bool {
         if self.reduce_motion == reduced {
             return false;

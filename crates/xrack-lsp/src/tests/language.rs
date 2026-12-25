@@ -947,3 +947,32 @@ fn actor_properties_and_separated_root_signals_resolve_in_the_editor_buffer() {
         "{result}"
     );
 }
+
+#[test]
+fn actor_kit_completes_and_resolves_imported_wave_functions() {
+    let root = workspace_fixture("actor-kit-completion");
+    std::fs::write(root.join("WaveGrid.xr"),
+        "export global WaveGrid { public pure function place(index:int)->int { 120 + index * 30 } }"
+    ).unwrap();
+    let paths = completion::Workspace::new(&fixture_uri("wave.xr"), std::iter::empty()).unwrap();
+    let uri = paths.uri(&root.join("wave.xr")).unwrap();
+    let source = r#"import { WaveGrid } from "WaveGrid.xr";
+export component ActorLogic inherits Object {
+    callback spawn-tree(x:int,y:int);
+    public function tick(frame:int,hp:int) {
+        for i in 20 {root.spawn-tree(WaveGrid.|, 300);}
+    }
+}"#;
+    let ws = completion::Workspace::new(&uri, std::iter::empty()).unwrap();
+    let (left, right) = source.split_once('|').unwrap();
+    let (line, column) = analysis::Source::new(source).coordinates(left.len());
+    let items = completion::complete(&format!("{left}{right}"), line, column, Some(&ws));
+    assert!(
+        items.iter().any(|item| item["label"] == "place"),
+        "{items:?}"
+    );
+    let full = source.replace("WaveGrid.|", "WaveGrid.pl|ace(i)");
+    let result = request_at("textDocument/definition", &uri, &full, Some(&ws));
+    assert_eq!(result["uri"], paths.uri(&root.join("WaveGrid.xr")).unwrap());
+    std::fs::remove_dir_all(root).unwrap();
+}

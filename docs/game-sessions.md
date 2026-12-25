@@ -68,7 +68,8 @@ All recognized properties and signals are optional. The [interface contract](../
 | `loading`, `paused`, `can-back`, `has-skill` | bool | Travel, clock and available actions |
 | `gold`, `health`, `max-health`, `mana`, `tick`, `players` | int | Live simulation values |
 | `item-ids`, `item-counts`, `equipped` | [int] | Parallel inventory columns, equipped is 0 or 1 |
-| `offer-ids`, `offer-prices`, `offer-currencies` | [int], [int], [string] | Read-only shop catalog in project order |
+| `offer-keys`, `offer-ids`, `offer-prices`, `offer-currencies` | [string], [int], [int], [string] | Read-only shop catalog in project order. An unnamed item has an empty key. |
+| `locomotion`, `grounded`, `move-speed`, `vertical-speed` | string, bool, float, float | Resolved [character motion](game-kits.md#read-the-same-motion-from-different-controllers) |
 | `quest-stage`, `quest-count`, `quest-progress`, `quest-target` | int | Zero-based stage, stage count, current credit and goal |
 | `quest-complete` | bool | All stages of a nonempty quest have completed |
 | `fact-keys`, `setting-keys` | [string] | Keys for story facts and user settings |

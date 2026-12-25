@@ -1,0 +1,9 @@
+{
+  "name": "waves",
+  "revision": 1,
+  "actors": ["wave"],
+  "globals": {"gold": 35},
+  "shop": [
+    {"key": "blade", "item": 42, "currency": "gold", "price": 10, "power": 4, "slot": 1}
+  ]
+}

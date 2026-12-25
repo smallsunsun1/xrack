@@ -15,6 +15,7 @@ pub mod combat;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod content;
 pub mod effects;
+pub mod locomotion;
 pub mod physics;
 pub mod presentation;
 pub mod transform;

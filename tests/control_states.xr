@@ -162,6 +162,11 @@ export component EditingStates inherits Window {
     in-out property <bool> blocked: false;
     in-out property <bool> locked: false;
     out property <int> edits: 0;
+    in-out property <bool> include-middle: false;
+    out property <bool> first-visual <- field0.visual-focus;
+    out property <bool> first-focused <- field0.has-focus;
+    out property <bool> composing <- field0.input-method-composing || field1.input-method-composing
+        || field2.input-method-composing || field3.input-method-composing || field4.input-method-composing;
     field0 := TextInput {
         y <- 0px; width <- 280px; height <- 60px;
         text <-> root.draft;
@@ -170,6 +175,7 @@ export component EditingStates inherits Window {
         edited => { root.edits += 1; }
     }
     field1 := LineEdit {
+        focus-on-tab-navigation <- root.include-middle;
         y <- 70px; width <- 280px; height <- 60px;
         text <-> root.draft;
         read-only <- root.locked;

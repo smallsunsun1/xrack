@@ -9,6 +9,13 @@ use std::path::PathBuf;
 
 #[derive(clap::Subcommand)]
 enum Task {
+    /// Resolve portable XRack modules, validate the item catalog and assemble a reusable kit.
+    BuildKit {
+        #[arg(long)]
+        source: PathBuf,
+        #[arg(long)]
+        output: PathBuf,
+    },
     /// Develop and package a standalone Cargo game. Inspect never executes the project.
     Cargo {
         #[command(subcommand)]
@@ -84,6 +91,9 @@ enum Task {
         pack: PathBuf,
         #[arg(long)]
         namespace: Option<String>,
+        /// Update existing keys after checking the model and animation bindings.
+        #[arg(long)]
+        replace: bool,
         #[arg(long)]
         apply: bool,
     },
@@ -272,6 +282,11 @@ enum Task {
         /// Replay these JSON input batches twice during the isolated trial.
         #[arg(long, requires = "verify_trial")]
         trial_input: Option<PathBuf>,
+        /// Replay local player actions and assertions against the staged installation.
+        #[arg(long, requires = "play_scene", conflicts_with = "verify_trial")]
+        play_input: Option<PathBuf>,
+        #[arg(long, requires = "play_input")]
+        play_scene: Option<String>,
         /// Explicitly trusted executable, required only for game.json.
         #[arg(long)]
         game_host: Option<PathBuf>,
@@ -658,6 +673,17 @@ fn dispatch_task(
             );
             return Ok(());
         }
+        Some(Task::BuildKit { source, output }) => {
+            let kit = studio::logic::kit::Kit::load(source).map_err(|e| e.to_string())?;
+            kit.publish(output).map_err(|e| e.to_string())?;
+            println!(
+                "Built {} revision {} ({} actors)",
+                kit.name(),
+                kit.revision(),
+                kit.actors().len()
+            );
+            return Ok(());
+        }
         Some(Task::PackAssets {
             project,
             keys,
@@ -675,10 +701,16 @@ fn dispatch_task(
             project,
             pack,
             namespace,
+            replace,
             apply,
         }) => {
-            let result = studio::import_asset_pack(project, pack, namespace.as_deref(), *apply)
-                .map_err(|e| e.to_string())?;
+            let install = if *replace {
+                studio::reimport_asset_pack
+            } else {
+                studio::import_asset_pack
+            };
+            let result =
+                install(project, pack, namespace.as_deref(), *apply).map_err(|e| e.to_string())?;
             println!(
                 "{}",
                 serde_json::to_string_pretty(&result).map_err(|e| e.to_string())?
@@ -985,6 +1017,8 @@ fn run_project_tools(
         render,
         verify_trial,
         trial_input,
+        play_input,
+        play_scene,
         game_host,
         export,
         previous,
@@ -1043,6 +1077,7 @@ fn run_project_tools(
             },
             preset,
             studio::ReleaseTools {
+                play_input: play_scene.as_deref().zip(play_input.as_deref()),
                 web_sdk: web_sdk.as_deref(),
                 extensions: &extensions,
             },

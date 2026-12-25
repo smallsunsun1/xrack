@@ -40,6 +40,8 @@ mod local_notification;
 #[cfg(any(target_os = "android", target_os = "ios", test))]
 mod location;
 #[cfg(target_os = "macos")]
+mod macos_appearance;
+#[cfg(target_os = "macos")]
 mod macos_gamepad;
 #[cfg(any(target_os = "android", target_os = "ios", test))]
 mod share_inbox;
@@ -468,6 +470,8 @@ struct WindowState {
     ios_pointer: Option<ios::pointer::PointerInput>,
     #[cfg(target_os = "ios")]
     _ios_accessibility_observer: Option<ios::AccessibilityObserver>,
+    #[cfg(target_os = "macos")]
+    _mac_display_observer: Option<macos_appearance::Observer>,
     #[cfg(target_os = "ios")]
     _ios_scene_binding: Option<ios::scene::SceneBinding>,
     #[cfg(target_os = "ios")]
@@ -842,6 +846,8 @@ impl WindowState {
             ios_pointer: None,
             #[cfg(target_os = "ios")]
             _ios_accessibility_observer: None,
+            #[cfg(target_os = "macos")]
+            _mac_display_observer: None,
             #[cfg(target_os = "ios")]
             _ios_scene_binding: None,
             #[cfg(target_os = "ios")]
@@ -1007,6 +1013,8 @@ impl WindowState {
 pub(crate) enum UserEvent {
     #[cfg(target_os = "macos")]
     FrameRetired,
+    #[cfg(target_os = "macos")]
+    MacDisplayOptionsChanged,
     #[cfg(target_os = "macos")]
     DrawableReady(std::sync::Arc<metal_presentation::DrawableSignal>),
     PollTasks,

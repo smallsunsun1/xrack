@@ -642,3 +642,19 @@ fn exception_list_rejects_placeholder_duplicate_and_out_of_range_edits() {
     filter.exceptions[0] = Default::default();
     assert!(!filter.valid());
 }
+
+#[test]
+fn simultaneous_sweeps_detect_fast_crossings_and_preserve_relative_motion() {
+    let a = Projection::circle([0., 0.], 1.).unwrap();
+    let b = Projection::circle([10., 0.], 1.).unwrap();
+    let motion = [6., 0.];
+    assert!(a.cast(motion, b).is_none());
+    let hit = a.cast_moving(motion, b, [-6., 0.]).unwrap();
+    assert!((hit.fraction - 2. / 3.).abs() < 1e-8);
+    assert!(a.cast_moving(motion, b, motion).is_none());
+    assert!(a.cast_moving(motion, b, [f64::INFINITY, 0.]).is_none());
+    let target = Projection::capsule([10., -1.], [10., 1.], 0.5).unwrap();
+    let plate = Projection::rectangle([0., 0.], [1., 2.]).unwrap();
+    let touch = plate.cast_moving([5., 0.], target, [-5., 0.]).unwrap();
+    assert!((touch.fraction - 0.85).abs() < 1e-7);
+}

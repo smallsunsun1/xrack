@@ -1,0 +1,21 @@
+import { WaveGrid } from "WaveGrid.xr";
+import { TreeRef } from "TreeRef.xr";
+
+export component ActorLogic inherits Object {
+    callback spawn-tree(x: int, y: int);
+    callback tree-at(index: int) -> int;
+    callback tree-count() -> int;
+    callback recycle-instance(id: int);
+
+    public function tick(frame: int, hp: int) {
+        if frame == 1 {
+            for i in 20 {
+                root.spawn-tree(WaveGrid.place(i), 300);
+            }
+        }
+        if frame == 3 && root.tree-count() > 1 {
+            let second = TreeRef { id: root.tree-at(1) };
+            root.recycle-instance(second.id);
+        }
+    }
+}

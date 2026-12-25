@@ -292,9 +292,6 @@ builtin_item!(
     [Focusable, TextEditing],
     properties {
         "auto-correct": Bool => Binding,
-        "can-cut": Bool => ReadOnly,
-        "can-redo": Bool => ReadOnly,
-        "can-undo": Bool => ReadOnly,
         "context-menu-enabled": Bool => Binding,
         "keyboard-capitalization": KeyboardCapitalization => Binding,
         "keyboard-navigation": Bool => Binding,

@@ -507,13 +507,7 @@ fn modal_backdrop_respects_dismissal_without_clicking_through() {
 #[test]
 fn editors_recheck_writability_and_require_focus_again_after_disable() {
     for id in ["field0", "field1", "field2", "field3", "field4"] {
-        let mut p = ParityHarness::new(
-            EditingStates::new(),
-            include_str!("control_states.xr"),
-            "control_states.xr",
-            "EditingStates",
-            Size::new(320., 360.),
-        );
+        let mut p = editors();
         p.click(id);
         p.aot.fill_focused("初稿");
         p.interpreter.fill_focused("初稿");
@@ -840,5 +834,99 @@ fn tri_state_cycle_keeps_keyboard_and_pointer_edits_in_order() {
             CheckStateDemo::get_cycle_edits,
             index as i64 + 1,
         );
+    }
+}
+
+fn editors() -> ParityHarness<EditingStates> {
+    ParityHarness::new(
+        EditingStates::new(),
+        include_str!("control_states.xr"),
+        "control_states.xr",
+        "EditingStates",
+        Size::new(320., 360.),
+    )
+}
+
+#[test]
+fn tab_policy_preserves_pointer_access_and_updates_visual_focus_without_blur() {
+    let mut p = editors();
+    let tab = |p: &mut ParityHarness<EditingStates>, reverse, expected| {
+        p.aot.tab_with_direction(reverse);
+        p.interpreter.tab_with_direction(reverse);
+        assert_eq!(p.aot.focused(), Some(expected));
+        assert_eq!(p.interpreter.focused(), Some(expected));
+        p.assert_property(
+            "first-visual",
+            EditingStates::get_first_visual,
+            expected == "field0",
+        );
+    };
+    tab(&mut p, false, "field0");
+    p.click("field0");
+    p.assert_property("first-focused", EditingStates::get_first_focused, true);
+    p.assert_property("first-visual", EditingStates::get_first_visual, false);
+    tab(&mut p, false, "field2");
+    tab(&mut p, true, "field0");
+    p.click("field1");
+    tab(&mut p, false, "field2");
+    p.set("include-middle", true, |ui| ui.set_include_middle(true));
+    tab(&mut p, true, "field1");
+    p.set("include-middle", false, |ui| ui.set_include_middle(false));
+    assert_eq!(p.aot.focused(), Some("field1"));
+    tab(&mut p, true, "field0");
+    tab(&mut p, true, "field4");
+    tab(&mut p, false, "field0");
+}
+
+#[test]
+fn ime_exposes_only_live_composition_and_commits_one_edit() {
+    for id in ["field0", "field1", "field2", "field3", "field4"] {
+        let mut p = editors();
+        p.click(id);
+        p.aot.fill_focused("");
+        p.interpreter.fill_focused("");
+        assert!(
+            p.aot.begin_composition(7) && p.interpreter.begin_composition(7),
+            "{id}"
+        );
+        p.assert_property("composing", EditingStates::get_composing, true);
+        for text in ["ni", "nihao", "你好"] {
+            assert!(p.aot.update_composition(7, text) && p.interpreter.update_composition(7, text));
+            p.assert_property("draft", EditingStates::get_draft, String::new());
+            p.assert_event_count("edits", EditingStates::get_edits, 1);
+        }
+        assert!(!p.aot.finish_composition(6, "old") && !p.interpreter.finish_composition(6, "old"));
+        p.assert_property("composing", EditingStates::get_composing, true);
+        assert!(p.aot.finish_composition(7, "你好") && p.interpreter.finish_composition(7, "你好"));
+        p.assert_property("composing", EditingStates::get_composing, false);
+        p.assert_property("draft", EditingStates::get_draft, "你好".into());
+        p.assert_event_count("edits", EditingStates::get_edits, 2);
+    }
+}
+
+#[test]
+fn stale_ime_commit_cannot_follow_focus_or_survive_read_only() {
+    for change in ["focus", "locked", "blocked", "escape"] {
+        let mut p = editors();
+        p.click("field0");
+        assert!(p.aot.begin_composition(9) && p.interpreter.begin_composition(9));
+        assert!(p.aot.update_composition(9, "pin") && p.interpreter.update_composition(9, "pin"));
+        p.assert_property("composing", EditingStates::get_composing, true);
+        match change {
+            "focus" => p.click("field2"),
+            "locked" => p.set("locked", true, |ui| ui.set_locked(true)),
+            "blocked" => p.set("blocked", true, |ui| ui.set_blocked(true)),
+            _ => {
+                p.aot.escape();
+                p.interpreter.escape();
+            }
+        }
+        p.assert_property("composing", EditingStates::get_composing, false);
+        assert!(
+            !p.aot.finish_composition(9, "拼") && !p.interpreter.finish_composition(9, "拼"),
+            "{change}"
+        );
+        p.assert_property("draft", EditingStates::get_draft, "Base".into());
+        p.assert_event_count("edits", EditingStates::get_edits, 0);
     }
 }

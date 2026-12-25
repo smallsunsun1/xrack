@@ -133,7 +133,55 @@ pub struct Cluster<K> {
 pub struct HierarchicalLod {
     distant: BTreeSet<Entity>,
 }
+/// Perspective projection of a cluster's world-space bounding radius.
+/// Enter the proxy at a small screen size and keep it until the larger threshold.
+#[derive(Clone, Copy, Debug)]
+pub struct PixelLod {
+    pub viewport_height: u32,
+    pub vertical_fov_radians: f64,
+    pub enter_pixels: f64,
+    pub leave_pixels: f64,
+}
+impl PixelLod {
+    fn threshold(self, radius: f64, active: bool) -> Option<f64> {
+        if self.viewport_height == 0
+            || !(0.0..std::f64::consts::PI).contains(&self.vertical_fov_radians)
+            || self.vertical_fov_radians == 0.
+            || !(self.enter_pixels > 0.
+                && self.leave_pixels > self.enter_pixels
+                && self.leave_pixels.is_finite())
+            || !radius.is_finite()
+            || radius <= 0.
+        {
+            return None;
+        }
+        let pixels = if active {
+            self.leave_pixels
+        } else {
+            self.enter_pixels
+        };
+        let scale = f64::from(self.viewport_height) / (self.vertical_fov_radians * 0.5).tan();
+        // Angular diameter of the bounding sphere for a centred perspective view.
+        Some(radius * (scale / pixels).hypot(1.))
+    }
+}
 impl HierarchicalLod {
+    /// Size-based LOD for perspective hosts. Never expose hidden entities
+    /// by substituting a whole proxy for a partially visible group.
+    pub fn project_pixels<K: Copy + Send + Sync + 'static>(
+        &mut self,
+        frame: &SceneFrame<K>,
+        eye: Position,
+        groups: &[Cluster<K>],
+        view: PixelLod,
+        mut radius: impl FnMut(Entity) -> Option<f64>,
+        ready: impl FnMut(K) -> bool,
+    ) -> SceneFrame<K> {
+        self.select(frame, eye, groups, ready, true, |group, active| {
+            view.threshold(radius(group.proxy)?, active)
+        })
+    }
+
     /// Use disjoint clusters. A pending proxy falls back to the original
     /// members, including the frame in which a material is invalidated.
     pub fn project<K: Copy + Send + Sync + 'static>(
@@ -141,7 +189,24 @@ impl HierarchicalLod {
         frame: &SceneFrame<K>,
         eye: Position,
         groups: &[Cluster<K>],
+        ready: impl FnMut(K) -> bool,
+    ) -> SceneFrame<K> {
+        self.select(frame, eye, groups, ready, false, |group, active| {
+            (group.near >= 0. && group.far > group.near).then_some(if active {
+                group.near
+            } else {
+                group.far
+            })
+        })
+    }
+    fn select<K: Copy + Send + Sync + 'static>(
+        &mut self,
+        frame: &SceneFrame<K>,
+        eye: Position,
+        groups: &[Cluster<K>],
         mut ready: impl FnMut(K) -> bool,
+        require_all: bool,
+        mut threshold: impl FnMut(&Cluster<K>, bool) -> Option<f64>,
     ) -> SceneFrame<K> {
         let present = frame
             .rows()
@@ -152,8 +217,7 @@ impl HierarchicalLod {
         let mut emit = Vec::new();
         let mut next = BTreeSet::new();
         for group in groups {
-            if group.near < 0.
-                || group.far <= group.near
+            if (require_all && group.members.iter().any(|m| !present.contains(m)))
                 || present.contains(&group.proxy)
                 || next.contains(&group.proxy)
                 || !group.members.iter().any(|e| present.contains(e))
@@ -163,11 +227,10 @@ impl HierarchicalLod {
             }
             let p = group.instance.transform.origin();
             let d = distance([p.x, p.y, p.z], eye);
-            if d >= if self.distant.contains(&group.proxy) {
-                group.near
-            } else {
-                group.far
-            } && ready(group.instance.prefab)
+            if d.is_finite()
+                && threshold(group, self.distant.contains(&group.proxy))
+                    .is_some_and(|limit| d >= limit)
+                && ready(group.instance.prefab)
             {
                 hide.extend(group.members.iter().copied());
                 next.insert(group.proxy);
@@ -501,6 +564,50 @@ mod tests {
             far: 10.,
         }];
         let mut lod = HierarchicalLod::default();
+        let view = PixelLod {
+            viewport_height: 1000,
+            vertical_fov_radians: std::f64::consts::FRAC_PI_2,
+            enter_pixels: 100.,
+            leave_pixels: 130.,
+        };
+        let mut sample = |distance: f64, camera: PixelLod, ready: bool| {
+            lod.project_pixels(
+                &frame,
+                [distance, 0., 0.],
+                &group,
+                camera,
+                |_| Some(1.),
+                |_| ready,
+            )
+            .rows()
+            .len()
+        };
+        assert_eq!(sample(11., view, true), 1);
+        assert_eq!(sample(9., view, true), 1);
+        assert_eq!(
+            sample(
+                9.,
+                PixelLod {
+                    viewport_height: 2000,
+                    ..view
+                },
+                true
+            ),
+            2
+        );
+        assert_eq!(sample(9., view, true), 2);
+        assert_eq!(sample(15., view, false), 2);
+        assert_eq!(
+            sample(
+                15.,
+                PixelLod {
+                    enter_pixels: f64::NAN,
+                    ..view
+                },
+                true
+            ),
+            2
+        );
         assert_eq!(
             lod.project(&frame, [20.; 3], &group, |_| false)
                 .rows()

@@ -53,6 +53,7 @@ impl HudFrame<'_> {
         let frame = self;
         let world = &s.runtime.app.world;
         let hero = s.local_actor().or_else(|| s.hero());
+        let motion = hero.and_then(|id| xrack_game::locomotion::Motion::sample(world, id));
         let stats = hero.and_then(|id| world.get::<Vitals>(id));
         let bag = hero.and_then(|id| world.get::<Inventory>(id));
         let quest = hero.and_then(|id| world.get::<xrack_game::objectives::QuestLog>(id));
@@ -84,11 +85,21 @@ impl HudFrame<'_> {
                         !q.stages.is_empty() && q.stage as usize == q.stages.len()
                     }))
                 }
+                "offer-keys" => Value::StringList(
+                    offers
+                        .iter()
+                        .map(|p| p.key.clone().unwrap_or_default())
+                        .collect(),
+                ),
                 "offer-ids" => Value::IntList(offers.iter().map(|p| p.item.into()).collect()),
                 "offer-prices" => Value::IntList(offers.iter().map(|p| p.price).collect()),
                 "offer-currencies" => {
                     Value::StringList(offers.iter().map(|p| p.currency.clone()).collect())
                 }
+                "locomotion" => Value::String(motion.map_or("none", |m| m.phase().name()).into()),
+                "grounded" => Value::Bool(motion.is_some_and(|m| m.grounded)),
+                "move-speed" => Value::Float(motion.map_or(0., |m| m.speed)),
+                "vertical-speed" => Value::Float(motion.map_or(0., |m| m.vertical)),
                 "health" => Value::Int(stats.map_or(0, |v| v.health.into())),
                 "mana" => Value::Int(stats.map_or(0, |v| v.mana.into())),
                 "max-health" => Value::Int(

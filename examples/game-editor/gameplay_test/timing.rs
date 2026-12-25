@@ -404,3 +404,108 @@ fn frame_tools_deliver_the_same_commands_and_preview_clock_in_both_backends()
     assert!(at.get() >= 5);
     Ok(())
 }
+
+#[test]
+fn wave_commands_and_scoped_recycle_match_aot_and_live() -> Result<(), Box<dyn std::error::Error>> {
+    let inputs = [
+        ("wave.xr", include_str!("../samples/wave.xr")),
+        ("TreeRef.xr", include_str!("../samples/TreeRef.xr")),
+        ("WaveGrid.xr", include_str!("../samples/WaveGrid.xr")),
+        ("kit.json", include_str!("../samples/kit.json")),
+    ];
+    let dir = tempfile::tempdir()?;
+    for (path, body) in inputs {
+        std::fs::write(dir.path().join(path), body)?;
+    }
+    let kit = studio::logic::kit::Kit::load(dir.path())?;
+    let dest = dir.path().join("published");
+    kit.publish(&dest)?;
+    assert!(kit.publish(&dest).is_err());
+    let installed = studio::logic::kit::Kit::load(&dest)?;
+    let mut settings = xrack_game::campaign::GameSettings::default();
+    let levels = xrack_game::scenes::SceneCatalog::default();
+    installed.install_resources(&mut settings, &levels)?;
+    assert_eq!(settings.offer("blade")?.item, 42);
+    let previous = settings.clone();
+    assert!(installed.install_resources(&mut settings, &levels).is_err());
+    assert_eq!(settings, previous);
+    let text = installed.actors()["wave"].as_str();
+    let ast = xrack_compiler::parse_document(text, "wave.xr", Some(&[]))?;
+    let (module, _) = xrack_compiler::prepare_runtime_module(&ast, "wave.xr", Some(&[]))?;
+    let live = xrack_interpreter::Program::from_module(&module)?.create("ActorLogic")?;
+    let mut native = wave_ui::ActorLogic::new();
+    let a = Rc::new(RefCell::new(Vec::<Vec<Value>>::new()));
+    let b = Rc::new(RefCell::new(Vec::<Vec<Value>>::new()));
+    let out = a.clone();
+    native.on_spawn_tree(move |x, y| out.borrow_mut().push(vec![Value::Int(x), Value::Int(y)]));
+    native.on_tree_count(|| 20);
+    native.on_tree_at(|i| 100 + i);
+    let out = a.clone();
+    native.on_recycle_instance(move |id| out.borrow_mut().push(vec![Value::Int(id)]));
+    for name in ["spawn-tree", "recycle-instance"] {
+        let out = b.clone();
+        live.on_mut(name, move |args| {
+            out.borrow_mut().push(args.to_vec());
+            Ok(None)
+        })?;
+    }
+    live.on_mut("tree-count", |_| Ok(Some(Value::Int(20))))?;
+    live.on_mut("tree-at", |args| {
+        assert_eq!(args, [Value::Int(1)]);
+        Ok(Some(Value::Int(101)))
+    })?;
+    for frame in 1..=3 {
+        native.invoke_tick(frame, 100);
+        live.invoke("tick", &[Value::Int(frame), Value::Int(100)])?;
+    }
+    assert_eq!(*a.borrow(), *b.borrow());
+    assert_eq!(a.borrow().len(), 21);
+    assert_eq!(a.borrow()[20], [Value::Int(101)]);
+    let profile = studio::GameProfile::new()?;
+    let mut map = WorldMap::new([32, 32], [100; 2])?;
+    let enemy = map.place("enemy", [100, 100])?;
+    let spawn = map.place("spawn", [30, 30])?;
+    let location = xrack_ecs::EntityRef::new(spawn);
+    assert!(
+        installed
+            .attach("wave", location, &mut map, &profile)
+            .is_err()
+    );
+    assert!(
+        map.scene
+            .components(spawn)
+            .is_none_or(|m| !m.contains_key("XRack"))
+    );
+    map.set_components(
+        spawn,
+        [(
+            "TreeSpawner".to_owned(),
+            xrack_ecs::Inspection::collect(&studio::play::TreeSpawner::new(enemy)).stored,
+        )]
+        .into(),
+    )?;
+    installed.attach("wave", location, &mut map, &profile)?;
+    assert!(
+        installed
+            .attach("wave", location, &mut map, &profile)
+            .is_err()
+    );
+    let mut game = profile.start(&map, Default::default())?;
+    game.step()?;
+    let handles = game.spawned_trees(spawn);
+    assert_eq!(handles.len(), 20);
+    let mut restored = game.fork(&map)?;
+    for s in [&mut game, &mut restored] {
+        s.step()?;
+        s.step()?;
+        assert_eq!(s.spawned_trees(spawn).len(), 19);
+        assert!(s.resolve_tree(handles[1]).is_none());
+        assert!(s.recycle_tree(handles[1]).is_err());
+        assert!(s.resolve_tree(handles[0]).is_some());
+    }
+    assert_eq!(
+        game.checkpoint(&map)?.state_digest()?,
+        restored.checkpoint(&map)?.state_digest()?
+    );
+    Ok(())
+}

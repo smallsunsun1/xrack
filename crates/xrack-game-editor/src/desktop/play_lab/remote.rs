@@ -134,10 +134,11 @@ pub fn verify_replay_with_profile(
             .ok_or_else(|| invalid("Recorded scene is missing from the project"))?;
         editor.switch_level(index)?;
         let scene = editor.doc.current();
-        let mut session = editor
-            .inspector
-            .profile()
-            .start(scene, Default::default())?;
+        let mut session =
+            editor
+                .inspector
+                .profile()
+                .start_level(tape.scene(), scene, Default::default())?;
         let ticks = tape.ticks();
         session.replay_actions(
             &editor.levels.catalog.names()[index],

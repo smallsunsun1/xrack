@@ -15,6 +15,9 @@ use xrack_ecs::World;
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Purchase {
+    /// Stable project key used by gameplay packages and HUDs. Saves use the numeric ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
     pub item: u32,
     pub currency: String,
     pub price: i64,
@@ -37,17 +40,21 @@ impl Purchase {
             && self.limit > 0
             && c.globals.contains_key(&self.currency)
     }
-    pub fn purchase(&self, purse: &mut Facts, bag: &mut Inventory) -> io::Result<()> {
-        if self.price < 0 || purse.value(&self.currency) < self.price {
-            return Err(invalid("Insufficient funds"));
-        }
-        let item = Item {
+    /// Use the same item definition for inventory, shop and loot tables.
+    pub fn definition(&self) -> Item {
+        Item {
             id: self.item,
             slot: self.slot,
             limit: self.limit,
             power: self.power,
             armor: self.armor,
-        };
+        }
+    }
+    pub fn purchase(&self, purse: &mut Facts, bag: &mut Inventory) -> io::Result<()> {
+        if self.price < 0 || purse.value(&self.currency) < self.price {
+            return Err(invalid("Insufficient funds"));
+        }
+        let item = self.definition();
         let balance = purse.value(&self.currency) - self.price;
         bag.grant(item, 1)
             .map_err(|_| invalid("Item does not fit in this inventory"))?;

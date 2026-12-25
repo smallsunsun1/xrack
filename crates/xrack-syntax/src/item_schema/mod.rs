@@ -347,6 +347,12 @@ impl Declaration {
                     .into_iter()
                     .flatten(),
             )
+            .chain(
+                self.has(Capability::TextEditing)
+                    .then_some(groups::EDITOR_STATE)
+                    .into_iter()
+                    .flatten(),
+            )
     }
     pub fn property(&self, name: &str) -> Option<&'static PropertyDecl> {
         if self.groups.is_empty() && self.local.len() <= 8 && !self.has(Capability::Focusable) {

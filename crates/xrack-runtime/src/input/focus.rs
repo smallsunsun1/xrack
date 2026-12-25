@@ -352,11 +352,36 @@ impl ButtonAnimationDelivery {
 struct FocusSignals {
     identity: Cell<u64>,
     direct: Property<bool>,
+    visual: FocusFlag,
+    composing: FocusFlag,
     within: Property<bool>,
     game_actions: OnceCell<Box<GameActions>>,
     text: Option<Box<TextSelectionSignals>>,
     commands: Option<Box<TextCommandSignals>>,
     editing: RefCell<Option<EditorChange>>,
+}
+
+// Most focus handles only receive events. Allocate reactive dependencies
+// for optional state only when a binding actually reads it.
+#[derive(Default)]
+struct FocusFlag {
+    value: Cell<bool>,
+    changed: OnceCell<crate::ChangeSignal>,
+}
+
+impl FocusFlag {
+    fn read(&self) -> bool {
+        self.changed.get_or_init(Default::default).track();
+        self.value.get()
+    }
+
+    fn publish(&self, value: bool) {
+        if self.value.replace(value) != value
+            && let Some(signal) = self.changed.get()
+        {
+            signal.notify();
+        }
+    }
 }
 
 struct EditorChange {
@@ -852,13 +877,35 @@ impl FocusHandle {
         self.0.direct.get(|| false)
     }
 
+    pub fn visual_focus(&self) -> bool {
+        self.0.visual.read()
+    }
+
+    pub fn input_method_composing(&self) -> bool {
+        self.0.composing.read()
+    }
+
+    #[doc(hidden)]
+    pub fn publish_visual_focus(&self, visible: bool) {
+        self.0.visual.publish(visible);
+    }
+
+    #[doc(hidden)]
+    pub fn publish_composing(&self, composing: bool) {
+        self.0.composing.publish(composing);
+    }
+
     pub fn focus_within(&self) -> bool {
         self.0.within.get(|| false)
     }
 
     #[doc(hidden)]
     pub fn publish(&self, direct: bool, within: bool) {
+        if !direct {
+            self.0.composing.publish(false);
+        }
         if !within {
+            self.0.visual.publish(false);
             self.sync_game_actions(None);
         }
         self.0.direct.set_if_changed(direct);

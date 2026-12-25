@@ -15,6 +15,8 @@ impl<C: Component> Application<C> {
             #[cfg(target_os = "macos")]
             UserEvent::FrameRetired => return self.event_frame_retired(),
             #[cfg(target_os = "macos")]
+            UserEvent::MacDisplayOptionsChanged => return self.sync_mac_display_options(),
+            #[cfg(target_os = "macos")]
             UserEvent::DrawableReady(signal) => return self.event_drawable_ready(signal),
             UserEvent::PollTasks => self.tasks.poll_ready(),
             UserEvent::WebView(command) => return self.event_web_view(command),

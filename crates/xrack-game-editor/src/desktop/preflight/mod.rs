@@ -232,6 +232,7 @@ pub fn preflight_with_preset(
 /// Paths are chosen by the host. No release preset can run an executable.
 #[derive(Default)]
 pub struct ReleaseTools<'a> {
+    pub play_input: Option<(&'a str, &'a Path)>,
     pub web_sdk: Option<&'a Path>,
     pub extensions: &'a [super::ProcessPlugin],
 }
@@ -299,6 +300,7 @@ impl PreflightReport {
         tools: ReleaseTools<'_>,
     ) -> io::Result<()> {
         let ReleaseTools {
+            play_input,
             web_sdk,
             extensions,
         } = tools;
@@ -339,6 +341,9 @@ impl PreflightReport {
             ));
         }
         let connected = root.join("game.json").try_exists()?;
+        if connected && play_input.is_some() {
+            return Err(invalid("Use --verify-trial with a connected host"));
+        }
         self.project_type = if connected { "game" } else { "studio" };
         let directory = if let Some(out) = request.output {
             ensure_new(out)?;
@@ -589,6 +594,28 @@ impl PreflightReport {
                 None,
                 Editor::project_levels(&content, profile.clone(), false),
             )?;
+            if let Some((level, inputs)) = play_input {
+                let tape = directory.path().join("trial.xrreplay");
+                let (batches, events) = self.check(
+                    "installed_input",
+                    Some(level),
+                    super::replay::record_checked(
+                        &content,
+                        &tape,
+                        inputs,
+                        request.ticks,
+                        Some(level),
+                        &profile,
+                    ),
+                )?;
+                self.trial_batches = batches;
+                self.trial_events = events;
+                self.check(
+                    "installed_replay",
+                    Some(level),
+                    super::verify_replay_with_profile(&content, &tape, &profile),
+                )?;
+            }
             if editor.levels.catalog.names() != self.levels {
                 return Err(invalid("Installed scene list changed"));
             }

@@ -38,7 +38,7 @@ pub enum HudAction {
 
 use std::path::Path;
 use std::{collections::BTreeMap, io, time::Duration};
-pub use trees::TreeSpawner;
+pub use trees::{TreeHandle, TreeSpawner};
 use xrack_ecs::EntityRef;
 use xrack_ecs::Optional;
 use xrack_ecs::Resource;
@@ -2072,6 +2072,7 @@ impl Session {
         if restore.is_none() {
             scene_cues(&mut app.world, &scene, &layer, frame, true)?;
         }
+        trees::refresh_handles(&mut app.world);
         actors.update(&mut app.world, frame, reg, restore.is_none(), &layer)?;
         #[cfg(not(target_arch = "wasm32"))]
         if actors.monitor.hit.is_some() {
@@ -2314,6 +2315,39 @@ impl Session {
         Ok(())
     }
     pub fn retire(&mut self, id: u32) -> io::Result<u32> {
+        let owner = self
+            .entity(id)
+            .and_then(|e| self.runtime.app.world.get::<trees::Ownership>(e))
+            .map(|link| link.owner);
+        let prototype = self.retire_placement(id)?;
+        if let Some(owner) = owner.and_then(|id| self.entity(id))
+            && let Some(spawner) = self.runtime.app.world.get_mut::<TreeSpawner>(owner)
+        {
+            spawner.forget(id);
+        }
+        Ok(prototype)
+    }
+    fn retire_placement(&mut self, id: u32) -> io::Result<u32> {
+        // Avoid leaving orphaned ownership links in saves. Children can be retired first.
+        if self
+            .runtime
+            .app
+            .world
+            .query::<trees::Ownership>()
+            .next()
+            .is_some()
+        {
+            let keys = self.scene.subtree_ids(id)?;
+            if self
+                .runtime
+                .app
+                .world
+                .query::<trees::Ownership>()
+                .any(|(_, o)| keys.contains(&o.owner))
+            {
+                return Err(invalid("Recycle summoned trees before their owner"));
+            }
+        }
         if self.scene.scene.parent_id(id).is_some() {
             return Err(invalid("Recycle the root of the spawned hierarchy"));
         }

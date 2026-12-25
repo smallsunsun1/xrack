@@ -414,6 +414,17 @@ enum LocalEvent {
     Cast {
         actor: Option<u32>,
     },
+    Buy {
+        key: String,
+    },
+    Equip {
+        key: String,
+        enabled: bool,
+    },
+    AssertFact {
+        key: String,
+        value: i64,
+    },
     Choice {
         actor: u32,
         beat: u32,
@@ -464,6 +475,9 @@ impl LocalEvent {
                 *actor != Some(0) && (-1.0..=1.0).contains(x) && (-1.0..=1.0).contains(z)
             }
             Self::Move { actor, x, z } => *actor != 0 && x.is_finite() && z.is_finite(),
+            Self::Buy { key } | Self::Equip { key, .. } | Self::AssertFact { key, .. } => {
+                !key.is_empty() && key.len() <= 96
+            }
             Self::Cast { actor } => *actor != Some(0),
             Self::Choice { actor, .. } => *actor != 0,
         }
@@ -474,7 +488,37 @@ impl LocalEvent {
         map: &xrack_game::map::WorldMap,
     ) -> io::Result<()> {
         use crate::ipc::{HEIGHT, WIDTH};
+        let offer = |key: &str| -> io::Result<i64> {
+            let c = game
+                .campaign()
+                .ok_or_else(|| invalid("A campaign is required for a shop command"))?;
+            Ok(c.config.offer(key)?.item.into())
+        };
         let accepted = match self {
+            Self::Buy { key } => return game.hud_input(crate::play::HudAction::Buy(offer(&key)?)),
+            Self::Equip { key, enabled } => {
+                return game.hud_input(crate::play::HudAction::Equip(offer(&key)?, enabled));
+            }
+            Self::AssertFact { key, value } => {
+                let actual = game
+                    .runtime
+                    .app
+                    .world
+                    .resource::<xrack_game::activity::Facts>()
+                    .and_then(|facts| {
+                        facts
+                            .entries
+                            .iter()
+                            .find(|pair| pair.key == key)
+                            .map(|pair| pair.value)
+                    });
+                if actual != Some(value) {
+                    return Err(io::Error::other(format!(
+                        "Expected {key}={value}, observed {actual:?}"
+                    )));
+                }
+                return Ok(());
+            }
             Self::Key {
                 actor, key, down, ..
             } => match actor {
@@ -526,9 +570,23 @@ pub fn record_input_replay(
     scene: Option<&str>,
     profile: &crate::GameProfile,
 ) -> io::Result<()> {
+    record_checked(root, output, inputs, ticks, scene, profile).map(drop)
+}
+pub(super) fn record_checked(
+    root: &Path,
+    output: &Path,
+    inputs: &Path,
+    ticks: u32,
+    scene: Option<&str>,
+    profile: &crate::GameProfile,
+) -> io::Result<(usize, usize)> {
     use crate::TrialBatch;
     use xrack_game::GameSession;
     let batches = TrialBatch::read_checked(Some(inputs), ticks, LocalEvent::valid)?;
+    let counts = (
+        batches.len(),
+        batches.iter().map(|batch| batch.events.len()).sum(),
+    );
     if batches.last().is_some_and(|b| b.steps == 0) {
         return Err(invalid("Provide a simulation step after the final input"));
     }
@@ -574,5 +632,6 @@ pub fn record_input_replay(
             "Local trial replay diverged from the final checkpoint",
         ));
     }
-    tape.write(output)
+    tape.write(output)?;
+    Ok(counts)
 }

@@ -864,7 +864,8 @@ LogicalResult ImagePlaybackReadOp::verify() {
 }
 
 LogicalResult FocusReadOp::verify() {
-  return getValue() == "has-focus" || getValue() == "focus-within"
+  return getValue() == "has-focus" || getValue() == "focus-within" ||
+                 getValue() == "visual-focus" || getValue() == "input-method-composing"
       ? success() : emitOpError("requires a focus state property");
 }
 

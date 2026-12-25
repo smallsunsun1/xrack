@@ -811,3 +811,96 @@ fn browser_preflight_compiles_linked_actors_and_hud_before_publishing() -> io::R
     assert!(!bad.status.success());
     Ok(())
 }
+
+#[test]
+fn field_kit_installed_input_recording_uses_the_same_campaign_on_restart() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let studio = PathBuf::from(std::env::var_os("XRACK_TEST_STUDIO").unwrap()).canonicalize()?;
+    let run = |args: &[&str]| {
+        Command::new(&studio)
+            .current_dir(dir.path())
+            .env("HOME", dir.path())
+            .args(args)
+            .output()
+    };
+    let success = |args: &[&str]| -> io::Result<()> {
+        let result = run(args)?;
+        assert!(
+            result.status.success(),
+            "{args:?} {} {}",
+            String::from_utf8_lossy(&result.stdout),
+            String::from_utf8_lossy(&result.stderr)
+        );
+        Ok(())
+    };
+    success(&["new", "kit", "--template", "field-kit"])?;
+    let operations = r#"[{"steps":1,"events":[{"type":"buy","key":"blade"}]},{"steps":2,"events":[{"type":"equip","key":"blade","enabled":true},{"type":"assert_fact","key":"gold","value":25}]}]"#;
+    fs::write(dir.path().join("bad.json"), operations.replace("25", "24"))?;
+    let failed = run(&[
+        "preflight",
+        "--project",
+        "kit",
+        "--target",
+        "content",
+        "--ticks",
+        "3",
+        "--play-scene",
+        "board",
+        "--play-input",
+        "bad.json",
+        "--export",
+        "bad-install",
+    ])?;
+    assert!(!failed.status.success());
+    assert!(String::from_utf8_lossy(&failed.stdout).contains("Expected gold=24"));
+    assert!(!dir.path().join("bad-install").exists());
+    fs::write(dir.path().join("shop.json"), operations)?;
+    success(&[
+        "preflight",
+        "--play-scene",
+        "board",
+        "--play-input",
+        "shop.json",
+        "--project",
+        "kit",
+        "--target",
+        "content",
+        "--ticks",
+        "3",
+        "--export",
+        "installed",
+    ])?;
+    fs::write(dir.path().join("idle"), r#"[{"steps":2,"events":[]}]"#)?;
+    fs::write(
+        dir.path().join("move"),
+        r#"[{"steps":1,"events":[{"type":"key","key":"d","down":true,"shift":false,"control":false}]},{"steps":1,"events":[{"type":"key","key":"d","down":false,"shift":false,"control":false}]}]"#,
+    )?;
+    for level in ["board", "arena", "platform"] {
+        for input in ["idle", "move"] {
+            let tape = format!("{level}-{input}.xrreplay");
+            success(&[
+                "--project",
+                "installed",
+                "--trial-scene",
+                level,
+                "--trial-input",
+                input,
+                "--check",
+                "2",
+                "--record-replay",
+                &tape,
+            ])?;
+            for project in ["kit", "installed"] {
+                success(&["--project", project, "--verify-replay", &tape])?;
+            }
+        }
+    }
+    let file = dir.path().join("kit/play.json");
+    let mut cfg: serde_json::Value = serde_json::from_slice(&fs::read(&file)?)?;
+    cfg["globals"]["gold"] = 36.into();
+    fs::write(file, serde_json::to_vec(&cfg)?)?;
+    let failed = run(&["--project", "kit", "--verify-replay", "board-idle.xrreplay"])?;
+    assert!(!failed.status.success());
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("difference at frame 1"));
+    Ok(())
+}

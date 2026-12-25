@@ -235,3 +235,59 @@ fn stale_back_gesture_cannot_dismiss_a_reopened_choice() {
         assert!(!view.can_handle_back());
     }
 }
+
+#[test]
+fn keyboard_form_tracks_display_preferences_and_ime_without_losing_the_draft() {
+    use xrack_renderer_wgpu::EmbeddedAppearance;
+    let (a, b) = renderers();
+    let interpreted = interpret_example("examples/controls/controls.xr")
+        .create("KeyboardFormDemo")
+        .unwrap();
+    let check = |view: &EmbeddedView, id: &str, want: &str| {
+        let (frame, _, _) = view.frame_context().unwrap();
+        let node = frame
+            .scene()
+            .children
+            .iter()
+            .find(|node| node.element_id() == Some(id))
+            .unwrap();
+        assert_eq!(node.text("text"), Some(want), "{id}");
+    };
+    for mut view in [
+        EmbeddedView::new(controls_ui::KeyboardFormDemo::new(), a, [480, 288], 1.).unwrap(),
+        EmbeddedView::new(interpreted, b, [480, 288], 1.).unwrap(),
+    ] {
+        view.snapshot().unwrap();
+        key(&mut view, "Tab");
+        view.snapshot().unwrap();
+        check(&view, "status", "Tab to move on");
+        assert!(view.begin_composition(21));
+        assert!(view.update_composition(21, "pinyin".into()));
+        view.snapshot().unwrap();
+        check(&view, "status", "Composing…");
+        check(&view, "editor", "");
+        view.set_appearance(EmbeddedAppearance {
+            increased_contrast: true,
+            reduce_motion: true,
+            differentiate_without_color: true,
+            ..Default::default()
+        })
+        .unwrap();
+        view.snapshot().unwrap();
+        check(&view, "preferences", "High contrast · Reduced motion");
+        check(&view, "status", "Composing…");
+        assert!(view.commit_composition(21, "拼音"));
+        view.snapshot().unwrap();
+        check(&view, "editor", "拼音");
+        check(&view, "status", "Tab to move on");
+        key(&mut view, "Tab");
+        view.snapshot().unwrap();
+        key(&mut view, "Enter");
+        view.snapshot().unwrap();
+        check(&view, "status", "Saved name: 拼音");
+        view.set_appearance(EmbeddedAppearance::default()).unwrap();
+        view.snapshot().unwrap();
+        check(&view, "preferences", "Normal contrast · Motion enabled");
+        check(&view, "editor", "拼音");
+    }
+}

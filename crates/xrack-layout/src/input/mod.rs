@@ -2041,6 +2041,23 @@ fn attached_radio_tab_stop(scene: &Node, path: &[usize], targets: &[Target]) -> 
     })
 }
 
+fn tab_stop_enabled(scene: &Node, target: &Target) -> bool {
+    let Some(node) = scene.at_path(&target.path) else {
+        return false;
+    };
+    if !node.boolean("focus-on-tab-navigation", true) {
+        return false;
+    }
+    // A group contributes one stop represented by its selected child.
+    !target
+        .path
+        .split_last()
+        .and_then(|(_, parent)| scene.at_path(parent))
+        .is_some_and(|parent| {
+            parent.kind == ItemKind::RadioGroup && !parent.boolean("focus-on-tab-navigation", true)
+        })
+}
+
 pub(crate) fn focus_targets(scene: &Node, layout: &LayoutNode, scope: &[usize]) -> Vec<Target> {
     focus_targets_with_reveal(scene, layout, scope, false)
 }

@@ -83,7 +83,7 @@ mod asset_pack;
 pub use actor_trace::{ActorTrace, TraceReport, trace_actor, trace_actor_with_extension};
 mod picking;
 mod project;
-pub use asset_pack::{PackReport, export_asset_pack, import_asset_pack};
+pub use asset_pack::{PackReport, export_asset_pack, import_asset_pack, reimport_asset_pack};
 mod fingerprints;
 mod relocate;
 pub use fingerprints::index_asset_inputs;

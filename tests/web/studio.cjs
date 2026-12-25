@@ -84,6 +84,32 @@ async function run(browser, base, output, stateful, crew) {
     try {
         await page.goto(base);
         await level("scene");
+        // The transport belongs to the application. Exercise the actual
+        // compiled packet codec and cross the browser's binary message boundary.
+        const snapshot = await page.evaluate(async () => {
+            const { MotionChannel } = await import("./xrack_studio_web.js");
+            const tx = new MotionChannel(5n, new BigUint64Array([8n, 9n]));
+            const rx = new MotionChannel(5n, new BigUint64Array([8n]));
+            const next = new MotionChannel(6n, new BigUint64Array([8n]));
+            const wire = new MessageChannel();
+            try {
+                const pose = new Float32Array([3, 4, 5]);
+                for (const id of [8n, 9n]) tx.offer(id, 12n, pose, new Float32Array(3), 1);
+                const bytes = tx.drain();
+                const answer = new Promise(resolve => { wire.port2.onmessage = event => resolve(event.data); });
+                wire.port1.postMessage(bytes, [bytes.buffer]);
+                const packet = await answer;
+                const count = rx.receive(packet, 10n, 13n);
+                let rejected = false;
+                try { next.receive(packet, 10n, 13n); } catch { rejected = true; }
+                return [count, rx.receive(packet, 10n, 13n), ...rx.sample(8n, 12n, 0, 0),
+                        rx.sample(9n, 12n, 0, 0).length, rejected];
+            } finally {
+                wire.port1.close(); wire.port2.close();
+                tx.free(); rx.free(); next.free();
+            }
+        });
+        assert.deepEqual(snapshot, [1, 0, 3, 4, 5, 0, true]);
         await page.touchscreen.tap(545,374);
         await level("board");
         const initial = await page.evaluate(() => Array.from(xrackGame.position()));

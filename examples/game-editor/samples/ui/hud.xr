@@ -31,6 +31,10 @@ export component GameHud inherits Rectangle {
     in property <bool> paused;
     in property <bool> loading;
     in property <bool> can-back;
+    in property <[string]> offer-keys;
+    in property <[int]> offer-ids;
+    in property <[int]> offer-prices;
+    in property <[string]> offer-currencies;
     in property <[int]> item-ids;
     in property <[int]> equipped;
     in property <string> dialogue;
@@ -48,12 +52,22 @@ export component GameHud inherits Rectangle {
     signal choose(yes:bool);
     signal cast();
     private property <bool> menu <- root.level=="scene";
+    pure function blade-offer()->int {
+        let count=Model.count(root.offer-keys);
+        for i in count {
+            if Model.at(root.offer-keys,i,"")=="blade" {return i;}
+        }
+        -1
+    }
+    private property <int> offer <- root.blade-offer();
+    private property <int> sku <- root.offer<0?0:Model.at(root.offer-ids,root.offer,0);
+    private property <int> price <- root.offer<0?0:Model.at(root.offer-prices,root.offer,0);
     private property <int> blade <- root.blade-index();
     private property <bool> owns <- root.blade>=0;
     pure function blade-index()->int {
         let count=Model.count(root.item-ids);
         for i in count {
-            if Model.at(root.item-ids,i,0)==42 {return i;}
+            if Model.at(root.item-ids,i,0)==root.sku {return i;}
         }
         -1
     }
@@ -94,9 +108,9 @@ export component GameHud inherits Rectangle {
             Text {x:18px;y:15px;width:245px;height:26px;color:#ddf4ff;font-size:18px;font-weight:650;text <- @tr("gear");}
             Text {x:18px;y:49px;width:250px;height:25px;color:#f9d69a;font-size:14px;text <- @tr("purse",n:root.gold);}
             item := HudButton {accent:true;x:16px;y:83px;width:256px;height:39px;
-                available <- root.owns || root.gold>=10;
-                label <- root.owns?(root.wearing?@tr("unequip"):@tr("equip")):@tr("buy");
-                trigger=>{if root.owns {root.equip.emit(42,!root.wearing);} else {root.buy.emit(42);}}}
+                available <- root.sku>0 && (root.owns || (Model.at(root.offer-currencies,root.offer,"")=="gold" && root.gold>=root.price));
+                label <- root.owns?(root.wearing?@tr("unequip"):@tr("equip")):@tr("buy",n:root.price);
+                trigger=>{if root.owns {root.equip.emit(root.sku,!root.wearing);} else {root.buy.emit(root.sku);}}}
             save-campaign := HudButton {x:16px;y:139px;width:80px;height:39px;label <- @tr("save");trigger=>{root.save.emit();}}
             load-campaign := HudButton {x:104px;y:139px;width:80px;height:39px;label <- @tr("load");trigger=>{root.load.emit();}}
             hide-bag := HudButton {x:192px;y:139px;width:80px;height:39px;label <- @tr("close");trigger=>{root.bag=false;}}

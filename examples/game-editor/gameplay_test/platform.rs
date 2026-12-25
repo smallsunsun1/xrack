@@ -64,11 +64,17 @@ fn platform_play_resumes_an_air_jump_and_in_flight_point_order_without_resamplin
         let a = w.get::<Appearance>(e).unwrap();
         (a.yaw, a.scale, c.state.clone().unwrap())
     };
+    let motion = |s: &Session| {
+        xrack_game::locomotion::Motion::sample(&s.runtime.app.world, s.hero().unwrap()).unwrap()
+    };
     assert!(state(&s).2.grounded);
+    assert!(motion(&s).grounded);
     s.record_actions("platform")?;
     s.input_key(" ", true);
     s.step()?;
     assert_eq!(state(&s).1, 108);
+    assert_eq!(motion(&s).phase(), xrack_game::locomotion::Phase::Rising);
+    assert!(motion(&s).vertical > 0.);
     s.input_key(" ", false);
     for _ in 0..5 {
         s.step()?;
@@ -86,6 +92,7 @@ fn platform_play_resumes_an_air_jump_and_in_flight_point_order_without_resamplin
     s.step()?;
     let mut copy = s.fork(&map)?;
     assert_eq!(state(&copy), state(&s));
+    assert_eq!(motion(&copy), motion(&s));
     for tick in 0..65 {
         s.step()?;
         copy.step()?;

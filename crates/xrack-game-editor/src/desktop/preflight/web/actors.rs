@@ -95,7 +95,12 @@ pub(super) fn actor(out: &mut Vec<u8>, index: usize, text: &str) -> io::Result<(
             p.event
         )?;
     }
-    for member in &ast.components[0].members {
+    let component = ast
+        .components
+        .iter()
+        .find(|c| c.name == "ActorLogic" && !c.global)
+        .ok_or_else(|| invalid("Missing actor entry in linked script"))?;
+    for member in &component.members {
         let Member::Callback(cb) = member else {
             continue;
         };
@@ -146,7 +151,7 @@ pub(super) fn actor(out: &mut Vec<u8>, index: usize, text: &str) -> io::Result<(
                 move|| Value::{tag}(get.borrow().__xr_host_capture_{field}()),
                 move|value|{{let Value::{tag}(value)=value else{{return Err(::std::io::Error::other(\"Invalid saved scalar\"));}};set.borrow().__xr_host_restore_{field}(value);Ok(())}}));}}",p.name,p.visibility)?;
     }
-    for member in &ast.components[0].members {
+    for member in &component.members {
         let Member::Callback(cb) = member else {
             continue;
         };

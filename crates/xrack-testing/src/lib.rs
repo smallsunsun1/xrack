@@ -1332,6 +1332,46 @@ impl<C: Component, T: TextMeasurer> UiDriver<C, T> {
         );
     }
 
+    /// Start an IME session in the focused built-in editor. Use a fresh id for each session.
+    pub fn begin_composition(&mut self, id: u64) -> bool {
+        if self.input.editor.is_none() {
+            return false;
+        }
+        self.input.begin_text_composition(self.frame.scene(), id);
+        self.refresh();
+        self.input
+            .editor
+            .as_ref()
+            .is_some_and(|editor| editor.is_composing())
+    }
+
+    /// Replace the marked text without committing it to the bound value.
+    pub fn update_composition(&mut self, id: u64, text: &str) -> bool {
+        let updated = self
+            .input
+            .update_text_composition(self.frame.scene(), id, text.to_owned());
+        self.refresh();
+        updated
+    }
+
+    /// Commit one IME edit, or cancel it with an empty string. Stale sessions do nothing.
+    pub fn finish_composition(&mut self, id: u64, text: &str) -> bool {
+        let _focus = self.focus_requests.enter();
+        let _scroll = self.scroll_requests.enter();
+        let (ended, commit) = self.input.finish_text_composition(self.frame.scene(), id);
+        if commit && !text.is_empty() {
+            self.input.edit_text(
+                &mut self.component,
+                self.frame.scene(),
+                EditAction::Insert(text),
+                EditSource::Ime,
+                self.now,
+            );
+        }
+        self.refresh();
+        ended
+    }
+
     /// Send an edit to the focused control or active table cell editor.
     pub fn edit_focused(&mut self, action: EditAction<'_>) -> bool {
         let _focus = self.focus_requests.enter();

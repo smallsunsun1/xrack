@@ -198,6 +198,21 @@ impl FocusObservers {
                     .map(|(_, map)| map),
             );
             handle.publish(entry.direct, true);
+            // A RadioGroup delegates its focus to its selected member.
+            let focused = entry.direct
+                || entry
+                    .target
+                    .node_in(scene)
+                    .is_some_and(|node| node.kind == ItemKind::RadioGroup);
+            handle.publish_visual_focus(
+                focused
+                    && matches!(
+                        input.focus_reason(),
+                        FocusReason::KeyboardNavigation
+                            | FocusReason::TabNavigation
+                            | FocusReason::Accessibility
+                    ),
+            );
             if old.is_none() {
                 send(
                     entry,
@@ -220,13 +235,22 @@ impl FocusObservers {
         let Some(entry) = self.entries.iter().find(|entry| entry.direct) else {
             return;
         };
-        let Some(handle) = entry.focus.resolve().filter(|handle| {
-            handle.observes_text_selection()
-                || handle.observes_text_commands()
-                || handle.has_editor_changes()
-        }) else {
+        let Some(handle) = entry.focus.resolve() else {
             return;
         };
+        handle.publish_composing(
+            input.focused.as_ref() == Some(&entry.target)
+                && input
+                    .editor
+                    .as_ref()
+                    .is_some_and(|editor| editor.is_composing()),
+        );
+        if !handle.observes_text_selection()
+            && !handle.observes_text_commands()
+            && !handle.has_editor_changes()
+        {
+            return;
+        }
         let Some(node) = entry.target.node_in(scene) else {
             handle.clear_text_state();
             return;

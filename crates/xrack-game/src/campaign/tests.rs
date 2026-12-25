@@ -190,3 +190,18 @@ fn gamepads_join_leave_and_route_on_an_odd_sized_split() -> io::Result<()> {
     assert!(rects[1].local([350., 10.]).is_some());
     Ok(())
 }
+
+#[test]
+fn item_keys_resolve_to_a_single_inventory_definition() -> io::Result<()> {
+    let (catalog, cfg) = project()?;
+    let mut config = (*cfg).clone();
+    config.shop[0].key = Some("blade".into());
+    let decoded = GameSettings::decode(&serde_json::to_vec(&config)?, &catalog)?;
+    assert_eq!(decoded.offer("blade")?.definition().power, 3);
+    assert!(decoded.offer("missing").is_err());
+    let mut second = decoded.shop[0].clone();
+    second.item += 1;
+    config.shop.push(second);
+    assert!(config.validate(&catalog).is_err());
+    Ok(())
+}

@@ -71,6 +71,13 @@ xr_ui_library(
 )
 
 xr_ui_library(
+    name = "wave_ui",
+    src = "samples/wave.xr",
+    sources = ["samples/WaveGrid.xr", "samples/TreeRef.xr"],
+    component = "ActorLogic",
+)
+
+xr_ui_library(
     name = "markers_ui",
     src = "samples/markers.xr",
     component = "ActorLogic",
@@ -197,7 +204,7 @@ rust_test(
         "XRACK_TEST_TUNE": "$(rootpath :tune_plugin)",
     },
     srcs = ["studio_test.rs", "projects.rs"] + glob(["gameplay_test/*.rs"]),
-    compile_data = _PROJECT_FILES + glob(["samples/ui/**"]) + ["samples/platform.xr", "samples/scan.xr", "samples/sensors.xr", "samples/character.xr", "samples/markers.xr", "samples/gate.xr", "samples/actions.xr", "samples/clips.xr", "samples/sound.xr", "samples/flipbook.xr", "samples/countdown.xr", "samples/group-motion.xr", "samples/stateful.xr", "samples/hero.xrmotion", "samples/motor.xr", "samples/routed.xr", "samples/linked.xr", "samples/functions.xr", "samples/events.xr", "samples/field-actor.xr", "//crates/xrack-game-editor:ui/studio.xr"],
+    compile_data = _PROJECT_FILES + glob(["samples/ui/**"]) + ["samples/platform.xr", "samples/scan.xr", "samples/sensors.xr", "samples/character.xr", "samples/markers.xr", "samples/wave.xr", "samples/TreeRef.xr", "samples/WaveGrid.xr", "samples/kit.json", "samples/gate.xr", "samples/actions.xr", "samples/clips.xr", "samples/sound.xr", "samples/flipbook.xr", "samples/countdown.xr", "samples/group-motion.xr", "samples/stateful.xr", "samples/hero.xrmotion", "samples/motor.xr", "samples/routed.xr", "samples/linked.xr", "samples/functions.xr", "samples/events.xr", "samples/field-actor.xr", "//crates/xrack-game-editor:ui/studio.xr"],
     edition = "2024",
     deps = [
         "//crates/xrack-assets:xrack_assets",
@@ -218,6 +225,7 @@ rust_test(
         ":actions_ui",
         ":gate_ui",
         ":markers_ui",
+        ":wave_ui",
         ":character_ui",
         ":sensors_ui",
         ":scan_ui",

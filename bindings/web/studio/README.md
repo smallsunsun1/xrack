@@ -60,3 +60,23 @@ The additional assertions compare public and private actor values against the fi
 - `globalThis.xrackGame` exposes the mounted player's level, tick, position, navigation, keyboard, pause and save methods. UI actions flow through the XRack component tree. Browser JavaScript handles the canvas lifecycle and audio device.
 - Source-only preflight supports a full standalone project. Custom native modules require a separately integrated host. Connected `game.json` projects, previously split native streaming archives and incremental native bundle updates are rejected. The current release embeds up to 256 MiB of compiled inputs. The browser may impose tighter limits on GPU memory, local storage and audio playback.
 - Test the actual browser and target devices. A successful native preflight alone does not establish browser frame rate, GPU feature coverage or mobile store acceptance.
+
+## Motion snapshots on browser transports
+
+The generated JavaScript module exports `MotionChannel` alongside the player. Construct a channel after a trusted host has assigned the stream ID and authorized replication IDs. Use a fresh channel on reconnect. Send each packet as one binary message over a host-managed WebSocket or RTCDataChannel. Validate authorization on the server independently.
+
+```js
+const motion = new MotionChannel(5n, new BigUint64Array([8n]));
+motion.offer(8n, 12n, new Float32Array([3, 4, 5]), new Float32Array(3), 1);
+if (socket.readyState === WebSocket.OPEN && socket.bufferedAmount < 65536) {
+    const packet = motion.drain();
+    if (packet.length) socket.send(packet);
+}
+socket.binaryType = "arraybuffer";
+socket.onmessage = ({ data }) => {
+    motion.receive(new Uint8Array(data), 10n, 14n);
+    const position = motion.sample(8n, 12n, 0, 0);
+};
+```
+
+Tick windows in this example are fixed for illustration. A game should track the current reliable baseline. Release the channel with `motion.free()`. This API handles motion only. The host supplies transport, authentication, reliable gameplay messages and interpolation timing. For deterministic impairment tests, the Rust `network::simulation::SimulatedLink` accepts the same packets with tick-based latency, jitter, loss and queue limits.

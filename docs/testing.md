@@ -68,6 +68,19 @@ bazel test //tests:control_states_test //tests:ui_interaction_test //tests:inter
 bazel test //tests:gpu_test --test_arg=gpu_control_states --test_arg=--test-threads=1
 ```
 
+### Test input method composition
+
+Use a distinct session ID for each input method session. `begin_composition` targets the focused editor. `update_composition` updates the marked text. `finish_composition(id, text)` commits one edit, or cancels if the text is empty. A stale ID returns `false` and cannot write into another editor. Use the [editing fixture](../tests/control_states_test.rs) to check both the committed value and the `edited` count.
+
+```rust
+ui.click("editor");
+assert!(ui.begin_composition(1));
+assert!(ui.update_composition(1, "ni"));
+assert!(ui.component().get_composing());
+assert!(ui.finish_composition(1, "你"));
+assert_eq!(ui.component().get_name(), "你");
+```
+
 ### Loader notifications
 
 A synchronous `UiDriver::update` delivers loader and scene delegate notifications against the committed frame. A callback that changes the scene triggers another preparation before delivery continues. The desktop host, preview and headless driver share a limit of eight passes per settling loop. If `ui.has_pending_commit()` is true, `ui.finish_loader_frame()` resumes pending delivery. Deferred construction still requires a frame. Use a bounded loop when driving asynchronous content so a faulty handler cannot stall a test.

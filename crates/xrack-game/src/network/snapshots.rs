@@ -6,6 +6,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     io,
 };
+#[cfg(not(target_arch = "wasm32"))]
 use tokio::net::UdpSocket;
 
 pub const MAX_DATAGRAM: usize = 1200;
@@ -161,6 +162,22 @@ impl Outbox {
         self.sent(&ids);
         v
     }
+    /// Pass a complete datagram to e.g. a browser data channel. Backpressure
+    /// must return an error so that the pending samples remain available.
+    pub fn try_send(
+        &mut self,
+        budget: usize,
+        send: impl FnOnce(&[u8]) -> io::Result<()>,
+    ) -> io::Result<usize> {
+        let (bytes, ids) = self.build(budget);
+        if bytes.is_empty() {
+            return Ok(0);
+        }
+        send(&bytes)?;
+        self.sent(&ids);
+        Ok(bytes.len())
+    }
+    #[cfg(not(target_arch = "wasm32"))]
     pub async fn send(&mut self, socket: &UdpSocket, budget: usize) -> io::Result<usize> {
         let (bytes, ids) = self.build(budget);
         if bytes.is_empty() {
@@ -210,6 +227,7 @@ impl Inbox {
         self.stream = stream;
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub async fn receive(
         &mut self,
         socket: &UdpSocket,
@@ -388,6 +406,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(target_arch = "wasm32"))]
     fn localhost_udp() -> io::Result<()> {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()

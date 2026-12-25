@@ -55,12 +55,14 @@ impl Instance {
         }))
     }
 
-    pub(super) fn eval_focus_read(&self, target: &str, within: bool) -> Result<Value> {
-        let handle = self.focus_handle(target)?;
-        Ok(Value::Bool(if within {
-            handle.focus_within()
-        } else {
-            handle.has_focus()
+    pub(super) fn eval_focus_read(&self, member: &Member) -> Result<Value> {
+        let handle = self.focus_handle(&member.owner)?;
+        Ok(Value::Bool(match member.name.as_str() {
+            "has-focus" => handle.has_focus(),
+            "focus-within" => handle.focus_within(),
+            "visual-focus" => handle.visual_focus(),
+            "input-method-composing" => handle.input_method_composing(),
+            _ => return Err(evaluation("invalid focus property")),
         }))
     }
 

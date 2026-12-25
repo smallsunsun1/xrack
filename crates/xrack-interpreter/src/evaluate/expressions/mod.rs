@@ -320,7 +320,7 @@ impl Instance {
             PointerButtons(items) => self.eval_pointer_buttons(items, args),
             TextSelectionRead(member) => self.eval_text_selection_read(member),
             TextCommandAvailable(member) => self.eval_text_command_available(member),
-            FocusRead(target, within) => self.eval_focus_read(target, *within),
+            FocusRead(member) => self.eval_focus_read(member),
             GameClockTick(target) => self.game_clock_tick(target).map(Value::Int),
             Area2DRead(target, property) => self.eval_area_2d_read(target, property),
             GameActionRead(target, method, operands) => {

@@ -1285,3 +1285,53 @@ fn pending_ready_is_durable_exactly_once_after_tree_checkout()
     );
     Ok(())
 }
+
+#[test]
+fn summons_keep_their_owner_and_restore_children_before_retirement()
+-> Result<(), Box<dyn std::error::Error>> {
+    use xrack_ecs::Inspection;
+    let profile = GameProfile::new()?;
+    let mut map = WorldMap::new([36, 24], [100, 100])?;
+    let shard = map.place("shard", [200, 200])?;
+    let enemy = map.place("enemy", [300, 200])?;
+    let tower = map.place("tower", [500, 100])?;
+    for (id, prototype, frame) in [(tower, enemy, 1), (enemy, shard, 2)] {
+        let script = logic::ActorSource {
+            source: format!(
+                r#"export component ActorLogic inherits Object {{
+            callback spawn-tree(x:int,y:int);
+            public function tick(frame:int,hp:int) {{
+                if frame == {frame} {{root.spawn-tree(300,400);}}
+            }}
+        }}"#
+            ),
+            ..Default::default()
+        };
+        map.set_components(
+            id,
+            [
+                (
+                    "TreeSpawner".to_owned(),
+                    Inspection::collect(&TreeSpawner::new(prototype)).stored,
+                ),
+                (logic::NAME.to_owned(), Inspection::collect(&script).stored),
+            ]
+            .into(),
+        )?;
+    }
+    let mut game = profile.start(&map, Default::default())?;
+    game.step()?;
+    let parent = game.spawned_trees(tower)[0];
+    let id = parent.root().id().unwrap();
+    game.step()?;
+    let child = game.spawned_trees(id)[0];
+    assert_eq!(child.owner().id(), Some(id));
+    let mut play = game.fork(&map)?;
+    assert!(play.recycle_tree(parent).is_err());
+    assert!(play.resolve_tree(child).is_some());
+    assert_eq!(play.recycle_tree(child)?, shard);
+    assert_eq!(play.recycle_tree(parent)?, enemy);
+    assert!(play.resolve_tree(child).is_none());
+    assert!(play.resolve_tree(parent).is_none());
+    Ok(())
+}

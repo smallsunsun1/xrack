@@ -16470,3 +16470,57 @@ fn live_preview_reuses_only_unchanged_syntax_and_recovers_from_invalid_edits()
     assert_eq!(old.module.to_mlir(), restored.module.to_mlir());
     Ok(())
 }
+
+#[test]
+fn visual_focus_and_ime_feedback_are_typed_and_owner_checked() {
+    let source = r#"export component App inherits Window {
+        out property <bool> pending <- field.input-method-composing;
+        out property <bool> ring <- save.visual-focus;
+        field := LineEdit {}
+        save := Button { focus-on-tab-navigation: false; }
+    }"#;
+    let compiled = compile(source, "editor-state.xr").unwrap();
+    for property in ["visual-focus", "input-method-composing"] {
+        assert!(compiled.mlir.contains(property));
+        let bad = source.replace(
+            "field := LineEdit {}",
+            &format!("field := LineEdit {{ {property}: true; }}"),
+        );
+        assert!(
+            compile(&bad, "editor-state.xr")
+                .err()
+                .unwrap()
+                .contains("read-only")
+        );
+    }
+    assert!(
+        compile(
+            &source.replace(
+                "field.input-method-composing",
+                "save.input-method-composing"
+            ),
+            "editor-state.xr"
+        )
+        .is_err()
+    );
+    assert!(
+        compile(
+            &source.replace(
+                "focus-on-tab-navigation: false",
+                "focus-on-tab-navigation: 3px"
+            ),
+            "editor-state.xr"
+        )
+        .is_err()
+    );
+    let raw = lower(source, "editor-state.xr");
+    let bad = raw.replace(
+        "value = \"visual-focus\"",
+        "value = \"input-method-composing\"",
+    );
+    assert!(
+        mlir::process(&bad)
+            .unwrap_err()
+            .contains("focus state property")
+    );
+}

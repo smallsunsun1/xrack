@@ -793,7 +793,7 @@ enum Expression {
     StackRead(String, xrack_mlir::StackRead),
     SplitResizing(String),
     TableRead(String, xrack_mlir::TableRead),
-    FocusRead(String, bool),
+    FocusRead(Member),
     GameClockTick(String),
     Area2DRead(String, String),
     GameActionRead(String, String, Vec<Expr>),

@@ -7,6 +7,7 @@ use controls_ui::{
 
 fn main() -> std::process::ExitCode {
     let result = match std::env::args().nth(1).as_deref() {
+        Some("--keyboard-form") => xrack_platform_winit::run(controls_ui::KeyboardFormDemo::new()),
         Some("--slider-snap") => xrack_platform_winit::run(SnapSlidersDemo::new()),
         Some("--rtl-feedback") => {
             xrack_platform_winit::run(controls_ui::DirectionalFeedbackDemo::new())

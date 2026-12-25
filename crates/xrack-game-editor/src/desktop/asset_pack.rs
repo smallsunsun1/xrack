@@ -64,6 +64,79 @@ pub fn import_asset_pack(
     namespace: Option<&str>,
     publish: bool,
 ) -> io::Result<PackReport> {
+    install_pack(project_root, bundle, namespace, publish, false)
+}
+
+/// Upgrade exactly the supplied logical keys. Existing scenes keep their references.
+pub fn reimport_asset_pack(
+    project_root: &Path,
+    bundle: &Path,
+    namespace: Option<&str>,
+    publish: bool,
+) -> io::Result<PackReport> {
+    install_pack(project_root, bundle, namespace, publish, true)
+}
+
+fn compatible(
+    key: &str,
+    before: &xrack_runtime::MeshAsset3D,
+    after: &xrack_runtime::MeshAsset3D,
+) -> io::Result<()> {
+    for node in before.mesh_nodes("all") {
+        let new = after.node_at(node.source_index);
+        if !new.valid()
+            || new.path != node.path
+            || new.parent_index != node.parent_index
+            || (node.has_mesh && !new.has_mesh)
+            || (node.has_camera && !new.has_camera)
+            || (node.has_light && !new.has_light)
+        {
+            return Err(io::Error::other(format!(
+                "{key}: incompatible node {} at index {}",
+                node.path, node.source_index
+            )));
+        }
+    }
+    let check = |kind: &str, old: &[String], new: &[String]| -> io::Result<()> {
+        if let Some((index, name)) = old
+            .iter()
+            .enumerate()
+            .find(|(i, name)| new.get(*i) != Some(*name))
+        {
+            return Err(io::Error::other(format!(
+                "{key}: removed or reordered {kind} {name} at index {index}"
+            )));
+        }
+        Ok(())
+    };
+    check(
+        "clip",
+        &before.animation_clip_selectors().snapshot(),
+        &after.animation_clip_selectors().snapshot(),
+    )?;
+    let variants = before.material_variant_selectors().snapshot();
+    check(
+        "material variant",
+        &variants,
+        &after.material_variant_selectors().snapshot(),
+    )?;
+    for variant in std::iter::once("").chain(variants.iter().map(String::as_str)) {
+        check(
+            "material slot",
+            &before.material_slot_selectors(variant).snapshot(),
+            &after.material_slot_selectors(variant).snapshot(),
+        )?;
+    }
+    Ok(())
+}
+
+fn install_pack(
+    project_root: &Path,
+    bundle: &Path,
+    namespace: Option<&str>,
+    publish: bool,
+    replace: bool,
+) -> io::Result<PackReport> {
     let root = project_root.canonicalize()?;
     let manifest = root.join(CATALOG);
     if !manifest.symlink_metadata()?.is_file() || manifest.metadata()?.len() > 16 << 20 {
@@ -112,7 +185,13 @@ pub fn import_asset_pack(
         if key.len() > 96 || xrack_ecs::AssetRef::new(&key).is_err() || key == MANIFEST_KEY {
             return Err(invalid("Invalid destination asset key"));
         }
-        if current.source(&key).is_some() {
+        if replace && current.source(&key).is_none() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("Cannot reimport unknown key {key}"),
+            ));
+        }
+        if !replace && current.source(&key).is_some() {
             return Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
                 format!("Asset {key} already exists. Choose a different namespace."),
@@ -122,12 +201,24 @@ pub fn import_asset_pack(
         keys.push(key);
     }
     verify(&addition, &installed)?;
+    let mut replacing = BTreeSet::new();
+    if replace {
+        let before = project::models(&current.resolve(&root)?)?;
+        let after = project::models(&addition.resolve(&installed)?)?;
+        for (key, new) in &after {
+            let old = before
+                .get(key)
+                .ok_or_else(|| invalid("Expected a previously imported model"))?;
+            compatible(key, old, new)?;
+        }
+        replacing.extend(keys.iter().cloned());
+    }
     if publish {
         project::save_imports(
             &root,
             &addition.resolve(&installed)?,
             &mut original,
-            &Default::default(),
+            &replacing,
         )?;
     }
     Ok(PackReport {

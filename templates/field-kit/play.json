@@ -24,6 +24,7 @@
   },
   "shop": [
     {
+      "key": "blade",
       "item": 42,
       "currency": "gold",
       "price": 10,

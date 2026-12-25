@@ -1,6 +1,7 @@
 //! Static browser player. Only browser services and AOT factories are
 //! platform-specific. The viewport and input handlers are shared with mobile.
 mod display;
+mod motion;
 #[allow(dead_code)]
 mod player_ui {
     xrack::include_modules!("viewport");

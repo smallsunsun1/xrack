@@ -1,0 +1,7 @@
+[
+  {"steps": 1, "events": [{"type":"buy","key":"blade"}]},
+  {"steps": 2, "events": [
+    {"type":"equip","key":"blade","enabled":true},
+    {"type":"assert_fact","key":"gold","value":25}
+  ]}
+]

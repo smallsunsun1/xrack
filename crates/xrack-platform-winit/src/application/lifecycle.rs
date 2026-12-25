@@ -229,6 +229,10 @@ impl<C: Component> HostedWindow for Application<C> {
         #[cfg(any(target_os = "android", target_os = "ios"))]
         state.apply_screen_privacy(self.screen_privacy);
         let id = state.window.id();
+        #[cfg(target_os = "macos")]
+        {
+            state._mac_display_observer = Some(macos_appearance::Observer::new(events.clone()));
+        }
         state.set_visible(self.base_scene.boolean("visible", true));
         self.focus_active = state.window.has_focus();
         self.input.set_editor_window_active(self.focus_active);
@@ -236,15 +240,17 @@ impl<C: Component> HostedWindow for Application<C> {
             .publish_window_status(state.sample_window_status());
         #[cfg(target_os = "android")]
         let scheme = android_color_scheme(&state.android_app).unwrap_or_default();
-        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        #[cfg(not(any(target_os = "ios", target_os = "android", target_os = "macos")))]
         let scheme = color_scheme(state.window.theme());
         self.web_views.resume(&state.window);
         self.state = Some(state);
         #[cfg(any(target_os = "android", target_os = "ios"))]
         self.sync_permission_readiness();
         let _canvas = self.canvas_callback_scope();
-        #[cfg(not(target_os = "ios"))]
+        #[cfg(not(any(target_os = "ios", target_os = "macos")))]
         self.update_system_appearance(scheme, None);
+        #[cfg(target_os = "macos")]
+        self.sync_mac_display_options();
         #[cfg(target_os = "ios")]
         {
             self.sync_ios_appearance();

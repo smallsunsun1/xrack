@@ -1383,7 +1383,9 @@ LogicalResult verification::verifyReferences(ComponentOp component,
       if (!target || !focusTargetKind(target.getItemKind()) ||
           (within && target.getItemKind() != ItemKind::FocusScope &&
            target.getItemKind() != ItemKind::RadioGroup) ||
-          (!within && target.getItemKind() == ItemKind::RadioGroup)) {
+          (focus.getValue() == "has-focus" && target.getItemKind() == ItemKind::RadioGroup) ||
+          (focus.getValue() == "visual-focus" && target.getItemKind() == ItemKind::Loader) ||
+          (focus.getValue() == "input-method-composing" && !isTextEditor(target.getItemKind()))) {
         result = op->emitOpError("requires a focus state property on its owning element");
       } else {
         for (auto current = target; current; current = current->getParentOfType<ElementOp>())

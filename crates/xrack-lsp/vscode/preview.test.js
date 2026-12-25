@@ -436,6 +436,8 @@ test('keeps the activated frame interactive when a newer edit fails', { timeout:
         };
         const bounds = { left: 34, top: 55, width: 240, height: 160 };
         const imageListeners = new Map();
+        const editorListeners = new Map();
+        let editorFocused = false;
         const windowListeners = new Map();
         const imageCommands = [];
         let recordImageCommands = false;
@@ -461,7 +463,10 @@ test('keeps the activated frame interactive when a newer edit fails', { timeout:
                 getBoundingClientRect: () => bounds,
                 setPointerCapture() {},
             },
-            editor: { addEventListener() {}, focus() {} },
+            editor: {
+                addEventListener: (type, listener) => editorListeners.set(type, listener),
+                focus() { editorFocused = true; },
+            },
             canvas: { addEventListener() {}, getBoundingClientRect: () => ({ left: 10, top: 20 }) },
         };
         const webview = {
@@ -472,6 +477,7 @@ test('keeps the activated frame interactive when a newer edit fails', { timeout:
                 },
             }),
             createSimulationControls,
+            setTimeout,
             document: { addEventListener() {}, getElementById: id => elements[id] ?? { addEventListener() {} } },
             navigator: { platform: 'MacIntel' },
             ResizeObserver: class { observe() {} },
@@ -680,14 +686,35 @@ test('keeps the activated frame interactive when a newer edit fails', { timeout:
         imageCommands.length = 0;
         windowListeners.get('message')({ data: { image: 'decoding', inputView: reloaded.inputView } });
         imageListeners.get('click')(event);
-        imageListeners.get('pointerdown')(event);
+        editorFocused = false;
+        let prevented = false;
+        imageListeners.get('pointerdown')({ ...event, preventDefault() { prevented = true; } });
+        // Chromium's default mousedown blurs the textarea after pointerdown.
+        if (!prevented) editorFocused = false;
         imageListeners.get('pointerup')(event);
+        imageListeners.get('click')(event);
+        assert.ok(editorFocused, 'left click must keep the preview keyboard target focused');
         assert.deepEqual(imageCommands.map(message => [message.type, message.phase, message.inputView]), [
             ['click', undefined, reloaded.inputView], ['pointer', 'press', reloaded.inputView],
             ['pointer', 'release', reloaded.inputView],
         ]);
         assert.equal(imageCommands[0].x, 30);
         assert.equal(imageCommands[2].click, true);
+        const keyEvent = { code: 'KeyA', key: 'a', preventDefault() {} };
+        editorListeners.get('keydown')(keyEvent);
+        editorListeners.get('keyup')(keyEvent);
+        assert.deepEqual(imageCommands.slice(3).map(m => [m.type, m.pressed, m.text]), [
+            ['key', true, 'a'], ['key', false, ''],
+        ]);
+        imageCommands.length = 0;
+        editorListeners.get('compositionstart')();
+        editorListeners.get('keydown')({ ...keyEvent, isComposing: true });
+        editorListeners.get('compositionupdate')({ data: 'ni' });
+        editorListeners.get('compositionend')({ data: '你' });
+        editorListeners.get('beforeinput')({ inputType: 'insertText', data: '你', preventDefault() {} });
+        assert.deepEqual(imageCommands.map(m => [m.type, m.phase, m.text]), [
+            ['composition', 'start', undefined], ['composition', 'update', 'ni'], ['composition', 'commit', '你'],
+        ]);
         webview.beginInputTest(reloaded.frame, reloaded.inputView);
         imageCommands.length = 0;
         windowListeners.get('message')({ data: { image: 'decoding-resize', inputView: reloaded.inputView + 1 } });

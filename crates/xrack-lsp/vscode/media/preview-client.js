@@ -1012,7 +1012,9 @@ image.addEventListener('pointerdown', event => {
     };
     drags.set(event.pointerId, drag);
     skipClick = true;
-    if (drag.pan || drag.button === 'secondary') event.preventDefault();
+    // Suppress the compatibility mousedown. Its default action would blur
+    // the keyboard target immediately after focus(), before the first key.
+    event.preventDefault();
     image.setPointerCapture(event.pointerId);
     editor.focus({ preventScroll: true });
     pointerMessage(drag, event, 'press');

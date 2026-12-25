@@ -16,6 +16,8 @@ The Android Activity forwards system night-mode changes to Rust, which updates t
 
 On iOS, `system` reads the UIKit window's current appearance. It refreshes the palette when the app switches between light and dark and rereads the setting when the app returns to the foreground. [iOS appearance example](../examples/ios/guide.md#system-appearance)
 
+On macOS, each native window reads the display accessibility options at startup and listens for changes while open. Increase Contrast affects the palette, Reduce Motion stops active UI transitions and Differentiate Without Color adds non-color cues for tabs and choices. Applications can also read `System.increased-contrast()` and `System.reduce-motion()` in bindings.
+
 When Increase Contrast is enabled on iOS, the default text, input borders, focus indicators, selections, and scrollbar thumbs use higher-contrast colors. `system`, `light`, and `dark` all honor this setting. Explicit control colors are still taken from their properties.
 
 With Differentiate Without Color enabled on iOS, `TabBar` and `TabWidget` underline the active tab. `ComboBox` marks the selected option with a checkmark and outlines the keyboard-highlighted option. Custom option content reserves space for the checkmark, and the entire option stays clickable. These indicators refresh when the setting changes or the app returns to the foreground. [iOS selection example](../examples/ios/guide.md#system-appearance)
@@ -8973,6 +8975,34 @@ Both HLS on-demand and live support dynamic code rates. Multicode rate sources s
 `live` is true, `seek-start` and `seek-end` slide with the complete fraction retained by the server, `position` and return range using the same seconds of time line. Positioning will be limited to the current playable range. `go-live()` Jump to secure live feed and start playing. `at-live-edge` indicates that it has reached or approached that position and determines that there is an error in allowing the playlist to advance about one fraction. The on-demand range is 0 to `duration` and the live `duration` is 0.
 
 ## Focus scopes
+
+### Keyboard navigation and text composition
+
+Run `bazel run //examples/controls:controls -- --keyboard-form` to try the [keyboard form](../examples/controls/controls.xr). Tab moves from the name field to Save. Click Clear to reset the name and return to the field. Select **Include Clear in tab order** to make Clear a Tab stop.
+
+| Property | Behavior |
+| --- | --- |
+| `visual-focus` (read-only bool) | Use this to draw a focus indication in custom content. Tab, reverse Tab, keyboard navigation and accessibility focus set it. Clicking the same control clears the indication while keeping `has-focus` true. A radio group follows its focused member. |
+| `focus-on-tab-navigation` (bool, default `true`) | Set it to `false` to skip a redundant control in both directions. Clicking, assistive technology and explicit `focus()` can still focus it. Changing the binding leaves current focus in place. A `FocusScope` retains its existing scope entry policy. |
+| `input-method-composing` (read-only bool) | On `LineEdit`, `TextInput`, `TextEdit`, `TextArea`, `SearchField` and editable `ComboBox`, indicates an active input method session or marked text. The property exposes no uncommitted text. Use it to defer submission until the input method finishes. |
+
+```xr
+export component Message inherits Window {
+    in-out property <string> draft: "";
+    editor := LineEdit {
+        x: 16px; y: 16px; width: 260px;
+        accessible-name: "Message";
+        text <-> root.draft;
+    }
+    send := Button {
+        x: 16px; y: 76px;
+        text: "Send";
+        enabled <- !editor.input-method-composing && root.draft != "";
+    }
+}
+```
+
+Keep essential actions keyboard reachable. For a composite with child controls, use `focus-within` to indicate focus anywhere inside its scope.
 
 `FocusScope` Packable composite controls. Use `initial-focus: editor;` to specify the offspring that are to be given priority at the first entry. The active child control `restore-focus: false;` of the field by default remembers the final focus, allowing the initial target to be used for every entry. Tab and Shift+Tab can leave the field. `focus-on-tab-navigation` and `focus-on-click` whether or not the control domain itself takes over both entry points, and the sub-control retains the respective input behaviour.
 

@@ -906,3 +906,34 @@ fn tumbler_option_completes_record_fields_and_displacement() {
             .any(|item| item["label"] == "option-data" && item["detail"] == "int")
     );
 }
+
+#[test]
+fn focus_feedback_and_ime_state_are_read_only_and_scoped() {
+    use xrack_syntax::builtins::{ItemKind, item_text_editor};
+    for kind in ItemKind::language_items()
+        .filter(|&kind| item_text_editor(kind) || kind == ItemKind::Button)
+    {
+        let editor = item_text_editor(kind);
+        let read = complete_at(&format!(
+            "component App inherits Window {{ item := {kind} {{}} out property <bool> state: item.| }}"
+        ));
+        let binding = complete_at(&format!(
+            "component App inherits Window {{ item := {kind} {{ | }} }}"
+        ));
+        for (property, visible) in [("visual-focus", true), ("input-method-composing", editor)] {
+            assert_eq!(
+                read.iter()
+                    .any(|item| item["label"] == property && item["detail"] == "read-only bool"),
+                visible,
+                "{kind}.{property}"
+            );
+            assert!(!binding.iter().any(|item| item["label"] == property));
+        }
+        assert!(
+            binding
+                .iter()
+                .any(|item| item["label"] == "focus-on-tab-navigation"),
+            "{kind}"
+        );
+    }
+}

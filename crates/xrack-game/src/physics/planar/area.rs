@@ -133,8 +133,11 @@ fn update(world: &mut World, next: &Space2D, emit: bool) {
                     && area.members.binary_search(&target).is_err()
                     && !old.overlaps(before)
                 {
-                    let relative = sub(back, sub(old.center(), item.shape.center()));
-                    if relative != [0.; 2] && old.cast(relative, before).is_some() {
+                    let travel = sub(item.shape.center(), old.center());
+                    let observer_travel = sub(current.shape.center(), before.center());
+                    if travel != observer_travel
+                        && old.cast_moving(travel, before, observer_travel).is_some()
+                    {
                         crossed.push(target);
                     }
                 }

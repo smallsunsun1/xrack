@@ -133,9 +133,9 @@ impl<'m> Loader<'m> {
                 Expression::TextSelectionRead(member)
             }
             OperationKind::FocusRead => {
-                let owner = attribute(op, "owner")?;
-                self.focus_targets.insert(owner.into());
-                Expression::FocusRead(owner.into(), spelling()? == "focus-within")
+                let member = member(op, "value")?;
+                self.focus_targets.insert(member.owner.clone());
+                Expression::FocusRead(member)
             }
             OperationKind::Area2DRead => {
                 let target = attribute(op, "owner")?;

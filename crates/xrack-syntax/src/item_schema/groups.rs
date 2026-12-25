@@ -195,12 +195,15 @@ pub(crate) const SELECTION: &[PropertyDecl] = properties! {
     "selection-end-offset": Int => ReadOnly,
     "selection-start-offset": Int => ReadOnly,
 };
-pub(crate) const TEXT_EDITOR: &[PropertyDecl] = properties! {
-    "acceptable-input": Bool => ReadOnly,
-    "auto-correct": Bool => Binding,
+pub(crate) const EDITOR_STATE: &[PropertyDecl] = properties! {
     "can-cut": Bool => ReadOnly,
     "can-redo": Bool => ReadOnly,
     "can-undo": Bool => ReadOnly,
+    "input-method-composing": Bool => ReadOnly,
+};
+pub(crate) const TEXT_EDITOR: &[PropertyDecl] = properties! {
+    "acceptable-input": Bool => ReadOnly,
+    "auto-correct": Bool => Binding,
     "context-menu-enabled": Bool => Binding,
     "input-pattern": String => Binding,
     "input-validity": InputValidity => ReadOnly,
@@ -540,5 +543,7 @@ pub(crate) const LOADER: &[PropertyDecl] = properties! {
     "status": String => ReadOnly,
 };
 pub(crate) const FOCUS: &[PropertyDecl] = properties! {
+    "focus-on-tab-navigation": Bool => Binding,
     "has-focus": Bool => ReadOnly,
+    "visual-focus": Bool => ReadOnly,
 };

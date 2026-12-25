@@ -162,7 +162,7 @@ impl PageFocusHistory {
             }
             let id = PageIdentity::of(view.child_at(slot)?, slot);
             Self::remembered(history, &id, page_path, scene, layout)
-                .filter(|target| stops.contains(target))
+                .filter(|target| super::tab_stop_enabled(scene, target) && stops.contains(target))
         })
     }
 
@@ -331,7 +331,10 @@ impl FocusHistory {
         else {
             return scope;
         };
-        let candidates = focus_targets_with_reveal(scene, layout, &scope.path, reveal);
+        let mut candidates = focus_targets_with_reveal(scene, layout, &scope.path, reveal);
+        if tab {
+            candidates.retain(|target| super::tab_stop_enabled(scene, target));
+        }
         let permitted = |target: &Target| !tab || candidates.contains(target);
         if node.boolean("restore-focus", true)
             && let Some((_, leaf)) = self.entries.iter().find(|(entry, _)| *entry == scope)

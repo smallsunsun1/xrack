@@ -332,6 +332,16 @@ impl Projection {
         }
     }
 
+    /// Sweep both footprints over the same fixed step. The returned fraction
+    /// is shared by both paths. Shape orientation stays fixed during the cast.
+    pub fn cast_moving(self, delta: Point, target: Self, target_delta: Point) -> Option<Sweep2D> {
+        let relative = sub(delta, target_delta);
+        if !relative.iter().all(|v| v.is_finite()) {
+            return None;
+        }
+        self.cast(relative, target)
+    }
+
     pub fn overlaps(self, other: Self) -> bool {
         self.cast([0.; 2], other).is_some()
     }
