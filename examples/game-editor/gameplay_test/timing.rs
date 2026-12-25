@@ -409,7 +409,7 @@ fn frame_tools_deliver_the_same_commands_and_preview_clock_in_both_backends()
 fn wave_commands_and_scoped_recycle_match_aot_and_live() -> Result<(), Box<dyn std::error::Error>> {
     let inputs = [
         ("wave.xr", include_str!("../samples/wave.xr")),
-        ("TreeRef.xr", include_str!("../samples/TreeRef.xr")),
+        ("EntityRef.xr", include_str!("../samples/EntityRef.xr")),
         ("WaveGrid.xr", include_str!("../samples/WaveGrid.xr")),
         ("kit.json", include_str!("../samples/kit.json")),
     ];
@@ -439,20 +439,27 @@ fn wave_commands_and_scoped_recycle_match_aot_and_live() -> Result<(), Box<dyn s
     let out = a.clone();
     native.on_spawn_tree(move |x, y| out.borrow_mut().push(vec![Value::Int(x), Value::Int(y)]));
     native.on_tree_count(|| 20);
-    native.on_tree_at(|i| 100 + i);
+    native.on_tree_at(|i| wave_ui::EntityRef { id: 100 + i });
     let out = a.clone();
-    native.on_recycle_instance(move |id| out.borrow_mut().push(vec![Value::Int(id)]));
+    native.on_recycle_instance(move |id| out.borrow_mut().push(vec![Value::Int(id.id)]));
     for name in ["spawn-tree", "recycle-instance"] {
         let out = b.clone();
         live.on_mut(name, move |args| {
-            out.borrow_mut().push(args.to_vec());
+            let values = if let [Value::Record(r)] = args {
+                vec![r.field("id").unwrap().clone()]
+            } else {
+                args.to_vec()
+            };
+            out.borrow_mut().push(values);
             Ok(None)
         })?;
     }
     live.on_mut("tree-count", |_| Ok(Some(Value::Int(20))))?;
     live.on_mut("tree-at", |args| {
         assert_eq!(args, [Value::Int(1)]);
-        Ok(Some(Value::Int(101)))
+        Ok(Some(studio::logic::ports::from_host(
+            xrack_ecs::Scalar::EntityRef(xrack_ecs::EntityRef::new(101)),
+        )))
     })?;
     for frame in 1..=3 {
         native.invoke_tick(frame, 100);

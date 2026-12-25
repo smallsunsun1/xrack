@@ -1335,3 +1335,67 @@ fn summons_keep_their_owner_and_restore_children_before_retirement()
     assert!(play.resolve_tree(parent).is_none());
     Ok(())
 }
+
+#[test]
+fn wave_batch_is_atomic_and_matches_scalar_sessions() -> Result<(), Box<dyn std::error::Error>> {
+    use std::time::Instant;
+    let profile = GameProfile::new()?;
+    let mut map = WorldMap::new([64, 64], [100, 100])?;
+    let body = map.place("enemy", [100, 100])?;
+    let weapon = map.place("sword", [110, 110])?;
+    map.reparent(weapon, Some(body))?;
+    let mut play = profile.start(&map, Default::default())?;
+    let digest = play.checkpoint(&map)?.state_digest()?;
+    assert!(
+        play.spawn_trees_at(body, &[[100, 100], [u32::MAX, 100]])
+            .is_err()
+    );
+    assert!(play.spawn_trees_at(body, &[[100, 100]; 65]).is_err());
+    assert_eq!(play.checkpoint(&map)?.state_digest()?, digest);
+    let at = (0..20).map(|i| [200 + i * 100, 200]).collect::<Vec<_>>();
+    let mut samples = [Vec::new(), Vec::new()];
+    for round in 0..9 {
+        let mut results = Vec::new();
+        for k in [round % 2, 1 - round % 2] {
+            let mut s = profile.start(&map, Default::default())?;
+            let start = Instant::now();
+            let roots = if k == 0 {
+                at.iter()
+                    .map(|&p| s.spawn_tree_at(body, p))
+                    .collect::<io::Result<Vec<_>>>()?
+            } else {
+                s.spawn_trees_at(body, &at)?
+            };
+            let create = start.elapsed();
+            let active = s.checkpoint(&map)?.state_digest()?;
+            assert!(s.retire_trees(&[roots[0], roots[0]]).is_err());
+            assert_eq!(s.checkpoint(&map)?.state_digest()?, active);
+            let start = Instant::now();
+            if k == 0 {
+                for &id in &roots {
+                    s.retire(id)?;
+                }
+            } else {
+                s.retire_trees(&roots)?;
+            }
+            let retire = start.elapsed();
+            if round > 0 {
+                samples[k].push((create.as_nanos(), retire.as_nanos()));
+            }
+            results.push((roots, active, s.checkpoint(&map)?.state_digest()?));
+        }
+        assert_eq!(results[0], results[1]);
+    }
+    for (name, values) in ["scalar", "batch"].into_iter().zip(samples) {
+        let mut create = values.iter().map(|p| p.0).collect::<Vec<_>>();
+        let mut retire = values.iter().map(|p| p.1).collect::<Vec<_>>();
+        create.sort();
+        retire.sort();
+        eprintln!(
+            "wave20 {name} median create_ns={} retire_ns={}",
+            (create[3] + create[4]) / 2,
+            (retire[3] + retire[4]) / 2
+        );
+    }
+    Ok(())
+}

@@ -104,6 +104,7 @@ fn field(path: &str, p: &Property, text: &str, locked: bool) -> io::Result<(Fiel
 }
 fn kind(ty: ScalarType) -> Kind {
     match ty {
+        ScalarType::EntityRef => Kind::Entity,
         ScalarType::Int => Kind::Int,
         ScalarType::Float => Kind::Float,
         ScalarType::Bool => Kind::Bool,
@@ -113,6 +114,7 @@ fn kind(ty: ScalarType) -> Kind {
 }
 fn value(s: Scalar) -> Value {
     match s {
+        Scalar::EntityRef(v) => Value::Entity(v.id().unwrap_or_default()),
         Scalar::Int(v) => Value::Int(v),
         Scalar::Float(v) => Value::Float(v),
         Scalar::Bool(v) => Value::Bool(v),
@@ -567,6 +569,7 @@ impl Server {
         let args = args
             .iter()
             .map(|v| match v {
+                Value::Entity(i) => Ok(Scalar::EntityRef(xrack_ecs::EntityRef::new(*i))),
                 Value::Int(i) => Ok(Scalar::Int(*i)),
                 Value::Float(f) if f.is_finite() => Ok(Scalar::Float(*f)),
                 Value::Bool(b) => Ok(Scalar::Bool(*b)),

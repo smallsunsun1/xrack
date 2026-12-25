@@ -10,6 +10,7 @@ pub enum ScalarType {
     Bool,
     Vector3D,
     Text,
+    EntityRef,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum Scalar {
@@ -18,6 +19,7 @@ pub enum Scalar {
     Bool(bool),
     Vector3D([f64; 3]),
     Text(String),
+    EntityRef(crate::EntityRef),
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Parameter {
@@ -76,6 +78,7 @@ atom!(f64, Float);
 atom!(bool, Bool);
 atom!([f64; 3], Vector3D);
 atom!(String, Text);
+atom!(crate::EntityRef, EntityRef);
 impl Scalar {
     /// Short identifiers and messages can cross an actor port. Resource
     /// references, script source and arbitrary field access remain separate.

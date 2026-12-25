@@ -38,6 +38,9 @@ impl Stored {
             Scalar::Int(x) => Ok(Self::Int(x)),
             Scalar::Bool(x) => Ok(Self::Bool(x)),
             Scalar::Float(x) => Ok(Self::Float(x)),
+            Scalar::EntityRef(_) => {
+                Err(invalid("Entity references cannot escape the current scene"))
+            }
             Scalar::Text(x) => Ok(Self::Text(x)),
             Scalar::Vector3D(x) => Ok(Self::Vector(x)),
         }

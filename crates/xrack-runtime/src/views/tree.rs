@@ -18,6 +18,12 @@ pub enum TreeAction {
         row: RowKey,
         expanded: bool,
     },
+    /// One keyboard command for the focused branch, including collapsed descendants.
+    SetSubtreeExpanded {
+        key: i64,
+        row: RowKey,
+        expanded: bool,
+    },
     Selection(TreeSelectionAction),
 }
 
@@ -1300,7 +1306,9 @@ impl TreeState {
                     operation: RowSelection::Replace,
                 })
             }
-            ControlAction::Tree(action @ TreeAction::SetExpanded { .. }) => action,
+            ControlAction::Tree(
+                action @ (TreeAction::SetExpanded { .. } | TreeAction::SetSubtreeExpanded { .. }),
+            ) => action,
             ControlAction::Tree(action @ TreeAction::Selection(_)) if snapshot_multiple => action,
             _ => return Ok(None),
         };
@@ -1343,6 +1351,30 @@ impl TreeState {
             TreeAction::Selection(selection) => self
                 .select_in_mode(&live, current, snapshot_multiple, selection)
                 .map(TreeControlChange::Selection),
+            TreeAction::SetSubtreeExpanded { key, row, expanded } => {
+                // Only a live, visible branch with the original row identity may
+                // receive a deferred keyboard command. Never interpret -1 as all roots.
+                let matches = |tree: &TreeSnapshot| {
+                    !tree.is_filtering()
+                        && tree
+                            .visible_index(key)
+                            .and_then(|index| tree.rows().get(index))
+                            .is_some_and(|item| item.row == row && item.has_children)
+                };
+                if key < 0 || key != current || !matches(snapshot) || !matches(&live) {
+                    return Ok(None);
+                }
+                let command = if expanded {
+                    TreeCommand::ExpandRecursively { key, depth: -1 }
+                } else {
+                    TreeCommand::CollapseRecursively(key)
+                };
+                self.command(&live, command)
+                    .map(|change| TreeControlChange::Expansion {
+                        change,
+                        current: None,
+                    })
+            }
             TreeAction::SetExpanded { key, row, expanded } => self
                 .set_expanded(&live, key, row, expanded)
                 .then(|| TreeControlChange::Expansion {

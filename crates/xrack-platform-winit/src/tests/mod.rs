@@ -4335,6 +4335,25 @@ fn native_ime_keeps_the_original_selection_and_rejects_late_commits() {
     let context = xrack_layout::TextEditContext::capture(&app.input, app.frame.scene()).unwrap();
     app.pending_clipboard = Some(PendingClipboard::new(42, ClipboardContext::Paste(context)));
     app.handle_ime(Ime::Preedit("中文👩‍💻".into(), Some((1, 5))));
+    for key in [
+        NamedKey::Tab,
+        NamedKey::ArrowDown,
+        NamedKey::Enter,
+        NamedKey::Space,
+    ] {
+        for state in [ElementState::Pressed, ElementState::Released] {
+            app.keyboard_input(
+                &KeyEvent {
+                    logical_key: Key::Named(key),
+                    unmodified_key: Key::Named(key),
+                    state,
+                    repeat: false,
+                    text: None,
+                },
+                false,
+            );
+        }
+    }
     let marked = app.input.editor.as_ref().unwrap();
     assert_eq!(marked.preedit_selection(), Some(0..6));
     assert!(app.pending_clipboard.is_none());

@@ -44,6 +44,13 @@ pub enum TextAreaMotion {
     Right,
     WordLeft,
     WordRight,
+    LineLeft,
+    LineRight,
+    ParagraphStart,
+    ParagraphEnd,
+    NextParagraph,
+    DocumentStart,
+    DocumentEnd,
     Up,
     Down,
     Home,
@@ -60,6 +67,95 @@ impl TextAreaMotion {
             EditAction::WordRight(selecting) => Some((Self::WordRight, selecting)),
             _ => None,
         }
+    }
+
+    /// Keep platform shortcuts identical in native windows and embedded previews.
+    /// Shift is applied by the caller to preserve the original selection anchor.
+    pub fn from_platform_navigation(
+        key: crate::NavigationKey,
+        modifiers: xrack_runtime::KeyModifiers,
+        macos: bool,
+    ) -> Option<Self> {
+        use crate::NavigationKey as Key;
+        let command = modifiers.meta && !modifiers.control && !modifiers.alt;
+        let control = modifiers.control && !modifiers.meta && !modifiers.alt;
+        let option = modifiers.alt && !modifiers.control && !modifiers.meta;
+        match key {
+            Key::Left if macos && command => Some(Self::LineLeft),
+            Key::Right if macos && command => Some(Self::LineRight),
+            Key::Up if macos && command => Some(Self::DocumentStart),
+            Key::Down if macos && command => Some(Self::DocumentEnd),
+            Key::Home if control || command => Some(Self::DocumentStart),
+            Key::End if control || command => Some(Self::DocumentEnd),
+            Key::Up if (macos && option) || (!macos && control) => Some(Self::ParagraphStart),
+            Key::Down if macos && option => Some(Self::ParagraphEnd),
+            Key::Down if !macos && control => Some(Self::NextParagraph),
+            _ => {
+                Self::from_navigation(key, (modifiers.control || modifiers.meta) && !modifiers.alt)
+            }
+        }
+    }
+
+    /// When collapsing a multiline selection, Home acts on the first
+    /// selected line and End on the last, regardless of drag direction.
+    pub(crate) fn origin(self, editor: &TextEdit, text: &str, selecting: bool) -> TextPosition {
+        if !selecting && matches!(self, Self::Home | Self::End) {
+            let range = editor.selection(text);
+            if !range.is_empty() {
+                let end = matches!(self, Self::End);
+                return TextPosition {
+                    offset: if end { range.end } else { range.start },
+                    trailing: end,
+                };
+            }
+        }
+        editor.position(text)
+    }
+
+    /// Hard paragraph breaks are independent of soft wraps, inline style
+    /// boundaries and the visual order of bidi runs. Treat CRLF as one break.
+    pub(crate) fn logical_position(self, text: &str, caret: usize) -> Option<TextPosition> {
+        let separators = ['\n', '\r', '\u{2029}'];
+        let end = |offset: usize| {
+            text[offset..]
+                .find(separators)
+                .map_or(text.len(), |n| offset + n)
+        };
+        let after_break = |offset: usize| {
+            let suffix = &text[offset..];
+            offset
+                + if suffix.starts_with("\r\n") {
+                    2
+                } else {
+                    suffix.chars().next().map_or(0, char::len_utf8)
+                }
+        };
+        let offset = match self {
+            Self::DocumentStart => 0,
+            Self::DocumentEnd => text.len(),
+            Self::ParagraphStart => {
+                let before = &text[..caret];
+                let previous = before
+                    .strip_suffix("\r\n")
+                    .or_else(|| before.strip_suffix(separators))
+                    .unwrap_or(before);
+                previous.rfind(separators).map_or(0, after_break)
+            }
+            Self::ParagraphEnd => {
+                let next = end(caret);
+                if next == caret {
+                    end(after_break(next))
+                } else {
+                    next
+                }
+            }
+            Self::NextParagraph => after_break(end(caret)),
+            _ => return None,
+        };
+        Some(TextPosition {
+            offset,
+            trailing: matches!(self, Self::DocumentEnd | Self::ParagraphEnd),
+        })
     }
 
     pub fn from_navigation(key: crate::NavigationKey, shortcut: bool) -> Option<Self> {
@@ -482,7 +578,11 @@ impl TextAreaLayout {
         selecting: bool,
         advance: impl Fn(&str) -> f32,
     ) {
-        let caret = editor.position(text);
+        let caret = motion.origin(editor, text, selecting);
+        if let Some(position) = motion.logical_position(text, caret.offset) {
+            editor.place_caret(text, position, selecting);
+            return;
+        }
         let line = self.line_index(caret);
         let range = &self.lines[line];
         match motion {
@@ -559,14 +659,24 @@ impl TextAreaLayout {
                     editor.place_caret(text, position, selecting);
                 }
             }
-            TextAreaMotion::Home | TextAreaMotion::End => {
-                let end = matches!(motion, TextAreaMotion::End);
+            TextAreaMotion::Home
+            | TextAreaMotion::End
+            | TextAreaMotion::LineLeft
+            | TextAreaMotion::LineRight => {
+                let end = matches!(motion, TextAreaMotion::End | TextAreaMotion::LineRight);
                 let position = self.visual_line(line).map_or(
                     TextPosition {
                         offset: if end { range.end } else { range.start },
                         trailing: end,
                     },
-                    |visual| line_offset(visual.edge(end != visual.is_rtl()), range.start),
+                    |visual| {
+                        let physical =
+                            matches!(motion, TextAreaMotion::LineLeft | TextAreaMotion::LineRight);
+                        line_offset(
+                            visual.edge(end != (!physical && visual.is_rtl())),
+                            range.start,
+                        )
+                    },
                 );
                 editor.place_caret(text, position, selecting);
             }
@@ -577,12 +687,7 @@ impl TextAreaLayout {
                     TextAreaMotion::Down => (line + 1).min(self.lines.len() - 1),
                     TextAreaMotion::PageUp => line.saturating_sub(page),
                     TextAreaMotion::PageDown => (line + page).min(self.lines.len() - 1),
-                    TextAreaMotion::Home
-                    | TextAreaMotion::End
-                    | TextAreaMotion::Left
-                    | TextAreaMotion::Right
-                    | TextAreaMotion::WordLeft
-                    | TextAreaMotion::WordRight => unreachable!(),
+                    _ => unreachable!("vertical movement only"),
                 };
                 let x = editor
                     .preferred_x()
@@ -667,6 +772,122 @@ mod tests {
             geometry.selection_drag(Point::default(), end, Duration::from_secs(1));
         assert_eq!(start, Point::default());
         assert!(!pending);
+    }
+
+    #[test]
+    fn paragraph_motion_keeps_crlf_graphemes_and_selection_anchors_intact() {
+        use TextAreaMotion::*;
+        let text = "α👩‍🚀\r\n\n中文\u{2029}last";
+        let layout = TextAreaLayout::new(
+            text,
+            Rect::new(0., 0., 1., 70.),
+            10.,
+            TextWrap::CharWrap,
+            advance,
+            str::len,
+        );
+        let mut editor = TextEdit::default();
+        let first = "α👩‍🚀".len();
+        let last = text.find("last").unwrap();
+        for (motion, offset) in [
+            (ParagraphEnd, first),
+            (ParagraphEnd, first + 2),
+            (NextParagraph, first + 3),
+            (NextParagraph, last),
+            (ParagraphStart, first + 3),
+            (ParagraphStart, first + 2),
+            (ParagraphStart, 0),
+            (DocumentEnd, text.len()),
+            (DocumentStart, 0),
+        ] {
+            layout.move_caret(text, &mut editor, motion, true, advance);
+            assert_eq!(editor.selection(text), 0..offset, "{motion:?}");
+            assert_eq!(editor.caret(text), offset);
+        }
+        editor.place_caret(
+            text,
+            TextPosition {
+                offset: last,
+                trailing: false,
+            },
+            false,
+        );
+        layout.move_caret(text, &mut editor, ParagraphStart, true, advance);
+        assert_eq!(&text[editor.selection(text)], "中文\u{2029}");
+        layout.move_caret(text, &mut editor, DocumentEnd, false, advance);
+        assert!(editor.selection(text).is_empty());
+    }
+
+    #[test]
+    fn home_and_end_collapse_from_the_corresponding_selected_line() {
+        let text = "abc\ndef\nghi";
+        let layout = TextAreaLayout::new(
+            text,
+            Rect::new(0., 0., 200., 70.),
+            10.,
+            TextWrap::NoWrap,
+            advance,
+            str::len,
+        );
+        let mut editor = TextEdit::default();
+        for (anchor, offset) in [(1, 6), (6, 1)] {
+            for (motion, expected) in [(TextAreaMotion::Home, 0), (TextAreaMotion::End, 7)] {
+                editor.set_selection(
+                    text,
+                    anchor,
+                    TextPosition {
+                        offset,
+                        trailing: false,
+                    },
+                );
+                layout.move_caret(text, &mut editor, motion, false, advance);
+                assert_eq!(editor.selection(text), expected..expected);
+            }
+        }
+    }
+
+    #[test]
+    fn paragraph_shortcuts_respect_platform_and_alt_graph() {
+        use crate::NavigationKey as K;
+        use xrack_runtime::KeyModifiers;
+        let ctrl = KeyModifiers {
+            control: true,
+            ..Default::default()
+        };
+        let cmd = KeyModifiers {
+            meta: true,
+            ..Default::default()
+        };
+        let opt = KeyModifiers {
+            alt: true,
+            shift: true,
+            ..Default::default()
+        };
+        let motion = TextAreaMotion::from_platform_navigation;
+        assert!(matches!(
+            motion(K::Right, cmd, true),
+            Some(TextAreaMotion::LineRight)
+        ));
+        assert!(matches!(
+            motion(K::Up, cmd, true),
+            Some(TextAreaMotion::DocumentStart)
+        ));
+        assert!(matches!(
+            motion(K::Down, opt, true),
+            Some(TextAreaMotion::ParagraphEnd)
+        ));
+        assert!(matches!(
+            motion(K::Down, ctrl, false),
+            Some(TextAreaMotion::NextParagraph)
+        ));
+        assert!(matches!(
+            motion(K::End, ctrl, false),
+            Some(TextAreaMotion::DocumentEnd)
+        ));
+        assert!(!matches!(
+            motion(K::Up, KeyModifiers { alt: true, ..ctrl }, false),
+            Some(TextAreaMotion::ParagraphStart)
+        ));
     }
 
     #[test]

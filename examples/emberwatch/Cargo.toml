@@ -1,0 +1,37 @@
+[package]
+name = "emberwatch"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[[bin]]
+name = "emberwatch"
+path = "main.rs"
+
+[lib]
+path = "web.rs"
+crate-type = ["cdylib"]
+
+[dependencies]
+serde_json = "1"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+xrack = { path = "../../crates/xrack" }
+tempfile = "3.27"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+xrack = { path = "../../crates/xrack", default-features = false, features = ["web-3d"] }
+wasm-bindgen = "=0.2.130"
+wasm-bindgen-futures = "=0.4.80"
+web-sys = { version = "=0.3.107", features = ["HtmlCanvasElement", "Window", "Storage"] }
+epaint_default_fonts = "=0.31.1"
+
+[build-dependencies]
+xrack-build = { path = "../../crates/xrack-build", default-features = false }
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+panic = "abort"

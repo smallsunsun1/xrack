@@ -16,6 +16,25 @@ enum Task {
         #[arg(long)]
         output: PathBuf,
     },
+    /// Produce a checked project with a new or upgraded kit on a named placement.
+    InstallKit {
+        #[arg(long)]
+        project: PathBuf,
+        #[arg(long)]
+        kit: PathBuf,
+        #[arg(long)]
+        level: String,
+        #[arg(long)]
+        placement: u32,
+        #[arg(long)]
+        actor: String,
+        #[arg(long)]
+        prototype: Option<u32>,
+        #[arg(long)]
+        upgrade: bool,
+        #[arg(long)]
+        output: PathBuf,
+    },
     /// Develop and package a standalone Cargo game. Inspect never executes the project.
     Cargo {
         #[command(subcommand)]
@@ -671,6 +690,29 @@ fn dispatch_task(
                 "{}",
                 serde_json::to_string_pretty(&result).map_err(|e| e.to_string())?
             );
+            return Ok(());
+        }
+        Some(Task::InstallKit {
+            project,
+            kit,
+            level,
+            placement,
+            actor,
+            prototype,
+            upgrade,
+            output,
+        }) => {
+            let kit = studio::logic::kit::Kit::load(kit).map_err(|e| e.to_string())?;
+            studio::KitInstall {
+                level,
+                actor,
+                placement: *placement,
+                prototype: *prototype,
+                upgrade: *upgrade,
+            }
+            .publish(&kit, project, output, profile)
+            .map_err(|e| e.to_string())?;
+            println!("Installed {} revision {}", kit.name(), kit.revision());
             return Ok(());
         }
         Some(Task::BuildKit { source, output }) => {

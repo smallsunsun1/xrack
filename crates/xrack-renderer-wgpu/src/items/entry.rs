@@ -948,6 +948,21 @@ impl TextSystem {
                         }
                     })
                 }
+                TextAreaMotion::DocumentStart | TextAreaMotion::DocumentEnd => {
+                    let end = matches!(motion, TextAreaMotion::DocumentEnd);
+                    Some(TextPosition {
+                        offset: if end {
+                            mask.as_ref()
+                                .map_or(value.len(), |mask| mask.display().len())
+                        } else {
+                            0
+                        },
+                        trailing: end,
+                    })
+                }
+                TextAreaMotion::LineLeft | TextAreaMotion::LineRight => {
+                    Some(visual.edge(matches!(motion, TextAreaMotion::LineRight)))
+                }
                 TextAreaMotion::Home | TextAreaMotion::End => {
                     Some(visual.edge(matches!(motion, TextAreaMotion::End) != visual.is_rtl()))
                 }
@@ -1264,7 +1279,8 @@ impl TextSystem {
     ) -> Option<Rect> {
         let caret = self.editor_caret_rect(input, scene, layout, follow_caret)?;
         let item = layout.at_path(&input.focused.as_ref()?.path)?;
-        Some(item.window_bounds(caret))
+        let visible = item.visible_window_bounds(caret);
+        (visible.width > 0.0 && visible.height > 0.0).then_some(visible)
     }
 
     /// Compute the active caret in the editor's layout coordinates.

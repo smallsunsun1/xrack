@@ -13,9 +13,42 @@ work="$(mktemp -d)"
 "$studio" build-kit --source examples/game-editor/samples --output "$work/waves"
 ```
 
-A kit directory holds [kit.json](../examples/game-editor/samples/kit.json) and its actor sources. Names are case-insensitively unique file stems. A kit has a positive revision and one to 32 actors. A build resolves up to 16 sibling imports per actor. Each library exports a single record or a stateless global containing public pure functions. Aliases, subdirectories, nested imports, links to external files, and executable plugins are excluded. Each linked script must fit the actor source and execution budgets.
+A kit directory holds [kit.json](../examples/game-editor/samples/kit.json) and its actor sources. Names are unique file stems, ignoring ASCII case. Choose a positive revision and one to 32 actor entries. A module can import up to 16 sibling files and the linked actor can include up to 32 distinct dependencies at depth 16. Each library exports one record or a stateless global containing public pure functions. The linker rejects cycles, conflicting exports, aliases, symlinks and paths outside the directory. The regular compiler and actor execution budgets apply after linking.
 
-Keep authoring the original sources. The compiler and language server resolve ordinary XRack names there. The emitted files contain the dependencies and can travel with a scene. Change a helper, rebuild into a new directory and review the regenerated actors before upgrading. Already installed scenes keep their previous source until explicitly updated.
+Use `KitBuilder::build` repeatedly in a watch process. It compares the actual bytes of each actor and its transitive dependencies. Only affected entries pass through the linker again. The existing actor program cache reuses identical results. Inspect `builder.rebuilt` after a successful build. A failed build preserves the old graph. The one-shot CLI starts a fresh builder on each invocation.
+
+## Install and upgrade with Studio
+
+Build the kit above and choose the placement that owns the spawner. A second placement defines its prototype. The following example uses the arena in the Field Kit.
+
+```sh
+"$studio" new "$work/demo.xrgame" --template field-kit
+"$studio" install-kit --project "$work/demo.xrgame" --kit "$work/waves" \
+  --level arena --placement 4 --prototype 5 --actor wave --output "$work/first.xrgame"
+"$studio" preflight --project "$work/first.xrgame" --target content --ticks 6
+```
+
+Studio exports a fresh authoring project. The new directory contains `kits.lock.json`, the installed source and the resources owned by each kit. Keep the lock with the project. Other files outside Studio's export set remain in the original directory. Declare minimum revisions in the manifest with `"requires": {"combat": 2}`. Install dependencies first. Studio rejects missing versions, cycles and duplicate placements.
+
+To upgrade, rebuild the kit with a higher revision and use `install-kit --upgrade` on the installed project with a new output directory, the same level, placement and actor. The command checks the old source and definitions, validates the new project and advances the simulation before publication. A conflict leaves the input intact. It never executes an arbitrary installation script.
+
+## Resource definitions
+
+A [resource catalog](../crates/xrack-game/src/campaign/catalog.rs) can be embedded in either the kit manifest or play.json as `resources`. [Emberwatch](../examples/emberwatch/kit.json) links a Warden to a combat ability, an effect, loot and an item. Each definition has a stable key. Reference types and quantities are validated at load. A custom data record can mix scalar values and checked references.
+
+```json
+{
+  "kind": "data",
+  "schema": "encounter",
+  "fields": {
+    "boss": {"target": "warden", "schema": "enemy"},
+    "reward_gold": 8,
+    "repeatable": false
+  }
+}
+```
+
+A host can resolve a typed reference with `catalog::resolve(&settings.resources, "warden", "enemy")?`. Instance state such as remaining health and cooldowns belongs to the simulation.
 
 ## Use the SDK
 
@@ -45,13 +78,15 @@ The portable XRack callbacks on TreeSpawner are registered in the [component API
 | --- | --- |
 | `spawn-tree(x, y)` | Queue a complete hierarchy at map coordinates. |
 | `tree-count()` | Count this placement's live roots at the beginning of the step. |
-| `tree-at(index)` | Return a placement ID in increasing order, or zero outside the list. |
+| `tree-at(index)` | Return an EntityRef in increasing placement order. An absent entry has id zero. |
 | `recycle-instance(id)` | Retire one owned root. A foreign or stale ID is rejected. |
 | `recycle-tree()` | Retire the oldest live root. |
 
-Each owner may submit 64 commands per tick. The runtime applies them in owner order, preserving each owner's request order. Each hierarchy has its own commit boundary. A failure in a later request does not reverse earlier commits. The pool counts every spawned entity, including children, up to 128 per session. A spawned actor can summon another externally authored prototype up to four levels deep. Recycle those summons before recycling the parent.
+Each owner may submit 64 commands per tick. The runtime applies them in owner order, preserving each owner's request order. Consecutive creations or consecutive removals from the same owner form one transaction. An invalid position, over-capacity wave or stale external reference rejects the batch. Changing the operation or owner starts a new transaction. The pool counts every spawned entity, including children, up to 128 per session. A spawned actor can summon another externally authored prototype up to four levels deep. Recycle those summons before recycling the parent.
 
-Rust systems can use `Session::spawned_trees`, `resolve_tree` and `recycle_tree`. A handle belongs to the session's placement space. Never transfer one to an unrelated scene. The example XRack record wraps a numeric ID. The runtime checks ownership when a command crosses into the host.
+Rust systems can use `Session::spawned_trees`, `resolve_tree` and `recycle_tree`. A handle belongs to the session's placement space. Never transfer one to an unrelated scene. The [EntityRef](../examples/game-editor/samples/EntityRef.xr) port carries a typed ECS placement reference in the interpreter, native AOT and browser AOT adapters. The runtime checks ownership. A reference cannot be stored as an actor property across levels. Use `Session::spawn_trees_at` or `retire_trees` for batched placement IDs and `recycle_trees` for owner-scoped handles.
+
+When measuring this path, run the `wave_batch_is_atomic_and_matches_scalar_sessions` test with `--nocapture`. It alternates the order of the two paths and checks both active and retired checkpoint digests. The timings cover creation and retirement on the CPU, excluding scene loading, rendering and checkpoint encoding.
 
 ## Check a fresh installation
 

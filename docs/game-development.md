@@ -1,5 +1,7 @@
 # Game development in XRack
 
+Play [Emberwatch](../examples/emberwatch/README.md) for a standalone third-person adventure. It includes a desktop launcher, Chrome WebGPU host, mobile export scenario and a command replay test.
+
 [Build a reusable wave and test it in an installed game](game-kits.md) covers bounded spawning, shared XRack functions, typed item definitions and release checks.
 
 See the [scene authoring panel](../examples/game-editor/README.md) and [world content, GPU passes and production limits](engine-production.md) for the native large-world workflow.

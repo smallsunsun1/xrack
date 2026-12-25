@@ -415,6 +415,8 @@ pub struct SceneDrawStats {
     pub gpu_frustum_batches: u64,
     /// Candidate rows before GPU frustum tests. No visibility readback.
     pub gpu_frustum_candidates: u64,
+    /// Short opaque runs classified, compacted and counted in one compute pass.
+    pub gpu_fused_frustum_dispatches: u64,
     /// Native indirect part draws. Their unknown row counts are excluded from color_instances.
     pub gpu_indirect_draws: u64,
     /// Opaque native batches submitted through the shared triangle pipeline.

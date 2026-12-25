@@ -397,8 +397,8 @@ pub use system_appearance::SystemAppearanceBinding;
 pub use system_appearance::{SystemAppearance, SystemAppearanceContext};
 #[doc(hidden)]
 pub use table_clipboard::{
-    TablePaste, TablePasteInput, paste_table_text, prepare_table_paste, table_paste_bool,
-    table_paste_check_state, table_paste_number, try_table_paste_number,
+    TableCellBlock, TableFill, TablePaste, TablePasteInput, paste_table_text, prepare_table_paste,
+    table_paste_bool, table_paste_check_state, table_paste_number, try_table_paste_number,
     try_with_table_paste_target, with_table_paste_target,
 };
 #[doc(hidden)]

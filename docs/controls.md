@@ -280,7 +280,24 @@ The iPad system "Close Keyboard" button keeps the current field draft and logica
 
 The iOS font of the system retreats to use Core Text to draw a Chinese-speaking penthouse font. The general wordback font shares the same typed data with text measurements, cursor positioning and selections, and applications can continue to specify their own fonts `font-family`.
 
-Word-based operations are supported by single-line and multi-line editors. macOS uses Option, Windows and Linux with Ctrl. Attaches the left and right arrow keys to move a Unicode word and then press Shift to expand the selection. In conjunction with Backspace or Delete, you can delete the words in front or behind of the cursor or an existing selection. The arrow key follows the visual order of the text in both directions and deletes the logical order in the text. Each deletion can be revoked. Run `bazel run //examples/form:form -- --bidi` to test mixed direction text.
+### Keyboard navigation in text
+
+Add Shift to a movement shortcut to extend the selection from its original anchor. A soft wrap starts a new visual line but does not start a paragraph. CRLF counts as a single paragraph break.
+
+| Movement | macOS | Windows and Linux |
+| --- | --- | --- |
+| Previous or next word | Option + Left or Right | Ctrl + Left or Right |
+| Visual line edge | Command + Left or Right | Home or End |
+| Start of this paragraph, then the previous one | Option + Up | Ctrl + Up |
+| End of this paragraph, then the next one | Option + Down | — |
+| Start of the next paragraph | — | Ctrl + Down |
+| Document start or end | Command + Up or Down | Ctrl + Home or End |
+
+In right-to-left text, Command + Left and Command + Right go to the physical edges of the line. Home and End follow the line direction. Selectable `StyledText` uses the shaped positions across adjacent inline spans, so a color or font change inside a word does not split the selection. A read-only editor permits navigation and selection without changing its value.
+
+In editable fields, use the word modifier with Backspace or Delete to delete the previous or next word. Word deletion follows logical text order and can be undone. Run `bazel run //examples/form:form -- --bidi` to try mixed-direction text.
+
+The platform input method receives the visible part of the transformed caret. Live Preview converts that position into CSS pixels at the current zoom and keeps the candidate anchor within the preview canvas when panning.
 
 `TextInput`, `LineEdit`, `TextEdit`, `TextArea`, `SearchField` and editable `ComboBox` support `mouse-selection-mode`. Default `MouseSelectionMode.characters` drags on Unicode fonts, `MouseSelectionMode.words` allows drag and Shift+ click on full Unicode word fields to expand. Double-click the selected word in both modes, and three-click to select the entire paragraph separated by a line. Hold on to the last click and drag, so that you can continue with the word or paragraph enlargement. The three clicks in the single-line input box select the whole line. Password field is in the whole text when selected by word or by paragraph.
 

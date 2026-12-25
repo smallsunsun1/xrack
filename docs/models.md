@@ -226,6 +226,8 @@ iOS provides the name of the node, the status of the extension and the actions *
 
 Replaces the default triangle of the branch with `TreeDisclosure`. It is a direct sub-item `TreeRow` using the extension area allocated by the tree, which can access the current records and `tree.is-expanded(record.key)` in read-only binding and be drawn with `Text`, `Image` or `Path`. Leaves keep indentation and hide indicators. Clicking, keyboarding and accessibility continue to operate the same business key. Run `bazel run //examples/tree:tree -- --disclosure` trial.
 
+With keyboard focus on a tree branch, press `+` to expand it or `-` to collapse it. Use `*` to expand the entire branch and `/` to collapse it and clear nested expansion state. A recursive operation emits one `expanded(key)` or `collapsed(key)` callback for the branch if anything changed. It leaves siblings untouched. Reopening with `+` after `/` shows only the immediate children. The current key stays on the branch. Repeating either operation never reverses it. Use Left and Right to move between parent and child rows. In a right-to-left layout these arrows are mirrored. Editing a cell, an active input method, a popup menu or a filtered projection takes precedence over expansion.
+
 `TreeView` provides `expand(key)`, `collapse(key)`, `toggle-expanded(key)` and `expand-to(key)`. parameter uses the business keys in the record. `expand-to` Expands the target 's ancestral path, which combines `row-for-key(key)` with `position-view-at-index(...)` scrolls to the deep node. `depth(key)` returns the level in the current view, the unknown key returns `-1`. `is-expanded(key)` Reads the current expansion, `row-for-key(key)` returns `-1` when the node is folded.
 
 `expand-recursively(key, depth)` Expands a whole subtree, `depth` is `1` with the same effect as a single item, `-1` expands to a leaf. `collapse-recursively(key)` Also remove hidden offspring from the development. Manages the whole tree in the current view while omitting keys or entering `-1`. Batch operation with a state update and trigger `expanded(key)` or `collapsed(key)` with a tree-wide event key `-1`. After folding, the current item retreats to a recently visible ancestor, and the multiple selections are retained as the record mark. Rust can be called and read with `command_tree(id, TreeCommand)` and `tree_snapshot(id)`. Run `bazel run //examples/tree:tree -- --commands` experience.
@@ -441,7 +443,23 @@ Components that are directly used as table cells can be set up `clipboard-text: 
 
 Run `bazel run //examples/table:records -- --delegates` to paste name, number and availability under table focus. Quantification examples are accepted `12` and `12 units`. Sorts the table header after adding a row, or edits the name and submits it by Enter, which will experience the interaction of the custom editor.
 
-`TableView` Available `pasteable: true;` to open a Ctrl/ Cmd+V batch paste. After selecting the cell, write TSV in the display column order from that cell, starting with the first column in the current row. Data are written through the two-way binding of the cells, supporting the exit line and text fields containing tabs, line breaks, double quotation marks. Numbers are decimal text, boolean values are accepted `true`, `false`, `1` or `0`. The entire piece of data is not written to the model until it has been verified. Read-only, disabled, hidden, non-matched, cross-border and expired clipboard responses cancel the entire paste. Shortcut keys are given to the text editor when you are editing text. Run `bazel run //examples/table:records -- --cells` to paste multi-line data after selecting the name or responsible cell.
+### Paste and fill a cell range
+
+With `pasteable: true;`, select a single cell and press Ctrl+V (Command+V on macOS) to paste tab-separated text starting at that cell. A row selection starts at the first visible column. Quoted fields may include tabs, line breaks and escaped double quotes. Boolean cells accept `true`, `false`, `1` and `0`. A focused text editor handles its own clipboard shortcuts.
+
+To fill a rectangle in `TableView` or `StandardTableView`, enable `multi-select: true;` and `selection-target: cells;`. Drag or Shift-select a rectangle. The following shortcuts use Ctrl on Windows and Linux, or Command on macOS.
+
+| Shortcut | Action |
+| --- | --- |
+| Ctrl+Home / Ctrl+End | Move to the first or last visible corner of the table. Add Shift to extend the selection. |
+| Ctrl+V | Repeat one cell or a smaller TSV block across the selection. Both dimensions must divide the rectangle exactly. |
+| Ctrl+D | Copy the first selected row down into the remaining rows. |
+| Ctrl+R | Copy the first selected column across the remaining columns in display order. |
+| Ctrl+Z / Ctrl+Shift+Z | Undo or redo the whole transaction. |
+
+Directional fill requires both `copyable` and `pasteable`. It leaves the source cells and the system clipboard untouched. For example, select a two-column, four-row rectangle and paste two tab-separated values. Each row receives the same pair, even when the selection started at the bottom and some rows are offscreen.
+
+The table applies edits in the displayed sort, filter and column order. An incomplete rectangle, invalid value, inaccessible destination or stale clipboard reply cancels the whole operation. The existing limits of one million cells and 8 MiB apply to the expanded text as well. To try it, run `bazel run //examples/table:table -- --editable` and select multiple cells in the Quantity column.
 
 `StandardTableView` may also be used `pasteable: true;` to write TSV batches to columns declared as `editable`. It locates in the current display order using the type of cell editor, including the boolean value, date and time. Sorted offscreen lines can be submitted on the same occasion, and the whole block is rejected when either object is read-only or field values are invalid. When the clipboard returns, the column order, model version and write permissions are checked again. Run `bazel run //examples/table:table -- --editable` with three rows to paste `quantity, availability, last update` after the selected number column, then cancel with Ctrl/ Cmd+Z.
 

@@ -315,6 +315,7 @@ def xrack_test_suites():
         name = "ci_games_smoke",
         tags = ["manual"],
         tests = [
+            "//examples/emberwatch:playthrough_test",
             "//examples/beacon-relay:game_animation_test",
             "//examples/beacon-relay:game_spawning_test",
             "//examples/beacon-relay:game_world_test",
@@ -364,6 +365,7 @@ def xrack_test_suites():
             "//examples/charts:canvas_effects_test",
             "//examples/charts:charts3d_gpu_test",
             "//examples/depot-patrol:patrol_render_test",
+            "//examples/emberwatch:render_test",
             "//examples/driving_sim:driving_sim_test",
             "//examples/game-editor:connection_test",
             "//examples/game-editor:gpu_test",

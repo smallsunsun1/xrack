@@ -276,12 +276,13 @@ impl crate::Interaction {
         let client = self.focused_text_client(scene)?.text_client()?;
         let item = layout.at_path(&self.focused.as_ref()?.path)?;
         let c = client.caret;
-        Some(item.window_bounds(Rect::new(
+        let visible = item.visible_window_bounds(Rect::new(
             item.bounds.x + c.x,
             item.bounds.y + c.y,
             c.width.max(1.),
             c.height.max(1.),
-        )))
+        ));
+        (visible.width > 0.0 && visible.height > 0.0).then_some(visible)
     }
 
     pub fn send_text_event(&self, scene: &Node, event: xrack_runtime::TextClientEvent<'_>) -> bool {

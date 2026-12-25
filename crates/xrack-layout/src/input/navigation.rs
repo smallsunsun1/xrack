@@ -235,6 +235,31 @@ impl Interaction {
         })
     }
 
+    /// Explicit expand/collapse never toggles an already matching branch.
+    pub fn tree_expansion_key(
+        &self,
+        scene: &Node,
+        layout: &LayoutNode,
+        expand: bool,
+    ) -> Option<ControlInput> {
+        if self.editor.is_some()
+            || self.menu_open()
+            || self.choice_open()
+            || self.text_composition_active()
+        {
+            return None;
+        }
+        let mut change = self.tree_toggle(scene, layout)?;
+        let ControlAction::Tree(TreeAction::SetExpanded { expanded, .. }) = &mut change.action
+        else {
+            return None;
+        };
+        // The runtime rejects an unchanged state. Keep the shortcut consumed
+        // even then, so a second '+' cannot leak into list type-ahead.
+        *expanded = expand;
+        Some(change)
+    }
+
     pub fn tree_key(
         &mut self,
         scene: &Node,

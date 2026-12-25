@@ -132,7 +132,9 @@ fn prefix_rows(@builtin(workgroup_id) group:vec3u,@builtin(local_invocation_inde
 
 @compute @workgroup_size(32)
 fn gather_rows(@builtin(workgroup_id) group:vec3u,@builtin(local_invocation_index) lane:u32){
-    let block=masks[group.x];
+    copy_visible(masks[group.x],lane);
+}
+fn copy_visible(block:VisibleBlock,lane:u32) {
     let bit=1u<<lane;
     let row=block.source+lane;
     let visible=(block.mask&bit)!=0u;
@@ -145,4 +147,19 @@ fn gather_rows(@builtin(workgroup_id) group:vec3u,@builtin(local_invocation_inde
     if !visible {dst=block.caster_end-1u-(row-rank);}
     let dest=dst*18u;
     for(var i=0u;i<18u;i++){compacted[dest+i]=original[source+i];}
+}
+
+// A whole draw fits in one workgroup. Its local bit rank is also its
+// global rank. No intermediate mask, global scan or gather pass is needed.
+@compute @workgroup_size(32)
+fn compact_run(@builtin(workgroup_id) group:vec3u,@builtin(local_invocation_index) lane:u32){
+    let batch=runs[group.x];
+    let row=batch.rows.x+lane;
+    if row<batch.rows.y && in_view(row,batch){atomicOr(&visible_bits,1u<<lane);}
+    workgroupBarrier();
+    let bits=atomicLoad(&visible_bits);
+    if lane==0u{write_parts(batch,runs[group.x+1u].first_part,countOneBits(bits));}
+    if row<batch.rows.y{
+        copy_visible(VisibleBlock(batch.rows.x,bits,batch.rows.x,select(0u,batch.rows.y,view_query.flags.x!=0u)),lane);
+    }
 }

@@ -1043,3 +1043,65 @@ fn pack_upgrade_rejects_a_changed_animation_binding_before_install() -> io::Resu
     }
     Ok(())
 }
+
+#[test]
+fn studio_kit_checks_dependencies_and_refuses_local_edits_on_upgrade() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().join("demo");
+    projects::create(&root, "patrol")?;
+    let mut scene = WorldMap::new([48, 36], [32, 32])?;
+    let target = scene.place("wave", [32, 32])?;
+    let origin = scene.place("enemy", [128, 128])?;
+    fs::write(root.join("scene.xrscene"), scene.to_scene()?)?;
+    let input = temp.path().join("kit");
+    fs::create_dir(&input)?;
+    for (name, body) in [
+        ("kit.json", include_str!("../samples/kit.json")),
+        ("wave.xr", include_str!("../samples/wave.xr")),
+        ("EntityRef.xr", include_str!("../samples/EntityRef.xr")),
+        ("WaveGrid.xr", include_str!("../samples/WaveGrid.xr")),
+    ] {
+        fs::write(input.join(name), body)?
+    }
+    let install = |src: &Path, dest: &Path, upgrade: bool| -> io::Result<()> {
+        let kit = studio::logic::kit::Kit::load(&input)?;
+        studio::KitInstall {
+            level: "scene",
+            actor: "wave",
+            placement: target,
+            prototype: Some(origin),
+            upgrade,
+        }
+        .publish(&kit, src, dest, GameProfile::new()?)
+    };
+    let first = temp.path().join("installed");
+    let upgraded = temp.path().join("upgraded");
+    let manifest = input.join("kit.json");
+    let mut json: serde_json::Value = serde_json::from_slice(&fs::read(&manifest)?)?;
+    json["requires"] = serde_json::json!({"missing":2});
+    fs::write(&manifest, serde_json::to_vec(&json)?)?;
+    assert!(install(&root, &first, false).is_err());
+    assert!(!first.exists());
+    json["requires"] = serde_json::json!({});
+    fs::write(&manifest, serde_json::to_vec(&json)?)?;
+    install(&root, &first, false)?;
+    assert!(install(&first, &upgraded, true).is_err());
+    assert!(!upgraded.exists());
+    json["revision"] = 2.into();
+    json["shop"][0]["price"] = 11.into();
+    fs::write(&manifest, serde_json::to_vec(&json)?)?;
+    install(&first, &upgraded, true)?;
+    let read = |root: &Path| -> io::Result<serde_json::Value> {
+        Ok(serde_json::from_slice(&fs::read(root.join("play.json"))?)?)
+    };
+    assert_eq!(read(&first)?["shop"][0]["price"], 10);
+    assert_eq!(read(&upgraded)?["shop"][0]["price"], 11);
+    let mut edited = read(&first)?;
+    edited["shop"][0]["price"] = 8.into();
+    fs::write(first.join("play.json"), serde_json::to_vec(&edited)?)?;
+    let conflict = temp.path().join("conflict");
+    assert!(install(&first, &conflict, true).is_err());
+    assert!(!conflict.exists());
+    assert_eq!(read(&first)?, edited);
+    Ok(())
+}

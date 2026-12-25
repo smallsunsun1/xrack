@@ -188,9 +188,13 @@ impl<C: Component> Application<C> {
             self.edit_text(action);
             return true;
         }
-        if let Some(motion) = navigation_key_value(&event.logical_key)
-            .and_then(|key| TextAreaMotion::from_navigation(key, shortcut))
-            && self.move_text_caret(motion, shift)
+        if let Some(motion) = navigation_key_value(&event.logical_key).and_then(|key| {
+            TextAreaMotion::from_platform_navigation(
+                key,
+                self.input_modifiers(),
+                cfg!(any(target_os = "macos", target_os = "ios")),
+            )
+        }) && self.move_text_caret(motion, shift)
         {
             return true;
         }

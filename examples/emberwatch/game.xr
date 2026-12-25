@@ -1,0 +1,897 @@
+import { Rules } from "Rules.xr";
+
+struct Binding {
+    action: string,
+    key: string
+}
+struct Lantern {
+    unlit: bool
+}
+export component Emberwatch inherits Window {
+    title: "Emberwatch";
+    width: 920px;
+    height: 590px;
+    background: #101828;
+    in-out property <bool> realtime: true;
+    in-out property <[int]> checkpoint;
+    callback store(data: [int]) -> bool => {
+        true
+    }
+    // 0 at the forge, 1 fighting, 2 loot, 3 victory, 4 defeat.
+    out property <int> phase: 0;
+    out property <int> wave: 0;
+    out property <int> life: 100;
+    out property <int> coins: 0;
+    out property <int> shards: 0;
+    out property <int> tonics: 0;
+    out property <bool> sword: false;
+    out property <bool> equipped: false;
+    out property <int> hero-x: 0;
+    out property <int> pz: 24;
+    out property <int> ex: 0;
+    out property <int> ez: -28;
+    out property <int> foe: 0;
+    out property <int> ticks: 0;
+    out property <int> chain: 0;
+    out property <int> ward: 0;
+    out property <int> windup: 0;
+    out property <int> roll: 0;
+    out property <int> focus: 0;
+    out property <int> arc: 0;
+    out property <int> hurt: 0;
+    out property <bool> paused: false;
+    private property <int> recovery: 0;
+    private property <int> enemy-cooldown: 0;
+    private property <int> dash-cooldown: 0;
+    private property <int> stun: 0;
+    private property <int> notice: 0;
+    private property <int> last-x: 0;
+    private property <int> last-z: -1;
+    private property <bool> active <- root.phase == 1 && !root.paused;
+    private property <bool> boss <- root.wave == 3;
+    private property <int> distance <- Rules.abs-int(root.hero-x - root.ex) + Rules.abs-int(root.pz - root.ez);
+    private property <bool> vault <- root.wave == 3;
+    private property <string> objective <- root.paused ? "Paused" :
+    root.phase == 0 ? "Keeper  /  Bring back two seals to open the vault." :
+    root.phase == 2 ? (root.shards == 2 ? "Vault unlocked. Enter when ready." : "First seal won. Forge a blade for 8 gold.") :
+    root.phase == 3 ? "The last watch is over. The valley is safe." :
+    root.phase == 4 ? "You fell. Return to a checkpoint or restart." :
+    root.windup > 0 ? "Incoming strike   /   Dodge now" : root.boss ? "Break the Warden's guard" : "Defeat the sentinel";
+    public function reset() {
+        root.coins = 0;
+        root.shards = 0;
+        root.tonics = 0;
+        root.sword = false;
+        root.equipped = false;
+        root.life = 100;
+        root.wave = 0;
+        root.phase = 0;
+        root.paused = false;
+        root.hero-x = 0;
+        root.pz = 24;
+        root.foe = 0;
+        root.clear-timers();
+    }
+    private function clear-timers() {
+        root.ticks = 0;
+        root.chain = 0;
+        root.roll = 0;
+        root.ward = 0;
+        root.focus = 0;
+        root.arc = 0;
+        root.hurt = 0;
+        root.recovery = 0;
+        root.windup = 0;
+        root.enemy-cooldown = 0;
+        root.dash-cooldown = 0;
+        root.stun = 0;
+        root.notice = 0;
+        root.last-x = 0;
+        root.last-z = -1;
+    }
+    public function enter() {
+        if root.phase == 3 || root.phase == 4 {
+            root.reset();
+            return;
+        }
+        if root.phase != 0 && root.phase != 2 {
+            return;
+        }
+        root.wave = root.shards + 1;
+        root.clear-timers();
+        root.hero-x = 0;
+        root.pz = 24;
+        root.ez = root.wave == 3 ? -13 : -28;
+        root.ex = root.wave == 2 ? 16 : 0;
+        root.foe = Rules.health(root.wave);
+        root.phase = 1;
+        root.paused = false;
+    }
+    public function forge() {
+        if !root.trading && !(root.paused && root.sword) {
+            return;
+        }
+        if !root.sword {
+            if root.coins < 8 {
+                return;
+            }
+            root.coins -= 8;
+            root.sword = true;
+            root.equipped = true;
+        } else {
+            root.equipped = !root.equipped;
+        }
+    }
+    public function drink() {
+        if root.paused && root.tonics > 0 && root.life < 100 {
+            root.tonics -= 1;
+            root.life = Rules.clamp(root.life + 25, 0, 100);
+        }
+    }
+    public function heal() {
+        if root.phase == 2 && root.coins >= 4 && root.life < 100 {
+            root.coins -= 4;
+            root.life = Rules.clamp(root.life + 40, 0, 100);
+        }
+    }
+    public function save() -> bool {
+        if root.phase != 2 {
+            return false;
+        }
+        let data = [1, root.shards, root.coins, root.life, root.sword ? 1 : 0, root.equipped ? 1 : 0, root.tonics];
+        if !root.store(data) {
+            root.notice = -1;
+            return false;
+        }
+        root.checkpoint = data;
+        root.notice = 1;
+        true
+    }
+    public function resume() -> bool {
+        let data = root.checkpoint;
+        if Model.count(data) != 7 || Model.at(data, 0, 0) != 1 {
+            return false;
+        }
+        let seals = Model.at(data, 1, 0);
+        let money = Model.at(data, 2, 0);
+        let hp = Model.at(data, 3, 0);
+        let bought = Model.at(data, 4, 0);
+        let wearing = Model.at(data, 5, 0);
+        let potions = Model.at(data, 6, 0);
+        if potions < 0 || potions > seals || seals < 1 || seals > 2 || hp < 1 || hp > 100 || bought < 0 || bought > 1 || wearing < 0 || wearing > bought
+        || money < 0 || money > seals * 8 - bought * 8 || money % 4 != 0 {
+            return false;
+        }
+        root.reset();
+        root.phase = 2;
+        root.shards = seals;
+        root.tonics = potions;
+        root.wave = seals;
+        root.life = hp;
+        root.coins = money;
+        root.sword = bought == 1;
+        root.equipped = wearing == 1;
+        true
+    }
+    public function toggle-pause() {
+        if root.phase == 1 {
+            root.paused = !root.paused;
+        }
+    }
+    // One command per fixed step. The same entry point drives the recorded playthrough.
+    public function advance(dx: int, dz: int, action: int) {
+        if !root.active {
+            return;
+        }
+        root.ticks += 1;
+        if root.arc > 0 {
+            root.arc -= 1;
+        }
+        if root.roll > 0 {
+            root.roll -= 1;
+        }
+        if root.ward > 0 {
+            root.ward -= 1;
+        }
+        if root.hurt > 0 {
+            root.hurt -= 1;
+        }
+        if root.stun > 0 {
+            root.stun -= 1;
+        }
+        if root.focus > 0 {
+            root.focus -= 1;
+        }
+        if root.dash-cooldown > 0 {
+            root.dash-cooldown -= 1;
+        }
+        if root.recovery > 0 {
+            root.recovery -= 1;
+        }
+        if root.enemy-cooldown > 0 {
+            root.enemy-cooldown -= 1;
+        }
+        if dx != 0 || dz != 0 {
+            root.last-x = Rules.direction(dx);
+            root.last-z = Rules.direction(dz);
+        }
+        if action == 2 && root.dash-cooldown == 0 {
+            root.roll = 5;
+            root.dash-cooldown = 18;
+        }
+        let vx = root.roll > 0 ? 3 * root.last-x : Rules.direction(dx);
+        let vz = root.roll > 0 ? 3 * root.last-z : Rules.direction(dz);
+        root.hero-x = Rules.clamp(root.hero-x + vx, -37, 37);
+        root.pz = Rules.clamp(root.pz + vz, -45, 33);
+        if action == 3 && root.focus == 0 && root.roll == 0 {
+            root.ward = 45;
+            root.focus = 110;
+        }
+        if action == 1 && root.recovery == 0 && root.roll == 0 {
+            root.chain = root.arc == 0 ? 1 : root.chain % 3 + 1;
+            root.arc = 16;
+            root.recovery = 7;
+            if root.distance <= 16 {
+                let damage = 5 + (root.equipped ? 4 : 0) + (root.chain == 3 ? 6 : 0) + (root.ward > 0 ? 4 : 0);
+                root.foe = Rules.clamp(root.foe - damage, 0, 200);
+                if root.chain == 3 {
+                    root.stun = 5;
+                    root.windup = 0;
+                }
+                if root.foe == 0 {
+                    root.coins += 8;
+                    root.windup = 0;
+                    root.hurt = 0;
+                    root.arc = 0;
+                    root.chain = 0;
+                    root.ward = 0;
+                    if root.boss {
+                        root.phase = 3;
+                    } else {
+                        root.shards += 1;
+                        root.tonics += 1;
+                        root.phase = 2;
+                    }
+                    return;
+                }
+            }
+        }
+        if root.stun > 0 {
+            return;
+        }
+        if root.windup > 0 {
+            root.windup -= 1;
+            if root.windup == 0 {
+                if root.distance <= 16 && root.roll == 0 {
+                    root.life = Rules.clamp(root.life - Rules.power(root.wave), 0, 100);
+                    root.hurt = 5;
+                    if root.life == 0 {
+                        root.phase = 4;
+                    }
+                }
+                root.enemy-cooldown = Rules.cooldown(root.wave);
+            }
+        } else if root.distance <= 12 {
+            if root.enemy-cooldown == 0 {
+                root.windup = root.boss ? 7 : 11;
+            }
+        } else if root.distance < 52 || root.ticks > 45 {
+            if Rules.abs-int(root.ex - root.hero-x) > Rules.abs-int(root.ez - root.pz) {
+                root.ex += Rules.direction(root.hero-x - root.ex);
+            } else {
+                root.ez += Rules.direction(root.pz - root.ez);
+            }
+        } else {
+            root.ex += root.ticks % 40 < 20 ? 1 : -1;
+        }
+    }
+
+    private property <float> xw <- root.hero-x * 0.1;
+    private property <float> zw <- root.pz * 0.1;
+    private property <float> boom <- Math.min(6.4, 8.0 - root.zw);
+    private property <color> accent <- root.vault ? #ff9070 : #79edd0;
+    private property <bool> slash <- root.arc > 11;
+    private property <bool> trading <- root.phase == 2;
+    clock := GameClock {
+        running <- root.realtime && root.active;
+        steps-per-second: 30;
+        step(dt, time, tick) => {
+            let dx = (keys.action-pressed("east") || right.pressed ? 1 : 0) - (keys.action-pressed("west") || left.pressed ? 1 : 0);
+            let dz = (keys.action-pressed("south") || down.pressed ? 1 : 0) - (keys.action-pressed("north") || up.pressed ? 1 : 0);
+            root.advance(dx, dz, keys.action-pressed("evade") || dodge.pressed ? 2 :
+                keys.action-pressed("cast") || flare.pressed ? 3 : keys.action-pressed("cut") || attack.pressed ? 1 : 0
+            );
+        }
+    }
+    world := SceneView3D {
+        width: 100%;
+        height: 100%;
+        camera: "eye";
+        scene-background <- root.vault ? #43273a : #183345;
+        ambient-intensity: 0.98;
+        ambient-color: #dae6f7;
+        shadows: true;
+        shadow-map-size: 1024;
+        multisampling: true;
+        eye := Camera3D {
+            position <- Point3D.new(root.xw, 4.7, root.zw + root.boom);
+            look-at-point <- Point3D.new(root.xw * 0.72, 0.5, root.zw - 1.65);
+            field-of-view: 52;
+        }
+        Light3D {
+            kind: "directional";
+            intensity: 1.88;
+            casts-shadow: true;
+            shadow-filter: "pcf16";
+            shadow-strength: 0.68;
+            color: #fff1d0;
+            orientation: Quaternion3D.look-rotation(Vector3D.new(-0.55, -1, -0.4));
+        }
+        Model3D {
+            mesh: "primitive:box";
+            scale: Vector3D.new(10.6, 0.65, 13);
+            position: Point3D.new(0, -0.4, -0.5);
+            color: #192336;
+        }
+        for i in 120: Model3D {
+            mesh: "primitive:box";
+            scale: Vector3D.new(0.98, 0.13, 0.98);
+            position <- Point3D.new(i % 10 - 4.5, -0.065, i / 10 - 6.0);
+            color <- root.vault ? ((i + i / 10) % 2 == 0 ? #694354 : #573847) : ((i + i / 10) % 2 == 0 ? #385069 : #354761);
+        }
+        // Raised basalt columns, bronze caps and two rows of lanterns.
+        for i in 12: Node3D {
+            position <- Point3D.new(i % 2 == 0 ? -4.65 : 4.65, 0, i / 2 * 2 - 5.6);
+            Model3D {
+                mesh: "primitive:box";
+                scale: Vector3D.new(0.72, 1.4, 0.72);
+                position: Point3D.new(0, 0.7, 0);
+                color: #1c2a42;
+            }
+            Model3D {
+                mesh: "primitive:box";
+                scale: Vector3D.new(0.85, 0.14, 0.85);
+                position: Point3D.new(0, 1.42, 0);
+                color: #d59d57;
+            }
+            Model3D {
+                mesh: "primitive:sphere";
+                scale: Vector3D.new(0.19, 0.26, 0.19);
+                position: Point3D.new(0, 1.81, 0);
+                color: #ffdd8e;
+                material: Lantern { unlit: true };
+            }
+            Model3D {
+                mesh: "primitive:box";
+                position: Point3D.new(0, 2.12, 0);
+                scale: Vector3D.new(0.52, 0.09, 0.52);
+                color: #b27347;
+            }
+            for post in 2: Model3D {
+                mesh: "primitive:box";
+                position <- Point3D.new(post * 0.4 - 0.2, 1.8, 0.15);
+                scale: Vector3D.new(0.04, 0.62, 0.04);
+                color: #392938;
+            }
+            Light3D {
+                kind: "point";
+                position: Point3D.new(0, 1.92, 0);
+                range: 2.9;
+                intensity: 1.2;
+                color: #ffac49;
+            }
+        }
+        for side in 2: Node3D {
+            position <- Point3D.new(side * 4 - 2, 0, -5.4);
+            Model3D {
+                mesh: "primitive:box";
+                position: Point3D.new(0, 1.85, 0);
+                scale: Vector3D.new(0.65, 3.7, 0.66);
+                color: #172438;
+            }
+            Model3D {
+                mesh: "primitive:box";
+                position: Point3D.new(0, 2.65, 0.36);
+                scale: Vector3D.new(0.35, 1.95, 0.05);
+                color <- root.accent;
+            }
+            Light3D {
+                kind: "point";
+                range: 3;
+                intensity: 1.5;
+                color <- root.accent;
+                position: Point3D.new(0, 2, 0.9);
+            }
+        }
+        Model3D {
+            mesh: "primitive:box";
+            scale: Vector3D.new(5.8, 0.34, 1.1);
+            position: Point3D.new(0, 3.85, -5.4);
+            color: #c18d53;
+        }
+        Model3D {
+            mesh: "primitive:box";
+            scale: Vector3D.new(3.4, 3.75, 0.15);
+            position: Point3D.new(0, 1.85, -5.4);
+            color <- root.shards == 2 ? #abd4cf : #233047;
+        }
+        for side in 2: Node3D {
+            position <- Point3D.new(side * 5.5 - 2.75, 0, 0);
+            Model3D {
+                mesh: "primitive:box";
+                scale: Vector3D.new(0.035, 0.024, 10);
+                position: Point3D.new(0, 0, -0.4);
+                color: #e4a65d;
+            }
+            for mark in 11: Model3D {
+                mesh: "primitive:box";
+                scale: Vector3D.new(0.21, 0.035, 0.055);
+                position <- Point3D.new(0, 0, mark - 5);
+                color: #f6c574;
+            }
+        }
+        for stripe in 5: Model3D {
+            mesh: "primitive:box";
+            position <- Point3D.new(stripe * 0.61 - 1.22, 1.65, -5.24);
+            scale: Vector3D.new(0.055, 3.3, 0.13);
+            color: #c5996b;
+        }
+        // Back wall. Keep the camera boom inside the room.
+        Model3D {
+            mesh: "primitive:box";
+            scale: Vector3D.new(10, 6, 0.4);
+            position: Point3D.new(0, 3, 8.4);
+            color: #162332;
+        }
+        hero := Node3D {
+            position <- Point3D.new(root.xw, root.roll > 0 ? 0.23 : 0, root.zw);
+            Model3D {
+                mesh: "primitive:sphere";
+                position: Point3D.new(0, 0.025, 0);
+                scale: Vector3D.new(0.44, 0.023, 0.31);
+                color: #162234;
+            }
+            for foot in 2: Model3D {
+                mesh: "primitive:box";
+                position <- Point3D.new(foot * 0.3 - 0.15, 0.21, 0);
+                scale: Vector3D.new(0.22, 0.43, 0.32);
+                color: #162234;
+            }
+            Model3D {
+                mesh: "primitive:box";
+                position: Point3D.new(0, 0.69, 0);
+                scale: Vector3D.new(0.68, 0.73, 0.48);
+                color <- root.hurt > 0 ? #ff5262 : root.ward > 0 ? #ffc257 : #31b7a6;
+            }
+            Model3D {
+                mesh: "primitive:box";
+                position: Point3D.new(0, 1.23, 0);
+                scale: Vector3D.new(0.51, 0.48, 0.52);
+                color: #dcbd83;
+            }
+            Model3D {
+                mesh: "primitive:box";
+                position: Point3D.new(0, 1.42, 0);
+                scale: Vector3D.new(0.63, 0.24, 0.64);
+                color: #194760;
+            }
+            for side in 2: Model3D {
+                mesh: "primitive:box";
+                scale: Vector3D.new(0.23, 0.29, 0.44);
+                position <- Point3D.new(side * 0.72 - 0.36, 0.90, 0);
+                color: #d9ac64;
+            }
+            Model3D {
+                mesh: "primitive:box";
+                scale: Vector3D.new(0.66, 0.085, 0.6);
+                position: Point3D.new(0, 1.085, 0);
+                color: #ff7352;
+            }
+            Model3D {
+                mesh: "primitive:box";
+                position: Point3D.new(0, 0.72, 0.27);
+                scale: Vector3D.new(0.47, 0.85, 0.08);
+                color: #1c5b76;
+            }
+            Model3D {
+                mesh: "primitive:box";
+                position: Point3D.new(0, 0.79, 0.32);
+                scale: Vector3D.new(0.13, 0.26, 0.03);
+                color: #f7c770;
+            }
+            Model3D {
+                mesh: "primitive:box";
+                position <- Point3D.new(root.slash ? 0.07 : 0.5, 0.84, root.slash ? -0.54 : 0);
+                scale <- root.slash ? Vector3D.new(2.1, 0.11, 0.2) : Vector3D.new(0.12, root.equipped ? 1.5 : 0.94, 0.14);
+                color <- root.equipped ? #ffdb85 : #d7edf3;
+            }
+            Light3D {
+                kind: "point";
+                range: 3;
+                intensity <- root.ward > 0 ? 2.2 : 0.3;
+                position: Point3D.new(0, 1, 0.55);
+                color: #ffb442;
+            }
+        }
+        sentinel := Node3D {
+            visible <- root.foe > 0;
+            position <- Point3D.new(root.ex * 0.1, 0, root.ez * 0.1);
+            scale <- root.boss ? Vector3D.new(1.48, 1.48, 1.48) : Vector3D.new(1, 1, 1);
+            for side in 2: Model3D {
+                mesh: "primitive:box";
+                scale: Vector3D.new(0.28, 0.4, 0.64);
+                position <- Point3D.new(side * 0.9 - 0.45, root.windup > 0 ? 1.19 : 0.87, 0.08);
+                color: #41223a;
+            }
+            Model3D {
+                mesh: "primitive:box";
+                scale: Vector3D.new(0.83, 1.02, 0.64);
+                position: Point3D.new(0, 0.55, 0);
+                color <- root.windup > 0 ? #ffbc5c : root.stun > 0 ? #a6ffff : #a6364e;
+            }
+            Model3D {
+                mesh: "primitive:box";
+                scale: Vector3D.new(0.72, 0.68, 0.66);
+                position: Point3D.new(0, 1.3, 0);
+                color: #2a223b;
+            }
+            Model3D {
+                mesh: "primitive:box";
+                scale: Vector3D.new(0.5, 0.11, 0.05);
+                position: Point3D.new(0, 1.33, 0.34);
+                color: #ffac53;
+                material: Lantern { unlit: true };
+            }
+            for horn in 2: Model3D {
+                mesh: "primitive:box";
+                position <- Point3D.new(horn * 0.64 - 0.32, 1.69, 0);
+                scale: Vector3D.new(0.13, 0.49, 0.17);
+                color: #ffba68;
+            }
+            Model3D {
+                visible <- root.windup > 0;
+                mesh: "primitive:sphere";
+                scale: Vector3D.new(2.6, 0.04, 2.6);
+                position: Point3D.new(0, 0.05, 0);
+                color: #fa6f54;
+            }
+        }
+        keeper := Node3D {
+            visible <- root.phase == 0 || root.trading;
+            position: Point3D.new(-1.35, 0, -0.65);
+            Model3D {
+                mesh: "primitive:box";
+                scale: Vector3D.new(0.75, 1.23, 0.61);
+                position: Point3D.new(0, 0.64, 0);
+                color: #dc8d42;
+            }
+            Model3D {
+                mesh: "primitive:box";
+                scale: Vector3D.new(0.65, 0.55, 0.62);
+                position: Point3D.new(0, 1.47, 0);
+                color: #68462f;
+            }
+            Model3D {
+                mesh: "primitive:box";
+                scale: Vector3D.new(0.86, 0.15, 0.77);
+                position: Point3D.new(0, 1.79, 0);
+                color: #ffca6a;
+            }
+            Model3D {
+                mesh: "primitive:box";
+                scale: Vector3D.new(0.46, 0.46, 0.13);
+                position: Point3D.new(0, 1.19, 0.33);
+                color: #dfd5bc;
+            }
+            for eye in 2: Model3D {
+                mesh: "primitive:box";
+                position <- Point3D.new(eye * 0.28 - 0.14, 1.53, 0.32);
+                scale: Vector3D.new(0.07, 0.06, 0.05);
+                material: Lantern { unlit: true };
+                color: #ffe28f;
+            }
+            Model3D {
+                mesh: "primitive:box";
+                scale: Vector3D.new(0.08, 1.77, 0.08);
+                position: Point3D.new(-0.55, 0.9, 0);
+                color: #9e672c;
+            }
+            Model3D {
+                mesh: "primitive:sphere";
+                position: Point3D.new(-0.55, 1.86, 0);
+                scale: Vector3D.new(0.16, 0.16, 0.16);
+                color: #60efdb;
+                material: Lantern { unlit: true };
+            }
+        }
+    }
+    keys := FocusScope {
+        width: 100%;
+        height: 100%;
+        initial-focus <- primary;
+        game-enabled <- root.active;
+        game-actions: [
+            Binding { action: "north", key: "w" }, Binding { action: "south", key: "s" },
+            Binding { action: "west", key: "a" }, Binding { action: "east", key: "d" },
+            Binding { action: "cut", key: "j" }, Binding { action: "evade", key: "k" }, Binding { action: "cast", key: "l" }
+        ];
+        Rectangle {
+            width: 100%;
+            height: 76px;
+            background: #0b1727ee;
+            Text {
+                x: 20px;
+                y: 12px;
+                text: "EMBERWATCH";
+                font-size: 19px;
+                font-weight: 700;
+                color: #f4d99b;
+            }
+            Text {
+                x: 20px;
+                y: 40px;
+                text <- root.vault ? "II  /  Ash Vault" : "I  /  North Causeway";
+                font-size: 13px;
+                color: #c7d6e1;
+            }
+            Rectangle {
+                x: 220px;
+                y: 20px;
+                width: 174px;
+                height: 7px;
+                border-radius: 3px;
+                background: #344053;
+                Rectangle {
+                    height: 7px;
+                    width <- 174px * root.life / 100;
+                    background: #6edfbe;
+                    border-radius: 3px;
+                }
+            }
+            Text {
+                x: 220px;
+                y: 38px;
+                color: #ecf6ff;
+                font-size: 13px;
+                text <- Strings.format("HP {}   Gold {}   Seals {}/2", root.life, root.coins, root.shards);
+            }
+            Text {
+                x: 466px;
+                y: 15px;
+                font-size: 14px;
+                color: #ffdd9c;
+                text <- root.equipped ? "Sunsteel   /   +4" : "Travel blade";
+            }
+            Text {
+                x: 466px;
+                y: 38px;
+                font-size: 13px;
+                color: #afc9d7;
+                text <- root.ward > 0 ? "Flare active" : root.chain > 0 ? Strings.format("Chain  x{}", root.chain) : "Keeper oath";
+            }
+            load-button := Button {
+                anchor-right: parent.right;
+                anchor-right-margin: 124px;
+                y: 18px;
+                width: 84px;
+                height: 38px;
+                text: "Load";
+                enabled <- Model.count(root.checkpoint) > 0;
+                clicked => {
+                    root.resume();
+                }
+            }
+            pause-button := Button {
+                anchor-right: parent.right;
+                anchor-right-margin: 18px;
+                y: 18px;
+                width: 94px;
+                height: 38px;
+                text <- root.paused ? "Resume" : "Bag";
+                enabled <- root.phase == 1;
+                clicked => {
+                    root.toggle-pause();
+                }
+            }
+        }
+        Rectangle {
+            anchor-horizontal-center: parent.horizontal-center;
+            y: 90px;
+            width: 494px;
+            height: 55px;
+            border-radius: 10px;
+            background: #0b1627de;
+            Text {
+                x: 9px;
+                y: 6px;
+                width: 476px;
+                height: 25px;
+                horizontal-alignment: center;
+                color: #ffebc3;
+                font-size: 14px;
+                text <- root.objective;
+            }
+            Text {
+                x: 9px;
+                y: 30px;
+                width: 476px;
+                height: 19px;
+                horizontal-alignment: center;
+                color: #d0dfeb;
+                font-size: 12px;
+                text <- root.phase == 1 ? Strings.format("{}    ·    {} HP", root.boss ? "ASH WARDEN" : "SENTINEL", root.foe) :
+                root.phase == 3 ? "Warden defeated   /   Two seals restored" :
+                root.phase == 4 ? "Time a dodge when the enemy turns gold" :
+                root.notice == 1 ? "Checkpoint saved" : root.notice < 0 ? "Save unavailable" :
+                root.trading ? Strings.format("Pack   /   {} tonic(s)   /   {} gold", root.tonics, root.coins) :
+                "Defeat the sentinels and challenge the Warden";
+            }
+        }
+        Rectangle {
+            visible <- root.phase != 1;
+            anchor-horizontal-center: parent.horizontal-center;
+            anchor-bottom: parent.bottom;
+            anchor-bottom-margin: 22px;
+            width: 500px;
+            height: 82px;
+            border-radius: 14px;
+            background: #0c1c2df2;
+            primary := Button {
+                visible <- root.phase != 1;
+                x <- root.trading ? 16px : 149px;
+                y: 19px;
+                height: 44px;
+                width <- root.trading ? 126px : 202px;
+                text <- root.phase == 0 ? "Take the oath" : root.trading ? (root.shards == 2 ? "Enter vault" : "Next patrol") : "Play again";
+                clicked => {
+                    root.enter();
+                }
+            }
+            forge-button := Button {
+                visible <- root.trading;
+                x: 150px;
+                y: 19px;
+                width: 148px;
+                height: 44px;
+                text <- root.sword ? (root.equipped ? "Unequip" : "Equip") : "Forge / 8g";
+                enabled <- root.sword || root.coins >= 8;
+                clicked => {
+                    root.forge();
+                }
+            }
+            heal-button := Button {
+                visible <- root.trading;
+                x: 306px;
+                y: 19px;
+                width: 90px;
+                height: 44px;
+                text: "Heal 4g";
+                enabled <- root.coins >= 4 && root.life < 100;
+                clicked => {
+                    root.heal();
+                }
+            }
+            save-button := Button {
+                visible <- root.trading;
+                x: 404px;
+                y: 19px;
+                width: 80px;
+                height: 44px;
+                text: "Save";
+                clicked => {
+                    root.save();
+                }
+            }
+        }
+        Rectangle {
+            visible <- root.paused;
+            anchor-center-in: parent;
+            width: 350px;
+            height: 166px;
+            border-radius: 15px;
+            background: #091827f5;
+            Text {
+                x: 20px;
+                y: 18px;
+                color: #f5dc9f;
+                font-size: 19px;
+                text: "Travel pack";
+            }
+            Text {
+                x: 20px;
+                y: 54px;
+                color: #b5deee;
+                font-size: 14px;
+                text <- Strings.format("Tonics {}    Seals {}    Gold {}", root.tonics, root.shards, root.coins);
+            }
+            drink := Button {
+                x: 20px;
+                y: 96px;
+                width: 144px;
+                height: 46px;
+                text: "Drink +25 HP";
+                enabled <- root.tonics > 0 && root.life < 100;
+                clicked => {
+                    root.drink();
+                }
+            }
+            switch-weapon := Button {
+                x: 178px;
+                y: 96px;
+                width: 152px;
+                height: 46px;
+                text <- root.equipped ? "Unequip" : "Equip blade";
+                enabled <- root.sword;
+                clicked => {
+                    root.forge();
+                }
+            }
+        }
+        up := Button {
+            visible <- root.active;
+            x: 79px;
+            anchor-bottom: parent.bottom;
+            anchor-bottom-margin: 82px;
+            width: 52px;
+            height: 48px;
+            text: "W";
+        }
+        left := Button {
+            visible <- root.active;
+            x: 21px;
+            anchor-bottom: parent.bottom;
+            anchor-bottom-margin: 28px;
+            width: 52px;
+            height: 48px;
+            text: "A";
+        }
+        down := Button {
+            visible <- root.active;
+            x: 79px;
+            anchor-bottom: parent.bottom;
+            anchor-bottom-margin: 28px;
+            width: 52px;
+            height: 48px;
+            text: "S";
+        }
+        right := Button {
+            visible <- root.active;
+            x: 137px;
+            anchor-bottom: parent.bottom;
+            anchor-bottom-margin: 28px;
+            width: 52px;
+            height: 48px;
+            text: "D";
+        }
+        attack := Button {
+            visible <- root.active;
+            anchor-right: parent.right;
+            anchor-right-margin: 228px;
+            anchor-bottom: parent.bottom;
+            anchor-bottom-margin: 28px;
+            width: 96px;
+            height: 52px;
+            text: "J Strike";
+        }
+        dodge := Button {
+            visible <- root.active;
+            anchor-right: parent.right;
+            anchor-right-margin: 126px;
+            anchor-bottom: parent.bottom;
+            anchor-bottom-margin: 28px;
+            width: 96px;
+            height: 52px;
+            text: "K Dodge";
+        }
+        flare := Button {
+            visible <- root.active;
+            anchor-right: parent.right;
+            anchor-right-margin: 24px;
+            anchor-bottom: parent.bottom;
+            anchor-bottom-margin: 28px;
+            width: 96px;
+            height: 52px;
+            text <- root.focus > 0 ? Strings.format("Flare {}", root.focus) : "L Flare";
+        }
+    }
+}

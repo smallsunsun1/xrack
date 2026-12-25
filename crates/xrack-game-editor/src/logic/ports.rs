@@ -14,6 +14,7 @@ use xrack_runtime::Value;
 #[cfg(not(target_arch = "wasm32"))]
 pub fn kind(ty: &Type) -> Option<ScalarType> {
     match ty {
+        Type::Record(name) if name.as_ref() == "EntityRef" => Some(ScalarType::EntityRef),
         Type::Int => Some(ScalarType::Int),
         Type::Bool => Some(ScalarType::Bool),
         Type::Float => Some(ScalarType::Float),
@@ -24,6 +25,7 @@ pub fn kind(ty: &Type) -> Option<ScalarType> {
 }
 pub fn spelling(k: ScalarType) -> &'static str {
     match k {
+        ScalarType::EntityRef => "EntityRef",
         ScalarType::Int => "int",
         ScalarType::Float => "float",
         ScalarType::Vector3D => "vector3d",
@@ -33,6 +35,7 @@ pub fn spelling(k: ScalarType) -> &'static str {
 }
 pub fn default(k: ScalarType) -> &'static str {
     match k {
+        ScalarType::EntityRef => "EntityRef { id: 0 }",
         ScalarType::Int => "1",
         ScalarType::Float => "1.0",
         ScalarType::Vector3D => "Vector3D.new(0.0, 0.0, 0.0)",
@@ -40,8 +43,24 @@ pub fn default(k: ScalarType) -> &'static str {
         ScalarType::Text => "\"\"",
     }
 }
+pub fn entity_value(id: i64) -> Value {
+    Value::Record(xrack_runtime::RecordValue::new(
+        "EntityRef",
+        [("id".into(), Value::Int(id))].into(),
+    ))
+}
+pub fn entity_id(record: &xrack_runtime::RecordValue) -> Option<i64> {
+    if record.name() != "EntityRef" || record.fields().len() != 1 {
+        return None;
+    }
+    match record.field("id")? {
+        Value::Int(id) if u32::try_from(*id).is_ok() => Some(*id),
+        _ => None,
+    }
+}
 pub fn from_host(s: Scalar) -> Value {
     match s {
+        Scalar::EntityRef(v) => entity_value(i64::from(v.id().unwrap_or_default())),
         Scalar::Int(x) => Value::Int(x),
         Scalar::Text(s) => Value::String(s),
         Scalar::Float(x) => Value::Float(x),
@@ -51,6 +70,9 @@ pub fn from_host(s: Scalar) -> Value {
 }
 pub fn to_host(v: &Value) -> Result<Scalar, String> {
     match v {
+        Value::Record(r) => entity_id(r)
+            .map(|id| Scalar::EntityRef(xrack_ecs::EntityRef::new(id as u32)))
+            .ok_or_else(|| "Invalid EntityRef".to_string()),
         Value::Int(x) => Ok(Scalar::Int(*x)),
         Value::String(s) if Scalar::valid_text(s) => Ok(Scalar::Text(s.clone())),
         Value::Float(x) if x.is_finite() => Ok(Scalar::Float(*x)),
@@ -177,6 +199,11 @@ impl Port {
             .map(|((name, ty), s)| {
                 let s = s.trim();
                 match ty {
+                    ScalarType::EntityRef => s
+                        .trim()
+                        .parse()
+                        .ok()
+                        .map(|id| from_host(Scalar::EntityRef(xrack_ecs::EntityRef::new(id)))),
                     ScalarType::Int => s.parse().ok().map(Value::Int),
                     ScalarType::Text => crate::ipc::objects::text_argument(s).map(Value::String),
                     ScalarType::Float => s

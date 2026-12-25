@@ -44,6 +44,12 @@ export component InteractionStates inherits Window {
     out property <int> menu-actions: 0;
     out property <string> chosen: "";
     in property <bool> click-edit: false;
+    callback add-branches();
+    add-branches() => {
+        Model.append(root.records, StateRow { key: 4, parent: 2, name: "Grandchild" });
+        Model.append(root.records, StateRow { key: 5, parent: 4, name: "Leaf" });
+        Model.append(root.records, StateRow { key: 6, parent: 3, name: "Other branch" });
+    }
     callback move-parent();
     move-parent() => { Model.move(root.records, 0, 2); }
     callback remove-first();
@@ -202,5 +208,66 @@ export component EditingStates inherits Window {
         read-only <- root.locked;
         enabled <- !root.blocked;
         edited(text) => { root.edits += 1; }
+    }
+}
+
+// A single named table with enough rows to exercise offscreen transactions.
+export struct BatchRecord {
+    first: string,
+    last: string,
+    quantity: int,
+}
+export component BatchCells inherits Window {
+    width: 460px; height: 200px;
+    in-out property <[BatchRecord]> records: [
+        BatchRecord { first: "A", last: "B", quantity: 1 },
+        BatchRecord { first: "C", last: "D", quantity: 2 },
+        BatchRecord { first: "E", last: "F", quantity: 3 },
+        BatchRecord { first: "G", last: "H", quantity: 4 },
+    ];
+    in-out property <bool> locked: false;
+    in-out property <bool> can-paste: true;
+    in-out property <bool> can-copy: true;
+    in-out property <int> current: 0;
+    out property <int> column <- grid.current-column;
+    out property <int> selected-count <- grid.selection-count;
+    callback select-block(int,int,int,int);
+    select-block(a,b,c,d) => { grid.select-range(a,b,c,d); }
+    callback punch-hole();
+    punch-hole() => { grid.toggle-cell(1,0); }
+    callback reorder();
+    reorder() => { grid.move-column(1,0); }
+    grid := TableView {
+        width: 456px; height: 116px;
+        multi-select: true;
+        selection-target: cells;
+        movable-columns: true;
+        current-row <-> root.current;
+        copyable <- root.can-copy;
+        pasteable <- root.can-paste;
+        undoable: true;
+        row-height: 36px;
+        TableColumn { title: "First"; width: 136px; }
+        TableColumn { title: "Last"; width: 136px; }
+        TableColumn { title: "Quantity"; width: 136px; }
+        for row[index] in root.records : TableRow {
+            TableCell { text <-> row.first; }
+            TableCell { text <-> row.last; read-only <- root.locked && index == 2; }
+            SpinBox { value <-> row.quantity; minimum: 0; maximum: 99; }
+        }
+    }
+    outside := Button { x: 10px; y: 140px; width: 136px; height: 36px; text: "Outside"; }
+}
+
+export component NavigationEditor inherits Window {
+    width: 380px; height: 226px;
+    in-out property <string> value: "alpha 👩‍🚀\nשלום world\n最后";
+    body := TextArea {
+        x: 20px; y: 12px; width: 340px; height: 118px;
+        text <-> root.value;
+    }
+    result := Text {
+        x: 20px; y: 145px; width: 340px;
+        text <- body.selected-text;
     }
 }

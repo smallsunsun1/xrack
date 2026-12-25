@@ -183,6 +183,7 @@ pub struct TablePasteDestination {
     pub path: Vec<usize>,
     pub row: usize,
     pub columns: Vec<usize>,
+    block: Option<xrack_runtime::TableCellBlock>,
     focus: Target,
 }
 

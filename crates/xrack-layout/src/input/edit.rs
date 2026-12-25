@@ -746,6 +746,34 @@ impl Interaction {
             || self.list_composition.is_some()
     }
 
+    /// Keys used to navigate or confirm an IME candidate must not also
+    /// activate the editor's default action or change the focused control.
+    pub fn composition_owns_key(&self, key: &str) -> bool {
+        self.text_composition_active()
+            && matches!(
+                key,
+                "Enter"
+                    | "Tab"
+                    | "Escape"
+                    | " "
+                    | "Space"
+                    | "Backspace"
+                    | "Delete"
+                    | "ArrowLeft"
+                    | "ArrowRight"
+                    | "ArrowUp"
+                    | "ArrowDown"
+                    | "Home"
+                    | "End"
+                    | "PageUp"
+                    | "PageDown"
+                    | "Shift"
+                    | "Control"
+                    | "Meta"
+                    | "Alt"
+            )
+    }
+
     pub fn begin_text_composition(&mut self, scene: &Node, id: u64) -> bool {
         let cancelled = self.cancel_text_composition(None);
         if !self.menu_open()

@@ -266,6 +266,12 @@ impl PreviewScene {
         if pressed {
             self.input.clear_editor_click();
         }
+        if self.input.composition_owns_key(&event.key) {
+            if pressed && event.key == "Escape" {
+                self.input.cancel_text_composition(None);
+            }
+            return true;
+        }
         let cancelled = pressed && self.input.cancel_text_composition(None);
         let _scroll = self.scroll.enter();
         let _focus = self.focus.enter();
@@ -424,6 +430,19 @@ impl PreviewScene {
                     self.replay_edit(true);
                     return true;
                 }
+                "d" | "r" if !shift => {
+                    if let Some((scene, layout)) = self.frame.as_ref().map(PreparedFrame::parts)
+                        && let Some((target, direction)) =
+                            self.input
+                                .table_fill_key(scene, layout, &event.key, event.modifiers)
+                    {
+                        if !event.repeat {
+                            self.clipboard_edit = None;
+                            target.fill(&*self.component, scene, direction);
+                        }
+                        return true;
+                    }
+                }
                 key @ ("c" | "x" | "v") => {
                     let Some((scene, layout)) = self.frame.as_ref().map(PreparedFrame::parts)
                     else {
@@ -448,12 +467,7 @@ impl PreviewScene {
                     if command == TextCommand::Paste
                         && !shift
                         && let Some(destination) = self.input.table_paste_target(&scene, layout)
-                        && let Some(apply) = self.component.prepare_table_paste(
-                            &scene,
-                            &destination.path,
-                            destination.row,
-                            destination.columns.clone(),
-                        )
+                        && let Some(apply) = destination.prepare(&*self.component, &scene)
                     {
                         self.queue_clipboard(
                             None,
@@ -511,10 +525,9 @@ impl PreviewScene {
             }
             return true;
         }
-        let shortcut = (modifiers.control || modifiers.meta) && !modifiers.alt;
         if let Some(text) = text
             && let Some(key) = navigation_key(&event.key)
-            && let Some(motion) = TextAreaMotion::from_navigation(key, shortcut)
+            && let Some(motion) = TextAreaMotion::from_platform_navigation(key, modifiers, macos)
             && let Some((scene, layout)) = self.frame.as_ref().map(PreparedFrame::parts)
             && text.move_editor_caret(&mut self.input, scene, layout, motion, shift)
         {
@@ -1472,10 +1485,7 @@ impl PreviewScene {
         {
             let _scroll = self.scroll.enter();
             let _focus = self.focus.enter();
-            if let Some(apply) =
-                self.component
-                    .prepare_table_paste(scene, &target.path, target.row, target.columns)
-            {
+            if let Some(apply) = target.prepare(&*self.component, scene) {
                 apply(text);
             }
             return;

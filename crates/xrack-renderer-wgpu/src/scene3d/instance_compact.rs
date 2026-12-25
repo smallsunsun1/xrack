@@ -169,7 +169,7 @@ impl ResidentCamera {
 }
 #[derive(Default)]
 pub(super) struct Frustum {
-    kernels: Option<[wgpu::ComputePipeline; 3]>,
+    kernels: [Option<wgpu::ComputePipeline>; 4],
     pub used: bool,
     resident: Slot,
 }
@@ -178,7 +178,7 @@ struct Slot {
     scratch: Option<(wgpu::Buffer, wgpu::Buffer)>,
     tables: [Option<Table>; 2],
     camera: ResidentCamera,
-    bindings: [Option<Bindings>; 3],
+    bindings: [Option<Bindings>; 4],
 }
 struct Bindings {
     buffers: Vec<wgpu::Buffer>,
@@ -210,7 +210,8 @@ impl Batches {
         mesh: &super::MeshBuffer,
     ) -> Option<()> {
         let (low, high) = object.render_bounds();
-        if mesh.parts.is_empty()
+        if rows.is_empty()
+            || mesh.parts.is_empty()
             || mesh.parts.len() > 256
             || !low.iter().chain(&high).all(|x| x.is_finite())
             || mesh.parts.iter().any(|p| {
@@ -274,22 +275,8 @@ impl Frustum {
         {
             return None;
         }
-        let kernels = self.kernels.get_or_insert_with(|| {
-            let module = device.cached_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("XRack native instance visibility"),
-                source: wgpu::ShaderSource::Wgsl(include_str!("instance_compact.wgsl").into()),
-            });
-            ["classify_rows", "prefix_rows", "gather_rows"].map(|entry| {
-                device.cached_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                    label: Some(entry),
-                    layout: None,
-                    module: &module,
-                    entry_point: Some(entry),
-                    compilation_options: Default::default(),
-                    cache: None,
-                })
-            })
-        });
+        // Nonempty runs imply groups == count iff every run fits in one block.
+        let fused = groups == count && limits.max_storage_buffers_per_shader_stage >= 4;
         // Encoders within a frame may submit in a different order. Never
         // alias the output of another viewport in this frame.
         let additional_view = std::mem::replace(&mut self.used, true);
@@ -329,13 +316,59 @@ impl Frustum {
         let classify = [(0, source), (3, &params), (5, &runs), (6, blocks)];
         let scan = [(4, &args), (5, &runs), (6, blocks)];
         let gather = [(0, source), (2, vertices), (6, blocks)];
-        for (cached, (kernel, (label, bindings, n))) in
-            slot.bindings.iter_mut().zip(kernels.iter().zip([
-                ("Native instance frustum", classify.as_slice(), groups),
-                ("Native instance prefix", scan.as_slice(), count),
-                ("Native instance gather", gather.as_slice(), groups),
-            ]))
-        {
+        let single = [
+            (0, source),
+            (2, vertices),
+            (3, &params),
+            (4, &args),
+            (5, &runs),
+        ];
+        if fused {
+            stats.gpu_fused_frustum_dispatches += 1;
+        }
+        let passes = [
+            (
+                "classify_rows",
+                "Native instance frustum",
+                classify.as_slice(),
+                groups,
+            ),
+            (
+                "prefix_rows",
+                "Native instance prefix",
+                scan.as_slice(),
+                count,
+            ),
+            (
+                "gather_rows",
+                "Native instance gather",
+                gather.as_slice(),
+                groups,
+            ),
+            (
+                "compact_run",
+                "Native short instance runs",
+                single.as_slice(),
+                count,
+            ),
+        ];
+        for index in if fused { 3..4 } else { 0..3 } {
+            let (entry, label, bindings, n) = passes[index];
+            let cached = &mut slot.bindings[index];
+            let kernel = self.kernels[index].get_or_insert_with(|| {
+                let module = device.cached_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: Some("XRack native instance visibility"),
+                    source: wgpu::ShaderSource::Wgsl(include_str!("instance_compact.wgsl").into()),
+                });
+                device.cached_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                    label: Some(entry),
+                    layout: None,
+                    module: &module,
+                    entry_point: Some(entry),
+                    compilation_options: Default::default(),
+                    cache: None,
+                })
+            });
             let matches = cached
                 .as_ref()
                 .is_some_and(|old| old.buffers.iter().eq(bindings.iter().map(|(_, b)| *b)));

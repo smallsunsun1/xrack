@@ -1401,6 +1401,49 @@ impl StyledTextLayout {
         fragment.position(fragment.visual()?.hit(point.x - fragment.bounds.x))
     }
 
+    // Inline formatting can split a single word into several runs. Reuse
+    // their shaped glyph edges, dropping synthetic bidi marks, and navigate
+    // the resulting visual line in document byte offsets.
+    fn selection_line(&self, text: &str, top: f32) -> Option<(VisualTextLine, Range<usize>)> {
+        let mut cells = Vec::new();
+        let mut range = text.len()..0;
+        for (fragment, offset) in self.fragments.placed_in_y_range(Some((top, top + 1.))) {
+            if fragment.bounds.y + offset != top {
+                continue;
+            }
+            let Some((visual, source, prefix)) = fragment.selection_geometry() else {
+                continue;
+            };
+            range.start = range.start.min(source.start);
+            range.end = range.end.max(source.end);
+            for glyph in visual.graphemes() {
+                let start = glyph.bytes.start.saturating_sub(prefix);
+                let end = glyph.bytes.end.saturating_sub(prefix).min(source.len());
+                if start < end {
+                    cells.push(crate::VisualGrapheme {
+                        bytes: source.start + start..source.start + end,
+                        leading: fragment.bounds.x + glyph.leading,
+                        trailing: fragment.bounds.x + glyph.trailing,
+                        rtl: glyph.rtl,
+                    });
+                }
+            }
+        }
+        let line = text.get(range.clone())?;
+        if cells.is_empty() {
+            return None;
+        }
+        for cell in &mut cells {
+            cell.bytes.start -= range.start;
+            cell.bytes.end -= range.start;
+        }
+        let rtl = get_base_direction(line) == Direction::Rtl;
+        Some((
+            VisualTextLine::from_visual_graphemes(cells, self.size.width, rtl),
+            range,
+        ))
+    }
+
     #[doc(hidden)]
     pub fn move_selection(
         &self,
@@ -1409,7 +1452,11 @@ impl StyledTextLayout {
         motion: TextAreaMotion,
         selecting: bool,
     ) -> bool {
-        let caret = editor.position(text);
+        let caret = motion.origin(editor, text, selecting);
+        if let Some(position) = motion.logical_position(text, caret.offset) {
+            editor.place_caret(text, position, selecting);
+            return true;
+        }
         let distance = |range: &Range<usize>| {
             range.start.saturating_sub(caret.offset) + caret.offset.saturating_sub(range.end)
         };
@@ -1437,6 +1484,49 @@ impl StyledTextLayout {
         };
         let mut preferred = None;
         let next = match motion {
+            TextAreaMotion::Home
+            | TextAreaMotion::End
+            | TextAreaMotion::LineLeft
+            | TextAreaMotion::LineRight
+            | TextAreaMotion::WordLeft
+            | TextAreaMotion::WordRight => {
+                let Some((line, source)) = self.selection_line(text, fragment.bounds.y + y) else {
+                    return false;
+                };
+                let right = match motion {
+                    TextAreaMotion::Home => line.is_rtl(),
+                    TextAreaMotion::End => !line.is_rtl(),
+                    _ => matches!(
+                        motion,
+                        TextAreaMotion::LineRight | TextAreaMotion::WordRight
+                    ),
+                };
+                let mut position =
+                    if matches!(motion, TextAreaMotion::WordLeft | TextAreaMotion::WordRight) {
+                        let here = TextPosition {
+                            offset: caret.offset.clamp(source.start, source.end) - source.start,
+                            trailing: caret.trailing,
+                        };
+                        let Some(position) = line.word_step(&text[source.clone()], here, right)
+                        else {
+                            // At a wrap boundary, continue into the adjoining line.
+                            editor.apply_multiline(
+                                text,
+                                if right != line.is_rtl() {
+                                    crate::EditAction::WordRight(selecting)
+                                } else {
+                                    crate::EditAction::WordLeft(selecting)
+                                },
+                            );
+                            return true;
+                        };
+                        position
+                    } else {
+                        line.edge(right)
+                    };
+                position.offset += source.start;
+                Some(position)
+            }
             TextAreaMotion::Left | TextAreaMotion::Right => {
                 let right = matches!(motion, TextAreaMotion::Right);
                 visual
@@ -1482,12 +1572,19 @@ impl StyledTextLayout {
             _ => return false,
         };
         if !selecting
-            && matches!(motion, TextAreaMotion::Left | TextAreaMotion::Right)
+            && matches!(
+                motion,
+                TextAreaMotion::Left
+                    | TextAreaMotion::Right
+                    | TextAreaMotion::WordLeft
+                    | TextAreaMotion::WordRight
+            )
             && !editor.selection(text).is_empty()
         {
             // Collapse an existing range in the same direction as the text line.
             let range = editor.selection(text);
-            let end = matches!(motion, TextAreaMotion::Right) != visual.is_rtl();
+            let end = matches!(motion, TextAreaMotion::Right | TextAreaMotion::WordRight)
+                != visual.is_rtl();
             editor.place_caret(
                 text,
                 TextPosition {
@@ -2572,6 +2669,36 @@ mod tests {
                 .collect::<Vec<_>>(),
             [0, 1]
         );
+    }
+
+    #[test]
+    fn navigation_crosses_inline_formatting_without_splitting_a_word() {
+        let doc = StyledText::from_markdown("pre**fix** and [link](https://example.org)").unwrap();
+        let text = doc.text();
+        assert_eq!(text, "prefix and link");
+        let mut node = Node::new("StyledText", None);
+        node.properties.insert("text", doc.clone().into());
+        let mut plan =
+            StyledTextLayout::indexed(&node, &doc, Size::new(400., 100.), 12., |s, _| {
+                s.len() as f32 * 6.
+            })
+            .0;
+        plan.shape_selection(&doc, |s, _| {
+            VisualTextLine::new(s, s.char_indices().map(|(index, _)| (index, 6.)))
+        });
+        assert!(plan.fragments.len() > 1);
+        let mut editor = TextEdit::default();
+        for (motion, mark) in [
+            (TextAreaMotion::WordRight, 6),
+            (TextAreaMotion::End, text.len()),
+            (TextAreaMotion::WordLeft, 11),
+            (TextAreaMotion::LineLeft, 0),
+            (TextAreaMotion::LineRight, text.len()),
+            (TextAreaMotion::Home, 0),
+        ] {
+            assert!(plan.move_selection(text, &mut editor, motion, true));
+            assert_eq!(editor.selection(text), 0..mark, "{motion:?}");
+        }
     }
 
     #[test]

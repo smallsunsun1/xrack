@@ -263,6 +263,9 @@ fn keyboard_form_tracks_display_preferences_and_ime_without_losing_the_draft() {
         check(&view, "status", "Tab to move on");
         assert!(view.begin_composition(21));
         assert!(view.update_composition(21, "pinyin".into()));
+        for candidate in ["ArrowDown", "Enter", "Tab", "Space", "Shift"] {
+            key(&mut view, candidate);
+        }
         view.snapshot().unwrap();
         check(&view, "status", "Composing…");
         check(&view, "editor", "");
@@ -290,4 +293,159 @@ fn keyboard_form_tracks_display_preferences_and_ime_without_losing_the_draft() {
         check(&view, "preferences", "Normal contrast · Motion enabled");
         check(&view, "editor", "拼音");
     }
+}
+
+#[test]
+fn embedded_table_fill_undo_and_delayed_clipboard_target_are_consistent() {
+    use control_states_ui::BatchCells;
+    let (a, b) = renderers();
+    let live = interpret_example("tests/control_states.xr")
+        .create("BatchCells")
+        .unwrap();
+    let modified = |view: &mut EmbeddedView, name: &str, primary, shift| {
+        let event = KeyEvent {
+            key: name.into(),
+            modifiers: xrack_runtime::KeyModifiers {
+                primary,
+                control: primary,
+                shift,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert!(view.keyboard(&event, true), "{name}");
+        view.keyboard(&event, false);
+        view.snapshot().unwrap();
+    };
+    let copy = |view: &mut EmbeddedView| {
+        modified(view, "c", true, false);
+        view.take_clipboard_request().unwrap().text.unwrap()
+    };
+    for mut view in [
+        EmbeddedView::new(BatchCells::new(), a, [460, 200], 1.).unwrap(),
+        EmbeddedView::new(live, b, [460, 200], 1.).unwrap(),
+    ] {
+        view.snapshot().unwrap();
+        key(&mut view, "Tab");
+        modified(&mut view, "Home", true, false);
+        modified(&mut view, "ArrowRight", false, true);
+        modified(&mut view, "ArrowDown", false, true);
+        assert_eq!(copy(&mut view), "A\tB\nC\tD");
+        modified(&mut view, "d", true, false);
+        assert_eq!(copy(&mut view), "A\tB\nA\tB");
+        modified(&mut view, "z", true, false);
+        assert_eq!(copy(&mut view), "A\tB\nC\tD");
+        modified(&mut view, "v", true, false);
+        let pending = view.take_clipboard_request().unwrap();
+        assert!(pending.text.is_none());
+        modified(&mut view, "ArrowDown", false, true);
+        assert!(!view.finish_clipboard(pending.id, true, "stale"));
+        assert_eq!(copy(&mut view), "A\tB\nC\tD\nE\tF");
+        modified(&mut view, "v", true, false);
+        let pending = view.take_clipboard_request().unwrap();
+        assert!(view.finish_clipboard(pending.id, true, "值"));
+        view.snapshot().unwrap();
+        assert_eq!(copy(&mut view), "值\t值\n值\t值\n值\t值");
+    }
+}
+
+#[test]
+fn platform_shortcuts_preserve_mixed_script_selection_in_both_backends() {
+    use xrack_renderer_wgpu::preview::PreviewScene;
+    use xrack_runtime::KeyModifiers;
+    let (a, b) = renderers();
+    let live = interpret_example("tests/control_states.xr")
+        .create("NavigationEditor")
+        .unwrap();
+    for (mut renderer, mut view) in [
+        (
+            a,
+            PreviewScene::new(Box::new(control_states_ui::NavigationEditor::new())),
+        ),
+        (b, PreviewScene::new(Box::new(live))),
+    ] {
+        view.render_animated(&mut renderer).unwrap();
+        view.click(xrack_layout::Point { x: 40., y: 28. });
+        view.render_animated(&mut renderer).unwrap();
+        let mut press = |name: &str, macos: bool, shift: bool, option: bool, expected: &str| {
+            let event = KeyEvent {
+                key: name.into(),
+                modifiers: KeyModifiers {
+                    shift,
+                    meta: macos && !option,
+                    control: !macos && !option,
+                    alt: option,
+                    primary: !option,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            assert!(
+                view.keyboard_for_platform(&mut renderer, &event, true, macos),
+                "{name}"
+            );
+            view.keyboard_for_platform(&mut renderer, &event, false, macos);
+            view.render_animated(&mut renderer).unwrap();
+            let (scene, _, focused) = view.inspect_frame().unwrap();
+            assert_eq!(focused, Some(&[0][..]));
+            assert_eq!(
+                scene.children[1].text("text").unwrap_or_default(),
+                expected,
+                "{name} macOS={macos}"
+            );
+            assert_eq!(
+                scene.children[0].text("text"),
+                Some("alpha 👩‍🚀\nשלום world\n最后")
+            );
+        };
+        press("ArrowUp", true, false, false, "");
+        press("ArrowDown", true, true, true, "alpha 👩‍🚀");
+        press("ArrowDown", true, true, true, "alpha 👩‍🚀\nשלום world");
+        press("ArrowUp", true, true, false, "");
+        press("ArrowDown", true, true, false, "alpha 👩‍🚀\nשלום world\n最后");
+        press("Home", false, false, false, "");
+        press("ArrowDown", false, true, false, "alpha 👩‍🚀\n");
+        press("ArrowDown", false, true, false, "alpha 👩‍🚀\nשלום world\n");
+        press("End", false, false, false, "");
+        press("ArrowUp", false, true, false, "最后");
+    }
+}
+
+#[test]
+fn ime_anchor_respects_the_visible_part_of_the_editor() {
+    use xrack_layout::{TextEdit, TextPosition, layout};
+    use xrack_renderer_wgpu::TextSystem;
+    use xrack_runtime::{Length, Node};
+    let mut text = TextSystem::system().unwrap();
+    let mut root = Node::new("Window", None);
+    let mut parent = Node::new("Rectangle", None);
+    parent.set_property("clip", true.into());
+    parent.set_property("width", Length(76.).into());
+    parent.set_property("height", Length(25.).into());
+    let mut field = Node::new("LineEdit", Some("field"));
+    field.set_property("width", Length(352.).into());
+    field.set_property("height", Length(42.).into());
+    let value = "A long piece of text extending outside the clipped parent";
+    field.set_property("text", value.to_owned().into());
+    parent.children.push(field);
+    root.children.push(parent);
+    let frame = layout(&root, Size::new(380., 120.), &mut text);
+    let mut input = Interaction::default();
+    let target = input.accessibility_target(&root, &frame, &[0, 0]).unwrap();
+    input.focus_target(&root, &frame, target);
+    input.editor = Some(TextEdit::at_end(value));
+    assert!(
+        text.editor_ime_area(&mut input, &root, &frame, true)
+            .is_none()
+    );
+    input
+        .editor
+        .as_mut()
+        .unwrap()
+        .place_caret(value, TextPosition::default(), false);
+    let visible = text
+        .editor_ime_area(&mut input, &root, &frame, true)
+        .unwrap();
+    assert!(visible.width > 0. && visible.height > 0.);
+    assert!(visible.x + visible.width <= 76. && visible.y + visible.height <= 25.);
 }

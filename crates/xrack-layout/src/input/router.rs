@@ -109,6 +109,14 @@ impl Interaction {
         if self.calendar_page_key(scene, layout, key) {
             return Some(Action::Relayout);
         }
+        if (modifiers.primary || modifiers.control || modifiers.meta)
+            && !modifiers.alt
+            && matches!(key, NavigationKey::Home | NavigationKey::End)
+            && let Some(corner) =
+                self.table_corner(scene, layout, key == NavigationKey::End, modifiers.shift)
+        {
+            return Some(Action::Control(corner));
+        }
         let selection = RowSelection::from_modifiers(modifiers, true);
         self.tree_key_with_selection(scene, layout, key, selection)
             .or_else(|| self.list_key_with_selection(scene, layout, key, selection))

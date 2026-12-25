@@ -1,4 +1,59 @@
 use super::*;
+use xrack_runtime::{TableCellBlock, TableFill, TablePaste};
+
+impl TablePasteDestination {
+    /// Snapshot the model before reading the clipboard. Hosts must also compare
+    /// the destination with the current focus and selection when the read ends.
+    pub fn prepare(&self, component: &dyn Component, scene: &Node) -> Option<TablePaste> {
+        let apply =
+            component.prepare_table_paste(scene, &self.path, self.row, self.columns.clone())?;
+        let Some(block) = self.block else {
+            return Some(apply);
+        };
+        Some(Box::new(move |text| {
+            block
+                .text(text, None)
+                .is_some_and(|expanded| apply(&expanded))
+        }))
+    }
+
+    /// Use the normal projection and typed paste transaction without touching
+    /// the system clipboard. Capture the write stamp before evaluating cells.
+    pub fn fill(&self, component: &dyn Component, scene: &Node, direction: TableFill) -> bool {
+        let Some(block) = self.block else {
+            return false;
+        };
+        if !scene
+            .at_path(&self.path)
+            .is_some_and(|node| node.boolean("copyable", false))
+        {
+            return false;
+        }
+        if self.columns.len() != block.width || self.row != block.row {
+            return false;
+        }
+        let (row, destination, source) = match direction {
+            TableFill::Down if block.height > 1 => {
+                (self.row + 1, &self.columns[..], &self.columns[..])
+            }
+            TableFill::Right if block.width > 1 => {
+                (self.row, &self.columns[1..], &self.columns[..1])
+            }
+            _ => return false,
+        };
+        let Some(apply) =
+            component.prepare_table_paste(scene, &self.path, row, destination.to_vec())
+        else {
+            return false;
+        };
+        let Some(data) = component.copy_table_at(scene, &self.path, source) else {
+            return false;
+        };
+        block
+            .text(&data, Some(direction))
+            .is_some_and(|text| apply(&text))
+    }
+}
 
 impl Interaction {
     /// Resolve a selection shortcut in the current focus scope.
@@ -10,6 +65,17 @@ impl Interaction {
         modifiers: xrack_runtime::KeyModifiers,
     ) -> Option<ControlInput> {
         let additive = modifiers.control || modifiers.meta;
+        if !additive && !modifiers.alt && matches!(key, "+" | "-" | "*" | "/") {
+            let mut input = self.tree_expansion_key(scene, layout, matches!(key, "+" | "*"))?;
+            if matches!(key, "*" | "/")
+                && let ControlAction::Tree(TreeAction::SetExpanded { key, row, expanded }) =
+                    input.action
+            {
+                input.action =
+                    ControlAction::Tree(TreeAction::SetSubtreeExpanded { key, row, expanded });
+            }
+            return Some(input);
+        }
         let key = match key {
             " " | "Space" => TableSelectionKey::Toggle,
             "Escape" => TableSelectionKey::Clear,
@@ -243,12 +309,30 @@ impl Interaction {
     ) -> Option<TablePasteDestination> {
         let (path, mut columns) = self.table_clipboard_target(scene, layout)?;
         let table = scene.at_path(&path)?;
-        let row = usize::try_from(table.int("current-row")?).ok()?;
-        if !table.boolean("pasteable", false) || row >= table.list?.row_count || columns.is_empty()
-        {
+        let row = table
+            .int("current-row")
+            .and_then(|value| usize::try_from(value).ok());
+        if !table.boolean("pasteable", false) || columns.is_empty() {
             return None;
         }
-        if let Some(column) = table.table_selection.as_ref().and_then(|selection| {
+        // A multi-cell selection must be a complete rectangle. Never spill
+        // across a hole or silently fall back to the current cell.
+        let block = if table
+            .table_selection
+            .as_ref()
+            .is_some_and(|s| s.target() == SelectionTarget::Cells && s.len() > 1)
+        {
+            Some(TableCellBlock::selected(table, &columns, row)?)
+        } else {
+            None
+        };
+        let row = block.map(|b| b.row).or(row)?;
+        if row >= table.list?.row_count {
+            return None;
+        }
+        if let Some(selected) = block {
+            columns = columns[selected.column..selected.column + selected.width].to_vec();
+        } else if let Some(column) = table.table_selection.as_ref().and_then(|selection| {
             (selection.target() != SelectionTarget::Rows)
                 .then(|| selection.current_column())
                 .flatten()
@@ -259,8 +343,76 @@ impl Interaction {
         Some(TablePasteDestination {
             path,
             row,
+            block,
             columns,
             focus: self.focused.clone()?,
+        })
+    }
+
+    /// Resolve primary+D / primary+R after explicit application shortcuts.
+    pub fn table_fill_key(
+        &self,
+        scene: &Node,
+        layout: &LayoutNode,
+        key: &str,
+        modifiers: xrack_runtime::KeyModifiers,
+    ) -> Option<(TablePasteDestination, TableFill)> {
+        if !(modifiers.control || modifiers.meta) || modifiers.shift || modifiers.alt {
+            return None;
+        }
+        let direction = match key {
+            "d" | "D" => TableFill::Down,
+            "r" | "R" => TableFill::Right,
+            _ => return None,
+        };
+        let target = self.table_paste_target(scene, layout)?;
+        let block = target.block?;
+        if !scene.at_path(&target.path)?.boolean("copyable", false)
+            || match direction {
+                TableFill::Down => block.height < 2,
+                TableFill::Right => block.width < 2,
+            }
+        {
+            return None;
+        }
+        Some((target, direction))
+    }
+
+    pub(super) fn table_corner(
+        &mut self,
+        scene: &Node,
+        layout: &LayoutNode,
+        last: bool,
+        extend: bool,
+    ) -> Option<ControlInput> {
+        let path = self.focused_clipboard_table(scene, layout)?.to_vec();
+        let node = scene.at_path(&path)?;
+        let selection = node.table_selection.as_ref()?;
+        if selection.target() != SelectionTarget::Cells {
+            return None;
+        }
+        let item = layout.at_path(&path)?;
+        let mut columns = item.table.as_ref()?.visible_columns();
+        let end = node.list?.row_count.checked_sub(1)?;
+        let (row, column) = if last {
+            (end, columns.next_back()?)
+        } else {
+            (0, columns.next()?)
+        };
+        self.reveal_row(&path, node, item, row);
+        self.reveal_table_column(&path, item, column);
+        let operation = if extend && selection.multiple() {
+            RowSelection::Extend
+        } else {
+            RowSelection::Replace
+        };
+        Some(ControlInput {
+            path,
+            action: ControlAction::TableSelection(TableSelectionAction::Cell {
+                row,
+                column,
+                operation,
+            }),
         })
     }
 

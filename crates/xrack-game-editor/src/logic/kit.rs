@@ -11,7 +11,7 @@ use xrack_game::{
     scenes::SceneCatalog,
 };
 
-#[derive(serde::Deserialize, serde::Serialize)]
+#[derive(Clone, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 struct Manifest {
     name: String,
@@ -21,6 +21,10 @@ struct Manifest {
     globals: BTreeMap<String, i64>,
     #[serde(default)]
     shop: Vec<Purchase>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    resources: xrack_game::campaign::catalog::Catalog,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    requires: BTreeMap<String, u32>,
 }
 
 /// A validated portable package. No native modules are loaded by this API.
@@ -35,72 +39,159 @@ fn filename(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
 }
 
-/// Resolve only explicitly supplied, stateless single-export modules.
-/// Keep ordinary .xr imports in the authored file so LSP can resolve them.
+/// Resolve sibling imports in dependency order. Repeated dependencies are
+/// emitted once. Actor budgets are checked against the complete linked text.
 pub fn link(text: &str, mut resolve: impl FnMut(&str) -> io::Result<String>) -> io::Result<String> {
-    if text.len() > source::LIMIT {
-        return Err(invalid("Actor entry exceeds the source limit"));
-    }
-    let doc = xrack_parser::parse(text).map_err(source::error)?;
-    if doc.imports.len() > 16 || !doc.fonts.is_empty() || !doc.translations.is_empty() {
-        return Err(invalid("Actor entries support up to 16 code imports"));
-    }
-    let mut deps = BTreeSet::new();
-    let mut modules = String::new();
-    for import in &doc.imports {
-        let [name] = import.names.as_slice() else {
-            return Err(invalid("Import one symbol per actor library"));
-        };
-        let path: String = serde_json::from_str(&import.path)?;
-        if name.alias.is_some()
-            || !path.strip_suffix(".xr").is_some_and(filename)
-            || !deps.insert(&name.name)
-        {
-            return Err(invalid("Expected a unique, unaliased sibling .xr library"));
+    let mut graph = Graph::default();
+    graph.visit(text, None, &mut resolve)?;
+    host::check_source(&graph.output)?;
+    Ok(graph.output)
+}
+#[derive(Default)]
+struct Graph {
+    output: String,
+    visiting: BTreeSet<String>,
+    done: BTreeMap<String, String>,
+}
+impl Graph {
+    fn visit(
+        &mut self,
+        text: &str,
+        expected: Option<&str>,
+        resolve: &mut impl FnMut(&str) -> io::Result<String>,
+    ) -> io::Result<()> {
+        if text.len() > source::LIMIT || self.visiting.len() > 16 {
+            return Err(invalid("Actor source or import depth exceeds limit"));
         }
-        let body = resolve(&path)?;
-        if body.len() + modules.len() > source::LIMIT {
-            return Err(invalid("Actor libraries exceed the source limit"));
+        let doc = xrack_parser::parse(text).map_err(source::error)?;
+        if doc.imports.len() > 16 || !doc.fonts.is_empty() || !doc.translations.is_empty() {
+            return Err(invalid("Actor entries support at most 16 code imports"));
         }
-        let module = xrack_parser::parse(&body).map_err(source::error)?;
-        let matched = match (&module.components[..], &module.records[..]) {
-            ([c], []) => c.global && c.exported && c.name == name.name,
-            ([], [r]) => r.exported && r.name == name.name,
-            _ => false,
-        };
-        if !matched
-            || !module.imports.is_empty()
-            || !module.fonts.is_empty()
-            || !module.translations.is_empty()
-        {
-            return Err(io::Error::other(format!(
-                "{} must export only {} with no dependencies",
-                import.path, name.name
-            )));
+        if let Some(name) = expected {
+            let matched = match (&doc.components[..], &doc.records[..]) {
+                ([c], []) => c.global && c.exported && c.name == name,
+                ([], [r]) => r.exported && r.name == name,
+                _ => false,
+            };
+            if !matched {
+                return Err(io::Error::other(format!("Expected single export {name}")));
+            }
         }
-        modules.push_str(&body);
-        modules.push('\n');
+        let mut names = BTreeSet::new();
+        for import in &doc.imports {
+            let [symbol] = import.names.as_slice() else {
+                return Err(invalid("Import one symbol per actor library"));
+            };
+            let path: String = serde_json::from_str(&import.path)?;
+            if symbol.alias.is_some()
+                || !path.strip_suffix(".xr").is_some_and(filename)
+                || !names.insert(&symbol.name)
+            {
+                return Err(invalid("Expected a unique, unaliased sibling .xr library"));
+            }
+            if let Some(old) = self.done.get(&path) {
+                if old != &symbol.name {
+                    return Err(invalid("Inconsistent library export"));
+                }
+                continue;
+            }
+            if !self.visiting.insert(path.clone()) {
+                return Err(io::Error::other(format!("Cyclic import at {path}")));
+            }
+            if self.visiting.len() + self.done.len() > 32 {
+                return Err(invalid("Too many transitive imports"));
+            }
+            let input = resolve(&path)?;
+            self.visit(&input, Some(&symbol.name), resolve)
+                .map_err(|e| io::Error::other(format!("{path}: {e}")))?;
+            self.visiting.remove(&path);
+            self.done.insert(path, symbol.name.clone());
+        }
+        let mut start = 0;
+        if !doc.imports.is_empty() {
+            let mut tokens = xrack_parser::format_tokens(text)
+                .map_err(source::error)?
+                .into_iter();
+            for _ in &doc.imports {
+                let end = tokens
+                    .find(|t| &text[t.offset..t.offset + t.byte_len] == ";")
+                    .ok_or_else(|| invalid("Incomplete import"))?;
+                start = end.offset + end.byte_len;
+            }
+        }
+        if !self.output.is_empty() {
+            self.output.push('\n');
+        }
+        self.output.push_str(&text[start..]);
+        if self.output.len() > source::LIMIT {
+            return Err(invalid("Linked actor exceeds the source limit"));
+        }
+        Ok(())
     }
-    // Parser tokens exclude comments and represent an entire string literal
-    // as a single token. Never substitute identifiers or arbitrary source text.
-    let mut start = 0;
-    let mut tokens = xrack_parser::format_tokens(text)
-        .map_err(source::error)?
-        .into_iter();
-    for _ in &doc.imports {
-        let end = tokens
-            .find(|t| &text[t.offset..t.offset + t.byte_len] == ";")
-            .ok_or_else(|| invalid("Incomplete import"))?;
-        start = end.offset + end.byte_len;
-    }
-    modules.push_str(&text[start..]);
-    host::check_source(&modules)?;
-    Ok(modules)
 }
 
+/// Reuse validated actors when all transitive source bytes still match.
+/// A failed rebuild leaves the last successful graph untouched.
+#[derive(Default)]
+pub struct KitBuilder {
+    previous: BTreeMap<String, Unit>,
+    pub rebuilt: Vec<String>,
+}
+#[derive(Clone)]
+struct Unit {
+    inputs: BTreeMap<String, String>,
+    linked: String,
+}
+impl KitBuilder {
+    pub fn build(&mut self, root: &Path) -> io::Result<Kit> {
+        let mut next = BTreeMap::new();
+        let mut changed = Vec::new();
+        let mut cache = BTreeMap::new();
+        let mut read = |name: &str| -> io::Result<String> {
+            if !cache.contains_key(name) {
+                cache.insert(name.to_owned(), files::read(&root.join(name))?);
+            }
+            Ok(cache[name].clone())
+        };
+        let kit = Kit::load_with(root, |name| {
+            if let Some(unit) = self.previous.get(name)
+                && unit
+                    .inputs
+                    .iter()
+                    .all(|(path, s)| read(path).is_ok_and(|now| &now == s))
+            {
+                next.insert(name.to_owned(), unit.clone());
+                return Ok(unit.linked.clone());
+            }
+            let path = format!("{name}.xr");
+            let text = read(&path)?;
+            let mut inputs = BTreeMap::from([(path, text.clone())]);
+            let linked = link(&text, |p| {
+                let body = read(p)?;
+                inputs.insert(p.to_owned(), body.clone());
+                Ok(body)
+            })?;
+            changed.push(name.to_owned());
+            next.insert(
+                name.to_owned(),
+                Unit {
+                    inputs,
+                    linked: linked.clone(),
+                },
+            );
+            Ok(linked)
+        })?;
+        self.previous = next;
+        self.rebuilt = changed;
+        Ok(kit)
+    }
+}
 impl Kit {
     pub fn name(&self) -> &str {
         &self.manifest.name
+    }
+    pub fn requires(&self) -> &BTreeMap<String, u32> {
+        &self.manifest.requires
     }
     pub fn revision(&self) -> u32 {
         self.manifest.revision
@@ -109,9 +200,19 @@ impl Kit {
         &self.scripts
     }
     pub fn load(root: &Path) -> io::Result<Self> {
+        KitBuilder::default().build(root)
+    }
+    fn load_with(
+        root: &Path,
+        mut build: impl FnMut(&str) -> io::Result<String>,
+    ) -> io::Result<Self> {
         let manifest: Manifest = serde_json::from_str(&files::read(&root.join("kit.json"))?)?;
         if !filename(&manifest.name)
             || manifest.revision == 0
+            || manifest
+                .requires
+                .iter()
+                .any(|(n, r)| !filename(n) || n == &manifest.name || *r == 0)
             || !(1..=32).contains(&manifest.actors.len())
         {
             return Err(invalid(
@@ -124,9 +225,7 @@ impl Kit {
             if !filename(name) || !names.insert(name.to_ascii_lowercase()) {
                 return Err(invalid("Invalid or duplicate actor name"));
             }
-            let text = files::read(&root.join(format!("{name}.xr")))?;
-            let linked = link(&text, |path| files::read(&root.join(path)))
-                .map_err(|e| io::Error::other(format!("{name}.xr: {e}")))?;
+            let linked = build(name).map_err(|e| io::Error::other(format!("{name}.xr: {e}")))?;
             scripts.insert(name.clone(), linked);
         }
         let kit = Self { manifest, scripts };
@@ -183,6 +282,15 @@ impl Kit {
                 .is_some_and(|old| old != *value)
             {
                 return Err(invalid("Conflicting global default in game kit"));
+            }
+        }
+        for (name, resource) in &self.manifest.resources {
+            if next
+                .resources
+                .insert(name.clone(), resource.clone())
+                .is_some()
+            {
+                return Err(invalid("Resource already installed"));
             }
         }
         for offer in &self.manifest.shop {
@@ -250,5 +358,55 @@ mod tests {
             ))
             .is_err()
         );
+    }
+}
+
+#[cfg(test)]
+mod incremental {
+    use super::*;
+    #[test]
+    fn transitive_rebuild_is_selective_and_rejects_cycles() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        fs::write(
+            root.join("kit.json"),
+            r#"{"name":"demo","revision":1,"actors":["a","b"]}"#,
+        )?;
+        let base = "export global Base { public pure function offset(x:int)->int {x+1} }";
+        fs::write(root.join("base.xr"), base)?;
+        fs::write(
+            root.join("grid.xr"),
+            r#"import { Base } from "base.xr"; export global Grid { public pure function pos(x:int)->int {Base.offset(x)} }"#,
+        )?;
+        fs::write(
+            root.join("a.xr"),
+            r#"import { Grid } from "grid.xr"; import { Base } from "base.xr"; export component ActorLogic inherits Object {public function tick(frame:int,hp:int){let a=Grid.pos(frame)+Base.offset(hp);}}"#,
+        )?;
+        fs::write(
+            root.join("b.xr"),
+            "export component ActorLogic inherits Object {public function tick(frame:int,hp:int){let x=frame+hp;}}",
+        )?;
+        let mut builder = KitBuilder::default();
+        let first = builder.build(root)?;
+        assert_eq!(first.actors()["a"].matches("global Base").count(), 1);
+        builder.build(root)?;
+        assert!(builder.rebuilt.is_empty());
+        fs::write(root.join("base.xr"), base.replace("x+1", "x+2"))?;
+        let next = builder.build(root)?;
+        assert_eq!(builder.rebuilt, ["a"]);
+        assert_ne!(first.actors()["a"], next.actors()["a"]);
+        fs::write(
+            root.join("base.xr"),
+            format!("import {{ Grid }} from \"grid.xr\";{base}"),
+        )?;
+        assert!(
+            builder
+                .build(root)
+                .is_err_and(|e| e.to_string().contains("Cyclic"))
+        );
+        fs::write(root.join("base.xr"), base.replace("x+1", "x+2"))?;
+        builder.build(root)?;
+        assert!(builder.rebuilt.is_empty());
+        Ok(())
     }
 }

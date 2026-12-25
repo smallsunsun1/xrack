@@ -944,6 +944,9 @@ impl<C: Component, T: TextMeasurer> UiDriver<C, T> {
 
     /// Activate the focused control as with Enter or Space.
     pub fn activate(&mut self, key: ActivationKey) -> bool {
+        if self.input.text_composition_active() {
+            return true;
+        }
         if self.input.menu_open() {
             self.menu_key(MenuKey::Accept);
             return true;
@@ -999,6 +1002,62 @@ impl<C: Component, T: TextMeasurer> UiDriver<C, T> {
         self.tab_with_direction(false);
     }
 
+    /// Apply the same paste destination and validation as a native clipboard read.
+    pub fn paste_table(&mut self, text: &str) -> bool {
+        let _focus = self.focus_requests.enter();
+        let _scroll = self.scroll_requests.enter();
+        let scene = self.frame.scene();
+        let Some(apply) = self
+            .input
+            .table_paste_target(scene, self.frame.layout())
+            .and_then(|target| target.prepare(&self.component, scene))
+        else {
+            return false;
+        };
+        let changed = apply(text);
+        self.refresh();
+        changed
+    }
+
+    /// Apply a table fill or a tree/list selection key through the shared input router.
+    pub fn selection_key(&mut self, key: &str, modifiers: xrack_runtime::KeyModifiers) -> bool {
+        let _focus = self.focus_requests.enter();
+        let _scroll = self.scroll_requests.enter();
+        let scene = self.frame.scene();
+        let layout = self.frame.layout();
+        let changed = if let Some((target, direction)) =
+            self.input.table_fill_key(scene, layout, key, modifiers)
+        {
+            target.fill(&self.component, scene, direction)
+        } else if let Some(action) = self
+            .input
+            .selection_key_action(scene, layout, key, modifiers)
+        {
+            self.component
+                .control_at(scene, &action.path, action.action)
+        } else {
+            return false;
+        };
+        self.refresh();
+        changed
+    }
+
+    /// Replay one committed table transaction at the current focus.
+    pub fn replay_table_edit(&mut self, redo: bool) -> bool {
+        let _focus = self.focus_requests.enter();
+        let _scroll = self.scroll_requests.enter();
+        let scene = self.frame.scene();
+        let Some(path) = self
+            .input
+            .table_edit_history_target(scene, self.frame.layout())
+        else {
+            return false;
+        };
+        let changed = self.component.replay_table_edit_at(scene, path, redo);
+        self.refresh();
+        changed
+    }
+
     pub fn begin_table_edit(&mut self) -> bool {
         self.input
             .begin_table_edit(self.frame.scene(), self.frame.layout())
@@ -1016,6 +1075,9 @@ impl<C: Component, T: TextMeasurer> UiDriver<C, T> {
     }
 
     pub fn tab_with_direction(&mut self, backward: bool) {
+        if self.input.text_composition_active() {
+            return;
+        }
         let _focus = self.focus_requests.enter();
         let _scroll = self.scroll_requests.enter();
         if let Some(origin) = self.input.tab_edit_origin(self.frame.scene()) {
@@ -1073,6 +1135,9 @@ impl<C: Component, T: TextMeasurer> UiDriver<C, T> {
         key: NavigationKey,
         modifiers: xrack_runtime::KeyModifiers,
     ) -> bool {
+        if self.input.text_composition_active() {
+            return true;
+        }
         if self.input.menu_open() {
             self.menu_key(match key {
                 NavigationKey::Home => MenuKey::Home,

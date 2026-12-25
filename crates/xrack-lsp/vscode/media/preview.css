@@ -275,6 +275,13 @@ body.vscode-high-contrast .canvas, body.vscode-high-contrast-light .canvas {
 
 .preview-editor {
     position: fixed;
+    box-sizing: border-box;
+    border: 0;
+    padding: 0;
+    margin: 0;
+    overflow: hidden;
+    white-space: pre;
+    resize: none;
     inset: 0 auto auto 0;
     width: 1px;
     height: 1px;

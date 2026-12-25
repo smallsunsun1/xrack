@@ -1,7 +1,7 @@
 use super::*;
 
 impl<C: Component> Application<C> {
-    pub(super) fn keyboard_input(&mut self, event: &KeyEvent, is_synthetic: bool) {
+    pub(crate) fn keyboard_input(&mut self, event: &KeyEvent, is_synthetic: bool) {
         #[cfg(target_os = "ios")]
         {
             let session = self.ios_edit_menu_session();
@@ -18,6 +18,18 @@ impl<C: Component> Application<C> {
                     return;
                 }
             }
+        }
+        if self.input.text_composition_active()
+            && let Key::Named(key) = &event.logical_key
+            && self.input.composition_owns_key(&format!("{key:?}"))
+        {
+            if *key == NamedKey::Escape && event.state == ElementState::Pressed {
+                self.invalidate_ime();
+                self.ime_marked = false;
+                self.input.cancel_text_composition(None);
+                self.update_editor();
+            }
+            return;
         }
         if event.state == ElementState::Pressed {
             self.input.clear_editor_click();
@@ -527,7 +539,7 @@ impl<C: Component> Application<C> {
         RowSelection::from_modifiers(self.input_modifiers(), keyboard)
     }
 
-    fn selection_key(&mut self, event: &KeyEvent) -> bool {
+    pub(super) fn selection_key(&mut self, event: &KeyEvent) -> bool {
         let key = match &event.logical_key {
             Key::Named(NamedKey::Space) => " ",
             Key::Named(NamedKey::Escape) => "Escape",

@@ -723,13 +723,17 @@ const sendKey = (event, pressed, text = '') => vscode.postMessage({
     primary: isMac ? event.metaKey : event.ctrlKey, macos: isMac,
 });
 editor.addEventListener('keydown', event => {
-    if (!dynamic || event.isComposing || composition !== undefined) return;
+    // The key that starts an IME can precede compositionstart, and its
+    // keyup can follow compositionend. Do not dispatch half of that pair.
+    if (!dynamic || event.isComposing || event.keyCode === 229 || event.key === 'Process'
+        || composition !== undefined) return;
     compositionCommit = undefined;
     const modified = event.ctrlKey || event.metaKey || event.altKey;
     const text = Array.from(event.key).length === 1
         && (!modified || event.getModifierState('AltGraph')) ? event.key : '';
     const command = !event.altKey && (event.ctrlKey || event.metaKey)
-        && ['a', 'c', 'v', 'x', 'y', 'z'].includes(event.key.toLowerCase());
+        && (['a', 'c', 'v', 'x', 'y', 'z'].includes(event.key.toLowerCase())
+            || controlNavigationEnabled && !event.shiftKey && ['d', 'r'].includes(event.key.toLowerCase()));
     if (text || command || ['Enter', 'Escape', 'Backspace', 'Delete', 'ArrowLeft',
         'ArrowRight', 'Home', 'End', 'BrowserBack'].includes(event.key)
         || event.key === 'ContextMenu' || event.key === 'F10' && event.shiftKey
@@ -745,7 +749,7 @@ editor.addEventListener('keydown', event => {
 });
 editor.addEventListener('keyup', event => {
     const forwarded = forwardedKeys.delete(keyIdentity(event));
-    if (dynamic && (forwarded || !event.isComposing && composition === undefined)) sendKey(event, false);
+    if (dynamic && forwarded) sendKey(event, false);
 });
 function releasePreviewKeys() {
     cancelComposition();
@@ -937,12 +941,19 @@ function positionEditor() {
         editor.style.left = '';
         editor.style.top = '';
         editor.style.height = '';
+        editor.style.lineHeight = '';
         return;
     }
+    // The image already includes the preview zoom in CSS pixels. Applying
+    // devicePixelRatio again would displace IME candidates on Retina screens.
     const [x, y, height] = imeArea;
-    editor.style.left = (bounds.left + x * bounds.width / logicalWidth) + 'px';
-    editor.style.top = (bounds.top + y * bounds.height / logicalHeight) + 'px';
-    editor.style.height = Math.max(1, height * bounds.height / logicalHeight) + 'px';
+    const area = canvas.getBoundingClientRect();
+    const line = Math.max(1, Math.min(area.height, height * bounds.height / logicalHeight));
+    const left = bounds.left + x * bounds.width / logicalWidth;
+    const top = bounds.top + y * bounds.height / logicalHeight;
+    editor.style.left = Math.max(area.left, Math.min(area.right - 1, left)) + 'px';
+    editor.style.top = Math.max(area.top, Math.min(area.bottom - line, top)) + 'px';
+    editor.style.height = editor.style.lineHeight = line + 'px';
 }
 window.addEventListener('resize', positionEditor);
 window.addEventListener('scroll', positionEditor, true);

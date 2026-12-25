@@ -1,0 +1,12 @@
+{
+  "name": "emberwatch",
+  "revision": 1,
+  "actors": ["Warden"],
+  "resources": {
+    "ember": {"kind":"effect","duration_ticks":45,"power":4},
+    "cleave": {"kind":"ability","damage":19,"cooldown_ticks":17,"effect":"ember"},
+    "sigil": {"kind":"item","limit":2,"slot":0,"power":0,"armor":0},
+    "reward": {"kind":"loot","item":"sigil","count":1},
+    "warden": {"kind":"enemy","health":96,"ability":"cleave","loot":"reward"}
+  }
+}

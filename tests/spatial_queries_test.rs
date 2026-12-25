@@ -335,11 +335,15 @@ fn agent_batches_preserve_empty_models_duplicates_callbacks_and_accumulators() {
     let modules = batch_modules();
     let ir = modules[1].to_mlir();
     assert_eq!(ir.matches("\"xr.spatial_batch\"").count(), 3);
-    assert_eq!(ir.matches("xr.loop_invariant").count(), 2);
+    assert_eq!(ir.matches("xr.loop_invariant").count(), 3);
+    assert!(ir.contains("xr.loop_invariant = \"xr.get_field\""));
     let programs = modules.each_ref().map(|m| Program::from_module(m).unwrap());
     for n in [0_i64, 1, 2, 13, 512] {
         let mut aot = batch_queries_ui::BatchQueries::new();
         aot.invoke_setup(n);
+        let damage = n * 7 + n * (n - 1) / 2;
+        assert_eq!(aot.invoke_wave_damage(n), damage);
+        assert_eq!(aot.invoke_grow_damage(n), damage);
         let hits = (n + 1) / 2;
         assert_eq!(aot.invoke_overlap(), 5 + hits);
         assert_eq!(aot.invoke_visible_agents(), hits);
@@ -351,6 +355,12 @@ fn agent_batches_preserve_empty_models_duplicates_callbacks_and_accumulators() {
             .map(|p| p.create("BatchQueries").unwrap());
         for v in &values {
             v.invoke("setup", &[Value::Int(n)]).unwrap();
+            for name in ["wave-damage", "grow-damage"] {
+                assert_eq!(
+                    v.invoke(name, &[Value::Int(n)]),
+                    Ok(Some(Value::Int(damage)))
+                );
+            }
             for (name, expected) in [
                 ("overlap", 5 + hits),
                 ("visible-agents", hits),

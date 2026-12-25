@@ -1,5 +1,6 @@
 //! Project-level player identities, persistent state and named scene travel.
 //! Save only the declared fields. Device and entity handles belong to a live world.
+pub mod catalog;
 mod controls;
 mod progress;
 mod travel;
@@ -51,6 +52,8 @@ pub struct GameSettings {
     pub fade_ms: u32,
     #[serde(default)]
     pub shop: Vec<Purchase>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub resources: catalog::Catalog,
 }
 impl Default for GameSettings {
     fn default() -> Self {
@@ -63,6 +66,7 @@ impl Default for GameSettings {
             views: Split::Shared,
             fade_ms: 0,
             shop: Vec::new(),
+            resources: Default::default(),
         }
     }
 }
@@ -118,6 +122,7 @@ impl GameSettings {
         {
             return Err(invalid("Each local input device needs a single owner"));
         }
+        catalog::validate(&self.resources)?;
         let mut items = BTreeSet::new();
         let mut names = BTreeSet::new();
         for p in &self.shop {

@@ -33,6 +33,12 @@ pub(super) fn arguments(cb: &Callback, signal: bool) -> io::Result<String> {
         } else {
             format!("args.{index}.clone()")
         };
+        if matches!(&p.ty,Type::Record(name) if name.as_ref()=="EntityRef") {
+            out.push(format!(
+                "::xrack_game_editor::logic::ports::entity_value(({value}).id)"
+            ));
+            continue;
+        }
         out.push(format!(
             "::xrack_runtime::Value::{}({value})",
             variant(&p.ty)?
@@ -125,7 +131,12 @@ pub(super) fn actor(out: &mut Vec<u8>, index: usize, text: &str) -> io::Result<(
                 .collect::<Vec<_>>()
                 .join(",");
             let call = format!("host.call({label:?},&[{args}])");
-            let body = if let Some(t) = &cb.return_type {
+            let body = if matches!(&cb.return_type,Some(Type::Record(name)) if name.as_ref()=="EntityRef")
+            {
+                format!(
+                    "match {call}{{Some(Value::Record(r))=>generated::EntityRef{{id: ::xrack_game_editor::logic::ports::entity_id(&r).unwrap_or_default()}},_=>Default::default()}}"
+                )
+            } else if let Some(t) = &cb.return_type {
                 format!(
                     "match {call}{{Some(Value::{}(v))=>v,_=>Default::default()}}",
                     variant(t)?
@@ -168,6 +179,11 @@ pub(super) fn actor(out: &mut Vec<u8>, index: usize, text: &str) -> io::Result<(
         for (i, p) in cb.parameters.iter().enumerate() {
             if ports::kind(&p.ty).is_none() {
                 return Err(invalid("Unsupported actor event parameter"));
+            }
+            if matches!(&p.ty,Type::Record(name) if name.as_ref()=="EntityRef") {
+                unpack.push(format!("Value::Record(v{i})"));
+                values.push(format!(r#"generated::EntityRef{{id: ::xrack_game_editor::logic::ports::entity_id(v{i}).ok_or_else(||::std::io::Error::other("Invalid entity reference"))?}}"#));
+                continue;
             }
             unpack.push(format!("Value::{}(v{i})", variant(&p.ty)?));
             values.push(format!("(*v{i}).clone()"));

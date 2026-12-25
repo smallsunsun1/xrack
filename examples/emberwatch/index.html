@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Emberwatch</title>
+<style>
+body {margin:0;background:#091422;color:#ffebc3;min-height:100dvh;display:grid;place-items:center;font:16px system-ui}
+canvas {display:block;width:920px;height:590px;outline:0;touch-action:none}
+#status {position:absolute;pointer-events:none}
+</style>
+<canvas id="game" width="920" height="590" tabindex="0" aria-label="Emberwatch"></canvas>
+<div id="status">Lighting the forge…</div>
+<script type="module">
+import init, {play} from "./emberwatch.js";
+const canvas=document.querySelector("canvas"), status=document.querySelector("#status");
+try {
+    await init();
+    globalThis.expedition=await play(canvas);
+    status.remove();
+    canvas.focus();
+} catch(error) {status.textContent=String(error);console.error(error)}
+</script>
+</html>

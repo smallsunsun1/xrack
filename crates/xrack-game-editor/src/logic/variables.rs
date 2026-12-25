@@ -29,6 +29,7 @@ pub fn default_value(kind: ScalarType) -> &'static str {
         ScalarType::Bool => "false",
         ScalarType::Float => "0.0",
         ScalarType::Int => "0",
+        ScalarType::EntityRef => "EntityRef { id: 0 }",
         ScalarType::Text => "\"\"",
         ScalarType::Vector3D => "Vector3D.new(0.0, 0.0, 0.0)",
     }

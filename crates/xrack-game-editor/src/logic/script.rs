@@ -57,6 +57,15 @@ impl Script {
             }
         }
         let mut doc = xrack_parser::parse(text).map_err(source::error)?;
+        if let Some(record) = doc.records.iter().find(|r| r.name == "EntityRef")
+            && (!record.exported
+                || record.fields.len() != 1
+                || record.fields[0].name != "id"
+                || record.fields[0].ty != Type::Int
+                || !record.variants.is_empty())
+        {
+            return Err(invalid("Expected export struct EntityRef { id: int }"));
+        }
         // Private methods are local XRack code, never ECS ports. Keep their
         // bodies available for cost and capability checks at each call site.
         let mut helpers = BTreeMap::new();
@@ -145,6 +154,7 @@ impl Script {
                     if script.properties.len() >= 48
                         || p.two_way
                         || !matches!(p.mode, ast::PropertyMode::Stored | ast::PropertyMode::Once)
+                        || matches!(p.ty, Type::Record(_))
                         || ports::kind(&p.ty).is_none()
                     {
                         return Err(at(p.span, "Use at most 48 stored scalar actor properties"));

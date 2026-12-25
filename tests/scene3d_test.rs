@@ -49528,15 +49528,19 @@ fn large_fragmented_instances_keep_pixels_and_order_on_gpu() -> TestResult {
 
 #[test]
 fn native_gpu_visibility_preserves_order_motion_and_empty_frames_in_both_backends() -> TestResult {
-    exercise_native_gpu_visibility(false)
+    exercise_native_gpu_visibility(false, false)
 }
 
 #[test]
 fn native_gpu_visibility_multi_material_runs_with_unaligned_boundaries() -> TestResult {
-    exercise_native_gpu_visibility(true)
+    exercise_native_gpu_visibility(true, false)
 }
 
-fn exercise_native_gpu_visibility(multiple: bool) -> TestResult {
+#[test]
+fn native_gpu_visibility_short_runs_keep_camera_motion_and_partial_tails() -> TestResult {
+    exercise_native_gpu_visibility(false, true)
+}
+fn exercise_native_gpu_visibility(multiple: bool, short: bool) -> TestResult {
     use scene3d_model_ui::{CameraRow, CullScene};
     use xrack_runtime::{Color, RecordList};
     let mut renderer = pollster::block_on(Renderer::new(
@@ -49545,7 +49549,13 @@ fn exercise_native_gpu_visibility(multiple: bool) -> TestResult {
     ))?;
     // The last tie and the unaligned final run must survive the historical
     // 4096-node boundary in both the CPU reference and the GPU projection.
-    let count = if multiple { 8191u32 } else { 4095 };
+    let count = if short {
+        3137
+    } else if multiple {
+        8191u32
+    } else {
+        4095
+    };
     let flags = renderer.adapter.get_downlevel_capabilities().flags;
     let limits = renderer.device.limits();
     let supported = flags
@@ -49592,6 +49602,7 @@ fn exercise_native_gpu_visibility(multiple: bool) -> TestResult {
             // Three non-aligned splits. The same PBR mesh occurs in two
             // separate runs with an intervening sphere. The tail ties row 0.
             mesh: match i {
+                _ if short && i / 31 % 2 == 1 => "primitive:sphere".into(),
                 101..=148 | 2047..=2051 if multiple => material.clone(),
                 149..=2046 if multiple => "primitive:sphere".into(),
                 _ => "primitive:box".into(),
@@ -49673,7 +49684,17 @@ fn exercise_native_gpu_visibility(multiple: bool) -> TestResult {
                     after.gpu_frustum_candidates - before.gpu_frustum_candidates,
                     u64::from(count)
                 );
-                let runs = if multiple { 5 } else { 1 };
+                assert_eq!(
+                    after.gpu_fused_frustum_dispatches - before.gpu_fused_frustum_dispatches,
+                    u64::from(short && limits.max_storage_buffers_per_shader_stage >= 4)
+                );
+                let runs = if short {
+                    u64::from(count.div_ceil(31))
+                } else if multiple {
+                    5
+                } else {
+                    1
+                };
                 assert_eq!(after.gpu_frustum_batches - before.gpu_frustum_batches, runs);
                 if multiple {
                     assert!(direct_parts > runs, "PBR parts missing: {direct_parts}");

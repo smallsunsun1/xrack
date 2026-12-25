@@ -160,7 +160,7 @@ impl<'a> Generator<'a> {
                     row_count: ::xrack_runtime::ListModel::row_count(&*__xr_table_model), first_row: 0,
                 });
                 #name.standard_list_stamp = Some(__xr_table_model.positions().stamp());
-                if #source_scroll || #name.boolean("preserve-scroll-anchor", false) || #name.boolean("movable-rows", false) {
+                if #source_scroll || #name.boolean("preserve-scroll-anchor", false) || #name.boolean("movable-rows", false) || #name.boolean("pasteable", false) {
                     #name.set_row_locator(Some(::xrack_runtime::ListRowLocator::new(__xr_table_model.clone())));
                 }
                 #name.set_property("__standard-table", ::xrack_runtime::Value::Bool(true));
@@ -225,7 +225,7 @@ impl<'a> Generator<'a> {
                         row_count: ::xrack_runtime::ListModel::row_count(&*__xr_view_model), first_row: 0,
                     });
                     #name.standard_list_stamp = Some(__xr_view_model.positions().stamp());
-                    if #source_scroll || #name.boolean("preserve-scroll-anchor", false) || #name.boolean("movable-rows", false) {
+                    if #source_scroll || #name.boolean("preserve-scroll-anchor", false) || #name.boolean("movable-rows", false) || #name.boolean("pasteable", false) {
                         #name.set_row_locator(Some(::xrack_runtime::ListRowLocator::new(__xr_view_model.clone())));
                     }
                 });

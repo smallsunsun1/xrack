@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+mod batch_cells;
 mod control_matrix;
 
 use control_states_ui::{EditingStates, InteractionStates};
@@ -928,5 +929,233 @@ fn stale_ime_commit_cannot_follow_focus_or_survive_read_only() {
         );
         p.assert_property("draft", EditingStates::get_draft, "Base".into());
         p.assert_event_count("edits", EditingStates::get_edits, 0);
+    }
+}
+
+#[test]
+fn explicit_tree_expansion_does_not_toggle_or_change_the_current_key() {
+    let mut p = pair();
+    for _ in 0..8 {
+        if p.aot.focused() == Some("folders") {
+            break;
+        }
+        p.aot.tab();
+        p.interpreter.tab();
+    }
+    assert!(p.navigate(Key::Home));
+    for (key, changed, expansions, collapses) in [
+        ("+", true, 1, 0),
+        ("+", false, 1, 0),
+        ("-", true, 1, 1),
+        ("-", false, 1, 1),
+    ] {
+        let mods = xrack_runtime::KeyModifiers {
+            shift: key == "+",
+            ..Default::default()
+        };
+        assert_eq!(p.aot.selection_key(key, mods), changed);
+        assert_eq!(p.interpreter.selection_key(key, mods), changed);
+        p.assert_property("current", InteractionStates::get_current, 1);
+        p.assert_event_count("expansions", InteractionStates::get_expansions, expansions);
+        p.assert_event_count("collapses", InteractionStates::get_collapses, collapses);
+    }
+    assert!(p.navigate(Key::End));
+    assert!(!p.aot.selection_key("+", Default::default()));
+    assert!(!p.interpreter.selection_key("+", Default::default()));
+    p.assert_event_count("expansions", InteractionStates::get_expansions, 1);
+}
+
+#[test]
+fn candidate_navigation_does_not_submit_change_focus_or_cancel_the_ime() {
+    let mut p = editors();
+    p.click("field1");
+    assert!(p.aot.begin_composition(15) && p.interpreter.begin_composition(15));
+    assert!(p.aot.update_composition(15, "shi") && p.interpreter.update_composition(15, "shi"));
+    assert!(p.navigate(Key::Down));
+    assert!(p.aot.activate(ActivationKey::Enter));
+    assert!(p.interpreter.activate(ActivationKey::Enter));
+    p.aot.tab();
+    p.interpreter.tab();
+    p.assert_property("composing", EditingStates::get_composing, true);
+    assert_eq!(p.aot.focused(), Some("field1"));
+    p.assert_property("draft", EditingStates::get_draft, "Base".into());
+    assert!(p.aot.finish_composition(15, "试") && p.interpreter.finish_composition(15, "试"));
+    p.assert_event_count("edits", EditingStates::get_edits, 1);
+    p.aot.tab();
+    p.interpreter.tab();
+    assert_eq!(p.aot.focused(), Some("field2"));
+    assert_eq!(p.interpreter.focused(), Some("field2"));
+}
+
+fn nested_folders() -> Pair {
+    let mut p = pair();
+    p.aot.update(|ui| ui.invoke_add_branches());
+    p.interpreter.update(|ui| {
+        ui.invoke("add-branches", &[]).unwrap();
+    });
+    for _ in 0..8 {
+        if p.aot.focused() == Some("folders") {
+            break;
+        }
+        p.aot.tab();
+        p.interpreter.tab();
+    }
+    assert!(p.navigate(Key::Home));
+    p.assert_property("current", InteractionStates::get_current, 1);
+    p
+}
+
+#[test]
+fn recursive_keys_affect_one_branch_and_only_notify_once() {
+    let mut p = nested_folders();
+    for (key, changed, rows, opened, closed) in [
+        ("+", true, 3, 1, 0),
+        ("*", true, 5, 2, 0),
+        ("*", false, 5, 2, 0),
+        ("-", true, 2, 2, 1),
+        ("/", true, 2, 2, 2),
+        ("/", false, 2, 2, 2),
+        ("+", true, 3, 3, 2),
+        ("*", true, 5, 4, 2),
+        ("/", true, 2, 4, 3),
+    ] {
+        let modifiers = xrack_runtime::KeyModifiers {
+            shift: key == "*",
+            ..Default::default()
+        };
+        assert_eq!(p.aot.selection_key(key, modifiers), changed, "{key}");
+        assert_eq!(
+            p.interpreter.selection_key(key, modifiers),
+            changed,
+            "{key}"
+        );
+        p.assert_property("current", InteractionStates::get_current, 1);
+        p.assert_event_count("expansions", InteractionStates::get_expansions, opened);
+        p.assert_event_count("collapses", InteractionStates::get_collapses, closed);
+        assert_eq!(p.aot.node("folders").children.len(), rows);
+    }
+}
+
+#[test]
+fn pending_recursive_action_rechecks_the_current_key_and_permission() {
+    let mut p = nested_folders();
+    let target = p.capture("folders");
+    let action = p
+        .aot
+        .input()
+        .selection_key_action(p.aot.scene(), p.aot.layout(), "*", Default::default())
+        .unwrap()
+        .action;
+    assert!(p.navigate(Key::End));
+    assert!(!p.control(&target, action));
+    assert!(p.navigate(Key::Home));
+    p.set("blocked", true, |ui| ui.set_blocked(true));
+    assert!(!p.control(&target, action));
+    p.assert_event_count("expansions", InteractionStates::get_expansions, 0);
+}
+
+#[test]
+fn seeded_unicode_editor_trace_preserves_focus_selection_and_ime_invariants() {
+    use xrack_testing::EditAction::*;
+    let mut p = editors();
+    p.click("field3");
+    let mut seed = 0xd1b5_4a32_u32;
+    let mut session = 0;
+    for step in 0..768 {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        let select = seed & 0x80 != 0;
+        let before = p.aot.component().get_draft();
+        let locked = p.aot.component().get_locked();
+        let blocked = p.aot.component().get_blocked();
+        let old_edits = p.aot.component().get_edits();
+        match seed % 20 {
+            0 => p.set("locked", !locked, |ui| ui.set_locked(!locked)),
+            1 => p.set("blocked", !blocked, |ui| ui.set_blocked(!blocked)),
+            2 if !blocked => p.click(
+                ["field0", "field1", "field2", "field3", "field4"][(seed >> 12) as usize % 5],
+            ),
+            3 => {
+                p.aot.tab_with_direction(select);
+                p.interpreter.tab_with_direction(select);
+            }
+            4 => {
+                session += 1;
+                assert_eq!(
+                    p.aot.begin_composition(session),
+                    p.interpreter.begin_composition(session)
+                );
+            }
+            5 => assert_eq!(
+                p.aot.update_composition(session, "pīn"),
+                p.interpreter.update_composition(session, "pīn")
+            ),
+            6 | 7 => {
+                let id = if seed % 20 == 6 {
+                    session
+                } else {
+                    session.saturating_sub(1)
+                };
+                assert_eq!(
+                    p.aot.finish_composition(id, "拼"),
+                    p.interpreter.finish_composition(id, "拼")
+                );
+                if id != session {
+                    assert_eq!(
+                        before,
+                        p.aot.component().get_draft(),
+                        "stale session at {step}"
+                    );
+                }
+            }
+            8 => assert_eq!(p.aot.try_escape(), p.interpreter.try_escape()),
+            _ => {
+                let edit = match seed % 20 {
+                    9 => Backspace,
+                    10 => Delete,
+                    11 => Left(select),
+                    12 => Right(select),
+                    13 => Home(select),
+                    14 => End(select),
+                    15 => SelectAll,
+                    16 => WordLeft(select),
+                    17 => WordRight(select),
+                    _ => Insert(["界", "é", "👩‍🚀", "אב", "\n", "🇨🇳"][(seed >> 8) as usize % 6]),
+                };
+                assert_eq!(
+                    p.aot.edit_focused(edit),
+                    p.interpreter.edit_focused(edit),
+                    "edit at {step}"
+                );
+            }
+        }
+        let draft = p.aot.component().get_draft();
+        let count = p.aot.component().get_edits();
+        if blocked || locked {
+            assert_eq!(draft, before, "write during locked step {step}");
+        }
+        assert!(
+            (old_edits..=old_edits + 1).contains(&count),
+            "duplicate edits at {step}"
+        );
+        p.assert_property("draft", EditingStates::get_draft, draft.clone());
+        p.assert_event_count("edits", EditingStates::get_edits, count);
+        p.assert_property(
+            "composing",
+            EditingStates::get_composing,
+            p.aot.input().text_composition_active(),
+        );
+        let state = |input: &xrack_layout::Interaction| {
+            input
+                .editor
+                .as_ref()
+                .map(|e| (e.anchor(&draft), e.caret(&draft), e.preedit.clone()))
+        };
+        assert_eq!(
+            state(p.aot.input()),
+            state(p.interpreter.input()),
+            "editor at {step}"
+        );
     }
 }

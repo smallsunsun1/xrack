@@ -59,6 +59,7 @@ impl<C: Component> Application<C> {
                 self.ime_marked = false;
             }
             Ime::Disabled => {
+                let composing = self.input.text_composition_active();
                 self.ime_marked = false;
                 let cancel_native = self.ime_owner.as_ref().is_none_or(|owner| {
                     matches!(owner, ImeOwner::Native(_))
@@ -75,7 +76,11 @@ impl<C: Component> Application<C> {
                 if let Some(editor) = &mut self.input.editor {
                     editor.set_preedit(String::new(), None);
                 }
-                if let Some(state) = &self.state {
+                if composing {
+                    // A disabled IME need not send a final empty Preedit event.
+                    // Publish the cleared state to reactive bindings immediately.
+                    self.update_editor();
+                } else if let Some(state) = &self.state {
                     state.window.request_redraw();
                 }
             }

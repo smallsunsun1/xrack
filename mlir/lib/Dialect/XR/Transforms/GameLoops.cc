@@ -205,8 +205,13 @@ struct HoistGameInvariants
         if (!fixed)
           continue;
         invariant.insert(op.getResult(0));
-        if (isa<MathFunctionOp, SpatialNormOp, SpatialFiniteOp, ModelCountOp,
-                ModelIsEmptyOp, ModelIndexOfOp>(op) &&
+        // Reading a field of a stored tuning record can materialize the
+        // whole record on each iteration. Only scalar projections of stable
+        // snapshots qualify. The loop-entry guard below preserves zero trips.
+        auto field = dyn_cast<GetFieldOp>(op);
+        bool project = field && isa<RecordType>(field.getInput().getType());
+        if ((project || isa<MathFunctionOp, SpatialNormOp, SpatialFiniteOp,
+                            ModelCountOp, ModelIsEmptyOp, ModelIndexOfOp>(op)) &&
             isa<IntType, FloatType, BoolType>(op.getResult(0).getType()))
           candidates.push_back(&op);
       }

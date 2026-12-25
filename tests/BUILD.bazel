@@ -655,6 +655,7 @@ xr_ui_library(
 rust_test(
     name = "control_states_test",
     srcs = [
+        "batch_cells.rs",
         "control_matrix.rs",
         "control_states_test.rs",
     ],

@@ -189,15 +189,15 @@ impl WorldMap {
         registry: &Registry,
     ) -> io::Result<Vec<(u32, u32)>> {
         let originals = self.subtree_ids(prototype)?;
-        let (draft, pairs) = self.prepare_hierarchy(&originals, at, registry)?;
+        let (draft, pairs) = self.prepare_hierarchies(&originals, &[at], registry)?;
         *self = draft;
         Ok(pairs)
     }
 
-    fn prepare_hierarchy(
+    fn prepare_hierarchies(
         &self,
         originals: &[u32],
-        at: [u32; 2],
+        positions: &[[u32; 2]],
         registry: &Registry,
     ) -> io::Result<(Self, Vec<(u32, u32)>)> {
         let Some(&prototype) = originals.first() else {
@@ -207,59 +207,63 @@ impl WorldMap {
             self.objects.iter().map(|p| (p.id, p)).collect();
         let initial = points[&prototype].at;
         let mut draft = self.clone();
-        let mut mapping = std::collections::BTreeMap::new();
-        let mut pairs = Vec::with_capacity(originals.len());
-        for &source in originals {
-            let p = points[&source];
-            let shift = |i: usize| {
-                u32::try_from(i64::from(p.at[i]) + i64::from(at[i]) - i64::from(initial[i]))
-                    .map_err(|_| io::Error::other("Hierarchy crosses the map edge"))
-            };
-            let point = if self.transform3d(source)?.is_some() {
-                at
-            } else {
-                [shift(0)?, shift(1)?]
-            };
-            let key = draft.place(&p.kind, point)?;
-            mapping.insert(source, key);
-            pairs.push((source, key));
-            if let Some(name) = self.label(source) {
-                draft.set_label(key, name)?;
-            }
-        }
-        for &(source, key) in &pairs {
-            let parent = self
-                .scene
-                .parent_id(source)
-                .and_then(|p| mapping.get(&p).copied());
-            draft.scene.stage_parent(key, parent);
-            let mut data = self.scene.components(source).cloned().unwrap_or_default();
-            for (component, fields) in &mut data {
-                let values = registry
-                    .inspect_fields(component, Some(fields), None)
-                    .map_err(io::Error::other)?;
-                for (path, prop, text) in values.iter() {
-                    if prop.kind == xrack_ecs::FieldKind::Entity
-                        && let Ok(id) = text.parse::<u32>()
-                        && let Some(target) = mapping.get(&id)
-                    {
-                        if prop.read_only {
-                            return Err(io::Error::other(
-                                "Cannot rebind a read-only hierarchy link",
-                            ));
-                        }
-                        fields.insert(path.to_owned(), target.to_string());
-                    }
+        let mut pairs = Vec::new();
+        for &at in positions {
+            let first = pairs.len();
+            let mut mapping = std::collections::BTreeMap::new();
+            for &source in originals {
+                let p = points[&source];
+                let shift = |i: usize| {
+                    u32::try_from(i64::from(p.at[i]) + i64::from(at[i]) - i64::from(initial[i]))
+                        .map_err(|_| io::Error::other("Hierarchy crosses the map edge"))
+                };
+                let point = if self.transform3d(source)?.is_some() {
+                    at
+                } else {
+                    [shift(0)?, shift(1)?]
+                };
+                let key = draft.place(&p.kind, point)?;
+                mapping.insert(source, key);
+                pairs.push((source, key));
+                if let Some(name) = self.label(source) {
+                    draft.set_label(key, name)?;
                 }
             }
-            if source == prototype && data.contains_key(crate::scene::TRANSFORM) {
-                let mut pose = crate::scene::SceneTransform::from_matrix(self.world_pose(source)?)?;
-                let (width, height, scale) = self.scene_units();
-                pose.x = (f64::from(at[0]) - width * 0.5) / scale;
-                pose.z = (f64::from(at[1]) - height * 0.5) / scale;
-                data.insert(crate::scene::TRANSFORM.into(), pose.fields()?);
+            for &(source, key) in &pairs[first..] {
+                let parent = self
+                    .scene
+                    .parent_id(source)
+                    .and_then(|p| mapping.get(&p).copied());
+                draft.scene.stage_parent(key, parent);
+                let mut data = self.scene.components(source).cloned().unwrap_or_default();
+                for (component, fields) in &mut data {
+                    let values = registry
+                        .inspect_fields(component, Some(fields), None)
+                        .map_err(io::Error::other)?;
+                    for (path, prop, text) in values.iter() {
+                        if prop.kind == xrack_ecs::FieldKind::Entity
+                            && let Ok(id) = text.parse::<u32>()
+                            && let Some(target) = mapping.get(&id)
+                        {
+                            if prop.read_only {
+                                return Err(io::Error::other(
+                                    "Cannot rebind a read-only hierarchy link",
+                                ));
+                            }
+                            fields.insert(path.to_owned(), target.to_string());
+                        }
+                    }
+                }
+                if source == prototype && data.contains_key(crate::scene::TRANSFORM) {
+                    let mut pose =
+                        crate::scene::SceneTransform::from_matrix(self.world_pose(source)?)?;
+                    let (width, height, scale) = self.scene_units();
+                    pose.x = (f64::from(at[0]) - width * 0.5) / scale;
+                    pose.z = (f64::from(at[1]) - height * 0.5) / scale;
+                    data.insert(crate::scene::TRANSFORM.into(), pose.fields()?);
+                }
+                draft.scene.assign(key, data);
             }
-            draft.scene.assign(key, data);
         }
         draft.sync_anchors()?;
         draft.validate_references(registry)?;
@@ -280,8 +284,43 @@ impl SpawnPool {
         at: [u32; 2],
         initialize: impl FnOnce(&mut World, &ObjectLayer, &WorldMap, &[(u32, Entity)]) -> io::Result<()>,
     ) -> io::Result<Vec<(u32, Entity)>> {
+        self.spawn_hierarchies(
+            world,
+            layer,
+            map,
+            registry,
+            prototype,
+            &[at],
+            |w, l, m, rows, _| initialize(w, l, m, rows),
+        )
+    }
+
+    /// One transaction per wave. Each chunk of `stride` rows begins with a
+    /// new root. References are remapped independently inside each chunk.
+    pub fn spawn_hierarchies(
+        &mut self,
+        world: &mut World,
+        layer: &mut ObjectLayer,
+        map: &mut WorldMap,
+        registry: &Registry,
+        prototype: u32,
+        positions: &[[u32; 2]],
+        initialize: impl FnOnce(
+            &mut World,
+            &ObjectLayer,
+            &WorldMap,
+            &[(u32, Entity)],
+            usize,
+        ) -> io::Result<()>,
+    ) -> io::Result<Vec<(u32, Entity)>> {
+        if positions.is_empty() {
+            return Ok(Vec::new());
+        }
         let keys = map.subtree_ids(prototype)?;
-        if keys.len() + world.query::<Spawned>().count() > self.capacity {
+        let available = self
+            .capacity
+            .saturating_sub(world.query::<Spawned>().count());
+        if positions.len() > available / keys.len() {
             return Err(io::Error::other("Spawn pool capacity reached"));
         }
         for &key in &keys {
@@ -294,7 +333,7 @@ impl SpawnPool {
                 ));
             }
         }
-        let (draft, mapping) = map.prepare_hierarchy(&keys, at, registry)?;
+        let (draft, mapping) = map.prepare_hierarchies(&keys, positions, registry)?;
         let mut next = ObjectLayer {
             ids: layer.ids.clone(),
         };
@@ -327,7 +366,7 @@ impl SpawnPool {
                         .map_err(io::Error::other)?;
                 }
             }
-            initialize(world, &next, &draft, &created)
+            initialize(world, &next, &draft, &created, keys.len())
         })();
         if let Err(e) = result {
             for (index, &(_, entity)) in created.iter().enumerate().rev() {
@@ -359,14 +398,48 @@ impl SpawnPool {
         registry: &Registry,
         root: u32,
     ) -> io::Result<Vec<(u32, u32)>> {
-        use std::collections::BTreeSet;
-        let keys = map.subtree_ids(root)?;
-        let retiring: BTreeSet<_> = keys.iter().copied().collect();
-        if map.scene.parent_id(root).is_some() {
-            return Err(io::Error::other(
-                "Recycle the root of the spawned hierarchy",
-            ));
+        self.retire_hierarchies(world, layer, map, registry, &[root])
+    }
+
+    /// Validate the union before removal. Cross-references between roots in
+    /// this transaction are fine. A remaining reference aborts the whole batch.
+    pub fn retire_hierarchies(
+        &mut self,
+        world: &mut World,
+        layer: &mut ObjectLayer,
+        map: &mut WorldMap,
+        registry: &Registry,
+        roots: &[u32],
+    ) -> io::Result<Vec<(u32, u32)>> {
+        use std::collections::{BTreeMap, BTreeSet};
+        if roots.is_empty() {
+            return Ok(Vec::new());
         }
+        let mut trees = BTreeMap::new();
+        for &root in roots {
+            if trees.insert(root, Vec::new()).is_some() || map.scene.parent_id(root).is_some() {
+                return Err(io::Error::other("Expected distinct hierarchy roots"));
+            }
+        }
+        let mut owner = None;
+        for (key, depth) in map.hierarchy() {
+            if depth == 0 {
+                owner = trees.contains_key(&key).then_some(key);
+            }
+            if let Some(tree) = owner.and_then(|k| trees.get_mut(&k)) {
+                tree.push(key);
+            }
+        }
+        let mut keys = Vec::new();
+        // Reversed below to visit children before parents in request order.
+        for root in roots.iter().rev() {
+            let group = &trees[root];
+            if group.is_empty() {
+                return Err(io::Error::other("Missing hierarchy root"));
+            }
+            keys.extend_from_slice(group);
+        }
+        let retiring: BTreeSet<_> = keys.iter().copied().collect();
         let mut rows = Vec::new();
         let mut draft = map.clone();
         for &key in keys.iter().rev() {

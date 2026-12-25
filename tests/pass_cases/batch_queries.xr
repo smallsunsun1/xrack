@@ -21,6 +21,7 @@
 // CHECK: "xr.for"
 // CHECK: "xr.model_count"
 
+struct WaveStats { damage: int }
 export struct ProbeAgent { position: point3d, active: bool }
 export component BatchQueries inherits Window {
     private property <physicsworld3d> world: Physics3D.new(Vector3D.new(0,0,0),0.016);
@@ -30,6 +31,20 @@ export component BatchQueries inherits Window {
     private property <[ScanBox]> boxes: [ScanBox { shape:"box", size:Vector3D.new(0.5,0.5,0.5) }];
     private property <int> body: 0;
     out property <int> calls: 0;
+    private property <WaveStats> stats: WaveStats {damage:7};
+    public function wave-damage(n:int)->int {
+        let mut total=0;
+        for i in n { total+=root.stats.damage+i; }
+        total
+    }
+    public function grow-damage(n:int)->int {
+        let mut total=0;
+        for i in n {
+            total+=root.stats.damage;
+            root.stats=WaveStats { damage:root.stats.damage+1 };
+        }
+        total
+    }
     callback setup(int);
     setup(n) => {
         root.agents = [];

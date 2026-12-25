@@ -1,0 +1,57 @@
+load("//bazel:xrack.bzl", "xr_ui_library")
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_test")
+
+xr_ui_library(
+    name = "ember_ui",
+    src = "game.xr",
+    sources = ["Rules.xr"],
+    component = "Emberwatch",
+)
+
+rust_binary(
+    name = "play",
+    srcs = ["main.rs", "simulation.rs"],
+    crate_root = "main.rs",
+    edition = "2024",
+    rustc_flags = ["--cfg=xrack_bazel"],
+    deps = [
+        ":ember_ui",
+        "//crates/xrack",
+        "@crates//:serde_json",
+        "@crates//:tempfile",
+    ],
+)
+
+rust_test(
+    name = "playthrough_test",
+    srcs = ["playthrough.rs", "simulation.rs"],
+    crate_root = "playthrough.rs",
+    compile_data = ["game.xr"],
+    data = ["Rules.xr"],
+    edition = "2024",
+    deps = [
+        ":ember_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-runtime:xrack_runtime",
+        "@crates//:serde_json",
+    ],
+)
+
+rust_test(
+    name = "render_test",
+    srcs = ["render.rs"],
+    compile_data = ["game.xr"],
+    data = ["Rules.xr"],
+    edition = "2024",
+    tags = ["local", "manual", "no-sandbox", "requires-gpu"],
+    deps = [
+        ":ember_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-runtime:xrack_runtime",
+        "//crates/xrack-renderer-wgpu:xrack_renderer_wgpu",
+        "@crates//:pollster",
+        "@crates//:wgpu",
+    ],
+)

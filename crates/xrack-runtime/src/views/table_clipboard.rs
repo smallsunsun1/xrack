@@ -143,6 +143,132 @@ fn parse(mut input: &str) -> Option<(usize, Vec<Cow<'_, str>>)> {
     Some((width, cells))
 }
 
+/// A rectangular, contiguous cell selection in the visible projection.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TableCellBlock {
+    pub row: usize,
+    pub column: usize,
+    pub width: usize,
+    pub height: usize,
+    active: (Option<usize>, Option<usize>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TableFill {
+    Down,
+    Right,
+}
+
+impl TableCellBlock {
+    /// Resolve against row identities, including offscreen rows. The current
+    /// cell is an anchor, not necessarily the upper left of a reverse drag.
+    pub fn selected(table: &Node, columns: &[usize], current: Option<usize>) -> Option<Self> {
+        let selection = table.table_selection.as_deref()?;
+        // Select All does not move the cursor. Its rectangle still has an
+        // unambiguous origin when the table has never had an active cell.
+        let active = (current, selection.current_column());
+        let column = columns
+            .iter()
+            .position(|&c| selection.cell_keys(c).is_some())?;
+        let keys = selection.cell_keys(columns[column])?;
+        let height = keys.len();
+        let count = selection.len();
+        if height == 0
+            || !(2..=MAX_CLIPBOARD_CELLS).contains(&count)
+            || !count.is_multiple_of(height)
+        {
+            return None;
+        }
+        let width = count / height;
+        let span = columns.get(column..column.checked_add(width)?)?;
+        if active.1.is_some_and(|c| !span.contains(&c))
+            || span.iter().any(|&c| selection.cell_keys(c) != Some(keys))
+        {
+            return None;
+        }
+        let row_count = table.list?.row_count;
+        let current = current.or_else(|| (height == row_count).then_some(0))?;
+        if current >= row_count {
+            return None;
+        }
+        let locator = table.row_locator()?;
+        let selected = |row| locator.key_at(row).is_some_and(|key| keys.contains(&key));
+        if !selected(current) {
+            return None;
+        }
+        let mut row = current;
+        while row > 0 && current - row + 1 < height && selected(row - 1) {
+            row -= 1;
+        }
+        let end = row.checked_add(height)?;
+        if end > row_count || !(current + 1..end).all(selected) {
+            return None;
+        }
+        Some(Self {
+            row,
+            column,
+            width,
+            height,
+            active,
+        })
+    }
+
+    /// A single value or a smaller TSV block tiles only an exact multiple.
+    /// Directional fills leave the source row or column untouched.
+    pub fn text<'a>(&self, input: &'a str, fill: Option<TableFill>) -> Option<Cow<'a, str>> {
+        let (width, cells) = parse(input)?;
+        let height = cells.len() / width;
+        if self.width == 0
+            || self.height == 0
+            || self.width.checked_mul(self.height)? > MAX_CLIPBOARD_CELLS
+        {
+            return None;
+        }
+        let (rows, cols, repeat_rows, repeat_cols) = match fill {
+            None => {
+                if !self.width.is_multiple_of(width) || !self.height.is_multiple_of(height) {
+                    return None;
+                }
+                if (self.width, self.height) == (width, height) {
+                    return Some(Cow::Borrowed(input));
+                }
+                (self.height, self.width, height, width)
+            }
+            Some(TableFill::Down)
+                if self.height > 1 && (width, height) == (self.width, self.height) =>
+            {
+                (self.height - 1, self.width, 1, width)
+            }
+            Some(TableFill::Right) if self.width > 1 && width == 1 && height == self.height => {
+                (self.height, self.width - 1, height, 1)
+            }
+            _ => return None,
+        };
+        let mut output = String::new();
+        for row in 0..rows {
+            if row != 0 {
+                output.push('\n');
+            }
+            for column in 0..cols {
+                if column != 0 {
+                    output.push('\t');
+                }
+                let value = &cells[(row % repeat_rows) * width + column % repeat_cols];
+                if cols == 1 && value.is_empty() {
+                    output.push_str("\"\"");
+                    if output.len() > MAX_CLIPBOARD_BYTES {
+                        return None;
+                    }
+                } else {
+                    crate::table_selection::append_cell(&mut output, value)?;
+                }
+            }
+        }
+        Some(Cow::Owned(output))
+    }
+}
+
 /// Validate and stage all rows before changing the model. Readers retain row identities.
 #[doc(hidden)]
 pub fn paste_table_text<T: Clone + PartialEq>(
@@ -330,6 +456,40 @@ mod tests {
         for input in ["", "a\tb\nc", "\"unterminated", "\"a\"suffix"] {
             assert!(parse(input).is_none(), "accepted {input:?}");
         }
+    }
+
+    #[test]
+    fn rectangular_text_respects_quotes_limits_and_exact_dimensions() {
+        let block = TableCellBlock {
+            row: 0,
+            column: 0,
+            width: 2,
+            height: 4,
+            active: (Some(0), Some(0)),
+        };
+        let tile = block.text("\"a\tb\"\t\"c\"\"d\"\r\nz\t", None).unwrap();
+        assert_eq!(
+            parse(&tile).unwrap().1,
+            ["a\tb", "c\"d", "z", "", "a\tb", "c\"d", "z", ""]
+        );
+        assert_eq!(
+            block
+                .text("x\ty\n1\t2\n3\t4\n5\t6", Some(TableFill::Down))
+                .unwrap(),
+            "x\ty\nx\ty\nx\ty"
+        );
+        assert_eq!(
+            block.text("a\nb\nc\n\"\"", Some(TableFill::Right)).unwrap(),
+            "a\nb\nc\n\"\""
+        );
+        for bad in ["", "a\tb\tc", "a\nb\nc", "a\tb\nc", "\"unterminated"] {
+            assert!(block.text(bad, None).is_none());
+        }
+        assert!(
+            block
+                .text(&"x".repeat(MAX_CLIPBOARD_BYTES / 8 + 1), None)
+                .is_none()
+        );
     }
 
     #[test]

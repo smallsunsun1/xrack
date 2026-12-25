@@ -743,7 +743,7 @@ fn try_copy_table_text<M: ListModel, E>(
     Ok(Some(text))
 }
 
-fn append_cell(text: &mut String, value: &str) -> Option<()> {
+pub(crate) fn append_cell(text: &mut String, value: &str) -> Option<()> {
     let quoted = value.contains(['\t', '\n', '\r', '"']);
     let extra = if quoted {
         value.bytes().filter(|&byte| byte == b'"').count() + 2

@@ -1,0 +1,13 @@
+{
+  "version":1,
+  "source":"game.xr",
+  "component":"Emberwatch",
+  "viewport":[920,590],
+  "steps":[
+    {"type":"expect_property","name":"phase","value":0},
+    {"type":"click","id":"primary"},
+    {"type":"expect_property","name":"wave","value":1},
+    {"type":"click","id":"pause-button"},
+    {"type":"expect_property","name":"paused","value":true}
+  ]
+}

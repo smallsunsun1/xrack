@@ -464,10 +464,11 @@ test('keeps the activated frame interactive when a newer edit fails', { timeout:
                 setPointerCapture() {},
             },
             editor: {
+                style: {},
                 addEventListener: (type, listener) => editorListeners.set(type, listener),
                 focus() { editorFocused = true; },
             },
-            canvas: { addEventListener() {}, getBoundingClientRect: () => ({ left: 10, top: 20 }) },
+            canvas: { addEventListener() {}, getBoundingClientRect: () => ({ left: 10, top: 20, right: 310, bottom: 220, width: 300, height: 200 }) },
         };
         const webview = {
             acquireVsCodeApi: () => ({
@@ -499,6 +500,7 @@ test('keeps the activated frame interactive when a newer edit fails', { timeout:
                 sceneMeasurement = measurement;
                 positionSceneMeasurement();
             };
+            this.positionIme = area => { imeArea = area; positionEditor(); };
             this.beginInputTest = (inputFrame, view) => {
                 editingScene = false;
                 dynamic = true;
@@ -520,6 +522,18 @@ test('keeps the activated frame interactive when a newer edit fails', { timeout:
         const frame = messages.find(message => message.image);
         assert.equal(frame?.status, 'Live preview');
         webview.beginInputTest(frame.frame, frame.inputView);
+        webview.window.devicePixelRatio = 2;
+        webview.positionIme([20, 10, 14]);
+        const caretStyle = elements.editor.style;
+        assert.deepEqual([caretStyle.left, caretStyle.top, caretStyle.height, caretStyle.lineHeight],
+            ['74px', '75px', '28px', '28px']);
+        webview.positionIme([220, 160, 12]);
+        assert.deepEqual([caretStyle.left, caretStyle.top], ['309px', '196px']);
+        webview.positionIme([-120, -90, 12]);
+        assert.deepEqual([caretStyle.left, caretStyle.top], ['10px', '20px']);
+        webview.positionIme(undefined);
+        assert.deepEqual([caretStyle.left, caretStyle.top, caretStyle.height, caretStyle.lineHeight], ['', '', '', '']);
+        delete webview.window.devicePixelRatio;
         await new Promise(resolve => setImmediate(resolve));
         assert.ok(frame.gamepadTarget);
         const delivered = once(events, 'gamepadRequest');
@@ -707,10 +721,12 @@ test('keeps the activated frame interactive when a newer edit fails', { timeout:
             ['key', true, 'a'], ['key', false, ''],
         ]);
         imageCommands.length = 0;
+        editorListeners.get('keydown')({ ...keyEvent, keyCode: 229 });
         editorListeners.get('compositionstart')();
         editorListeners.get('keydown')({ ...keyEvent, isComposing: true });
         editorListeners.get('compositionupdate')({ data: 'ni' });
         editorListeners.get('compositionend')({ data: '你' });
+        editorListeners.get('keyup')(keyEvent);
         editorListeners.get('beforeinput')({ inputType: 'insertText', data: '你', preventDefault() {} });
         assert.deepEqual(imageCommands.map(m => [m.type, m.phase, m.text]), [
             ['composition', 'start', undefined], ['composition', 'update', 'ni'], ['composition', 'commit', '你'],

@@ -219,6 +219,24 @@ impl<C: Component> Application<C> {
         if shift {
             return false;
         }
+        if let Some((destination, direction)) = self.frame.layout().and_then(|layout| {
+            self.input.table_fill_key(
+                self.frame.scene(),
+                layout,
+                key.as_str(),
+                self.input_modifiers(),
+            )
+        }) {
+            if pressed {
+                self.pending_clipboard = None;
+                if destination.fill(&self.component, self.frame.scene(), direction)
+                    || self.component.scene_dirty()
+                {
+                    self.refresh_scene();
+                }
+            }
+            return true;
+        }
         if key.eq_ignore_ascii_case("v") {
             return self.table_paste_key(pressed);
         }
@@ -279,12 +297,7 @@ impl<C: Component> Application<C> {
         if pressed {
             self.pending_clipboard = None;
             if let (Some(clipboard), Some(events)) = (&self.clipboard, &self.events)
-                && let Some(apply) = self.component.prepare_table_paste(
-                    self.frame.scene(),
-                    &destination.path,
-                    destination.row,
-                    destination.columns.clone(),
-                )
+                && let Some(apply) = destination.prepare(&self.component, self.frame.scene())
             {
                 match clipboard
                     .borrow_mut()

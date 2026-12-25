@@ -13984,3 +13984,60 @@ fn clearing_a_single_row_selection_keeps_the_row_cursor() {
             .is_empty()
     );
 }
+
+#[test]
+fn standard_table_fills_in_sorted_filtered_order_and_undo_keeps_hidden_rows() {
+    let mut ui = StandardTableDemo::new();
+    ui.set_target(SelectionTarget::Cells);
+    ui.set_auto_sort_fields(true);
+    ui.set_edit_columns(true);
+    ui.set_paste_cells(true);
+    ui.set_inventory(
+        [("Server A", 30), ("Other", 20), ("Server B", 10)]
+            .into_iter()
+            .map(|(name, units)| InventoryRow {
+                name: name.into(),
+                units,
+                ..Default::default()
+            })
+            .collect(),
+    );
+    let model = ui.model_inventory();
+    ui.invoke_sort_rows(1, false);
+    ui.set_filter_query("server".into());
+    let mut driver = UiDriver::new(ui, FixedText, Size::new(620., 380.));
+    driver.tab();
+    let path = driver.path("inventory-table");
+    for (row, operation) in [(0, RowSelection::Replace), (1, RowSelection::Extend)] {
+        let snapshot = driver.prepared_frame().scene().clone();
+        driver.update(|ui| {
+            assert!(ui.control_at(
+                &snapshot,
+                &path,
+                ControlAction::TableSelection(TableSelectionAction::Cell {
+                    row,
+                    column: 1,
+                    operation
+                })
+            ))
+        });
+    }
+    let units = || {
+        model
+            .snapshot()
+            .iter()
+            .map(|row| row.units)
+            .collect::<Vec<_>>()
+    };
+    assert!(driver.selection_key(
+        "d",
+        xrack_runtime::KeyModifiers {
+            control: true,
+            primary: true,
+            ..Default::default()
+        }
+    ));
+    assert_eq!(units(), [10, 20, 10]);
+    assert!(driver.replay_table_edit(false));
+    assert_eq!(units(), [30, 20, 10]);
+}

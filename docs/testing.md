@@ -68,9 +68,13 @@ bazel test //tests:control_states_test //tests:ui_interaction_test //tests:inter
 bazel test //tests:gpu_test --test_arg=gpu_control_states --test_arg=--test-threads=1
 ```
 
+### Test table and tree commands
+
+With a table focused, use `ui.paste_table("value")` to exercise the same range validation as native paste. `ui.selection_key("d", modifiers)` and `ui.selection_key("r", modifiers)` apply the directional fills. Use `ui.replay_table_edit(false)` to undo, then `ui.replay_table_edit(true)` to redo. Use `+` and `-` for a single tree level or `*` and `/` for the whole branch. These direct methods return whether the model changed. See the [batch editing tests](../tests/batch_cells.rs) for the AOT and interpreter checks.
+
 ### Test input method composition
 
-Use a distinct session ID for each input method session. `begin_composition` targets the focused editor. `update_composition` updates the marked text. `finish_composition(id, text)` commits one edit, or cancels if the text is empty. A stale ID returns `false` and cannot write into another editor. Use the [editing fixture](../tests/control_states_test.rs) to check both the committed value and the `edited` count.
+During composition, Tab, Enter and navigation keys leave focus and the draft with the input method. Escape cancels the active composition before dismissing the surrounding dialog. Use a distinct session ID for each input method session. `begin_composition` targets the focused editor. `update_composition` updates the marked text. `finish_composition(id, text)` commits one edit, or cancels if the text is empty. A stale ID returns `false` and cannot write into another editor. Use the [editing fixture](../tests/control_states_test.rs) to check both the committed value and the `edited` count.
 
 ```rust
 ui.click("editor");
@@ -80,6 +84,8 @@ assert!(ui.component().get_composing());
 assert!(ui.finish_composition(1, "你"));
 assert_eq!(ui.component().get_name(), "你");
 ```
+
+To reproduce the deterministic mixed-script input test, run `bazel test //tests:control_states_test --test_arg=seeded_unicode_editor_trace`. This exercises editing and focus changes in AOT and the interpreter with the same 768 operations. It checks the committed value, edit count, caret, anchor and marked text on each step. The [GPU tests](../tests/gpu_control_states.rs) additionally run the platform-specific keyboard routes with real font metrics.
 
 ### Loader notifications
 

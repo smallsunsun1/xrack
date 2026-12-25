@@ -327,6 +327,13 @@ impl<C: Component> Application<C> {
     }
 
     pub(super) fn list_typeahead_key(&mut self, event: &KeyEvent) -> bool {
+        // Match preview precedence when a branch also supports type-ahead.
+        if let Key::Character(key) = &event.logical_key
+            && matches!(key.as_str(), "+" | "-" | "*" | "/")
+            && self.selection_key(event)
+        {
+            return true;
+        }
         if event.state == ElementState::Pressed
             && !event.repeat
             && !(self.modifiers.control_key()
