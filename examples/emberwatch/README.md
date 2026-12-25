@@ -1,6 +1,6 @@
 # Emberwatch
 
-A short third-person action RPG. The keeper asks you to take two seals from the patrols, then defeat the Ash Warden. The scene uses procedural meshes, moving lights, shadows and an obstacle-limited follow camera. No asset download is required.
+A short third-person action RPG. The keeper asks you to take two seals from the patrols, then defeat the Ash Warden. The scene uses original skinned glTF characters, a procedural arena, animated lights and a follow camera. No asset download is required.
 
 ## Play
 
@@ -10,11 +10,17 @@ From the XRack checkout run the desktop launcher.
 bazel run --config=fast-ui //examples/emberwatch:play
 ```
 
-Choose **Take the oath**. Move with **W A S D**, strike with **J**, dodge with **K** and activate Flare with **L**. You can also hold the on-screen controls. Three consecutive hits stagger a sentinel. A yellow windup warns you of an incoming hit. Dodge during impact to avoid damage. Flare temporarily boosts damage.
+Choose **Take the oath**. Move with **W A S D**, strike with **J**, dodge with **K** and activate Flare with **L**. On a touch screen, move with the left stick and use **Hit**, **Roll** and **Fire** on the right. Each control captures its own contact. A short tap is queued until the next tick. Hold a button to repeat when ready. Three consecutive hits stagger a sentinel. The warning diamond marks the same Manhattan-distance boundary as the damage check. It turns red for the last three ticks of the windup. Dodge during impact to avoid damage. Flare temporarily boosts damage.
 
-A patrol drops a seal, a healing tonic and eight gold. At camp, forge the Sunsteel blade for eight gold or pay four to heal. In combat **Bag** freezes the clock and lets you drink a tonic or switch weapons. Save between encounters. Desktop saves live under `~/.emberwatch/checkpoint.json`; the browser uses local storage for the site origin. The generic mobile launcher keeps the sample checkpoint in memory.
+A patrol drops a seal, a healing tonic and eight gold. At camp, forge the Sunsteel blade for eight gold or pay four to heal. In combat **Bag** freezes the clock and lets you drink a tonic or switch weapons. Save between encounters. Desktop saves live under `~/.emberwatch/checkpoint.json`. Chrome uses local storage for the site origin. The repository’s iOS and Android hosts use [the same atomic save writer](saves.rs) in the application data directory.
 
 [game.xr](game.xr) owns the entire simulation and scene. [Rules.xr](Rules.xr) is shared with the standalone [Warden actor](Warden.xr). The game uses a single Window with two arena configurations and fixed 30 Hz gameplay. The Studio kit is a separate reusable actor and resource sample. It can be built with `xrack-studio build-kit --source examples/emberwatch --output /tmp/warden-kit`.
+
+## Character animation
+
+The [rig builder](rig.py) generates [the ranger](ranger.glb) and [the Warden](warden.glb). Run `python3 examples/emberwatch/rig.py` to regenerate both with the Python standard library. Each mesh uses a rigid weight per vertex, joint-local pivots and inverse bind matrices. The nine clips cover idle, locomotion, three strikes, hit reaction, evade, windup and spellcasting.
+
+The simulation advances at 30 ticks per second. Strikes sample the contact pose on the damage tick. Gait advances on movement and the bag freezes all pose clocks. A sword or hammer attaches to `BladeGrip`, a spell to `WardFocus` and the Warden's crest to `Crown`. The parent model provides each animated joint transform. Damage text, the enemy health bar and warning colors remain available when reduced motion disables impact sparks and camera recoil.
 
 ## Repeat a battle without opening a window
 
@@ -31,7 +37,7 @@ bazel test --config=fast-ui //examples/emberwatch:playthrough_test
 bazel test --config=fast-ui //examples/emberwatch:render_test
 ```
 
-The last target requires a GPU. It compares AOT and interpreter pixels in the forge, during movement and in the vault. The gameplay test includes a cold restore into a fresh component and rejection of invalid checkpoints.
+The last target requires a GPU. It compares nine AOT and interpreter frames and checks the world position of the blade socket through a stationary attack. The gameplay test includes a cold restore into a fresh component and rejection of invalid checkpoints.
 
 ## Build for Chrome
 
@@ -50,9 +56,18 @@ NODE_PATH="$PWD/.tools/web-tests/node_modules" node tests/web/emberwatch.cjs "$o
 python3 -m http.server 8080 --bind 127.0.0.1 --directory "$out"
 ```
 
-Open the local site in Chrome with WebGPU enabled. The browser test uses keyboard and pointer input, reloads the page at the first camp and plays to victory.
+Open the local site in Chrome with WebGPU enabled. The browser test plays to victory across a page reload. It also verifies independent finger release, touch cancellation and pause across orientation changes at device scale 2.
 
 The Cargo desktop binary uses the same generated component. The manifest points to this checkout. Use `cargo run --locked --manifest-path examples/emberwatch/Cargo.toml --bin emberwatch` with XRACKC and a Cargo target directory set as above.
+
+## Run the native mobile hosts
+
+```sh
+bazel build --config=fast-ui --config=ios-sim //examples/emberwatch:ios_app
+bazel build --config=fast-ui --config=android //examples/emberwatch:android_app
+```
+
+The heads-up display follows the logical viewport size. Camp commands form two rows below 542 logical pixels. A short display uses a single-line warning. Compact views select a 512-pixel shadow map and omit multisampling. The same session survives layout changes.
 
 ## Export a mobile project
 
@@ -61,4 +76,4 @@ bazel run //tools:new_mobile_app -- ../EmberwatchMobile \
   --game "$PWD/examples/emberwatch/game.xrtest" --name Emberwatch --app-id dev.xrack.emberwatch
 ```
 
-The export runs the bundled scenario in an isolated resource tree. Follow the [device build guide](../../docs/mobile.md#export-a-game-to-a-standalone-mobile-project) for signing and deployment. Use a landscape viewport for this sample.
+The export runs the bundled scenario in an isolated resource tree. Follow the [device build guide](../../docs/mobile.md#export-a-game-to-a-standalone-mobile-project) for signing and deployment. This generator uses a generic host with an in-memory checkpoint. To persist it across launches, use the in-tree host above or port [mobile.rs](mobile.rs) and [saves.rs](saves.rs).

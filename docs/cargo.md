@@ -433,7 +433,7 @@ import { Canvas, Canvas2D } from "xrack/ui/canvas.xr";
 import { Bars3D, Scatter3D, Surface3D } from "xrack/ui/charts3d.xr";
 ```
 
-The compiler resolves relative imports inside those modules and tracks every source file. With Cargo's `live-reload` feature, the running component resolves standard modules through the same compiler. If you select an external compiler with `XRACKC`, use its bundled modules or point `XRACK_IMPORT_PATH` at the matching modules. [Editor setup and module lookup](editor.md) · [Charts and Canvas](controls.md#canvas-and-charts)
+The compiler resolves relative imports inside those modules and tracks every source file. With Cargo's `live-reload` feature, the running component resolves standard modules through the same compiler. For AOT builds with an external `XRACKC`, a checkout of `xrack-build` also locates sibling `crates/xrack/ui` modules when neither the configured paths nor the compiler installation supplies them. For a registry build with a bare external compiler, point `XRACK_IMPORT_PATH` at the matching module root. [Editor setup and module lookup](editor.md) · [Charts and Canvas](controls.md#canvas-and-charts)
 
 | Feature | Import path |
 | --- | --- |

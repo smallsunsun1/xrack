@@ -1,4 +1,5 @@
 import { Rules } from "Rules.xr";
+import { TouchActionButton2D, VirtualJoystick2D } from "xrack/ui/game2d.xr";
 
 struct Binding {
     action: string,
@@ -40,6 +41,15 @@ export component Emberwatch inherits Window {
     out property <int> arc: 0;
     out property <int> hurt: 0;
     out property <bool> paused: false;
+    // Visual samples share the fixed-step clock, including through pause.
+    out property <int> hit-frames: 0;
+    out property <int> dealt: 0;
+    out property <int> incoming: 0;
+    out property <int> evaded: 0;
+    private property <int> gait: 0;
+    private property <int> enemy-gait: 0;
+    private property <bool> moving: false;
+    private property <bool> chasing: false;
     private property <int> recovery: 0;
     private property <int> enemy-cooldown: 0;
     private property <int> dash-cooldown: 0;
@@ -74,6 +84,15 @@ export component Emberwatch inherits Window {
     }
     private function clear-timers() {
         root.ticks = 0;
+        root.tap = 0;
+        root.hit-frames = 0;
+        root.dealt = 0;
+        root.incoming = 0;
+        root.evaded = 0;
+        root.moving = false;
+        root.chasing = false;
+        root.gait = 0;
+        root.enemy-gait = 0;
         root.chain = 0;
         root.roll = 0;
         root.ward = 0;
@@ -175,6 +194,7 @@ export component Emberwatch inherits Window {
     }
     public function toggle-pause() {
         if root.phase == 1 {
+            root.tap = 0;
             root.paused = !root.paused;
         }
     }
@@ -184,6 +204,13 @@ export component Emberwatch inherits Window {
             return;
         }
         root.ticks += 1;
+        if root.hit-frames > 0 {
+            root.hit-frames -= 1;
+        }
+        if root.evaded > 0 {
+            root.evaded -= 1;
+        }
+        root.chasing = false;
         if root.arc > 0 {
             root.arc -= 1;
         }
@@ -221,8 +248,14 @@ export component Emberwatch inherits Window {
         }
         let vx = root.roll > 0 ? 3 * root.last-x : Rules.direction(dx);
         let vz = root.roll > 0 ? 3 * root.last-z : Rules.direction(dz);
+        let prev-x = root.hero-x;
+        let prev-z = root.pz;
         root.hero-x = Rules.clamp(root.hero-x + vx, -37, 37);
         root.pz = Rules.clamp(root.pz + vz, -45, 33);
+        root.moving = prev-x != root.hero-x || prev-z != root.pz;
+        if root.moving && root.roll == 0 {
+            root.gait = (root.gait + 1) % 20;
+        }
         if action == 3 && root.focus == 0 && root.roll == 0 {
             root.ward = 45;
             root.focus = 110;
@@ -233,6 +266,8 @@ export component Emberwatch inherits Window {
             root.recovery = 7;
             if root.distance <= 16 {
                 let damage = 5 + (root.equipped ? 4 : 0) + (root.chain == 3 ? 6 : 0) + (root.ward > 0 ? 4 : 0);
+                root.dealt = Rules.clamp(damage, 0, root.foe);
+                root.hit-frames = 6;
                 root.foe = Rules.clamp(root.foe - damage, 0, 200);
                 if root.chain == 3 {
                     root.stun = 5;
@@ -263,11 +298,15 @@ export component Emberwatch inherits Window {
             root.windup -= 1;
             if root.windup == 0 {
                 if root.distance <= 16 && root.roll == 0 {
+                    root.incoming = Rules.clamp(Rules.power(root.wave), 0, root.life);
                     root.life = Rules.clamp(root.life - Rules.power(root.wave), 0, 100);
                     root.hurt = 5;
                     if root.life == 0 {
                         root.phase = 4;
                     }
+                }
+                if root.roll > 0 && root.distance <= 16 {
+                    root.evaded = 10;
                 }
                 root.enemy-cooldown = Rules.cooldown(root.wave);
             }
@@ -275,14 +314,18 @@ export component Emberwatch inherits Window {
             if root.enemy-cooldown == 0 {
                 root.windup = root.boss ? 7 : 11;
             }
-        } else if root.distance < 52 || root.ticks > 45 {
+        } else {
+            root.chasing = true;
+            root.enemy-gait = (root.enemy-gait + 1) % 20;
+            if root.distance >= 52 && root.ticks <= 45 {
+                root.ex += root.ticks % 40 < 20 ? 1 : -1;
+                return;
+            }
             if Rules.abs-int(root.ex - root.hero-x) > Rules.abs-int(root.ez - root.pz) {
                 root.ex += Rules.direction(root.hero-x - root.ex);
             } else {
                 root.ez += Rules.direction(root.pz - root.ez);
             }
-        } else {
-            root.ex += root.ticks % 40 < 20 ? 1 : -1;
         }
     }
 
@@ -290,17 +333,55 @@ export component Emberwatch inherits Window {
     private property <float> zw <- root.pz * 0.1;
     private property <float> boom <- Math.min(6.4, 8.0 - root.zw);
     private property <color> accent <- root.vault ? #ff9070 : #79edd0;
-    private property <bool> slash <- root.arc > 11;
+    private property <bool> narrow <- root.content-width < 542px;
+    private property <bool> short-view <- root.content-height < 445px;
+    private property <bool> compact <- root.content-width < 810px || root.short-view;
+    private property <length> bar-height <- root.compact ? 60px : 76px;
+    private property <length> status-width <- Math.min(494px, root.content-width - 20px);
+    private property <length> camp-width <- Math.min(500px, root.content-width - 20px);
+    private property <length> half-row <- (root.camp-width - 32px) / 2;
+    private property <length> pack-width <- Math.min(350px, root.content-width - 20px);
+    private property <length> pad-size <- root.compact ? 106px : 122px;
+    private property <length> inset <- root.compact ? 12px : 24px;
+    private property <length> strike-size <- root.compact ? 68px : 84px;
+    private property <length> skill-size <- root.compact ? 54px : 66px;
+    private property <int> tap: 0;
+    private property <bool> reduced <- System.reduce-motion();
+    private property <bool> slash <- root.arc > 9;
+    private property <bool> close-hit <- root.hit-frames > 0 && root.phase == 1;
+    private property <bool> casting <- root.ward > 38;
+    private property <float> recoil <- root.reduced || !root.active ? 0.0 :
+    (root.ticks % 2 == 0 ? 1.0 : -1.0) * (root.hurt > 0 ? root.hurt * 0.023 : root.hit-frames * 0.006);
+    private property <float> facing <- root.distance == 0 ? 0.0 :
+    Math.to-degrees(Math.atan2(root.hero-x - root.ex, root.pz - root.ez));
+    out property <string> hero-clip <- root.phase != 1 ? "Watch" : root.roll > 0 ? "Tumble" :
+    root.hurt > 0 ? "Flinch" : root.slash ? (root.chain == 3 ? "Finish" : root.chain == 2 ? "Return" : "Cut") :
+    root.casting ? "Channel" : root.moving ? "Stride" : "Watch";
+    out property <float> hero-time <- (root.phase != 1 ? 0.0 : root.roll > 0 ? 5.0 - root.roll :
+        root.hurt > 0 ? 5.0 - root.hurt : root.slash ? (16 - root.arc) * 0.82 + 1.95 :
+        root.casting ? 45.0 - root.ward : root.moving ? root.gait * 1.0 : (root.ticks % 48) * 1.0
+    ) / 30.0;
+    private property <int> enemy-swing <- Rules.cooldown(root.wave) - root.enemy-cooldown;
+    out property <string> enemy-clip <- root.close-hit ? "Flinch" : root.windup > 0 ? "Threat" :
+    root.enemy-swing < 5 ? "Finish" : root.chasing ? "Stride" : "Watch";
+    private property <float> enemy-time <- (root.close-hit ? (6 - root.hit-frames) * 0.96 :
+        root.windup > 0 ? ((root.boss ? 7 : 11) - root.windup) * (root.boss ? 1.5 : 1.0) :
+        root.enemy-swing < 5 ? root.enemy-swing + 2.0 : root.chasing ? root.enemy-gait * 1.0 : (root.ticks % 48) * 1.0
+    ) / 30.0;
     private property <bool> trading <- root.phase == 2;
     clock := GameClock {
         running <- root.realtime && root.active;
         steps-per-second: 30;
         step(dt, time, tick) => {
-            let dx = (keys.action-pressed("east") || right.pressed ? 1 : 0) - (keys.action-pressed("west") || left.pressed ? 1 : 0);
-            let dz = (keys.action-pressed("south") || down.pressed ? 1 : 0) - (keys.action-pressed("north") || up.pressed ? 1 : 0);
-            root.advance(dx, dz, keys.action-pressed("evade") || dodge.pressed ? 2 :
-                keys.action-pressed("cast") || flare.pressed ? 3 : keys.action-pressed("cut") || attack.pressed ? 1 : 0
-            );
+            let dx = (keys.action-pressed("east") || stick.horizontal > 0.22 ? 1 : 0) -
+            (keys.action-pressed("west") || stick.horizontal < -0.22 ? 1 : 0);
+            let dz = (keys.action-pressed("south") || stick.vertical > 0.22 ? 1 : 0) -
+            (keys.action-pressed("north") || stick.vertical < -0.22 ? 1 : 0);
+            // Keep short taps between ticks. A held button may repeat on cooldown.
+            let action = root.tap != 0 ? root.tap : keys.action-pressed("evade") || dodge.held ? 2 :
+            keys.action-pressed("cast") || flare.held ? 3 : keys.action-pressed("cut") || attack.held ? 1 : 0;
+            root.tap = 0;
+            root.advance(dx, dz, action);
         }
     }
     world := SceneView3D {
@@ -311,12 +392,12 @@ export component Emberwatch inherits Window {
         ambient-intensity: 0.98;
         ambient-color: #dae6f7;
         shadows: true;
-        shadow-map-size: 1024;
-        multisampling: true;
+        shadow-map-size <- root.compact ? 512 : 1024;
+        multisampling <- !root.compact;
         eye := Camera3D {
-            position <- Point3D.new(root.xw, 4.7, root.zw + root.boom);
+            position <- Point3D.new(root.xw + root.recoil, 4.7, root.zw + root.boom);
             look-at-point <- Point3D.new(root.xw * 0.72, 0.5, root.zw - 1.65);
-            field-of-view: 52;
+            field-of-view <- root.narrow ? 68 : root.short-view ? 57 : 52;
         }
         Light3D {
             kind: "directional";
@@ -443,117 +524,109 @@ export component Emberwatch inherits Window {
             position: Point3D.new(0, 3, 8.4);
             color: #162332;
         }
-        hero := Node3D {
-            position <- Point3D.new(root.xw, root.roll > 0 ? 0.23 : 0, root.zw);
-            Model3D {
-                mesh: "primitive:sphere";
-                position: Point3D.new(0, 0.025, 0);
-                scale: Vector3D.new(0.44, 0.023, 0.31);
-                color: #162234;
+        hero := Model3D {
+            mesh: @mesh-url ("ranger.glb");
+            animation <- root.hero-clip;
+            animation-time <- root.hero-time;
+            position <- Point3D.new(root.xw, 0, root.zw);
+            orientation <- Quaternion3D.from-euler(Vector3D.new(0, root.phase == 1 ? root.facing : 0, 0));
+            blade := Node3D {
+                parent-node: "BladeGrip";
+                Model3D {
+                    mesh: "primitive:box";
+                    position: Point3D.new(0, 0, -0.06);
+                    scale: Vector3D.new(0.34, 0.07, 0.08);
+                    color: #ea9940;
+                }
+                Model3D {
+                    mesh: "primitive:box";
+                    position <- Point3D.new(0, 0, root.equipped ? -0.69 : -0.50);
+                    scale <- Vector3D.new(0.115, 0.065, root.equipped ? 1.22 : 0.85);
+                    color <- root.equipped ? #ffdb85 : #c7e5fb;
+                }
+                Model3D {
+                    visible <- root.slash;
+                    mesh: "primitive:box";
+                    position: Point3D.new(0, 0.035, -0.62);
+                    scale: Vector3D.new(0.05, 0.018, 1.10);
+                    color <- root.ward > 0 ? #ffd784 : #bbffff;
+                    material: Lantern { unlit: true };
+                }
             }
-            for foot in 2: Model3D {
-                mesh: "primitive:box";
-                position <- Point3D.new(foot * 0.3 - 0.15, 0.21, 0);
-                scale: Vector3D.new(0.22, 0.43, 0.32);
-                color: #162234;
-            }
-            Model3D {
-                mesh: "primitive:box";
-                position: Point3D.new(0, 0.69, 0);
-                scale: Vector3D.new(0.68, 0.73, 0.48);
-                color <- root.hurt > 0 ? #ff5262 : root.ward > 0 ? #ffc257 : #31b7a6;
-            }
-            Model3D {
-                mesh: "primitive:box";
-                position: Point3D.new(0, 1.23, 0);
-                scale: Vector3D.new(0.51, 0.48, 0.52);
-                color: #dcbd83;
-            }
-            Model3D {
-                mesh: "primitive:box";
-                position: Point3D.new(0, 1.42, 0);
-                scale: Vector3D.new(0.63, 0.24, 0.64);
-                color: #194760;
-            }
-            for side in 2: Model3D {
-                mesh: "primitive:box";
-                scale: Vector3D.new(0.23, 0.29, 0.44);
-                position <- Point3D.new(side * 0.72 - 0.36, 0.90, 0);
-                color: #d9ac64;
-            }
-            Model3D {
-                mesh: "primitive:box";
-                scale: Vector3D.new(0.66, 0.085, 0.6);
-                position: Point3D.new(0, 1.085, 0);
-                color: #ff7352;
-            }
-            Model3D {
-                mesh: "primitive:box";
-                position: Point3D.new(0, 0.72, 0.27);
-                scale: Vector3D.new(0.47, 0.85, 0.08);
-                color: #1c5b76;
-            }
-            Model3D {
-                mesh: "primitive:box";
-                position: Point3D.new(0, 0.79, 0.32);
-                scale: Vector3D.new(0.13, 0.26, 0.03);
-                color: #f7c770;
-            }
-            Model3D {
-                mesh: "primitive:box";
-                position <- Point3D.new(root.slash ? 0.07 : 0.5, 0.84, root.slash ? -0.54 : 0);
-                scale <- root.slash ? Vector3D.new(2.1, 0.11, 0.2) : Vector3D.new(0.12, root.equipped ? 1.5 : 0.94, 0.14);
-                color <- root.equipped ? #ffdb85 : #d7edf3;
-            }
-            Light3D {
-                kind: "point";
-                range: 3;
-                intensity <- root.ward > 0 ? 2.2 : 0.3;
-                position: Point3D.new(0, 1, 0.55);
-                color: #ffb442;
+            ward-focus := Node3D {
+                parent-node: "WardFocus";
+                visible <- root.ward > 0;
+                Model3D {
+                    mesh: "primitive:sphere";
+                    scale: Vector3D.new(0.15, 0.15, 0.15);
+                    material: Lantern { unlit: true };
+                    color: #ffe8a2;
+                }
+                Light3D {
+                    kind: "point";
+                    range: 3;
+                    intensity: 1.7;
+                    color: #ff952d;
+                }
             }
         }
-        sentinel := Node3D {
+        sentinel := Model3D {
             visible <- root.foe > 0;
+            mesh: @mesh-url ("warden.glb");
+            animation <- root.enemy-clip;
+            animation-time <- root.enemy-time;
+            orientation <- Quaternion3D.from-euler(Vector3D.new(0, root.facing + 180, 0));
             position <- Point3D.new(root.ex * 0.1, 0, root.ez * 0.1);
-            scale <- root.boss ? Vector3D.new(1.48, 1.48, 1.48) : Vector3D.new(1, 1, 1);
-            for side in 2: Model3D {
-                mesh: "primitive:box";
-                scale: Vector3D.new(0.28, 0.4, 0.64);
-                position <- Point3D.new(side * 0.9 - 0.45, root.windup > 0 ? 1.19 : 0.87, 0.08);
-                color: #41223a;
+            scale <- root.boss ? Vector3D.new(1.34, 1.34, 1.34) : Vector3D.new(1, 1, 1);
+            Node3D {
+                parent-node: "BladeGrip";
+                Model3D {
+                    mesh: "primitive:box";
+                    scale: Vector3D.new(0.09, 0.09, 0.92);
+                    position: Point3D.new(0, 0, -0.34);
+                    color: #8d624a;
+                }
+                Model3D {
+                    mesh: "primitive:box";
+                    scale: Vector3D.new(0.46, 0.31, 0.3);
+                    position: Point3D.new(0, 0, -0.72);
+                    color <- root.windup > 0 ? #ffbd4e : #a49cc5;
+                }
             }
             Model3D {
+                visible <- root.boss;
+                parent-node: "Crown";
                 mesh: "primitive:box";
-                scale: Vector3D.new(0.83, 1.02, 0.64);
-                position: Point3D.new(0, 0.55, 0);
-                color <- root.windup > 0 ? #ffbc5c : root.stun > 0 ? #a6ffff : #a6364e;
+                position: Point3D.new(0, 0.15, -0.02);
+                scale: Vector3D.new(0.17, 0.28, 0.18);
+                material: Lantern { unlit: true };
+                color: #ff743a;
             }
-            Model3D {
+        }
+        danger := Node3D {
+            visible <- root.phase == 1 && root.windup > 0;
+            position <- Point3D.new(root.ex * 0.1, 0.04, root.ez * 0.1);
+            // The attack uses Manhattan distance. Its actual footprint is a diamond.
+            for index in 4: Model3D {
                 mesh: "primitive:box";
-                scale: Vector3D.new(0.72, 0.68, 0.66);
-                position: Point3D.new(0, 1.3, 0);
-                color: #2a223b;
-            }
-            Model3D {
-                mesh: "primitive:box";
-                scale: Vector3D.new(0.5, 0.11, 0.05);
-                position: Point3D.new(0, 1.33, 0.34);
-                color: #ffac53;
+                position <- Point3D.new(index % 2 == 0 ? -0.8 : 0.8, 0, index < 2 ? -0.8 : 0.8);
+                orientation <- Quaternion3D.from-euler(Vector3D.new(0, index == 0 || index == 3 ? 45 : -45, 0));
+                scale: Vector3D.new(2.26, 0.038, 0.09);
+                color <- root.windup <= 3 ? #ff4828 : #ffce5e;
                 material: Lantern { unlit: true };
             }
-            for horn in 2: Model3D {
+        }
+        sparks := Node3D {
+            visible <- root.close-hit && !root.reduced;
+            position <- Point3D.new(root.ex * 0.1, 0.95, root.ez * 0.1);
+            for i in 7: Model3D {
                 mesh: "primitive:box";
-                position <- Point3D.new(horn * 0.64 - 0.32, 1.69, 0);
-                scale: Vector3D.new(0.13, 0.49, 0.17);
-                color: #ffba68;
-            }
-            Model3D {
-                visible <- root.windup > 0;
-                mesh: "primitive:sphere";
-                scale: Vector3D.new(2.6, 0.04, 2.6);
-                position: Point3D.new(0, 0.05, 0);
-                color: #fa6f54;
+                position <- Point3D.new(Math.cos(i * 0.898) * (8 - root.hit-frames) * 0.12,
+                    (6 - root.hit-frames) * 0.065, Math.sin(i * 0.898) * (8 - root.hit-frames) * 0.12
+                );
+                scale: Vector3D.new(0.06, 0.16, 0.06);
+                material: Lantern { unlit: true };
+                color <- root.chain == 3 ? #ffd162 : #a2fff4;
             }
         }
         keeper := Node3D {
@@ -617,9 +690,10 @@ export component Emberwatch inherits Window {
         ];
         Rectangle {
             width: 100%;
-            height: 76px;
-            background: #0b1727ee;
+            height <- root.bar-height;
+            background <- root.hurt > 0 && root.active ? #592836f5 : #0b1727ee;
             Text {
+                visible <- !root.compact;
                 x: 20px;
                 y: 12px;
                 text: "EMBERWATCH";
@@ -630,51 +704,55 @@ export component Emberwatch inherits Window {
             Text {
                 x: 20px;
                 y: 40px;
+                visible <- !root.compact;
                 text <- root.vault ? "II  /  Ash Vault" : "I  /  North Causeway";
                 font-size: 13px;
                 color: #c7d6e1;
             }
-            Rectangle {
-                x: 220px;
-                y: 20px;
-                width: 174px;
+            life-bar := Rectangle {
+                x <- root.compact ? 12px : 220px;
+                y <- root.compact ? 12px : 20px;
+                width <- root.compact ? Math.min(200px, root.content-width - 181px) : 174px;
                 height: 7px;
                 border-radius: 3px;
                 background: #344053;
                 Rectangle {
                     height: 7px;
-                    width <- 174px * root.life / 100;
-                    background: #6edfbe;
+                    width <- (root.compact ? Math.min(200px, root.content-width - 181px) : 174px) * root.life / 100;
+                    background <- root.life < 30 ? #ff755f : #6edfbe;
                     border-radius: 3px;
                 }
             }
             Text {
-                x: 220px;
-                y: 38px;
+                x <- root.compact ? 12px : 220px;
+                y <- root.compact ? 27px : 38px;
                 color: #ecf6ff;
-                font-size: 13px;
-                text <- Strings.format("HP {}   Gold {}   Seals {}/2", root.life, root.coins, root.shards);
+                font-size <- root.compact ? 12px : 13px;
+                text <- root.compact ? Strings.format("{} HP  {}g  {}/2", root.life, root.coins, root.shards) :
+                Strings.format("HP {}   Gold {}   Seals {}/2", root.life, root.coins, root.shards);
             }
             Text {
-                x: 466px;
-                y: 15px;
+                visible <- !root.narrow;
+                x <- root.compact ? 238px : 466px;
+                y <- root.compact ? 8px : 15px;
                 font-size: 14px;
                 color: #ffdd9c;
-                text <- root.equipped ? "Sunsteel   /   +4" : "Travel blade";
+                text <- root.equipped ? "Sunsteel +4" : "Travel blade";
             }
             Text {
-                x: 466px;
-                y: 38px;
+                visible <- !root.narrow;
+                x <- root.compact ? 238px : 466px;
+                y <- root.compact ? 32px : 38px;
                 font-size: 13px;
                 color: #afc9d7;
-                text <- root.ward > 0 ? "Flare active" : root.chain > 0 ? Strings.format("Chain  x{}", root.chain) : "Keeper oath";
+                text <- root.ward > 0 ? "Flare active" : root.arc > 0 ? Strings.format("Chain  x{}", root.chain) : "Keeper oath";
             }
             load-button := Button {
                 anchor-right: parent.right;
-                anchor-right-margin: 124px;
-                y: 18px;
-                width: 84px;
-                height: 38px;
+                anchor-right-margin <- root.compact ? 94px : 124px;
+                y <- root.compact ? 8px : 16px;
+                width <- root.compact ? 64px : 84px;
+                height: 44px;
                 text: "Load";
                 enabled <- Model.count(root.checkpoint) > 0;
                 clicked => {
@@ -683,10 +761,10 @@ export component Emberwatch inherits Window {
             }
             pause-button := Button {
                 anchor-right: parent.right;
-                anchor-right-margin: 18px;
-                y: 18px;
-                width: 94px;
-                height: 38px;
+                anchor-right-margin <- root.compact ? 10px : 18px;
+                y <- root.compact ? 8px : 16px;
+                width <- root.compact ? 78px : 94px;
+                height: 44px;
                 text <- root.paused ? "Resume" : "Bag";
                 enabled <- root.phase == 1;
                 clicked => {
@@ -694,54 +772,88 @@ export component Emberwatch inherits Window {
                 }
             }
         }
-        Rectangle {
+        encounter := Rectangle {
             anchor-horizontal-center: parent.horizontal-center;
-            y: 90px;
-            width: 494px;
-            height: 55px;
+            visible <- !root.paused;
+            y <- root.bar-height + (root.short-view ? 3px : 11px);
+            width <- root.status-width;
+            height <- root.short-view ? 36px : 56px;
             border-radius: 10px;
-            background: #0b1627de;
+            background <- root.windup > 0 && root.active ? #742a1bee : #0b1627e6;
             Text {
-                x: 9px;
-                y: 6px;
-                width: 476px;
-                height: 25px;
+                x: 6px;
+                y <- root.short-view ? 7px : 5px;
+                width <- root.status-width - 12px;
+                height: 23px;
                 horizontal-alignment: center;
+                vertical-alignment: center;
+                font-size <- root.narrow ? 13px : 14px;
                 color: #ffebc3;
-                font-size: 14px;
-                text <- root.objective;
+                text <- root.narrow && root.phase == 0 ? "Keeper  /  Recover both seals" :
+                root.windup > 0 && root.active ? "Dodge the amber strike" :
+                root.phase == 1 ? Strings.format("{}   /   {} HP", root.boss ? "ASH WARDEN" : "SENTINEL", root.foe) :
+                root.narrow && root.phase == 2 ? (root.shards == 2 ? "Vault open" : "First seal won") :
+                root.narrow && root.phase == 3 ? "The valley is safe" :
+                root.narrow && root.phase == 4 ? "Fallen  /  Load or restart" : root.objective;
+            }
+            Rectangle {
+                visible <- root.phase == 1 && !root.short-view;
+                x: 22px;
+                y: 33px;
+                height: 6px;
+                width <- root.status-width - 44px;
+                background: #273b50;
+                border-radius: 3px;
+                Rectangle {
+                    height: 6px;
+                    width <- (root.status-width - 44px) * root.foe / Rules.health(root.wave);
+                    border-radius: 3px;
+                    background <- root.windup > 0 ? #ffca64 : #ef7964;
+                }
             }
             Text {
-                x: 9px;
-                y: 30px;
-                width: 476px;
-                height: 19px;
+                visible <- root.phase != 1 && !root.short-view;
+                x: 6px;
+                y: 29px;
+                width <- root.status-width - 12px;
+                height: 20px;
                 horizontal-alignment: center;
-                color: #d0dfeb;
                 font-size: 12px;
-                text <- root.phase == 1 ? Strings.format("{}    ·    {} HP", root.boss ? "ASH WARDEN" : "SENTINEL", root.foe) :
-                root.phase == 3 ? "Warden defeated   /   Two seals restored" :
-                root.phase == 4 ? "Time a dodge when the enemy turns gold" :
+                color: #d0dfeb;
+                text <- root.phase == 3 ? "Warden defeated" : root.phase == 4 ? "Dodge as the hammer falls" :
                 root.notice == 1 ? "Checkpoint saved" : root.notice < 0 ? "Save unavailable" :
-                root.trading ? Strings.format("Pack   /   {} tonic(s)   /   {} gold", root.tonics, root.coins) :
-                "Defeat the sentinels and challenge the Warden";
+                root.trading ? Strings.format("Pack  /  {} tonic(s)  /  {} gold", root.tonics, root.coins) :
+                root.narrow ? "Open the gate and defeat the Warden" : "Defeat the sentinels and challenge the Warden";
             }
+        }
+        feedback := Text {
+            visible <- root.active && (root.evaded > 0 || root.hurt > 0 || root.close-hit);
+            anchor-horizontal-center: parent.horizontal-center;
+            width: 194px;
+            height: 34px;
+            y <- root.content-height * 0.38 + (root.reduced ? 0px : root.hit-frames * 2px);
+            horizontal-alignment: center;
+            font-size: 19px;
+            font-weight: 700;
+            color <- root.hurt > 0 ? #ff9786 : root.evaded > 0 ? #81ffe3 : #ffe1a0;
+            text <- root.hurt > 0 ? Strings.format("-{} HP", root.incoming) : root.evaded > 0 ? "DODGED" :
+            Strings.format("-{}   x{}", root.dealt, root.chain);
         }
         Rectangle {
             visible <- root.phase != 1;
             anchor-horizontal-center: parent.horizontal-center;
             anchor-bottom: parent.bottom;
-            anchor-bottom-margin: 22px;
-            width: 500px;
-            height: 82px;
+            anchor-bottom-margin <- root.compact ? 12px : 22px;
+            width <- root.camp-width;
+            height <- root.narrow && root.trading ? 116px : 82px;
             border-radius: 14px;
             background: #0c1c2df2;
             primary := Button {
                 visible <- root.phase != 1;
-                x <- root.trading ? 16px : 149px;
-                y: 19px;
+                x <- root.trading ? (root.narrow ? 12px : 16px) : (root.camp-width - 202px) / 2;
+                y <- root.narrow && root.trading ? 10px : 19px;
                 height: 44px;
-                width <- root.trading ? 126px : 202px;
+                width <- root.trading ? (root.narrow ? root.half-row : 126px) : 202px;
                 text <- root.phase == 0 ? "Take the oath" : root.trading ? (root.shards == 2 ? "Enter vault" : "Next patrol") : "Play again";
                 clicked => {
                     root.enter();
@@ -749,9 +861,9 @@ export component Emberwatch inherits Window {
             }
             forge-button := Button {
                 visible <- root.trading;
-                x: 150px;
-                y: 19px;
-                width: 148px;
+                x <- root.narrow ? 20px + root.half-row : 150px;
+                y <- root.narrow ? 10px : 19px;
+                width <- root.narrow ? root.half-row : 148px;
                 height: 44px;
                 text <- root.sword ? (root.equipped ? "Unequip" : "Equip") : "Forge / 8g";
                 enabled <- root.sword || root.coins >= 8;
@@ -761,9 +873,9 @@ export component Emberwatch inherits Window {
             }
             heal-button := Button {
                 visible <- root.trading;
-                x: 306px;
-                y: 19px;
-                width: 90px;
+                x <- root.narrow ? 12px : 306px;
+                y <- root.narrow ? 62px : 19px;
+                width <- root.narrow ? root.half-row : 90px;
                 height: 44px;
                 text: "Heal 4g";
                 enabled <- root.coins >= 4 && root.life < 100;
@@ -773,9 +885,9 @@ export component Emberwatch inherits Window {
             }
             save-button := Button {
                 visible <- root.trading;
-                x: 404px;
-                y: 19px;
-                width: 80px;
+                x <- root.narrow ? 20px + root.half-row : 404px;
+                y <- root.narrow ? 62px : 19px;
+                width <- root.narrow ? root.half-row : 80px;
                 height: 44px;
                 text: "Save";
                 clicked => {
@@ -786,7 +898,7 @@ export component Emberwatch inherits Window {
         Rectangle {
             visible <- root.paused;
             anchor-center-in: parent;
-            width: 350px;
+            width <- root.pack-width;
             height: 166px;
             border-radius: 15px;
             background: #091827f5;
@@ -807,91 +919,106 @@ export component Emberwatch inherits Window {
             drink := Button {
                 x: 20px;
                 y: 96px;
-                width: 144px;
+                width <- (root.pack-width - 50px) / 2;
                 height: 46px;
-                text: "Drink +25 HP";
+                text <- root.narrow ? "Drink +25" : "Drink +25 HP";
                 enabled <- root.tonics > 0 && root.life < 100;
                 clicked => {
                     root.drink();
                 }
             }
             switch-weapon := Button {
-                x: 178px;
+                x <- root.pack-width / 2 + 5px;
                 y: 96px;
-                width: 152px;
+                width <- (root.pack-width - 50px) / 2;
                 height: 46px;
-                text <- root.equipped ? "Unequip" : "Equip blade";
+                text <- root.equipped ? "Unequip" : "Equip";
                 enabled <- root.sword;
                 clicked => {
                     root.forge();
                 }
             }
         }
-        up := Button {
+        stick := VirtualJoystick2D {
             visible <- root.active;
-            x: 79px;
+            enabled <- root.active;
+            x <- root.inset;
             anchor-bottom: parent.bottom;
-            anchor-bottom-margin: 82px;
-            width: 52px;
-            height: 48px;
-            text: "W";
+            anchor-bottom-margin <- root.inset;
+            diameter <- root.pad-size;
+            width <- root.pad-size;
+            height <- root.pad-size;
+            base-color: #0a1928cc;
+            rim-color: #627d90;
+            knob-color: #80dcc9;
         }
-        left := Button {
+        attack := TouchActionButton2D {
             visible <- root.active;
-            x: 21px;
-            anchor-bottom: parent.bottom;
-            anchor-bottom-margin: 28px;
-            width: 52px;
-            height: 48px;
-            text: "A";
-        }
-        down := Button {
-            visible <- root.active;
-            x: 79px;
-            anchor-bottom: parent.bottom;
-            anchor-bottom-margin: 28px;
-            width: 52px;
-            height: 48px;
-            text: "S";
-        }
-        right := Button {
-            visible <- root.active;
-            x: 137px;
-            anchor-bottom: parent.bottom;
-            anchor-bottom-margin: 28px;
-            width: 52px;
-            height: 48px;
-            text: "D";
-        }
-        attack := Button {
-            visible <- root.active;
+            enabled <- root.active;
             anchor-right: parent.right;
-            anchor-right-margin: 228px;
+            anchor-right-margin <- root.inset;
             anchor-bottom: parent.bottom;
-            anchor-bottom-margin: 28px;
-            width: 96px;
-            height: 52px;
-            text: "J Strike";
+            anchor-bottom-margin <- root.inset;
+            width <- root.strike-size;
+            height <- root.strike-size;
+            diameter <- root.strike-size;
+            label <- root.compact ? "Hit" : "J  Hit";
+            button-color: #a15c2a;
+            rim-color: #fac171;
+            pressed-color: #d9863b;
+            pressed => {
+                root.tap = 1;
+            }
+            released(cancelled) => {
+                if cancelled && root.tap == 1 {
+                    root.tap = 0;
+                }
+            }
         }
-        dodge := Button {
+        dodge := TouchActionButton2D {
             visible <- root.active;
+            enabled <- root.active;
             anchor-right: parent.right;
-            anchor-right-margin: 126px;
+            anchor-right-margin <- root.inset + root.strike-size + 10px;
             anchor-bottom: parent.bottom;
-            anchor-bottom-margin: 28px;
-            width: 96px;
-            height: 52px;
-            text: "K Dodge";
+            anchor-bottom-margin <- root.inset;
+            width <- root.skill-size;
+            height <- root.skill-size;
+            diameter <- root.skill-size;
+            label <- root.dash-cooldown > 0 ? Strings.format("{}", root.dash-cooldown) : root.compact ? "Roll" : "K Roll";
+            button-color <- root.dash-cooldown > 0 ? #203342 : #165863;
+            rim-color: #73d3ca;
+            pressed-color: #318f88;
+            pressed => {
+                root.tap = 2;
+            }
+            released(cancelled) => {
+                if cancelled && root.tap == 2 {
+                    root.tap = 0;
+                }
+            }
         }
-        flare := Button {
+        flare := TouchActionButton2D {
             visible <- root.active;
+            enabled <- root.active;
             anchor-right: parent.right;
-            anchor-right-margin: 24px;
+            anchor-right-margin <- root.inset + root.strike-size + 1px;
             anchor-bottom: parent.bottom;
-            anchor-bottom-margin: 28px;
-            width: 96px;
-            height: 52px;
-            text <- root.focus > 0 ? Strings.format("Flare {}", root.focus) : "L Flare";
+            anchor-bottom-margin <- root.inset + root.skill-size + 9px;
+            width <- root.skill-size;
+            height <- root.skill-size;
+            diameter <- root.skill-size;
+            label <- root.focus > 0 ? Strings.format("{}", root.focus) : root.compact ? "Fire" : "L Fire";
+            button-color <- root.focus > 0 ? #2b2546 : #504580;
+            rim-color: #b2a7ed;
+            pressed => {
+                root.tap = 3;
+            }
+            released(cancelled) => {
+                if cancelled && root.tap == 3 {
+                    root.tap = 0;
+                }
+            }
         }
     }
 }

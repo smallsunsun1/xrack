@@ -240,10 +240,47 @@ pub fn compile_group(input: impl AsRef<Path>, group: &str, roots: &[&str]) -> io
     compile_into(input.as_ref(), &format!("xrack_group_{group}.rs"), roots)
 }
 
+/// A compiler built by Bazel has no installed share directory. Only a
+/// workspace copy of xrack-build can contribute this source fallback.
+fn checkout_imports(
+    manifest: &Path,
+    compiler: &Path,
+    configured: &std::ffi::OsStr,
+) -> io::Result<Option<std::ffi::OsString>> {
+    let Some(root) = manifest.parent() else {
+        return Ok(None);
+    };
+    if !root.is_absolute()
+        || !root.ends_with("crates")
+        || !root.join("xrack/ui").is_dir()
+        || compiler
+            .parent()
+            .and_then(Path::parent)
+            .is_some_and(|prefix| prefix.join("share/xrack/ui").is_dir())
+    {
+        return Ok(None);
+    }
+    let mut paths: Vec<_> = env::split_paths(configured)
+        .filter(|p| !p.as_os_str().is_empty())
+        .collect();
+    if paths.iter().any(|dir| dir.join("xrack/ui").is_dir()) {
+        return Ok(None);
+    }
+    paths.push(root.to_owned());
+    Ok(Some(env::join_paths(paths).map_err(io::Error::other)?))
+}
+
 /// Expose only files exported by direct dependencies to this compiler process.
 /// Other files in a provider's OUT_DIR are private to that build script.
 fn ui_compiler(compiler: PathBuf) -> io::Result<Command> {
-    let mut command = Command::new(compiler);
+    let mut command = Command::new(&compiler);
+    if let Some(imports) = checkout_imports(
+        Path::new(env!("CARGO_MANIFEST_DIR")),
+        &compiler,
+        &env::var_os("XRACK_IMPORT_PATH").unwrap_or_default(),
+    )? {
+        command.env("XRACK_IMPORT_PATH", imports);
+    }
     let mut entries = std::collections::BTreeMap::new();
     for (name, path) in env::vars_os() {
         let Some(name) = name.to_str() else {
@@ -384,4 +421,35 @@ pub fn widgets(names: &[&str]) -> io::Result<()> {
         )));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn compiler_search_keeps_user_and_installed_modules_ahead_of_checkout() -> io::Result<()> {
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let Some(crates) = manifest
+            .parent()
+            .filter(|p| p.ends_with("crates") && p.join("xrack/ui").is_dir())
+        else {
+            return Ok(());
+        };
+        let custom = manifest.join("local-items");
+        let compiler = manifest.join("bin/xrackc");
+        let path = checkout_imports(manifest, &compiler, custom.as_os_str())?.unwrap();
+        assert_eq!(
+            env::split_paths(&path).collect::<Vec<_>>(),
+            [custom, crates.to_owned()]
+        );
+        assert_eq!(
+            checkout_imports(manifest, &compiler, crates.as_os_str())?,
+            None
+        );
+        assert_eq!(
+            checkout_imports(Path::new("registry/xrack-build"), &compiler, "".as_ref())?,
+            None
+        );
+        Ok(())
+    }
 }

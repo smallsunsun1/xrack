@@ -12,6 +12,18 @@ pub struct Expedition {
 }
 #[wasm_bindgen]
 impl Expedition {
+    pub fn hero_x(&self) -> Option<i64> {
+        self.view.upgrade().map(|ui| ui.get_hero_x())
+    }
+    pub fn ticks(&self) -> Option<i64> {
+        self.view.upgrade().map(|ui| ui.get_ticks())
+    }
+    pub fn attacking(&self) -> bool {
+        self.view.upgrade().is_some_and(|ui| ui.get_arc() > 0)
+    }
+    pub fn paused(&self) -> bool {
+        self.view.upgrade().is_some_and(|ui| ui.get_paused())
+    }
     pub fn phase(&self) -> Option<i64> {
         self.view.upgrade().map(|ui| ui.get_phase())
     }

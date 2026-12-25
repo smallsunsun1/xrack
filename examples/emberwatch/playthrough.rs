@@ -3,12 +3,19 @@ use xrack_interpreter::{Instance, Program};
 use xrack_runtime::Value;
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 fn game() -> Result<(Emberwatch, Instance)> {
-    let preview = xrack_compiler::prepare_preview(
+    let preview = xrack_compiler::prepare_preview_with_ui_modules(
         include_str!("game.xr"),
         "examples/emberwatch/game.xr",
         Default::default(),
+        Some(std::path::Path::new("crates/xrack/ui")),
     )?;
-    let live = Program::from_module(&preview.module)?.create("Emberwatch")?;
+    let live = Program::from_module_with_file_resources(
+        &preview.module,
+        "examples/emberwatch/game.xr",
+        None,
+    )?
+    .0
+    .create("Emberwatch")?;
     let mut a = Emberwatch::new();
     a.set_realtime(false);
     live.set("realtime", Value::Bool(false))?;
@@ -32,6 +39,10 @@ fn check(a: &Emberwatch, b: &Instance) -> Result {
         ("ward", a.get_ward()),
         ("roll", a.get_roll()),
         ("windup", a.get_windup()),
+        ("hit-frames", a.get_hit_frames()),
+        ("dealt", a.get_dealt()),
+        ("incoming", a.get_incoming()),
+        ("evaded", a.get_evaded()),
     ] {
         assert_eq!(
             b.get(name)?,
@@ -41,6 +52,9 @@ fn check(a: &Emberwatch, b: &Instance) -> Result {
             a.get_wave()
         );
     }
+    assert_eq!(b.get("hero-clip")?, Value::String(a.get_hero_clip()));
+    assert_eq!(b.get("enemy-clip")?, Value::String(a.get_enemy_clip()));
+    assert_eq!(b.get("hero-time")?, Value::Float(a.get_hero_time()));
     assert_eq!(b.get("equipped")?, Value::Bool(a.get_equipped()));
     assert_eq!(b.take_error(), None);
     Ok(())
@@ -180,5 +194,166 @@ fn pack_preserves_potions_and_equipment_across_cold_start() -> Result {
         (a.get_life(), a.get_tonics(), a.get_equipped()),
         (90, 0, false)
     );
+    Ok(())
+}
+
+#[test]
+fn animation_tracks_combat_and_freezes_with_the_bag() -> Result {
+    let (mut a, b) = game()?;
+    a.invoke_enter();
+    b.invoke("enter", &[])?;
+    assert_eq!(a.get_hero_clip(), "Watch");
+    step(&mut a, &b, 0, -1, 0)?;
+    assert_eq!(a.get_hero_clip(), "Stride");
+    step(&mut a, &b, 0, 0, 1)?;
+    assert_eq!(a.get_hit_frames(), 0, "misses cannot trigger hit feedback");
+    assert_eq!(a.get_hero_clip(), "Cut");
+    for _ in 0..64 {
+        if a.get_windup() > 0 {
+            break;
+        }
+        step(&mut a, &b, 0, 0, 0)?;
+    }
+    assert_eq!(a.get_enemy_clip(), "Threat");
+    step(&mut a, &b, 0, 0, 3)?;
+    assert_eq!(a.get_hero_clip(), "Channel");
+    step(&mut a, &b, 0, 0, 1)?;
+    assert_eq!(a.get_enemy_clip(), "Flinch");
+    assert_eq!(a.get_dealt(), 9);
+    let frozen = (a.get_ticks(), a.get_hit_frames(), a.get_hero_time());
+    a.invoke_toggle_pause();
+    b.invoke("toggle-pause", &[])?;
+    step(&mut a, &b, 1, 0, 2)?;
+    assert_eq!(
+        (a.get_ticks(), a.get_hit_frames(), a.get_hero_time()),
+        frozen
+    );
+    a.invoke_toggle_pause();
+    b.invoke("toggle-pause", &[])?;
+    while a.get_windup() > 1 {
+        step(&mut a, &b, 0, 0, 0)?;
+    }
+    step(&mut a, &b, 0, -1, 2)?;
+    assert_eq!(a.get_hero_clip(), "Tumble");
+    assert!(a.get_evaded() > 0);
+    assert_eq!(a.get_life(), 100);
+    Ok(())
+}
+
+#[test]
+fn touch_targets_fit_and_rotate_in_a_single_live_session() -> Result {
+    use xrack_runtime::Component;
+    use xrack_testing::{Size, UiDriver};
+    fn fit<C: Component>(driver: &UiDriver<C>, width: f32, height: f32, ids: &[&str]) {
+        for (i, &id) in ids.iter().enumerate() {
+            let b = driver.bounds(id);
+            assert!(
+                b.width >= 44.
+                    && b.height >= 44.
+                    && b.x >= 0.
+                    && b.y >= 0.
+                    && b.x + b.width <= width + 0.1
+                    && b.y + b.height <= height + 0.1,
+                "{id} at {width}×{height}: {b:?}"
+            );
+            for other in &ids[..i] {
+                let c = driver.bounds(other);
+                assert!(
+                    b.x + b.width <= c.x + 0.1
+                        || c.x + c.width <= b.x + 0.1
+                        || b.y + b.height <= c.y + 0.1
+                        || c.y + c.height <= b.y + 0.1,
+                    "{id} overlaps {other} at {width}×{height}"
+                );
+            }
+        }
+    }
+    fn drive<C: Component>(component: C) {
+        let mut ui = UiDriver::headless(component, Size::new(320., 480.));
+        fit(&ui, 320., 480., &["primary", "load-button", "pause-button"]);
+        ui.click("primary");
+        for (w, h) in [
+            (320., 480.),
+            (390., 844.),
+            (844., 390.),
+            (568., 320.),
+            (920., 590.),
+        ] {
+            ui.resize(Size::new(w, h));
+            fit(
+                &ui,
+                w,
+                h,
+                &[
+                    "load-button",
+                    "pause-button",
+                    "stick",
+                    "attack",
+                    "dodge",
+                    "flare",
+                ],
+            );
+            ui.click("pause-button");
+            fit(
+                &ui,
+                w,
+                h,
+                &["load-button", "pause-button", "switch-weapon", "drink"],
+            );
+            ui.click("pause-button");
+        }
+    }
+    let (a, b) = game()?;
+    drive(a);
+    drive(b);
+    let (mut a, b) = game()?;
+    let saved = vec![1, 1, 0, 60, 1, 1, 1];
+    a.set_checkpoint(saved.clone());
+    b.set("checkpoint", Value::IntList(saved))?;
+    assert!(a.invoke_resume());
+    b.invoke("resume", &[])?;
+    fn camp<C: Component>(page: C) {
+        let mut ui = UiDriver::headless(page, Size::new(320., 480.));
+        for (w, h) in [(320., 480.), (390., 844.), (844., 390.)] {
+            ui.resize(Size::new(w, h));
+            fit(
+                &ui,
+                w,
+                h,
+                &["primary", "forge-button", "heal-button", "save-button"],
+            );
+        }
+    }
+    camp(a);
+    camp(b);
+    Ok(())
+}
+
+mod saves;
+
+#[test]
+fn native_checkpoint_survives_relaunch_and_ignores_malformed_files() -> Result {
+    let tmp = tempfile::tempdir()?;
+    let path = tmp.path().join("profile").join("checkpoint.json");
+    let mut ui = Emberwatch::new();
+    saves::connect(&mut ui, path.clone());
+    ui.set_checkpoint(vec![1, 1, 0, 72, 1, 1, 1]);
+    assert!(ui.invoke_resume());
+    ui.invoke_forge();
+    assert!(ui.invoke_save());
+    drop(ui);
+    let mut resumed = Emberwatch::new();
+    saves::connect(&mut resumed, path.clone());
+    assert!(resumed.invoke_resume());
+    assert!(!resumed.get_equipped());
+    assert_eq!(resumed.get_life(), 72);
+    assert_eq!(resumed.get_tonics(), 1);
+    for corrupt in [b"[]".to_vec(), b"{".to_vec(), vec![b'0'; 1025]] {
+        std::fs::write(&path, &corrupt)?;
+        let mut app = Emberwatch::new();
+        saves::connect(&mut app, path.clone());
+        assert!(!app.invoke_resume());
+        assert_eq!(std::fs::read(&path)?, corrupt);
+    }
     Ok(())
 }

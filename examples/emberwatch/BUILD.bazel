@@ -1,16 +1,21 @@
+load("//bazel:mobile_app.bzl", "xr_mobile_application")
 load("//bazel:xrack.bzl", "xr_ui_library")
 load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_test")
+
+_GAME_UI = ["//crates/xrack:ui/" + f + ".xr" for f in ["game2d", "animation_timeline", "crowd_motion"]]
 
 xr_ui_library(
     name = "ember_ui",
     src = "game.xr",
-    sources = ["Rules.xr"],
+    sources = ["Rules.xr"] + _GAME_UI,
+    ui_sdk_imports = True,
+    assets = ["ranger.glb", "warden.glb"],
     component = "Emberwatch",
 )
 
 rust_binary(
     name = "play",
-    srcs = ["main.rs", "simulation.rs"],
+    srcs = ["main.rs", "saves.rs", "simulation.rs"],
     crate_root = "main.rs",
     edition = "2024",
     rustc_flags = ["--cfg=xrack_bazel"],
@@ -24,16 +29,18 @@ rust_binary(
 
 rust_test(
     name = "playthrough_test",
-    srcs = ["playthrough.rs", "simulation.rs"],
+    srcs = ["playthrough.rs", "saves.rs", "simulation.rs"],
     crate_root = "playthrough.rs",
     compile_data = ["game.xr"],
-    data = ["Rules.xr"],
+    data = ["Rules.xr", "ranger.glb", "warden.glb"] + _GAME_UI,
     edition = "2024",
     deps = [
         ":ember_ui",
         "//crates/xrack-compiler:xrack_compiler",
         "//crates/xrack-interpreter:xrack_interpreter",
         "//crates/xrack-runtime:xrack_runtime",
+        "//crates/xrack-testing:xrack_testing",
+        "@crates//:tempfile",
         "@crates//:serde_json",
     ],
 )
@@ -42,7 +49,7 @@ rust_test(
     name = "render_test",
     srcs = ["render.rs"],
     compile_data = ["game.xr"],
-    data = ["Rules.xr"],
+    data = ["Rules.xr", "ranger.glb", "warden.glb"] + _GAME_UI,
     edition = "2024",
     tags = ["local", "manual", "no-sandbox", "requires-gpu"],
     deps = [
@@ -53,5 +60,21 @@ rust_test(
         "//crates/xrack-renderer-wgpu:xrack_renderer_wgpu",
         "@crates//:pollster",
         "@crates//:wgpu",
+    ],
+)
+
+xr_mobile_application(
+    name = "app",
+    src = "mobile.rs",
+    srcs = ["saves.rs"],
+    android_application_id = "dev.xrack.emberwatch",
+    ios_bundle_id = "dev.xrack.emberwatch",
+    display_name = "Emberwatch",
+    app_icon = "//bazel:mobile/launcher.svg",
+    app_icon_background = "#0b1727",
+    deps = [
+        ":ember_ui",
+        "@crates//:serde_json",
+        "@crates//:tempfile",
     ],
 )
