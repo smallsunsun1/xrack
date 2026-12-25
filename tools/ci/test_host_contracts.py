@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
+from pathlib import Path
+import sys
+import tempfile
 import unittest
 from unittest.mock import Mock, patch
 from urllib.error import HTTPError
@@ -9,26 +14,41 @@ from urllib.request import urlopen
 
 import host_contracts as contracts
 
+sys.path.insert(0, str(contracts.ROOT))
+
 
 class HostContractTests(unittest.TestCase):
     def test_android_dispatcher_matches_only_the_focused_touchable_window(self) -> None:
-        import sys
-        sys.path.insert(0, str(contracts.ROOT))
         from examples.android.simulator_ui_test import Emulator, Screen
 
         focus: str = "42 app/dev.xrack.platform.XRackActivity"
         screen: Screen = Screen(b"", 1080, 2400, [])
         device: Mock = Mock(spec=Emulator)
-        for name, ready in [(focus, True), (f"'{focus}'", True), ("24 app/dev.xrack.platform.XRackActivity", False)]:
+        for name, ready in [
+            (focus, True),
+            (f"'{focus}'", True),
+            ("24 app/dev.xrack.platform.XRackActivity", False),
+        ]:
             report: str = (
                 "FocusedWindows:\n"
                 + f"  displayId=0, name='{focus}'\n"
                 + f"1: name={name}, id=7, displayId=0, inputConfig=0x0, touchableRegion=[0,0][1080,2400],"
             )
             device.call.return_value = report.encode()
-            self.assertEqual(Emulator.window_accepts_touch(device, screen, "app/dev.xrack.platform.XRackActivity"), ready)
-            device.call.return_value = report.replace("inputConfig=0x0,", "inputConfig=NOT_TOUCHABLE,").encode()
-            self.assertFalse(Emulator.window_accepts_touch(device, screen, "app/dev.xrack.platform.XRackActivity"))
+            self.assertEqual(
+                Emulator.window_accepts_touch(
+                    device, screen, "app/dev.xrack.platform.XRackActivity"
+                ),
+                ready,
+            )
+            device.call.return_value = report.replace(
+                "inputConfig=0x0,", "inputConfig=NOT_TOUCHABLE,"
+            ).encode()
+            self.assertFalse(
+                Emulator.window_accepts_touch(
+                    device, screen, "app/dev.xrack.platform.XRackActivity"
+                )
+            )
 
     def test_photo_fixture_serves_only_the_named_image(self) -> None:
         with contracts.photo_server() as port:
@@ -77,3 +97,49 @@ class HostContractTests(unittest.TestCase):
             for labels in [[], ["//missing:ui_test"]]:
                 with self.assertRaises(ValueError):
                     contracts.ios(labels, "", "")
+
+    def test_android_retry_preserves_the_original_artifacts_and_result(self) -> None:
+        from examples.android.device_suite import Retry
+
+        with tempfile.TemporaryDirectory() as temp:
+            root: Path = Path(temp)
+            apk: Path = root / "app.apk"
+            apk.write_bytes(b"first build")
+            report: Path = root / "results.json"
+            digest: str = hashlib.sha256(apk.read_bytes()).hexdigest()
+            report.write_text(
+                json.dumps(
+                    {
+                        "tests": {"a": "PASSED", "b": "FAILED", "c": "NOT_RUN"},
+                        "apk_sha256": {"app": digest},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            retry: Retry = Retry.load(report)
+            self.assertEqual(retry.targets, {"b", "c"})
+            output: Path = root / "next"
+            output.mkdir()
+            self.assertEqual(retry.copy_apks(output, {"app"}), {"app": digest})
+            self.assertEqual((output / "app.apk").read_bytes(), apk.read_bytes())
+            apk.write_bytes(b"second build")
+            with self.assertRaises(ValueError):
+                retry.copy_apks(output, {"app"})
+
+    def test_android_high_dpi_retries_use_the_same_predicate(self) -> None:
+        from examples.android.simulator_ui_test import Emulator, Label, Screen
+
+        device = Emulator(Path("adb"), "emulator-1", Path("vision"), Path("."))
+        modes: list[bool] = []
+
+        def recognize() -> Screen:
+            modes.append(device.full_size)
+            labels: list[Label] = [
+                Label(0.5, 0.2, "Limits" if device.full_size else "Limit")
+            ]
+            return Screen(b"", 1080, 2400, labels)
+
+        with patch.object(device, "screen", side_effect=recognize), patch("time.sleep"):
+            device.visible("Limits")
+        self.assertEqual(modes, [False, True])
+        self.assertFalse(device.full_size)

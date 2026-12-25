@@ -1,5 +1,4 @@
 import argparse
-import fcntl
 import hashlib
 import json
 import os
@@ -12,8 +11,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlsplit
-
-from python.runfiles import runfiles
 
 
 PACKAGE = "//examples/android"
@@ -81,6 +78,17 @@ def build_events(path: Path) -> Iterator[dict[str, Any]]:
             yield json.loads(line)
 
 
+def snapshot_apk(source: Path, destination: Path, expected: str | None) -> str:
+    if not expected:
+        raise ValueError(f"No recorded digest for {destination.name}")
+    shutil.copyfile(source, destination)
+    with destination.open("rb") as stream:
+        actual: str = hashlib.file_digest(stream, "sha256").hexdigest()
+    if actual != expected:
+        raise ValueError(f"APK differs from its recorded digest: {destination.name}")
+    return actual
+
+
 def build_apks(
     bazel: str, workspace: Path, output: Path, artifacts: set[str]
 ) -> dict[str, str]:
@@ -112,13 +120,9 @@ def build_apks(
                 raise ValueError(
                     f"Bazel did not report a local APK and digest for {name}"
                 )
-            snapshot = output / f"{name}.apk"
-            shutil.copyfile(Path(unquote(uri.path)), snapshot)
-            with snapshot.open("rb") as stream:
-                actual = hashlib.file_digest(stream, "sha256").hexdigest()
-            if actual != expected:
-                raise ValueError(f"{name}.apk changed after the build")
-            hashes[name] = actual
+            hashes[name] = snapshot_apk(
+                Path(unquote(uri.path)), output / f"{name}.apk", expected
+            )
     if missing := artifacts - hashes.keys():
         raise ValueError(
             f"The build report is missing APKs for {', '.join(sorted(missing))}"
@@ -144,6 +148,39 @@ def stop_apps(adb: Path, serial: str, packages: set[str]) -> None:
         )
 
 
+@dataclass(frozen=True)
+class Retry:
+    directory: Path
+    targets: frozenset[str]
+    hashes: dict[str, str]
+
+    @classmethod
+    def load(cls, report: Path) -> "Retry":
+        data: object = json.loads(report.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError(f"Expected a test report object in {report}")
+        tests: dict[str, str] = data.get("tests", {})
+        hashes: dict[str, str] = data.get("apk_sha256", {})
+        if not isinstance(tests, dict) or not tests or not isinstance(hashes, dict):
+            raise ValueError(f"Invalid Android device report: {report}")
+        return cls(
+            report.parent,
+            frozenset(name for name, result in tests.items() if result != "PASSED"),
+            hashes,
+        )
+
+    def copy_apks(self, output: Path, artifacts: set[str]) -> dict[str, str]:
+        # Only catalogued APK names are eligible. Never take a path from JSON.
+        return {
+            name: snapshot_apk(
+                self.directory / f"{name}.apk",
+                output / f"{name}.apk",
+                self.hashes.get(name),
+            )
+            for name in sorted(artifacts)
+        }
+
+
 def run_cases(
     bazel: str,
     workspace: Path,
@@ -152,13 +189,18 @@ def run_cases(
     serial: str,
     cases: list[TestCase],
     manifests: dict[str, str],
+    retry: Retry | None = None,
 ) -> int:
     artifacts = {case.apk for case in cases}
     artifacts.update(apk for case in cases for _, apk in case.extra_apks)
     if missing := artifacts - manifests.keys():
         raise ValueError(f"Missing APK manifests for {', '.join(sorted(missing))}")
     packages = {apk: android_package(workspace, manifests[apk]) for apk in artifacts}
-    hashes = build_apks(bazel, workspace, output, artifacts)
+    hashes: dict[str, str] = (
+        retry.copy_apks(output, artifacts)
+        if retry is not None
+        else build_apks(bazel, workspace, output, artifacts)
+    )
     results = dict.fromkeys((case.label for case in cases), "NOT_RUN")
     report = output / "results.json"
     print(f"Android device suite results: {report}", flush=True)
@@ -228,11 +270,20 @@ def run_cases(
 
 
 def main() -> int:
+    import fcntl
+    from python.runfiles import runfiles
+
     parser = argparse.ArgumentParser(
         description="Build once and run XRack Android device tests"
     )
     parser.add_argument("--serial", help="ADB serial of the running emulator")
     parser.add_argument("--list", action="store_true", help="List tests and their APKs")
+    parser.add_argument(
+        "--retry-failed",
+        type=Path,
+        metavar="RESULTS_JSON",
+        help="Rerun incomplete or failed tests with the original verified APKs",
+    )
     parser.add_argument("--adb-runfile", required=True, help=argparse.SUPPRESS)
     parser.add_argument("targets", nargs="*", help="Test names or full Bazel labels")
     args = parser.parse_intermixed_args()
@@ -248,6 +299,15 @@ def main() -> int:
             name if name.startswith("//") else f"{PACKAGE}:{name}"
             for name in args.targets
         }
+        retry: Retry | None = None
+        if args.retry_failed:
+            if requested:
+                parser.error("use either --retry-failed or explicit targets")
+            retry = Retry.load(workspace / args.retry_failed)
+            requested = set(retry.targets)
+            if not requested:
+                print("All previously recorded tests passed")
+                return 0
         if unknown := requested - catalog.keys():
             parser.error(f"unknown Android device tests: {', '.join(sorted(unknown))}")
         cases = [catalog[label] for label in sorted(requested or catalog.keys())]
@@ -276,7 +336,7 @@ def main() -> int:
                 parser.exit(1, f"A device suite is already running on {args.serial}\n")
             output = Path(tempfile.mkdtemp(prefix="device-suite-", dir=runs))
             return run_cases(
-                bazel, workspace, output, adb, args.serial, cases, manifests
+                bazel, workspace, output, adb, args.serial, cases, manifests, retry
             )
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         parser.exit(1, f"{error}\n")

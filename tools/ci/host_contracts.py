@@ -134,7 +134,15 @@ def main() -> int:
     parser.add_argument("--device", default="", help="iOS Simulator device type")
     parser.add_argument("--version", default="", help="iOS Simulator runtime")
     parser.add_argument("--serial", help="Dedicated Android emulator serial")
+    parser.add_argument(
+        "--retry-failed", type=Path, help="Previous Android results.json"
+    )
+
     args: argparse.Namespace = parser.parse_intermixed_args()
+    if args.retry_failed and (args.suite != "android" or args.targets):
+        parser.error(
+            "--retry-failed is only for an Android report without explicit targets"
+        )
     if args.suite == "ios":
         return ios(args.targets, args.device, args.version)
     if args.suite == "android":
@@ -148,6 +156,11 @@ def main() -> int:
                 "--",
                 "--serial",
                 args.serial,
+                *(
+                    ["--retry-failed", str(args.retry_failed)]
+                    if args.retry_failed
+                    else []
+                ),
                 *args.targets,
             ],
             cwd=ROOT,

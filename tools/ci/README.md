@@ -56,7 +56,13 @@ python3.12 -B tools/ci/host_contracts.py ios --device "iPhone 16 Pro" --version 
 python3.12 -B tools/ci/host_contracts.py android --serial emulator-5570
 ```
 
-The iOS group queries registered XCTest targets in `//tests:ci_device`. Supply one or more explicit labels to narrow the run. The remote-image case gets a temporary loopback server on a free port. It can read only the test photograph. The Android group runs the [APK suite](../../examples/android/guide.md) against a dedicated emulator. Python tests that require preinstalled SDK consumers, special permissions or separate app fixtures still use their own runners.
+Use the path printed by an Android run to retry its failed or unexecuted tests. The runner copies the original APKs into a new result directory, checks each SHA-256 digest before installation and leaves the previous report intact. Use a fresh run after changing the app itself.
+
+```sh
+python3.12 -B tools/ci/host_contracts.py android --serial emulator-5570 --retry-failed .tools/android/device-suite-EXAMPLE/results.json
+```
+
+The iOS group queries registered XCTest targets in `//tests:ci_device`. Supply one or more explicit labels to narrow the run. The remote-image case gets a temporary loopback server on a free port. It can read only the test photograph. Video and voice tests run with the mobile media backend enabled. The Android group runs the [APK suite](../../examples/android/guide.md) against a dedicated emulator. Python tests that require preinstalled SDK consumers, special permissions or separate app fixtures still use their own runners.
 
 | Contract | Main evidence |
 | --- | --- |
