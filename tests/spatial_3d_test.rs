@@ -13229,15 +13229,30 @@ fn declared_character_rides_a_kinematic_target_through_loader3d() -> TestResult 
     ))?;
     let mut gpu = Renderer::with_device(device.clone())?;
     let mut preview_gpu = Renderer::with_device(device)?;
-    let mut render = |native: &mut PreviewScene, interpreted: &mut PreviewScene| -> TestResult<_> {
-        Ok((
-            native.render_animated(&mut gpu)?.to_vec(),
-            interpreted.render_animated(&mut preview_gpu)?.to_vec(),
-        ))
-    };
+    // A fixed-step batch may enqueue more shape hits than the preview
+    // delivers in one frame. Drain exactly that batch before changing inputs.
+    let mut render =
+        |native: &mut PreviewScene, interpreted: &mut PreviewScene, hits: usize| -> TestResult<_> {
+            let observer = weak.upgrade().ok_or("missing character controller demo")?;
+            let expected = observer.get_hit_count() + i64::try_from(hits)?;
+            for _ in 0..hits.max(1) {
+                let frames = (
+                    native.render_animated(&mut gpu)?.to_vec(),
+                    interpreted.render_animated(&mut preview_gpu)?.to_vec(),
+                );
+                if observer.get_hit_count() == expected
+                    && dynamic.get("hit-count")? == Value::Int(expected)
+                {
+                    return Ok(frames);
+                }
+                assert!(native.next_frame_delay().is_some());
+                assert!(interpreted.next_frame_delay().is_some());
+            }
+            Err(format!("expected {expected} character hits on both backends").into())
+        };
     let deadline = Instant::now() + Duration::from_secs(5);
     let handles = loop {
-        let (first, second) = render(&mut native, &mut interpreted)?;
+        let (first, second) = render(&mut native, &mut interpreted, 0)?;
         let handles = worlds.map(|world| {
             [
                 world.body_by_id("platform"),
@@ -13264,16 +13279,7 @@ fn declared_character_rides_a_kinematic_target_through_loader3d() -> TestResult 
     let hits = native_world.character_hits(handles[0][1]);
     assert!(!hits.is_empty());
     let hit_count = i64::try_from(hits.len())?;
-    let mut settled_frames = render(&mut native, &mut interpreted)?;
-    for _ in 1..hits.len() {
-        if app.get_hit_count() == hit_count && dynamic.get("hit-count")? == Value::Int(hit_count) {
-            break;
-        }
-        assert!(native.next_frame_delay().is_some());
-        assert!(interpreted.next_frame_delay().is_some());
-        settled_frames = render(&mut native, &mut interpreted)?;
-    }
-    let (settled, second) = settled_frames;
+    let (settled, second) = render(&mut native, &mut interpreted, hits.len())?;
     assert!(settled == second);
     assert!(app.get_grounded());
     assert_eq!(dynamic.get("grounded")?, Value::Bool(true));
@@ -13307,7 +13313,7 @@ fn declared_character_rides_a_kinematic_target_through_loader3d() -> TestResult 
     ] {
         assert_eq!(last.field(name), Some(&expected), "character report {name}");
     }
-    render(&mut native, &mut interpreted)?;
+    render(&mut native, &mut interpreted, 0)?;
     assert_eq!(app.get_hit_count(), i64::try_from(hits.len())?);
     let starts = std::array::from_fn::<_, 2, _>(|index| worlds[index].position(handles[index][1]));
 
@@ -13315,7 +13321,7 @@ fn declared_character_rides_a_kinematic_target_through_loader3d() -> TestResult 
     app.set_platform_yaw(20.0);
     dynamic.set("platform-x", Value::Float(0.42))?;
     dynamic.set("platform-yaw", Value::Float(20.0))?;
-    let (queued, second) = render(&mut native, &mut interpreted)?;
+    let (queued, second) = render(&mut native, &mut interpreted, 0)?;
     assert!(
         queued == second && queued == settled,
         "target moved without a physics step"
@@ -13333,12 +13339,16 @@ fn declared_character_rides_a_kinematic_target_through_loader3d() -> TestResult 
         assert!((world.position(rider).x - beginning.x - 0.42).abs() < 0.03);
         assert_eq!(world.character_support(rider), platform);
     }
-    let (moved, second) = render(&mut native, &mut interpreted)?;
+    let (moved, second) = render(
+        &mut native,
+        &mut interpreted,
+        native_world.character_hits(handles[0][1]).len(),
+    )?;
     assert!(moved == second && moved != settled);
 
     app.set_walking(true);
     dynamic.set("walking", Value::Bool(true))?;
-    render(&mut native, &mut interpreted)?;
+    render(&mut native, &mut interpreted, 0)?;
     for (world, [platform, rider, joint]) in worlds.into_iter().zip(handles) {
         let before = world.position(rider).x;
         assert_eq!(world.advance(0.1, 10), 10);
@@ -13347,7 +13357,11 @@ fn declared_character_rides_a_kinematic_target_through_loader3d() -> TestResult 
         assert_eq!(world.body_by_id("rider"), rider);
         assert_eq!(world.joint_by_id("restraint"), joint);
     }
-    let (walked, second) = render(&mut native, &mut interpreted)?;
+    let (walked, second) = render(
+        &mut native,
+        &mut interpreted,
+        native_world.character_hits(handles[0][1]).len(),
+    )?;
     assert!(walked == second && walked != moved);
     for (frame, (world, [_, rider, _])) in [&native, &interpreted]
         .into_iter()
@@ -13377,21 +13391,21 @@ fn declared_character_rides_a_kinematic_target_through_loader3d() -> TestResult 
 
     app.set_report_hits(false);
     dynamic.set("report-hits", Value::Bool(false))?;
-    render(&mut native, &mut interpreted)?;
+    render(&mut native, &mut interpreted, 0)?;
     let count = app.get_hit_count();
     let interpreted_count = dynamic.get("hit-count")?;
     for (world, [_, rider, _]) in worlds.into_iter().zip(handles) {
         assert_eq!(world.advance(0.02, 2), 2);
         assert!(world.character_hits(rider).is_empty());
     }
-    let (reporting_off, second) = render(&mut native, &mut interpreted)?;
+    let (reporting_off, second) = render(&mut native, &mut interpreted, 0)?;
     assert!(reporting_off == second);
     assert_eq!(app.get_hit_count(), count);
     assert_eq!(dynamic.get("hit-count")?, interpreted_count);
 
     app.set_show_controller(false);
     dynamic.set("show-controller", Value::Bool(false))?;
-    let (unloaded, second) = render(&mut native, &mut interpreted)?;
+    let (unloaded, second) = render(&mut native, &mut interpreted, 0)?;
     assert!(unloaded == second && unloaded != reporting_off);
     for (world, [platform, _, joint]) in worlds.into_iter().zip(handles) {
         assert_eq!(world.body_by_id("rider"), 0);
