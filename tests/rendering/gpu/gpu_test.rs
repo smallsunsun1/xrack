@@ -315,30 +315,12 @@ fn rgba8_rounding_budget_keeps_isolated_and_systematic_errors_bounded() {
     );
 }
 
+#[track_caller]
 fn assert_same_pixels(
     actual: &xrack_renderer_wgpu::Snapshot,
     expected: &xrack_renderer_wgpu::Snapshot,
 ) {
-    assert_eq!(
-        (actual.width, actual.height),
-        (expected.width, expected.height)
-    );
-    assert_eq!(actual.rgba.len(), expected.rgba.len());
-    if let Some(byte) = actual
-        .rgba
-        .iter()
-        .zip(&expected.rgba)
-        .position(|(actual, expected)| actual != expected)
-    {
-        let index = byte / 4;
-        let width = actual.width as usize;
-        let (x, y) = ((index % width) as u32, (index / width) as u32);
-        panic!(
-            "different pixel at ({x}, {y}): interpreted {:?}, compiled {:?}",
-            actual.pixel(x, y),
-            expected.pixel(x, y)
-        );
-    }
+    gpu_readback::assert_frame(actual, expected, "GPU snapshot");
 }
 
 #[test]
@@ -4008,7 +3990,7 @@ fn accepting_drop_area_paints_above_its_child_and_clears_on_cancel() {
     assert_eq!(hover.pixel(520, 140), before.pixel(520, 140));
     assert!(input.cancel_drag().captured);
     let after = renderer.snapshot(&scene, 560, 258, 1.0, &input).unwrap();
-    assert_eq!(before.rgba, after.rgba);
+    assert_same_pixels(&before, &after);
 }
 
 #[test]
@@ -4052,7 +4034,7 @@ fn file_drag_highlight_tracks_the_accepting_area() {
             .is_empty()
     );
     let rejected = renderer.snapshot(&scene, 536, 310, 1.0, &input).unwrap();
-    assert_eq!(rejected.rgba, initial.rgba);
+    assert_same_pixels(&rejected, &initial);
 }
 
 #[test]
@@ -4098,7 +4080,7 @@ fn bundled_font_collection_shapes_and_paints_without_system_fonts() {
     renderer.snapshot(&blank, 420, 190, 1.0, &input).unwrap();
     assert!(renderer.text.shape("WWWW", 20.0).is_err());
     let restored = renderer.snapshot(&scene, 420, 190, 1.0, &input).unwrap();
-    assert_eq!(frame.rgba, restored.rgba);
+    assert_same_pixels(&frame, &restored);
 }
 
 #[test]
@@ -5126,7 +5108,7 @@ fn tumbler_paints_a_drag_preview_without_committing_the_index() {
     assert_eq!(ui.get_changes(), 0);
     input.cancel_scroll_gesture();
     let restored = renderer.snapshot(&scene, 388, 324, 1.0, &input).unwrap();
-    assert_eq!(restored.rgba, before.rgba);
+    assert_same_pixels(&restored, &before);
 }
 
 #[test]
@@ -5376,7 +5358,7 @@ fn password_rendering_and_hit_testing_use_the_same_grapheme_mask() {
     let same_mask = renderer
         .snapshot(&ui.render(), 392, 254, 1.0, &input)
         .unwrap();
-    assert_eq!(hidden.rgba, same_mask.rgba);
+    assert_same_pixels(&hidden, &same_mask);
 
     let composing = |renderer: &mut Renderer, value: &str, preedit: &str| {
         let mut input = Interaction::default();
@@ -6316,7 +6298,7 @@ fn wide_table_draws_newly_materialized_columns_beside_its_frozen_column() {
     let after = renderer.snapshot(&scrolled, 620, 320, 1.0, &input).unwrap();
     renderer.set_display_batching_enabled(false);
     let direct = renderer.snapshot(&scrolled, 620, 320, 1.0, &input).unwrap();
-    assert_eq!(after.rgba, direct.rgba);
+    assert_same_pixels(&after, &direct);
     let fixed = layout.at_path(&[1, 0, 0, 0]).unwrap().bounds;
     let moving = layout.at_path(&[1, 0, 0, 11]).unwrap().bounds;
     let changes = |rect: xrack_layout::Rect| {
@@ -6696,18 +6678,18 @@ fn table_header_dividers_share_a_batch_with_identical_pixels() {
     }
     assert_eq!(renderer.rectangle_palette_uploads(), uploads + 1);
     let repeated = renderer.snapshot(&scene, 1240, 320, 2.0, &input).unwrap();
-    assert_eq!(repeated.rgba, batched.rgba);
+    assert_same_pixels(&repeated, &batched);
     assert_eq!(renderer.rectangle_palette_uploads(), uploads + 1);
     renderer.set_display_batching_enabled(false);
     let direct = renderer.snapshot(&scene, 1240, 320, 2.0, &input).unwrap();
-    assert_eq!(batched.rgba, direct.rgba);
+    assert_same_pixels(&batched, &direct);
     renderer.set_display_batching_enabled(true);
     renderer.set_system_color_scheme(ColorScheme::Light);
     let light = renderer.snapshot(&scene, 1240, 320, 2.0, &input).unwrap();
     assert_eq!(renderer.rectangle_palette_uploads(), uploads + 2);
     renderer.set_display_batching_enabled(false);
     let direct_light = renderer.snapshot(&scene, 1240, 320, 2.0, &input).unwrap();
-    assert_eq!(light.rgba, direct_light.rgba);
+    assert_same_pixels(&light, &direct_light);
     assert_ne!(light.rgba, batched.rgba);
 
     // Passive headers may batch their captions in addition to the dividers.
@@ -7884,7 +7866,7 @@ fn tooltip_overlay_renders_custom_content_inside_the_window() {
     }
     assert!(input.dismiss_tooltip());
     let after = renderer.snapshot(&scene, 510, 260, 1.0, &input).unwrap();
-    assert_eq!(after.rgba, before.rgba);
+    assert_same_pixels(&after, &before);
 }
 
 #[test]
@@ -18056,8 +18038,8 @@ fn media_renders_embedded_images_and_vector_paths() {
             .chunks_exact(4)
             .any(|pixel| pixel != corner)
     );
-    assert_eq!(planned_pixels.rgba, parsed_pixels.rgba);
-    assert_eq!(planned_pixels.rgba, loaded_pixels.rgba);
+    assert_same_pixels(&planned_pixels, &parsed_pixels);
+    assert_same_pixels(&planned_pixels, &loaded_pixels);
     badge
         .properties
         .insert("commands", xrack_runtime::Value::String("M0 0 L1 1".into()));
@@ -19208,7 +19190,7 @@ fn image_colorize_preserves_alpha_and_source_gradients_across_shared_textures() 
     assert_ne!(gradients.pixel(540, 121), bg);
     assert_eq!(gradients.pixel(484, 65), bg);
     let again = capture(&mut renderer, &ui);
-    assert_eq!(again.rgba, gradients.rgba);
+    assert_same_pixels(&again, &gradients);
 
     let mut layered = ui.render();
     layered
@@ -22397,7 +22379,7 @@ fn long_scroll_viewports_preserve_shadows_and_returning_layers()
             if offset > 0.0 {
                 assert_ne!(actual.pixel(94, 3), actual.pixel(111, 3));
             }
-            assert_eq!(actual.rgba, expected.rgba, "{kind} at {offset}");
+            gpu_readback::assert_frame(&actual, &expected, format_args!("{kind} at {offset}"));
         }
     }
     Ok(())

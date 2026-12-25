@@ -1,4 +1,51 @@
-use xrack_renderer_wgpu::Renderer;
+use xrack_renderer_wgpu::{Renderer, Snapshot};
+
+/// Keep failures small even when an entire frame differs on a software GPU.
+#[track_caller]
+pub fn assert_frame(actual: &Snapshot, expected: &Snapshot, context: impl std::fmt::Display) {
+    assert_eq!(
+        (actual.width, actual.height),
+        (expected.width, expected.height),
+        "{context}"
+    );
+    assert_eq!(actual.rgba.len(), expected.rgba.len(), "{context}");
+    if actual.rgba == expected.rgba {
+        return;
+    }
+    let mut changed = 0;
+    let mut peak = 0;
+    let mut worst = 0;
+    let mut above_one = 0;
+    for (i, (a, b)) in actual
+        .rgba
+        .chunks_exact(4)
+        .zip(expected.rgba.chunks_exact(4))
+        .enumerate()
+    {
+        if a == b {
+            continue;
+        }
+        changed += 1;
+        let delta = a
+            .iter()
+            .zip(b)
+            .map(|(a, b)| a.abs_diff(*b))
+            .max()
+            .unwrap_or_default();
+        above_one += usize::from(delta > 1);
+        if delta > peak {
+            peak = delta;
+            worst = i;
+        }
+    }
+    let width = actual.width.max(1) as usize;
+    let (x, y) = ((worst % width) as u32, (worst / width) as u32);
+    panic!(
+        "{context}: {changed} differing pixels ({above_one} above 1), max delta {peak} at ({x}, {y}), actual {:?}, expected {:?}",
+        actual.pixel(x, y),
+        expected.pixel(x, y)
+    );
+}
 
 pub fn read_texture(
     renderer: &Renderer,
