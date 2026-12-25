@@ -43,7 +43,7 @@ impl CustomItem for Editor {
         }
         let _ = self.syntax.set(SyntaxTree { nodes: vec![0, 9] });
         assert_eq!(self.syntax.read(|tree| tree.nodes.len()), 2);
-        self.cursor_changed.emit(&(1, 9)).unwrap();
+        assert_eq!(self.cursor_changed.emit(&(1, 9)), Ok(()));
         EventResult::Accept
     }
 }
