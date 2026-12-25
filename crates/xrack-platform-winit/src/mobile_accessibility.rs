@@ -3,7 +3,7 @@ use crate::accessibility::{self, Route};
 use accesskit::{Action, ActionData, ActionRequest, TreeId, TreeUpdate};
 use std::rc::Rc;
 use xrack_renderer_wgpu::{EmbeddedAccessAction, EmbeddedView};
-use xrack_runtime::{ControlAction, ItemKind, Node, RangeAction, SpinAction};
+use xrack_runtime::{ControlAction, ItemKind, Node, RangeAction};
 
 const ACTIONS: &[Action] = &[
     Action::Focus,
@@ -92,7 +92,7 @@ impl MobileAccessibility {
         else {
             return false;
         };
-        let Some((frame, _, _)) = view.frame_context() else {
+        let Some((frame, input, _)) = view.frame_context() else {
             return false;
         };
         let Some(node) = target.node_in(frame.scene()) else {
@@ -124,27 +124,29 @@ impl MobileAccessibility {
                 };
                 EmbeddedAccessAction::Range(RangeAction::SetValue(value))
             }
-            Action::Increment if range_kind(kind) => {
-                EmbeddedAccessAction::Range(RangeAction::Increase)
-            }
-            Action::Decrement if range_kind(kind) => {
-                EmbeddedAccessAction::Range(RangeAction::Decrease)
-            }
-            Action::Increment | Action::Decrement if xrack_runtime::is_spin_box(kind) => {
-                let step = if request.action == Action::Increment {
-                    SpinAction::Increase
-                } else {
-                    SpinAction::Decrease
-                };
-                EmbeddedAccessAction::Control(ControlAction::Spin(step))
-            }
-            Action::Increment | Action::Decrement if kind.is_indexed_selector() => {
-                let Some(index) =
-                    xrack_runtime::page_indicator_step(node, request.action == Action::Increment)
+            Action::SetValue if xrack_runtime::is_spin_box(kind) => {
+                let Some(commit) = accessibility::spin_set_value(node, request.data.as_ref())
                 else {
                     return false;
                 };
-                EmbeddedAccessAction::Control(ControlAction::Select(index))
+                EmbeddedAccessAction::Control(ControlAction::Spin(commit))
+            }
+            Action::Increment | Action::Decrement => {
+                match accessibility::adjustment(
+                    input,
+                    frame.scene(),
+                    &target.path,
+                    node,
+                    request.action,
+                ) {
+                    Some(accessibility::Adjustment::Range(action)) => {
+                        EmbeddedAccessAction::Range(action)
+                    }
+                    Some(accessibility::Adjustment::Control(action)) => {
+                        EmbeddedAccessAction::Control(action)
+                    }
+                    None => return false,
+                }
             }
             Action::ScrollUp
             | Action::ScrollDown
@@ -185,7 +187,11 @@ fn supports_route(action: Action, route: Option<Route>, scene: &Node) -> bool {
     match action {
         Action::Focus => true,
         Action::Click => kind != ItemKind::ComboBox && kind != ItemKind::DelayButton,
-        Action::SetValue => accessibility::supports_text_value(node) || range_kind(kind),
+        Action::SetValue => {
+            accessibility::supports_text_value(node)
+                || range_kind(kind)
+                || xrack_runtime::spin_editable(node)
+        }
         Action::Increment | Action::Decrement => {
             range_kind(kind) || kind.is_indexed_selector() || xrack_runtime::is_spin_box(kind)
         }

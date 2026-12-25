@@ -267,13 +267,17 @@ impl<C: Component> Application<C> {
             });
         }
         if self.input.choice_open() {
+            let session = self
+                .input
+                .choice_menu(self.frame.scene(), layout)?
+                .session();
             return self
                 .input
                 .focused
                 .as_ref()
                 .filter(|target| self.input.choice_is_open_for(&target.path))
                 .cloned()
-                .map(AccessibilityEscape::Choice);
+                .map(|target| AccessibilityEscape::Choice { target, session });
         }
         if self
             .input
@@ -334,7 +338,7 @@ impl<C: Component> Application<C> {
             AccessibilityEscape::Menu { .. } => {
                 self.menu_key(&key);
             }
-            AccessibilityEscape::Choice(_) => {
+            AccessibilityEscape::Choice { .. } => {
                 self.choice_key(&key);
             }
             AccessibilityEscape::CellEdit(_) => self.cancel_table_edit(),

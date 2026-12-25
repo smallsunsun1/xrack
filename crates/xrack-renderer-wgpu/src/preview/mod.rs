@@ -60,7 +60,9 @@ pub struct ClipboardRequest {
 #[derive(PartialEq, Eq)]
 enum EmbeddedBack {
     NativeTextMenu(u64),
-    Focused(Option<Target>, Option<u64>),
+    Menu { session: u64, path: Vec<usize> },
+    Choice { target: Target, session: u64 },
+    CellEdit(Target),
     Control(Target, ControlInput),
     Blocked,
 }
@@ -2841,21 +2843,40 @@ impl PreviewScene {
         {
             return Some(EmbeddedBack::NativeTextMenu(menu.session()));
         }
-        if self.input.menu_open() || self.input.choice_open() {
-            let menu = self
-                .input
-                .menu_panels(scene, layout)
-                .last()
-                .map(|panel| panel.session());
-            return Some(EmbeddedBack::Focused(self.input.focused.clone(), menu));
+        if self.input.menu_open() {
+            let panels = self.input.menu_panels(scene, layout);
+            return Some(
+                panels
+                    .last()
+                    .map_or(EmbeddedBack::Blocked, |panel| EmbeddedBack::Menu {
+                        session: panel.session(),
+                        path: panel.path().to_vec(),
+                    }),
+            );
         }
-        if self
-            .input
-            .focused
-            .as_ref()
-            .is_some_and(|target| self.input.table_cell_editing(&target.path))
+        if self.input.choice_open() {
+            // Reopening a choice on the same focused control starts a new
+            // session. A gesture captured on the old one must not close it.
+            let Some(menu) = self.input.choice_menu(scene, layout) else {
+                return Some(EmbeddedBack::Blocked);
+            };
+            let Some(target) = self
+                .input
+                .focused
+                .as_ref()
+                .filter(|t| self.input.choice_is_open_for(&t.path))
+            else {
+                return Some(EmbeddedBack::Blocked);
+            };
+            return Some(EmbeddedBack::Choice {
+                target: target.clone(),
+                session: menu.session(),
+            });
+        }
+        if let Some(target) = self.input.focused.as_ref()
+            && self.input.table_cell_editing(&target.path)
         {
-            return Some(EmbeddedBack::Focused(self.input.focused.clone(), None));
+            return Some(EmbeddedBack::CellEdit(target.clone()));
         }
         if self
             .input
@@ -3017,7 +3038,9 @@ impl PreviewScene {
                 self.dismiss_embedded_text_menu(session);
                 self.input.set_touch_selection_handles(false);
             }
-            Some(EmbeddedBack::Focused(..)) => {
+            Some(
+                EmbeddedBack::Menu { .. } | EmbeddedBack::Choice { .. } | EmbeddedBack::CellEdit(_),
+            ) => {
                 self.escape_focused();
             }
             Some(EmbeddedBack::Control(_, action)) => {
@@ -3036,9 +3059,8 @@ impl PreviewScene {
         let Some((scene, layout)) = self.frame.as_ref().map(PreparedFrame::parts) else {
             return false;
         };
-        if self.input.cancel_table_edit() || self.input.dismiss_combo_completion(scene) {
-            return true;
-        }
+        // A context menu can sit above a live table draft. Keep Back and
+        // keyboard Escape in the same order as back_action.
         let was_open = self.input.menu_open() || self.input.choice_open();
         let action = if self.input.menu_open() {
             self.input
@@ -3046,6 +3068,8 @@ impl PreviewScene {
         } else if self.input.choice_open() {
             self.input
                 .choice_key(scene, layout, xrack_layout::ChoiceKey::Escape)
+        } else if self.input.cancel_table_edit() || self.input.dismiss_combo_completion(scene) {
+            return true;
         } else {
             self.input
                 .dismiss_focused_swipe(scene, layout)

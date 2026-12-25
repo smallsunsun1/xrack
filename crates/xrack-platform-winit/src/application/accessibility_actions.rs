@@ -910,21 +910,13 @@ impl<C: Component> Application<C> {
                         self.update_editor();
                     }
                 }
-                AccessibleAction::SetValue
-                    if node.kind == ItemKind::DoubleSpinBox && spin_editable(node) =>
-                {
-                    let value = match request.data {
-                        Some(ActionData::NumericValue(value)) => SpinDecimal::new(value),
-                        Some(ActionData::Value(text)) => {
-                            SpinDecimal::parse(&text, decimal_separator(node))
-                        }
-                        _ => None,
-                    };
-                    if let Some(value) = value {
+                AccessibleAction::SetValue if is_spin_box(kind) => {
+                    if let Some(action) = accessibility::spin_set_value(node, request.data.as_ref())
+                    {
                         self.input.accessibility_focus(target.clone());
                         self.apply_control(ControlInput {
                             path: target.path,
-                            action: ControlAction::Spin(SpinAction::CommitDecimal(value)),
+                            action: ControlAction::Spin(action),
                         });
                     }
                 }
@@ -962,21 +954,6 @@ impl<C: Component> Application<C> {
                 }
                 AccessibleAction::Increment | AccessibleAction::Decrement
                     if matches!(
-                        kind,
-                        ItemKind::Slider | ItemKind::Dial | ItemKind::RangeThumb
-                    ) || node.custom_range().is_some() =>
-                {
-                    self.adjust_range(RangeInput {
-                        path: target.path,
-                        action: if request.action == AccessibleAction::Increment {
-                            RangeAction::Increase
-                        } else {
-                            RangeAction::Decrease
-                        },
-                    });
-                }
-                AccessibleAction::Increment | AccessibleAction::Decrement
-                    if matches!(
                         kind.behavior(),
                         xrack_runtime::ControlBehavior::WheelSelection
                     ) =>
@@ -995,31 +972,35 @@ impl<C: Component> Application<C> {
                     }
                 }
                 AccessibleAction::Increment | AccessibleAction::Decrement
-                    if kind == ItemKind::PageIndicator =>
+                    if is_spin_box(kind)
+                        || kind.is_indexed_selector()
+                        || matches!(
+                            kind,
+                            ItemKind::Slider | ItemKind::Dial | ItemKind::RangeThumb
+                        )
+                        || node.custom_range().is_some() =>
                 {
-                    if let Some(index) = xrack_runtime::page_indicator_step(
+                    let Some(step) = accessibility::adjustment(
+                        &self.input,
+                        self.frame.scene(),
+                        &target.path,
                         node,
-                        request.action == AccessibleAction::Increment,
-                    ) {
-                        self.apply_control(ControlInput {
+                        request.action,
+                    ) else {
+                        return;
+                    };
+                    match step {
+                        accessibility::Adjustment::Range(action) => self.adjust_range(RangeInput {
                             path: target.path,
-                            action: ControlAction::Select(index),
-                        });
+                            action,
+                        }),
+                        accessibility::Adjustment::Control(action) => {
+                            self.apply_control(ControlInput {
+                                path: target.path,
+                                action,
+                            })
+                        }
                     }
-                }
-                AccessibleAction::Increment | AccessibleAction::Decrement
-                    if is_spin_box(kind) && !node.text_read_only() =>
-                {
-                    self.apply_control(ControlInput {
-                        path: target.path,
-                        action: ControlAction::Spin(
-                            if request.action == AccessibleAction::Increment {
-                                SpinAction::Increase
-                            } else {
-                                SpinAction::Decrease
-                            },
-                        ),
-                    });
                 }
                 #[cfg(target_os = "ios")]
                 AccessibleAction::ScrollUp

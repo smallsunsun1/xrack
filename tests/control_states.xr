@@ -1,0 +1,200 @@
+// Independent overlays and two views of the same editable records.
+export struct StateRow {
+    key: int,
+    parent: int,
+    name: string,
+}
+
+component ChoiceCell inherits ComboBox {
+    in property <[string]> choices;
+    in-out property <int> choice: 0;
+    callback chosen-item(string);
+    current-index <-> root.choice;
+    model <- root.choices;
+    selected(value) => { root.chosen-item(value); }
+}
+
+export component InteractionStates inherits Window {
+    width <- 760px; height <- 540px;
+    in-out property <bool> locked: false;
+    in-out property <bool> blocked: false;
+    in-out property <bool> show-choice: true;
+    in-out property <bool> modal: true;
+    in-out property <bool> dismiss: true;
+    in-out property <bool> dialog-open: false;
+    in-out property <bool> child-open: false;
+    in-out property <bool> popup-open: false;
+    in-out property <bool> drawer-open: false;
+    in-out property <int> selected: 0;
+    in-out property <int> current: -1;
+    in-out property <int> sheet-row: -1;
+    in-out property <[string]> options: ["First", "Second", "Third"];
+    in-out property <[StateRow]> records: [
+        StateRow { key: 1, parent: -1, name: "Parent" },
+        StateRow { key: 2, parent: 1, name: "Child" },
+        StateRow { key: 3, parent: -1, name: "Sibling" },
+    ];
+    out property <int> selections: 0;
+    out property <int> rejected: 0;
+    out property <int> accepted: 0;
+    out property <int> closed: 0;
+    out property <int> background-clicks: 0;
+    out property <int> expansions: 0;
+    out property <int> collapses: 0;
+    out property <int> menu-actions: 0;
+    out property <string> chosen: "";
+    in property <bool> click-edit: false;
+    callback move-parent();
+    move-parent() => { Model.move(root.records, 0, 2); }
+    callback remove-first();
+    remove-first() => { Model.remove(root.records, 0); }
+    callback edit-first();
+    edit-first() => { sheet.edit-cell(0, 0); }
+
+    launch := Button {
+        x: 12px; y: 12px; width: 130px; height: 36px;
+        text: "Open";
+        clicked => { root.dialog-open = true; }
+    }
+    other := Button {
+        x: 602px; y: 12px; width: 130px; height: 36px;
+        text: "Outside";
+        clicked => { root.background-clicks += 1; }
+    }
+    show-panel := Button {
+        x: 180px; y: 12px; width: 130px; height: 36px;
+        text: "Panel";
+        clicked => { root.popup-open = true; }
+        panel := PopupWindow {
+            open <-> root.popup-open;
+            modal <- root.modal;
+            close-on-outside <- root.dismiss;
+            close-on-escape <- root.dismiss;
+            width: 280px; height: 180px;
+            closed => { root.closed += 1; }
+            panel-choice := ComboBox {
+                model <- root.options;
+                current-index <-> root.selected;
+                selected(value) => { root.chosen = value; root.selections += 1; }
+            }
+            done := Button { text: "Done"; clicked => { panel.close(); } }
+        }
+    }
+    show-drawer := Button {
+        x: 340px; y: 12px; width: 130px; height: 36px; text: "Drawer";
+        clicked => { root.drawer-open = true; }
+    }
+    folders := TreeView {
+        x: 12px; y: 88px; width: 280px; height: 218px;
+        row-height: 36px;
+        current-key <-> root.current;
+        enabled <- !root.blocked;
+        expanded(key) => { root.expansions += 1; }
+        collapsed(key) => { root.collapses += 1; }
+        for item in root.records : TreeRow {
+            key <- item.key;
+            parent-key <- item.parent;
+            TreeCell { text <-> item.name; read-only <- root.locked; }
+        }
+    }
+    sheet := TableView {
+        x: 312px; y: 88px; width: 422px; height: 218px;
+        enabled <- !root.blocked;
+        current-row <-> root.sheet-row;
+        row-height: 36px;
+        edit-on-tab: true;
+        edit-on-click <- root.click-edit;
+        TableColumn { title: "Name"; width: 180px; }
+        TableColumn { title: "Option"; width: 200px; }
+        for item in root.records : TableRow {
+            TableCell { text <-> item.name; read-only <- root.locked; }
+            ChoiceCell {
+                choices <- root.options;
+                choice <-> root.selected;
+                chosen-item(value) => { root.chosen = value; root.selections += 1; }
+            }
+        }
+    }
+    area := ContextMenuArea {
+        x: 10px; y: 360px; width: 140px; height: 130px;
+        Rectangle { background: #456788; }
+        Menu {
+            MenuItem { text: "Unavailable"; enabled: false; }
+            MenuItem { text: "Run"; activated => { root.menu-actions += 1; } }
+            Menu {
+                title: "More";
+                MenuItem { text: "Inspect"; activated => { root.menu-actions += 10; } }
+            }
+        }
+    }
+    dialog := Dialog {
+        open <-> root.dialog-open;
+        close-on-escape <- root.dismiss;
+        title: "Edit"; width: 400px; height: 326px;
+        rejected => { root.rejected += 1; }
+        accepted => { root.accepted += 1; }
+        picker := ComboBox {
+            enabled <- !root.blocked;
+            visible <- root.show-choice;
+            model <- root.options;
+            current-index <-> root.selected;
+            selected(value) => { root.chosen = value; root.selections += 1; }
+        }
+        next := Button { text: "More"; clicked => { root.child-open = true; } }
+        confirm := DialogButton { role: accept; text: "Confirm"; }
+        child := Dialog {
+            open <-> root.child-open;
+            title: "Nested"; width: 220px; height: 150px;
+            cancel := DialogButton { role: reject; text: "Cancel"; }
+        }
+    }
+    drawer := Drawer {
+        open <-> root.drawer-open;
+        edge: left; width: 240px;
+        closed => { root.closed += 1; }
+        drawer-choice := ComboBox { model <- root.options; current-index <-> root.selected; }
+    }
+}
+
+export component EditingStates inherits Window {
+    width <- 320px; height <- 360px;
+    in-out property <string> draft: "Base";
+    in-out property <bool> blocked: false;
+    in-out property <bool> locked: false;
+    out property <int> edits: 0;
+    field0 := TextInput {
+        y <- 0px; width <- 280px; height <- 60px;
+        text <-> root.draft;
+        read-only <- root.locked;
+        enabled <- !root.blocked;
+        edited => { root.edits += 1; }
+    }
+    field1 := LineEdit {
+        y <- 70px; width <- 280px; height <- 60px;
+        text <-> root.draft;
+        read-only <- root.locked;
+        enabled <- !root.blocked;
+        edited => { root.edits += 1; }
+    }
+    field2 := SearchField {
+        y <- 140px; width <- 280px; height <- 60px;
+        text <-> root.draft;
+        read-only <- root.locked;
+        enabled <- !root.blocked;
+        edited(text) => { root.edits += 1; }
+    }
+    field3 := TextEdit {
+        y <- 210px; width <- 280px; height <- 60px;
+        text <-> root.draft;
+        read-only <- root.locked;
+        enabled <- !root.blocked;
+        edited(text) => { root.edits += 1; }
+    }
+    field4 := TextArea {
+        y <- 280px; width <- 280px; height <- 60px;
+        text <-> root.draft;
+        read-only <- root.locked;
+        enabled <- !root.blocked;
+        edited(text) => { root.edits += 1; }
+    }
+}

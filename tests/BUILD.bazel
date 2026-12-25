@@ -282,6 +282,8 @@ rust_test(
     name = "gpu_test",
     size = "small",
     srcs = [
+        "control_matrix.rs",
+        "gpu_control_states.rs",
         "gpu_navigation.rs",
         "gpu_paint_mesh.rs",
         "gpu_readback.rs",
@@ -293,6 +295,7 @@ rust_test(
         "//conditions:default": [],
     }),
     data = [
+        "control_states.xr",
         "rectangle_animation.xr",
         "//examples/controls:controls.xr",
         "//examples/form:form.xr",
@@ -326,6 +329,7 @@ rust_test(
         "requires-gpu",
     ],
     deps = [
+        ":control_states_ui",
         ":rectangle_animation_ui",
         "//crates/xrack-assets:xrack_assets",
         "//crates/xrack-compiler:xrack_compiler",
@@ -640,6 +644,36 @@ rust_library(
         "//crates/xrack-interpreter:xrack_interpreter",
         "//crates/xrack-runtime:xrack_runtime",
         "//crates/xrack-testing:xrack_testing",
+    ],
+)
+
+xr_ui_library(
+    name = "control_states_ui",
+    src = "control_states.xr",
+)
+
+rust_test(
+    name = "control_states_test",
+    srcs = [
+        "control_matrix.rs",
+        "control_states_test.rs",
+    ],
+    crate_root = "control_states_test.rs",
+    compile_data = [
+        "control_states.xr",
+        "//examples/async_demo:async.xr",
+        "//examples/controls:controls.xr",
+    ],
+    edition = "2024",
+    deps = [
+        ":control_states_ui",
+        ":parity_support",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-layout:xrack_layout",
+        "//crates/xrack-runtime:xrack_runtime",
+        "//crates/xrack-testing:xrack_testing",
+        "//examples/async_demo:async_ui",
+        "//examples/controls:controls_ui",
     ],
 )
 

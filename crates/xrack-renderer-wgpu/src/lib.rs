@@ -3381,6 +3381,11 @@ impl Renderer {
             && frame.cleared_background.is_none_or(|clear| {
                 clear.surface.is_none() || clear.covers(node) && batch_list_rows
             });
+        let row_address = if batch_list_rows && display.collect_surfaces {
+            self.row_paint.begin_list(node)
+        } else {
+            None
+        };
         // Cropped glyph quads can replace a band scissor when its only
         // enclosing scissor is the full device-pixel viewport.
         display.viewport_label_masks = batch_images
@@ -3473,8 +3478,16 @@ impl Renderer {
             if batch_list_rows && layout.enabled == row_enabled {
                 path.extend_from_slice(i.as_slice());
                 let collected = !frame.input.is_hovered(path)
-                    && display
-                        .try_append(|display| self.collect_list_row(node, layout, display, theme));
+                    && display.try_append(|display| {
+                        self.collect_list_row(
+                            node,
+                            layout,
+                            display,
+                            theme,
+                            row_address,
+                            i.direct_index(),
+                        )
+                    });
                 path.truncate(depth);
                 if collected {
                     self.display_batch_stats.list_rows += 1;

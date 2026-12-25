@@ -2581,10 +2581,11 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
                 && tree.is_none()
                 && tree_selection.is_none()
                 && !row_headers;
+            let visible = list.first_row..list.first_row.saturating_add(delegates.len());
             let mut prepared_rows = if plain_list {
                 self.row_layouts
                     .as_deref_mut()
-                    .and_then(|cache| cache.prepared_list_rows(&self.path, scope, list.first_row))
+                    .and_then(|cache| cache.prepared_list_rows(&self.path, scope, visible))
             } else if node.kind == ItemKind::TableView
                 && grid.is_none()
                 && tree.is_none()
@@ -2596,7 +2597,7 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
                         &node.table_column_order,
                         scope,
                         row_headers,
-                        list.first_row,
+                        visible,
                     )
                 })
             } else {
@@ -2636,7 +2637,7 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
                         && (plain_list != (delegate.kind == ItemKind::TableRow))
                         && delegate.row_key.is_some()
                     {
-                        if let Some(row) = cache.take(index, &delegate, flags) {
+                        if let Some(row) = cache.reuse(index, &delegate, flags) {
                             return row;
                         }
                         (!delegate.owns_storage()).then(|| delegate.snapshot_identity())
@@ -2702,7 +2703,7 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
                     }
                     row.children.push(delegate);
                     if let Some(cache) = &mut prepared_rows {
-                        cache.push(source, flags, &row);
+                        cache.store(index, source, flags, &row);
                     }
                     row
                 })

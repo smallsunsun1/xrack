@@ -891,13 +891,17 @@ impl Builder<'_> {
         let split = (node.kind == ItemKind::SplitHandle)
             .then(|| self.layout.split_handle_range(path))
             .flatten();
-        let page_count =
-            (self.ios && node.kind.is_indexed_selector()).then(|| page_indicator_count(node));
+        let page_count = node
+            .kind
+            .is_indexed_selector()
+            .then(|| page_indicator_count(node));
         if page_count == Some(0) {
             return None;
         }
-        let page_adjustments = [true, false].map(|forward| {
-            page_count.is_some() && item.enabled && page_indicator_step(node, forward).is_some()
+        let page_adjustments = [Action::Increment, Action::Decrement].map(|action| {
+            page_count.is_some()
+                && item.enabled
+                && adjustment(self.input, self.scene, path, node, action).is_some()
         });
         let heading = match node.kind {
             ItemKind::Text | ItemKind::Label => node
@@ -916,7 +920,7 @@ impl Builder<'_> {
         let role = match (self.ios, node.kind) {
             _ if heading.is_some() => Role::Heading,
             (true, ItemKind::Tumbler) => Role::SpinButton,
-            (true, kind) if kind.is_indexed_selector() && page_adjustments.contains(&true) => {
+            (_, kind) if kind.is_indexed_selector() && page_adjustments.contains(&true) => {
                 Role::SpinButton
             }
             // AccessKit maps SpinButton to UIKit's Adjustable trait.
@@ -1621,22 +1625,16 @@ impl Builder<'_> {
         self.expand_actions(element, &target, accessible, children, siblings);
         if role == Role::Slider && split.is_none()
             || supports_text_value(node)
-            || node.kind == ItemKind::DoubleSpinBox && spin_editable(node)
+            || spin_editable(node)
         {
             accessible.add_action(Action::SetValue);
         }
         if text_editor && target.focusable {
             accessible.add_action(Action::SetTextSelection);
         }
-        if role == Role::Slider && split.is_none()
-            || role == Role::SpinButton
-                && is_spin_box(node.kind)
-                && !node.boolean("read-only", false)
-        {
-            for (increase, action) in [(true, Action::Increment), (false, Action::Decrement)] {
-                if (!self.ios && node.kind != ItemKind::CustomItem)
-                    || self.ios_value_can_step(node, path, increase)
-                {
+        if role == Role::Slider && split.is_none() || is_spin_box(node.kind) {
+            for action in [Action::Increment, Action::Decrement] {
+                if adjustment(self.input, self.scene, path, node, action).is_some() {
                     accessible.add_action(action);
                 }
             }
@@ -1651,10 +1649,7 @@ impl Builder<'_> {
         }
         if role == Role::ScrollBar {
             accessible.add_action(Action::SetValue);
-            if !self.ios {
-                accessible.add_action(Action::Increment);
-                accessible.add_action(Action::Decrement);
-            } else if let (Some(value), Some(maximum), Some(step)) = (
+            if let (Some(value), Some(maximum), Some(step)) = (
                 accessible.numeric_value(),
                 accessible.max_numeric_value(),
                 accessible.numeric_value_step(),
@@ -1663,8 +1658,10 @@ impl Builder<'_> {
                 && !accessible.is_read_only()
             {
                 // The slider role exposes UIKit's Adjustable trait.
-                accessible.set_role(Role::Slider);
-                accessible.set_role_description("scroll bar");
+                if self.ios {
+                    accessible.set_role(Role::Slider);
+                    accessible.set_role_description("scroll bar");
+                }
                 if value < maximum {
                     accessible.add_action(Action::Increment);
                 }
@@ -2018,30 +2015,37 @@ impl Builder<'_> {
                 }
             }
             Role::SpinButton => {
-                let (min, max, value, step) = if node.kind == ItemKind::DoubleSpinBox {
+                if node.kind == ItemKind::DoubleSpinBox {
                     let range = DecimalSpinRange::from_node(node);
                     let (min, max) = range.limits();
-                    (min, max, range.value(), range.step())
+                    accessible.set_min_numeric_value(min);
+                    accessible.set_max_numeric_value(max);
+                    accessible.set_numeric_value(range.value());
+                    accessible.set_numeric_value_step(range.step());
                 } else {
                     let min = node.int("minimum").unwrap_or(0);
                     let max = node.int("maximum").unwrap_or(100).max(min);
-                    (
-                        min as f64,
-                        max as f64,
-                        SpinRange::from_node(node).value() as f64,
-                        node.int("step-size").unwrap_or(1).max(0) as f64,
-                    )
-                };
-                accessible.set_min_numeric_value(min);
-                accessible.set_max_numeric_value(max);
-                accessible.set_numeric_value(value);
-                accessible.set_numeric_value_step(step);
-                if self.ios && is_spin_box(node.kind) {
-                    accessible.set_value(if spin_editable(node) && self.input.is_focused(path) {
-                        self.input.editor_value(node).into_owned()
-                    } else {
-                        spin_text(node)
-                    });
+                    let value = SpinRange::from_node(node).value();
+                    let step = node.int("step-size").unwrap_or(1).max(0);
+                    // Numeric fields in AccessKit are f64. Never expose a
+                    // rounded integer in place of the actual value or limit.
+                    if let Some(n) = exact_numeric(min) {
+                        accessible.set_min_numeric_value(n);
+                    }
+                    if let Some(n) = exact_numeric(max) {
+                        accessible.set_max_numeric_value(n);
+                    }
+                    if let Some(n) = exact_numeric(value) {
+                        accessible.set_numeric_value(n);
+                    }
+                    if let Some(n) = exact_numeric(step) {
+                        accessible.set_numeric_value_step(n);
+                    }
+                }
+                if spin_editable(node) && self.input.is_focused(path) {
+                    accessible.set_value(self.input.editor_value(node).into_owned());
+                } else if self.ios || accessible.numeric_value().is_none() {
+                    accessible.set_value(spin_text(node));
                 }
                 if node.boolean("read-only", false) {
                     accessible.set_read_only();
@@ -2118,40 +2122,6 @@ impl Builder<'_> {
                     .set_numeric_value_step(range_node.number("step").unwrap_or(1.0).max(0.0));
             }
             _ => {}
-        }
-    }
-
-    fn ios_value_can_step(&self, node: &Node, path: &[usize], increase: bool) -> bool {
-        if is_spin_box(node.kind) {
-            let action = if increase {
-                SpinAction::Increase
-            } else {
-                SpinAction::Decrease
-            };
-            return self
-                .input
-                .resolve_spin_action(self.scene, path, action)
-                .is_some_and(|action| {
-                    if node.kind == ItemKind::DoubleSpinBox {
-                        decimal_spin_value_after(node, action).is_some()
-                    } else {
-                        spin_value_after(node, action).is_some()
-                    }
-                });
-        }
-        let action = if increase {
-            RangeAction::Increase
-        } else {
-            RangeAction::Decrease
-        };
-        if node.kind == ItemKind::RangeThumb {
-            path.split_last()
-                .and_then(|(&thumb, parent)| {
-                    SliderInterval::from_node(self.scene.at_path(parent)?).apply(thumb, action)
-                })
-                .is_some()
-        } else {
-            SliderRange::from_node(node).apply(action).is_some()
         }
     }
 
@@ -3521,6 +3491,100 @@ pub(crate) fn supports_ios_edit_activation(node: &Node) -> bool {
     (xrack_runtime::is_text_input(node.kind) && !node.text_read_only()) || spin_editable(node)
 }
 
+// Every integer in this interval survives a round trip through f64.
+// Beyond it, accept decimal strings so an already rounded number cannot
+// overwrite a neighbouring i64 value.
+const MAX_SAFE_INTEGER: i64 = (1_i64 << 53) - 1;
+
+fn exact_numeric(value: i64) -> Option<f64> {
+    (-MAX_SAFE_INTEGER..=MAX_SAFE_INTEGER)
+        .contains(&value)
+        .then_some(value as f64)
+}
+
+pub(crate) fn spin_set_value(node: &Node, data: Option<&ActionData>) -> Option<SpinAction> {
+    use xrack_runtime::{SpinDecimal, decimal_separator};
+    if !spin_editable(node) || !node.boolean("enabled", true) {
+        return None;
+    }
+    match (node.kind, data?) {
+        (ItemKind::SpinBox, ActionData::Value(text)) => {
+            text.trim().parse::<i64>().ok().map(SpinAction::Commit)
+        }
+        (ItemKind::SpinBox, ActionData::NumericValue(n))
+            if n.abs() <= MAX_SAFE_INTEGER as f64 && n.fract() == 0. =>
+        {
+            Some(SpinAction::Commit(*n as i64))
+        }
+        (ItemKind::DoubleSpinBox, ActionData::Value(text)) => {
+            SpinDecimal::parse(text, decimal_separator(node)).map(SpinAction::CommitDecimal)
+        }
+        (ItemKind::DoubleSpinBox, ActionData::NumericValue(n)) => {
+            SpinDecimal::new(*n).map(SpinAction::CommitDecimal)
+        }
+        _ => None,
+    }
+}
+
+pub(crate) enum Adjustment {
+    Range(RangeAction),
+    Control(ControlAction),
+}
+
+/// Both the advertised actions and the eventual request consult the live
+/// control semantics. Bounds alone cannot account for wrapping or a draft.
+pub(crate) fn adjustment(
+    input: &Interaction,
+    scene: &Node,
+    path: &[usize],
+    node: &Node,
+    action: Action,
+) -> Option<Adjustment> {
+    if !node.boolean("enabled", true) {
+        return None;
+    }
+    let increase = match action {
+        Action::Increment => true,
+        Action::Decrement => false,
+        _ => return None,
+    };
+    if node.kind.is_indexed_selector() {
+        let index = page_indicator_step(node, increase)?;
+        return Some(Adjustment::Control(ControlAction::Select(index)));
+    }
+    if is_spin_box(node.kind) {
+        let step = if increase {
+            SpinAction::Increase
+        } else {
+            SpinAction::Decrease
+        };
+        let resolved = input.resolve_spin_action(scene, path, step)?;
+        if node.kind == ItemKind::DoubleSpinBox {
+            decimal_spin_value_after(node, resolved)?;
+        } else {
+            spin_value_after(node, resolved)?;
+        }
+        // apply_control resolves the live draft at dispatch.
+        return Some(Adjustment::Control(ControlAction::Spin(step)));
+    }
+    let step = if increase {
+        RangeAction::Increase
+    } else {
+        RangeAction::Decrease
+    };
+    if node.kind == ItemKind::RangeThumb {
+        let (&thumb, parent) = path.split_last()?;
+        SliderInterval::from_node(scene.at_path(parent)?).apply(thumb, step)?;
+    } else if matches!(node.kind, ItemKind::Slider | ItemKind::Dial)
+        || node.custom_range().is_some()
+    {
+        SliderRange::from_node(node).apply(step)?;
+    } else {
+        return None;
+    }
+    Some(Adjustment::Range(step))
+}
+
 pub(crate) fn supports_text_value(node: &Node) -> bool {
     if let Some(c) = node.text_client() {
         return !c.read_only;
@@ -4625,7 +4689,106 @@ mod tests {
     }
 
     #[test]
-    fn ios_numeric_actions_follow_the_runtime_bounds_and_decimal_format() {
+    fn numeric_action_matrix_respects_limits_wrap_and_step_on_both_projections() {
+        for kind in [
+            ItemKind::Slider,
+            ItemKind::Dial,
+            ItemKind::SpinBox,
+            ItemKind::DoubleSpinBox,
+        ] {
+            for (value, step, wrap, enabled, up, down) in [
+                (0, 1, false, true, true, false),
+                (5, 1, false, true, true, true),
+                (10, 1, false, true, false, true),
+                (10, 1, true, true, true, true),
+                (5, 0, false, true, false, false),
+                (5, 1, false, false, false, false),
+            ] {
+                if kind == ItemKind::Slider && wrap {
+                    continue;
+                }
+                let mut control = Node::new(kind, Some("value"));
+                length(&mut control, "width", 150.);
+                length(&mut control, "height", 48.);
+                control.set_property("accessible-name", "Value".to_owned().into());
+                control.set_property("enabled", enabled.into());
+                control.set_property("wrap", wrap.into());
+                let number = |n: i32| {
+                    if kind == ItemKind::SpinBox {
+                        Value::Int(n.into())
+                    } else {
+                        Value::Float(n.into())
+                    }
+                };
+                control.set_property("minimum", number(0));
+                control.set_property("maximum", number(10));
+                control.set_property("value", number(value));
+                control.set_property(
+                    if is_spin_box(kind) {
+                        "step-size"
+                    } else {
+                        "step"
+                    },
+                    number(step),
+                );
+                let mut scene = Node::new("Window", None);
+                scene.children.push(control);
+                let scene = Rc::new(scene);
+                let frame = Rc::new(layout(&scene, Size::new(220., 80.), &mut Text));
+                for ios in [false, true] {
+                    let update = Projection::default()
+                        .update_tree(&scene, &frame, &Interaction::default(), 1., None, ios)
+                        .unwrap();
+                    let (_, node) = named(&update, "Value");
+                    assert_eq!(
+                        [
+                            node.supports_action(Action::Increment),
+                            node.supports_action(Action::Decrement)
+                        ],
+                        [up, down],
+                        "{kind} value={value} step={step} wrap={wrap} enabled={enabled} ios={ios}"
+                    );
+                    assert_eq!(node.supports_action(Action::SetValue), enabled);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn spin_set_value_checks_format_and_editability_before_dispatch() {
+        use xrack_runtime::SpinDecimal;
+        let mut node = Node::new("DoubleSpinBox", None);
+        node.set_property("decimal-separator", ",".to_string().into());
+        let commit = SpinAction::CommitDecimal(SpinDecimal::new(1.25).unwrap());
+        let parse =
+            |node: &Node, value: &str| spin_set_value(node, Some(&ActionData::Value(value.into())));
+        assert_eq!(parse(&node, "1,25"), Some(commit));
+        assert_eq!(parse(&node, "1.25"), None);
+        assert_eq!(
+            spin_set_value(&node, Some(&ActionData::NumericValue(1.25))),
+            Some(commit)
+        );
+        for kind in [ItemKind::SpinBox, ItemKind::DoubleSpinBox] {
+            for (key, value) in [("enabled", false), ("editable", false), ("read-only", true)] {
+                let mut node = Node::new(kind, None);
+                node.set_property(key, value.into());
+                assert_eq!(parse(&node, "5"), None);
+                assert_eq!(
+                    spin_set_value(&node, Some(&ActionData::NumericValue(5.))),
+                    None
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn numeric_actions_follow_bounds_and_refresh_with_the_edit_draft() {
+        for ios in [false, true] {
+            check_numeric_actions(ios);
+        }
+    }
+
+    fn check_numeric_actions(ios: bool) {
         let mut window = Node::new("Window", None);
         let mut band = Node::new("RangeSlider", Some("band"));
         length(&mut band, "width", 180.0);
@@ -4653,7 +4816,7 @@ mod tests {
         let original = Rc::new(window.clone());
         let frame = Rc::new(layout(&original, size, &mut Text));
         let update = projection
-            .update_tree(&original, &frame, &input, 1.0, None, true)
+            .update_tree(&original, &frame, &input, 1.0, None, ios)
             .unwrap();
         let (_, lower) = named(&update, "Lower value");
         let (_, upper) = named(&update, "Upper value");
@@ -4663,7 +4826,7 @@ mod tests {
             assert_eq!(thumb.supports_action(Action::Decrement), !increase);
         }
         let (offset_id, offset) = named(&update, "Offset");
-        assert_eq!(offset.value(), Some("1,25"));
+        assert_eq!(offset.value(), ios.then_some("1,25"));
         assert_eq!(offset.numeric_value(), Some(1.25));
         assert!(!offset.supports_action(Action::Increment));
         assert!(offset.supports_action(Action::Decrement));
@@ -4673,12 +4836,12 @@ mod tests {
         let editor = original.child_at(1).unwrap();
         input.edit_spin(editor, xrack_layout::EditAction::ReplaceAll("1,25"));
         let focused = projection
-            .update_tree(&original, &frame, &input, 1.0, None, true)
+            .update_tree(&original, &frame, &input, 1.0, None, ios)
             .unwrap();
         assert_eq!(focused.focus, offset_id);
         input.edit_spin(editor, xrack_layout::EditAction::ReplaceAll("0,75"));
         let draft = projection
-            .update_tree(&original, &frame, &input, 1.0, None, true)
+            .update_tree(&original, &frame, &input, 1.0, None, ios)
             .unwrap();
         assert_eq!(draft.focus, offset_id);
         let (id, offset) = named(&draft, "Offset");
@@ -4692,12 +4855,15 @@ mod tests {
         let read_only = Rc::new(window);
         let frame = Rc::new(layout(&read_only, size, &mut Text));
         let update = projection
-            .update_tree(&read_only, &frame, &input, 1.0, None, true)
+            .update_tree(&read_only, &frame, &input, 1.0, None, ios)
             .unwrap();
         let (id, offset) = named(&update, "Offset");
         assert_eq!(id, offset_id);
-        assert_eq!(offset.role(), Role::Group);
-        assert_eq!(offset.value(), Some("1,25"));
+        assert_eq!(
+            offset.role(),
+            if ios { Role::Group } else { Role::SpinButton }
+        );
+        assert_eq!(offset.value(), ios.then_some("1,25"));
         assert!(!offset.supports_action(Action::Increment));
         assert!(!offset.supports_action(Action::Decrement));
     }
@@ -4827,7 +4993,13 @@ mod tests {
     }
 
     #[test]
-    fn ios_standalone_scroll_bar_adjustments_follow_range_and_interactivity() {
+    fn standalone_scroll_bar_adjustments_follow_range_and_interactivity() {
+        for ios in [false, true] {
+            check_scroll_bar_actions(ios);
+        }
+    }
+
+    fn check_scroll_bar_actions(ios: bool) {
         let input = Interaction::default();
         for (position, size, step, interactive, enabled, increment, decrement) in [
             (0.0, 0.25, 0.125, true, true, true, false),
@@ -4854,12 +5026,12 @@ mod tests {
             let frame = Rc::new(layout(&scene, Size::new(200.0, 150.0), &mut Text));
             let mut projection = Projection::default();
             let update = projection
-                .update_tree(&scene, &frame, &input, 3.0, None, true)
+                .update_tree(&scene, &frame, &input, 3.0, None, ios)
                 .unwrap();
             let (id, bar) = named(&update, "Scroll bar");
             assert_eq!(
                 bar.role(),
-                if increment || decrement {
+                if ios && (increment || decrement) {
                     Role::Slider
                 } else {
                     Role::ScrollBar
@@ -5900,7 +6072,13 @@ mod tests {
     }
 
     #[test]
-    fn ios_page_indicator_reports_the_current_page_and_available_adjustments() {
+    fn page_indicator_reports_the_current_page_and_available_adjustments() {
+        for ios in [false, true] {
+            check_page_indicator(ios);
+        }
+    }
+
+    fn check_page_indicator(ios: bool) {
         for (count, index, interactive, enabled, value, increase, decrease) in [
             (3, 0, true, true, "Page 1 of 3", true, false),
             (3, 2, true, true, "Page 3 of 3", false, true),
@@ -5932,7 +6110,7 @@ mod tests {
             let frame = Rc::new(layout(&scene, Size::new(200.0, 100.0), &mut Text));
             let mut projection = Projection::default();
             let tree = projection
-                .update_tree(&scene, &frame, &Interaction::default(), 1.0, None, true)
+                .update_tree(&scene, &frame, &Interaction::default(), 1.0, None, ios)
                 .unwrap();
             if count == 0 {
                 assert!(

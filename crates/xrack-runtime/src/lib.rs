@@ -314,6 +314,8 @@ pub use range::{
 #[doc(hidden)]
 pub use record::RecordLayout;
 pub use record::{RecordList, RecordRowValidator, RecordValue};
+#[doc(hidden)]
+pub use repeat::RowWindow;
 pub use repeat::{Repeater, repeat_scene, static_repeat_scene};
 #[doc(hidden)]
 pub use row_heights::{RowHeightOverrides, RowHeightProjection, RowHeights};

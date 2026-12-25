@@ -63,7 +63,7 @@ mod local_task;
 mod media_selection;
 #[cfg(target_os = "macos")]
 mod metal_presentation;
-#[cfg(any(target_os = "android", target_os = "ios"))]
+#[cfg(any(target_os = "android", target_os = "ios", test))]
 mod mobile_accessibility;
 mod mobile_entry;
 #[cfg(any(target_os = "android", target_os = "ios", test))]
@@ -330,13 +330,15 @@ use xrack_layout::{TextMeasurer, WindowSession};
 use xrack_renderer_wgpu::{PointerCaret, Renderer, TouchSelectionDrag};
 #[cfg(any(not(target_os = "android"), test))]
 use xrack_runtime::CursorShape;
+#[cfg(any(target_os = "android", target_os = "ios"))]
+use xrack_runtime::decimal_separator;
 use xrack_runtime::{
     ColorScheme, Component, ControlAction, DragAction, EventResult, FocusRequests,
     ImagePlaybackQueue, KeyPhase, NativeDialogQueue, NativeDialogResult, Node, Orientation,
     PointerButton, PointerEvent, PointerEventKind, PointerHandle, RangeAction, ReturnKey, RowKey,
     RowSelection, SceneTransition, ScrollRequests, SecondaryWindowRegistration, SpinAction,
-    SpinDecimal, TablePaste, TextCommand, combo_editable, decimal_separator, is_calendar_control,
-    is_multiline_text_input, is_spin_box, spin_editable,
+    TablePaste, TextCommand, combo_editable, is_calendar_control, is_multiline_text_input,
+    is_spin_box, spin_editable,
 };
 pub use xrack_runtime::{EventLoopError, invoke_from_event_loop};
 #[cfg(target_os = "android")]
@@ -1195,7 +1197,10 @@ pub(crate) enum AccessibilityEscape {
         session: u64,
         path: Vec<usize>,
     },
-    Choice(Target),
+    Choice {
+        target: Target,
+        session: u64,
+    },
     CellEdit(Target),
     Control {
         target: Target,

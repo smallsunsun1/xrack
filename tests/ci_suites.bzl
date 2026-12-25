@@ -31,6 +31,7 @@ def xrack_test_suites():
             "//crates/xrack-compiler/tests/modular:modular_test",
             "//crates/xrack-compiler/tests/modular:aot_values_test",
             "//tests:compiler_test",
+            "//tests:control_states_test",
             "//tests:declarative_ui_aot_test",
             "//tests:declarative_ui_cli_test",
             "//tests:expressions_test",

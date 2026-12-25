@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+mod control_matrix;
+mod gpu_control_states;
 mod gpu_navigation;
 
 mod gpu_paint_mesh;
@@ -19348,6 +19350,89 @@ fn wheel_adjustment_moves_the_numeric_thumb_in_the_rendered_frame() {
     assert_eq!(before.pixel(old.0, old.1), after.pixel(next.0, next.1));
     assert_ne!(before.pixel(next.0, next.1), after.pixel(next.0, next.1));
     assert_ne!(before.pixel(old.0, old.1), after.pixel(old.0, old.1));
+}
+
+#[test]
+fn controls_state_matrix_keeps_aot_and_interpreter_pixels_and_focus_in_sync() {
+    use std::time::Duration;
+    use xrack_runtime::Component;
+
+    let device = pollster::block_on(xrack_renderer_wgpu::RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))
+    .unwrap();
+    let mut generated = Renderer::with_device(device.clone()).unwrap();
+    let mut interpreted = Renderer::with_device(device).unwrap();
+    let mut ui = ControlsDemo::new();
+    let live = interpret_example("examples/controls/controls.xr")
+        .create("ControlsDemo")
+        .unwrap();
+    let path = [2, 1];
+    for dpi in [1, 2] {
+        let mut inputs = [Interaction::default(), Interaction::default()];
+        let mut original = None;
+        for state in [
+            "idle", "hover", "pressed", "focused", "disabled", "restored",
+        ] {
+            let disabled = state == "disabled";
+            ui.set_muted(disabled);
+            live.set("muted", disabled.into()).unwrap();
+            let draw =
+                |renderer: &mut Renderer, component: &dyn Component, input: &mut Interaction| {
+                    let scene = component.render_shared();
+                    let layout = renderer.layout_with_input(&scene, Size::new(540., 652.), input);
+                    input.reconcile(&scene, &layout);
+                    let item = layout.at_path(&path).unwrap();
+                    assert_eq!(item.enabled, !disabled);
+                    let target = input.accessibility_target(&scene, &layout, &path);
+                    assert_eq!(target.is_some(), !disabled);
+                    match state {
+                        "hover" => {
+                            let point = SliderGeometry::new(item.bounds, Orientation::Horizontal)
+                                .position(0.25);
+                            input.pointer_move(&scene, &layout, point);
+                            assert!(input.is_hovered(&path));
+                        }
+                        "pressed" => {
+                            input.pointer_press();
+                            assert!(input.is_pressed(&path));
+                        }
+                        "focused" => {
+                            *input = Interaction::default();
+                            input.focus_target(&scene, &layout, target.unwrap());
+                            assert!(input.is_focused(&path));
+                        }
+                        "disabled" => assert!(!input.is_focused(&path)),
+                        "restored" => *input = Interaction::default(),
+                        _ => {}
+                    }
+                    renderer
+                        .snapshot_at(
+                            &scene,
+                            540 * dpi,
+                            652 * dpi,
+                            dpi as f32,
+                            input,
+                            Duration::ZERO,
+                        )
+                        .unwrap()
+                };
+            let a = draw(&mut generated, &ui, &mut inputs[0]);
+            let b = draw(&mut interpreted, &live, &mut inputs[1]);
+            assert_same_pixels(&a, &b);
+            if let Some(idle) = &original {
+                if matches!(state, "focused" | "disabled") {
+                    assert!(a.rgba != *idle, "missing {state} appearance at {dpi}x");
+                }
+                if state == "restored" {
+                    assert!(a.rgba == *idle);
+                }
+            } else {
+                original = Some(a.rgba);
+            }
+        }
+    }
 }
 
 #[test]

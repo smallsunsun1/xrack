@@ -65,10 +65,7 @@ pub(crate) struct PreparedRows {
     order: TableColumnOrder,
     scope: u64,
     headers: bool,
-    first: usize,
-    previous_first: usize,
-    current: Vec<Option<PreparedRow>>,
-    previous: Vec<Option<PreparedRow>>,
+    visible: xrack_runtime::RowWindow<PreparedRow>,
     used: bool,
 }
 
@@ -84,72 +81,55 @@ impl PreparedRows {
         order: &TableColumnOrder,
         scope: u64,
         headers: bool,
-        first: usize,
+        visible: std::ops::Range<usize>,
     ) -> &'a mut Self {
         let rows = cache.get_or_insert_with(|| PreparedRows {
             order: order.clone(),
             scope,
             headers,
-            first,
-            previous_first: first,
-            current: Vec::new(),
-            previous: Vec::new(),
+            visible: Default::default(),
             used: false,
         });
         if &rows.order != order || rows.scope != scope || rows.headers != headers {
-            rows.previous.clear();
+            rows.visible = Default::default();
             rows.order = order.clone();
             rows.scope = scope;
             rows.headers = headers;
         }
-        rows.first = first;
-        rows.current.clear();
+        rows.visible.move_to(visible);
         rows.used = true;
         rows
     }
 
     pub(crate) fn finish(&mut self) -> bool {
-        if !std::mem::take(&mut self.used) {
-            return false;
-        }
-        std::mem::swap(&mut self.previous, &mut self.current);
-        self.previous_first = self.first;
-        self.current.clear();
-        true
+        std::mem::take(&mut self.used)
     }
 
-    pub(crate) fn take(
-        &mut self,
+    pub(crate) fn reuse(
+        &self,
         position: usize,
         source: &Node,
         selection: [bool; 2],
     ) -> Option<Node> {
-        let slot = self
-            .previous
-            .get_mut(position.checked_sub(self.previous_first)?)?;
-        if !slot
-            .as_ref()
-            .is_some_and(|row| row.selection == selection && row.source.matches(source))
-        {
-            return None;
-        }
-        let row = slot.take()?;
-        let node = row.node.clone();
-        self.current.push(Some(row));
-        Some(node)
+        let row = self.visible.get(position)?;
+        (row.selection == selection && row.source.matches(source)).then(|| row.node.clone())
     }
 
-    pub(crate) fn push(
+    pub(crate) fn store(
         &mut self,
+        position: usize,
         source: Option<SharedNodeIdentity>,
         selection: [bool; 2],
         node: &Node,
     ) {
-        self.current.push(source.map(|source| PreparedRow {
+        let Some(slot) = self.visible.slot_mut(position) else {
+            return;
+        };
+        *slot = source.map(|source| PreparedRow {
             source,
             selection,
             node: node.clone(),
-        }));
+        });
     }
 }
 
@@ -219,9 +199,9 @@ impl ColumnSizing {
         order: &TableColumnOrder,
         scope: u64,
         headers: bool,
-        first: usize,
+        visible: std::ops::Range<usize>,
     ) -> &mut PreparedRows {
-        PreparedRows::prepare(&mut self.prepared_rows, order, scope, headers, first)
+        PreparedRows::prepare(&mut self.prepared_rows, order, scope, headers, visible)
     }
 
     fn resolve(&mut self, header: &TableHeader, width: f32) {

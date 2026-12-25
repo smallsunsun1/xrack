@@ -775,6 +775,19 @@ impl<C: Component, T: TextMeasurer> UiDriver<C, T> {
             self.release_menu();
             return Ok(());
         }
+        if self
+            .input
+            .choice_press(self.frame.scene(), self.frame.layout())
+        {
+            if let Some(action) = self
+                .input
+                .choice_release(self.frame.scene(), self.frame.layout())
+            {
+                self.apply_choice(action);
+            }
+            self.refresh();
+            return Ok(());
+        }
         if let Some(close) = self
             .input
             .popup_outside_press(self.frame.scene(), self.frame.layout())
@@ -799,6 +812,23 @@ impl<C: Component, T: TextMeasurer> UiDriver<C, T> {
             }
             return Ok(());
         }
+        if self.input.dialog_pointer_press(self.frame.layout()) {
+            if let Some(close) = self
+                .input
+                .dialog_pointer_release(self.frame.scene(), self.frame.layout())
+            {
+                self.component
+                    .control_at(self.frame.scene(), &close.path, close.action);
+                self.refresh();
+                return Ok(());
+            }
+            // An inert backdrop or disabled child must not count as a click.
+            let wanted = self.frame.scene().at_path(path).and_then(Node::element_id);
+            return Err(TargetError::Missed(
+                wanted.map_or_else(|| format!("{path:?}"), str::to_owned),
+                "modal overlay".to_owned(),
+            ));
+        }
         self.input
             .pointer_press_in_scene(self.frame.scene(), self.frame.layout());
         // Resolve a hit on a control part before consuming the pressed target.
@@ -813,6 +843,14 @@ impl<C: Component, T: TextMeasurer> UiDriver<C, T> {
             return Ok(());
         }
         let target = self.input.pointer_release_target();
+        // Evaluate click-to-edit against the pre-selection snapshot. A
+        // selected-click policy must distinguish the first click from the next.
+        self.input.table_cell_click(
+            self.frame.scene(),
+            self.frame.layout(),
+            target.as_ref(),
+            self.now,
+        );
         let wanted = self.frame.scene().at_path(path).and_then(Node::element_id);
         if let Some(target) = target.filter(|target| target.path == path) {
             self.activate_target(target);
@@ -906,6 +944,34 @@ impl<C: Component, T: TextMeasurer> UiDriver<C, T> {
 
     /// Activate the focused control as with Enter or Space.
     pub fn activate(&mut self, key: ActivationKey) -> bool {
+        if self.input.menu_open() {
+            self.menu_key(MenuKey::Accept);
+            return true;
+        }
+        if self.input.choice_open()
+            && (key == ActivationKey::Enter
+                || self
+                    .input
+                    .focused
+                    .as_ref()
+                    .and_then(|target| target.node_in(self.frame.scene()))
+                    .is_some_and(|node| {
+                        node.kind == ItemKind::ComboBox && !xrack_runtime::combo_editable(node)
+                    }))
+        {
+            self.choice_key(ChoiceKey::Accept);
+            return true;
+        }
+        if key == ActivationKey::Enter
+            && self
+                .input
+                .focused
+                .as_ref()
+                .is_some_and(|target| self.input.table_cell_editing(&target.path))
+        {
+            self.finish_table_edit();
+            return true;
+        }
         if key == ActivationKey::Enter
             && self
                 .input
@@ -990,6 +1056,8 @@ impl<C: Component, T: TextMeasurer> UiDriver<C, T> {
         }
         // focus_next reports scrolling. Focus changes also need delivery
         // when both editors are already visible in the same viewport.
+        self.input.dismiss_choice();
+        self.input.dismiss_menu();
         self.input
             .focus_next(self.frame.scene(), self.frame.layout(), backward);
         self.refresh();
@@ -1005,6 +1073,30 @@ impl<C: Component, T: TextMeasurer> UiDriver<C, T> {
         key: NavigationKey,
         modifiers: xrack_runtime::KeyModifiers,
     ) -> bool {
+        if self.input.menu_open() {
+            self.menu_key(match key {
+                NavigationKey::Home => MenuKey::Home,
+                NavigationKey::End => MenuKey::End,
+                NavigationKey::Up => MenuKey::Up,
+                NavigationKey::Down => MenuKey::Down,
+                NavigationKey::Left => MenuKey::Left,
+                NavigationKey::Right => MenuKey::Right,
+                NavigationKey::PageUp | NavigationKey::PageDown => return false,
+            });
+            return true;
+        }
+        if self.input.choice_open() {
+            self.choice_key(match key {
+                NavigationKey::Home => ChoiceKey::Home,
+                NavigationKey::End => ChoiceKey::End,
+                NavigationKey::Up => ChoiceKey::Up,
+                NavigationKey::Down => ChoiceKey::Down,
+                NavigationKey::PageUp => ChoiceKey::PageUp,
+                NavigationKey::PageDown => ChoiceKey::PageDown,
+                NavigationKey::Left | NavigationKey::Right => return false,
+            });
+            return true;
+        }
         let _focus = self.focus_requests.enter();
         let _scroll = self.scroll_requests.enter();
         let Some(action) = self.input.navigate(
@@ -1165,27 +1257,69 @@ impl<C: Component, T: TextMeasurer> UiDriver<C, T> {
             .input
             .choice_key(self.frame.scene(), self.frame.layout(), key)
         {
-            assert!(
-                self.component
-                    .control_at(self.frame.scene(), &action.path, action.action)
-            );
+            self.apply_choice(action);
         }
         self.refresh();
     }
 
-    #[track_caller]
-    pub fn escape(&mut self) {
+    fn apply_choice(&mut self, input: xrack_layout::ControlInput) {
+        let scene = self.frame.scene();
+        if let ControlAction::Select(index) = input.action
+            && scene
+                .at_path(&input.path)
+                .is_some_and(|node| node.kind == ItemKind::SearchField)
+        {
+            self.input
+                .select_search_suggestion(&mut self.component, scene, index, self.now);
+        } else {
+            // Accepting an unchanged value can legitimately report no change.
+            self.component.control_at(scene, &input.path, input.action);
+        }
+    }
+
+    /// Dismiss only the topmost interaction, just like a single Escape key.
+    pub fn try_escape(&mut self) -> bool {
+        self.input.cancel_shortcut_sequence();
+        self.input.reset_list_typeahead();
+        if self.input.cancel_text_composition(None) || self.input.dismiss_tooltip() {
+            self.refresh();
+            return true;
+        }
+        if self.input.menu_open() {
+            self.menu_key(MenuKey::Escape);
+            return true;
+        }
+        if self.input.choice_open() {
+            self.choice_key(ChoiceKey::Escape);
+            return true;
+        }
         let _focus = self.focus_requests.enter();
         let _scroll = self.scroll_requests.enter();
-        let action = self
+        if self.input.cancel_table_edit() || self.input.dismiss_combo_completion(self.frame.scene())
+        {
+            self.refresh();
+            return true;
+        }
+        let scene = self.frame.scene();
+        let layout = self.frame.layout();
+        let Some(action) = self
             .input
-            .dialog_escape(self.frame.scene(), self.frame.layout())
-            .unwrap_or_else(|| panic!("there is no dismissible dialog"));
-        assert!(
-            self.component
-                .control_at(self.frame.scene(), &action.path, action.action)
-        );
+            .dismiss_focused_swipe(scene, layout)
+            .or_else(|| self.input.dialog_escape(scene, layout))
+        else {
+            return false;
+        };
+        let changed = self
+            .component
+            .control_at(scene, &action.path, action.action);
         self.refresh();
+        changed
+    }
+
+    /// Require one interaction to handle Escape. Use `try_escape` to test rejection.
+    #[track_caller]
+    pub fn escape(&mut self) {
+        assert!(self.try_escape(), "no active interaction handled Escape");
     }
 
     /// Replace all text in the focused editor through the normal edit pipeline.

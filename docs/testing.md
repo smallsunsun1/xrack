@@ -47,6 +47,27 @@ Call `ui.navigate(xrack_testing::NavigationKey::End)` after focusing a control. 
 
 `ui.click("page-indicator")` targets the center of the visible control. For a three-marker indicator, this selects the middle marker. For explicit selection and stale input tests, see the [framework parity harness](contributing/testing.md).
 
+### Test overlapping interactions
+
+Call `ui.escape()` when a dismissal is required. Use `ui.try_escape()` to check whether the input was handled. Check the open state, focused element and callback count after **each** input. For example, when the dropdown of a `ComboBox` inside a `Dialog` is open, the first Escape closes only the list. The second can reject the dialog. In an editable table, close a context menu before canceling the cell edit. Use `ui.can_hit(id)` to check reachability without a click. Clicking an obscured control may dismiss an overlay instead of activating the control.
+
+The [control matrix](../tests/control_matrix.rs) selects built-in focus targets from the language catalog, plus delegates and interactive parts. Groups and composite controls use the child that owns input. When adding a control, provide representative geometry, content and a target path. A missing input target fails the test. For controls that handle input through a parent or a gesture, test the parent or gesture route directly.
+
+| Coverage | Checks |
+| --- | --- |
+| [Headless input](../tests/control_states_test.rs) | Focus, keyboard and pointer presses, ancestor disable or hide, canceled release, restored hit testing and accessibility availability. Scroll bars consume the canceled release without scrolling. |
+| [AOT and interpreter fixture](../tests/control_states.xr) | Combo selection, nested menus and dialogs, modal and nonmodal outside clicks, drawers, editing in both directions between a tree and table, reordered and removed rows, read-only editors and callback counts. |
+| [Control examples](../examples/controls/controls.xr) | Date, time, color and font picker cancellation, reopen and focus restoration. |
+| [Interaction tests](../tests/ui_interaction_test.rs) and [interpreter parity](../tests/interpreter_parity_test.rs) | Delegated controls, action groups, shortcuts, drag and drop, gestures, scrolling, split handles, custom parts, keyboard routes and host dialog events. |
+| [Offscreen GPU tests](../tests/gpu_control_states.rs) | Compare retained and freshly prepared pixels across seven states, compare AOT and interpreted overlays at 1× and 2×, and exercise embedded touch, keyboard and Back. |
+
+Run the headless tests with Bazel. The second command requires a GPU adapter and system fonts.
+
+```sh
+bazel test //tests:control_states_test //tests:ui_interaction_test //tests:interpreter_parity_test
+bazel test //tests:gpu_test --test_arg=gpu_control_states --test_arg=--test-threads=1
+```
+
 ### Loader notifications
 
 A synchronous `UiDriver::update` delivers loader and scene delegate notifications against the committed frame. A callback that changes the scene triggers another preparation before delivery continues. The desktop host, preview and headless driver share a limit of eight passes per settling loop. If `ui.has_pending_commit()` is true, `ui.finish_loader_frame()` resumes pending delivery. Deferred construction still requires a frame. Use a bounded loop when driving asynchronous content so a faulty handler cannot stall a test.

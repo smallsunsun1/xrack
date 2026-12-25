@@ -215,7 +215,26 @@ fn translated_rows_reuse_moving_geometry_and_match_fresh_layout() -> TestResult 
     let input = Interaction::default();
     cached.set_render_thread(true)?;
     live.set_render_thread(false)?;
-    for delta in [0., 24., 24., -24., 7.5, 16.5, 48., -24.] {
+    // Jump out of the old window, cross the three-digit boundary and
+    // return to a previously dropped range. Compare both backends each time.
+    for delta in [
+        0.,
+        24.,
+        24.,
+        -24.,
+        7.5,
+        16.5,
+        48.,
+        -24.,
+        24. * 94.,
+        24.,
+        24.,
+        24.,
+        24.,
+        -24.,
+        -24. * 90.,
+        24.,
+    ] {
         if delta != 0. {
             let offset = Point { x: 0., y: delta };
             assert!(aot.scroll("records", offset));
@@ -229,6 +248,7 @@ fn translated_rows_reuse_moving_geometry_and_match_fresh_layout() -> TestResult 
             aot.input(),
         );
         assert_eq!(&layout, aot.layout());
+        assert_eq!(&layout, dynamic.layout());
         // A fresh renderer has no earlier vertex page to hit.
         let mut reference = Renderer::with_device(gpu.clone())?;
         reference.set_render_thread(false)?;
@@ -2809,6 +2829,73 @@ fn offscreen_submission_preserves_initialization_discard_and_empty_fences() -> T
         expected[64..96].fill(19);
         assert_eq!(&*output.slice(..).get_mapped_range()?, &expected);
         output.unmap();
+    }
+    Ok(())
+}
+
+#[test]
+fn scrolling_repeated_prefixes_reuses_pages_across_label_width_changes() -> TestResult {
+    let gpu = device()?;
+    let mut batch = Renderer::with_device(gpu.clone())?;
+    let mut reference = Renderer::with_device(gpu)?;
+    batch.set_render_thread(false)?;
+    reference.set_display_batching_enabled(false);
+    let input = Interaction::default();
+    let mut component = window_damage_ui::PaintListBench::new();
+    component.set_labels(true);
+    let mut ui = UiDriver::headless(component, Size::new(512., 288.));
+    let target = frame_target(&batch);
+    let direct = batch.device.adapter_info().backend == wgpu::Backend::Metal
+        && batch
+            .device
+            .features()
+            .contains(wgpu::Features::MAPPABLE_PRIMARY_BUFFERS)
+        && std::env::var_os("XRACK_DIRECT_STREAMS").is_none_or(|s| s != "0");
+    let mut previous = batch.stream_uploads();
+    let mut mask_passes = 0;
+    for step in 0..=121 {
+        if step > 0 {
+            assert!(ui.scroll("records", Point { x: 0., y: 24. }));
+        }
+        let fence = batch.submit_with_layout(ui.scene(), ui.layout(), &target, 1., &input)?;
+        batch.device.poll(wgpu::PollType::Wait {
+            submission_index: fence,
+            timeout: Some(Duration::from_secs(10)),
+        })?;
+        let current = batch.stream_uploads();
+        if step == 24 {
+            mask_passes = batch.display_batch_stats().scroll_mask_passes;
+        }
+        if direct && step > 24 {
+            assert!(
+                current.scroll_page_bytes > previous.scroll_page_bytes
+                    || current.scroll_glyphs > previous.scroll_glyphs,
+                "lost the resident page at step {step}"
+            );
+        }
+        if matches!(step, 24..=32 | 88..=102 | 121) {
+            let expected = reference.snapshot_prepared(
+                ui.scene(),
+                ui.layout().clone(),
+                512,
+                288,
+                1.,
+                &input,
+            )?;
+            let actual = gpu_readback::read_texture(&batch, &target)?;
+            assert!(
+                actual == expected.rgba,
+                "wrong glyph coverage at step {step}"
+            );
+        }
+        previous = current;
+    }
+    if direct {
+        assert_eq!(
+            batch.display_batch_stats().scroll_mask_passes,
+            mask_passes,
+            "the repeated suffix should not start another mask pass"
+        );
     }
     Ok(())
 }

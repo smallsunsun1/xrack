@@ -903,10 +903,18 @@ struct ScrollLine {
     quads: Vec<Quad>,
 }
 
+struct ColumnHint {
+    font: FontId,
+    glyph: u16,
+    start: f32,
+    end: f32,
+    repeat: Option<f32>,
+}
+
 pub(crate) struct MaskBatch<'a> {
     scroll_lines: &'a mut Vec<Option<ScrollLine>>,
     collect_columns: bool,
-    columns: Vec<(FontId, u16, f32, f32)>,
+    columns: Vec<ColumnHint>,
     pub(crate) translated: u64,
     texture: &'a mut MaskTexture,
     used: u8,
@@ -1054,21 +1062,38 @@ impl MaskBatch<'_> {
         if self.columns.len() < 32
             && self.allow_preparation
             && self.collect_columns
-            && let Some(last) = run.glyphs.last()
+            && let Some((last, prefix)) = run.glyphs.split_last()
+            && last.drawable
             && last.advance[0] > 0.
+            && last.advance[1] == 0.
             && last.offset == [0., 0.]
         {
-            let end = run
-                .glyphs
+            let start = prefix
                 .iter()
                 .fold((bounds.x + offset.x) * scale, |x, g| x + g.advance[0]);
-            let logical = |x: f32| x * (1. / scale) * dpi;
-            self.columns.push((
-                last.font,
-                last.id,
-                logical(end - last.advance[0]),
-                logical(end),
-            ));
+            let pixels = |x: f32| x * (1. / scale) * dpi;
+            // Kerning can change the advance of the first glyph in a
+            // repeated pair. A third occurrence would use that pair advance
+            // again, not the unpaired advance of the terminal glyph.
+            let repeat = prefix
+                .last()
+                .filter(|prev| {
+                    prev.font == last.font
+                        && prev.id == last.id
+                        && prev.drawable
+                        && prev.offset == [0., 0.]
+                        && prev.advance[1] == 0.
+                        && prev.advance[0] > 0.
+                        && prev.advance[0] != last.advance[0]
+                })
+                .map(|prev| pixels(start + prev.advance[0]));
+            self.columns.push(ColumnHint {
+                font: last.font,
+                glyph: last.id,
+                start: pixels(start),
+                end: pixels(start + last.advance[0]),
+                repeat,
+            });
         }
         if *self.pending > 0
             || self.quads.len() == start
@@ -1121,14 +1146,21 @@ impl MaskBatch<'_> {
             return;
         }
         let mut budget = 20.min(self.remaining.saturating_sub(16));
-        for &(font, _, x, end) in &self.columns {
+        for &ColumnHint {
+            font,
+            glyph,
+            start: x,
+            end,
+            repeat,
+        } in &self.columns
+        {
             // Some pairs are kerned. Use nearby pen positions for admission
             // only. The atlas key still uses the exact observed phase.
             let near = |p: f32| (p - x).abs() <= (end - x) * 0.25;
             let adjacent = self
                 .columns
                 .iter()
-                .filter(|&&(f, _, _, prev)| f == font && near(prev));
+                .filter(|col| col.font == font && near(col.end));
             if adjacent.take(3).count() < 3 {
                 continue;
             }
@@ -1139,14 +1171,16 @@ impl MaskBatch<'_> {
             else {
                 continue;
             };
-            for &(f, id, start, prev) in &self.columns {
+            let candidates = self
+                .columns
+                .iter()
+                .filter(|col| col.font == font && (near(col.end) || near(col.start)))
+                .map(|col| (col.glyph, end));
+            for (id, position) in repeat.map(|p| (glyph, p)).into_iter().chain(candidates) {
                 if budget == 0 {
                     return;
                 }
-                if f != font || !(near(prev) || near(start)) {
-                    continue;
-                }
-                let Some(index) = mask_slot(id, end, 0.) else {
+                let Some(index) = mask_slot(id, position, 0.) else {
                     continue;
                 };
                 if page.tile(index).is_none()

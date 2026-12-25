@@ -14,6 +14,7 @@ use xrack_runtime::ItemKind;
 use xrack_runtime::Value;
 
 mod keyboard_touch;
+mod numeric_accessibility;
 
 impl<C: Component> Application<C> {
     pub(super) fn set_test_layout(&mut self, layout: Rc<LayoutNode>) {
@@ -889,6 +890,44 @@ fn native_edit_menu_consumes_one_escape_press_and_its_repeats_until_release() {
         edit_menu_escape_key(&event, false, &mut held, Some(42)),
         Dismiss(42)
     );
+}
+
+#[test]
+fn accessibility_escape_rejects_an_old_choice_on_the_same_control() {
+    use xrack_layout::{TextMeasurer, layout};
+    use xrack_runtime::Length;
+
+    struct Measure;
+    impl TextMeasurer for Measure {
+        fn measure(&mut self, _: &str, _: f32, _: f32) -> Size {
+            Size::new(42., 18.)
+        }
+    }
+    let mut app = Application::new(TestUi::default(), LocalExecutor::new(|| {}));
+    let mut scene = Node::new("Window", None);
+    let mut combo = Node::new("ComboBox", Some("source"));
+    combo.set_property("width", Length(140.).into());
+    combo.set_property("height", Length(36.).into());
+    combo.set_property("model", Value::StringList(vec!["One".into(), "Two".into()]));
+    scene.children.push(combo);
+    let scene = Rc::new(scene);
+    let frame = Rc::new(layout(&scene, Size::new(280., 200.), &mut Measure));
+    app.set_test_scene(scene.clone());
+    app.set_test_layout(frame.clone());
+    let target = app
+        .input
+        .accessibility_target(&scene, &frame, &[0])
+        .unwrap();
+    assert!(app.input.open_choice(&scene, &frame, target.clone()));
+    let first = app.accessibility_escape().unwrap();
+    app.input.dismiss_choice();
+    assert!(app.input.open_choice(&scene, &frame, target));
+    let second = app.accessibility_escape().unwrap();
+    assert_ne!(first, second);
+    app.perform_accessibility_escape(first);
+    assert!(app.input.choice_open());
+    app.perform_accessibility_escape(second);
+    assert!(!app.input.choice_open());
 }
 
 #[test]

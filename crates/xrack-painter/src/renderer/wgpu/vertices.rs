@@ -298,6 +298,17 @@ fn overlap(old: &[Vertex], new: &[Vertex]) -> Option<(usize, usize, usize, u32)>
             if p.x != q.x || p.y == q.y || p.u != q.u || p.v != q.v {
                 continue;
             }
+            // Lists often share a prefix on every row. Reject mismatched
+            // suffixes before spending the bounded full-comparison budget.
+            let end = old[a + len - 1];
+            let last = new[b + len - 1];
+            if end.x != last.x
+                || end.y + (q.y - p.y) != last.y
+                || end.u != last.u
+                || end.v != last.v
+            {
+                continue;
+            }
             if let Some(dy) = translation(&old[a..a + len], &new[b..b + len]) {
                 return Some((a, b, len, dy));
             }

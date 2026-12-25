@@ -21592,6 +21592,45 @@ fn range_input_reads_live_bounds_only_for_validation_or_a_handler() {
 }
 
 #[test]
+fn direct_integer_spin_actions_preserve_i64_and_emit_one_edit_in_both_backends() {
+    use xrack_runtime::{ControlAction, SpinAction};
+    let preview = xrack_compiler::prepare_preview(
+        include_str!("expressions.xr"),
+        "expressions.xr",
+        Default::default(),
+    )
+    .unwrap();
+    let mut actual = xrack_interpreter::load_mlir(&preview.module.to_mlir())
+        .unwrap()
+        .create("SpinOptionsParity")
+        .unwrap();
+    let mut generated = expressions_ui::SpinOptionsParity::new();
+    generated.set_integer_limit(i64::MAX);
+    actual.set("integer-limit", i64::MAX.into()).unwrap();
+    let precise = 9_007_199_254_740_993_i64;
+    for (step, value, edits) in [
+        (SpinAction::Commit(precise), precise, 1_i64),
+        (SpinAction::Commit(precise), precise, 1),
+        (SpinAction::Increase, precise + 1, 2),
+        (SpinAction::Commit(i64::MAX), i64::MAX, 3),
+        (SpinAction::Increase, i64::MAX, 3),
+    ] {
+        let action = ControlAction::Spin(step);
+        let old = actual.render_shared();
+        let compiled = generated.render_shared();
+        assert_eq!(
+            actual.control_at(&old, &[0], action),
+            generated.control_at(&compiled, &[0], action)
+        );
+        assert_eq!(actual.get("amount"), Ok(Value::Int(value)));
+        assert_eq!(generated.get_amount(), value);
+        assert_eq!(actual.get("edits"), Ok(Value::Int(edits)));
+        assert_eq!(generated.get_edits(), edits);
+    }
+    assert_eq!(actual.take_error(), None);
+}
+
+#[test]
 fn spin_commits_reject_stale_limits_precision_and_editability() {
     use expressions_ui::SpinOptionsParity;
     use xrack_runtime::{ControlAction, SpinAction, SpinDecimal};

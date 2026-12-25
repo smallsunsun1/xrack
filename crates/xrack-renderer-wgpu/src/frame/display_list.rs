@@ -25,16 +25,29 @@ const DEFERRED_LABEL_PASSES: usize = 2;
 // current atlas, and a changed row, clip, theme or scale takes the normal path.
 #[derive(Default)]
 pub(crate) struct RowPaintCache {
-    entries: std::collections::HashMap<xrack_runtime::RowKey, RowPaint>,
+    views: Vec<PaintView>,
+    slots: usize,
     frame: u64,
 }
 
+struct PaintView {
+    scope: u64,
+    frame: u64,
+    rows: xrack_runtime::RowWindow<Box<RowPaint>>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct RowAddress {
+    view: usize,
+    first: usize,
+}
+
 struct RowPaint {
+    key: xrack_runtime::RowKey,
     source: xrack_runtime::SharedNodeIdentity,
     layout: LayoutNode,
     theme: Palette,
     scale: f32,
-    frame: u64,
     items: Vec<RowItem>,
 }
 
@@ -52,8 +65,44 @@ enum RowItem {
 impl RowPaintCache {
     pub(crate) fn begin_frame(&mut self) {
         self.frame = self.frame.wrapping_add(1);
-        self.entries
-            .retain(|_, row| self.frame.wrapping_sub(row.frame) <= 2);
+        self.slots = 0;
+        self.views.retain(|view| {
+            if self.frame.wrapping_sub(view.frame) > 2 {
+                return false;
+            }
+            self.slots += view.rows.range().len();
+            true
+        });
+    }
+
+    // Resolve the view once, then address retained rows by logical index,
+    // independently of how the painter orders the visible children.
+    pub(crate) fn begin_list(&mut self, node: &Node) -> Option<RowAddress> {
+        let first = node.list?.first_row;
+        let scope = node.list_row_renderer()?.scope();
+        let count = node.children.len();
+        if count == 0 || count > 512 {
+            return None;
+        }
+        let index = self.views.iter().position(|v| v.scope == scope);
+        let old = index.map_or(0, |i| self.views[i].rows.range().len());
+        let slots = self.slots - old + count;
+        if slots > 512 {
+            return None;
+        }
+        let end = first.checked_add(count)?;
+        let view = index.unwrap_or_else(|| {
+            self.views.push(PaintView {
+                scope,
+                frame: self.frame,
+                rows: Default::default(),
+            });
+            self.views.len() - 1
+        });
+        self.slots = slots;
+        self.views[view].frame = self.frame;
+        self.views[view].rows.move_to(first..end);
+        Some(RowAddress { view, first })
     }
 }
 
@@ -3401,17 +3450,25 @@ impl Renderer {
         placed: &'a LayoutNode,
         display: &mut DisplayList<'a>,
         theme: Palette,
+        address: Option<RowAddress>,
+        index: Option<usize>,
     ) -> bool {
-        let Some(key) = row
-            .routing_row_key()
-            .filter(|_| display.collect_surfaces && placed.matches_local_translation(placed))
-        else {
+        let Some((address, index)) = address.zip(index) else {
             return self.flatten_list_row(row, placed, display, theme);
         };
-        if let Some(plan) = self.row_paint.entries.get_mut(&key)
+        let Some(key) = row.routing_row_key() else {
+            return self.flatten_list_row(row, placed, display, theme);
+        };
+        let Some(position) = address.first.checked_add(index) else {
+            return false;
+        };
+        let Some(view) = self.row_paint.views.get(address.view) else {
+            return false;
+        };
+        if let Some(plan) = view.rows.get(position)
+            && plan.key == key
             && plan.replay(row, placed, theme, display)
         {
-            plan.frame = self.row_paint.frame;
             self.display_batch_stats.translated_rows += 1;
             return true;
         }
@@ -3421,7 +3478,8 @@ impl Renderer {
         }
         let added = display.rest.len() + usize::from(display.first.is_some()) - before;
         if (1..=32).contains(&added)
-            && self.row_paint.entries.len() < 512
+            && placed.matches_local_translation(placed)
+            && let Some(slot) = self.row_paint.views[address.view].rows.slot_mut(position)
             && let Some(items) = display
                 .first
                 .iter()
@@ -3430,17 +3488,14 @@ impl Renderer {
                 .map(|primitive| RowItem::capture(row, primitive))
                 .collect::<Option<Vec<_>>>()
         {
-            self.row_paint.entries.insert(
+            *slot = Some(Box::new(RowPaint {
                 key,
-                RowPaint {
-                    source: row.snapshot_identity(),
-                    layout: placed.clone(),
-                    theme,
-                    scale: display.scale,
-                    frame: self.row_paint.frame,
-                    items,
-                },
-            );
+                source: row.snapshot_identity(),
+                layout: placed.clone(),
+                theme,
+                scale: display.scale,
+                items,
+            }));
         }
         true
     }

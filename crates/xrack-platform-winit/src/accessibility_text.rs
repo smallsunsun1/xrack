@@ -121,8 +121,7 @@ impl EditorState {
         let target = input.focused.as_ref()?;
         let cell_editing = input.table_cell_editing(&target.path);
         let node = scene.at_path(&target.path)?;
-        let draft = cell_editing
-            || (ios || cfg!(target_os = "android")) && xrack_runtime::spin_editable(node);
+        let draft = cell_editing || xrack_runtime::spin_editable(node);
         if !draft && !supports_ranges(node) {
             return None;
         }

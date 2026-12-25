@@ -4,7 +4,7 @@ use crate::{
 };
 use std::{
     cell::RefCell,
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     ops::Range,
     rc::Rc,
 };
@@ -73,9 +73,120 @@ impl<Model: ListModel, State> Row<Model, State> {
     }
 }
 
+/// Position-indexed storage shared by the repeater, layout and painter.
+/// A slot is only a lookup hint. Its owner validates model keys, snapshots
+/// and other dependencies before using a cached value.
+#[doc(hidden)]
+pub struct RowWindow<T> {
+    first: usize,
+    slots: VecDeque<Option<T>>,
+}
+
+impl<T> Default for RowWindow<T> {
+    fn default() -> Self {
+        Self {
+            first: 0,
+            slots: VecDeque::new(),
+        }
+    }
+}
+
+impl<T> RowWindow<T> {
+    pub fn range(&self) -> Range<usize> {
+        self.first..self.first + self.slots.len()
+    }
+
+    pub fn move_to(&mut self, range: Range<usize>) {
+        let old = self.range();
+        if range == old {
+            return;
+        }
+        let start = old.start.max(range.start);
+        let end = old.end.min(range.end);
+        if start >= end {
+            self.slots.clear();
+        } else {
+            self.slots.truncate(end - old.start);
+            self.slots.drain(..start - old.start);
+            for _ in range.start..start {
+                self.slots.push_front(None);
+            }
+        }
+        self.first = range.start;
+        self.slots.resize_with(range.len(), || None);
+    }
+
+    pub fn get(&self, index: usize) -> Option<&T> {
+        self.slots.get(index.checked_sub(self.first)?)?.as_ref()
+    }
+
+    pub fn slot_mut(&mut self, index: usize) -> Option<&mut Option<T>> {
+        self.slots.get_mut(index.checked_sub(self.first)?)
+    }
+}
+
+// Sparse or reordered projections keep their keyed lookup. Switching paths
+// moves the retained state instead of reconstructing any overlapping row.
+struct RowSlots<T> {
+    window: RowWindow<T>,
+    sparse: BTreeMap<usize, T>,
+}
+
+impl<T> Default for RowSlots<T> {
+    fn default() -> Self {
+        Self {
+            window: RowWindow::default(),
+            sparse: BTreeMap::new(),
+        }
+    }
+}
+
+impl<T> RowSlots<T> {
+    fn get(&self, index: usize) -> Option<&T> {
+        self.window.get(index).or_else(|| self.sparse.get(&index))
+    }
+
+    fn retain_sparse(&mut self, keep: impl Fn(usize) -> bool) {
+        self.sparse.retain(|index, _| keep(*index));
+        let first = self.window.first;
+        for (offset, row) in self.window.slots.drain(..).enumerate() {
+            if let Some(row) = row
+                && keep(first + offset)
+            {
+                self.sparse.insert(first + offset, row);
+            }
+        }
+    }
+
+    fn retain_range(&mut self, range: &Range<usize>) {
+        // Do not allocate slots proportional to a huge model before the
+        // first binding has run. A failed render may produce only one row.
+        if range.len() > 4096 {
+            self.retain_sparse(|i| range.contains(&i));
+            return;
+        }
+        self.window.move_to(range.clone());
+        if !self.sparse.is_empty() {
+            for (index, row) in std::mem::take(&mut self.sparse) {
+                if let Some(slot) = self.window.slot_mut(index) {
+                    *slot = Some(row);
+                }
+            }
+        }
+    }
+
+    fn get_or_insert(&mut self, index: usize, create: impl FnOnce() -> T) -> &T {
+        if let Some(slot) = self.window.slot_mut(index) {
+            slot.get_or_insert_with(create)
+        } else {
+            self.sparse.entry(index).or_insert_with(create)
+        }
+    }
+}
+
 /// Scene and binding caches scoped to each position in a generated repeat.
 pub struct Repeater<Model: ListModel, State> {
-    rows: RefCell<BTreeMap<usize, Rc<Row<Model, State>>>>,
+    rows: RefCell<RowSlots<Rc<Row<Model, State>>>>,
     model: Property<Rc<Model>>,
     columns: RefCell<TableColumnWindow>,
     columns_changed: ChangeSignal,
@@ -139,7 +250,7 @@ impl<Model: ListModel, State: Default> Repeater<Model, State> {
         let row = self
             .rows
             .borrow()
-            .get(&index)
+            .get(index)
             .cloned()
             .unwrap_or_else(|| Rc::new(Row::new(index, key)));
         crate::property::without_read_watches(|| row.sync(model, index, key));
@@ -156,7 +267,7 @@ impl<Model: ListModel, State: Default> Repeater<Model, State> {
         read: impl FnOnce(&State) -> R,
     ) -> Option<R> {
         let index = model.event_row_index(index, key, false)?;
-        let row = self.rows.borrow().get(&index).cloned()?;
+        let row = self.rows.borrow().get(index).cloned()?;
         crate::property::without_read_watches(|| row.sync(model, index, key));
         Some(read(&row.state))
     }
@@ -229,7 +340,7 @@ impl<Model: ListModel, State: Default> Repeater<Model, State> {
             || Ok(self.resolve_model(model)),
             |resolved| {
                 let range = range.start..range.end.min(resolved.row_count());
-                self.retain_range(&range);
+                self.rows.borrow_mut().retain_range(&range);
                 self.try_render_rows(&resolved, range, |index, context, state| {
                     Ok::<_, std::convert::Infallible>(render_row(index, context, state))
                 })
@@ -303,34 +414,15 @@ impl<Model: ListModel, State: Default> Repeater<Model, State> {
             // Exhaustion alone does not release guards captured by the
             // iterator. Row bindings may borrow the same projection again.
             drop(requested);
-            self.retain_range(&range);
+            self.rows.borrow_mut().retain_range(&range);
             return self.try_render_rows(resolved, range, render_row);
         };
         let indices: Vec<_> = range.chain([next]).chain(requested).collect();
         let retained: BTreeSet<_> = indices.iter().copied().collect();
         self.rows
             .borrow_mut()
-            .retain(|index, _| retained.contains(index));
+            .retain_sparse(|index| retained.contains(&index));
         self.try_render_rows(resolved, indices, render_row)
-    }
-
-    fn retain_range(&self, range: &Range<usize>) {
-        // The map is ordered. During a one-row scroll, only the departing
-        // edge needs removal. Keep all overlapping state in place.
-        let mut rows = self.rows.borrow_mut();
-        if range.is_empty() {
-            rows.clear();
-            return;
-        }
-        while rows
-            .first_key_value()
-            .is_some_and(|(&i, _)| i < range.start)
-        {
-            rows.pop_first();
-        }
-        while rows.last_key_value().is_some_and(|(&i, _)| i >= range.end) {
-            rows.pop_last();
-        }
     }
 
     fn try_render_rows<E>(
@@ -348,8 +440,7 @@ impl<Model: ListModel, State: Default> Repeater<Model, State> {
                 let row = self
                     .rows
                     .borrow_mut()
-                    .entry(index)
-                    .or_insert_with(|| Rc::new(Row::new(index, key)))
+                    .get_or_insert(index, || Rc::new(Row::new(index, key)))
                     .clone();
                 row.sync(resolved, index, key);
                 let mut node = row.scene.try_get(|| {
@@ -370,6 +461,54 @@ mod tests {
     use super::*;
     use crate::VecModel;
     use std::cell::Cell;
+
+    #[test]
+    fn row_window_preserves_only_the_intersection_in_both_directions() {
+        let mut window = RowWindow::<usize>::default();
+        let mut previous = 0..0;
+        for next in [
+            5..17,
+            6..18,
+            3..13,
+            1..27,
+            10..12,
+            900..901,
+            901..901,
+            0..12,
+        ] {
+            window.move_to(next.clone());
+            assert_eq!(window.range(), next);
+            for index in next.clone() {
+                assert_eq!(
+                    window.get(index).copied(),
+                    previous.contains(&index).then_some(index)
+                );
+                *window.slot_mut(index).unwrap() = Some(index);
+            }
+            assert!(window.slot_mut(next.end).is_none());
+            previous = next;
+        }
+    }
+
+    #[test]
+    fn retained_positions_move_between_sparse_and_contiguous_projections() {
+        let mut rows = RowSlots::default();
+        rows.retain_range(&(1..5));
+        for i in 1..5 {
+            rows.get_or_insert(i, || i);
+        }
+        rows.retain_sparse(|i| i % 2 == 0);
+        assert_eq!(rows.get(1), None);
+        assert_eq!(*rows.get_or_insert(2, || 99), 2);
+        rows.get_or_insert(5, || 5);
+        rows.retain_range(&(3..7));
+        assert_eq!(rows.get(2), None);
+        assert_eq!(rows.get(4), Some(&4));
+        assert_eq!(rows.get(5), Some(&5));
+        rows.retain_range(&(0..usize::MAX));
+        assert!(rows.window.range().is_empty());
+        assert_eq!(rows.get(5), Some(&5));
+    }
 
     #[test]
     fn inline_group_survives_unrelated_work_but_tracks_structure_and_row_dependencies() {

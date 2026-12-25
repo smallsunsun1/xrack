@@ -78,6 +78,31 @@ to fresh, unbatched frames including fractional and backwards steps.
 
 ### Scrolling text diagnostics
 
+The runtime, prepared row wrappers and retained list paints use the same
+`RowWindow` range convention. Each layer owns its slots. On a contiguous
+scroll the deque drops departing positions and opens slots at the incoming
+edge. Sparse and reordered repeat projections still use their keyed map.
+Visible rows continue to participate in dependency tracking. Position alone
+does not prove identity. Paint reuse also checks the row key, shared snapshot,
+local placement, scale and palette.
+
+A common label prefix can generate many candidate overlaps. The painter checks
+the last corner before spending a full comparison, then verifies the entire
+candidate. A cold mask pass may also prepare the horizontal phase of a third
+repeated glyph using an observed kerned pair. This uses the same bounded budget
+as other column hints and never starts a pass on its own.
+
+```sh
+bazel test --config=fast-ui //crates/xrack-runtime:property_test \
+    //crates/xrack-layout:layout_test //tests:window_damage_test
+```
+
+`translated_rows_reuse_moving_geometry_and_match_fresh_layout` compares
+generated and interpreted scrolls with a fresh layout across forward and
+backward jumps. `scrolling_repeated_prefixes_reuses_pages_across_label_width_changes`
+checks that a warmed Metal viewport continues using or replacing its page as
+numbers gain a digit. It compares representative frames with unbatched pixels.
+
 On an aligned viewport, shared labels can reuse clipped mask quads when the
 prepared label, atlas revision, horizontal position, scale and translated clip
 still agree. The renderer resolves missing masks together. On Metal with

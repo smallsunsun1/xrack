@@ -614,9 +614,13 @@ The iPadOS mouse wheel and trackpad scroll will pass the embellishment key of th
 
 [Android control returns](../examples/android/guide.md#standalone-controls) panel **Open dial** can verify three modes by touching, input capture after draging out the knob, and front- and back-stage switching.
 
-`SpinBox` `value` is a two-way bound integer. It supports `minimum`, `maximum`, `step-size`, `wrap` and `read-only`. Direction keys, step buttons and accessibility step steps are based on the current valid draft and only the results of the step are submitted. In the absence of a valid draft, the submission value is the starting point. The number entered directly is submitted when Enter or move the focus, Escape discards the draft. Interactive re-alignment trigger `edited(int)`. `DoubleSpinBox` Use the same rule to resolve drafts by the small number precision and separator of the configuration.
+`SpinBox` uses an integer `value` and emits `edited(int)` when a user commits a change. `DoubleSpinBox` uses floating-point values and emits `edited(float)`. Both support two-way bindings, `minimum`, `maximum`, `step-size` and `wrap`. Enter or moving focus commits the draft. Escape discards it. An external value change invalidates the old draft. Arrow keys, step buttons and accessibility steps use a valid draft when available and commit only the resulting value.
 
-`DoubleSpinBox` Use the same interaction, `value` and step range `float`, revalue trigger `edited(float)`. `decimals` Specifies 0-15 decimal places, default 2 bits, and steps and submissions are rounded to this accuracy. `decimal-separator` may be set `"."` or `","` to display and enter the same separator. An external update of the values during the editing period would invalidate the old draft. Double-direction float-point fields to be recorded in tables and tree views, and keep updates of other fields in the same line when you submit them. Run `bazel run //examples/controls:controls -- --decimal-spin` experience.
+Set `editable: false;` to allow stepping without direct entry. Set `read-only: true;` to block both. An editable spin box accepts accessibility SetValue requests as numbers or decimal strings. For integer values outside ±9,007,199,254,740,991, use a decimal string to preserve every digit. A fractional numeric request cannot set an integer spin box. The accepted value still follows the control's range.
+
+`DoubleSpinBox.decimals` accepts 0–15 decimal places and defaults to 2. Steps and commits use this precision. Set `decimal-separator` to `"."` or `","` for both entry and display. When editing a record in a table or tree, a two-way field binding preserves changes to other fields in the row. Try `bazel run //examples/controls:controls -- --decimal-spin`.
+
+For sliders, dials, spin boxes and scroll bars, the native accessibility tree offers only the directions that can change the current value. A wrapping dial or spin box can continue past a limit. Each handle of a `RangeSlider` respects the other handle's position.
 
 iOS displays integers, decimals or system keyboards with negative numbers by numerical type. The **Done** above the keyboard submits the draft and closes the keyboard, and the other control will also be submitted. When the keyboard is closed, the value can be adjusted directly by clicking an arrow. The English point or comma of the system keyboard is converted to the separator `DoubleSpinBox` configuration. Check, scope limits and rounding to follow the rules of the control itself. You can experience it on [Pocket Tasks](../examples/ios/README.md) page **Readings**.
 
@@ -706,6 +710,8 @@ At the time of the assistive technology operation, the first activation begins t
 You can read the name button `button.checked` in an expression, for example by following the selected text in `ButtonContent`. Reads the button, `Action` or group that tracks the actual holding status, which can be used immediately after the switch. Command changes to use `toggle()` or write `checked <->` bound properties. Repeat button to use `self.checked` to read the current line in its own binding and callback, and read directly `checked` in custom contents. Select the status and content to follow the same line when rearranged. Provides a visible `value` to the group selected by value, allowing text to change according to the selection, while retaining a stable selection value.
 
 `ComboBox` Select one from the `[string]` model to bind `current-index` or `current-value` and trigger `selected(string)` when the user selects. Click the first match by value. Layers are drawn at the top of the window and only current visible rows are drawn to support rollers, arrow keys, Home, End, PageUp, PageDown, Enter and Escape. Clicking outside the popup closes the popup and consumes the current click.
+
+When a `ComboBox` opens inside a dialog, Escape closes the dropdown first. A second Escape follows the dialog's `close-on-escape` policy. An outside press that dismisses the dropdown does not activate the control underneath. Embedded Back and accessibility dismissal requests apply only to the dropdown session in which they started. Closing and reopening the same control invalidates a pending request.
 
 Expressions can be read directly `choice.count`, `choice.current-index`, `choice.current-text` and `choice.current-value`. `count` contains disabled entries. When no matches are made, the index is `-1` and the tab is empty. Value binding retains the submitted business value even if the model does not temporarily match the item. When an index is selected, the read-out business value comes from that line, and the default value of field type is used when there are no selected entries. Repeats the list to read the drop box status in the respective components.
 
@@ -838,6 +844,8 @@ export component PagesDemo inherits Window {
     }
 }
 ```
+
+The native accessibility tree reports the selected page in one-based form, such as “Page 2 of 3” for `current-index: 1;`. An enabled, interactive `PageIndicator` exposes the available previous and next actions. Disabled or non-interactive indicators retain the page description. An empty indicator is omitted.
 
 `TabWidget`, `TabBar` and `SwipeView` expose a read-only `count` including hidden and disabled items. Bind it to `PageIndicator.count` or use it in a toolbar label. The count follows model changes.
 

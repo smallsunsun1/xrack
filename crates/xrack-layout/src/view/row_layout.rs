@@ -1438,7 +1438,7 @@ impl RowLayoutCache {
         &mut self,
         path: &[usize],
         scope: u64,
-        first: usize,
+        visible: std::ops::Range<usize>,
     ) -> Option<&mut crate::table::PreparedRows> {
         if self.list_rows.len() >= MAX_CACHED_SCROLL_VIEWS && !self.list_rows.contains_key(path) {
             return None;
@@ -1449,7 +1449,7 @@ impl RowLayoutCache {
             &Default::default(),
             scope,
             false,
-            first,
+            visible,
         ))
     }
 
@@ -1459,11 +1459,11 @@ impl RowLayoutCache {
         order: &xrack_runtime::TableColumnOrder,
         scope: u64,
         headers: bool,
-        first: usize,
+        visible: std::ops::Range<usize>,
     ) -> Option<&mut crate::table::PreparedRows> {
         self.table_sizes
             .get_mut(path)
-            .map(|entry| entry.prepare_rows(order, scope, headers, first))
+            .map(|entry| entry.prepare_rows(order, scope, headers, visible))
     }
 
     pub(crate) fn local_layout_node_count(
