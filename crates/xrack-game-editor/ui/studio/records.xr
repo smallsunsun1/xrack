@@ -108,6 +108,7 @@ export struct LabDot {x:float,y:float,selected:bool,key:int}
 
 export struct BoneMarker { node:int, selector:string, parent-node:string, label:string, selected:bool, track:int }
 
+export struct FilmShot {first:int,last:int,label:string}
 export struct FilmLane {slot:int,actor:int,kind:int,label:string,dots:string,muted:bool,chosen:bool,count:int}
 
 export struct XrSample {index:int, frame:int, name:string, event:bool, hit:bool, active:bool}

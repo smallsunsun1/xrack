@@ -422,6 +422,7 @@ impl Editor {
         let skill = hero.and_then(|(world, id)| xrack_game::combat::equipped_skill(world, id).ok());
         let vitals = hero.and_then(|(world, id)| world.get::<Vitals>(id));
         ui.set_has_skill(skill.is_some());
+        ui.set_skill_labels(runtime.map(|s| s.skill_labels()).unwrap_or_default());
         ui.set_hero_down(skill.is_some() && vitals.is_some_and(|v| !v.alive()));
         ui.set_trial_complete(skill.is_some_and(|skill| {
             skill.kind == xrack_game::combat::SkillKind::Damage

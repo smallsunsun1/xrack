@@ -235,3 +235,33 @@ export component PlayerPointer inherits Rectangle {
         }
     }
 }
+
+component SkillButton inherits Rectangle {
+    in property <string> caption;
+    in property <bool> available;
+    signal activate();
+    background <- !root.available ? #222d36 : choose.pressed ? #23649c : #173752;
+    border-radius:6px;border-width:1px;border-color:#447e9b;
+    Text {width:100%;height:100%;text <- root.caption;horizontal-alignment:center;vertical-alignment:center;
+        color:#dbecff;max-lines:1;overflow:elide;font-size:13px;}
+    choose := TouchArea {width:100%;height:100%;enabled <- root.available;accessible-name <- root.caption;
+        accepted-buttons:[primary];multi-touch:true;cursor-shape:pointer;
+        pointer-event(e)=>{if e.kind==PointerEventKind.down && root.available {root.activate.emit();}}
+    }
+}
+
+export component SkillBar inherits Rectangle {
+    in property <[string]> labels;
+    in property <length> cell-width:130px;
+    in property <length> cell-height:37px;
+    in property <bool> available:true;
+    signal cast(index:int);
+    background:#00000000;
+    for label[i] in root.labels : SkillButton {
+        x <- (i<4?i:i - 4)*root.cell-width;
+        y <- i<4?0px:root.cell-height;
+        width <- root.cell-width - 4px;height <- root.cell-height - 3px;
+        caption <- label; available <- root.available;
+        activate=>{root.cast.emit(i);}
+    }
+}

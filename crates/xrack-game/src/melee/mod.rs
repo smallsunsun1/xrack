@@ -230,7 +230,7 @@ pub(crate) fn advance(
     id: Entity,
     target: Option<Entity>,
     time: FixedTime,
-    command: Option<(u32, EntityRef)>,
+    command: Option<crate::abilities::CastRequest>,
 ) -> Progress {
     let Some(mut swing) = w.get::<Swing>(id).copied() else {
         return Progress::Finish;
@@ -243,7 +243,7 @@ pub(crate) fn advance(
         brain::cancel_cast(w, id);
         return Progress::Continue;
     }
-    if let Some((slot, key)) = command {
+    if let Some(crate::abilities::CastRequest { slot, target: key }) = command {
         if allowed && combo_open(w, id, slot, key.id().unwrap_or(0)) {
             swing.queued = Some(slot);
             w.send(ComboQueued { actor: id, slot });

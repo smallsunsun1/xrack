@@ -1,18 +1,13 @@
 //! Actor ports for side-view movement. Amounts on the script boundary use
 //! metres. The per-actor input axes use the same XZ convention as Studio.
 use super::{EditError, Registry, World, invalid};
-use std::io;
-use xrack_ecs::Entity;
-use xrack_game::{
+use crate::{
     physics::JumpKind,
     platform::{MovingPlatform2D, PlatformController2D, PlatformEvent, PlatformStage},
 };
+use std::io;
+use xrack_ecs::Entity;
 
-pub(super) fn register(r: &mut Registry) -> Result<(), EditError> {
-    r.register::<PlatformController2D>("PlatformController2D")?;
-    r.register::<MovingPlatform2D>("MovingPlatform2D")?;
-    Ok(())
-}
 pub(super) fn validate(w: &World, e: Entity, map: &super::WorldMap) -> io::Result<()> {
     let Some(controller) = w.get::<PlatformController2D>(e) else {
         return Ok(());
@@ -36,7 +31,7 @@ pub(super) fn validate(w: &World, e: Entity, map: &super::WorldMap) -> io::Resul
             "A platform character needs a tile grid and an independent root without another motor",
         ));
     }
-    controller.validate(w.get::<xrack_game::activity::InputActions>(e))
+    controller.validate(w.get::<crate::activity::InputActions>(e))
 }
 
 pub(super) fn install(

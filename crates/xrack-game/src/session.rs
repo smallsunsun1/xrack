@@ -2,6 +2,64 @@
 //! session. The owner controls the meaning of a step and the checkpoint data.
 use crate::{FixedTime, GameApp, GameError, GameHost};
 
+use std::time::Duration;
+
+/// Integer fixed-step planning for native and browser hosts. Only the host
+/// clock is reset on suspension. Fractional time survives a stalled frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FramePlan {
+    pub steps: u32,
+    pub remainder: Duration,
+    pub dropped: Duration,
+}
+impl FramePlan {
+    pub fn new(
+        delta: Duration,
+        lag: Duration,
+        elapsed: Duration,
+        limit: u32,
+    ) -> Result<Self, GameError> {
+        if delta.is_zero() || lag >= delta || limit == 0 {
+            return Err(GameError::InvalidStep);
+        }
+        let total = lag.saturating_add(elapsed);
+        let nanos = total.as_nanos();
+        let steps = (nanos / delta.as_nanos()).min(u128::from(limit)) as u32;
+        let rest = nanos % delta.as_nanos();
+        let remainder = Duration::new((rest / 1_000_000_000) as u64, (rest % 1_000_000_000) as u32);
+        Ok(Self {
+            steps,
+            remainder,
+            dropped: total - remainder - delta * steps,
+        })
+    }
+    pub fn player(clock: FixedTime, lag: Duration, elapsed: Duration) -> Result<Self, GameError> {
+        const LIMIT: u32 = 8;
+        let accepted = elapsed.min(clock.delta.saturating_mul(LIMIT));
+        let mut plan = Self::new(clock.delta, lag, accepted, LIMIT)?;
+        plan.dropped += elapsed - accepted;
+        Ok(plan)
+    }
+}
+impl FixedTime {
+    pub fn next_tick(self) -> Result<Self, GameError> {
+        if self.delta.is_zero() {
+            return Err(GameError::InvalidStep);
+        }
+        Ok(Self {
+            tick: self
+                .tick
+                .checked_add(1)
+                .ok_or_else(|| GameError::Host("Simulation tick overflow".into()))?,
+            ..self
+        })
+    }
+    pub fn elapsed_ms(self) -> u64 {
+        (self.delta.as_nanos().saturating_mul(self.tick.into()) / 1_000_000)
+            .min(u128::from(u64::MAX)) as u64
+    }
+}
+
 pub trait GameSession {
     fn clock(&self) -> FixedTime;
     fn is_paused(&self) -> bool;
@@ -10,11 +68,7 @@ pub trait GameSession {
     fn fixed_step(&mut self) -> Result<(), GameError>;
 
     fn step_checked(&mut self) -> Result<FixedTime, GameError> {
-        let mut expected = self.clock();
-        expected.tick = expected
-            .tick
-            .checked_add(1)
-            .ok_or_else(|| GameError::Host("Simulation tick overflow".into()))?;
+        let expected = self.clock().next_tick()?;
         self.fixed_step()?;
         if self.clock() != expected {
             return Err(GameError::Host(format!(
@@ -25,6 +79,18 @@ pub trait GameSession {
         Ok(expected)
     }
 
+    /// Wall-clock hosts honor pause and breakpoints between committed ticks.
+    /// Consumers such as audio see every step, including a final paused step.
+    fn run_steps(
+        &mut self,
+        count: u32,
+        committed: impl FnMut(&mut Self, FixedTime),
+    ) -> Result<u32, GameError>
+    where
+        Self: Sized,
+    {
+        run_batch(self, count, committed)
+    }
     /// Drive a host to an absolute tick. Check the entire catch-up request
     /// before dispatching input. Honor breakpoints between committed steps.
     fn drive_to(&mut self, target: u64, limit: u32) -> Result<u32, GameError> {
@@ -32,12 +98,40 @@ pub trait GameSession {
         if remaining > u64::from(limit) {
             return Err(GameError::Host("Excessive simulation catch-up".into()));
         }
-        let mut completed = 0;
-        while self.clock().tick < target && !self.is_paused() {
-            self.step_checked()?;
-            completed += 1;
-        }
-        Ok(completed)
+        run_batch(self, remaining as u32, |_, _| {})
+    }
+}
+
+fn run_batch<S: GameSession + ?Sized>(
+    session: &mut S,
+    count: u32,
+    mut committed: impl FnMut(&mut S, FixedTime),
+) -> Result<u32, GameError> {
+    session
+        .clock()
+        .tick
+        .checked_add(u64::from(count))
+        .ok_or_else(|| GameError::Host("Simulation tick overflow".into()))?;
+    let mut completed = 0;
+    while completed < count && !session.is_paused() {
+        let clock = session.step_checked()?;
+        completed += 1;
+        committed(session, clock);
+    }
+    Ok(completed)
+}
+impl GameSession for crate::RunningGame {
+    fn clock(&self) -> FixedTime {
+        self.app.time()
+    }
+    fn is_paused(&self) -> bool {
+        self.app.paused()
+    }
+    fn set_paused(&mut self, paused: bool) {
+        self.app.pause(paused);
+    }
+    fn fixed_step(&mut self) -> Result<(), GameError> {
+        self.app.step()
     }
 }
 
@@ -60,6 +154,42 @@ impl<H: GameHost> GameSession for GameApp<H> {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn frame_planning_keeps_phase_and_breakpoints_stop_a_batch() {
+        let dt = Duration::from_millis;
+        let mut app = GameApp::new(dt(20)).unwrap();
+        let plan = FramePlan::player(app.clock(), dt(15), dt(235)).unwrap();
+        assert_eq!(
+            (plan.steps, plan.remainder, plan.dropped),
+            (8, dt(15), dt(75))
+        );
+        let mut ticks = Vec::new();
+        assert_eq!(
+            app.run_steps(plan.steps, |s, t| {
+                ticks.push(t.tick);
+                if t.tick == 2 {
+                    s.set_paused(true);
+                }
+            })
+            .unwrap(),
+            2
+        );
+        assert_eq!(ticks, [1, 2]);
+        assert_eq!(app.step_checked().unwrap().elapsed_ms(), 60);
+        assert!(FramePlan::new(dt(0), dt(0), dt(30), 1).is_err());
+        let mut end = GameApp::resume_world(
+            FixedTime {
+                tick: u64::MAX - 1,
+                delta: dt(20),
+            },
+            (),
+            xrack_ecs::World::new(),
+        )
+        .unwrap();
+        assert!(end.run_steps(2, |_, _| panic!()).is_err());
+        assert_eq!(end.time().tick, u64::MAX - 1);
+    }
 
     #[test]
     fn bounded_drive_respects_pause_and_explicit_steps() {

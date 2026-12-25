@@ -23,6 +23,13 @@ These conventions apply throughout the repository. Start with `git status --shor
 - The visual logic editor edits `.xr`. Every node must map to an existing DSL construct and use the same semantic checks, compiler, interpreter and Rust AOT paths. A well-defined subset is acceptable. Keep layout and debug metadata separate. Do not introduce a second general-purpose scripting language, instruction set or executor.
 - Material graphs, behavior trees, animation state machines and render graphs may retain domain-specific data structures and execution. Keep them scoped to their domains.
 
+### Game and game-editor ownership
+
+- Put behavior shared by native games, headless tests, Studio Play and exported players in `crates/xrack-game`. This includes gameplay components and their lifecycle, command validation and execution, fixed-step rules, physics and navigation, combat, animation and cinematic sampling, save migration and replay semantics. Register shared component types, dependencies, runtime state and observations once. A saved field name or a Studio consumer does not make a runtime rule editor-owned.
+- Keep document edits, undo, selection, inspector and panel state, asset import and cooking, script compilation and debugging, preview controls and device or file adapters in `crates/xrack-game-editor`. Resolve UI or device input to typed commands at this boundary. A host can decide when to step and how to display results. Game rules and the ordering of a committed step belong to the core.
+- Dependencies go from `xrack-game-editor` to `xrack-game`. Keep shared gameplay usable without the `studio` feature, compiler, interpreter, window or editor process. Pass explicit data or a narrow callback for host-specific operations. Keep Studio protocol bridges behind their existing feature gates. Preserve existing public paths with re-exports when moving shared types.
+- For a mixed change, put the rule and its headless regression in `xrack-game` first. Test the consuming adapter in `xrack-game-editor` or `examples/game-editor`. Verify the same scenario on Rust AOT and the interpreter when scripts or observable behavior are affected. Run `//examples/game-editor:watchtower_test` for changes to scene execution, saves, commands or replay.
+
 ## Code entry points
 
 | Area | Source |

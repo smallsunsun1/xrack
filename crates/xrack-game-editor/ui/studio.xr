@@ -9,8 +9,8 @@ import { CharacterPanel, CharacterForm } from "studio/character.xr";
 import { ReplayTrack } from "studio/replay.xr";
 import { AtlasPanel, AtlasForm } from "studio/atlas.xr";
 import { FrameTimeline, TimingForm, FrameThumb, SpriteSample } from "studio/timing.xr";
-import { PlayerPointer, PlayerView, PlayerBoard, Board2D, AtlasSheet, ActorStamp, ArtLayer, CollisionLines, CollisionOverlay } from "studio/board.xr";
-import { PlaySetup, ShapeView, FrameBar, SceneLamp, DistantBatch, GroundTile, Grove, RegionTile, CellBadge, Branch, PeerCursor, Usage, LogicEntry, MaterialField, GameAsset, Entry, Knot, PickValue, InspectorField, GraphCard, GraphEdge, MotionReadout, MotionProbe, RuleCard, AxisArrow, SpaceLayer, SpaceMix, JointEdit, Marker, RecentPlace, ContentItem, AxisInput, Dependent, ReviewRow, ColliderPreview, FxBurst, FxLayer, BlendCard, BenchData, ExtensionItem, NetworkBar, LabDot, BoneMarker, FilmLane, XrSample, XrField, XrCard, DockCell, WorkerBar, SampleBar, Projection, WorkspaceProfile } from "studio/records.xr";
+import { SkillBar, PlayerPointer, PlayerView, PlayerBoard, Board2D, AtlasSheet, ActorStamp, ArtLayer, CollisionLines, CollisionOverlay } from "studio/board.xr";
+import { PlaySetup, ShapeView, FrameBar, SceneLamp, DistantBatch, GroundTile, Grove, RegionTile, CellBadge, Branch, PeerCursor, Usage, LogicEntry, MaterialField, GameAsset, Entry, Knot, PickValue, InspectorField, GraphCard, GraphEdge, MotionReadout, MotionProbe, RuleCard, AxisArrow, SpaceLayer, SpaceMix, JointEdit, Marker, RecentPlace, ContentItem, AxisInput, Dependent, ReviewRow, ColliderPreview, FxBurst, FxLayer, BlendCard, BenchData, ExtensionItem, NetworkBar, LabDot, BoneMarker, FilmShot, FilmLane, XrSample, XrField, XrCard, DockCell, WorkerBar, SampleBar, Projection, WorkspaceProfile } from "studio/records.xr";
 import { Tool, IconTool } from "studio/controls.xr";
 import { TickBar, LogicRow, DependencyFile, DependentModel, BenchRow } from "studio/rows.xr";
 import { PaletteTile, ContentCard, ShelfCard, AxisEditor, TreeItem, RowItem, FieldRow } from "studio/inspector.xr";
@@ -248,6 +248,7 @@ export component Studio inherits Window {
     in property <bool> film-key;
     in property <string> film-curve;
     in property <[FilmLane]> film-lanes;
+    in property <[FilmShot]> film-shots;
     in property <int> film-first;
     in property <int> film-last;
     in property <int> film-lane-count;
@@ -259,6 +260,10 @@ export component Studio inherits Window {
     in-out property <string> film-z;
     in-out property <string> film-yaw;
     in-out property <string> film-scale;
+    in property <bool> film-shot-active;
+    in property <string> film-shot-range;
+    in-out property <string> film-shot-name;
+    in-out property <string> film-shot-frames;
     in-out property <string> film-clip;
     in-out property <string> film-fade;
     in-out property <string> film-offset: "0";
@@ -1339,6 +1344,7 @@ export component Studio inherits Window {
     out property <string> hero-info <- @tr("hero-stats", hp:root.hero-health, total:root.hero-max, mana:root.hero-mana, shield:root.hero-shield);
     out property <string> result <- root.hero-down ? @tr("hero-fallen") : root.trial-complete ? @tr("hero-won") : "";
     in property <bool> has-skill;
+    in property <[string]> skill-labels;
     in property <string> recent;
     signal import-models(paths: [string]);
     signal import-directory(path:string);
@@ -1828,6 +1834,10 @@ export component Studio inherits Window {
             if root.playing && !e.repeat && (e.key == "F5" || e.key == "f5") {root.action("save-game");}
             if root.playing && !e.repeat && (e.key == "F9" || e.key == "f9") {root.action("restore-game");}
             if root.playing && !root.catalog && !root.live && !e.repeat && (e.key == "g" || e.key == "G") {root.action("ally");}
+            if root.playing && !root.catalog && !root.project-hud && !root.live && !e.repeat && !e.modifiers.alt && !e.modifiers.control && !e.modifiers.meta {
+                let slot=e.key=="1"?0:e.key=="2"?1:e.key=="3"?2:e.key=="4"?3:e.key=="5"?4:e.key=="6"?5:e.key=="7"?6:e.key=="8"?7:-1;
+                if slot>=0 && slot<Model.count(root.skill-labels) {root.send("cast-slot",slot,0,0,0);return accept;}
+            }
             if root.playing && !root.catalog && !e.repeat && (e.key == "q" || e.key == "Q") {root.action("cast");}
             if root.many-scenes && !e.repeat && (e.key == "F6" || e.key == "f6") {root.send("scene-change",1,0,0,0);}
             if e.key == "Escape" {root.landscape=false;root.drawer=false;root.box-mode=false;root.dragging=false;root.action(root.panel != 0 ? "close-panel" : "cancel");}
@@ -2577,6 +2587,10 @@ export component Studio inherits Window {
                 Rectangle { visible <- root.result != "" && root.panel == 0; x: 208px; y: 163px; width: 304px; height: 143px; background: #101c28f0; border-radius: 10px; border-width: 1px; border-color: #85c0af;
                     Text { y: 28px; width: 100%; horizontal-alignment: center; font-size: 24px; font-weight: 730; color: #f5daa2; text <- root.result; }
                     retry := Tool { x: 73px; y: 81px; width: 158px; active: true; title <- @tr("r-retry"); run => {root.action("restart");} }
+                }
+                skills := SkillBar {visible <- !root.project-hud && !root.live && root.panel==0 && root.result=="" && Model.count(root.skill-labels)>1;
+                    x:14px;y:352px;width:520px;height:75px;labels <- root.skill-labels;
+                    cast(index)=>{root.send("cast-slot",index,0,0,0);}
                 }
                 cast := Tool { visible <- !root.project-hud && root.has-skill && root.panel == 0 && root.result == ""; x: 424px; y: 432px; width: 104px; active: true; title <- @tr("q-cast"); run => {root.action("cast");} }
                 }
@@ -3375,11 +3389,13 @@ export component Studio inherits Window {
             sequence-editor := Sequencer {batch <- root.film-batch;first <- root.film-first;last <- root.film-last;range-loop <- root.film-range-loop;lane-count <- root.film-lane-count;delta <-> root.film-delta;
                 visible <- root.film-open && !root.player && !root.playing && root.panel==0 && !root.hub;
                 x <- (root.workspace-width - 1160px)/2;y <- root.workspace-height - 314px;
-                lanes <- root.film-lanes;frame <- root.film-frame;end <- root.film-end;
+                shots <- root.film-shots;lanes <- root.film-lanes;frame <- root.film-frame;end <- root.film-end;
                 actor <- root.film-actor;lane <- root.film-lane;running <- root.film-running;
                 automatic <- root.film-auto;repeat <- root.film-loop;muted <- root.film-muted;keyed <- root.film-key;curve <- root.film-curve;
                 pos-x <-> root.film-x;py <-> root.film-y;pz <-> root.film-z;yaw <-> root.film-yaw;size-value <-> root.film-scale;
                 source-frame <-> root.film-offset;speed-percent <-> root.film-speed;span-frames <-> root.film-span;
+                shot-active <- root.film-shot-active;shot-range <- root.film-shot-range;
+                shot-name <-> root.film-shot-name;shot-frames <-> root.film-shot-frames;
                 clip-name <-> root.film-clip;fade <-> root.film-fade;code <-> root.film-code;shown <-> root.film-visible;looping <-> root.film-repeat;
                 change(verb,a,b,c)=>{root.send(verb,a,b,c,0);}
             }

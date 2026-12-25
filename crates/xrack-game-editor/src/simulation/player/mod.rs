@@ -292,18 +292,22 @@ impl PlayerSession {
         let elapsed = now
             .checked_sub(prev)
             .ok_or_else(|| invalid("Non-monotonic frame clock"))?;
-        let delta = self.simulation.session.runtime.app.time().delta;
-        // Bound catch-up on a stalled frame, retaining sub-tick phase.
-        let accumulated = self.remainder + elapsed.min(delta * 8);
-        let count = (accumulated.as_nanos() / delta.as_nanos()) as u32;
-        if count != 0 {
-            self.advance(count)?;
+        let plan = xrack_game::session::FramePlan::player(
+            self.simulation.session.runtime.app.time(),
+            self.remainder,
+            elapsed,
+        )
+        .map_err(io::Error::other)?;
+        let before = self.simulation.tick();
+        if plan.steps != 0 {
+            self.advance(plan.steps)?;
         }
-        self.remainder = accumulated - delta * count;
+        let count = self.simulation.tick() - before;
+        self.remainder = plan.remainder;
         let alpha = self.display_fraction();
         self.redraw |= self.simulation.session.present(alpha) || count > 0;
         self.last_frame = Some(now);
-        Ok(u64::from(count))
+        Ok(count)
     }
     fn advance(&mut self, count: u32) -> io::Result<()> {
         let tick = self

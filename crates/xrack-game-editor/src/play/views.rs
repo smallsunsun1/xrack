@@ -126,7 +126,30 @@ impl Session {
             }
         }
     }
+    pub fn cinematic_track(
+        &self,
+        id: u32,
+    ) -> Option<(&xrack_game::view::cinematic::ActorTrack, f64)> {
+        let frame = self.cinematic_frame()?;
+        Some((self.scene.scene.cinematic.as_ref()?.actors.get(&id)?, frame))
+    }
+    pub fn cinematic_frame(&self) -> Option<f64> {
+        let time = self.runtime.app.time();
+        self.scene
+            .scene
+            .cinematic
+            .as_ref()?
+            .frame_at(time.elapsed_ms())
+    }
+    /// Rendering and pointer projection must use the same lens.
     pub fn follow_view(&self, size: [f64; 2]) -> Option<OrbitRig> {
+        if let Some(at) = self.cinematic_frame()
+            && let Some(pose) = self.scene.scene.cinematic.as_ref()?.camera_at(at)
+            && let Some(mut rig) = OrbitRig::new(size, 1.)
+            && rig.restore(pose)
+        {
+            return Some(rig);
+        }
         self.boom_view(size, self.previous_boom, self.boom?)
     }
     fn boom_view(

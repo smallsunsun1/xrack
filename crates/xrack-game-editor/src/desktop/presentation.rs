@@ -109,23 +109,12 @@ impl Editor {
         self.plugin_panel(ui);
         self.show_packages(ui);
         let film_time = self.film_time();
-        let mut camera = self
+        let camera = self
             .session
             .as_ref()
             .filter(|_| self.preview)
             .and_then(|s| s.follow_view([720., 480.]))
             .unwrap_or_else(|| self.camera_drag.unwrap_or(self.camera));
-        if let Some(s) = self.session.as_ref()
-            && let Some(frame) = film_time
-            && let Some(pose) = s
-                .scene
-                .scene
-                .cinematic
-                .as_ref()
-                .and_then(|film| film.camera_at(frame))
-        {
-            camera.restore(pose);
-        }
         let [ex, ey, ez] = camera.eye();
         let [cx, cy, cz] = camera.center();
         ui.set_eye_x(ex);
@@ -791,32 +780,21 @@ impl Editor {
                         .session
                         .as_ref()
                         .and_then(|s| Some((&s.runtime.app.world, s.entity(p.id)?)));
-                    let (yaw, [dx, dz]) = self
-                        .session
-                        .as_ref()
-                        .filter(|_| stage.is_none())
-                        .and_then(|session| {
-                            crate::motion::compose::attack_transform(session, p.id, &model)
-                        })
-                        .unwrap_or((yaw, [0.; 2]));
+                    let performance = crate::motion::compose::project(
+                        &mut self.mix_grids,
+                        self.session.as_ref(),
+                        p.id,
+                        &model,
+                        track,
+                    );
+                    let (yaw, [dx, dz]) = performance.facing(yaw);
                     let (x, z) = (x - dx, z - dz);
                     let vitals = actor.and_then(|(w, e)| w.get::<xrack_game::combat::Vitals>(e));
                     let attrs = actor.and_then(|(w, e)| w.get::<xrack_game::combat::Attributes>(e));
                     let health = vitals.zip(attrs).map_or(-1., |(v, a)| {
                         f64::from(v.health) / f64::from(a.health.max(1))
                     });
-                    let section = track.and_then(|(track, at)| track.animation(at));
-                    let motion = if let Some(clip) = section {
-                        Some(crate::motion::compose::Playback {
-                            sample: clip,
-                            mix: None,
-                            layers: vec![],
-                        })
-                    } else {
-                        self.session.as_ref().and_then(|s| {
-                            crate::motion::compose::playback(&mut self.mix_grids, s, p.id, &model)
-                        })
-                    };
+                    let motion = performance.motion;
                     let tint = if vitals.is_some_and(|v| v.hurt > 4) {
                         0xff483dff
                     } else {

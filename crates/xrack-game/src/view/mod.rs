@@ -1,6 +1,7 @@
 //! Editor orbit rig. Rendering, HUD anchors, picking and
 //! world-space drags share the same basis in logical viewport pixels.
 pub mod cinematic;
+pub mod shots;
 
 /// Fixed-step scene target for a 2D viewport. A value of 100 fills the
 /// viewport. Camera2D clamps the resulting centre to the level bounds.

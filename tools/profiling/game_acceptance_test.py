@@ -247,7 +247,7 @@ class Projects(unittest.TestCase):
     def test_input_replay_compares_both_endpoints_on_the_recorded_level(self) -> None:
         tape = self.root / "harbor.xrreplay"
         tape.write_text(
-            '{"format":2,"scene":"harbor","ticks":30,"channels":[{}],"orders":[]}'
+            '{"format":3,"mode":"gameplay","scene":"harbor","ticks":30,"channels":[{}],"orders":[]}'
         )
         verified: list[Path] = []
         mismatch: str = ""

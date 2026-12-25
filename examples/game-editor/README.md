@@ -1,5 +1,7 @@
 # XRack Game Editor
 
+Build and play [Watchtower](acceptance/README.md) to exercise the installed project, combat and replay workflow. The [game development guide](../../docs/game-development.md#where-a-gameplay-change-belongs) maps a gameplay change to its implementation and tests.
+
 Start the independent editor with `bazel run //:studio`. The
 [Studio guide](../../crates/xrack-game-editor/README.md#run-studio)
 covers the project center, local recovery, native module diagnostics
@@ -447,6 +449,9 @@ Each scene has four bookmarks and one ten-second track at 30 frames per second, 
 Open **3D Edit → View → Sequencer**. The sequencer shares one 30 fps clock across the camera and all objects. It starts with ten seconds. Adjust the range in one-second increments up to ten minutes. Shortening the range fails if it would cut off a key. The timeline is stored in the scene and travels with export and packaging. The original **Camera track** remains a local camera sketch. **Import camera** copies that sketch into an empty scene camera track.
 
 - Choose the camera lane, orbit or move the camera and click **Set key**. Use **Smooth**, **Linear** or **Switch** for the outgoing interval. Projection changes cut between shots.
+- The strip under the lanes lists shots in camera-key order. Click a shot to seek to its first frame. In the camera inspector, enter its name and duration in frames, then choose **Apply**. Each shot ends one frame before the next key. The last includes the final frame. For instance, keys at 0 and 30 make the first shot 30 frames long.
+- **Earlier**, **Later** and **Duplicate** work on the whole shot, including its duration and outgoing curve. Length changes shift subsequent camera keys and the end of the film. Actor movement, animation and cue times stay fixed. An edit that would trim an actor key or clip is rejected in full. Use **Multi-select** for edits across tracks.
+- **Play shot** previews only the selected interval, even with looping enabled. **Set key** inside a shot starts a new one. **Update key** preserves its name. Use **Switch** on the outgoing key for a hard cut.
 - Select an object in the outliner and click **＋ Selected object tracks**. This captures an initial transform and adds clip and event lanes for the same stable object ID. Select additional objects to stage them together. **Mute** suppresses all three lanes. Removing a group leaves the scene object intact.
 - Click a lane or scrub the ruler. The transform fields use absolute 3D coordinates, heading in degrees, scale in percent and visibility. Heading follows the shortest turn. Visibility holds until the next key. A clip section starts at its key and can fade from the preceding clip over the specified frame count. The workbench lists available glTF clip names.
 - Use **‹** and **›** to jump between keys on the current lane. Move the key one frame with **−1** or **+1**, or delete it. Moves onto another key fail. Edits use the shared scene undo history.
@@ -1173,17 +1178,7 @@ Use a step at or before the end of the recording. See
 [export a replay with synchronized audio](../../docs/game-readiness.md#export-a-replay-with-synchronized-audio)
 for numbered GPU frames and a matching WAV.
 
-Version 2 files contain action names and compressed input samples for the
-local actors. They omit raw key names, device identifiers and saved games.
-They support 50 Hz input, up to 36,000 steps and 36,000 accepted commands
-within an 8 MiB file. The recorder also bounds the aggregate number of runs
-across actors. Checks cover the controlled actors' local transforms,
-appearance, selected combat values, platform and capsule motion and sprite
-animation. They also cover masks, gate state, observed area members, probe
-results and animation markers on scene objects. A mismatch stops at the
-first differing step. Arbitrary plugin state, rendered pixels and audio
-require separate checks. Existing version 1 network and
-checkpoint recordings keep their full-state verification.
+Local version 3 recordings store action names, compressed input samples and resolved commands. They omit raw key names, device identifiers and saved games. The limits are 50 Hz, 36,000 steps, 36,000 accepted commands, an aggregate run budget and 8 MiB per file. The default verifier samples both player and non-player state. See [comparison modes and the command line](../../docs/game-readiness.md#record-a-local-input-trial) for the input-only and full checkpoint options. Record old local trials again. Version 1 network and checkpoint recordings remain separate.
 
 ### Edit dialogue and branching choices
 

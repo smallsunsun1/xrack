@@ -179,6 +179,30 @@ pub enum CombatEvent {
         reason: Rejected,
     },
 }
+/// Stable fallback for an untargeted attack. Explicit teams use the same
+/// team-zero convention as perception. Unteamed duels allow either actor.
+pub fn nearest_opponent(world: &World, source: Entity, range: u32) -> Option<u32> {
+    use crate::{map::Placement, perception::Faction};
+    let team = world.get::<Faction>(source).map(|f| f.team);
+    world
+        .query::<Vitals>()
+        .filter_map(|(other, stats)| {
+            if source == other || !stats.alive() || !world.has::<Attributes>(other) {
+                return None;
+            }
+            let target = world.get::<Faction>(other).map(|f| f.team);
+            if (team.is_some() || target.is_some()) && team.unwrap_or(0) == target.unwrap_or(0) {
+                return None;
+            }
+            let id = world.get::<Placement>(other)?.id;
+            let dist = distance(world, source, other)?;
+            (dist <= f64::from(range) && crate::pursuit::clear_shot(world, source, other))
+                .then_some((dist, id))
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
+        .map(|(_, id)| id)
+}
+
 pub fn distance(world: &World, a: Entity, b: Entity) -> Option<f64> {
     let a = world.get::<GlobalTransform>(a)?.current.origin();
     let b = world.get::<GlobalTransform>(b)?.current.origin();

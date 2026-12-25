@@ -341,18 +341,21 @@ impl Simulation {
             let Some(e) = self.session.entity(id) else {
                 continue;
             };
-            let Some(at) = self.session.position(id) else {
+            let Some(mut at) = self.session.position(id) else {
                 continue;
             };
             let start = self.anchors[&id];
-            let translation =
-                std::array::from_fn(|n| (at[n] - start[n]) * if n == 1 { 1. } else { units });
+            let translate = |at: [f64; 3]| -> [f64; 3] {
+                std::array::from_fn(|n| (at[n] - start[n]) * if n == 1 { 1. } else { units })
+            };
+            let track = self.session.cinematic_track(id);
             let record = self.source.scene.components(id);
             let authored = |name: &str| record.is_some_and(|d| d.contains_key(name));
             if record.is_none()
                 && p.kind != "actor"
                 && !self.assets.meshes.contains_key(&p.kind)
-                && translation.iter().all(|v| v.abs() < 1e-6)
+                && track.is_none()
+                && translate(at).iter().all(|v| v.abs() < 1e-6)
             {
                 continue;
             }
@@ -391,7 +394,21 @@ impl Simulation {
                     })
                 })
                 .unwrap_or_default();
-            let motion = motion::compose::playback(&mut self.grids, &self.session, id, &mesh);
+            let performance =
+                motion::compose::project(&mut self.grids, Some(&self.session), id, &mesh, track);
+            let mut orientation = orientation;
+            let mut size = size;
+            if let Some(stage) = performance.placement {
+                at = stage.position;
+                size = Some(if stage.visible { stage.scale } else { 0. });
+                orientation.get_or_insert([0.; 3])[1] = stage.yaw;
+            } else if let Some((yaw, [dx, dz])) = performance.attack {
+                at[0] -= dx;
+                at[2] -= dz;
+                orientation.get_or_insert([0.; 3])[1] = yaw;
+            }
+            let translation = translate(at);
+            let motion = performance.motion;
             let animation = motion.as_ref().map(|m| m.clip());
             self.poses.insert(
                 id,

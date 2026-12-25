@@ -23,6 +23,12 @@ impl HudAction {
             ("save", []) => Self::Save,
             ("load", []) => Self::Load,
             ("cast", []) => Self::Cast,
+            ("cast-slot", [I(slot), I(target)])
+                if (0..xrack_game::abilities::MAX_SLOTS as i64).contains(slot) =>
+            {
+                let target = u32::try_from(*target).ok()?;
+                Self::CastSlot(*slot as u32, (target != 0).then_some(target))
+            }
             ("buy", [I(id)]) => Self::Buy(*id),
             ("equip", [I(id), B(on)]) => Self::Equip(*id, *on),
             ("choose", [B(yes)]) => Self::Choose(*yes),
@@ -53,6 +59,7 @@ impl HudFrame<'_> {
         let frame = self;
         let world = &s.runtime.app.world;
         let hero = s.local_actor().or_else(|| s.hero());
+        let skills = std::cell::LazyCell::new(|| s.player_skills());
         let motion = hero.and_then(|id| xrack_game::locomotion::Motion::sample(world, id));
         let stats = hero.and_then(|id| world.get::<Vitals>(id));
         let bag = hero.and_then(|id| world.get::<Inventory>(id));
@@ -105,6 +112,15 @@ impl HudFrame<'_> {
                 "max-health" => Value::Int(
                     hero.and_then(|e| world.get::<Attributes>(e))
                         .map_or(0, |a| a.health.into()),
+                ),
+                "skill-keys" => Value::StringList(skills.iter().map(|s| s.key.clone()).collect()),
+                "skill-cooldowns" => {
+                    Value::IntList(skills.iter().map(|s| s.cooldown.into()).collect())
+                }
+                "skill-targets" => Value::IntList(
+                    (0..skills.len())
+                        .map(|slot| s.player_target(slot as u32).unwrap_or_default().into())
+                        .collect(),
                 ),
                 "has-skill" => {
                     Value::Bool(hero.is_some_and(|e| world.has::<xrack_game::combat::Skill>(e)))

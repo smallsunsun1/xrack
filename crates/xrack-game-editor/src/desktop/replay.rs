@@ -585,7 +585,26 @@ pub fn record_input_replay(
     scene: Option<&str>,
     profile: &crate::GameProfile,
 ) -> io::Result<()> {
-    record_checked(root, output, inputs, ticks, scene, profile).map(drop)
+    record_input_replay_with_mode(
+        root,
+        output,
+        inputs,
+        ticks,
+        scene,
+        profile,
+        crate::play::ReplayMode::Gameplay,
+    )
+}
+pub fn record_input_replay_with_mode(
+    root: &Path,
+    output: &Path,
+    inputs: &Path,
+    ticks: u32,
+    scene: Option<&str>,
+    profile: &crate::GameProfile,
+    mode: crate::play::ReplayMode,
+) -> io::Result<()> {
+    record_checked(root, output, inputs, ticks, scene, profile, mode).map(drop)
 }
 pub(super) fn record_checked(
     root: &Path,
@@ -594,6 +613,7 @@ pub(super) fn record_checked(
     ticks: u32,
     scene: Option<&str>,
     profile: &crate::GameProfile,
+    mode: crate::play::ReplayMode,
 ) -> io::Result<(usize, usize)> {
     use crate::TrialBatch;
     use xrack_game::GameSession;
@@ -622,7 +642,7 @@ pub(super) fn record_checked(
     let profile = editor.inspector.profile();
     let level = &editor.levels.catalog.names()[editor.levels.index];
     let mut game = profile.start_level(level, map, Default::default())?;
-    game.record_actions(level)?;
+    game.record_actions_with_mode(level, mode)?;
     for (index, batch) in batches.into_iter().enumerate() {
         for (slot, event) in batch.events.into_iter().enumerate() {
             event.send(&mut game, map).map_err(|e| {

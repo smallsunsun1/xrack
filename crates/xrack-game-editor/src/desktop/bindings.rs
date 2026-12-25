@@ -408,6 +408,7 @@ impl Issue<'_> {
                 | "choice-yes"
                 | "choice-no"
                 | "cast"
+                | "cast-slot"
         )
     }
     fn dispatch(self, editor: &mut Editor, ui: &mut Studio) {
@@ -468,6 +469,7 @@ impl Issue<'_> {
                 "step"
                     | "pause"
                     | "cast"
+                    | "cast-slot"
                     | "canvas"
                     | "choice-yes"
                     | "choice-no"
@@ -491,6 +493,7 @@ impl Issue<'_> {
                 action,
                 "canvas"
                     | "cast"
+                    | "cast-slot"
                     | "remote-export"
                     | "remote-tape"
                     | "remote-sync"

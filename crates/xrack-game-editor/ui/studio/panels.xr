@@ -1,4 +1,4 @@
-import { LogicEntry, Entry, BlendCard, BenchData, ExtensionItem, NetworkBar, LabDot, BoneMarker, FilmLane } from "records.xr";
+import { LogicEntry, Entry, BlendCard, BenchData, ExtensionItem, NetworkBar, LabDot, BoneMarker, FilmShot, FilmLane } from "records.xr";
 import { Tool } from "controls.xr";
 import { BenchRow } from "rows.xr";
 
@@ -586,6 +586,8 @@ export component Sequencer inherits Rectangle {
     in-out property <string> delta;
     private property <float> origin;
     in property <[FilmLane]> lanes;
+    in property <[FilmShot]> shots;
+    private property <bool> showing-shots <- !root.batch && root.lane==0 && Model.count(root.shots)>0;
     in property <int> frame;
     in property <int> end;
     in property <int> lane;
@@ -605,6 +607,10 @@ export component Sequencer inherits Rectangle {
     in-out property <string> speed-percent;
     in-out property <string> span-frames;
     private property <bool> timing;
+    in property <bool> shot-active;
+    in property <string> shot-range;
+    in-out property <string> shot-name;
+    in-out property <string> shot-frames;
     in-out property <string> clip-name;
     in-out property <string> fade;
     in-out property <string> code;
@@ -639,8 +645,17 @@ export component Sequencer inherits Rectangle {
                 }else if e.kind==PointerEventKind.down || (e.kind==PointerEventKind.move && self.contains-press){root.change.emit("film-seek",frame,0,0);}
             }}
     }
-    ScrollView {x:15px;y:78px;width:753px;height:158px;content-width:744px;content-height <- Model.count(root.lanes)*33px;
+    ScrollView {x:15px;y:78px;width:753px;height <- root.showing-shots?118px:158px;content-width:744px;content-height <- Model.count(root.lanes)*33px;
         for t in root.lanes : SequenceRow {lane-data <- t;end <- root.end;frame <- root.frame;batch <- root.batch;first <- root.first;last <- root.last;choose(position)=>{root.change.emit(root.batch&&position<0?"film-range-lane":"film-select",t.actor,t.kind,position);}}
+    }
+    ScrollView {visible <- root.showing-shots;x:15px;y:198px;width:753px;height:38px;
+        content-width <- Model.count(root.shots)*148px;content-height:30px;
+        for shot[i] in root.shots : Tool {
+            x <- i*148px;width:144px;height:29px;
+            title <- shot.label;
+            active <- root.frame>=shot.first && root.frame<=shot.last;
+            run=>{root.change.emit("film-seek",shot.first,0,0);}
+        }
     }
     Rectangle {visible <- root.batch;x:777px;y:50px;width:367px;height:184px;background:#202a39;border-radius:6px;
         Text {x:12px;y:12px;width:225px;color:#9fe3d4;font-size:13px;text <- root.lane-count+(" " + @tr("tracks-f"))+root.first+" – "+root.last;}
@@ -661,7 +676,17 @@ export component Sequencer inherits Rectangle {
         Text {x:12px;y:12px;width:195px;font-size:13px;color:#d1e7ff;font-weight:650;text <- root.lane==0 ? @tr("scene-camera") : "#"+root.actor+(root.lane==1 ? ("   " + @tr("transform-2")) : root.lane==2 ? ("   " + @tr("animation-clip")) : ("   " + @tr("event")));}
         film-mute := Tool {visible <- root.lane!=0;x:212px;y:5px;width:62px;height:28px;title <- root.muted?@tr("enable"):@tr("mute-2");active <- root.muted;run=>{root.send("film-mute");}}
         film-remove := Tool {visible <- root.lane!=0;x:279px;y:5px;width:78px;height:28px;title <- @tr("remove-group");danger:true;run=>{root.send("film-remove");}}
-        Text {visible <- root.lane==0;x:13px;y:50px;width:335px;height:48px;wrap:word-wrap;color:#a7bfdc;font-size:13px;text <- @tr("camera-key-help");}
+        Rectangle {visible <- root.lane==0 && root.shot-active;width:367px;height:113px;background:#00000000;
+            Text {x:158px;y:12px;width:193px;font-size:12px;color:#95d3ff;text <- root.shot-range;}
+            cine-shot := LineEdit {x:11px;y:39px;width:167px;height:30px;accessible-name <- @tr("shot-name");placeholder-text <- @tr("shot-name");text <-> root.shot-name;}
+            cine-length := LineEdit {x:184px;y:39px;width:63px;height:30px;accessible-name <- @tr("shot-length");text <-> root.shot-frames;}
+            shot-apply := Tool {x:253px;y:39px;width:103px;height:30px;title <- @tr("apply");run=>{root.send("film-shot-apply");}}
+            shot-earlier := Tool {x:11px;y:77px;width:78px;height:30px;title <- @tr("earlier");run=>{root.send("film-shot-earlier");}}
+            shot-later := Tool {x:95px;y:77px;width:78px;height:30px;title <- @tr("later");run=>{root.send("film-shot-later");}}
+            shot-copy := Tool {x:179px;y:77px;width:77px;height:30px;title <- @tr("duplicate");run=>{root.send("film-shot-copy");}}
+            shot-preview := Tool {x:262px;y:77px;width:94px;height:30px;title <- @tr("shot-solo");run=>{root.send("film-shot-preview");}}
+        }
+        Text {visible <- root.lane==0 && !root.shot-active;x:13px;y:50px;width:335px;height:48px;wrap:word-wrap;color:#a7bfdc;font-size:13px;text <- @tr("camera-key-help");}
         Rectangle {visible <- root.lane==1;x:10px;y:40px;width:347px;height:67px;background:#00000000;
             Text {x:2px;y:9px;color:#9dcaff;font-size:12px;text:"XYZ";}
             cine-x := LineEdit {x:40px;width:96px;height:30px;accessible-name <- @tr("cinematic-x");text <-> root.pos-x;}
@@ -696,7 +721,7 @@ export component Sequencer inherits Rectangle {
         film-earlier := Tool {visible <- root.keyed;x:198px;y:120px;width:39px;height:29px;title:"−1";run=>{root.change.emit("film-move",root.frame - 1,0,0);}}
         film-later := Tool {visible <- root.keyed;x:242px;y:120px;width:39px;height:29px;title:"+1";run=>{root.change.emit("film-move",root.frame+1,0,0);}}
         film-delete := Tool {visible <- root.keyed;x:286px;y:120px;width:70px;height:29px;danger:true;title <- @tr("delete");run=>{root.send("film-delete");}}
-        Text {x:13px;y:158px;font-size:11px;color:#93aecc;text <- root.lane==2 && root.timing ? @tr("section-help") : @tr("event-preview-help");}
+        Text {x:13px;y:158px;font-size:11px;color:#93aecc;text <- root.lane==0 && root.shot-active ? @tr("shot-help") : root.lane==2 && root.timing ? @tr("section-help") : @tr("event-preview-help");}
     }
 }
 

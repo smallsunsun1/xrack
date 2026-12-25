@@ -256,7 +256,8 @@ fn project_enemy(
         })
         .collect::<io::Result<Vec<_>>>()?;
     let was_automatic = read::<SkillSet>(data, "SkillSet")?.automatic;
-    if !additional.is_empty() || behavior.is_some() || melee {
+    // Retain the primary key even when a loadout shrinks to a single slot.
+    {
         let set = SkillSet {
             primary: primary.into(),
             automatic: behavior.is_some(),
@@ -277,9 +278,6 @@ fn project_enemy(
         data.insert("SkillSet".into(), Inspection::collect(&set).stored);
         data.entry("AbilityControl".into())
             .or_insert_with(|| Inspection::collect(&AbilityControl::default()).stored);
-    } else if !prior.key.is_empty() && data.contains_key("SkillSet") {
-        data.remove("SkillSet");
-        data.remove("AbilityControl");
     }
     if let Some(name) = behavior {
         let Resource::Behavior {

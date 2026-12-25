@@ -7,8 +7,10 @@ use std::{collections::BTreeMap, io};
 pub const FPS: u32 = 30;
 pub const MAX_FRAME: u32 = 18000;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Shot {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
     center_mm: [i64; 3],
     angles: [i64; 2],
     height_mm: i64,
@@ -19,6 +21,7 @@ pub struct Shot {
 impl Shot {
     pub fn capture(p: CameraPose, curve: CameraCurve) -> Self {
         Self {
+            name: String::new(),
             center_mm: p.center.map(|v| (v * 1000.).round() as i64),
             angles: [p.yaw, p.pitch].map(|v| (v * 1e6).round() as i64),
             height_mm: (p.height * 1000.).round() as i64,
@@ -215,10 +218,12 @@ impl Cinematic {
         if !(1..=MAX_FRAME).contains(&self.end)
             || self.camera.len() > 1024
             || self.actors.len() > 256
-            || self
-                .camera
-                .iter()
-                .any(|(&n, k)| !check(n) || !OrbitRig::default().restore(k.pose()))
+            || self.camera.iter().any(|(&n, k)| {
+                !check(n)
+                    || k.name.chars().count() > 64
+                    || k.name.chars().any(char::is_control)
+                    || !OrbitRig::default().restore(k.pose())
+            })
             || self.actors.iter().any(|(&id, t)| {
                 !exists(id)
                     || t.poses.len() + t.clips.len() + t.cues.len() > 1024

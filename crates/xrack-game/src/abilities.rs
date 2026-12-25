@@ -61,6 +61,28 @@ pub struct AbilityControl {
     pub slot: u32,
     pub target: EntityRef,
 }
+/// Both AI and manual controls resolve to a stable target before windup.
+/// Internal decisions are reproduced by the fixed step, never injected again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CastRequest {
+    pub slot: u32,
+    pub target: EntityRef,
+}
+impl CastRequest {
+    pub fn validate(self) -> Result<Self, Rejected> {
+        if self.slot as usize >= MAX_SLOTS {
+            return Err(Rejected::InvalidSkillSource);
+        }
+        Ok(self)
+    }
+    pub fn resolve(self, world: &World, source: Entity) -> Result<(Skill, CastTiming), Rejected> {
+        self.validate()?;
+        Ok((
+            skill(world, source, self.slot)?,
+            timing(world, source, self.slot)?,
+        ))
+    }
+}
 impl AbilityControl {
     /// Enqueue one intent. The fixed-step system checks the target and
     /// resources at start and again on release.
@@ -68,9 +90,7 @@ impl AbilityControl {
         if self.pending {
             return Err(Rejected::Busy);
         }
-        if slot as usize >= MAX_SLOTS {
-            return Err(Rejected::InvalidSkillSource);
-        }
+        let CastRequest { slot, target } = CastRequest { slot, target }.validate()?;
         *self = Self {
             pending: true,
             slot,

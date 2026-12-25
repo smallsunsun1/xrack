@@ -1,7 +1,7 @@
 //! The capsule solver is authoritative. Script commands are sampled on the
 //! next physics tick. Queries report the last completed motion.
 use super::{CharacterMotor, EditError, Registry};
-use xrack_game::physics::{CharacterEvent, CharacterHit, JumpKind};
+use crate::physics::{CharacterEvent, CharacterHit, JumpKind};
 
 pub(super) fn expose(r: &mut Registry) -> Result<(), EditError> {
     r.register_method::<CharacterMotor, ([f64; 3],), ()>(

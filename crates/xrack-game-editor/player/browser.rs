@@ -186,6 +186,7 @@ impl Project {
         {
             return Err(io::Error::other("Saved character belongs to another scene"));
         }
+        simulation.session.pause(false);
         simulation.session.audio_mode(AudioMode::Capture);
         Ok(PlayerSession { simulation })
     }
@@ -235,7 +236,7 @@ struct Play {
     game: PlayerSession,
     active: bool,
     paused: bool,
-    accumulator: f64,
+    accumulator: Duration,
     audio: Vec<f32>,
 }
 impl Play {
@@ -292,6 +293,7 @@ impl Play {
                 .bring_players(&self.game.simulation.session, path)?;
             self.project.save(self.index, &self.game)?;
         }
+        next.simulation.session.pause(self.paused);
         let board = Self::stage(ui, &next)?;
         if index != self.index
             && let Err(e) = self.project.save(index, &next)
@@ -304,7 +306,7 @@ impl Play {
         self.index = index;
         self.grids = Default::default();
         self.rigs.clear();
-        self.accumulator = 0.;
+        self.accumulator = Duration::ZERO;
         self.audio.clear();
         self.stamps = Default::default();
         ui.bind_model_stamps(self.stamps.model());
@@ -341,7 +343,7 @@ impl Play {
             HudAction::Pause(on) => {
                 self.paused = on;
                 ui.set_paused(on);
-                self.game.simulation.session.release_inputs();
+                self.game.simulation.session.pause(on);
             }
             HudAction::Save => {
                 let persisted = self.project.save(self.index, &self.game)?;
@@ -387,18 +389,24 @@ impl Play {
             return Ok(());
         }
         let s = &mut self.game.simulation.session;
-        let step = s.runtime.app.time().delta.as_secs_f64();
-        self.accumulator += delta;
-        while self.accumulator >= step {
-            self.accumulator -= step;
-            s.step().map_err(io::Error::other)?;
+        use xrack_game::GameSession;
+        let clock = s.clock();
+        let plan = xrack_game::session::FramePlan::player(
+            clock,
+            self.accumulator,
+            Duration::from_secs_f64(delta),
+        )
+        .map_err(io::Error::other)?;
+        s.run_steps(plan.steps, |s, _| {
             if self.audio.len() + 2 * s.audio_frames().len() > 48000 {
                 self.audio.clear();
             }
             self.audio
                 .extend_from_slice(s.audio_frames().as_flattened());
-        }
-        s.present(self.accumulator / step);
+        })
+        .map_err(io::Error::other)?;
+        self.accumulator = plan.remainder;
+        s.present(self.accumulator.as_secs_f64() / clock.delta.as_secs_f64());
         self.game.simulation.resample();
         self.draw(ui)
     }
@@ -414,6 +422,11 @@ impl Play {
             }
             _ if self.paused || self.surface.transitioning() => return Ok(()),
             "cast" => self.game.simulation.session.cast()?,
+            "cast-slot" => self
+                .game
+                .simulation
+                .session
+                .cast_player_slot(x as u32, None)?,
             "choice-yes" | "choice-no" => self.game.simulation.session.choose_dialogue(
                 x as u32,
                 z as u32,
@@ -554,7 +567,7 @@ pub async fn start(canvas: HtmlCanvasElement, first: &str) -> Result<BrowserPlay
         oak: mesh::model(Species::Oak, false).map_err(error)?,
         active: true,
         paused: false,
-        accumulator: 0.,
+        accumulator: Duration::ZERO,
         audio: vec![],
         surface: Surface::default(),
     };

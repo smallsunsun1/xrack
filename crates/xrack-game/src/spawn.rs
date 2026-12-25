@@ -44,6 +44,26 @@ impl SpawnPool {
         prototype: u32,
         at: [u32; 2],
     ) -> io::Result<(u32, Entity)> {
+        self.spawn_with(
+            world,
+            layer,
+            map,
+            registry,
+            (prototype, at),
+            |_, _, _, _, _| Ok(()),
+        )
+    }
+    /// Run the same admission checks as a batch before publishing the new
+    /// identity, map and Created event. A rejected checkout consumes no ID.
+    pub fn spawn_with(
+        &mut self,
+        world: &mut World,
+        layer: &mut ObjectLayer,
+        map: &mut WorldMap,
+        registry: &Registry,
+        (prototype, at): (u32, [u32; 2]),
+        initialize: impl FnOnce(&mut World, &ObjectLayer, &WorldMap, u32, Entity) -> io::Result<()>,
+    ) -> io::Result<(u32, Entity)> {
         if world.query::<Spawned>().count() >= self.capacity {
             return Err(io::Error::other("spawn pool capacity reached"));
         }
@@ -87,11 +107,11 @@ impl SpawnPool {
         };
         draft.set_components(key, data.clone())?;
         draft.validate_references(registry)?;
+        let reused = !self.free.is_empty();
         let position = if let Some(mut row) = self.free.pop() {
             row.id = key;
             row.kind.clone_from(kind);
             row.at = at;
-            self.reused += 1;
             row
         } else {
             Placement {
@@ -101,17 +121,27 @@ impl SpawnPool {
             }
         };
         let id = world.spawn((position, Spawned { prototype }));
-        if let Err(error) = registry.apply(world, id, &data) {
-            world.despawn(id);
-            return Err(io::Error::other(error));
-        }
-        if let Some(local) = spatial
-            && world.insert(id, local).is_err()
-        {
-            world.despawn(id);
-            return Err(io::Error::other("Cannot install spawned transform"));
-        }
         layer.ids.insert(key, id);
+        let result = (|| {
+            registry.apply(world, id, &data).map_err(io::Error::other)?;
+            if let Some(local) = spatial {
+                world
+                    .insert(id, local)
+                    .map_err(|_| io::Error::other("Cannot install spawned transform"))?;
+            }
+            initialize(world, layer, &draft, key, id)
+        })();
+        if let Err(error) = result {
+            layer.ids.remove(&key);
+            if reused && let Some(row) = world.remove::<Placement>(id) {
+                self.free.push(row);
+            }
+            world.despawn(id);
+            return Err(error);
+        }
+        if reused {
+            self.reused = self.reused.saturating_add(1);
+        }
         *map = draft;
         world.send(SpawnEvent::Created { key, entity: id });
         Ok((key, id))
@@ -411,6 +441,18 @@ impl SpawnPool {
         registry: &Registry,
         roots: &[u32],
     ) -> io::Result<Vec<(u32, u32)>> {
+        self.retire_with(world, layer, map, registry, roots, |_, _| {})
+    }
+
+    pub fn retire_with(
+        &mut self,
+        world: &mut World,
+        layer: &mut ObjectLayer,
+        map: &mut WorldMap,
+        registry: &Registry,
+        roots: &[u32],
+        mut retire: impl FnMut(&World, Entity),
+    ) -> io::Result<Vec<(u32, u32)>> {
         use std::collections::{BTreeMap, BTreeSet};
         if roots.is_empty() {
             return Ok(Vec::new());
@@ -483,6 +525,7 @@ impl SpawnPool {
         }
         *map = draft;
         for &(key, entity, _) in &rows {
+            retire(world, entity);
             if let Some(row) = world.remove::<Placement>(entity)
                 && self.free.len() < self.capacity
             {

@@ -7,6 +7,7 @@ mod groups;
 mod platform;
 mod replay;
 mod sensors;
+mod shots;
 mod state_channel;
 mod timing;
 use super::{drag, projects, wait_for_import};

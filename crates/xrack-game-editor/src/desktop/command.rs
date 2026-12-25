@@ -304,7 +304,10 @@ impl Editor {
         }
         if let Some(session) = &mut self.session {
             if session.is_replaying()
-                && matches!(action, "cast" | "canvas" | "choice-yes" | "choice-no")
+                && matches!(
+                    action,
+                    "cast" | "cast-slot" | "canvas" | "choice-yes" | "choice-no"
+                )
             {
                 return Err(invalid("Take control before issuing new commands"));
             }
@@ -386,8 +389,9 @@ impl Editor {
                     session.choose_dialogue(a[0] as u32, a[1] as u32, action == "choice-yes")?;
                     return Ok("Dialogue choice accepted");
                 }
-                "cast" => {
-                    session.cast()?;
+                "cast" | "cast-slot" => {
+                    session
+                        .cast_player_slot(if action == "cast" { 0 } else { a[0] as u32 }, None)?;
                     return Ok("Ability queued for next tick");
                 }
                 "reload-logic" => {

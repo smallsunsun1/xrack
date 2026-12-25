@@ -3,7 +3,7 @@
 use crate::graph::{CompiledGraphs, DecisionGraph, Domain, Plan};
 use crate::{
     FixedTime, Plugin,
-    abilities::{self, AbilityControl},
+    abilities::{self, AbilityControl, CastRequest},
     combat::{self, CombatEvent, Rejected, Skill, Vitals},
     gameplay::{Behavior, Outcome},
     map::Placement,
@@ -167,6 +167,18 @@ pub struct PendingCast {
     remaining: u32,
     health: u32,
 }
+impl PendingCast {
+    /// Stable cast state for replay diagnostics.
+    pub fn progress(&self) -> [u32; 5] {
+        [
+            self.slot,
+            self.target.id().unwrap_or_default(),
+            self.remaining,
+            self.health,
+            self.automatic.into(),
+        ]
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CastStarted(pub Entity);
@@ -324,8 +336,16 @@ fn decide(world: &mut World, graphs: &CompiledGraphs<DecisionGraph, Plan>) {
         };
         let manual = world
             .remove::<CastOrder>(id)
-            .map(|o| (0, o.target))
-            .or_else(|| command.map(|c| (c.slot, c.target)));
+            .map(|o| CastRequest {
+                slot: 0,
+                target: o.target,
+            })
+            .or_else(|| {
+                command.map(|c| CastRequest {
+                    slot: c.slot,
+                    target: c.target,
+                })
+            });
         if world.has::<crate::physics::Rider>(id) || crate::melee::staggered(world, id) {
             cancel_cast(world, id);
             if manual.is_some() {
@@ -340,7 +360,9 @@ fn decide(world: &mut World, graphs: &CompiledGraphs<DecisionGraph, Plan>) {
             let target = keys.get(&swing.target).copied();
             match crate::melee::advance(world, id, target, time, manual) {
                 crate::melee::Progress::Continue => continue,
-                crate::melee::Progress::Follow(slot, key) => Some((slot, key)),
+                crate::melee::Progress::Follow(slot, key) => {
+                    Some(CastRequest { slot, target: key })
+                }
                 crate::melee::Progress::Finish => manual,
             }
         } else {
@@ -395,8 +417,8 @@ fn decide(world: &mut World, graphs: &CompiledGraphs<DecisionGraph, Plan>) {
             continue;
         }
         let automatic = manual.is_none() && world.has::<Perception>(id);
-        let key = if let Some((_, key)) = manual {
-            key
+        let key = if let Some(request) = manual {
+            request.target
         } else if automatic {
             let Some(key) =
                 perception::acquire(world, id, &keys, &mut candidates, time.delta.as_secs_f64())
@@ -430,11 +452,12 @@ fn decide(world: &mut World, graphs: &CompiledGraphs<DecisionGraph, Plan>) {
                 }
             },
         };
-        let slot = manual.map_or_else(|| abilities::choose(world, id, target), |(slot, _)| slot);
-        let (Ok(skill), Ok(timing)) = (
-            abilities::skill(world, id, slot),
-            abilities::timing(world, id, slot),
-        ) else {
+        let request = manual.unwrap_or_else(|| CastRequest {
+            slot: abilities::choose(world, id, target),
+            target: key,
+        });
+        let slot = request.slot;
+        let Ok((skill, timing)) = request.resolve(world, id) else {
             if manual.is_some() {
                 world.send(CombatEvent::Rejected {
                     source: id,
@@ -508,43 +531,57 @@ fn decide(world: &mut World, graphs: &CompiledGraphs<DecisionGraph, Plan>) {
                 );
             }
         }
-        if action == Some(Task::Cast) {
-            if world
-                .get::<crate::melee::AttackSet>(id)
-                .and_then(|set| set.get(slot))
-                .is_some()
-            {
-                if let Err(reason) = crate::melee::begin(world, id, target, slot, automatic, time) {
-                    world.send(CombatEvent::Rejected { source: id, reason });
-                }
-            } else if timing.windup == 0 {
-                match combat::cast_slot(world, id, target, slot) {
-                    Ok(_) => {
-                        if let Some(v) = world.get_mut::<Vitals>(id) {
-                            v.casting = timing.recovery;
-                        }
-                    }
-                    Err(reason) => world.send(CombatEvent::Rejected { source: id, reason }),
-                }
-            } else if let Err(reason) = combat::check_slot(world, id, target, slot) {
-                world.send(CombatEvent::Rejected { source: id, reason });
-            } else if let Some(v) = world.get_mut::<Vitals>(id) {
-                v.casting = timing.windup;
-                let health = v.health;
-                let _ = world.insert(
-                    id,
-                    PendingCast {
-                        slot,
-                        automatic,
-                        target: key,
-                        remaining: timing.windup,
-                        health,
-                    },
-                );
-                world.send(CastStarted(id));
-            }
+        if action == Some(Task::Cast)
+            && let Err(reason) = begin_cast(world, id, target, request, timing, automatic, time)
+        {
+            world.send(CombatEvent::Rejected { source: id, reason });
         }
     }
+}
+
+// Shared release boundary for the player, script ports, AI and queued combos.
+fn begin_cast(
+    world: &mut World,
+    id: Entity,
+    target: Entity,
+    request: CastRequest,
+    timing: CastTiming,
+    automatic: bool,
+    time: FixedTime,
+) -> Result<(), Rejected> {
+    let slot = request.slot;
+    if world
+        .get::<crate::melee::AttackSet>(id)
+        .and_then(|set| set.get(slot))
+        .is_some()
+    {
+        return crate::melee::begin(world, id, target, slot, automatic, time);
+    }
+    if timing.windup == 0 {
+        combat::cast_slot(world, id, target, slot)?;
+        if let Some(v) = world.get_mut::<Vitals>(id) {
+            v.casting = timing.recovery;
+        }
+        return Ok(());
+    }
+    combat::check_slot(world, id, target, slot)?;
+    let v = world.get_mut::<Vitals>(id).ok_or(Rejected::MissingActor)?;
+    v.casting = timing.windup;
+    let health = v.health;
+    world
+        .insert(
+            id,
+            PendingCast {
+                slot,
+                automatic,
+                target: request.target,
+                remaining: timing.windup,
+                health,
+            },
+        )
+        .map_err(|_| Rejected::MissingActor)?;
+    world.send(CastStarted(id));
+    Ok(())
 }
 pub struct BrainPlugin;
 impl Plugin for BrainPlugin {

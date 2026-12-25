@@ -1,11 +1,12 @@
 //! The scene owns the authored timeline. Only selection, preview clock and
 //! the camera to restore on exit belong to a particular editing session.
 use super::{Editor, Studio, WorldMap, invalid, play};
-use crate::studio_ui::FilmLane;
+use crate::studio_ui::{FilmLane, FilmShot};
 use std::{collections::BTreeMap, fmt::Write, io};
 use xrack_game::view::{
     CameraCurve, OrbitRig,
     cinematic::{ActorTrack, Cinematic, ClipKey, Lane, MAX_FRAME, RangeEdit, Shot, TransformKey},
+    shots::ShotEdit,
 };
 
 #[derive(Default)]
@@ -18,6 +19,8 @@ pub(super) struct Preview {
     lanes: std::collections::BTreeSet<Lane>,
     selection: Option<[u32; 2]>,
     loop_range: bool,
+    solo_end: Option<u32>,
+    shot_first: Option<u32>,
 }
 fn lane_key(id: u32, kind: i64) -> Lane {
     match kind {
@@ -119,13 +122,7 @@ pub(super) fn validate(
 impl Editor {
     pub(super) fn film_time(&self) -> Option<f64> {
         if let Some(s) = &self.session {
-            let time = s.runtime.app.time();
-            return s
-                .scene
-                .scene
-                .cinematic
-                .as_ref()?
-                .frame_at(time.tick.saturating_mul(time.delta.as_millis() as u64));
+            return s.cinematic_frame();
         }
         self.film.origin.map(|_| f64::from(self.film.frame))
     }
@@ -239,6 +236,40 @@ impl Editor {
                 }
             }
             ui.set_film_lanes(rows);
+            ui.set_film_shots(
+                film.shots()
+                    .map(|shot| {
+                        let name: String = shot.key.name.chars().take(12).collect();
+                        FilmShot {
+                            first: shot.first.into(),
+                            last: shot.last.into(),
+                            label: format!(
+                                "#{}  {}  {}f",
+                                shot.index + 1,
+                                name,
+                                shot.last - shot.first + 1
+                            ),
+                        }
+                    })
+                    .collect::<Vec<_>>(),
+            );
+        }
+        let shot = film.shot_at(at);
+        let first = shot.map(|s| s.first);
+        if refresh_lanes || first != preview.shot_first {
+            preview.shot_first = first;
+            ui.set_film_shot_active(shot.is_some());
+            if let Some(s) = shot {
+                ui.set_film_shot_name(s.key.name.clone());
+                ui.set_film_shot_frames((s.last - s.first + 1).to_string());
+                ui.set_film_shot_range(format!(
+                    "#{} / {}    {} – {} f",
+                    s.index + 1,
+                    film.camera.len(),
+                    s.first,
+                    s.last
+                ));
+            }
         }
         ui.set_film_frame(at.into());
         ui.set_film_end(film.end.into());
@@ -319,6 +350,7 @@ impl Editor {
         }
         let running = ui.get_film_running();
         if verb != "film-step" {
+            self.film.solo_end = None;
             ui.set_film_running(false);
         }
         if verb == "film-open" {
@@ -436,7 +468,13 @@ impl Editor {
         }
         if matches!(
             verb,
-            "film-play" | "film-step" | "film-select" | "film-seek" | "film-prev" | "film-next"
+            "film-shot-preview"
+                | "film-play"
+                | "film-step"
+                | "film-select"
+                | "film-seek"
+                | "film-prev"
+                | "film-next"
         ) {
             let default = Cinematic::default();
             let film = self
@@ -485,6 +523,14 @@ impl Editor {
                         *f = at;
                     }
                 }
+                "film-shot-preview" if self.film.lane == 0 => {
+                    let shot = film
+                        .shot_at(*f)
+                        .ok_or_else(|| invalid("Select a camera shot"))?;
+                    *f = shot.first;
+                    self.film.solo_end = Some(shot.last);
+                    ui.set_film_running(shot.last > shot.first);
+                }
                 "film-play" => {
                     if running {
                         return Ok("Cinematic preview paused");
@@ -498,13 +544,21 @@ impl Editor {
                     if !running {
                         return Ok("Paused");
                     }
-                    *f = if (*f >= end || *f < start) && (film.repeat || looping) {
-                        start
+                    if let Some(stop) = self.film.solo_end {
+                        *f = (*f + 1).min(stop);
+                        if *f == stop {
+                            self.film.solo_end = None;
+                            ui.set_film_running(false);
+                        }
                     } else {
-                        (*f + 1).min(film.end)
-                    };
-                    if *f == film.end && !film.repeat && !looping {
-                        ui.set_film_running(false);
+                        *f = if (*f >= end || *f < start) && (film.repeat || looping) {
+                            start
+                        } else {
+                            (*f + 1).min(film.end)
+                        };
+                        if *f == film.end && !film.repeat && !looping {
+                            ui.set_film_running(false);
+                        }
                     }
                 }
                 _ => *f = frame(values[0]),
@@ -529,6 +583,26 @@ impl Editor {
         let mut seek = false;
         let frame = |n: f64| n.round().clamp(0., f64::from(film.end)) as u32;
         match verb {
+            "film-shot-apply" | "film-shot-earlier" | "film-shot-later" | "film-shot-copy"
+                if lane == 0 =>
+            {
+                let edit = match verb {
+                    "film-shot-apply" => ShotEdit::Apply {
+                        name: ui.get_film_shot_name().to_string(),
+                        frames: ui
+                            .get_film_shot_frames()
+                            .trim()
+                            .parse()
+                            .map_err(|_| invalid("Enter a duration in frames"))?,
+                    },
+                    "film-shot-earlier" => ShotEdit::Earlier,
+                    "film-shot-later" => ShotEdit::Later,
+                    _ => ShotEdit::Duplicate,
+                };
+                f = film.edit_shot(f, edit)?;
+                changed = true;
+                seek = true;
+            }
             "film-add" => {
                 id = self
                     .selected
@@ -644,8 +718,11 @@ impl Editor {
             "film-record" => {
                 if lane == 0 {
                     let interp = film.camera.get(&f).map_or(CameraCurve::Smooth, |k| k.curve);
-                    film.camera
-                        .insert(f, Shot::capture(self.camera.pose(), interp));
+                    let mut key = Shot::capture(self.camera.pose(), interp);
+                    if let Some(old) = film.camera.get(&f) {
+                        key.name.clone_from(&old.name);
+                    }
+                    film.camera.insert(f, key);
                 } else {
                     let t = film
                         .actors

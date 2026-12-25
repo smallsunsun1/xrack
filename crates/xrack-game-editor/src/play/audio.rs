@@ -1,43 +1,12 @@
 //! Sound playback follows the fixed simulation clock. Native output and
 //! offline capture are optional consumers of exactly the same PCM blocks.
-use super::{
-    EditError, GlobalTransform, Placement, Reflect, Registry, Session, World, WorldMap, invalid, io,
-};
+use super::{GlobalTransform, Placement, Reflect, Session, World, WorldMap, invalid, io};
 use crate::assets::Sounds;
 use xrack_game::{
     audio::mix::{SceneMixer, SceneVoice},
     audio::{AudioMix, SAMPLE_RATE, SoundFinished, SoundListener, SoundSource, sound_frames},
 };
 use xrack_runtime::Vector3D;
-
-pub(super) fn expose(reg: &mut Registry) -> Result<(), EditError> {
-    reg.register_method::<SoundSource, (), ()>("SoundSource", "play-sound", &[], |source, ()| {
-        source.play();
-        Ok(())
-    })?;
-    reg.register_method::<SoundSource, (), ()>("SoundSource", "stop-sound", &[], |source, ()| {
-        source.stop();
-        Ok(())
-    })?;
-    reg.register_method::<SoundSource, (bool,), ()>(
-        "SoundSource",
-        "pause-sound",
-        &["paused"],
-        |source, (paused,)| {
-            source.playing = !paused;
-            Ok(())
-        },
-    )?;
-    reg.register_query::<SoundSource, (), i64>("SoundSource", "sound-frame", &[], |source, ()| {
-        Ok(source.cursor.into())
-    })?;
-    reg.register_event::<SoundSource, SoundFinished, ()>(
-        "SoundSource",
-        "sound-finished",
-        &[],
-        |e| Some((e.actor, ())),
-    )
-}
 
 pub fn validate_audio(map: &WorldMap, bank: &Sounds) -> io::Result<()> {
     for set in map.scene.component_sets() {

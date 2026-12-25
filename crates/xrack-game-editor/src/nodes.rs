@@ -46,20 +46,11 @@ pub fn locked(name: &str, path: &str) -> bool {
 }
 
 use super::{invalid, play};
+pub(crate) use xrack_game::play::check_graph;
 use xrack_game::{
-    graph::{DecisionGraph, Domain, Graph, MotionGraph},
+    graph::{DecisionGraph, Domain, MotionGraph},
     map::WorldMap,
 };
-pub(crate) fn check_graph(id: u32, graph: &Graph, domain: Domain) -> std::io::Result<()> {
-    graph.validate_detailed(domain).map_err(|error| {
-        let name = match domain {
-            Domain::Motion => "MotionGraph",
-            Domain::Behavior => "DecisionGraph",
-            Domain::Material => "MaterialGraph",
-        };
-        invalid(&format!("object #{id}: {name}.graph.{error}"))
-    })
-}
 pub fn validate(map: &WorldMap, id: u32, component: &str) -> std::io::Result<()> {
     match component {
         "MotionGraph" => {

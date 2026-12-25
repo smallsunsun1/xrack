@@ -54,7 +54,13 @@ pub trait GameModule: Plugin + Default {
     /// Stable project identifier. Never use a filesystem path or Rust type ID on disk.
     const ID: &'static str;
     const VERSION: u32 = 1;
-    fn register(registry: &mut xrack_ecs::Registry) -> Result<(), xrack_ecs::EditError>;
+    fn components() -> Vec<crate::components::Declaration> {
+        Vec::new()
+    }
+    /// Ports may refer to components declared above.
+    fn register(_registry: &mut xrack_ecs::Registry) -> Result<(), xrack_ecs::EditError> {
+        Ok(())
+    }
     /// Opt in to persistent world resources. The module ID scopes stable
     /// on-disk names. Keep transient caches and device handles out of saves.
     fn save_resources(_resources: &mut crate::save::ModuleResources<'_>) -> std::io::Result<()> {
@@ -187,14 +193,7 @@ impl<H: GameHost> GameApp<H> {
         before: impl FnOnce(&mut World, FixedTime) -> Result<(), GameError>,
     ) -> Result<(), GameError> {
         self.schedule.validate()?;
-        let next = FixedTime {
-            tick: self
-                .time
-                .tick
-                .checked_add(1)
-                .ok_or_else(|| GameError::Host("clock exhausted".into()))?,
-            delta: self.time.delta,
-        };
+        let next = self.time.next_tick()?;
         before(&mut self.world, next)?;
         // A host can seed the initial poses before handling its first input.
         // Re-seeding here would turn that movement into a teleport at tick 0.
@@ -235,13 +234,10 @@ impl<H: GameHost> GameApp<H> {
             });
         }
         self.schedule.validate()?;
-        let total = self.lag.saturating_add(elapsed);
-        let delta = self.time.delta.as_nanos();
-        let whole = total.as_nanos() / delta;
-        let steps = whole.min(u128::from(self.max_steps)) as u32;
-        let rem = total.as_nanos() % delta;
-        self.lag = Duration::new((rem / 1_000_000_000) as u64, (rem % 1_000_000_000) as u32);
-        let dropped = total - self.lag - self.time.delta * steps;
+        let plan =
+            crate::session::FramePlan::new(self.time.delta, self.lag, elapsed, self.max_steps)?;
+        self.lag = plan.remainder;
+        let (steps, dropped) = (plan.steps, plan.dropped);
         for _ in 0..steps {
             self.step_with(&mut before)?;
         }

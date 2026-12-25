@@ -315,6 +315,11 @@ impl Play {
                 self.game.move_to(target)?;
             }
             "cast" if self.active && !self.paused => self.game.simulation.session.cast()?,
+            "cast-slot" if self.active && !self.paused => self
+                .game
+                .simulation
+                .session
+                .cast_player_slot(x as u32, None)?,
             "save" => {
                 self.game.save()?;
                 ui.set_saved(true);

@@ -1,6 +1,6 @@
 //! Typed ports for clip playback and frame markers.
 use super::{EditError, Registry};
-use xrack_game::atlas::{Flipbook, SpriteFinished, SpriteMarker, Strip};
+use crate::atlas::{Flipbook, SpriteFinished, SpriteMarker, Strip};
 
 pub(super) fn expose(r: &mut Registry) -> Result<(), EditError> {
     r.register_method::<Flipbook, (String, bool), ()>(
@@ -23,13 +23,13 @@ pub(super) fn expose(r: &mut Registry) -> Result<(), EditError> {
     r.register_query::<Flipbook, (), String>("Flipbook", "active-clip", &[], |sprite, ()| {
         Ok(sprite.active.clone())
     })?;
-    r.register_event::<Flipbook, xrack_game::atlas::SpriteFrameChanged, (i64,)>(
+    r.register_event::<Flipbook, crate::atlas::SpriteFrameChanged, (i64,)>(
         "Flipbook",
         "sprite-frame-changed",
         &["frame"],
         |e| Some((e.actor, (i64::from(e.frame),))),
     )?;
-    r.register_event::<Flipbook, xrack_game::atlas::SpriteLooped, (String, i64)>(
+    r.register_event::<Flipbook, crate::atlas::SpriteLooped, (String, i64)>(
         "Flipbook",
         "clip-looped",
         &["name", "cycles"],

@@ -142,7 +142,7 @@ Use `#[derive(Component)]` for automatic field descriptions. Add `#[derive(Refle
 
 Use `#[inspect(label = "Yaw", min = -360, max = 360, step = 15)]` to describe an integer field. `Registry::inspect_fields` reads a component document or starts at its defaults. `FieldEdit::Set` parses a string, while `FieldEdit::Adjust` invokes the type's checked adjustment. Both return the visible values and the replacement document together. Commit the replacement through the same undo history as a transform edit. Custom types default to a text editor and can implement `PropertyValue::adjusted` to support increments.
 
-`Registry::apply` decodes all listed components from defaults before publishing changes. Unlisted components are retained. A failed decode leaves the world untouched. `WorldMap::set_components` and `WorldMap::instantiate_world` use the same keyed data for Tiled points. See [the editor preview](../crates/xrack-game-editor/src/play/mod.rs) for an example of converting authored world positions into local transforms.
+`Registry::apply` decodes all listed components from defaults before publishing changes. Unlisted components are retained. A failed decode leaves the world untouched. `WorldMap::set_components` and `WorldMap::instantiate_world` use the same keyed data for Tiled points. See [scene assembly](../crates/xrack-game/src/play/bootstrap.rs) for an example of converting authored world positions into local transforms.
 
 ### Validate an authored record
 

@@ -606,6 +606,7 @@ impl PreflightReport {
                         request.ticks,
                         Some(level),
                         &profile,
+                        Default::default(),
                     ),
                 )?;
                 self.trial_batches = batches;

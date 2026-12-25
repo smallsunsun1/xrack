@@ -1,7 +1,7 @@
 //! Typed registration shared by native games and authoring hosts.
 //! Only Rust code selects factories. A scene can request a stable module ID.
 use crate::{
-    GameApp, GameHost, GameModule, Plugin,
+    GameApp, GameHost, GameModule, GameSession, Plugin,
     map::{GeneratedObject, ObjectLayer, WorldMap},
     save::{ResourceSchema, SceneSave},
     scenes::{ModuleRequirement, SceneCatalog},
@@ -16,6 +16,7 @@ type Generate = fn(&str, &Registry) -> io::Result<Option<Vec<GeneratedObject>>>;
 /// A new world calls the factories again, never sharing mutable plugin instances.
 pub struct GameModules<H = ()> {
     registry: Registry,
+    components: crate::components::ComponentPlan,
     resources: ResourceSchema,
     requirements: Vec<ModuleRequirement>,
     install: Vec<Install<H>>,
@@ -26,6 +27,7 @@ impl<H> Clone for GameModules<H> {
     fn clone(&self) -> Self {
         Self {
             registry: self.registry.clone(),
+            components: self.components.clone(),
             resources: self.resources.clone(),
             requirements: self.requirements.clone(),
             install: self.install.clone(),
@@ -37,11 +39,21 @@ impl<H: GameHost> GameModules<H> {
     pub fn new(registry: Registry) -> Self {
         Self {
             registry,
+            components: Default::default(),
             resources: Default::default(),
             requirements: Vec::new(),
             install: Vec::new(),
             generate: Vec::new(),
         }
+    }
+    pub fn components(&self) -> &crate::components::ComponentPlan {
+        &self.components
+    }
+    pub fn declare(&mut self, definitions: Vec<crate::components::Declaration>) -> io::Result<()> {
+        self.components.extend(&mut self.registry, definitions)
+    }
+    pub fn checkpoint_registry(&self) -> io::Result<Registry> {
+        self.components.checkpoint_registry(&self.registry)
     }
     pub fn registry(&self) -> &Registry {
         &self.registry
@@ -67,7 +79,9 @@ impl<H: GameHost> GameModules<H> {
             version: M::VERSION,
         });
         SceneCatalog::default().set_modules(&self.requirements)?;
+        self.declare(M::components())?;
         M::register(&mut self.registry).map_err(io::Error::other)?;
+        self.checkpoint_registry()?;
         self.resources.register::<M>()?;
         self.generate.push(M::generate);
         Ok(self.plugin(make))
@@ -105,26 +119,54 @@ pub enum Systems {
     Planar,
     Gameplay,
 }
+/// All hosts install the same ordered gameplay systems. World-specific
+/// controls run before combat and movement, native plugins before detection.
+pub trait SystemHooks<H: GameHost> {
+    fn controls(&mut self, _: &mut GameApp<H>) -> io::Result<()> {
+        Ok(())
+    }
+    fn movement(&mut self, _: &mut GameApp<H>) -> io::Result<()> {
+        Ok(())
+    }
+    fn before_detection(&mut self, _: &mut GameApp<H>) -> io::Result<()> {
+        Ok(())
+    }
+}
+impl<H: GameHost> SystemHooks<H> for () {}
+
 impl Systems {
     pub fn install<H: GameHost>(self, app: &mut GameApp<H>) -> io::Result<()> {
+        self.install_with(app, ())
+    }
+    pub fn install_with<H: GameHost>(
+        self,
+        app: &mut GameApp<H>,
+        mut hooks: impl SystemHooks<H>,
+    ) -> io::Result<()> {
         if self == Self::Minimal {
             return Ok(());
         }
         app.add_plugin(crate::activity::ActivityPlugin)
             .map_err(io::Error::other)?;
+        hooks.controls(app)?;
         if self == Self::Gameplay {
-            crate::combat::bind_skills(&mut app.world)
-                .map_err(|e| io::Error::other(format!("Invalid skill binding: {e:?}")))?;
+            crate::combat::bind_skills(&mut app.world).map_err(|e| {
+                io::Error::other(format!(
+                    "SkillLink requires a unique placement with an independent Skill: {e:?}"
+                ))
+            })?;
             app.add_plugin(crate::combat::CombatPlugin)
-                .map_err(io::Error::other)?
-                .add_plugin(crate::effects::FeedbackPlugin)
+                .map_err(io::Error::other)?;
+            hooks.movement(app)?;
+            app.add_plugin(crate::effects::FeedbackPlugin)
                 .map_err(io::Error::other)?
                 .add_plugin(crate::brain::BrainPlugin)
                 .map_err(io::Error::other)?;
         }
         app.add_plugin(crate::animation::AnimatorPlugin)
-            .map_err(io::Error::other)?
-            .add_plugin(crate::physics::AreaPlugin)
+            .map_err(io::Error::other)?;
+        hooks.before_detection(app)?;
+        app.add_plugin(crate::physics::AreaPlugin)
             .map_err(io::Error::other)?;
         Ok(())
     }
@@ -202,42 +244,24 @@ impl Game {
     /// Opt into the built-in authoring set. The application chooses its
     /// scheduler preset independently of the types it wants to serialize.
     pub fn standard_components(mut self) -> io::Result<Self> {
-        use crate::{
-            activity::InputActions,
-            animation::{AnimationLayers, Animator, BlendSpace},
-            physics::{Area2D, RayCast2D},
-        };
         self.standard = true;
-        let registry = self.registry_mut();
-        registry
-            .register::<Animator>("Animator")
-            .map_err(io::Error::other)?;
-        registry
-            .register::<AnimationLayers>("AnimationLayers")
-            .map_err(io::Error::other)?;
-        registry
-            .register::<BlendSpace>("BlendSpace")
-            .map_err(io::Error::other)?;
-        registry
-            .register::<Area2D>("Area2D")
-            .map_err(io::Error::other)?;
-        registry
-            .register::<RayCast2D>("RayCast2D")
-            .map_err(io::Error::other)?;
-        registry
-            .register::<InputActions>("InputActions")
-            .map_err(io::Error::other)?;
-        for key in ["AnimationLayers", "BlendSpace"] {
-            registry
-                .require(key, "Animator")
-                .map_err(io::Error::other)?;
+        self.modules.declare(crate::components::standard())?;
+        self.collect_domains()?;
+        Ok(self)
+    }
+    fn collect_domains(&mut self) -> io::Result<()> {
+        for d in self.modules.components().definitions() {
+            if let Some(domain) = d.domain {
+                if self
+                    .domains
+                    .insert(d.name.into(), domain)
+                    .is_some_and(|old| old != domain)
+                {
+                    return Err(io::Error::other("Conflicting component domain"));
+                }
+            }
         }
-        self.component_domain(
-            ComponentDomain::Animation,
-            &["Animator", "AnimationLayers", "BlendSpace"],
-        )?
-        .component_domain(ComponentDomain::Physics, &["Area2D", "RayCast2D"])?
-        .component_domain(ComponentDomain::Input, &["InputActions"])
+        Ok(())
     }
     pub fn has_standard_components(&self) -> bool {
         self.standard
@@ -321,6 +345,7 @@ impl Game {
         make: impl Fn() -> M + Send + Sync + 'static,
     ) -> io::Result<Self> {
         self.modules = self.modules.configured(make)?;
+        self.collect_domains()?;
         Ok(self)
     }
     pub fn plugin<P: Plugin>(mut self, make: impl Fn() -> P + Send + Sync + 'static) -> Self {
@@ -344,6 +369,19 @@ impl Game {
         mut app: GameApp,
         saved: Option<&xrack_ecs::ComponentData>,
     ) -> io::Result<RunningGame> {
+        let phase = if saved.is_some() {
+            crate::components::Activation::Restore
+        } else {
+            crate::components::Activation::Start
+        };
+        for p in &map.objects {
+            let e = layer
+                .entity(p.id)
+                .ok_or_else(|| io::Error::other("Missing scene actor"))?;
+            self.modules
+                .components()
+                .activate(&mut app.world, e, phase)?;
+        }
         for (_, area) in app.world.query::<crate::physics::Area2D>() {
             if !area.footprint.valid() {
                 return Err(io::Error::other("Invalid detector footprint"));
@@ -369,14 +407,14 @@ impl Game {
             &live.map,
             &live.layer,
             &live.app.world,
-            self.modules.registry(),
+            &self.modules.checkpoint_registry()?,
             live.app.time(),
         )?;
         snapshot.capture_registered(&live.app.world, self.modules.resources())?;
         Ok(snapshot)
     }
     pub fn restore(&self, map: &WorldMap, save: &SceneSave) -> io::Result<RunningGame> {
-        let data = save.restore(map, self.modules.registry())?;
+        let data = save.restore(map, &self.modules.checkpoint_registry()?)?;
         if data.time.delta != self.step {
             return Err(io::Error::other("Checkpoint clock mismatch"));
         }
@@ -389,8 +427,14 @@ impl Game {
     }
     pub fn headless(&self, map: WorldMap, ticks: u64) -> io::Result<RunningGame> {
         let mut live = self.start(map)?;
-        for _ in 0..ticks {
-            live.app.step().map_err(io::Error::other)?;
+        let mut remaining = ticks;
+        while remaining != 0 {
+            let count = remaining.min(u64::from(u32::MAX)) as u32;
+            let done = live.run_steps(count, |_, _| {}).map_err(io::Error::other)?;
+            if done < count {
+                break;
+            }
+            remaining -= u64::from(done);
         }
         Ok(live)
     }
@@ -424,8 +468,8 @@ impl RunningGame {
             if live.app.paused() {
                 return;
             }
-            if let Err(e) = live.app.step() {
-                live.app.pause(true);
+            if let Err(e) = live.step_checked() {
+                live.set_paused(true);
                 eprintln!("Game paused: {e}");
                 return;
             }

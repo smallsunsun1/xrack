@@ -409,6 +409,9 @@ struct Options {
     /// The output is a portable named-action replay for Studio and CI.
     #[arg(long, requires = "record_replay", conflicts_with = "join_play")]
     trial_input: Option<PathBuf>,
+    /// Local trial comparison scope. Default checks gameplay for all actors.
+    #[arg(long, requires = "trial_input",value_parser=["input","gameplay","strict"])]
+    replay_mode: Option<String>,
     /// Record controls in a named level without changing the entry scene.
     #[arg(long, requires = "trial_input")]
     trial_scene: Option<String>,
@@ -1339,13 +1342,18 @@ fn run_replay_and_extensions(
         && options.join_play.is_none()
     {
         if let Some(inputs) = &options.trial_input {
-            studio::record_input_replay(
+            studio::record_input_replay_with_mode(
                 root,
                 path,
                 inputs,
                 count,
                 options.trial_scene.as_deref(),
                 &profile,
+                match options.replay_mode.as_deref() {
+                    Some("input") => studio::play::ReplayMode::Input,
+                    Some("strict") => studio::play::ReplayMode::Strict,
+                    _ => studio::play::ReplayMode::Gameplay,
+                },
             )
         } else {
             studio::record_replay_with_profile(root, path, count, &profile)

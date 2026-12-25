@@ -1,3 +1,4 @@
+load("@rules_python//python:defs.bzl", "py_test")
 load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
 load("//bazel:xrack.bzl", "xr_ui_library")
 load("//crates/xrack-game-editor:studio.bzl", "studio_link_flags")
@@ -203,7 +204,7 @@ rust_test(
         "XRACK_TEST_LIFT": "$(rootpath :lift_plugin)",
         "XRACK_TEST_TUNE": "$(rootpath :tune_plugin)",
     },
-    srcs = ["studio_test.rs", "projects.rs"] + glob(["gameplay_test/*.rs"]),
+    srcs = ["studio_test.rs", "projects.rs"] + glob(["gameplay_test/*.rs", "studio_suites/*.rs"]),
     compile_data = _PROJECT_FILES + glob(["samples/ui/**"]) + ["samples/platform.xr", "samples/scan.xr", "samples/sensors.xr", "samples/character.xr", "samples/markers.xr", "samples/wave.xr", "samples/EntityRef.xr", "samples/WaveGrid.xr", "samples/kit.json", "samples/gate.xr", "samples/actions.xr", "samples/clips.xr", "samples/sound.xr", "samples/flipbook.xr", "samples/countdown.xr", "samples/group-motion.xr", "samples/stateful.xr", "samples/hero.xrmotion", "samples/motor.xr", "samples/routed.xr", "samples/linked.xr", "samples/functions.xr", "samples/events.xr", "samples/field-actor.xr", "//crates/xrack-game-editor:ui/studio.xr"],
     edition = "2024",
     deps = [
@@ -300,6 +301,24 @@ rust_test(
         "@crates//:pollster",
         "@crates//:tokio",
         "@crates//:wgpu",
+    ],
+)
+
+py_test(
+    name = "watchtower_test",
+    srcs = ["acceptance/rehearse.py"],
+    main = "acceptance/rehearse.py",
+    args = [
+        "--studio",
+        "$(rootpath //crates/xrack-game-editor:xrack-studio)",
+        "--kit",
+        "examples/emberwatch",
+    ],
+    data = [
+        "acceptance/opening.json",
+        "acceptance/trials.json",
+        "//examples/emberwatch:warden_kit",
+        "//crates/xrack-game-editor:xrack-studio",
     ],
 )
 

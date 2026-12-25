@@ -5,6 +5,8 @@ See [Studio workflows](game-workflows.md) for stateful actors, scene tiles, shar
 
 A Studio project has one scene catalog, a database of logical assets and an optional [play.json](../templates/field-kit/play.json). The latter selects a project HUD, local players and which state travels with them. Use the existing XRack language and signal connections for game logic. The Rust host owns simulation, storage and external I/O.
 
+For an installed project with a scripted encounter and three recorded trials, run the [Watchtower rehearsal](../examples/game-editor/acceptance/README.md).
+
 ## Start with the Field kit
 
 Use **Field kit** in Studio's project hub or generate the same editable sample from the CLI.
@@ -68,6 +70,7 @@ All recognized properties and signals are optional. The [interface contract](../
 | `loading`, `paused`, `can-back`, `has-skill` | bool | Travel, clock and available actions |
 | `gold`, `health`, `max-health`, `mana`, `tick`, `players` | int | Live simulation values |
 | `item-ids`, `item-counts`, `equipped` | [int] | Parallel inventory columns, equipped is 0 or 1 |
+| `skill-keys`, `skill-cooldowns`, `skill-targets` | [string], [int], [int] | Parallel columns in slot order. Cooldowns use 50 Hz steps. A zero target means no current candidate. |
 | `offer-keys`, `offer-ids`, `offer-prices`, `offer-currencies` | [string], [int], [int], [string] | Read-only shop catalog in project order. An unnamed item has an empty key. |
 | `locomotion`, `grounded`, `move-speed`, `vertical-speed` | string, bool, float, float | Resolved [character motion](game-kits.md#read-the-same-motion-from-different-controllers) |
 | `quest-stage`, `quest-count`, `quest-progress`, `quest-target` | int | Zero-based stage, stage count, current credit and goal |
@@ -82,9 +85,16 @@ All recognized properties and signals are optional. The [interface contract](../
 | `pause(active: bool)`, `save()`, `load()` | Control the session and the current level's slot |
 | `buy(item: int)`, `equip(item: int, active: bool)` | Validate an offer or update the designated equipment slot |
 | `choose(yes: bool)`, `cast()` | Resolve the current choice or cast the local actor's skill |
+| `cast-slot(slot: int, target: int)` | Cast the zero-based slot. Target 0 requests automatic selection. A positive value is a scene placement ID. |
 | `input(name: string, down: bool)` | Submit a named input action |
 | `setting(key: string, value: int)` | Update a persistent integer setting |
 | `bind-key(player: string, name: string, key: string)` | Rebind a named action of the selected local player |
+
+The default skill bar shows up to eight abilities. Use keys **1–8** or press a slot. A project HUD can issue the same command through `cast-slot`. The host resolves the local player, honors an explicit or authored target, and defaults healing and buffs to the caster. For untargeted damage it picks the nearest living opponent in range with a clear path. Placement ID breaks ties. Two actors without faction data can duel. A successful request still needs to pass the simulation's resource, tag and timing checks on release.
+
+When upgrading a save, a named skill keeps its remaining cooldown even if it moves between primary and secondary slots. A newly equipped skill starts ready. An interrupted attack does not resume in the new slot.
+
+Rust hosts can use `session.issue(GameplayCommand::Slot { actor: 1, slot: 1, target: 3 })`. The same gate handles movement, group notifications, motion requests, purchases, equipment and dialogue. Live commands are refused during replay. Only accepted requests enter the tape. Script and AI decisions run again on the fixed clock. All cast sources enter the same windup, contact and release logic. Recording internal decisions as additional external requests would execute them twice.
 
 Studio watches linked sources. A bad HUD edit leaves the last working component mounted. A valid replacement receives current world state and starts fresh local widget state. Stop Play before changing gameplay settings. Source metadata and debugger history stay outside the game save.
 

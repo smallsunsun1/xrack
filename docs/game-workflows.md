@@ -253,6 +253,12 @@ The commands assume the original Field Kit scene order. The variables and playba
 
 When a scene has linked actors or directed playback, release preflight starts both the source and the installed copy. It checks state cursors, requests, crossfades, layers, transitions, group notifications, footstep events, cues and sampled skeletal transforms on every requested tick. These checks use the asset-space pose before procedural constraints. Inspect the `motion` counts in the level's `replay` entry. A sprite-only actor contributes poses and events but no joint samples.
 
+### Direct camera shots
+
+In **3D Edit → View → Sequencer**, set camera keys at frames 0 and 30. Select the first shot, name it, change the length to 45 frames and apply. The second shot now starts at 45. An event placed on an actor at frame 30 still fires at 30. Use **Play shot** to review framing without firing events and **Play on start** to run the sequence with the scene.
+
+The [scene sequencer](../examples/game-editor/README.md#scene-sequencer) describes camera cuts, transitions, object tracks and undo. The single-view 3D player samples the same camera track as Studio. Multi-seat viewports keep their seat cameras. The flat 2D board uses its own camera.
+
 ## Host a multiplayer simulation
 
 Use **NetworkSync** in Details to select a controlling player by placement ID. Choose **Everyone**, **Owner** or **Selected** for visibility. Add a field with component `Appearance` and path `yaw`. Enable owner writes only if the player should change this field. Position and spawned copies are separately opt-in. A hidden ancestor suppresses the entire subtree.

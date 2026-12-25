@@ -30,6 +30,110 @@ authoring interface. The [hybrid project](../examples/game-editor/README.md#mixi
 demonstrates how to keep local overrides across native code changes,
 link an XRack script and build a consistent snapshot.
 
+### Run an authored scene without Studio
+
+Use [SceneWorld](../crates/xrack-game/src/play/bootstrap.rs) for scene components, physics, commands and fixed-step simulation. It is available in `xrack-game` without the `studio` feature. The smaller [Game](../crates/xrack-game/src/modules.rs) API remains available for hosts choosing their own ECS systems and palette.
+
+```rust
+use xrack_game::{GameSession, GameplayCommand, map::WorldMap, play};
+
+fn simulate() -> Result<(), Box<dyn std::error::Error>> {
+    let modules = play::modules()?;
+    let mut map = WorldMap::new([36, 24], [100, 100])?;
+    let actor = map.place("spawn", [500, 500])?;
+    let mut game = play::SceneWorld::start(&map, &modules)?;
+    game.issue(&GameplayCommand::Move { actor, point: [0.0, 0.0] })?;
+    game.drive_to(25, 25)?;
+
+    let save = game.checkpoint(&map, &modules)?;
+    let mut resumed = play::SceneWorld::restore(&map, &save, &modules)?;
+    assert_eq!(resumed.clock().tick, 25);
+    resumed.step_checked()?;
+    Ok(())
+}
+```
+
+The [game core](../crates/xrack-game/src/play/mod.rs) owns component declarations, admission and retirement, movement, commands, simulation events and replay validation. [Studio's host](../crates/xrack-game-editor/src/play/bootstrap.rs) extends the schema with script and asset-editing records. It supplies the actor VM, debugger, project campaign and presentation adapters. Use that host to execute a scene containing XRack actor sources. A bare world has no script loader or project shop. Restoring a checkpoint pauses it. Call `set_paused(false)` to resume automatic stepping.
+
+A new rule belongs in the core if a native game, installed player and Studio should agree on its outcome. Keep file dialogs, undo history, device input mapping, binding a VM and displaying a breakpoint in the host. Both consume the same [tick pipeline](../crates/xrack-game/src/play/tick.rs). The [cross-host test](../crates/xrack-game-editor/src/play/trial_tests.rs) swaps checkpoints during combat and compares the state at each step.
+
+```sh
+CARGO_TARGET_DIR=.tools/cargo-build cargo test --no-default-features -p xrack-game --lib play::tests
+bazel test --config=fast-ui //crates/xrack-game:game_test //crates/xrack-game-editor:editor_test //examples/game-editor:watchtower_test
+```
+
+### Where a gameplay change belongs
+
+A skill has three identifiers. The catalog key identifies the ability across edits, the zero-based slot identifies the current binding, and the placement ID identifies the target across a save or replay. ECS entity handles are local to one running world.
+
+| Change | Starting point | Check |
+| --- | --- | --- |
+| Configure a reusable skill or enemy | [Catalog projection](../crates/xrack-game/src/campaign/catalog.rs) and [kit authoring](game-kits.md) | Materialize a single skill, add a second one, then reorder them |
+| Change a hit, cooldown or interruption rule | [Combat](../crates/xrack-game/src/combat.rs), [ability slots](../crates/xrack-game/src/abilities.rs) and [cast timing](../crates/xrack-game/src/brain.rs) | Run the simulation without Studio |
+| Add a player command | [GameplayCommand](../crates/xrack-game/src/command.rs), [session dispatch](../crates/xrack-game/src/play/commands.rs) and [HUD projection](../crates/xrack-game-editor/src/play/hud.rs) | Issue it through the player and a project HUD. Replay the accepted command |
+| Introduce state that survives a save | [Component declarations](../crates/xrack-game/src/play/declarations.rs) and [migration rules](../crates/xrack-game/src/play/migration.rs) | Load the same scene, then upgrade a save after editing the scene |
+| Change how an actor enters Play | [World setup](../crates/xrack-game/src/play/bootstrap.rs) and [actor setup](../crates/xrack-game/src/play/bodies.rs) | Compare level start, runtime spawn and restore |
+| Detect a simulation regression | [Input tape](../crates/xrack-game/src/play/replay.rs) and [observed state](../crates/xrack-game/src/play/replay_check.rs) | Change an enemy without changing any player input and check the first differing tick |
+| Direct a shot | [Shot edits](../crates/xrack-game/src/view/shots.rs), [Studio sequencer](../crates/xrack-game-editor/src/desktop/sequencer.rs) and [camera sampling](../crates/xrack-game-editor/src/play/views.rs) | Scrub without events, save during playback, restore and let the camera return to gameplay |
+
+For example, a press on the second skill requests slot 1. The session resolves the target once and records the accepted command. The fixed step checks whether it can start and release. If the skill later moves to the first slot, a save upgrade looks up the remaining cooldown by key. A recorded input trial still requests slot 1 in the replayed scene, so a changed loadout can produce a gameplay difference. Use [the appropriate comparison mode](game-readiness.md#record-a-local-input-trial) for that experiment.
+
+Run these checks from the workspace root.
+
+```sh
+bazel test --config=fast-ui //crates/xrack-game:game_test //crates/xrack-game-editor:editor_test
+bazel test --config=fast-ui //crates/xrack-game-editor:player_parity_test //examples/game-editor:studio_test //examples/game-editor:export_test
+```
+
+### Declare a component and its live state
+
+A battery has an authored capacity. Its remaining charge belongs to one running actor. Put both definitions in the module that owns the behavior.
+
+```rust
+use xrack_ecs::{Component, Reflect, Schedule, World};
+use xrack_game::{GameModule, Plugin, components::{authored, state, Declaration}};
+
+#[derive(Default, Clone, Component, Reflect)]
+struct Battery { capacity: u32 }
+
+#[derive(Default, Clone, Component, Reflect)]
+struct Charge { left: u32 }
+
+#[derive(Default)]
+struct Power;
+
+impl Plugin for Power {
+    fn build(self, _: &mut World, _: &mut Schedule) {}
+}
+
+impl GameModule for Power {
+    const ID: &'static str = "lab.power";
+
+    fn components() -> Vec<Declaration> {
+        vec![
+            authored::<Battery>("Battery").build(),
+            state::<Charge>("power.charge", &["Battery"])
+                .initialize_from::<Battery>(|battery| Charge { left: battery.capacity })
+                .observe(|charge, add| add(charge.left.into()))
+                .build(),
+        ]
+    }
+}
+```
+
+Install the same module with `Game::module::<Power>()` or `GameProfile::with::<Power>()`. The component plan registers authored types first, resolves dependencies, then installs the module's callable ports. The prototype contains capacity. New actors get independent charge. Restoring a checkpoint keeps its saved charge. During an upgrade, changing capacity invalidates the old charge and the initializer runs again. The observer includes charge in Studio's gameplay replay check.
+
+| Declaration | Responsibility |
+| --- | --- |
+| `requires` | Attach required authored components and reject missing dependencies or cycles |
+| `version`, `migrate` | Decode older field layouts through the ECS registry |
+| `check`, `on_activate` | Check staged values and handle start, restore, upgrade or spawn before scripts observe them |
+| `retains_if_unchanged`, `retain_when` | Specify which edits invalidate live state |
+| `observe` | Add stable gameplay values to the local replay check in declaration order |
+| `on_retire` | Observe successful retirement of a spawned actor after reference checks, children first |
+
+A failed spawn discards the staged entity and its placement. Keep activation callbacks local to the staged component. Use ordinary Rust ownership for resources that must be released when the entire world is dropped. See [the test module](../crates/xrack-game-editor/src/play/lifecycle_tests.rs) for migration and failure cases.
+
 ### Find a familiar Godot workflow
 
 Try [the Field Kit workflow](game-workflows.md) to use scene IDs, paint interactive
@@ -197,6 +301,12 @@ A map stores arbitrary-depth parent edges independently of prefab membership. Us
 ## Shared fixed-step sessions
 
 [`GameSession`](../crates/xrack-game/src/session.rs) lets a headless `GameApp`, native `GameRuntime` and Studio play session use the same absolute tick and pause contract. `drive_to(target, limit)` checks the catch-up window before starting and stops at a pause or breakpoint. `step_checked()` explicitly advances one step and verifies the clock. A host should take its own checkpoint at the same boundary as the scene and restore both before continuing.
+
+A [fixed step](../crates/xrack-game/src/play/tick.rs) consumes recorded input, prepares movement, runs the ECS schedule, dispatches actor events and script writes, then observes the committed state. The [gameplay preset](../crates/xrack-game/src/modules.rs) installs combat timers, decisions, weapon contact, animation transitions and feedback in the same order for native and authored worlds. A host supplies its own controls, movement and resources through `SystemHooks`.
+
+Use `run_steps` for a bounded batch with a callback after each committed tick, including the tick that hits a breakpoint. Native and browser players use `FramePlan::player` to calculate at most eight fixed steps per rendered frame. Explicit debugger steps still advance while paused.
+
+[Motion composition](../crates/xrack-game-editor/src/motion/compose.rs) selects a cinematic clip first, then a matching attack clip, then normal animation. Placement keys can independently override position, yaw, scale and visibility. Attack root correction applies only when displaying the attack without a placement override. Health, cooldowns and AI continue on the simulation clock. Scrubbing a sequence previews the pose without advancing that clock.
 
 ## Measure the fixed-step guard workload
 

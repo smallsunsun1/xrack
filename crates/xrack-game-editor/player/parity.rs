@@ -51,6 +51,27 @@ fn exercise<C: Component>(
     ui.click("pause-button");
     assert!(!paused(ui.component()));
     ui.click("cast-button");
+    let key = xrack_runtime::KeyEvent {
+        key: "2".into(),
+        ..Default::default()
+    };
+    assert_eq!(
+        ui.dispatch_focus_key(&key, true),
+        xrack_runtime::EventResult::Accept
+    );
+    let b = ui.bounds("skills");
+    for phase in [
+        xrack_testing::ContactPhase::Down,
+        xrack_testing::ContactPhase::Up,
+    ] {
+        ui.dispatch_pointer_event(xrack_testing::PointerStep {
+            device: xrack_testing::PointerDevice::Touch,
+            contact: 2,
+            button: xrack_testing::ContactButton::Primary,
+            phase,
+            at: [b.x + b.width * 0.375, b.y + 20.],
+        })?;
+    }
     ui.click("next-button");
     field_contact(&mut ui, true, false)?;
     aim(ui.component());
@@ -62,6 +83,7 @@ fn touch_lifecycle_matches_interpreter() -> Result<(), Box<dyn std::error::Error
     let mut native = StudioPlayer::new();
     native.set_multiple(true);
     native.set_has_skill(true);
+    native.set_skill_labels(vec!["slash".into(), "bash".into()]);
     let entry = "crates/xrack-game-editor/player/viewport.xr";
     let mut preview = xrack_compiler::prepare_preview_with_ui_modules(
         &std::fs::read_to_string(entry)?,
@@ -78,6 +100,10 @@ fn touch_lifecycle_matches_interpreter() -> Result<(), Box<dyn std::error::Error
     let live = program.create("StudioPlayer")?;
     live.set("multiple", Value::Bool(true))?;
     live.set("has-skill", Value::Bool(true))?;
+    live.set(
+        "skill-labels",
+        Value::StringList(vec!["slash".into(), "bash".into()].into()),
+    )?;
     let a = Rc::new(RefCell::new(Vec::new()));
     let b = Rc::new(RefCell::new(Vec::new()));
     let output = a.clone();
@@ -112,12 +138,23 @@ fn touch_lifecycle_matches_interpreter() -> Result<(), Box<dyn std::error::Error
     assert_eq!(
         a.borrow().iter().map(|t| t.0.as_str()).collect::<Vec<_>>(),
         [
-            "move", "move", "pause", "save", "resume", "cast", "next", "move", "move"
+            "move",
+            "move",
+            "pause",
+            "save",
+            "resume",
+            "cast",
+            "cast-slot",
+            "cast-slot",
+            "next",
+            "move",
+            "move"
         ]
     );
     let events = a.borrow();
     assert!(events[1].1.abs() < 1e-6 && events[1].2 < 0.);
-    assert!(events[8].1 > 0. && events[8].2.abs() < 1e-6);
+    assert_eq!((events[6].1, events[7].1), (1., 1.));
+    assert!(events[10].1 > 0. && events[10].2.abs() < 1e-6);
     Ok(())
 }
 

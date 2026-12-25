@@ -1,27 +1,14 @@
 //! Fixed-step gameplay ports. The script boundary uses stable scene IDs,
 //! including exits for an object that has already been despawned.
 use super::{EditError, Registry, World, invalid};
-use xrack_ecs::{Component, Entity, Reflect};
-use xrack_game::{
+use crate::{
     navigation::{GroundTarget, SlideCollision, TopDownController},
     physics::{
         Area2D, Area3D, AreaEvent2D, AreaEvent3D, AreaPhase, Collider2D, CollisionLayers,
         CollisionObject, RayCast2D, RayCast3D, RayChanged2D, RayChanged3D, RayFilter, RayHit3D,
     },
 };
-
-pub(super) fn register(r: &mut Registry) -> Result<(), EditError> {
-    r.register::<Area3D>("Area3D")?;
-    r.register::<RayCast3D>("RayCast3D")?;
-    r.register::<Area2D>("Area2D")?;
-    r.register::<Collider2D>("Collider2D")?;
-    r.register::<xrack_game::physics::RigidBody2D>("RigidBody2D")?;
-    r.require("RigidBody2D", "Collider2D")?;
-    r.register::<xrack_game::physics::Joint2D>("Joint2D")?;
-    r.require("Joint2D", "RigidBody2D")?;
-    r.register::<RayCast2D>("RayCast2D")?;
-    r.register::<CollisionLayers>("CollisionLayers")
-}
+use xrack_ecs::{Component, Entity, Reflect};
 
 pub(super) fn validate(w: &World, actor: Entity) -> std::io::Result<()> {
     if w.get::<Area3D>(actor).is_some_and(|a| !a.valid())
@@ -47,7 +34,7 @@ fn point([x, z]: [f64; 2]) -> [f64; 3] {
 }
 
 pub(super) fn expose(r: &mut Registry) -> Result<(), EditError> {
-    r.register_method::<xrack_game::physics::RigidBody2D, (f64, f64), ()>(
+    r.register_method::<crate::physics::RigidBody2D, (f64, f64), ()>(
         "RigidBody2D",
         "apply-impulse-2d",
         &["x", "z"],
@@ -57,12 +44,12 @@ pub(super) fn expose(r: &mut Registry) -> Result<(), EditError> {
                 .ok_or(EditError::InvalidValue)
         },
     )?;
-    r.register_method::<xrack_game::physics::Joint2D, (f64, f64), ()>(
+    r.register_method::<crate::physics::Joint2D, (f64, f64), ()>(
         "Joint2D",
         "set-joint-motor-2d",
         &["speed", "force"],
         |joint, (speed, force)| {
-            let cmd = xrack_game::physics::Joint2D {
+            let cmd = crate::physics::Joint2D {
                 motor_speed: speed,
                 motor_force: force,
                 ..*joint

@@ -13,6 +13,9 @@ pub mod campaign;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod collaboration;
 pub mod combat;
+pub mod command;
+pub use command::GameplayCommand;
+pub mod components;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod content;
 pub mod delivery;
@@ -20,6 +23,7 @@ pub mod effects;
 pub mod locomotion;
 pub mod perception;
 pub mod physics;
+pub mod play;
 pub mod presentation;
 pub mod pursuit;
 pub mod transform;

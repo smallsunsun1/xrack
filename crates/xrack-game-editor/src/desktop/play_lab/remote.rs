@@ -122,7 +122,7 @@ pub fn verify_replay_with_profile(
     struct Header {
         format: u8,
     }
-    if serde_json::from_slice::<Header>(&data)?.format == 2 {
+    if serde_json::from_slice::<Header>(&data)?.format == crate::play::ActionReplay::FORMAT {
         let tape = crate::play::ActionReplay::decode(&data)?;
         let mut editor = open(root, profile)?;
         let index = editor

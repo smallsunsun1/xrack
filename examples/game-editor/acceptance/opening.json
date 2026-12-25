@@ -1,0 +1,16 @@
+{
+  "autoplay": true,
+  "repeat": false,
+  "end": 59,
+  "camera": {
+    "0": {
+      "name": "Courtyard", "center_mm": [0, 0, 0], "angles": [0, 927295],
+      "height_mm": 26000, "perspective": false, "free": false, "curve": "Cut"
+    },
+    "30": {
+      "name": "Watchtower", "center_mm": [0, 0, 0], "angles": [2500000, 927295],
+      "height_mm": 14500, "perspective": false, "free": false, "curve": "Cut"
+    }
+  },
+  "actors": {}
+}

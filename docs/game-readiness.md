@@ -96,6 +96,16 @@ INPUT
 "$editor" --project "$project" --verify-replay "$work/walk.xrreplay"
 ~~~
 
+For local trials, add `--replay-mode` when recording. The mode travels with the file and is preserved by **Record here**.
+
+| Mode | What a later verification checks | When to use it |
+| --- | --- | --- |
+| `input` | Input channels, action names, command acceptance and duration | Replay the same controls after a balance change |
+| `gameplay` (default) | Sampled state of every placement including NPC movement, health, status, active attacks, cooldowns, projectiles and observed combat events | Detect the first changed simulation step |
+| `strict` | Gameplay checks and the encoded checkpoint at every step, including registered resources | Investigate a short, reproducible divergence |
+
+The verifier stops at the first difference. A strict trial serializes the world each step. Use a separate image and audio comparison for presentation regressions. New local recordings use format 3. Re-record earlier local trials with the current editor. Network checkpoint tapes keep their own format.
+
 Local trials accept bound keys without Control and unqueued `order`
 events. Order coordinates address the full map on a 1280 × 720 reference
 rectangle. Add an optional positive `actor` ID to either event to address
@@ -109,7 +119,8 @@ a specific placement. Local trials can also use the following events.
 | Named input | `{"type":"action","actor":1,"name":"interact","down":true}` | Press or release an action independently of its keyboard binding. |
 | Virtual stick | `{"type":"stick","actor":2,"x":0.5,"z":-0.8}` | Use components in −1 to 1. Send two zeros to release. |
 | Destination | `{"type":"move","actor":2,"x":7,"z":3}` | Give a placement a target in world units. |
-| Skill | `{"type":"cast","actor":1}` | Validate the caster, target, cooldown and cost. |
+| Skill | `{"type":"cast","actor":1}` | Cast the primary skill and record the resolved target. |
+| Targeted skill | `{"type":"cast_slot","actor":1,"slot":1,"target":3}` | Cast the second skill at placement 3. |
 | Dialogue | `{"type":"choice","actor":1,"beat":0,"accept":true}` | Resolve the current choice by speaker and zero-based beat. |
 
 Omit `actor` on a key, action or stick for broadcast input. A cast or
@@ -553,7 +564,7 @@ passes. The optional `--window-quality` flag still controls the native drive.
 `--require-4k60` also selects the enhanced offscreen settings. Its native
 display check still requires complete presentation timestamps.
 
-To rehearse a specific project and a version 2 action recording, include
+To rehearse a specific project and a version 3 action recording, include
 `--studio-project "$PROJECT" --studio-replay "$REPLAY"`. The harness
 installs the saved content, compares all level soundtracks and verifies
 the recording in both locations. It checks all step records and stereo

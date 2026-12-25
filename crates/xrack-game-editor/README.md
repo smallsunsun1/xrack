@@ -605,8 +605,12 @@ manifest authorizes a native executable.
 
 ## Shared runtime
 
-- [play/mod.rs](src/play/mod.rs) defines the registered components, session, fixed-step
-  schedule, physics, joints, animation, checkpointing and logic reloads.
+- [xrack-game Play](../xrack-game/src/play/mod.rs) owns portable components,
+  world setup, commands, the fixed step, physics, animation and checkpoints.
+  See [a standalone scene](../../docs/game-development.md#run-an-authored-scene-without-studio).
+- [The host session](src/play/mod.rs) adds project data, script bindings,
+  hot reload, debugging and display adapters. Existing Rust imports of the
+  shared components through `xrack_game_editor::play` still work.
 - [logic](src/logic/) contains typed bindings, source projections, AST field
   access checks, signal dispatch and debugger capture. Only local tools
   decide how to render nodes or handle editing gestures.

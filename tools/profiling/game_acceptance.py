@@ -466,7 +466,9 @@ def scene_replay(
     if tape.stat().st_size > 8 * 1024 * 1024:
         raise ValueError("Input replay exceeds 8 MiB")
     recording = json.loads(tape.read_bytes())
-    if recording.get("format") != 2:
+    if recording.get("format") != 3 or recording.get("mode") not in (
+        "input", "gameplay", "strict"
+    ):
         raise ValueError("Select a Studio action recording from local Play")
     scene = recording["scene"]
     ticks: int = recording["ticks"]

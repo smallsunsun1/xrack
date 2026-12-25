@@ -1,0 +1,54 @@
+//! Only the fixed-step pipeline chooses the order. Drivers supply optional
+//! external inputs, window-aware stepping and the actor VM.
+use super::*;
+use crate::GameError;
+
+pub struct SceneAccess<'a> {
+    pub app: &'a mut GameApp<PhysicsBridge>,
+    pub scene: &'a WorldMap,
+    pub layer: &'a ObjectLayer,
+    pub systems: &'a mut SceneSystems,
+}
+pub trait SceneHost {
+    fn access(&mut self) -> SceneAccess<'_>;
+    fn wants_seconds(&self) -> bool {
+        true
+    }
+    fn inputs(&mut self) -> Result<(), GameError> {
+        Ok(())
+    }
+    fn simulate(&mut self) -> Result<(), GameError> {
+        self.access().app.step()
+    }
+    fn actor_events(&mut self) -> Result<(), GameError> {
+        Ok(())
+    }
+    fn committed(&mut self) -> Result<(), GameError> {
+        Ok(())
+    }
+}
+
+pub fn step_scene(host: &mut impl SceneHost) -> Result<(), GameError> {
+    let app = host.access().app;
+    app.schedule.validate()?;
+    let next = app.time().next_tick()?;
+    host.inputs()?;
+    let frame = host.access();
+    let slides = frame
+        .systems
+        .prepare_movement(frame.scene, &mut frame.app.world)?;
+    host.simulate()?;
+    let seconds = host.wants_seconds();
+    let frame = host.access();
+    if frame.app.time() != next {
+        return Err(GameError::Host(
+            "Scene driver did not advance one fixed step".into(),
+        ));
+    }
+    frame
+        .systems
+        .dispatch(frame.app, frame.scene, frame.layer, seconds, slides)?;
+    host.actor_events()?;
+    SceneSystems::collect_stats(&mut host.access().app.world);
+    host.committed()
+}

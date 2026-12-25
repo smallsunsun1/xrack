@@ -144,6 +144,9 @@ impl Play {
         let sim = &self.game.simulation;
         let session = &sim.session;
         self.rigs.retain_live(session);
+        let film = session
+            .cinematic_frame()
+            .zip(session.scene.scene.cinematic.as_ref());
         let camera = session.follow_view([1., 1.]);
         ui.set_follow_actor(camera.is_some());
         if let Some(rig) = camera {
@@ -152,6 +155,7 @@ impl Play {
             let [x, y, z] = rig.center();
             ui.set_follow_aim(xrack_runtime::Point3D::new(x, y, z));
             ui.set_follow_fov(rig.field_of_view());
+            ui.set_follow_span(if rig.perspective() { 0. } else { rig.height() });
         }
         let world = &session.runtime.app.world;
         let time = session.runtime.app.time();
@@ -165,6 +169,7 @@ impl Play {
         ui.set_dialogue_no(no.into());
         ui.set_multiple(self.project.catalog().names().len() > 1);
         ui.set_has_skill(self.game.has_skill());
+        ui.set_skill_labels(session.skill_labels());
         let hero = session.hero();
         let stats = hero.and_then(|e| world.get::<Attributes>(e));
         let life = hero.and_then(|e| world.get::<Vitals>(e));
@@ -219,7 +224,12 @@ impl Play {
                 continue;
             };
             let origin = matrix.origin();
-            let [x, y, z] = [origin.x, origin.y, origin.z];
+            let track = film.and_then(|(at, film)| Some((film.actors.get(&p.id)?, at)));
+            let stage = track.and_then(|(track, at)| track.placement(at));
+            if stage.is_some_and(|s| !s.visible) {
+                continue;
+            }
+            let [x, y, z] = stage.map_or([origin.x, origin.y, origin.z], |s| s.position);
             if let Some(l) = world
                 .get::<SceneLight>(entity)
                 .filter(|v| v.enabled && v.energy > 0)
@@ -271,9 +281,17 @@ impl Play {
             }
             let [pitch, yaw, roll] = angles;
             let yaw = (yaw + seconds * f64::from(look.spin)) % 360.;
-            let (yaw, offset) =
-                xrack_game_editor::motion::compose::attack_transform(session, p.id, &asset)
-                    .unwrap_or((yaw, [0.; 2]));
+            let performance = xrack_game_editor::motion::compose::project(
+                &mut self.grids,
+                Some(session),
+                p.id,
+                &asset,
+                track,
+            );
+            if let Some(s) = performance.placement {
+                scale = [s.scale; 3];
+            }
+            let (yaw, offset) = performance.facing(yaw);
             let (x, z) = if imported {
                 (x - offset[0], z - offset[1])
             } else {
@@ -297,12 +315,7 @@ impl Play {
             } else {
                 0x80c3d3ff
             }));
-            let motion = xrack_game_editor::motion::compose::playback(
-                &mut self.grids,
-                session,
-                p.id,
-                &asset,
-            );
+            let motion = performance.motion;
             let clip = motion.as_ref().map(|m| m.clip()).unwrap_or_default();
             let (overrides, lift) = if let Some(performance) = &motion {
                 self.rigs.solve(

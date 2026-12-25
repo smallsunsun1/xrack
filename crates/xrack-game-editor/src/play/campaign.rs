@@ -1,6 +1,5 @@
 use super::{
-    Facts, GameProfile, GlobalTransform, Inventory, LocalTransform, Placement, Session, invalid,
-    recording::Order,
+    GameProfile, GameplayCommand, GlobalTransform, LocalTransform, Placement, Session, invalid,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use crate::interface::ProjectInterface;
@@ -152,39 +151,14 @@ impl Session {
         true
     }
     pub fn edit_item(&mut self, actor: u32, item: u32, equip: Option<bool>) -> io::Result<()> {
-        let w = &mut self.runtime.app.world;
-        let id = self
-            .layer
-            .entity(actor)
-            .ok_or_else(|| invalid("Missing inventory owner"))?;
-        let mut bag = w
-            .get::<Inventory>(id)
-            .cloned()
-            .ok_or_else(|| invalid("A player inventory is required"))?;
-        let event = if let Some(enabled) = equip {
-            bag.equip(item, enabled)
-                .map_err(|_| invalid("Cannot equip this item"))?;
-            Order::Equip {
+        self.issue(match equip {
+            Some(enabled) => GameplayCommand::Equip {
                 actor,
                 item,
                 enabled,
-            }
-        } else {
-            let offer = self
-                .campaign
-                .as_ref()
-                .and_then(|c| c.config.shop.iter().find(|p| p.item == item))
-                .ok_or_else(|| invalid("Unknown shop item"))?;
-            let purse = w
-                .resource_mut::<Facts>()
-                .ok_or_else(|| invalid("Missing wallet"))?;
-            offer.purchase(purse, &mut bag)?;
-            Order::Buy { actor, item }
-        };
-        *w.get_mut::<Inventory>(id)
-            .ok_or_else(|| invalid("Missing bag"))? = bag;
-        self.trial.order(event);
-        Ok(())
+            },
+            None => GameplayCommand::Buy { actor, item },
+        })
     }
     pub fn hud_input(&mut self, request: HudAction) -> io::Result<()> {
         if self.is_replaying() {
@@ -229,6 +203,7 @@ impl Session {
                 self.choose_dialogue(actor, beat, yes)
             }
             HudAction::Cast => self.cast_actor(hero),
+            HudAction::CastSlot(slot, target) => self.cast_player_slot(slot, target),
             _ => Err(invalid("Expected a gameplay command")),
         }
     }

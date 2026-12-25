@@ -64,7 +64,70 @@ pub fn attack_transform(session: &Session, id: u32, mesh: &MeshAsset3D) -> Optio
     xrack_game::melee::model_pose(world, e, session.display_alpha())
 }
 
+/// A cinematic can key the pose and the clip independently. Cinema wins
+/// each keyed channel. Attack root motion only belongs to an actual attack
+/// clip. The fixed simulation runs regardless of these presentation choices.
+pub struct Performance<'a> {
+    pub placement: Option<xrack_game::view::cinematic::PlacementSample>,
+    pub motion: Option<Playback<'a>>,
+    pub attack: Option<(f64, [f64; 2])>,
+}
+impl Performance<'_> {
+    pub fn facing(&self, fallback: f64) -> (f64, [f64; 2]) {
+        if let Some(stage) = self.placement {
+            return (stage.yaw, [0.; 2]);
+        }
+        self.attack.unwrap_or((fallback, [0.; 2]))
+    }
+}
+pub fn project<'a>(
+    grids: &mut Grids,
+    session: Option<&'a Session>,
+    id: u32,
+    mesh: &MeshAsset3D,
+    track: Option<(&'a xrack_game::view::cinematic::ActorTrack, f64)>,
+) -> Performance<'a> {
+    let placement = track.and_then(|(t, at)| t.placement(at));
+    if let Some(sample) = track.and_then(|(t, at)| t.animation(at)) {
+        return Performance {
+            placement,
+            motion: Some(Playback {
+                sample,
+                mix: None,
+                layers: vec![],
+            }),
+            attack: None,
+        };
+    }
+    let attack = session
+        .filter(|_| placement.is_none())
+        .and_then(|s| attack_transform(s, id, mesh));
+    let motion = session.and_then(|s| live_playback(grids, s, id, mesh));
+    Performance {
+        placement,
+        motion,
+        attack,
+    }
+}
+pub fn sample<'a>(
+    grids: &mut Grids,
+    session: &'a Session,
+    id: u32,
+    mesh: &MeshAsset3D,
+) -> Performance<'a> {
+    project(grids, Some(session), id, mesh, session.cinematic_track(id))
+}
+
 pub fn playback<'a>(
+    grids: &mut Grids,
+    session: &'a Session,
+    id: u32,
+    mesh: &MeshAsset3D,
+) -> Option<Playback<'a>> {
+    sample(grids, session, id, mesh).motion
+}
+
+fn live_playback<'a>(
     grids: &mut Grids,
     session: &'a Session,
     id: u32,

@@ -1,5 +1,5 @@
 translations "i18n/catalog.toml";
-import { PlayerPointer, PlayerView, PlayerBoard, Board2D, AtlasSheet, ActorStamp, ArtLayer } from "../ui/studio/board.xr";
+import { SkillBar, PlayerPointer, PlayerView, PlayerBoard, Board2D, AtlasSheet, ActorStamp, ArtLayer } from "../ui/studio/board.xr";
 import { VirtualJoystick2D, TouchActionButton2D } from "../../xrack/ui/game2d.xr";
 
 export struct FxBurst { time:float, count:int }
@@ -40,6 +40,7 @@ component PlayerWorld inherits Rectangle {
     in property <float> center-x;
     in property <float> center-z;
     in property <float> follow-fov;
+    in property <float> follow-span;
     in property <float> span;
     in property <bool> follow-actor;
     in property <bool> side-view;
@@ -51,7 +52,7 @@ component PlayerWorld inherits Rectangle {
             particle-emitters <- root.effects; particle-time <- root.effect-time;
             scene-background: #162f39; camera: "eye"; ambient-intensity: 0.78; shadows: true;
             eye := Camera3D { position <- root.divided ? Point3D.new(root.lens.ex,root.lens.ey,root.lens.ez) : root.follow-actor ? root.follow-eye : root.side-view ? Point3D.new(root.center-x + 14,48,root.center-z) : Point3D.new(root.center-x,48,root.center-z + 14); look-at-point <- root.divided ? Point3D.new(root.lens.ax,root.lens.ay,root.lens.az) : root.follow-actor ? root.follow-aim : Point3D.new(root.center-x,0,root.center-z);
-                field-of-view <- root.divided ? root.lens.fov:root.follow-fov; orthographic-height <- root.divided ? root.lens.span : root.follow-actor ? 0 : root.span; }
+                field-of-view <- root.divided ? root.lens.fov:root.follow-fov; orthographic-height <- root.divided ? root.lens.span : root.follow-actor ? root.follow-span : root.span; }
             Light3D { kind: "directional"; intensity: 1.8; casts-shadow: true;
                 orientation: Quaternion3D.look-rotation(Vector3D.new(0.4,-1,0.6)); }
             for lamp in root.lamps: Light3D {
@@ -133,6 +134,7 @@ export component StudioPlayer inherits Window {
     in property <string> level;
     in property <bool> multiple;
     in property <bool> has-skill;
+    in property <[string]> skill-labels;
     in property <bool> active: true;
     in property <string> notice;
     in property <bool> loading-level;
@@ -179,6 +181,7 @@ export component StudioPlayer inherits Window {
     in property <point3d> follow-eye;
     in property <point3d> follow-aim;
     in property <float> follow-fov:53;
+    in property <float> follow-span;
     out property <float> aspect <- Math.max(1px,root.content-width) / root.view-height;
     // Both cameras are 50 units from the origin with a 48-unit rise.
     // Use the orientation that fits the full map at the larger scale.
@@ -227,6 +230,10 @@ export component StudioPlayer inherits Window {
         width: 100%; height: 100%;
         capture-key-pressed(e) => {
             if root.receiving && !e.repeat && !e.modifiers.control && !e.modifiers.alt && !e.modifiers.meta && root.input-key(e.key,true) {return accept;}
+            if root.receiving && !root.project-hud && !e.repeat && !e.modifiers.control && !e.modifiers.alt && !e.modifiers.meta {
+                let slot=e.key=="1"?0:e.key=="2"?1:e.key=="3"?2:e.key=="4"?3:e.key=="5"?4:e.key=="6"?5:e.key=="7"?6:e.key=="8"?7:-1;
+                if slot>=0 && slot<Model.count(root.skill-labels) {root.command.emit("cast-slot",slot,0);return accept;}
+            }
             reject
         }
         capture-key-released(e) => {
@@ -286,6 +293,7 @@ export component StudioPlayer inherits Window {
             center-x <- root.center-x;
             center-z <- root.center-z;
             follow-fov <- root.follow-fov;
+            follow-span <- root.follow-span;
             span <- root.span;
             follow-actor <- root.follow-actor;
             side-view <- root.side-view;
@@ -341,6 +349,13 @@ export component StudioPlayer inherits Window {
                 dialogue-accept := Button {text <- root.dialogue-yes;enabled <- root.active && !root.paused;clicked=>{root.command.emit("choice-yes",root.dialogue-id,root.dialogue-beat);}}
                 dialogue-decline := Button {text <- root.dialogue-no;enabled <- root.active && !root.paused;clicked=>{root.command.emit("choice-no",root.dialogue-id,root.dialogue-beat);}}
             }
+        }
+        skills := SkillBar {visible <- !root.project-hud && root.dialogue-text=="" && Model.count(root.skill-labels)>1;
+            x:12px;y <- root.content-height - (Model.count(root.skill-labels)>4?158px:110px);
+            width <- root.content-width - 24px;height:94px;
+            cell-width <- (root.content-width - 24px)/4;cell-height:47px;
+            labels <- root.skill-labels;available <- root.active && !root.paused;
+            cast(index)=>{root.command.emit("cast-slot",index,0);}
         }
         HorizontalLayout {visible <- !root.project-hud;
             x: 12px; y <- root.content-height - 60px; width <- root.content-width - 24px; height: 46px; spacing: 8px;

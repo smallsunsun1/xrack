@@ -1,0 +1,192 @@
+//! Movement and event delivery around the ECS fixed step. One owner per world.
+use super::*;
+use crate::{GameError, GameSession, combat::CombatEvent, navigation::SlideCollision};
+
+#[derive(Default)]
+pub struct SceneSystems {
+    pub(super) groups: crate::groups::GroupIndex,
+    pub(super) navigation: Option<SquadNavigation>,
+    pub pending_ready: Vec<Ready>,
+}
+impl SceneSystems {
+    fn bake_navigation(map: &WorldMap, pursuit: bool) -> Result<SquadNavigation, &'static str> {
+        let (w, h, scale) = dimensions(map);
+        let bounds = [w / scale, h / scale];
+        let terrain = map.scene.terrain.as_ref();
+        let passable = |[x, z]: [f64; 2]| {
+            terrain.is_none_or(|t| {
+                let [nx, nz] = t.size().map(|a| a as f64 * t.spacing());
+                t.surface([x * scale * nx / w, z * scale * nz / h])
+                    .passable()
+            })
+        };
+        // Formation slots retain their own grid and obstacle membership.
+        // Only the pursuing controller needs exact terrain cell boundaries.
+        match terrain.map(|t| t.size()) {
+            Some(size) if pursuit && size[0].saturating_mul(size[1]) <= 10_000 => {
+                SquadNavigation::bake_cells(bounds, size, passable)
+            }
+            _ => SquadNavigation::bake(bounds, passable),
+        }
+    }
+    fn navigation(&mut self, map: &WorldMap) -> Result<(), &'static str> {
+        if self.navigation.is_none() {
+            self.navigation = Some(Self::bake_navigation(map, false)?);
+        }
+        Ok(())
+    }
+    pub fn prepare_pursuit(map: &WorldMap, world: &mut World) -> io::Result<()> {
+        if world.resource::<PursuitMesh>().is_none()
+            && world.query::<Pursuit>().any(|(_, p)| p.enabled)
+        {
+            let nav = Self::bake_navigation(map, true).map_err(invalid)?;
+            world.insert_resource(PursuitMesh::new(nav));
+            crate::pursuit::refresh(world);
+        }
+        Ok(())
+    }
+    pub fn apply_ground(
+        &mut self,
+        map: &WorldMap,
+        world: &mut World,
+        e: xrack_ecs::Entity,
+        target: [f64; 2],
+    ) -> io::Result<()> {
+        if world.has::<crate::physics::Rider>(e) {
+            return Err(invalid("Dismount before issuing a movement command"));
+        }
+        if world.get::<Vitals>(e).is_some_and(|v| !v.alive()) {
+            return Err(invalid("Actor is down"));
+        }
+        let prototype = world
+            .get::<Placement>(e)
+            .ok_or_else(|| invalid("Missing scene ID"))?
+            .id;
+        if world.has::<crate::platform::PlatformController2D>(e) {
+            crate::platform::PlatformStage::order(world, e, target)?;
+            return Ok(());
+        }
+        let mut members = vec![e];
+        members.extend(world.ordered::<Spawned>().filter_map(|(id, spawn)| {
+            (spawn.prototype == prototype && world.get::<Vitals>(id).is_none_or(Vitals::alive))
+                .then_some(id)
+        }));
+        if members.len() > 1 {
+            self.navigation(map).map_err(invalid)?;
+            self.navigation
+                .as_mut()
+                .ok_or_else(|| invalid("Navigation initialization failed"))?
+                .order(world, &members, target)
+                .map_err(invalid)?;
+        } else {
+            let route = Destination::plan(map, world, e, target)?;
+            world.remove::<SquadGoal>(e);
+            world
+                .insert(e, route)
+                .map_err(|_| invalid("Cannot set destination"))?;
+        }
+        for &id in &members {
+            if members.len() > 1 {
+                world.remove::<Destination>(id);
+            }
+            if let Some(m) = world.get_mut::<Motion>(id) {
+                m.speed = 0;
+            }
+            world.remove::<Cursor>(id);
+            world.remove::<Behavior>(id);
+            world.remove::<crate::graph::DecisionGraph>(id);
+            world.remove::<Brain>(id);
+        }
+        Ok(())
+    }
+    pub fn prepare_movement(
+        &mut self,
+        map: &WorldMap,
+        world: &mut World,
+    ) -> Result<Vec<SlideCollision>, GameError> {
+        Destination::advance(map, world);
+        let slides = controls::walk(map, world);
+        Self::prepare_pursuit(map, world).map_err(|e| GameError::Host(e.to_string()))?;
+        if world.query::<SquadGoal>().next().is_some() {
+            self.navigation(map)
+                .map_err(|s| crate::GameError::Host(s.into()))?;
+            if let Some(nav) = &mut self.navigation {
+                nav.step(world, STEP.as_secs_f64())
+                    .map_err(|s| crate::GameError::Host(s.into()))?;
+            }
+        }
+        Ok(slides)
+    }
+    pub fn dispatch(
+        &mut self,
+        app: &mut GameApp<PhysicsBridge>,
+        map: &WorldMap,
+        layer: &ObjectLayer,
+        second: bool,
+        slides: Vec<SlideCollision>,
+    ) -> Result<(), GameError> {
+        let time = app.time();
+        let frame = time.tick;
+        let world = &mut app.world;
+        self.groups
+            .dispatch(world, map, layer)
+            .map_err(|e| GameError::Host(e.to_string()))?;
+        for slide in slides {
+            world.send(slide);
+        }
+        match_poses(world, time).map_err(|e| crate::GameError::Host(e.into()))?;
+        scene_cues(world, map, layer, frame, false).map_err(|e| GameError::Host(e.to_string()))?;
+        for event in self.pending_ready.drain(..) {
+            if world.contains(event.0) {
+                world.send(event);
+            }
+        }
+        let per_second = 1000 / STEP.as_millis() as u64;
+        if second && frame.is_multiple_of(per_second) {
+            let ids: Vec<_> = world.query::<Appearance>().map(|(e, _)| e).collect();
+            for id in ids {
+                world.send(Second(id, (frame / per_second) as i64));
+            }
+        }
+        Ok(())
+    }
+    pub fn collect_stats(world: &mut World) {
+        let events = world.current_events::<CombatEvent>();
+        let casts = world
+            .current_events::<crate::combat::SkillActivation>()
+            .len() as u64;
+        let deaths = events
+            .iter()
+            .filter(|e| matches!(e, CombatEvent::Defeated { .. }))
+            .count() as u64;
+        if let Some(stats) = world.resource_mut::<SessionStats>() {
+            stats.casts = stats.casts.saturating_add(casts);
+            stats.defeats = stats.defeats.saturating_add(deaths);
+        }
+    }
+}
+
+impl GameSession for SceneWorld {
+    fn clock(&self) -> FixedTime {
+        self.app.time()
+    }
+    fn is_paused(&self) -> bool {
+        self.app.paused()
+    }
+    fn set_paused(&mut self, paused: bool) {
+        self.app.pause(paused);
+    }
+    fn fixed_step(&mut self) -> Result<(), GameError> {
+        step_scene(self)
+    }
+}
+impl SceneHost for SceneWorld {
+    fn access(&mut self) -> SceneAccess<'_> {
+        SceneAccess {
+            app: &mut self.app,
+            scene: &self.scene,
+            layer: &self.layer,
+            systems: &mut self.systems,
+        }
+    }
+}

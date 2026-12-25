@@ -16,7 +16,7 @@ mod prefab_files;
 mod presentation;
 mod replay;
 pub use audit::{audit_scenes, inspect_cells};
-pub use replay::record_input_replay;
+pub use replay::{record_input_replay, record_input_replay_with_mode};
 mod distribution;
 mod documents;
 pub use distribution::{
