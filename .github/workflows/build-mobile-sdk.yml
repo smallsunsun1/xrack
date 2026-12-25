@@ -2,25 +2,24 @@ name: Build and test XRack Mobile SDKs
 
 on:
   workflow_call:
+    inputs:
+      platforms:
+        description: JSON list of SDKs that still need a build and consumer check
+        type: string
+        default: '["android","ios"]'
 
 permissions:
   contents: read
 
 jobs:
   build:
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.platform == 'android' && 'ubuntu-24.04' || 'macos-26' }}
     # The Android cold build also compiles Clang and LLVM host tools.
     timeout-minutes: ${{ matrix.platform == 'android' && 360 || 240 }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - platform: android
-            os: ubuntu-24.04
-            rust_target: aarch64-linux-android
-          - platform: ios
-            os: macos-26
-            rust_target: aarch64-apple-ios
+        platform: ${{ fromJSON(inputs.platforms) }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
@@ -66,7 +65,7 @@ jobs:
       - name: Package SDKs
         env:
           SDK_PLATFORM: ${{ matrix.platform }}
-          SDK_RUST_TARGET: ${{ matrix.rust_target }}
+          SDK_RUST_TARGET: ${{ matrix.platform == 'android' && 'aarch64-linux-android' || 'aarch64-apple-ios' }}
         run: |
           if [[ "$SDK_PLATFORM" == ios ]]; then
             framework="$(bazel cquery --config=mobile-sdk --repo_env=CARGO_BAZEL_ISOLATED=false --lockfile_mode=update \
@@ -107,3 +106,5 @@ jobs:
           name: mobile-sdk-${{ matrix.platform }}
           path: .tools/mobile-sdk-release/*
           if-no-files-found: error
+          # The SDKs and their nested binaries are already compressed.
+          compression-level: 0

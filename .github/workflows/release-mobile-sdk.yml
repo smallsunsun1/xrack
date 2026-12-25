@@ -17,21 +17,66 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  build:
+  plan:
     if: '!inputs.maven-release-tag'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      platforms: ${{ steps.source.outputs.platforms }}
+      android: ${{ steps.source.outputs.android }}
+      ios: ${{ steps.source.outputs.ios }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate the tag even when both builds are skipped
+        if: github.event_name == 'push'
+        shell: bash
+        run: |
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]
+          test "$(git rev-parse HEAD)" = "$(git rev-parse --verify "refs/tags/${GITHUB_REF_NAME}^{commit}")"
+          git merge-base --is-ancestor HEAD origin/main
+          python3 tools/release/version.py check --tag "$GITHUB_REF_NAME"
+      - name: Locate successful preflight SDKs or schedule missing builds
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/release/mobile_artifacts.py
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.platforms != '[]'
     uses: ./.github/workflows/build-mobile-sdk.yml
+    with:
+      platforms: ${{ needs.plan.outputs.platforms }}
 
   publish:
-    needs: build
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [plan, build]
+    if: >-
+      !cancelled() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') &&
+      needs.plan.result == 'success' &&
+      (needs.build.result == 'success' ||
+       (needs.build.result == 'skipped' && needs.plan.outputs.platforms == '[]'))
     runs-on: ubuntu-24.04
     permissions:
+      actions: read
       contents: write
     steps:
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
-          pattern: mobile-sdk-*
-          merge-multiple: true
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.plan.outputs.android || github.run_id }}
+          name: mobile-sdk-android
+          path: dist
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.plan.outputs.ios || github.run_id }}
+          name: mobile-sdk-ios
           path: dist
       - name: Publish SDK archives on the version tag
         env:
@@ -40,7 +85,20 @@ jobs:
         shell: bash
         run: |
           cd dist
-          for checksum in *.sha256; do sha256sum --check "$checksum"; done
+          version="${RELEASE_TAG#v}"
+          archives=(
+            "xrack-android-sdk-$version.zip"
+            "xrack-ios-sdk-$version.zip"
+            "xrack-ios-core-$version.xcframework.zip"
+            "xrackc-$version-apple.artifactbundle.zip"
+            "xrack-swift-package-$version.zip"
+          )
+          assets=()
+          for archive in "${archives[@]}"; do
+            test -s "$archive"
+            sha256sum "$archive" | cmp - "$archive.sha256"
+            assets+=("$archive" "$archive.sha256")
+          done
           if ! gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null; then
             args=()
             if [[ "$RELEASE_TAG" == *-* ]]; then args+=(--prerelease); fi
@@ -48,7 +106,7 @@ jobs:
               --verify-tag --generate-notes "${args[@]}" ||
               gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null
           fi
-          for asset in *; do
+          for asset in "${assets[@]}"; do
             if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json assets |
                 jq -e --arg name "$asset" '.assets[] | select(.name == $name)' >/dev/null; then
               previous="$(mktemp)"
@@ -73,16 +131,10 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
-        if: '!inputs.maven-release-tag'
-        with:
-          name: mobile-sdk-android
-          path: dist
-      - name: Download the SDK for the existing release tag
-        if: inputs.maven-release-tag
+      - name: Download the published Android SDK for this tag
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ inputs.maven-release-tag }}
+          RELEASE_TAG: ${{ inputs.maven-release-tag || github.ref_name }}
         shell: bash
         run: |
           if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
@@ -97,7 +149,7 @@ jobs:
           gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --dir dist \
             --pattern "$archive" --pattern "$archive.sha256"
           cd dist
-          sha256sum --check "$archive.sha256"
+          sha256sum "$archive" | cmp - "$archive.sha256"
       - name: Wait for the same tag's compiler downloads
         env:
           GH_TOKEN: ${{ github.token }}
@@ -130,6 +182,7 @@ jobs:
 
   swift-package:
     needs: publish
+    if: "!cancelled() && needs.publish.result == 'success'"
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     environment: swift-package
@@ -137,10 +190,17 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
-        with:
-          name: mobile-sdk-ios
-          path: dist
+      - name: Download only the published SwiftPM manifest package
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        shell: bash
+        run: |
+          archive="xrack-swift-package-${RELEASE_TAG#v}.zip"
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --dir dist \
+            --pattern "$archive" --pattern "$archive.sha256"
+          cd dist
+          sha256sum "$archive" | cmp - "$archive.sha256"
       - name: Publish the SwiftPM manifest on the same tag
         env:
           XRACK_SWIFT_PACKAGE_DEPLOY_KEY: ${{ secrets.XRACK_SWIFT_PACKAGE_DEPLOY_KEY }}
@@ -203,7 +263,9 @@ jobs:
           tasks=(assembleDebug)
           # Older source tags predate the minified consumer and its versionCode.
           if [[ -z "$REPLAY_TAG" ]]; then tasks+=(assembleRelease bundleRelease); fi
-          "$work/gradle-8.14.9/bin/gradle" --no-daemon -PxrackVersion="$version" "${tasks[@]}"
+          # AGP packages both ABI libraries alongside the minified APK and bundle.
+          "$work/gradle-8.14.9/bin/gradle" --no-daemon --stacktrace --max-workers=2 -Dorg.gradle.jvmargs=-Xmx2g \
+            -PxrackVersion="$version" "${tasks[@]}"
           apk="build/outputs/apk/debug/XRackGradleConsumer-debug.apk"
           unzip -t "$apk" assets/xrack/ui.mlir \
             assets/xrack/XRackResources.bundle/assets/images/badge.svg \
@@ -223,6 +285,7 @@ jobs:
 
   verify-xcode:
     needs: swift-package
+    if: "!cancelled() && needs.swift-package.result == 'success'"
     runs-on: macos-26
     timeout-minutes: 30
     steps:

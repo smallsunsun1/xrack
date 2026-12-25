@@ -1387,6 +1387,12 @@ The tests exercise Swift state updates and silent audio output. The archive comm
 
 The [mobile SDK workflow](../.github/workflows/release-mobile-sdk.yml) uses the same version tag as Cargo and VS Code. After publishing, the Gradle consumer builds debug and minified release packages and checks 16 KB alignment. The SwiftPM consumer archives the device app and runs the counter interaction on a simulator. Replaying the Maven upload of an older tag retains the original debug check.
 
+### Reusing preflight SDKs
+
+Run [Release candidate checks](../.github/workflows/release-preflight.yml) on main before tagging. A tag must match the workspace version and point to a commit on main. The tag job checks successful preflights for that exact commit. Its summary links each platform to the source run or reports a fresh build. When both archives are available, the release skips both native builds. A missing or expired SDK triggers just that platform's build and consumer check. Without a matching run both platforms build as usual.
+
+The release verifies the five versioned archives against their SHA-256 files before publishing. A lookup error, failed download or checksum mismatch stops publication. Retry after resolving the error. Maven Central and SwiftPM use the published files for the tag. Their downstream consumer tests still run. Manually dispatching the mobile workflow without a Maven tag forces both SDK builds without publishing. Supplying a Maven tag on main replays only the existing Android release.
+
 The mobile publishing workflow uses two GitHub Actions environments. The [candidate workflow](../.github/workflows/release-preflight.yml) runs only the shared SDK build and consumer checks and needs no publishing secrets.
 
 - `maven-central` The environment uses Sonatype Central Portal `io.github.smallsunsun1`, configuration `XRACK_MAVEN_USERNAME`, `XRACK_MAVEN_TOKEN`, `XRACK_MAVEN_SIGNING_KEY` and `XRACK_MAVEN_SIGNING_PASSPHRASE`. The signing key uses the imported ASCII-armored GPG private key to publish its public key for Central authentication. [Central Publish API](https://central.sonatype.org/publish/publish-portal-api/)
