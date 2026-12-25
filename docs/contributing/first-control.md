@@ -12,7 +12,7 @@ bazel run //crates/xrack-lsp/vscode:grammar_generator -- --update
 bazel build //site:pages //crates/xrack-renderer-wgpu:xrack_renderer_wgpu
 ```
 
-Open `tests/contrib_rating_bar.xr`. The generated control has three square markers, a two-way `current-index` and a `changed(index)` handler. Clicking the middle marker selects 1. A second click leaves the callback count at one. Change the marker drawing in `rating_bar_marker` to give the picker its own appearance. Keep the hit bounds consistent with its geometry. Use the rebuilt compiler and renderer when previewing a new kind.
+Open `tests/contrib_rating_bar.xr`. The generated control has three square markers, a two-way `current-index` and a `changed(index)` handler. Clicking the middle marker selects 1. A second click leaves the callback count at one. Change the marker drawing in `rating_bar_marker` in the [retained page indicator](../../crates/xrack-layout/src/item/page_indicator.rs) to give the picker its own appearance. Keep the hit bounds consistent with its geometry. Use the rebuilt compiler and renderer when previewing a new kind.
 
 ## How it works
 

@@ -121,7 +121,11 @@ fn {key}_matches_both_backends() {{
 ''',
     )
     plan.insert(build, '        "parity_navigation.rs",', f'        "{module}.rs",\n')
-    plan.insert(build, '        ":parity_support",', f'        ":{module}_ui",\n')
+    plan.insert(
+        build,
+        '        ":parity_support",\n        ":expressions_ui",',
+        f'        ":{module}_ui",\n',
+    )
     plan.replace(
         build,
         '        "parity_navigation.rs",\n    ],\n    compile_data = [',
@@ -149,24 +153,37 @@ def control(plan: Plan, name: str, key: str) -> None:
         schema,
         sample[begin:end].replace("PAGE_INDICATOR =>", key.upper() + " =>") + "\n",
     )
-    paint = "crates/xrack-renderer-wgpu/src/items/controls.rs"
+    paint = "crates/xrack-layout/src/item/page_indicator.rs"
     plan.insert(
         paint,
-        "pub(crate) fn page_indicator(",
-        f"""fn {key}_marker(path: &mut Path, center: Point, diameter: f32) {{
-    let radius = diameter * 0.5;
-    path.rect(center.x - radius, center.y - radius, diameter, diameter);
+        "pub(super) struct PageIndicator;",
+        f"""fn {key}_marker(marker: PageMarker, color: xrack_runtime::Color) -> xrack_runtime::CustomItemDrawing {{
+    let radius = marker.diameter * 0.5;
+    xrack_runtime::CustomItemDrawing::Fill {{
+        bounds: xrack_runtime::CustomItemRect::new(
+            marker.center.x - radius,
+            marker.center.y - radius,
+            marker.diameter,
+            marker.diameter,
+        ),
+        color,
+    }}
 }}
 
 """,
     )
     plan.insert(
         paint,
-        "        path.circle(marker.center.x, marker.center.y, marker.diameter * 0.5);",
-        f"""        if node.kind == ItemKind::{name} {{
-            {key}_marker(path, marker.center, marker.diameter);
-            continue;
-        }}
+        "        cx.retain(plan, (geometry, hovered, tints), |paint| {",
+        f"        let is_{key} = cx.node.kind == xrack_runtime::ItemKind::{name};\n",
+    )
+    plan.insert(
+        paint,
+        "                groups[i].push(",
+        f"""                if is_{key} {{
+                    paint.push({key}_marker(m, tints[i]));
+                    continue;
+                }}
 """,
     )
     fixture(
