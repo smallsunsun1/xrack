@@ -1,7 +1,7 @@
 //! Literal pools for an opt-in native iteration build. One bank per output
 //! keeps insertion in a child from renumbering slots in sibling crates.
-//! Only decoded scalar values move out of generated Rust. Operators, reads,
-//! callback order and control flow still use the normal AOT emitters.
+//! Decoded scalars and module-wide declaration offsets move out of generated
+//! Rust. Operators, reads, callbacks and control flow use normal AOT emitters.
 use super::*;
 use std::cell::RefCell;
 use xrack_resources::literal::Literal as Scalar;
@@ -19,40 +19,43 @@ pub(crate) struct Bank<'a> {
 }
 
 impl Bank<'_> {
-    pub(crate) fn literal(self, spelling: &str, kind: Type) -> Result<TokenStream, String> {
+    pub(crate) fn word(self, value: u64) -> TokenStream {
         let index = self.index;
         let mut pool = self.pool.borrow_mut();
-        let mut word = |value| {
-            let slot = pool.words.len();
-            pool.words.push(value);
-            quote!(__xr_aot_word(#index, #slot))
-        };
+        let slot = pool.words.len();
+        pool.words.push(value);
+        quote!(__xr_aot_word(#index, #slot))
+    }
+
+    pub(crate) fn literal(self, spelling: &str, kind: Type) -> Result<TokenStream, String> {
         Ok(match xrack_resources::literal::decode(&kind, spelling)? {
             Scalar::Int(v) => {
-                let bits = word(v as u64);
+                let bits = self.word(v as u64);
                 quote!((#bits as ::core::primitive::i64))
             }
             Scalar::Float(v) => {
-                let bits = word(v.to_bits());
+                let bits = self.word(v.to_bits());
                 quote!(::core::primitive::f64::from_bits(#bits))
             }
             Scalar::Length(v) => {
-                let bits = word(v.0.to_bits());
+                let bits = self.word(v.0.to_bits());
                 quote!(::xrack_runtime::Length(::core::primitive::f64::from_bits(#bits)))
             }
             Scalar::Percent(v) => {
-                let bits = word(v.0.to_bits());
+                let bits = self.word(v.0.to_bits());
                 quote!(::xrack_runtime::Percent(::core::primitive::f64::from_bits(#bits)))
             }
             Scalar::Color(v) => {
-                let bits = word(u64::from(v.0));
+                let bits = self.word(u64::from(v.0));
                 quote!(::xrack_runtime::Color(#bits as ::core::primitive::u32))
             }
             Scalar::Bool(v) => {
-                let bits = word(u64::from(v));
+                let bits = self.word(u64::from(v));
                 quote!((#bits != 0))
             }
             Scalar::String(v) => {
+                let index = self.index;
+                let mut pool = self.pool.borrow_mut();
                 let slot = pool.strings.len();
                 pool.strings.push(v);
                 quote!(::std::string::String::from(__xr_aot_text(#index,#slot)))

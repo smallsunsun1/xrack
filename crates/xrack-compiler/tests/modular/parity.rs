@@ -43,6 +43,13 @@ fn all_backends_route_nested_signals_and_aliased_components() -> Result {
     sharded_mounts::install()?;
     sharded::install_aot_values(sharded_values::VALUES)?;
     let mut auto = UiDriver::headless(sharded::Example::new(), size);
+    let plan = b.scene().render_plan().ok_or("Missing root render plan")?;
+    assert!(
+        plan.declarations().start > 0,
+        "imported panels precede the root"
+    );
+    assert_eq!(d.scene().render_plan(), Some(plan));
+    assert_eq!(auto.scene().render_plan(), Some(plan));
     let record = modular::PointRecord { n: 40 };
     for expected in [record.n, 42, 44] {
         assert_eq!(a.component().get_answer(), expected);

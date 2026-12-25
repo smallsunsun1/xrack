@@ -286,9 +286,24 @@ impl<'a> Generator<'a> {
             let std::ops::Range { start, end } = plan.declarations();
             let local = plan.local();
             let subtree = plan.subtree();
-            out.extend(quote! {
-                #name.set_render_plan(::xrack_runtime::RenderPlan::new(#start, #end, #local, #subtree));
-            });
+            // A private panel edit can shift every subsequent module-wide span.
+            // In iteration builds keep both bounds in one launcher word so the
+            // unchanged crates stay byte-identical and preview IDs stay unique.
+            let render_plan = if let Some(bank) = self.bank {
+                let packed = bank.word(u64::from(start) | (u64::from(end) << 32));
+                quote!({
+                    let span = #packed;
+                    ::xrack_runtime::RenderPlan::new(
+                        span as ::core::primitive::u32,
+                        (span >> 32) as ::core::primitive::u32,
+                        #local,
+                        #subtree,
+                    )
+                })
+            } else {
+                quote!(::xrack_runtime::RenderPlan::new(#start, #end, #local, #subtree))
+            };
+            out.extend(quote! { #name.set_render_plan(#render_plan); });
         }
         self.emit_window_registrations(site, out)?;
         if self.emit_special_content(site, out, next)? {
