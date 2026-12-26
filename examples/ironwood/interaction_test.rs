@@ -1174,3 +1174,93 @@ fn battle_visual_slots_keep_their_keys_while_values_and_lengths_change()
     assert!(overlap > 0 && changed && resized);
     Ok(())
 }
+
+#[test]
+fn projectile_motion_and_impact_match_in_both_hosts() -> Result<(), Box<dyn std::error::Error>> {
+    use ironwood_ui::Trail;
+    use xrack_runtime::{ItemKind, Node, RecordList, RecordValue, VecModel};
+
+    const PATH: &str = "examples/ironwood/bundle/ironwood.xr";
+    let mut preview =
+        xrack_compiler::prepare_preview(include_str!("ironwood.xr"), PATH, Default::default())?;
+    let catalog = preview.take_translation_catalog();
+    let (program, _) = Program::from_module_with_file_resources(&preview.module, PATH, catalog)?;
+    let live = program.create("Ironwood")?;
+    let mut native = Ironwood::new();
+    let typed = VecModel::default();
+    let records = VecModel::default();
+    native.bind_model_trails(typed.clone());
+    live.set(
+        "trails",
+        Value::RecordList(RecordList::from_model("Trail", records.clone())),
+    )?;
+
+    fn trace(node: &Node) -> Option<&Node> {
+        if node.row_key.is_some()
+            && node.children.len() == 6
+            && node.children[1].kind == ItemKind::Path
+        {
+            return Some(node);
+        }
+        node.children.iter().find_map(trace)
+    }
+    let mut prior = None;
+    for step in 0..3 {
+        let landed = step == 2;
+        let x = f64::from(step);
+        let phase = x * 0.25;
+        let row = Trail {
+            x,
+            phase,
+            landed,
+            kind: 1,
+            dx: 1.,
+            dz: 0.,
+            z: 0.,
+            altitude: 1.,
+            rise: 1. - x,
+            enemy: false,
+        };
+        let record = RecordValue::new(
+            "Trail",
+            [
+                ("x".into(), Value::Float(x)),
+                ("phase".into(), Value::Float(phase)),
+                ("landed".into(), Value::Bool(landed)),
+                ("kind".into(), Value::Int(row.kind)),
+                ("dx".into(), Value::Float(row.dx)),
+                ("dz".into(), Value::Float(row.dz)),
+                ("z".into(), Value::Float(row.z)),
+                ("altitude".into(), Value::Float(row.altitude)),
+                ("rise".into(), Value::Float(row.rise)),
+                ("enemy".into(), Value::Bool(row.enemy)),
+            ]
+            .into(),
+        );
+        if step == 0 {
+            typed.push(row);
+            records.push(record);
+        } else {
+            assert!(typed.set_row(0, row));
+            assert!(records.set_row(0, record));
+        }
+        let (a, b) = (native.render_shared(), live.render_shared());
+        let left = trace(&a).ok_or("missing native projectile")?;
+        let right = trace(&b).ok_or("missing interpreted projectile")?;
+        let transform = left.properties.get("transform").ok_or("missing heading")?;
+        assert_eq!(Some(transform), right.properties.get("transform"));
+        assert_eq!(left.length("x"), right.length("x"));
+        assert_eq!(left.opacity(), right.opacity());
+        assert_eq!(left.opacity(), if landed { 0.75 } else { 1. });
+        for node in [left, right] {
+            assert_eq!(node.children[1].is_visible(), !landed);
+            assert_eq!(node.children[4].is_visible(), landed);
+        }
+        if let Some((previous, origin)) = prior {
+            assert_ne!(transform, &previous);
+            assert_ne!(left.length("x"), origin);
+        }
+        prior = Some((transform.clone(), left.length("x")));
+    }
+    Ok(())
+}

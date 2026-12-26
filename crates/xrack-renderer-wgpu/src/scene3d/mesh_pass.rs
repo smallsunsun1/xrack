@@ -159,10 +159,69 @@ impl MeshPass<'_> {
                 .as_ref()
                 .is_some_and(|k| k.draws.iter().any(|draw| draw.deformation.is_some()));
         stats.shaded_bundle_candidates += u64::from(tracked);
+        // Small views and sorted alpha retain the single-bundle fast path.
+        // Paged replay is bounded independently of scene size. Each page
+        // starts with fresh vertex/material state and both global bindings.
+        const PAGE: usize = 32;
+        const MAX_PAGES: usize = 32;
+        if use_bundle
+            && animated
+            && let Some(key) = bundle_key.as_ref()
+            && key.transparent.is_none()
+            && (PAGE * 3..=PAGE * MAX_PAGES).contains(&key.draws.len())
+            && let Some(mut page) = bundle_key.take()
+        {
+            let mut commands = std::mem::take(&mut page.draws).into_iter();
+            let mut complete = true;
+            while commands.len() != 0 {
+                let mut page_key = OpaqueBundleKey {
+                    region: page.region,
+                    bindings: page.bindings.clone(),
+                    draws: Vec::with_capacity(PAGE),
+                    transparent: None,
+                };
+                page_key.draws.extend(commands.by_ref().take(PAGE));
+                let before = stats.color_draws;
+                stats.opaque_page_candidates += 1;
+                let hit = self.bundle.draw(
+                    pass,
+                    cache,
+                    MAX_PAGES * 2,
+                    Some(page_key),
+                    stats,
+                    |pass, stats, key| {
+                        draws.batches(
+                            (meshes, pipelines),
+                            (self.bundle.device, self.queue),
+                            pass,
+                            stats,
+                            (opaque_output, key.map(|k| k.draws.as_slice())),
+                            (reflections, self.lightmaps),
+                        );
+                    },
+                );
+                if hit {
+                    stats.opaque_page_hits += 1;
+                    stats.opaque_page_draws += stats.color_draws - before;
+                    stats.bundled_shaded_draws += stats.color_draws - before;
+                }
+                complete &= hit;
+            }
+            if complete {
+                stats.viewport_bundle_hits += 1;
+                stats.shaded_bundle_hits += 1;
+                stats.animated_bundle_hits += 1;
+            }
+            return transparent;
+        }
         let prior_draws = stats.color_draws;
-        let hit = self
-            .bundle
-            .draw(pass, cache, bundle_key, stats, |pass, stats, key| {
+        let hit = self.bundle.draw(
+            pass,
+            cache,
+            RETAINED_MESH_VIEWS,
+            bundle_key,
+            stats,
+            |pass, stats, key| {
                 draws.batches(
                     (meshes, pipelines),
                     (self.bundle.device, self.queue),
@@ -181,7 +240,8 @@ impl MeshPass<'_> {
                         alpha.iter().cloned(),
                     );
                 }
-            });
+            },
+        );
         stats.viewport_bundle_hits += u64::from(hit);
         if hit && tracked {
             stats.shaded_bundle_hits += 1;
@@ -205,9 +265,13 @@ impl MeshPass<'_> {
         if self.lightmaps.is_some() {
             pass.set_bind_group(0, self.bundle.bindings.0, &[]);
         }
-        let hit = self
-            .bundle
-            .draw(pass, cache, draw.key, stats, |pass, stats, key| {
+        let hit = self.bundle.draw(
+            pass,
+            cache,
+            RETAINED_MESH_VIEWS,
+            draw.key,
+            stats,
+            |pass, stats, key| {
                 if let Some(key) = key {
                     draws.paint_sorted_batches(
                         (meshes, pipelines),
@@ -228,7 +292,8 @@ impl MeshPass<'_> {
                         reflections,
                     );
                 }
-            });
+            },
+        );
         stats.viewport_transparent_bundle_hits += u64::from(hit);
     }
 }

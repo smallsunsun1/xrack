@@ -113,12 +113,13 @@ impl InstanceBuffers {
         objects: &Arc<[SceneObject]>,
         geometry: Option<&Arc<SceneGeometry>>,
         selected: &InstanceSelection,
+        sample: Option<&xrack_runtime::TranslationSample>,
     ) -> Arc<InstanceSet> {
         let Some(geometry) = geometry.filter(|g| Arc::ptr_eq(g.objects(), objects)) else {
-            return self.get((device, queue, encoder, uploads), objects, selected);
+            return self.sampled((device, queue, encoder, uploads), objects, selected, sample);
         };
         let Some(revision) = geometry.stream_revision() else {
-            return self.get((device, queue, encoder, uploads), objects, selected);
+            return self.sampled((device, queue, encoder, uploads), objects, selected, sample);
         };
         let set = if let Some(set) =
             self.patch_projected((device, queue, encoder, uploads), geometry, selected)
@@ -127,7 +128,7 @@ impl InstanceBuffers {
             self.sets.push_front(set.clone());
             set
         } else {
-            self.get((device, queue, encoder, uploads), objects, selected)
+            self.sampled((device, queue, encoder, uploads), objects, selected, sample)
         };
         self.sparse.resident = Some((revision, Arc::downgrade(&set)));
         set

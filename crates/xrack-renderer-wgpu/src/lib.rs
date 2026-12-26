@@ -1570,6 +1570,11 @@ impl Renderer {
     }
 
     #[doc(hidden)]
+    pub fn gpu_marker_instances(&self) -> u64 {
+        self.rectangle_batches.gpu_markers
+    }
+
+    #[doc(hidden)]
     pub fn rectangle_batch_draws(&self) -> u64 {
         self.rectangle_batches.draws
     }

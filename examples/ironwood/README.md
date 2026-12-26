@@ -947,6 +947,10 @@ Repeated HUD rows such as health bars can replay an ordered stack of rectangle f
 
 [Visibility](vision.rs) keeps each stationary observer's contribution. When an observer departs, only the old footprint's row spans need repair. Newly visible observers can compute line of sight in parallel. A terrain or canopy edit discards stale footprints. The tactical map uses horizontal spans and the separable fog filter expands damage by two pixels on each axis. Map images are still published as complete snapshots.
 
+The typed host shares fixed-step translation segments with the instance renderer. The renderer can sample position words on the GPU while retaining exact scene values for the rest of the frame. The live host keeps the value-snapshot path. Animated shaded passes can reuse pages of 32 commands when a neighboring model or joint binding changes. Teleports, roster changes and clip switches continue to follow the original pose rules.
+
+The replay log reports actual activity. Check `motion dispatches`, `words` and `track_reuses` for the compute path, `opaque_pages` for partial bundle replay and `gpu_markers` for instanced opaque markers. The marker path is restricted to small, unclipped square-corner fills on supported transforms. Rounded bars, gradients, text and unsupported clips retain the painter path.
+
 For a fixed replay at 20 simulation steps and 60 requested samples per simulated second, run
 
 ```sh

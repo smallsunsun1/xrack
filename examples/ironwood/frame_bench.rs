@@ -732,7 +732,21 @@ fn geometry_stats(gpu: &Renderer, args: &Args) {
         eprintln!("XRACK_GPU_REPORT {}", gpu.gpu_report());
     }
     let stats = gpu.scene_draw_stats();
+    eprintln!(
+        "opaque_pages hits={} candidates={} draws={}",
+        stats.opaque_page_hits, stats.opaque_page_candidates, stats.opaque_page_draws
+    );
+    eprintln!("gpu_markers={}", gpu.gpu_marker_instances());
     eprintln!("direct_underlays={}", stats.direct_underlays);
+    eprintln!(
+        "motion dispatches={} words={} track_reuses={} opaque_replays={} shaded_candidates={} bundled_draws={}",
+        stats.motion_dispatches,
+        stats.interpolated_position_words,
+        stats.motion_track_reuses,
+        stats.viewport_bundle_hits,
+        stats.shaded_bundle_candidates,
+        stats.bundled_shaded_draws
+    );
     let display = gpu.display_batch_stats();
     eprintln!(
         "fill_stacks recorded={} replayed={}",

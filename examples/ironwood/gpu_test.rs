@@ -1162,3 +1162,43 @@ fn retained_battle_hud_replays_and_replaces_changed_commands()
     }
     Ok(())
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn interpolated_battle_dispatches_motion_and_instanced_markers()
+-> Result<(), Box<dyn std::error::Error>> {
+    use xrack_testing::{Size, UiDriver};
+    let (mut game, _session) = ironwood_game::battle_replay(96)?;
+    game.set_benchmark_windowed(true);
+    game.set_benchmark_ticks(i64::MAX);
+    let mut driver = UiDriver::headless(game, Size::new(1280., 720.));
+    let mut gpu = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    for _ in 0..5 {
+        driver.advance_frame(std::time::Duration::from_millis(50));
+    }
+    for _ in 0..3 {
+        for dt in [16_666_666, 16_666_667, 16_666_667] {
+            driver.advance_frame(std::time::Duration::from_nanos(dt));
+            gpu.snapshot_prepared(
+                driver.scene(),
+                driver.layout().clone(),
+                1280,
+                720,
+                1.,
+                driver.input(),
+            )?;
+        }
+    }
+    if gpu.device.adapter_info().backend == wgpu::Backend::Metal {
+        let stats = gpu.scene_draw_stats();
+        assert!(stats.motion_dispatches > 0 && stats.interpolated_position_words > 0);
+        assert!(stats.motion_track_reuses > 0);
+        if std::env::var_os("XRACK_ATLAS_QUADS").is_none_or(|v| v != "0") {
+            assert!(gpu.gpu_marker_instances() > 0);
+        }
+    }
+    Ok(())
+}

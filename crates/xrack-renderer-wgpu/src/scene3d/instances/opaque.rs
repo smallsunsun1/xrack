@@ -42,6 +42,17 @@ impl Cached {
     }
 }
 
+// All instances in a draw bind the head's deformation group. Compare
+// matrices as well as allocation identity, since distinct players can
+// sample the same clip and phase independently.
+fn same_pose(a: &SceneObject, b: &SceneObject) -> bool {
+    match (a.skin_palette(), b.skin_palette()) {
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b) || a == b,
+        (None, None) => true,
+        _ => false,
+    }
+}
+
 struct Run {
     members: u32,
     bounds: Option<ProjectedBounds>,
@@ -132,20 +143,23 @@ impl BatchView {
                 let object = &objects[draw.source as usize];
                 let bounds = self.project(draw, object);
                 if let Some(rect) = bounds
-                    && object.mesh.influences().is_none()
                     && object.mesh.morph_geometry().is_none()
+                    && (object.mesh.influences().is_none() || object.skin_palette().is_some())
                 {
                     for run in runs.iter_mut().rev() {
                         let Some(prior) = &mut run.bounds else {
                             break;
                         };
-                        if self.overlaps(*prior, rect) {
-                            break;
-                        }
                         let first = &draws[begin + run.members.trailing_zeros() as usize];
                         let source = &objects[first.source as usize];
-                        if source.mesh == object.mesh
+                        let overlap = self.overlaps(*prior, rect);
+                        // A one-part draw preserves the instance order of its
+                        // members even at equal depth. A multipart draw would
+                        // interleave parts, so require separation there too.
+                        if (!overlap || object.mesh.parts().len() == 1)
+                            && source.mesh == object.mesh
                             && source.is_reflected() == object.is_reflected()
+                            && same_pose(source, object)
                         {
                             run.members |= 1 << slot;
                             for axis in 0..2 {
@@ -153,6 +167,9 @@ impl BatchView {
                                 prior[axis][1] = prior[axis][1].max(rect[axis][1]);
                             }
                             continue 'candidate;
+                        }
+                        if overlap {
+                            break;
                         }
                     }
                 }

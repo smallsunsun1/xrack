@@ -24,6 +24,7 @@ type InstanceGpu<'a> = (
 );
 
 mod indirect;
+mod interpolation;
 pub(super) mod materials;
 mod opaque;
 pub(super) use opaque::BatchView;
@@ -72,6 +73,8 @@ impl Upload {
 
 #[derive(Default)]
 struct VertexTransfers {
+    interpolation: interpolation::Interpolator,
+    tracked: bool,
     parents: parent::Parents,
     translate: Option<wgpu::ComputePipeline>,
     compute: bool,
@@ -289,7 +292,11 @@ impl VertexTransfers {
         let mut usage = wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST;
         if self.compute && T::STRIDE == INSTANCE_STRIDE && {
             let supported = super::instance_compact::eligible(device, bytes.len() as u64);
-            let supported = supported || indirect::supported(device, bytes.len() as u64);
+            let supported = supported
+                || indirect::supported(device, bytes.len() as u64)
+                || (self.tracked
+                    && device.limits().max_storage_buffers_per_shader_stage >= 3
+                    && bytes.len() as u64 <= device.limits().max_storage_buffer_binding_size);
             supported
         } {
             usage |= wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC;
@@ -534,6 +541,9 @@ impl InstanceBuffers {
         stats.gpu_parent_instances = self.transfers.parents.instances;
         stats.gpu_parent_bytes = self.transfers.parents.bytes;
         stats.gpu_local_transform_bytes = self.transfers.parents.local_bytes;
+        stats.interpolated_position_words = self.transfers.interpolation.words;
+        stats.motion_dispatches = self.transfers.interpolation.dispatches;
+        stats.motion_track_reuses = self.transfers.interpolation.reuses;
         stats.partial_instance_uploads = self.transfers.patches;
         stats.instance_buffer_allocations = self.transfers.allocations;
     }
@@ -945,12 +955,14 @@ impl InstanceBuffers {
         Some(plan)
     }
 
-    pub fn get(
+    fn sampled(
         &mut self,
         (device, queue, encoder, uploads): InstanceGpu<'_>,
         objects: &Arc<[SceneObject]>,
         selected: &InstanceSelection,
+        sample: Option<&xrack_runtime::TranslationSample>,
     ) -> Arc<InstanceSet> {
+        self.transfers.tracked = sample.is_some();
         let index = self
             .sets
             .iter()
@@ -1037,7 +1049,14 @@ impl InstanceBuffers {
                             });
                         let (buffer, update) = previous
                             .and_then(|set| {
-                                self.transfers.move_rows(device, encoder, set, vertices)
+                                sample
+                                    .and_then(|sample| {
+                                        self.transfers
+                                            .interpolate(device, encoder, set, vertices, sample)
+                                    })
+                                    .or_else(|| {
+                                        self.transfers.move_rows(device, encoder, set, vertices)
+                                    })
                             })
                             .unwrap_or_else(|| {
                                 self.transfers.upload(
@@ -1241,9 +1260,6 @@ impl ColorPlan {
             let start = indices.len() as u32;
             for index in [first, second].into_iter().chain(ranges).flatten() {
                 indices.push(index);
-                if let Some(data) = &set.data {
-                    data_rows.push(data.rows[index as usize]);
-                }
                 if let Some(lightmaps) = lightmap_keys {
                     append_floats(
                         &mut packed_lightmaps,
@@ -1265,6 +1281,11 @@ impl ColorPlan {
         let (compact, compact_data) = if indices.is_empty() {
             (None, None)
         } else {
+            // Visibility runs and pose batches share this one remap. The
+            // optional data stream must have exactly the same row order.
+            if let Some(data) = &set.data {
+                data_rows.extend(indices.iter().map(|&i| data.rows[i as usize]));
+            }
             let (buffer, data) = upload(&indices, &mut compact_rows, data_rows);
             (Some(buffer), data)
         };
@@ -1563,14 +1584,12 @@ impl InstanceSet {
         self.vertices.len() >= 3072 && self.rigid_stream()
     }
 
-    // A mixed skeletal scene spends more time proving separation than
-    // it saves on its handful of rigid draws. Only consider rigid sets
-    // with many separate submissions, no extra streams or sorted passes.
+    // Restrict view-dependent reordering to unpartitioned opaque streams.
+    // Pose compatibility is checked on live objects, never on the reusable
+    // mesh-order plan, which deliberately survives animation updates.
     pub(super) fn can_group_opaque(&self) -> bool {
-        self.plan.rigid
-            && (128..=4096).contains(&self.plan.draws.len())
+        (128..=4096).contains(&self.plan.draws.len())
             && self.view.is_none()
-            && self.data.is_none()
             && self.lightmaps.is_none()
             && self.plan.transparent.is_empty()
             && self.plan.transparent_tables.is_empty()

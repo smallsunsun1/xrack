@@ -373,7 +373,10 @@ struct LookupHint {
     scanned: usize,
 }
 
+type StampedTranslation = ((u64, u64), Rc<crate::TranslationSample>);
+
 struct ModelData<T> {
+    translation: RefCell<Option<StampedTranslation>>,
     id: u64,
     origin: Option<VecModel<T>>,
     rows: RefCell<ModelRows<T>>,
@@ -468,6 +471,7 @@ impl<T> VecModel<T> {
         let next_row = rows.len() as u64;
         Self(
             Rc::new(ModelData {
+                translation: Default::default(),
                 id,
                 origin: None,
                 rows: RefCell::new(rows),
@@ -753,6 +757,27 @@ impl<T> VecModel<T> {
     #[doc(hidden)]
     pub fn edit_stamp(&self) -> (u64, u64) {
         (self.0.id, self.0.edit_revision.get())
+    }
+
+    /// Publish after the corresponding row update, before scene collection.
+    /// Changes to the model invalidate this hint without a second notification.
+    pub fn set_translation_sample(&self, sample: Option<crate::TranslationSample>) {
+        if self.is_read_only() {
+            return;
+        }
+        self.0.translation.replace(
+            sample
+                .filter(|s| {
+                    (0.0..=1.0).contains(&s.fraction)
+                        && s.endpoints.len() == self.0.rows.borrow().len()
+                })
+                .map(|s| (self.edit_stamp(), Rc::new(s))),
+        );
+    }
+    pub(crate) fn sampled_translation(&self) -> Option<Rc<crate::TranslationSample>> {
+        let slot = self.0.translation.borrow();
+        let (stamp, sample) = slot.as_ref()?;
+        (*stamp == self.edit_stamp()).then(|| sample.clone())
     }
 
     pub(crate) fn weak_storage(&self) -> Weak<dyn std::any::Any>
@@ -1187,6 +1212,7 @@ impl<T: Clone> VecModel<T> {
             | (1 << 63);
         Self(
             Rc::new(ModelData {
+                translation: Default::default(),
                 id: self.0.id,
                 origin: Some(self.0.origin.as_ref().unwrap_or(self).clone()),
                 rows: RefCell::new(ModelRows::Entries(

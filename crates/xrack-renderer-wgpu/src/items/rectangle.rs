@@ -1055,6 +1055,7 @@ pub(crate) struct RectangleBatches {
     pub(crate) capsule_warmup_disabled: bool,
     pub(crate) draws: u64,
     pub(crate) palette_uploads: u64,
+    pub(crate) gpu_markers: u64,
     pub(crate) rounded_draws: u64,
 }
 
@@ -1271,7 +1272,88 @@ impl RectangleBatches {
         clip: Rect,
         rectangles: &[Solid],
     ) {
-        let fractional = rectangles.iter().any(|rect| rect.fractional);
+        // An unrelated translucent neighbor or a marker touching the edge
+        // must not disqualify all the other markers. Preserve draw order.
+        if rectangles.len() >= 16 && matches!(scale, 1. | 2.) {
+            let eligible = |r: &Solid| {
+                let b = r.bounds;
+                r.opacity == 1.
+                    && r.color.a == 1.
+                    && !r.rounded()
+                    && b.width * scale > 1.
+                    && b.height * scale > 1.
+                    && b.width <= 16.
+                    && b.height <= 16.
+                    && r.square_batchable(clip, scale)
+                    && device_bounds(b, scale).intersect(clip.scaled(scale).inset(1.))
+                        == device_bounds(b, scale)
+            };
+            let mut first = 0;
+            let mut cursor = 0;
+            for run in rectangles.chunk_by(|a, b| eligible(a) == eligible(b)) {
+                if run.len() >= 16 && eligible(&run[0]) && run.iter().any(|r| r.fractional) {
+                    self.draw_palette(canvas, scale, clip, &rectangles[first..cursor]);
+                    let mut lo = [f32::INFINITY; 2];
+                    let mut hi = [f32::NEG_INFINITY; 2];
+                    let edges = |r: &Solid| {
+                        let b = r.bounds;
+                        [
+                            b.x * scale,
+                            b.y * scale,
+                            (b.x + b.width) * scale,
+                            (b.y + b.height) * scale,
+                        ]
+                    };
+                    for r in run {
+                        let [x, y, right, bottom] = edges(r);
+                        lo[0] = lo[0].min(x);
+                        lo[1] = lo[1].min(y);
+                        hi[0] = hi[0].max(right);
+                        hi[1] = hi[1].max(bottom);
+                    }
+                    let [x, y] = lo.map(f32::floor);
+                    // The instance positions are absolute device pixels. Do
+                    // not feed them to the relative retained-mesh encoder.
+                    let root = canvas.replace_batch_root(None);
+                    let drawn = canvas.draw_solid_instances(
+                        [x, y, hi[0].ceil() - x, hi[1].ceil() - y],
+                        scale,
+                        run.iter().map(|r| {
+                            (
+                                edges(r),
+                                [r.color.r, r.color.g, r.color.b]
+                                    .map(|v| (v * 255.).round() / 255.),
+                            )
+                        }),
+                    );
+                    canvas.replace_batch_root(root);
+                    if drawn {
+                        self.gpu_markers += run.len() as u64;
+                        self.draws += 1;
+                    } else {
+                        self.draw_palette(canvas, scale, clip, run);
+                    }
+                    first = cursor + run.len();
+                }
+                cursor += run.len();
+            }
+            self.draw_palette(canvas, scale, clip, &rectangles[first..]);
+        } else {
+            self.draw_palette(canvas, scale, clip, rectangles);
+        }
+    }
+
+    fn draw_palette(
+        &mut self,
+        canvas: &mut Canvas<WGPURenderer>,
+        scale: f32,
+        clip: Rect,
+        rectangles: &[Solid],
+    ) {
+        if rectangles.is_empty() {
+            return;
+        }
+        let fractional = rectangles.iter().any(|r| r.fractional);
         debug_assert!(!fractional || has_pixel_aligned_scale(canvas_transform(canvas), scale));
         // A single fractional fill (e.g. a scrubber) cannot save a draw
         // by itself. Keep Android on the same path as an isolated primitive

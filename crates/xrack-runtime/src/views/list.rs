@@ -1303,6 +1303,10 @@ fn projected_table_cell(text: String, editor: Option<TableCellEditor>) -> Node {
 }
 
 pub trait ListModel {
+    #[doc(hidden)]
+    fn translation_sample(&self) -> Option<std::rc::Rc<crate::TranslationSample>> {
+        None
+    }
     type Item: Clone + PartialEq;
 
     fn row_count(&self) -> usize;
@@ -1416,6 +1420,9 @@ impl ListModel for i64 {
 }
 
 impl<T: Clone + PartialEq> ListModel for VecModel<T> {
+    fn translation_sample(&self) -> Option<std::rc::Rc<crate::TranslationSample>> {
+        self.sampled_translation()
+    }
     type Item = T;
 
     fn row_count(&self) -> usize {

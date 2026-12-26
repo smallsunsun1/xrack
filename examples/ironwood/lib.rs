@@ -289,10 +289,20 @@ impl PublishedFigures {
                 .update_changed(&motion.ids, &motion.moving, |i| motion.row(i, alpha))
                 .is_ok()
             {
+                self.publish_tracks();
                 return;
             }
         }
         self.sample_full(ui, alpha);
+    }
+
+    #[cfg(not(feature = "live-ui"))]
+    fn publish_tracks(&self) {
+        self.projection
+            .set_translation_sample(self.motion.tick.map(|_| xrack_runtime::TranslationSample {
+                endpoints: self.motion.endpoints.clone(),
+                fraction: self.sample_phase,
+            }));
     }
 
     fn sample_full(&mut self, ui: &mut Ironwood, alpha: f64) {
@@ -320,6 +330,7 @@ impl PublishedFigures {
                 ui.set_hint(message);
                 return;
             }
+            self.publish_tracks();
             let model = self.projection.model();
             if ui.model_figures() != model {
                 ui.bind_model_figures(model);
@@ -341,6 +352,8 @@ struct Motion {
     tick: Option<u32>,
     ids: Vec<xrack_ecs::Entity>,
     start: Vec<Pose>,
+    #[cfg(not(feature = "live-ui"))]
+    endpoints: std::sync::Arc<[[[f64; 3]; 2]]>,
     target: Vec<Figure>,
     #[cfg(not(feature = "live-ui"))]
     moving: Vec<usize>,
@@ -416,6 +429,18 @@ impl Motion {
                 .iter()
                 .enumerate()
                 .filter_map(|(i, r)| (r.kind == Kind::Kite as i64).then_some(i))
+                .collect(),
+            #[cfg(not(feature = "live-ui"))]
+            endpoints: start
+                .iter()
+                .zip(&rows)
+                .map(|(a, b)| {
+                    let offset = if b.kind == 27 { b.size * 0.20 } else { 0. };
+                    [
+                        [a.x, a.altitude + offset, a.z],
+                        [b.x, b.altitude + offset, b.z],
+                    ]
+                })
                 .collect(),
             start,
             target: rows,

@@ -237,6 +237,9 @@ pub(super) fn texture_slots(limits: &wgpu::Limits) -> u32 {
 /// Cumulative counters for SceneView3D color passes on this renderer.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SceneDrawStats {
+    pub interpolated_position_words: u64,
+    pub motion_dispatches: u64,
+    pub motion_track_reuses: u64,
     /// Optional scene-query work. These counters never require a GPU readback.
     pub ray_frames: u64,
     pub ray_instances: u64,
@@ -300,6 +303,10 @@ pub struct SceneDrawStats {
     pub viewport_frame_aliases: u64,
     /// Opaque passes restored from an already validated render bundle.
     pub viewport_bundle_hits: u64,
+    /// Opaque draw pages reused even though other pages in the view changed.
+    pub opaque_page_hits: u64,
+    pub opaque_page_draws: u64,
+    pub opaque_page_candidates: u64,
     /// Opaque bundle replays with a shadow atlas and an active AO texture.
     pub shaded_bundle_hits: u64,
     /// Subset of shaded replays using a skin or morph binding.
@@ -1097,6 +1104,7 @@ pub(super) fn has_scene_reflections(node: &Node) -> bool {
 struct GpuPart {
     material_slot: usize,
     joined: bool,
+    direct_end: Option<u32>,
     vertices: Range<u32>,
     material: MaterialBindings,
     surface: Surface,
@@ -1129,6 +1137,16 @@ fn mark_material_batches(parts: &mut [GpuPart]) {
             && a.vertices.len().is_multiple_of(3)
             && b.vertices.len().is_multiple_of(3);
     }
+    // Bake the immutable direct draw into the first part of each run.
+    // No forward scan is needed when many actors share a material.
+    let mut end = None;
+    for part in parts.iter_mut().rev() {
+        if part.joined {
+            end.get_or_insert(part.vertices.end);
+        } else {
+            part.direct_end = end.take();
+        }
+    }
 }
 
 // A direct draw can reuse the same certified material runs as indirect
@@ -1138,11 +1156,7 @@ fn direct_material_run(parts: &[GpuPart], index: usize) -> Option<Range<u32>> {
     if part.joined {
         return None;
     }
-    let mut range = part.vertices.clone();
-    for next in parts[index + 1..].iter().take_while(|p| p.joined) {
-        range.end = next.vertices.end;
-    }
-    Some(range)
+    Some(part.vertices.start..part.direct_end.unwrap_or(part.vertices.end))
 }
 
 struct GpuReplayMaterial {
@@ -1631,6 +1645,7 @@ struct TransparentBundleKey {
 
 #[derive(PartialEq)]
 struct OpaqueBundleDraw {
+    ordinal: usize,
     compacted: bool,
     deformation: Option<(Deformation, wgpu::BindGroup)>,
     packet: Option<(wgpu::Buffer, wgpu::Buffer)>,
@@ -1699,6 +1714,7 @@ impl MeshBundlePass<'_> {
         &self,
         pass: &mut RecordedRenderPass<'_>,
         cache: &mut VecDeque<MeshBundle<K>>,
+        limit: usize,
         key: Option<K>,
         stats: &mut SceneDrawStats,
         paint: impl FnOnce(&mut RecordedRenderPass<'_>, &mut SceneDrawStats, Option<&K>),
@@ -1754,7 +1770,7 @@ impl MeshBundlePass<'_> {
                 instances: stats.color_instances - before.color_instances,
                 vertices: stats.color_vertices - before.color_vertices,
             });
-        cache.truncate(RETAINED_MESH_VIEWS - 1);
+        cache.truncate(limit - 1);
         cache.push_front(MeshBundle {
             key,
             frame: self.frame,
@@ -1805,6 +1821,7 @@ fn builtin_mesh(device: &wgpu::Device, mesh: &Mesh3D, material: MaterialBindings
         parts: vec![GpuPart {
             material_slot: 0,
             joined: false,
+            direct_end: None,
             vertices: 0..mesh.vertices().len() as u32,
             material,
             visible: true,
@@ -2281,6 +2298,7 @@ impl MeshCache {
                             GpuPart {
                                 material_slot: *slot,
                                 joined: false,
+                                direct_end: None,
                                 vertices: points.or(lines).unwrap_or(
                                     part.vertices.start as u32..part.vertices.end as u32,
                                 ),
@@ -4533,6 +4551,7 @@ impl MeshColorDraws<'_> {
                     None
                 };
             draws.push(OpaqueBundleDraw {
+                ordinal,
                 compacted: draw.compacted,
                 deformation: deformation.map(|d| (d.mode, d.group.clone())),
                 packet: self
@@ -4576,7 +4595,31 @@ impl MeshColorDraws<'_> {
         let mut active = MeshDrawState::default();
         let mut active_environment = reflections.fallback.clone();
         let mut active_lightmap = None;
-        for (ordinal, draw) in self.set.color_draws(self.plan, self.visibility).enumerate() {
+        // A validated opaque key already contains the ordered, filtered
+        // commands. Do not walk the entire draw list again or linearly scan
+        // the key once per source. Keep the original indirect ordinal.
+        let retained = bundle_draws.into_iter().flatten().map(|cmd| {
+            (
+                cmd.ordinal,
+                instances::ColorDraw {
+                    source: cmd.source,
+                    compacted: cmd.compacted,
+                    instances: cmd.instances.clone(),
+                },
+                Some(cmd),
+            )
+        });
+        let direct = self
+            .set
+            .color_draws(self.plan, self.visibility)
+            .take(if bundle_draws.is_none() {
+                usize::MAX
+            } else {
+                0
+            })
+            .enumerate()
+            .map(|(i, d)| (i, d, None));
+        for (ordinal, draw, bundle_draw) in retained.chain(direct) {
             let object = &self.objects[draw.source as usize];
             let kind = self
                 .plan
@@ -4603,8 +4646,6 @@ impl MeshColorDraws<'_> {
             }
             let mesh = meshes.get_for_raster(device, queue, kind, output.raster);
             mesh.bind(pass);
-            let bundle_draw = bundle_draws
-                .and_then(|draws| draws.iter().find(|entry| entry.source == draw.source));
             let filtered = bundle_draw.and_then(|draw| draw.indices.as_deref());
             let output = ColorOutput {
                 compact_projection: bundle_draw

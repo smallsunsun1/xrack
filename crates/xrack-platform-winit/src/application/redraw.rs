@@ -378,9 +378,25 @@ impl<C: Component> Application<C> {
         let _ = display_tick;
         // The window worker consumes an immutable batch. Tick once per
         // redraw, after handoff, so layout for the next frame can overlap it.
-        // A paced game already owns the animation clock and its GPU gate.
+        // A double buffered Metal game keeps its own drawable prefetcher
+        // and GPU ticket. Only the immutable encoder batch crosses threads.
+        #[cfg(target_os = "macos")]
+        let game_pipeline = self.frame_presentation != PresentationProfile::Disabled
+            && self.state.as_ref().is_some_and(|s| {
+                s.renderer.adapter.get_info().backend == wgpu::Backend::Metal
+                    && s.game_pacer
+                        .as_ref()
+                        .is_some_and(|p| p.gate.permits_handoff())
+            });
+        #[cfg(not(any(
+            target_os = "macos",
+            target_os = "android",
+            target_os = "ios",
+            target_family = "wasm"
+        )))]
+        let game_pipeline = false;
         #[cfg(not(any(target_os = "android", target_os = "ios", target_family = "wasm")))]
-        let pipeline = self.game_window.is_none()
+        let pipeline = (self.game_window.is_none() || game_pipeline)
             && self
                 .state
                 .as_ref()
@@ -388,7 +404,7 @@ impl<C: Component> Application<C> {
         #[cfg(any(target_os = "android", target_os = "ios", target_family = "wasm"))]
         let pipeline = false;
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
-        let early_callbacks = if pipeline {
+        let early_callbacks = if pipeline && self.game_window.is_none() {
             Some(false)
         } else if self.game_window.is_some()
             && self.state.as_ref().is_some_and(|s| {
@@ -475,6 +491,7 @@ impl<C: Component> Application<C> {
         // windows until Metal has the next drawable. No GPU fence is elided.
         #[cfg(target_os = "macos")]
         if pipeline
+            && self.game_window.is_none()
             && ready.is_none()
             && metal_presentation::Pending::enabled(state.ui_overlap.active())
             && state.renderer.adapter.get_info().backend == wgpu::Backend::Metal
@@ -820,6 +837,17 @@ impl<C: Component> Application<C> {
             let timeline = self.frame_profiler.as_ref().map(|p| p.presentation());
             let input_at = self.profile_input_at;
             let timer = self.timer_presentation.stamp(&self.base_scene);
+            let pending = state
+                .game_pacer
+                .as_ref()
+                .zip(self.events.as_ref())
+                .map(|(p, e)| {
+                    (
+                        p.gate.submit(),
+                        e.clone(),
+                        self.game_window.map_or(0, |o| o.frame_rate_limit),
+                    )
+                });
             if pipeline {
                 let acquired = frame.transfer();
                 let device = state.renderer.device.clone();
@@ -835,7 +863,7 @@ impl<C: Component> Application<C> {
                                 timeline,
                                 input_at,
                                 timer,
-                                None,
+                                pending,
                             );
                             // Keep the native drawable alive until wgpu has
                             // submitted the render and presentation commands.
@@ -854,17 +882,7 @@ impl<C: Component> Application<C> {
                     timeline,
                     input_at,
                     timer,
-                    state
-                        .game_pacer
-                        .as_ref()
-                        .zip(self.events.as_ref())
-                        .map(|(p, e)| {
-                            (
-                                p.gate.submit(),
-                                e.clone(),
-                                self.game_window.map_or(0, |o| o.frame_rate_limit),
-                            )
-                        }),
+                    pending,
                 )?;
                 state.renderer.queue.submit(tail.into_iter().flatten());
             }
@@ -984,6 +1002,10 @@ impl<C: Component> Application<C> {
             let start = Instant::now();
             let (ran, changed) = self.run_frame_animations();
             if let Some(state) = &mut self.state {
+                #[cfg(target_os = "macos")]
+                if let Some(pacer) = &mut state.game_pacer {
+                    pacer.gate.prepared_for_handoff(ran);
+                }
                 if ran {
                     state.pipeline.prepared(start, Instant::now());
                 }

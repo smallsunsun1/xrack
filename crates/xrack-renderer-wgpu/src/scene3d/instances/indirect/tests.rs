@@ -1086,3 +1086,127 @@ fn separated_rigid_actors_batch_in_orthographic_color_only() -> Result<()> {
     }
     Ok(())
 }
+
+fn skinned_triangle() -> Result<Mesh3D> {
+    use xrack_runtime::scene3d::{
+        MeshAlphaMode, MeshInfluence, MeshMaterial, MeshPart, MeshVertex,
+    };
+    let vertices =
+        [[-0.32, -0.32, 0.], [0.32, -0.32, 0.], [0., 0.32, 0.]].map(|position| MeshVertex {
+            position,
+            normal: [0., 0., 1.],
+            uv: [0.; 2],
+            uv1: [0.; 2],
+            color: [1.; 4],
+        });
+    let mesh = Mesh3D::imported(
+        vertices.into(),
+        vec![],
+        vec![MeshPart {
+            lighting: Default::default(),
+            topology: MeshTopology::Triangles,
+            vertices: 0..3,
+            material: 0,
+            volume_inverse: None,
+        }],
+        vec![MeshMaterial {
+            point_size: 1.,
+            line_width: 1.,
+            opacity: 1.,
+            opacity_texture: None,
+            invert_opacity_map_value: false,
+            shader: None,
+            base_item: None,
+            channels: Default::default(),
+            vertex_colors: true,
+            vertex_masks: Default::default(),
+            cull_mode: Default::default(),
+            depth_draw_mode: Default::default(),
+            blend_mode: Default::default(),
+            base_color: [1.; 4],
+            base_texture: None,
+            alpha_mode: MeshAlphaMode::Opaque,
+            pbr: None,
+        }],
+    )?;
+    let mut influence = MeshInfluence {
+        joints: Default::default(),
+        weights: Default::default(),
+    };
+    influence.weights[0] = 1.;
+    Ok(mesh
+        .with_skin_weights(vec![influence; 3])
+        .ok_or("missing weights")?)
+}
+
+#[test]
+fn shared_skin_batches_recheck_live_poses_and_preserve_pixels() -> Result<()> {
+    use xrack_runtime::{
+        VecModel,
+        scene3d::{SceneGeometryInput, SceneNodeDefinition, SceneSkinJoint, model_nodes},
+    };
+    let mesh = skinned_triangle()?;
+    let mut window = scene(2, false);
+    camera(&mut window, 0., false);
+    window.children[0].set_property("camera-orthographic-height", Value::Float(12.));
+    window.children[0].set_property("camera-pitch", Value::Float(0.));
+    let mut actual = setup()?;
+    let mut baseline = setup()?;
+    baseline.use_reference_batches()?;
+    let mut prior = None;
+    // Positions, meshes and instance rows are stable. Only the joint
+    // poses change between frames, including a split and a later rejoin.
+    for split in [false, true, false] {
+        let rows = VecModel::from((0..320).collect::<Vec<usize>>());
+        let model = model_nodes(&rows, |row| {
+            let i = row / 2;
+            let joint = format!("joint-{i}");
+            let mut spec = SceneNodeDefinition {
+                id: format!("unit-{i}"),
+                visible: true,
+                opacity: 1.,
+                layers: u64::MAX,
+                position: [(i % 16) as f64 - 7.5, (i / 16) as f64 - 4.5, 0.],
+                scale: [1.; 3],
+                color: Color(0x55cc88ff),
+                instance_count_override: -1,
+                lod_bias: 1.,
+                camera_lod_bias: 1.,
+                instancing_lod_range: [0., -1.],
+                instancing_lod_factor: -1.,
+                ..Default::default()
+            };
+            if row % 2 == 0 {
+                spec.geometry = Some(SceneGeometryInput::Authored(Some(mesh.clone())));
+                spec.skin_joints = Some(Arc::from([SceneSkinJoint::new(&joint, None)?]));
+                spec.instance_data = Some([i as f64, 0., 0., 1.]);
+            } else {
+                spec.id = joint;
+                if split && i % 2 == 1 {
+                    spec.position[0] += 0.25;
+                }
+            }
+            spec.prepare(|_| None, true)
+        });
+        assert_eq!(model.objects().len(), 160);
+        assert!(model.objects().iter().all(|o| o.skin_palette().is_some()));
+        window.children[0].set_property("model", Value::SceneObjects(model));
+        let input = Interaction::default();
+        let a = actual.scene_draw_stats().color_draws;
+        let b = baseline.scene_draw_stats().color_draws;
+        let left = actual.snapshot(&window, 640, 360, 1., &input)?.rgba;
+        let right = baseline.snapshot(&window, 640, 360, 1., &input)?.rgba;
+        let merged = actual.scene_draw_stats().color_draws - a;
+        let original = baseline.scene_draw_stats().color_draws - b;
+        eprintln!("skin split={split}: {original} draws, {merged} after batching");
+        assert!(left == right, "split={split}");
+        if let Some(prior) = prior {
+            assert!(left != prior, "pose change must be visible");
+        }
+        prior = Some(left);
+        if crate::scene3d::instances::batch_materials() {
+            assert!(merged > 0 && merged < original);
+        }
+    }
+    Ok(())
+}

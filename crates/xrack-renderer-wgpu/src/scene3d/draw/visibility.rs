@@ -429,6 +429,9 @@ impl Culling<'_> {
                     objects,
                     frame.geometry,
                     &selected,
+                    node.children
+                        .iter()
+                        .find_map(|group| group.translation_sample.as_deref()),
                 )
             });
         xrack_runtime::update_profile::upload(

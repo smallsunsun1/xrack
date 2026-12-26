@@ -322,3 +322,18 @@ fn compose_parents(@builtin(global_invocation_id) id:vec3u) {
         compacted[out+3u]=words.w;
     }
 }
+
+// [phase, destination, payload, ...]. Every invocation owns a distinct word.
+@compute @workgroup_size(32)
+fn interpolate_rows(@builtin(global_invocation_id) lane: vec3u) {
+    let i = 1u + lane.x * 2u;
+    if i + 1u >= arrayLength(&original) { return; }
+    let dst = original[i];
+    var value = original[i + 1u];
+    if (dst & 0x80000000u) != 0u {
+        let base = (value / 3u) * 2u;
+        let k = value % 3u;
+        value = bitcast<u32>(local_poses[base][k] + bitcast<f32>(original[0]) * local_poses[base + 1u][k]);
+    }
+    compacted[dst & 0x7fffffffu] = value;
+}

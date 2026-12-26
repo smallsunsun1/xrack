@@ -258,6 +258,22 @@ struct AtlasVertex {
     @location(0) @interpolate(flat) source: vec4<f32>,
     @location(1) @interpolate(flat) clip: vec4<f32>,
 }
+// Opaque square markers, with the CPU palette path's miter coverage
+// and the same UNORM8 rounding at subpixel edges.
+@vertex
+fn vs_solid_instances(@builtin(vertex_index) i:u32, @location(0) pixels:vec4f,
+                      @location(1) edges:vec4f, @location(2) tint:vec4f) -> AtlasVertex {
+    let p=select(pixels.xy,pixels.zw,vec2<bool>((i&2u)!=0u,(i&1u)!=0u));
+    return AtlasVertex(vec4f(2.*p.x/viewSize.x-1.,1.-2.*p.y/viewSize.y,0.,1.),edges,tint);
+}
+@fragment
+fn fs_solid_instances(in:AtlasVertex) -> @location(0) vec4f {
+    let dist=min(in.pos.xy-in.source.xy,in.source.zw-in.pos.xy);
+    let coverage=clamp(0.5+min(dist.x,dist.y)*in.clip.w,0.,1.);
+    let a=floor(coverage*255.+0.5)/255.;
+    return vec4f(in.clip.rgb*a,a);
+}
+
 @vertex
 fn vs_atlas_instances(@builtin(vertex_index) i: u32, @location(0) rect: vec4<f32>,
                      @location(1) source: vec4<f32>, @location(2) clip: vec4<f32>) -> AtlasVertex {

@@ -729,7 +729,12 @@ impl WindowState {
         #[cfg(not(any(target_os = "android", target_os = "ios", target_family = "wasm")))]
         let renderer = {
             let mut renderer = renderer;
-            if game_window.is_none()
+            #[cfg(target_os = "macos")]
+            let game_worker = game_window.is_some_and(GameWindowOptions::overlaps_submission)
+                && renderer.adapter.get_info().backend == wgpu::Backend::Metal;
+            #[cfg(not(target_os = "macos"))]
+            let game_worker = false;
+            if (game_window.is_none() || game_worker)
                 && std::env::var_os("XRACK_RENDER_THREAD").is_none()
                 && matches!(
                     renderer.adapter.get_info().backend,

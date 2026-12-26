@@ -31,6 +31,13 @@ impl Default for GameWindowOptions {
     }
 }
 impl GameWindowOptions {
+    #[cfg(any(target_os = "macos", test))]
+    pub(crate) fn overlaps_submission(self) -> bool {
+        self.max_frames_in_flight == 2
+            && self.frame_rate_limit == 0
+            && self.prepare_ahead
+            && !self.late_input
+    }
     pub(crate) fn validate(self) -> Result<Self, String> {
         if !(1..=2).contains(&self.max_frames_in_flight) || self.frame_rate_limit > 1000 {
             return Err("game windows require 1–2 in-flight frames and a rate of 0–1000 Hz".into());
@@ -58,9 +65,7 @@ impl Pacer {
         #[cfg(target_os = "macos")]
         let pipelined = options.max_frames_in_flight == 2 && options.frame_rate_limit == 0;
         #[cfg(target_os = "macos")]
-        let prepare_ahead = pipelined
-            && options.prepare_ahead
-            && !options.late_input
+        let prepare_ahead = options.overlaps_submission()
             && std::env::var_os("XRACK_GAME_PREPARE_AHEAD").is_none_or(|v| v != "0");
         #[cfg(target_os = "macos")]
         let mode = std::env::var("XRACK_GAME_PIPELINE").ok();
@@ -345,6 +350,18 @@ impl Gate {
             }
         }
         Ok((self.prepared.take(), false))
+    }
+
+    /// The worker already owns the submitted frame. Hold the following
+    /// callback result through both capacity waits and drawable wakeups.
+    pub(crate) fn prepared_for_handoff(&mut self, ran: bool) {
+        debug_assert!(self.prepare_ahead && self.prepared.is_none());
+        self.prepared = Some(ran);
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn permits_handoff(&self) -> bool {
+        self.prepare_ahead
     }
 
     pub(crate) fn after_prepare(&mut self, now: Instant, ran: bool) -> Option<Instant> {
@@ -967,6 +984,52 @@ mod tests {
             sample.record(t(96 + 8 * i), t(104 + 8 * i));
         }
         assert!(gate.interval(t(192)).is_none());
+    }
+
+    #[test]
+    fn game_handoff_consumes_one_sample_after_worker_backpressure() {
+        let opts = GameWindowOptions::default();
+        assert!(opts.overlaps_submission());
+        assert!(
+            !GameWindowOptions {
+                late_input: true,
+                ..opts
+            }
+            .overlaps_submission()
+        );
+        assert!(
+            !GameWindowOptions {
+                prepare_ahead: false,
+                ..opts
+            }
+            .overlaps_submission()
+        );
+        assert!(
+            !GameWindowOptions {
+                frame_rate_limit: 60,
+                ..opts
+            }
+            .overlaps_submission()
+        );
+        assert!(
+            !GameWindowOptions {
+                max_frames_in_flight: 1,
+                ..opts
+            }
+            .overlaps_submission()
+        );
+        let mut gate = Gate::new(2);
+        gate.prepare_ahead = true;
+        let now = Instant::now();
+        let a = gate.submit();
+        let _b = gate.submit();
+        gate.prepared_for_handoff(true);
+        assert!(gate.begin(now, true).is_err());
+        assert!(a.complete());
+        assert_eq!(gate.begin(now, true), Ok((Some(true), false)));
+        assert_eq!(gate.begin(now, true), Ok((None, false)));
+        gate.prepared_for_handoff(false);
+        assert_eq!(gate.begin(now, false), Ok((None, false)));
     }
 
     #[test]

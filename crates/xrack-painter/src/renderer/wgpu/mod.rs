@@ -2496,6 +2496,47 @@ impl crate::Canvas<WGPURenderer> {
         }
     }
 
+    /// Ordered HUD markers. One instance replaces up to nine coverage
+    /// quads and their palette entries. Validate the complete run first.
+    #[doc(hidden)]
+    pub fn draw_solid_instances(
+        &mut self,
+        bounds: [f32; 4],
+        scale: f32,
+        items: impl ExactSizeIterator<Item = ([f32; 4], [f32; 3])>,
+    ) -> bool {
+        use super::{Command, CommandType};
+        if items.len() == 0
+            || self.unclipped_marker(bounds).is_none()
+            || self.has_batch_root()
+            || self.has_device_outline_clip()
+            || atlas_topology() != wgpu::PrimitiveTopology::TriangleStrip
+            || self.state().transform != crate::Transform2D([scale, 0., 0., scale, 0., 0.])
+        {
+            return false;
+        }
+        self.verts
+            .resize(self.verts.len().next_multiple_of(3), Vertex::default());
+        let first = self.verts.len();
+        let mut command = Command::new(CommandType::Triangles {
+            params: Params {
+                atlas_instances: true,
+                ..Default::default()
+            },
+        });
+        self.verts.reserve(items.len() * 3);
+        for ([l, t, r, b], [red, green, blue]) in items {
+            self.verts.extend([
+                Vertex::new(l.floor(), t.floor(), r.ceil(), b.ceil()),
+                Vertex::new(l, t, r, b),
+                Vertex::new(red, green, blue, scale),
+            ]);
+        }
+        command.triangles_verts = Some((first, self.verts.len() - first));
+        self.append_cmd(command);
+        true
+    }
+
     /// Append a pixel-aligned, premultiplied opacity tile to an ordered
     /// sprite run. Returns whether a new draw was needed, or None for the
     /// ordinary path painter when the current state cannot be represented.
@@ -3428,6 +3469,7 @@ enum DrawProgram {
     FrozenFills,
     Paint,
     AtlasInstances,
+    SolidInstances,
     GlyphInstances,
     ColorInstances,
     ColorQuads,
@@ -3577,7 +3619,10 @@ impl PipelineState {
         let geometry_attributes = wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2];
         let quad_attributes =
             wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4];
-        let atlas_instances = *program == DrawProgram::AtlasInstances;
+        let atlas_instances = matches!(
+            program,
+            DrawProgram::AtlasInstances | DrawProgram::SolidInstances
+        );
         let glyph_instances = matches!(
             program,
             DrawProgram::GlyphInstances | DrawProgram::ColorInstances
@@ -3603,6 +3648,8 @@ impl PipelineState {
             "vs_subtree"
         } else if glyph_instances {
             "vs_glyph_strip"
+        } else if *program == DrawProgram::SolidInstances {
+            "vs_solid_instances"
         } else if atlas_instances {
             if *primitive_topology == wgpu::PrimitiveTopology::TriangleStrip {
                 "vs_atlas_strip"
@@ -3620,6 +3667,7 @@ impl PipelineState {
             (false, true) if indexed => "fs_indexed_mask",
             (true, true) if indexed => "fs_indexed_clip_mask",
             (false, false) if frozen => "fs_frozen",
+            (false, false) if *program == DrawProgram::SolidInstances => "fs_solid_instances",
             (false, false) if atlas_instances => "fs_atlas_instances",
             (false, false) if *program == DrawProgram::GlyphInstances => "fs_glyph_strip",
             (false, false)
@@ -4910,6 +4958,7 @@ impl CommandToPipelineAndBindGroupMapper {
             render_pass_builder.current_stencil_reference = Some(stencil_reference);
         }
 
+        let solid_instances = params.atlas_instances && matches!(&image, MainTexture::Image(None));
         let bind_group_state = BindGroupState {
             image,
             glyph_texture,
@@ -5004,7 +5053,13 @@ impl CommandToPipelineAndBindGroupMapper {
         } else if params.glyph_instances {
             DrawProgram::GlyphInstances
         } else if params.atlas_instances {
-            DrawProgram::AtlasInstances
+            // Both share a three-vector instance stream. Only the textured
+            // command has an image binding.
+            if solid_instances {
+                DrawProgram::SolidInstances
+            } else {
+                DrawProgram::AtlasInstances
+            }
         } else if params.glyph_texture_type == 2
             && matches!(params.shader_type, ShaderType::FillColor)
             // Filtering and premultiplication order matter for overlapping

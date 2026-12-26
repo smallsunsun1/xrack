@@ -56,6 +56,11 @@ impl<T: PartialEq, K: Copy + Eq + std::hash::Hash> SceneRows<T, K> {
         self.rows.read_only()
     }
 
+    /// Optional renderer hint. Publish immediately after updating the model.
+    pub fn set_translation_sample(&self, sample: Option<xrack_runtime::TranslationSample>) {
+        self.rows.set_translation_sample(sample);
+    }
+
     /// Publish an interpolated frame with unchanged membership. Validate all
     /// row keys and indices before invoking the sampler. A new fixed step or
     /// reordered entity list must first use `update` with a complete snapshot.

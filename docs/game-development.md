@@ -171,6 +171,49 @@ The GPU keeps the rest poses and motion parameters resident. A slot adds 64 byte
 
 With `--resident --benchmark`, both paths use the parallel CPU scheduler. The reference also updates every particle transform on the CPU. The GPU path only changes the clock after setup. Compare the four rendered regions, excluding the different reservation labels. Check that motion dispatches occurred and that warm actor uploads stayed at zero. The example tolerates at most 0.1% differing viewport pixels per pair because CPU and GPU trigonometry round differently. The default serial/parallel test still requires identical full frames.
 
+### Sample fixed-step translations on an instance stream
+
+A native host that already owns two simulation snapshots can call
+[`SceneRows::set_translation_sample`](../crates/xrack-game/src/presentation.rs)
+after `update` or `update_changed` and before the next scene evaluation.
+Pass one pair of XYZ translations per model row in current row order. Share
+the endpoint array between display samples of the same fixed step. Use
+`None` to clear the hint. A different row count, model revision or invalid
+fraction prevents reuse. Keep authoritative row values up to date for input,
+layout, replay, the interpreter and backends without storage buffers.
+
+```rust
+let sample = xrack_runtime::TranslationSample {
+    endpoints: endpoints.clone(), // Arc<[[[f64; 3]; 2]]>
+    fraction: alpha,              // 0.0 through 1.0
+};
+projection.set_translation_sample(Some(sample));
+```
+
+The renderer accepts translations whose shader arithmetic can reproduce
+the current CPU words with and without fused multiply-add. Other edits
+travel as literal data. A position lookup is only a compression hint. It
+never defines identity or handles selection. Changes to the mesh, yaw,
+animation palette or a transformed attachment still use their normal paths.
+The first eligible repeat supplies the motion segment for a view. A stream
+without a compatible previous buffer uses ordinary instance upload.
+
+### Game window submission
+
+On macOS with Metal, a double-buffered, uncapped game with `prepare_ahead`
+enabled can hand immutable painter packets to the window worker. The UI
+thread runs the next callbacks while the worker encodes and submits. The
+game gate owns the submission ticket through completion and consumes a
+prepared sample once, even after several wakeups. Scene traversal, input and
+mutable UI state remain on the UI thread. Single-buffer, late-input and
+rate-limited windows retain their original scheduling policy.
+
+Compare a native trace with `XRACK_RENDER_THREAD=0` to isolate handoff.
+Use the pipeline CSV to check `overlap_us` and the Metal presentation stream
+to measure actual frame intervals. A lower UI recording time can reflect
+work moving to the worker. The [Ironwood example](../examples/ironwood/README.md#retained-hud-and-local-visibility-updates)
+also exposes command and transfer counters.
+
 ### Parallel work inside a single world
 
 ```sh

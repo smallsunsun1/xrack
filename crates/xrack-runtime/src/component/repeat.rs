@@ -284,8 +284,16 @@ impl<Model: ListModel, State: Default> Repeater<Model, State> {
         positioned: bool,
         build: impl FnOnce() -> Result<Vec<Node>, E>,
     ) -> Result<Node, E> {
-        self.group
-            .try_get(|| Ok(repeat_scene(build()?, positioned).into_shared()))
+        self.group.try_get(|| {
+            let mut group = repeat_scene(build()?, positioned);
+            if !positioned && group.is_repeat_group() {
+                group.translation_sample = self
+                    .model
+                    .cached_value()
+                    .and_then(|m| m.translation_sample());
+            }
+            Ok(group.into_shared())
+        })
     }
 
     #[doc(hidden)]
@@ -508,6 +516,44 @@ mod tests {
         rows.retain_range(&(0..usize::MAX));
         assert!(rows.window.range().is_empty());
         assert_eq!(rows.get(5), Some(&5));
+    }
+
+    #[test]
+    fn translation_hint_belongs_to_one_exact_snapshot_and_never_changes_row_values() {
+        let rows = VecModel::from(vec![1_i64, 2]);
+        let sample = crate::TranslationSample {
+            fraction: 0.25,
+            endpoints: vec![[[0.; 3], [1.; 3]]; 2].into(),
+        };
+        rows.set_translation_sample(Some(sample.clone()));
+        let repeat = Repeater::<_, ()>::default();
+        let render = || {
+            repeat.render_inline(
+                || rows.read_only(),
+                false,
+                |_, ctx, _| {
+                    let mut n = Node::new("Rectangle", None);
+                    n.properties.insert("x", crate::Value::Int(ctx.item()));
+                    n
+                },
+            )
+        };
+        let first = render();
+        assert_eq!(first.translation_sample.as_deref(), Some(&sample));
+        assert_eq!(first.children[0].int("x"), Some(1));
+        rows.set_row(0, 9);
+        let changed = render();
+        assert!(changed.translation_sample.is_none());
+        assert_eq!(first.translation_sample.as_deref(), Some(&sample));
+        assert_eq!(changed.children[0].int("x"), Some(9));
+        rows.set_translation_sample(Some(sample.clone()));
+        rows.move_row(0, 1);
+        assert!(render().translation_sample.is_none());
+        rows.set_translation_sample(Some(crate::TranslationSample {
+            fraction: 1.1,
+            ..sample
+        }));
+        assert!(rows.sampled_translation().is_none());
     }
 
     #[test]

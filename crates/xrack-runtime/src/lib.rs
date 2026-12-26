@@ -2250,6 +2250,15 @@ pub enum SceneFeature {
     ComponentObserver = 1048576,
 }
 
+/// Optional local translation segment for each row of a visual model.
+/// This is an encoding hint. CPU layout, picking and gameplay always read
+/// the sampled rows. Renderers must verify the actual instance before use.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TranslationSample {
+    pub endpoints: std::sync::Arc<[[[f64; 3]; 2]]>,
+    pub fraction: f64,
+}
+
 /// Scene data shared by clones of a node. Mutating a node detaches its data.
 #[doc(hidden)]
 #[derive(Clone, Debug, PartialEq)]
@@ -2258,6 +2267,8 @@ pub struct NodeData {
     #[doc(hidden)]
     pub application_window: bool,
     repeat_group: bool,
+    #[doc(hidden)]
+    pub translation_sample: Option<Rc<TranslationSample>>,
     pub id: Option<&'static str>,
     owned_id: Option<Arc<str>>,
     pub properties: NodeProperties,
@@ -2538,6 +2549,7 @@ impl NodeData {
             id: _,
             kind: _,
             repeat_group: _,
+            translation_sample: _,
             loaded_path: _,
             media_frame: _,
             owned_id: _,
@@ -2715,6 +2727,7 @@ impl Node {
             kind: kind.into(),
             application_window: false,
             repeat_group: false,
+            translation_sample: None,
             id,
             owned_id: None,
             properties: NodeProperties::default(),

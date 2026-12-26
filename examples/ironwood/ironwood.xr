@@ -56,63 +56,67 @@ component Arcana inherits Image {
 }
 
 component SpellFront inherits Rectangle {
-    in property <Effect> fx;
+    in property <int> effect-kind;
+    in property <float> phase;
     in property <float> zoom;
     in property <image> warning;
     in property <length> wide;
     in property <length> tall;
     width <- root.wide; height <- root.tall;
-    border-radius:300px; border-width <- root.fx.kind==5 ? 2px : 0px;
+    border-radius:300px; border-width <- root.effect-kind==5 ? 2px : 0px;
     border-color:#ff5625;
-    background <- root.fx.kind==5 ? #ed411e45 : #00000000;
-    opacity <- (root.fx.kind==5 ? 1 : 0.53)*(1-root.fx.phase*root.fx.phase);
-    Image { visible <- root.fx.kind==5; width:100%;height:100%;source <- root.warning;
+    background <- root.effect-kind==5 ? #ed411e45 : #00000000;
+    opacity <- (root.effect-kind==5 ? 1 : 0.53)*(1-root.phase*root.phase);
+    Image { visible <- root.effect-kind==5; width:100%;height:100%;source <- root.warning;
         image-fit:fill; colorize:#ff6c42; }
-    Arcana { visible <- root.fx.kind!=5; width:100%;height:100%;
-        opacity <- root.fx.kind==7 ? 0.24 : root.fx.kind==2 ? 0.55 : 0.76;
-        tile <- root.fx.kind>=6 ? root.fx.kind - 3 : root.fx.kind>=2 ? root.fx.kind - 2 : 0;
-        hue <- root.fx.kind==2 || root.fx.kind==9 ? #ffc457 : root.fx.kind==3 ? #60ffeb :
-            root.fx.kind==10 ? #c09aff : root.fx.kind==8 || root.fx.kind==6 || root.fx.kind==11 ? #aaf87a : #9ce6ff; }
-    Arcana { visible <- root.fx.kind!=5; tile:11; width:72%;height:72%;x <- root.wide*0.14;y <- root.tall*0.14;
-        opacity <- 1-root.fx.phase; hue <- root.fx.kind==2 || root.fx.kind==9 ? #ffaf3c : #d2fffb; }
+    Arcana { visible <- root.effect-kind!=5; width:100%;height:100%;
+        opacity <- root.effect-kind==7 ? 0.24 : root.effect-kind==2 ? 0.55 : 0.76;
+        tile <- root.effect-kind>=6 ? root.effect-kind - 3 : root.effect-kind>=2 ? root.effect-kind - 2 : 0;
+        hue <- root.effect-kind==2 || root.effect-kind==9 ? #ffc457 : root.effect-kind==3 ? #60ffeb :
+            root.effect-kind==10 ? #c09aff : root.effect-kind==8 || root.effect-kind==6 || root.effect-kind==11 ? #aaf87a : #9ce6ff; }
+    Arcana { visible <- root.effect-kind!=5; tile:11; width:72%;height:72%;x <- root.wide*0.14;y <- root.tall*0.14;
+        opacity <- 1-root.phase; hue <- root.effect-kind==2 || root.effect-kind==9 ? #ffaf3c : #d2fffb; }
     // Directional meteor and layered contact flare for Starfall.
-    Rectangle { visible <- root.fx.kind==2; x <- root.wide/2;y <- root.tall/2;width:1px;height:1px;
+    Rectangle { visible <- root.effect-kind==2; x <- root.wide/2;y <- root.tall/2;width:1px;height:1px;
         transform <- Transform2D.rotation(29);
         Rectangle { x:-16px; y <- -154px*root.zoom; width:32px; height <- 154px*root.zoom;
-            background: @linear-gradient(180deg,#ff833000,#ff7f2340,#ffc860a0); opacity <- (1-root.fx.phase)*(1-root.fx.phase); }
+            background: @linear-gradient(180deg,#ff833000,#ff7f2340,#ffc860a0); opacity <- (1-root.phase)*(1-root.phase); }
         Path {x:-9px;y <- -176px*root.zoom;width:18px;height <- 176px*root.zoom;viewbox-width:18;viewbox-height:176;
-            commands:"M9 0L13 118L17 68L14 169L9 176L3 167L0 83L6 129Z";fill:#fff6c4;opacity <- 1-root.fx.phase; }
-        Arcana { x:-57px;y:-57px; width:114px; height:114px; tile:9; opacity <- 1-root.fx.phase; }
+            commands:"M9 0L13 118L17 68L14 169L9 176L3 167L0 83L6 129Z";fill:#fff6c4;opacity <- 1-root.phase; }
+        Arcana { x:-57px;y:-57px; width:114px; height:114px; tile:9; opacity <- 1-root.phase; }
     }
 }
 
 component AttackTrace inherits Rectangle {
-    in property <Trail> hit;
-    in property <float> angle;
+    // Position and heading belong to the repeater. A projectile can move
+    // without rebuilding the path, gradient and sprites of its local artwork.
+    in property <int> trace-kind;
+    in property <bool> enemy;
+    in property <bool> landed;
+    in property <float> phase;
     in property <float> magnification;
-    private property <color> tint <- root.hit.enemy ? #ff7034 : root.hit.kind==2 ? #55cdff : #ffce70;
+    private property <color> tint <- root.enemy ? #ff7034 : root.trace-kind==2 ? #55cdff : #ffce70;
     private property <length> span <- root.magnification * 64px;
     width <- root.span; height <- root.span; background:#00000000;
-    transform <- Transform2D.around(Transform2D.rotation(root.angle),Point2D.new(root.span/2,root.span/2));
-    opacity <- root.hit.landed ? 1-root.hit.phase*root.hit.phase : 1;
+    opacity <- root.landed ? 1-root.phase*root.phase : 1;
     // The nose is the projected damage point. The trail tapers behind it.
-    Rectangle { visible <- !root.hit.landed; x <- -root.span*0.46; y <- root.span*0.46;
+    Rectangle { visible <- !root.landed; x <- -root.span*0.46; y <- root.span*0.46;
         width <- root.span*0.96; height <- root.span*0.08; border-radius:6px;
-        background <- root.hit.enemy ? @linear-gradient(90deg,#ff632000,#ff722091,#fff9ce)
-            : root.hit.kind==1 ? @linear-gradient(90deg,#ffd48100,#ffcf6680,#fff9c9) : @linear-gradient(90deg,#308eff00,#60d5ffa3,#ffffff); }
-    Path {visible <- !root.hit.landed && root.hit.kind==1; x <- root.span*0.03; y <- root.span*0.44;
+        background <- root.enemy ? @linear-gradient(90deg,#ff632000,#ff722091,#fff9ce)
+            : root.trace-kind==1 ? @linear-gradient(90deg,#ffd48100,#ffcf6680,#fff9c9) : @linear-gradient(90deg,#308eff00,#60d5ffa3,#ffffff); }
+    Path {visible <- !root.landed && root.trace-kind==1; x <- root.span*0.03; y <- root.span*0.44;
         width <- root.span*0.52; height <- root.span*0.12; viewbox-width:42;viewbox-height:10;
         commands:"M0 0L10 4H31L28 0L42 5L28 10L31 6H10L0 10L4 5Z"; fill:#fff8db;stroke:#754723;stroke-width:0.6px;}
     Arcana { tile:11; width <- root.span*0.68; height <- root.span*0.68; x <- root.span*0.16; y <- root.span*0.16; hue <- root.tint; }
     Arcana { tile:11; width <- root.span*0.31; height <- root.span*0.31; x <- root.span*0.345; y <- root.span*0.345; }
-    private property <length> scatter <- root.span*(0.48+root.hit.phase*0.95);
-    Arcana { visible <- root.hit.landed; tile:9; hue <- root.tint;
+    private property <length> scatter <- root.span*(0.48+root.phase*0.95);
+    Arcana { visible <- root.landed; tile:9; hue <- root.tint;
         width <- root.scatter; height <- root.scatter;
         x <- (root.span - root.scatter)/2; y <- (root.span - root.scatter)/2; }
-    Arcana {visible <- root.hit.kind==0; tile:10; width <- root.span*1.35; height <- root.span*1.35;
+    Arcana {visible <- root.trace-kind==0; tile:10; width <- root.span*1.35; height <- root.span*1.35;
         x <- -root.span*0.29; y <- -root.span*0.175;
-        transform <- Transform2D.around(Transform2D.rotation(-58+root.hit.phase*108),Point2D.new(root.span*0.675,root.span*0.675));
-        hue <- root.hit.enemy ? #ffb173 : #fffbe5; }
+        transform <- Transform2D.around(Transform2D.rotation(-58+root.phase*108),Point2D.new(root.span*0.675,root.span*0.675));
+        hue <- root.enemy ? #ffb173 : #fffbe5; }
 }
 
 export struct CampView {
@@ -892,11 +896,15 @@ export component Ironwood inherits Window {
                 x <- 640px + (fx.x - root.pan-x - fx.radius) * root.zoom * 45px;
                 y <- 360px + ((fx.z - root.pan-z - fx.radius) * root.ground-px - fx.altitude * root.height-px) * root.zoom * 1px;
                 wide <- fx.radius * root.zoom * 90px; tall <- fx.radius * root.zoom * root.ground-px * 2px;
-                fx <- fx; zoom <- root.zoom; warning <- root.pulse-art;
+                effect-kind <- fx.kind; phase <- fx.phase; zoom <- root.zoom; warning <- root.pulse-art;
             }
             for hit in root.trails : AttackTrace {
-                hit <- hit; magnification <- root.zoom;
-                angle <- Math.to-degrees(Math.atan2(hit.dz*root.ground-px - hit.rise*root.height-px, hit.dx*45));
+                trace-kind <- hit.kind; enemy <- hit.enemy; landed <- hit.landed;
+                phase <- hit.landed || hit.kind == 0 ? hit.phase : 0;
+                magnification <- root.zoom;
+                transform <- Transform2D.around(
+                    Transform2D.rotation(Math.to-degrees(Math.atan2(hit.dz*root.ground-px - hit.rise*root.height-px, hit.dx*45))),
+                    Point2D.new(root.zoom*32px, root.zoom*32px));
                 x <- 640px + (hit.x - root.pan-x)*root.zoom*45px - 32px*root.zoom;
                 y <- 360px + ((hit.z - root.pan-z)*root.ground-px - hit.altitude*root.height-px)*root.zoom*1px - 32px*root.zoom;
             }
