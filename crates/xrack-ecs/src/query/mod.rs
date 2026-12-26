@@ -186,6 +186,14 @@ enum Source<'a> {
     Split(&'a mut [Option<Loan>]),
 }
 impl<'w> Columns<'w> {
+    pub(crate) fn shared(world: &'w World, since: crate::Revision) -> Self {
+        Self {
+            source: Source::Shared(world),
+            since: since.for_world(world.id),
+            revision: world.revision,
+        }
+    }
+
     pub(crate) fn local(world: &'w mut World, writes: bool, cursor: crate::Revision) -> Self {
         let revision = if writes {
             world.advance()
@@ -243,6 +251,11 @@ trait SharedTerm: Fetch {}
 
 // These traits are sealed by the private module. The first column is streamed
 // directly; the remaining columns use their sparse index once per row.
+pub enum Selection {
+    Rows(Vec<usize>),
+    Packed(Vec<Span>),
+}
+
 pub trait Visit {
     fn with_access<R>(visit: impl FnOnce(&[Access]) -> R) -> R;
     fn row_kernel<F>(run: Arc<F>) -> Option<crate::disjoint::Kernel>
@@ -269,7 +282,7 @@ pub trait Visit {
     }
     fn visit_selected(
         columns: Columns<'_>,
-        selection: Option<Vec<usize>>,
+        selection: Option<Selection>,
         visit: impl for<'a> FnMut(Entity, <Self as Query>::Row<'a>),
     ) -> usize
     where
@@ -287,7 +300,7 @@ trait Fetch: Term {
     const CHANGE: Option<Change> = None;
     const PRESENCE: Option<bool> = None;
     fn borrowed<'a>(
-        cell: Option<crate::disjoint::Cell<'a>>,
+        cell: Option<(&'a mut Self::Target, &'a mut u64)>,
         stamp: &'a mut u64,
         revision: u64,
     ) -> Option<Self::Item<'a>>;
@@ -330,13 +343,12 @@ impl<T: Component> Fetch for Write<T> {
     type View<'w> = Option<&'w mut Column<T>>;
     const WRITE: bool = true;
     fn borrowed<'a>(
-        cell: Option<crate::disjoint::Cell<'a>>,
+        cell: Option<(&'a mut Self::Target, &'a mut u64)>,
         stamp: &'a mut u64,
         revision: u64,
     ) -> Option<Self::Item<'a>> {
-        let cell = cell?;
-        let value = cell.value.downcast_mut::<T>()?;
-        Some(Mut::tracked(value, cell.changed, stamp, revision))
+        let (value, changed) = cell?;
+        Some(Mut::tracked(value, changed, stamp, revision))
     }
     fn prepare<'w>(
         column: Option<Borrow<'w>>,
@@ -395,8 +407,8 @@ macro_rules! read_term {
             type View<'w> = Option<&'w Column<T>>;
             const WRITE: bool = false;
             const REQUIRED: bool = $required;
-            fn borrowed<'a>(cell:Option<crate::disjoint::Cell<'a>>,_:&'a mut u64,_:u64)->Option<Self::Item<'a>> {
-                let $value=cell.and_then(|c|c.value.downcast_ref::<T>());
+            fn borrowed<'a>(cell:Option<(&'a mut Self::Target, &'a mut u64)>,_:&'a mut u64,_:u64)->Option<Self::Item<'a>> {
+                let $value=cell.map(|(v,_)| &*v);
                 $result
             }
             $(const CHANGE: Option<Change> = Some($change);)?
@@ -603,30 +615,40 @@ macro_rules! query {
             }
             fn visit_part(part:&mut crate::disjoint::Part<'_>,output:&mut crate::disjoint::Output,
                 mut run:impl for<'a> FnMut(Entity,<Self as Query>::Row<'a>,&mut crate::Commands)){
+                use crate::disjoint::{Block,BLOCK};
                 let rev=output.revision;
-                for (i,&id) in part.ids.iter().enumerate(){
-                    let mut cells=part.fields.iter_mut().zip(output.stamps.iter_mut());
-                    let (lead,last)=cells.next().unwrap_or_else(||unreachable!());
-                    let Some(first)=A::borrowed(lead.as_mut().map(|v|v.at(i)),last,rev) else {continue;};
-                    $(
-                        let (data,stamp)=cells.next().unwrap_or_else(||unreachable!());
-                        let Some($field)=$ty::borrowed(data.as_mut().map(|v|v.at(i)),stamp,rev) else {continue;};
-                    )*
-                    run(id,(first,$($field,)*),&mut output.commands);
-                    output.count+=1;
+                let mut start=0;
+                while start < part.ids.len(){
+                    let len=if part.ids.len()-start>=BLOCK { BLOCK }else{ 1 };
+                    let mut cells=part.fields.iter_mut();
+                    let mut lead=Block::<A::Target>::open(cells.next().unwrap_or_else(||unreachable!()),start,len);
+                    $(let mut $field=Block::<$ty::Target>::open(cells.next().unwrap_or_else(||unreachable!()),start,len);)*
+                    for i in 0..len {
+                        let mut stamps=output.stamps.iter_mut();
+                        let Some(first)=A::borrowed(lead.as_mut().map(|v|v.get(i)),stamps.next().unwrap_or_else(||unreachable!()),rev) else {continue;};
+                        $(
+                            let stamp=stamps.next().unwrap_or_else(||unreachable!());
+                            let Some($field)=$ty::borrowed($field.as_mut().map(|v|v.get(i)),stamp,rev) else {continue;};
+                        )*
+                        run(part.ids[start+i],(first,$($field,)*),&mut output.commands);
+                        output.count+=1;
+                    }
+                    start+=len;
                 }
             }
             fn visit_selected(
                 columns: Columns<'_>,
-                selection:Option<Vec<usize>>,
+                selection:Option<Selection>,
                 mut visit: impl for<'a> FnMut(Entity, <Self as Query>::Row<'a>),
             ) -> usize {
                 let since = columns.since;
                 let revision = columns.revision;
                 let cols = columns.take([TypeId::of::<A::Target>(), $(TypeId::of::<$ty::Target>(),)*]);
-                let packed = if selection.is_none() {
-                    Self::with_access(|terms|plan::borrowed_spans(terms,&cols))
-                } else {None};
+                let (packed,selection) = match selection {
+                    Some(Selection::Rows(rows)) => (None,Some(rows)),
+                    Some(Selection::Packed(spans)) => (Some(spans),None),
+                    None => (Self::with_access(|terms|plan::borrowed_spans(terms,&cols)),None),
+                };
                 let selected = if let Some(mut positions)=selection {
                     // A data term may itself be a revision filter. Intersect
                     // only in that case. Remaining terms are checked by get().
@@ -737,14 +759,7 @@ impl World {
         visit: impl for<'a> FnMut(Entity, Q::Row<'a>),
     ) -> Result<usize, DuplicateComponent> {
         Q::with_access(validate)?;
-        Ok(Q::visit(
-            Columns {
-                source: Source::Shared(self),
-                since: since.for_world(self.id),
-                revision: self.revision,
-            },
-            visit,
-        ))
+        Ok(Q::visit(Columns::shared(self, since), visit))
     }
 
     /// Visit a typed query outside a schedule. Reject duplicate types before

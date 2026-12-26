@@ -316,7 +316,9 @@ pub(crate) fn step(world: &mut World) -> io::Result<Vec<Arrived>> {
         let Some(agent) = world.get::<TraversalAgent>(actor) else {
             continue;
         };
-        if world.get::<Vitals>(actor).is_some_and(|v| !v.alive()) {
+        if !crate::play::LocalStep::active(world, actor)
+            || world.get::<Vitals>(actor).is_some_and(|v| !v.alive())
+        {
             continue;
         }
         let (map, mut cursor) = prepare(world, &ids, actor, agent)?;

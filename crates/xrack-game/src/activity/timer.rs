@@ -57,7 +57,8 @@ pub(super) fn advance_timers(world: &mut World, tick: u64) {
     let mut due = world
         .ordered::<ActorTimer>()
         .filter_map(|(actor, timer)| {
-            if timer.remaining == 0 || timer.paused {
+            if !crate::play::LocalStep::active(world, actor) || timer.remaining == 0 || timer.paused
+            {
                 return None;
             }
             let id = world.get::<PersistentId>(actor).copied();

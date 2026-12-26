@@ -255,3 +255,46 @@ fn sequencer_batch_edit_is_atomic_and_loop_respects_both_markers()
     std::fs::remove_dir_all(root)?;
     Ok(())
 }
+
+#[test]
+fn bind_a_reflected_property_and_scrub_without_committing_preview_values()
+-> Result<(), Box<dyn std::error::Error>> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().join("reflected");
+    projects::create(&root, "arena")?;
+    let (mut app, _owner) = studio::open_project(&root, false)?;
+    app.invoke_send("select".into(), 1., 0., 0., 0.);
+    app.invoke_action("model".into());
+    app.invoke_action("film-open".into());
+    app.invoke_action("film-add".into());
+    app.set_film_field_path("Appearance.missing".into());
+    app.invoke_action("film-bind".into());
+    assert!(app.get_failed());
+    app.set_film_field_path("Appearance.pitch".into());
+    let mut ui = UiDriver::headless(app, Size::new(1200., 740.));
+    ui.click("film-bind");
+    ui.update(|app| {
+        assert_eq!(
+            app.get_film_channel(),
+            "Appearance.pitch",
+            "{}",
+            app.get_notice()
+        );
+        app.invoke_send("film-seek".into(), 30., 0., 0., 0.);
+        app.set_film_scalar("80".into());
+        app.invoke_action("film-record".into());
+        assert!(!app.get_failed(), "{}", app.get_notice());
+        app.invoke_send("film-seek".into(), 15., 0., 0., 0.);
+        assert_eq!(app.get_film_scalar(), "40");
+        assert_eq!(app.get_points()[0].pitch, 40.);
+        app.invoke_action("film-close".into());
+        assert_eq!(app.get_points()[0].pitch, 0.);
+        app.invoke_action("save".into());
+        assert!(!app.get_failed(), "{}", app.get_notice());
+    });
+    let map = xrack_game::map::WorldMap::from_scene(&std::fs::read(root.join("arena.xrscene"))?)?;
+    let track = &map.scene.cinematic.as_ref().unwrap().actors[&1].fields[&0];
+    assert_eq!(track.keys[&30].value, "80");
+    assert!(!track.keys.contains_key(&15));
+    Ok(())
+}

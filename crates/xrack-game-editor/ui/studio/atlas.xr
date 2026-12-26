@@ -2,7 +2,7 @@ import { Tool } from "controls.xr";
 
 export struct AtlasForm {
     key:string, pixels:image, w:int, h:int, cols:int, rows:int, gap:int, margin:int,
-    first:int, frames:int, ticks:int, mask:int, assigned:bool, flat:bool, sprite:bool,
+    first:int, frames:int, ticks:int, mask:int, terrain-set:int, assigned:bool, flat:bool, sprite:bool,
     mode:int, mirror:bool, actor:int, surface:int, level:int, follow:bool, zoom:int,
     art:bool, slot:int, original:string, version:int, order:int, layer-count:int, bits:int,
     above:bool, shown:bool, locked:bool, opacity:int,
@@ -124,13 +124,18 @@ export component AtlasPanel inherits Rectangle {
         Rectangle {x:12px;y:158px;width:230px;height:1px;background:#2b3a4f;}
         Rectangle {visible <- !root.form.sprite && !root.form.art;y:166px;width:100%;height:158px;background:#00000000;
             atlas-material := Tool {x:12px;y:3px;width:110px;title <- root.material;run=>{root.change("atlas-surface",1);}}
-            atlas-rule := Tool {x:132px;y:3px;width:110px;title <- root.form.mask<0 ? @tr("atlas-default") : @tr("atlas-matched");active <- root.form.mask>=0;run=>{root.change("atlas-rule",0);}}
+            atlas-rule := Tool {description <- root.form.mask<0 ? @tr("atlas-material-default") : root.form.assigned ? @tr("atlas-saved-rule") : @tr("atlas-new-rule");x:132px;y:3px;width:110px;title <- root.form.mask<0 ? @tr("atlas-default") : @tr("atlas-matched");active <- root.form.mask>=0;run=>{root.change("atlas-rule",0);}}
             atlas-n := Tool {x:12px;y:44px;width:52px;title <- @tr("atlas-north");active <- root.form.mask>=0 && root.form.mask%2==1;run=>{root.change("atlas-edge",1);}}
             atlas-e := Tool {x:71px;y:44px;width:52px;title <- @tr("atlas-east");active <- root.form.mask>=0 && root.form.mask%4>=2;run=>{root.change("atlas-edge",2);}}
             atlas-s := Tool {x:131px;y:44px;width:52px;title <- @tr("atlas-south");active <- root.form.mask>=0 && root.form.mask%8>=4;run=>{root.change("atlas-edge",4);}}
-            atlas-w := Tool {x:190px;y:44px;width:52px;title <- @tr("atlas-west");active <- root.form.mask>=8;run=>{root.change("atlas-edge",8);}}
-            atlas-flat := Tool {x:12px;y:87px;width:230px;title <- root.form.flat?@tr("atlas-play-flat"):@tr("atlas-play-depth");active <- root.form.flat;run=>{root.change("atlas-flat",0);}}
-            Text {x:12px;y:131px;width:228px;font-size:12px;color:#9eb4c8;text <- root.form.mask<0 ? @tr("atlas-material-default") : root.form.assigned ? @tr("atlas-saved-rule") : @tr("atlas-new-rule");}
+            atlas-w := Tool {x:190px;y:44px;width:52px;title <- @tr("atlas-west");active <- root.form.mask>=0 && root.form.mask%16>=8;run=>{root.change("atlas-edge",8);}}
+            atlas-ne := Tool {x:12px;y:82px;width:52px;title <- @tr("atlas-ne");active <- root.form.mask>=0 && root.form.mask%32>=16;run=>{root.change("atlas-edge",16);}}
+            atlas-se := Tool {x:71px;y:82px;width:52px;title <- @tr("atlas-se");active <- root.form.mask>=0 && root.form.mask%64>=32;run=>{root.change("atlas-edge",32);}}
+            atlas-sw := Tool {x:131px;y:82px;width:52px;title <- @tr("atlas-sw");active <- root.form.mask>=0 && root.form.mask%128>=64;run=>{root.change("atlas-edge",64);}}
+            atlas-nw := Tool {x:190px;y:82px;width:52px;title <- @tr("atlas-nw");active <- root.form.mask>=0 && root.form.mask%256>=128;run=>{root.change("atlas-edge",128);}}
+            atlas-flat := Tool {x:12px;y:121px;width:110px;title <- root.form.flat?@tr("atlas-play-flat"):@tr("atlas-play-depth");active <- root.form.flat;run=>{root.change("atlas-flat",0);}}
+            Text {x:128px;y:130px;width:34px;font-size:11px;color:#9eb4c8;text <- @tr("atlas-set");}
+            atlas-set := SpinBox {x:162px;y:121px;width:80px;height:33px;minimum:0;maximum:255;value <- root.form.terrain-set;accessible-name <- @tr("atlas-set-label");edited(n)=>{root.change("atlas-terrain-set",n);}}
         }
         Rectangle {visible <- root.form.library;y:166px;width:100%;height:158px;background:#00000000;
             clip-back := Tool {x:12px;y:3px;width:32px;title:"‹";description <- @tr("previous-3");run=>{root.phase=0;root.change("atlas-clip-page",-1);}}

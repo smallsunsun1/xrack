@@ -99,7 +99,7 @@ pub(super) fn drive(w: &mut World) {
     let updates = w
         .query::<CharacterController3D>()
         .filter_map(|(id, settings)| {
-            if w.has::<Rider>(id) {
+            if w.has::<Rider>(id) || !crate::play::LocalStep::active(w, id) {
                 return None;
             }
             let motor = w.get::<CharacterMotor>(id)?;

@@ -37,6 +37,7 @@ impl scene_play::SceneHost for Session {
             scene: &self.scene,
             layer: &self.layer,
             systems: &mut self.systems,
+            registry: &self.runtime_registry,
         }
     }
     fn wants_seconds(&self) -> bool {

@@ -142,8 +142,11 @@ pub fn remaining(world: &World, id: Entity, slot: u32) -> Result<u32, Rejected> 
         .copied()
         .unwrap_or(0))
 }
-pub(crate) fn advance(world: &mut World) {
-    for (_, timers) in world.query_mut::<SlotTimers>() {
+pub(crate) fn advance(world: &mut World, skipped: &std::collections::BTreeSet<Entity>) {
+    for (id, timers) in world.query_mut::<SlotTimers>() {
+        if skipped.contains(&id) {
+            continue;
+        }
         for cd in &mut timers.remaining {
             *cd = cd.saturating_sub(1);
         }

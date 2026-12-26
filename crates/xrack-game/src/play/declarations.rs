@@ -140,6 +140,20 @@ pub(super) fn builtins() -> Vec<Declaration> {
         authored::<crate::audio::SoundListener>("SoundListener").build(),
         authored::<crate::audio::AudioMix>("AudioMix").build(),
         authored::<crate::view::CameraTarget2D>("CameraTarget2D").build(),
+        authored::<TimeDomain>("TimeDomain")
+            .check(|domain| {
+                if domain.percent <= 100 {
+                    Ok(())
+                } else {
+                    Err(invalid("Clock rate exceeds 100 percent"))
+                }
+            })
+            .observe(|domain, add| {
+                add(domain.mode as u64);
+                add(domain.paused.into());
+                add(domain.percent.into());
+            })
+            .build(),
         authored::<ActorTimer>("ActorTimer").build(),
         authored::<TopDownController>("TopDownController")
             .requires(&["InputActions"])

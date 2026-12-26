@@ -85,6 +85,13 @@ impl MeshSource {
         path: &Path,
         declared: Option<&BTreeSet<PathBuf>>,
     ) -> Result<(MeshAsset, BTreeSet<PathBuf>), String> {
+        self.load_with(path, declared.map(crate::Inputs::Declared))
+    }
+    pub(crate) fn load_with(
+        self,
+        path: &Path,
+        declared: Option<crate::Inputs<'_>>,
+    ) -> Result<(MeshAsset, BTreeSet<PathBuf>), String> {
         match self {
             Self::Gltf => load_mesh(path, declared),
             Self::Obj => crate::mesh_obj::load(path, declared),
@@ -105,7 +112,7 @@ impl MeshSource {
 
 pub(super) fn load_mesh(
     path: &Path,
-    declared: Option<&BTreeSet<PathBuf>>,
+    declared: Option<crate::Inputs<'_>>,
 ) -> Result<(MeshAsset, BTreeSet<PathBuf>), String> {
     let bytes = read_asset(path, "mesh")?;
     let json = json_chunk(&bytes).ok_or("invalid glTF JSON chunk")?;
@@ -171,7 +178,8 @@ pub(super) fn load_mesh(
             Source::Uri(uri) if uri.starts_with("data:") => inline_data(uri)?,
             Source::Uri(uri) => {
                 let relative = decode_uri(uri)?;
-                let path = asset_path(&base, local_path(&relative)?, declared, "mesh buffer")?;
+                let path =
+                    crate::asset_path(&base, local_path(&relative)?, declared, "mesh buffer")?;
                 let data = read_asset(&path, "mesh buffer")?;
                 inputs.insert(path);
                 data

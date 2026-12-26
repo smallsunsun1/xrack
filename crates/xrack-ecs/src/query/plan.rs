@@ -1,6 +1,6 @@
 //! Range selection for dense, sparse and change-filtered tuples.
 use super::*;
-pub(crate) struct Span {
+pub struct Span {
     pub group: usize,
     pub offsets: [usize; 8],
     pub len: usize,

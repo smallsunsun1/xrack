@@ -48,6 +48,7 @@ fn slice(f: &mut AtlasForm, grid: Grid, clip: Strip) {
 }
 fn tile_rule(f: &mut AtlasForm, map: &WorldMap) {
     f.assigned = false;
+    f.terrain_set = 0;
     let Some(set) = map.scene.tileset.as_ref().filter(|s| s.image == f.key) else {
         let n = f.cols * f.rows;
         f.first = f.surface % n.max(1);
@@ -57,8 +58,13 @@ fn tile_rule(f: &mut AtlasForm, map: &WorldMap) {
     let Some(tile) = set.tiles.get(f.surface as usize) else {
         return;
     };
-    f.assigned = f.mask >= 0 && tile.connections.contains_key(&(f.mask as u8));
-    let clip = tile.strip(f.mask as u8);
+    f.terrain_set = i64::from(tile.terrain_set);
+    f.assigned = f.mask >= 0 && tile.assigned(f.mask as u8);
+    let clip = if f.mask < 0 {
+        tile.fallback
+    } else {
+        tile.strip(f.mask as u8)
+    };
     f.first = clip.first.into();
     f.frames = clip.frames.into();
     f.ticks = clip.ticks.into();
@@ -93,18 +99,27 @@ fn change_tiles(map: &mut WorldMap, f: &AtlasForm, remove: bool) -> io::Result<(
         .get_mut(f.surface as usize)
         .ok_or_else(|| invalid("Select a surface"))?;
     if remove {
-        if set.image != f.key || tile.connections.remove(&(f.mask as u8)).is_none() {
+        if set.image != f.key
+            || tile
+                .rules_mut(f.mask as u8)
+                .remove(&(f.mask as u8))
+                .is_none()
+        {
             return Err(invalid("No saved neighbor rule"));
         }
     } else {
         set.image.clone_from(&f.key);
         set.grid = grid(f)?;
         set.play_2d = f.flat;
+        tile.terrain_set = f
+            .terrain_set
+            .try_into()
+            .map_err(|_| invalid("Invalid terrain set"))?;
         let clip = strip(f)?;
         if f.mask < 0 {
             tile.fallback = clip;
         } else {
-            tile.connections.insert(f.mask as u8, clip);
+            tile.rules_mut(f.mask as u8).insert(f.mask as u8, clip);
         }
     }
     set.validate()?;
@@ -262,7 +277,7 @@ impl Editor {
         let mut f = ui.get_atlas_form();
         if !ui.get_atlas_open()
             || f.level != self.levels.index as i64
-            || !(-1..=15).contains(&f.mask)
+            || !(-1..=255).contains(&f.mask)
             || !(0..6).contains(&f.surface)
         {
             return Err(invalid("Reopen the atlas panel"));
@@ -347,15 +362,24 @@ impl Editor {
                 f.follow = true;
             }
             "atlas-flat" => f.flat = !f.flat,
+            "atlas-terrain-set" if !f.sprite && !f.art && (0..=255).contains(&n) => {
+                f.terrain_set = n
+            }
             "atlas-mirror" => f.mirror = !f.mirror,
             "atlas-surface" | "atlas-rule" | "atlas-edge" if !f.sprite && !f.art => {
                 match verb {
                     "atlas-surface" => f.surface = (f.surface + 1) % 6,
                     "atlas-rule" => f.mask = if f.mask < 0 { 0 } else { -1 },
-                    _ if matches!(n, 1 | 2 | 4 | 8) => f.mask = f.mask.max(0) ^ n,
+                    _ if matches!(n, 1 | 2 | 4 | 8 | 16 | 32 | 64 | 128) => {
+                        f.mask = f.mask.max(0) ^ n
+                    }
                     _ => return Err(invalid("Invalid neighbor")),
                 }
+                let group = f.terrain_set;
                 tile_rule(&mut f, self.doc.current());
+                if verb != "atlas-surface" {
+                    f.terrain_set = group;
+                }
             }
             "atlas-apply" | "atlas-remove" => {
                 let remove = verb == "atlas-remove";

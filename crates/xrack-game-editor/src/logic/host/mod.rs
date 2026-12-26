@@ -768,7 +768,9 @@ impl Actors {
             } else {
                 messages.get(&entity).map(Vec::as_slice).unwrap_or_default()
             };
-            let tick = delivery.is_none().then_some((frame as i64, hp));
+            let local = xrack_game::play::LocalStep::frame(world, entity, frame);
+            let tick = (delivery.is_none() && xrack_game::play::LocalStep::active(world, entity))
+                .then_some((local as i64, hp));
             #[cfg(not(target_arch = "wasm32"))]
             let track = self.monitor.track(id).filter(|_| deliver);
             #[cfg(not(target_arch = "wasm32"))]

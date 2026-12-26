@@ -51,19 +51,11 @@ impl Schedule {
             if stage.is_some_and(|s| s != wave.stage) {
                 continue;
             }
-            world.prepare_wave(wave.order.iter().filter_map(|&index| {
-                match &self.nodes[index].run.operation {
-                    Operation::Query {
-                        access, batching, ..
-                    } => Some((access.as_slice(), Some(batching.unwrap_or_default()), None)),
-                    Operation::Filtered { access, kernel, .. } => Some((
-                        access.as_slice(),
-                        Some(crate::BatchingStrategy::default()),
-                        Some(&kernel.pattern),
-                    )),
-                    _ => None,
-                }
-            }));
+            world.prepare_wave(
+                wave.order
+                    .iter()
+                    .filter_map(|&i| self.nodes[i].run.operation.layout_request()),
+            );
             let mut commands = Commands::default();
             let mut deferred = Vec::new();
             for (batch_id, batch) in wave.batches.iter().enumerate() {

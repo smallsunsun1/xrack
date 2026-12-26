@@ -271,7 +271,9 @@ pub(crate) fn advance_sprites(world: &mut World, tick: u64) {
     let mut order = world
         .ordered::<Flipbook>()
         .filter_map(|(e, s)| {
-            if !s.playing || (s.active.is_empty() && s.clip.frames == 1 && s.mode != Playback::Once)
+            if !crate::play::LocalStep::active(world, e)
+                || !s.playing
+                || (s.active.is_empty() && s.clip.frames == 1 && s.mode != Playback::Once)
             {
                 return None;
             }

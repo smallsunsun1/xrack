@@ -129,11 +129,37 @@ pub struct Tile {
     /// use the fallback strip. Zero denotes an isolated tile.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub connections: BTreeMap<u8, Strip>,
+    /// Extra variants with NE, SE, SW, NW in bits 4..7. The low nibble
+    /// keeps the existing cardinal order, so old sets work unchanged.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub corners: BTreeMap<u8, Strip>,
+    /// Zero connects only identical surfaces. Positive values join surfaces
+    /// that share a terrain set without changing their gameplay semantics.
+    #[serde(skip_serializing_if = "ungrouped")]
+    pub terrain_set: u8,
+}
+fn ungrouped(value: &u8) -> bool {
+    *value == 0
 }
 impl Tile {
+    pub fn rules_mut(&mut self, mask: u8) -> &mut BTreeMap<u8, Strip> {
+        if mask > 15 {
+            &mut self.corners
+        } else {
+            &mut self.connections
+        }
+    }
+    pub fn assigned(&self, mask: u8) -> bool {
+        if mask > 15 {
+            self.corners.contains_key(&mask)
+        } else {
+            self.connections.contains_key(&mask)
+        }
+    }
     pub fn strip(&self, mask: u8) -> Strip {
-        self.connections
+        self.corners
             .get(&mask)
+            .or_else(|| self.connections.get(&(mask & 15)))
             .copied()
             .unwrap_or(self.fallback)
     }
@@ -191,6 +217,12 @@ impl TileSet {
         }
         for rule in &self.tiles {
             rule.fallback.validate(self.grid)?;
+            for (&mask, strip) in &rule.corners {
+                if mask < 16 {
+                    return Err(invalid("Corner rule needs a diagonal"));
+                }
+                strip.validate(self.grid)?;
+            }
             for (&mask, strip) in &rule.connections {
                 if mask > 15 {
                     return Err(invalid("Invalid tile connection mask"));
@@ -200,6 +232,50 @@ impl TileSet {
         }
         Ok(())
     }
+    fn neighbors(
+        &self,
+        cells: &[Surface],
+        [width, height]: [usize; 2],
+        i: usize,
+        surface: Surface,
+    ) -> u8 {
+        const DIR: [(isize, isize); 8] = [
+            (0, -1),
+            (1, 0),
+            (0, 1),
+            (-1, 0),
+            (1, -1),
+            (1, 1),
+            (-1, 1),
+            (-1, -1),
+        ];
+        let tile = &self.tiles[surface.palette_index()];
+        if tile.connections.is_empty() && tile.corners.is_empty() {
+            return 0;
+        }
+        let mut mask = 0;
+        for (bit, &(dx, dy)) in DIR
+            .iter()
+            .take(if tile.corners.is_empty() { 4 } else { 8 })
+            .enumerate()
+        {
+            let Some(x) = (i % width).checked_add_signed(dx).filter(|&x| x < width) else {
+                continue;
+            };
+            let Some(y) = (i / width).checked_add_signed(dy).filter(|&y| y < height) else {
+                continue;
+            };
+            let peer = cells[y * width + x];
+            if peer == surface
+                || (tile.terrain_set != 0
+                    && tile.terrain_set == self.tiles[peer.palette_index()].terrain_set)
+            {
+                mask |= 1 << bit;
+            }
+        }
+        mask
+    }
+
     /// Resolve topology once per terrain edit. Animated ticks only resample
     /// the strips, including overrides for connected water, roads and banks.
     pub fn resolve(&self, terrain: &Terrain) -> io::Result<TilePlan> {
@@ -212,28 +288,13 @@ impl TileSet {
         let mut clips = Vec::new();
         for (i, &surface) in cells.iter().enumerate() {
             let rule = &self.tiles[surface.palette_index()];
-            let x = i % width;
-            let mut mask = 0;
-            if !rule.connections.is_empty() {
-                if i >= width && cells[i - width] == surface {
-                    mask |= 1;
-                }
-                if x + 1 < width && cells[i + 1] == surface {
-                    mask |= 2;
-                }
-                if i + width < width * height && cells[i + width] == surface {
-                    mask |= 4;
-                }
-                if x > 0 && cells[i - 1] == surface {
-                    mask |= 8;
-                }
-            }
+            let mask = self.neighbors(cells, [width, height], i, surface);
             let strip = rule.strip(mask);
             frames.push(i64::from(strip.first));
             if strip.frames > 1 {
                 let group = *strips.entry(strip).or_insert_with(|| {
-                    // Each of six materials has a default and at most 16 masks.
-                    let index = clips.len() as u8;
+                    // Six materials, each with a default and up to 256 masks.
+                    let index = clips.len() as u16;
                     clips.push((strip, strip.first));
                     index
                 });
@@ -251,7 +312,7 @@ impl TileSet {
 #[derive(Clone, Debug, Default)]
 pub struct TilePlan {
     frames: Vec<i64>,
-    animated: Vec<(u32, u8)>,
+    animated: Vec<(u32, u16)>,
     clips: Vec<(Strip, u16)>,
 }
 impl TilePlan {

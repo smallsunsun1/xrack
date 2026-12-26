@@ -19,6 +19,11 @@ pub fn fingerprint(
 
     if !time.empty() {
         mix(&mut check, time.film_tick(tick));
+        for (&id, &(elapsed, phase)) in &time.clocks {
+            for value in [u64::from(id), elapsed, u64::from(phase)] {
+                mix(&mut check, value);
+            }
+        }
     }
     let mut actors: Vec<_> = world.query::<Placement>().map(|(e, p)| (p.id, e)).collect();
     actors.sort_unstable_by_key(|&(id, _)| id);

@@ -362,6 +362,9 @@ impl Plugin for AnimatorPlugin {
                 plans.refresh(world);
                 let actors: Vec<_> = world.ordered::<Animator>().map(|(id, _)| id).collect();
                 for id in actors {
+                    if !crate::play::LocalStep::active(world, id) {
+                        continue;
+                    }
                     let Some(position) =
                         world.get::<GlobalTransform>(id).map(|g| g.current.origin())
                     else {

@@ -488,9 +488,13 @@ impl PhysicsBridge {
                 c.climbing = m.climbing;
             }
             c.position = if resized { p.position(c.handle) } else { at };
-            let [x, y, z] = m.velocity;
+            let active = crate::play::LocalStep::active(w, e);
+            let [x, y, z] = if active { m.velocity } else { [0.; 3] };
             if !p.set_character_movement(c.handle, Vector3D::new(x, y, z)) {
                 return Err(error("invalid character target"));
+            }
+            if !active {
+                continue;
             }
             // A well-formed request outside all jump windows is a normal
             // miss. Never fault the whole simulation on a repeated tap.

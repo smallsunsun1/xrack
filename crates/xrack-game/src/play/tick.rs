@@ -8,6 +8,7 @@ pub struct SceneAccess<'a> {
     pub scene: &'a WorldMap,
     pub layer: &'a ObjectLayer,
     pub systems: &'a mut SceneSystems,
+    pub registry: &'a Registry,
 }
 pub trait SceneHost {
     fn access(&mut self) -> SceneAccess<'_>;
@@ -34,6 +35,31 @@ pub fn step_scene(host: &mut impl SceneHost) -> Result<(), GameError> {
     let next = app.time().next_tick()?;
     host.inputs()?;
     let frame = host.access();
+    frame.systems.time.domains(&mut frame.app.world, next.tick);
+    if let Some(film) = &frame.scene.scene.cinematic
+        && film.autoplay
+        && film.actors.values().any(|a| !a.fields.is_empty())
+    {
+        film.apply_at(
+            frame.registry,
+            &mut frame.app.world,
+            |id| frame.layer.entity(id),
+            |world, e| {
+                let mut clock = next;
+                clock.tick = match world.get::<LocalStep>(e) {
+                    Some(local) if !local.advances => return None,
+                    Some(local) => local.tick,
+                    None => frame.systems.time.film_tick(next.tick),
+                };
+                film.frame_at(clock.elapsed_ms()).or_else(|| {
+                    clock.tick = clock.tick.saturating_sub(1);
+                    film.frame_at(clock.elapsed_ms())
+                        .map(|_| f64::from(film.end))
+                })
+            },
+        )
+        .map_err(|e| GameError::Host(e.to_string()))?;
+    }
     let slides = frame
         .systems
         .prepare_movement(frame.scene, &mut frame.app.world)?;

@@ -683,6 +683,12 @@ impl Editor {
                     if let Some(lamp) = actor
                         .and_then(|(world, e)| world.get::<play::SceneLight>(e).copied())
                         .or_else(|| play::read::<play::SceneLight>(map, p.id, "SceneLight"))
+                        .map(|lamp| match track {
+                            Some((t, at)) if actor.is_none() => {
+                                t.preview("SceneLight", &lamp, at).unwrap_or(lamp)
+                            }
+                            _ => lamp,
+                        })
                         .filter(|l| l.enabled && channels.power.unwrap_or(l.energy as f64) > 0.)
                     {
                         let [r, g, b] = lamp.rgb;
@@ -697,7 +703,12 @@ impl Editor {
                     }
                     let appearance = actor
                         .and_then(|(world, e)| world.get::<play::Appearance>(e).copied())
-                        .unwrap_or_else(|| play::appearance(map, p.id));
+                        .unwrap_or_else(|| {
+                            let initial = play::appearance(map, p.id);
+                            track
+                                .and_then(|(t, at)| t.preview("Appearance", &initial, at).ok())
+                                .unwrap_or(initial)
+                        });
                     let output = self.session.as_ref().and_then(|s| s.actors.get(p.id));
                     let appearance = output.map_or(appearance, |out| out.apply(appearance));
                     let mut spatial =
@@ -736,10 +747,18 @@ impl Editor {
                     );
                     let pitch = spatial.map_or(f64::from(appearance.pitch), |v| v.pitch);
                     let roll = spatial.map_or(f64::from(appearance.roll), |v| v.roll);
-                    let seconds = self
-                        .session
-                        .as_ref()
-                        .map_or(0., play::Session::display_time);
+                    let seconds = actor
+                        .and_then(|(w, e)| w.get::<xrack_game::play::LocalStep>(e))
+                        .and_then(|local| {
+                            self.session.as_ref().map(|s| {
+                                local.tick as f64 * s.runtime.app.time().delta.as_secs_f64()
+                            })
+                        })
+                        .unwrap_or_else(|| {
+                            self.session
+                                .as_ref()
+                                .map_or(0., play::Session::display_time)
+                        });
                     let yaw = (spatial.map_or(f64::from(appearance.yaw), |v| v.yaw)
                         + seconds * f64::from(appearance.spin))
                         % 360.;

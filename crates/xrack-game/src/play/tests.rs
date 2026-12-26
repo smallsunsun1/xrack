@@ -642,3 +642,127 @@ fn module_replay_fields_participate_in_checks_and_sparse_reports()
     assert!(err.contains("Heat.charge, expected -7, actual 42"), "{err}");
     Ok(())
 }
+
+fn field_demo() -> io::Result<WorldMap> {
+    use crate::view::{
+        CameraCurve,
+        cinematic::{FieldKey, FieldTrack},
+    };
+    let mut map = arena()?;
+    let film = map.scene.cinematic.as_mut().unwrap();
+    film.end = 30;
+    film.actors.get_mut(&1).unwrap().fields.insert(
+        0,
+        FieldTrack {
+            component: "Appearance".into(),
+            path: "pitch".into(),
+            keys: [(0, 0), (30, 100)]
+                .map(|(at, n)| {
+                    (
+                        at,
+                        FieldKey {
+                            value: n.to_string(),
+                            curve: CameraCurve::Linear,
+                        },
+                    )
+                })
+                .into(),
+        },
+    );
+    WorldMap::from_scene(&map.to_scene()?)
+}
+
+#[test]
+fn reflected_lanes_sample_roundtrip_and_reject_invalid_batches()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut map = field_demo()?;
+    let modules = modules()?;
+    let mut game = SceneWorld::start(&map, &modules)?;
+    let hero = game.layer.entity(1).unwrap();
+    let film = map.scene.cinematic.as_mut().unwrap();
+    let apply = |film: &Cinematic, world: &mut World, n| {
+        film.apply_fields(modules.registry(), world, |_| Some(hero), n)
+    };
+    let world = &mut game.app.world;
+    assert_eq!(apply(film, world, 15.)?, 1);
+    assert_eq!(world.get::<Appearance>(hero).unwrap().pitch, 50);
+    assert_eq!(apply(film, world, 15.)?, 0);
+    let actor = film.actors.get_mut(&1).unwrap();
+    let mut other = actor.fields[&0].clone();
+    other.path = "roll".into();
+    other.keys.get_mut(&0).unwrap().value = "999".into();
+    actor.fields.insert(1, other);
+    assert!(apply(film, world, 0.).is_err());
+    assert_eq!(world.get::<Appearance>(hero).unwrap().pitch, 50);
+    assert!(SceneWorld::start(&map, &modules).is_err());
+    Ok(())
+}
+
+#[test]
+fn local_clock_preserves_fraction_across_save_and_controls_children()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut map = field_demo()?;
+    map.reparent(2, Some(1))?;
+    let mut root = map.scene.components(1).unwrap().clone();
+    root.insert(
+        "TimeDomain".into(),
+        Inspection::collect(&TimeDomain {
+            percent: 50,
+            ..Default::default()
+        })
+        .stored,
+    );
+    map.set_components(1, root)?;
+    let mut child = map.scene.components(2).unwrap().clone();
+    child.insert(
+        "ActorTimer".into(),
+        Inspection::collect(&ActorTimer {
+            remaining: 10,
+            ..Default::default()
+        })
+        .stored,
+    );
+    map.set_components(2, child)?;
+    let modules = modules()?;
+    let mut game = SceneWorld::start(&map, &modules)?;
+    game.step_checked()?;
+    let first = game.layer.entity(1).unwrap();
+    assert_eq!(game.app.world.get::<Appearance>(first).unwrap().pitch, 0);
+    let file = game.checkpoint(&map, &modules)?;
+    let mut game = SceneWorld::restore(&map, &file, &modules)?;
+    let root = game.layer.entity(1).unwrap();
+    let child = game.layer.entity(2).unwrap();
+    game.step_checked()?;
+    let remaining = |g: &SceneWorld| g.app.world.get::<ActorTimer>(child).unwrap().remaining;
+    assert_eq!(remaining(&game), 9);
+    assert_eq!(LocalStep::frame(&game.app.world, child, 500), 1);
+    let pitch = game.app.world.get::<Appearance>(root).unwrap().pitch;
+    assert!(pitch > 0);
+    game.app.world.get_mut::<TimeDomain>(root).unwrap().paused = true;
+    game.step_checked()?;
+    assert_eq!(remaining(&game), 9);
+    assert_eq!(game.app.world.get::<Appearance>(root).unwrap().pitch, pitch);
+    game.app
+        .world
+        .insert(
+            child,
+            TimeDomain {
+                mode: TimeMode::WhenParentPaused,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    game.step_checked()?;
+    assert_eq!(remaining(&game), 8);
+    game.app.world.get_mut::<TimeDomain>(root).unwrap().paused = false;
+    game.step_checked()?;
+    assert_eq!(remaining(&game), 8);
+    game.app.world.get_mut::<TimeDomain>(child).unwrap().mode = TimeMode::Always;
+    game.step_checked()?;
+    assert_eq!(remaining(&game), 7);
+    game.app.world.remove::<TimeDomain>(root);
+    game.app.world.remove::<TimeDomain>(child);
+    game.step_checked()?;
+    assert!(game.app.world.get::<LocalStep>(child).is_none());
+    Ok(())
+}

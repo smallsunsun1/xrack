@@ -1,10 +1,6 @@
 //! Structural filter proofs and a safe, scoped executor for two systems.
 //! Check real ranges for every participating column before lending any row.
-use crate::{
-    Column, Commands, Component, Entity, World,
-    filter::Pattern,
-    query::{Access, Span},
-};
+use crate::{Column, Commands, Component, Entity, World, filter::Pattern, query::Access};
 use std::{
     any::{Any, TypeId},
     thread::ThreadId,
@@ -15,23 +11,47 @@ pub(crate) fn eligible(terms: &[Access]) -> bool {
     !cfg!(target_family = "wasm") && terms.iter().all(|a| a.change.is_none())
 }
 
-pub(crate) struct Cell<'a> {
-    pub value: &'a mut dyn Any,
-    pub changed: &'a mut u64,
-}
+// An array has a concrete TypeId. Erase one full block at a time so each
+// borrowed column needs only one virtual call and downcast per block.
+// Short tails use a single value, including for zero-sized marker types.
+pub(crate) const BLOCK: usize = 64;
 pub(crate) trait View: Send {
-    fn at(&mut self, row: usize) -> Cell<'_>;
+    fn block(&mut self, start: usize, len: usize) -> (&mut dyn Any, &mut [u64]);
 }
 struct Data<'a, T> {
     values: &'a mut [T],
     stamps: &'a mut [u64],
 }
 impl<T: Component> View for Data<'_, T> {
-    fn at(&mut self, row: usize) -> Cell<'_> {
-        Cell {
-            value: &mut self.values[row],
-            changed: &mut self.stamps[row],
-        }
+    fn block(&mut self, start: usize, len: usize) -> (&mut dyn Any, &mut [u64]) {
+        let values: &mut dyn Any = if len == BLOCK {
+            self.values[start..]
+                .first_chunk_mut::<BLOCK>()
+                .unwrap_or_else(|| unreachable!())
+        } else {
+            &mut self.values[start]
+        };
+        (values, &mut self.stamps[start..start + len])
+    }
+}
+pub(crate) struct Block<'a, T>(Data<'a, T>);
+impl<'a, T: Component> Block<'a, T> {
+    pub(crate) fn open(
+        view: &'a mut Option<Box<dyn View + '_>>,
+        start: usize,
+        len: usize,
+    ) -> Option<Self> {
+        let (raw, stamps) = view.as_mut()?.block(start, len);
+        let values: &mut [T] = if len == BLOCK {
+            raw.downcast_mut::<[T; BLOCK]>()
+                .unwrap_or_else(|| unreachable!())
+        } else {
+            std::slice::from_mut(raw.downcast_mut::<T>().unwrap_or_else(|| unreachable!()))
+        };
+        Some(Self(Data { values, stamps }))
+    }
+    pub(crate) fn get(&mut self, i: usize) -> (&mut T, &mut u64) {
+        (&mut self.0.values[i], &mut self.0.stamps[i])
     }
 }
 
@@ -84,28 +104,6 @@ impl Kernel {
             apply: Box::new(act),
         })
     }
-    fn spans(&self, world: &World, terms: &[Access]) -> Option<Vec<Span>> {
-        let mut spans = world.query_spans(terms)?;
-        for &(id, _) in self.pattern.0.iter().flatten() {
-            if world
-                .columns
-                .get(&id)
-                .is_some_and(|c| !c.entities().is_empty() && c.runs().is_empty())
-            {
-                return None;
-            }
-        }
-        spans.retain(|span| {
-            self.pattern.matches(|key| {
-                world.columns.get(&key).is_some_and(|col| {
-                    col.runs()
-                        .binary_search_by_key(&span.group, |r| r.group)
-                        .is_ok()
-                })
-            })
-        });
-        Some(spans)
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -128,7 +126,7 @@ fn plan(inputs: [(&[Access], &Kernel); 2], world: &World) -> Option<(Plan, [usiz
     let mut result = Plan::new();
     let mut sizes = [0; 2];
     for (lane, (terms, kernel)) in inputs.into_iter().enumerate() {
-        let spans = kernel.spans(world, terms)?;
+        let spans = kernel.pattern.spans(world, terms)?;
         if spans.is_empty() {
             return None;
         }

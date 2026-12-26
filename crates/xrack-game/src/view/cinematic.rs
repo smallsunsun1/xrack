@@ -4,6 +4,110 @@ use super::{CameraCurve, CameraPose, OrbitRig};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, io};
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FieldKey {
+    pub value: String,
+    pub curve: CameraCurve,
+}
+
+/// A stable lane targets one scalar property on one registered component.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FieldTrack {
+    pub component: String,
+    pub path: String,
+    pub keys: BTreeMap<u32, FieldKey>,
+}
+
+impl FieldTrack {
+    fn valid(&self, end: u32) -> bool {
+        [&self.component, &self.path]
+            .iter()
+            .all(|s| !s.trim().is_empty() && s.len() <= 256 && !s.chars().any(char::is_control))
+            && !self.keys.is_empty()
+            && self
+                .keys
+                .iter()
+                .all(|(n, k)| *n <= end && k.value.len() <= 4096)
+    }
+
+    /// Inspect and validate a track against an authored component before play.
+    pub fn validate_fields(
+        &self,
+        registry: &xrack_ecs::Registry,
+        fields: &xrack_ecs::Fields,
+    ) -> io::Result<()> {
+        let inspection = registry
+            .inspect_fields(&self.component, Some(fields), None)
+            .map_err(io::Error::other)?;
+        let property = inspection
+            .iter()
+            .find(|(name, _, _)| *name == self.path)
+            .map(|(_, p, _)| *p)
+            .ok_or_else(|| io::Error::other("Unknown reflected property"))?;
+        for key in self.keys.values() {
+            self.validate_key(&property, key)?;
+            registry
+                .inspect_fields(
+                    &self.component,
+                    Some(fields),
+                    Some(xrack_ecs::FieldEdit::Set(&self.path, &key.value)),
+                )
+                .map_err(io::Error::other)?;
+        }
+        Ok(())
+    }
+
+    fn validate_key(&self, p: &xrack_ecs::Property, key: &FieldKey) -> io::Result<()> {
+        use xrack_ecs::FieldKind;
+        if p.read_only {
+            return Err(io::Error::other("Cannot animate a read-only property"));
+        }
+        match p.kind {
+            FieldKind::Number => {
+                let n = key.value.parse::<f64>().map_err(io::Error::other)?;
+                if !n.is_finite()
+                    || (!matches!(p.ty, "f32" | "f64") && n.abs() > 9_007_199_254_740_991.)
+                {
+                    return Err(io::Error::other("Animated number outside exact range"));
+                }
+            }
+            FieldKind::Toggle | FieldKind::Text if key.curve == CameraCurve::Cut => {}
+            _ => {
+                return Err(io::Error::other(
+                    "Use a numeric field or a cut for a boolean or string",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn sample(&self, p: &xrack_ecs::Property, frame: f64) -> io::Result<Option<String>> {
+        let Some((a, b, t)) = span(&self.keys, frame) else {
+            return Ok(None);
+        };
+        self.validate_key(p, a)?;
+        if t == 0. || a.curve == CameraCurve::Cut {
+            return Ok(Some(a.value.clone()));
+        }
+        self.validate_key(p, b)?;
+        let t = if a.curve == CameraCurve::Smooth {
+            t * t * (3. - 2. * t)
+        } else {
+            t
+        };
+        let x = a.value.parse::<f64>().map_err(io::Error::other)?;
+        let y = b.value.parse::<f64>().map_err(io::Error::other)?;
+        let n = x * (1. - t) + y * t;
+        Ok(Some(if matches!(p.ty, "f32" | "f64") {
+            n.to_string()
+        } else {
+            (n.round() as i64).to_string()
+        }))
+    }
+}
+
 pub const FPS: u32 = 30;
 pub const MAX_FRAME: u32 = 18000;
 
@@ -168,6 +272,35 @@ impl ClipKey {
     }
 }
 impl ActorTrack {
+    /// Evaluate a copy for an editor viewport or a reflected UI model. No
+    /// world mutation or event delivery occurs while scrubbing.
+    pub fn preview<T: xrack_ecs::Reflect + Clone>(
+        &self,
+        name: &str,
+        original: &T,
+        frame: f64,
+    ) -> io::Result<T> {
+        let mut value = original.clone();
+        if self.muted {
+            return Ok(value);
+        }
+        let mut properties = None;
+        for track in self.fields.values().filter(|t| t.component == name) {
+            let inspection =
+                properties.get_or_insert_with(|| xrack_ecs::Inspection::collect(original));
+            let (_, p, _) = inspection
+                .iter()
+                .find(|(path, _, _)| *path == track.path)
+                .ok_or_else(|| io::Error::other("Missing reflected preview property"))?;
+            if let Some(sample) = track.sample(p, frame)? {
+                value
+                    .write_field(&track.path, &sample)
+                    .map_err(io::Error::other)?;
+            }
+        }
+        Ok(value)
+    }
+
     /// Preserve sub-frame source time and keep the original outer boundaries.
     pub fn split_clip(&mut self, at: u32) -> io::Result<()> {
         let (&start, key) = self
@@ -202,6 +335,8 @@ impl ActorTrack {
 #[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ActorTrack {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub fields: BTreeMap<u32, FieldTrack>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub properties: BTreeMap<Property, BTreeMap<u32, ScalarKey>>,
     pub muted: bool,
@@ -343,7 +478,20 @@ impl Cinematic {
                             || k.span > 0 && k.span > self.end - n + 1
                     })
                     || t.cues.keys().any(|&n| !check(n))
+                    || t.fields.len() > 64
+                    || {
+                        let mut seen = std::collections::BTreeSet::new();
+                        t.fields.iter().any(|(id, track)| {
+                            *id >= 64
+                                || !track.valid(self.end)
+                                || !seen.insert((&track.component, &track.path))
+                        })
+                    }
                     || t.properties.values().map(BTreeMap::len).sum::<usize>()
+                        + t.fields
+                            .values()
+                            .map(|track| track.keys.len())
+                            .sum::<usize>()
                         + t.poses.len()
                         + t.clips.len()
                         + t.cues.len()
@@ -359,6 +507,67 @@ impl Cinematic {
             ));
         }
         Ok(())
+    }
+    /// Evaluate all touched fields first, then commit one checked ECS patch.
+    /// Rewinding an editor preview can sample fields without calling this.
+    pub fn apply_fields(
+        &self,
+        registry: &xrack_ecs::Registry,
+        world: &mut xrack_ecs::World,
+        entity: impl FnMut(u32) -> Option<xrack_ecs::Entity>,
+        frame: f64,
+    ) -> io::Result<usize> {
+        if !frame.is_finite() || frame < 0. || frame > f64::from(self.end) {
+            return Err(io::Error::other("Invalid timeline frame"));
+        }
+        self.apply_at(registry, world, entity, |_, _| Some(frame))
+    }
+    pub(crate) fn apply_at(
+        &self,
+        registry: &xrack_ecs::Registry,
+        world: &mut xrack_ecs::World,
+        mut entity: impl FnMut(u32) -> Option<xrack_ecs::Entity>,
+        mut time: impl FnMut(&xrack_ecs::World, xrack_ecs::Entity) -> Option<f64>,
+    ) -> io::Result<usize> {
+        let mut pending = Vec::new();
+        for (&id, actor) in &self.actors {
+            if actor.muted || actor.fields.is_empty() {
+                continue;
+            }
+            let Some(e) = entity(id) else { continue };
+            let Some(frame) = time(world, e) else {
+                continue;
+            };
+            for track in actor.fields.values() {
+                let inspection = registry
+                    .inspect_live(world, e, &track.component)
+                    .map_err(io::Error::other)?;
+                let (_, property, before) = inspection
+                    .iter()
+                    .find(|(path, _, _)| *path == track.path)
+                    .ok_or_else(|| io::Error::other("Missing reflected timeline field"))?;
+                if let Some(value) = track.sample(property, frame)?
+                    && value != before
+                {
+                    pending.push((e, track, value));
+                }
+            }
+        }
+        if !pending.is_empty() {
+            registry
+                .patch_batch(
+                    world,
+                    pending.iter().map(|(e, t, v)| {
+                        (
+                            *e,
+                            t.component.as_str(),
+                            xrack_ecs::FieldEdit::Set(&t.path, v),
+                        )
+                    }),
+                )
+                .map_err(io::Error::other)?;
+        }
+        Ok(pending.len())
     }
     pub fn camera_at(&self, at: f64) -> Option<CameraPose> {
         let (a, b, t) = span(&self.camera, at)?;
@@ -487,6 +696,7 @@ pub enum Lane {
     Animation(u32),
     Event(u32),
     Property(u32, Property),
+    Field(u32, u32),
 }
 #[derive(Clone, Copy, Debug)]
 pub enum RangeEdit {
@@ -572,6 +782,17 @@ impl Cinematic {
                 }
                 Lane::Animation(id) => {
                     retime(&mut actor(&mut next, id)?.clips, range, copy, target)?
+                }
+                Lane::Field(id, slot) => {
+                    let fields = &mut actor(&mut next, id)?.fields;
+                    let track = fields
+                        .get_mut(&slot)
+                        .ok_or_else(|| io::Error::other("Missing reflected property track"))?;
+                    let count = retime(&mut track.keys, range, copy, target)?;
+                    if track.keys.is_empty() {
+                        fields.remove(&slot);
+                    }
+                    count
                 }
                 Lane::Property(id, property) => {
                     let track = actor(&mut next, id)?;

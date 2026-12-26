@@ -199,6 +199,12 @@ pub struct MigrationStats {
     pub archetypes: usize,
 }
 
+pub(crate) type LayoutRequest<'a> = (
+    &'a [crate::query::Access],
+    Option<crate::BatchingStrategy>,
+    Option<&'a crate::filter::Pattern>,
+);
+
 impl World {
     /// Explicitly group by component signature at a loading boundary.
     /// Subsequent structural changes migrate at schedule boundaries.
@@ -309,16 +315,7 @@ impl World {
     }
 
     /// All eligible queries in a wave contribute to a single layout build.
-    pub(crate) fn prepare_wave<'a>(
-        &mut self,
-        requests: impl Iterator<
-            Item = (
-                &'a [crate::query::Access],
-                Option<crate::BatchingStrategy>,
-                Option<&'a crate::filter::Pattern>,
-            ),
-        >,
-    ) {
+    pub(crate) fn prepare_wave<'a>(&mut self, requests: impl Iterator<Item = LayoutRequest<'a>>) {
         if !self.auto_packing {
             return;
         }
@@ -426,7 +423,11 @@ impl World {
             stats.entities += 1;
         }
         pending.clear();
-        layout.pending = pending;
+        // Retain scratch space for steady ticks, without pinning the memory
+        // from a level-sized spawn or despawn burst.
+        if pending.capacity() <= 8192 {
+            layout.pending = pending;
+        }
         edits.sort_unstable();
         edits.dedup();
         let repair = Repair {
@@ -446,7 +447,9 @@ impl World {
             }
         }
         edits.clear();
-        layout.holes = edits;
+        if edits.capacity() <= 8192 {
+            layout.holes = edits;
+        }
         stats
     }
 

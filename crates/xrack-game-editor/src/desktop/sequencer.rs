@@ -6,8 +6,8 @@ use std::{collections::BTreeMap, fmt::Write, io};
 use xrack_game::view::{
     CameraCurve, OrbitRig,
     cinematic::{
-        ActorTrack, Cinematic, ClipKey, Lane, MAX_FRAME, Property, RangeEdit, ScalarKey, Shot,
-        TransformKey,
+        ActorTrack, Cinematic, ClipKey, FieldKey, FieldTrack, Lane, MAX_FRAME, Property, RangeEdit,
+        ScalarKey, Shot, TransformKey,
     },
     shots::ShotEdit,
 };
@@ -25,6 +25,33 @@ pub(super) struct Preview {
     solo_end: Option<u32>,
     shot_first: Option<u32>,
 }
+const FIRST_FIELD: i64 = 4 + Property::ALL.len() as i64;
+fn field_id(lane: i64) -> Option<u32> {
+    let n = lane.checked_sub(FIRST_FIELD)?;
+    (0..64).contains(&n).then_some(n as u32)
+}
+fn field_info(
+    map: &WorldMap,
+    registry: &xrack_ecs::Registry,
+    id: u32,
+    component: &str,
+    path: &str,
+) -> io::Result<(xrack_ecs::Property, String)> {
+    let fields = map
+        .scene
+        .components(id)
+        .and_then(|c| c.get(component))
+        .ok_or_else(|| invalid("Attach the target component first"))?;
+    let values = registry
+        .inspect_fields(component, Some(fields), None)
+        .map_err(io::Error::other)?;
+    let result = values
+        .iter()
+        .find(|(name, _, _)| *name == path)
+        .map(|(_, p, value)| (*p, value.to_string()));
+    result.ok_or_else(|| invalid("Unknown reflected property"))
+}
+
 fn channel(lane: i64) -> Option<Property> {
     let index = usize::try_from(lane.checked_sub(4)?).ok()?;
     Property::ALL.get(index).copied()
@@ -34,12 +61,17 @@ fn lane_key(id: u32, kind: i64) -> Lane {
         1 => Lane::Transform(id),
         2 => Lane::Animation(id),
         3 => Lane::Event(id),
+        _ if kind >= FIRST_FIELD => Lane::Field(id, (kind - FIRST_FIELD) as u32),
         _ => channel(kind).map_or(Lane::Camera, |prop| Lane::Property(id, prop)),
     }
 }
 fn exists(film: &Cinematic, lane: Lane) -> bool {
     match lane {
         Lane::Camera => true,
+        Lane::Field(id, slot) => film
+            .actors
+            .get(&id)
+            .is_some_and(|t| t.fields.contains_key(&slot)),
         Lane::Property(id, prop) => film
             .actors
             .get(&id)
@@ -60,6 +92,9 @@ fn keys(film: &Cinematic, id: u32, lane: i64) -> Vec<u32> {
         1 => track.poses.keys().copied().collect(),
         2 => track.clips.keys().copied().collect(),
         3 => track.cues.keys().copied().collect(),
+        n if n >= FIRST_FIELD => field_id(n)
+            .and_then(|slot| track.fields.get(&slot))
+            .map_or_else(Vec::new, |f| f.keys.keys().copied().collect()),
         _ => channel(lane)
             .and_then(|c| track.properties.get(&c))
             .map_or_else(Vec::new, |k| k.keys().copied().collect()),
@@ -248,6 +283,14 @@ impl Editor {
                 for (kind, label) in [(1, "Transform"), (2, "Clip"), (3, "Event")] {
                     add(key, kind, format!("#{key}   {label}"), track.muted);
                 }
+                for (&slot, field) in &track.fields {
+                    add(
+                        key,
+                        FIRST_FIELD + i64::from(slot),
+                        format!("#{key}  {}.{}", field.component, field.path),
+                        track.muted,
+                    );
+                }
                 for (index, prop) in Property::ALL.into_iter().enumerate() {
                     if track.properties.contains_key(&prop) {
                         add(
@@ -302,7 +345,9 @@ impl Editor {
         ui.set_film_loop(film.repeat);
         ui.set_film_auto(film.autoplay);
         ui.set_film_muted(t.is_some_and(|t| t.muted));
+        let field = field_id(preview.lane).and_then(|n| t?.fields.get(&n));
         ui.set_film_key(match preview.lane {
+            n if n >= FIRST_FIELD => field.is_some_and(|v| v.keys.contains_key(&at)),
             0 => film.camera.contains_key(&at),
             1 => t.is_some_and(|t| t.poses.contains_key(&at)),
             2 => t.is_some_and(|t| t.clips.contains_key(&at)),
@@ -311,7 +356,21 @@ impl Editor {
                 .and_then(|c| t?.properties.get(&c))
                 .is_some_and(|keys| keys.contains_key(&at)),
         });
-        let interpolation = if let Some(prop) = channel(preview.lane) {
+        let interpolation = if let Some(field) = field {
+            let path = format!("{}.{}", field.component, field.path);
+            ui.set_film_channel(path.clone());
+            ui.set_film_field_path(path);
+            let value = field_info(
+                map,
+                self.inspector.registry(),
+                id,
+                &field.component,
+                &field.path,
+            )
+            .and_then(|(p, initial)| Ok(field.sample(&p, f64::from(at))?.unwrap_or(initial)));
+            ui.set_film_scalar(value.unwrap_or_default());
+            field.keys.get(&at).map(|k| k.curve)
+        } else if let Some(prop) = channel(preview.lane) {
             ui.set_film_channel(prop.label().into());
             let v = t
                 .and_then(|t| t.property(prop, f64::from(at)))
@@ -543,6 +602,7 @@ impl Editor {
                     let id = values[0] as u32;
                     let lane = values[1] as i64;
                     if !((id == 0 && lane == 0)
+                        || (field_id(lane).is_some() && exists(film, lane_key(id, lane)))
                         || ((1..=3 + Property::ALL.len() as i64).contains(&lane)
                             && film.actors.contains_key(&id)))
                     {
@@ -646,6 +706,50 @@ impl Editor {
                 changed = true;
                 seek = true;
             }
+            "film-bind" if id != 0 => {
+                let address = ui.get_film_field_path();
+                let (component, path) = address
+                    .trim()
+                    .split_once('.')
+                    .ok_or_else(|| invalid("Enter Component.field"))?;
+                let track = film
+                    .actors
+                    .get_mut(&id)
+                    .ok_or_else(|| invalid("Add an actor track first"))?;
+                if let Some((&slot, _)) = track
+                    .fields
+                    .iter()
+                    .find(|(_, t)| t.component == component && t.path == path)
+                {
+                    lane = FIRST_FIELD + i64::from(slot);
+                } else {
+                    let (p, value) = field_info(
+                        self.doc.current(),
+                        self.inspector.registry(),
+                        id,
+                        component,
+                        path,
+                    )?;
+                    let curve = if p.kind == xrack_ecs::FieldKind::Number {
+                        CameraCurve::Linear
+                    } else {
+                        CameraCurve::Cut
+                    };
+                    let slot = (0..64u32)
+                        .find(|n| !track.fields.contains_key(n))
+                        .ok_or_else(|| invalid("At most 64 reflected tracks per actor"))?;
+                    track.fields.insert(
+                        slot,
+                        FieldTrack {
+                            component: component.into(),
+                            path: path.into(),
+                            keys: BTreeMap::from([(f, FieldKey { value, curve })]),
+                        },
+                    );
+                    lane = FIRST_FIELD + i64::from(slot);
+                    changed = true;
+                }
+            }
             "film-channel" if id != 0 && film.actors.contains_key(&id) => {
                 lane = if lane < 4 || channel(lane + 1).is_none() {
                     4
@@ -737,6 +841,11 @@ impl Editor {
                         .get_mut(&id)
                         .and_then(|t| t.poses.get_mut(&f))
                         .map(|k| &mut k.curve),
+                    n if n >= FIRST_FIELD => film
+                        .actors
+                        .get_mut(&id)
+                        .and_then(|t| t.fields.get_mut(&field_id(n)?)?.keys.get_mut(&f))
+                        .map(|k| &mut k.curve),
                     _ => channel(lane)
                         .and_then(|c| {
                             film.actors
@@ -765,6 +874,18 @@ impl Editor {
                         1 => edit(&mut t.poses, f, to, remove)?,
                         2 => edit(&mut t.clips, f, to, remove)?,
                         3 => edit(&mut t.cues, f, to, remove)?,
+                        n if n >= FIRST_FIELD => {
+                            let slot = field_id(n).ok_or_else(|| invalid("Bad field slot"))?;
+                            let track = t
+                                .fields
+                                .get_mut(&slot)
+                                .ok_or_else(|| invalid("Missing field track"))?;
+                            edit(&mut track.keys, f, to, remove)?;
+                            if track.keys.is_empty() {
+                                t.fields.remove(&slot);
+                                lane = 1;
+                            }
+                        }
                         _ => {
                             let prop = channel(lane).ok_or_else(|| invalid("Unknown channel"))?;
                             let values = t
@@ -798,6 +919,25 @@ impl Editor {
                         .get_mut(&id)
                         .ok_or_else(|| invalid("Select a track"))?;
                     match lane {
+                        n if n >= FIRST_FIELD => {
+                            let field = t
+                                .fields
+                                .get_mut(&field_id(n).ok_or_else(|| invalid("Invalid field slot"))?)
+                                .ok_or_else(|| invalid("Missing field track"))?;
+                            let curve = field
+                                .keys
+                                .range(..=f)
+                                .next_back()
+                                .or_else(|| field.keys.first_key_value())
+                                .map_or(CameraCurve::Cut, |(_, k)| k.curve);
+                            field.keys.insert(
+                                f,
+                                FieldKey {
+                                    value: ui.get_film_scalar().to_string(),
+                                    curve,
+                                },
+                            );
+                        }
                         n if n >= 4 => {
                             let prop = channel(n).ok_or_else(|| invalid("Unknown channel"))?;
                             let value = ui
@@ -898,6 +1038,18 @@ impl Editor {
             _ => return Err(invalid("Unknown timeline command")),
         }
         if changed {
+            for (&actor, t) in &film.actors {
+                for field in t.fields.values() {
+                    let data = self
+                        .doc
+                        .current()
+                        .scene
+                        .components(actor)
+                        .and_then(|d| d.get(&field.component))
+                        .ok_or_else(|| invalid("Missing timeline component"))?;
+                    field.validate_fields(self.inspector.registry(), data)?;
+                }
+            }
             self.doc.edit(|m| {
                 m.scene.cinematic = Some(film);
                 validate(m, &self.assets)?;

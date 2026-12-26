@@ -323,6 +323,9 @@ fn decide(world: &mut World, graphs: &CompiledGraphs<DecisionGraph, Plan>) {
         .collect();
     let mut candidates = None;
     for id in actors {
+        if !crate::play::LocalStep::active(world, id) {
+            continue;
+        }
         if world.has::<Brain>(id)
             && let Some(motor) = world.get_mut::<crate::physics::CharacterMotor>(id)
         {

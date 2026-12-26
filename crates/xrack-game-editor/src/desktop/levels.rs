@@ -62,6 +62,7 @@ impl Editor {
     ) -> io::Result<Self> {
         let mut editor = Self::project_snapshots(dir, profile, streaming)?;
         editor.link_project(Some(dir), true)?;
+        editor.watch = Some(watch::Watch::new(editor.file.path(), &editor.sources));
         Ok(editor)
     }
     // A pinned workspace must not re-read a moving source file when it

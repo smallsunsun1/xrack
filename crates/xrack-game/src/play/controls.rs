@@ -90,6 +90,9 @@ pub(super) fn walk(
     let take_over = world
         .query::<crate::activity::CharacterController3D>()
         .filter_map(|(e, _)| {
+            if !super::LocalStep::active(world, e) {
+                return None;
+            }
             (world.get::<InputActions>(e)?.pending_movement() != [0.; 2]).then_some(e)
         })
         .collect::<Vec<_>>();
@@ -113,6 +116,9 @@ pub(super) fn walk(
     }
     Space2D::with_current(world, |world, space| {
         for actor in actors {
+            if !super::LocalStep::active(world, actor) {
+                continue;
+            }
             if world.has::<crate::physics::Rider>(actor)
                 || world
                     .get::<Vitals>(actor)

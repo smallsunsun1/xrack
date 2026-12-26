@@ -1,3 +1,4 @@
+use crate::asset_path;
 use crate::mesh::{decode_uri, inline_data};
 use flate2::{Compression, write::ZlibEncoder};
 use gltf::{
@@ -14,7 +15,7 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
-use xrack_assets::files::{asset_path, local_path, read_asset};
+use xrack_assets::files::{local_path, read_asset};
 use xrack_runtime::scene3d::{
     MeshAlphaMode, MeshAnisotropy, MeshAssetTexture, MeshClearcoat, MeshCullMode, MeshDielectric,
     MeshDiffuseTransmission, MeshImage, MeshIridescence, MeshMaterial, MeshMaterialSlot,
@@ -169,7 +170,7 @@ impl MaterialImages {
 pub(super) struct Materials<'a> {
     document: &'a gltf::Document,
     base: &'a Path,
-    declared: Option<&'a BTreeSet<PathBuf>>,
+    declared: Option<crate::Inputs<'a>>,
     buffers: &'a [Vec<u8>],
     inputs: &'a mut BTreeSet<PathBuf>,
     images: &'a mut MaterialImages,
@@ -184,7 +185,7 @@ impl<'a> Materials<'a> {
         document: &'a gltf::Document,
         metadata: &'a GltfMetadata,
         base: &'a Path,
-        declared: Option<&'a BTreeSet<PathBuf>>,
+        declared: Option<crate::Inputs<'a>>,
         buffers: &'a [Vec<u8>],
         inputs: &'a mut BTreeSet<PathBuf>,
         images: &'a mut MaterialImages,

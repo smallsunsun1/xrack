@@ -2,6 +2,20 @@ use super::*;
 use std::collections::BTreeMap;
 
 impl Schedule {
+    /// Validate the schedule and pre-pack eligible columns across all stages.
+    /// Call after loading a scene to pay the initial layout cost before the
+    /// first tick. Does not evaluate conditions, run callbacks or move cursors.
+    pub fn prepare(&mut self, world: &mut World) -> Result<(), ScheduleError> {
+        self.validate()?;
+        world.flush_archetypes();
+        world.prepare_wave(
+            self.nodes
+                .iter()
+                .filter_map(|n| n.run.operation.layout_request()),
+        );
+        Ok(())
+    }
+
     pub fn validate(&mut self) -> Result<(), ScheduleError> {
         if self.plan.is_some() {
             return Ok(());

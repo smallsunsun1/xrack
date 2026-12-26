@@ -847,7 +847,11 @@ impl Plugin for CombatPlugin {
                 let Some(time) = world.resource::<FixedTime>().copied() else {
                     return;
                 };
-                crate::abilities::advance(world);
+                let skipped: std::collections::BTreeSet<_> = world
+                    .query::<crate::play::LocalStep>()
+                    .filter_map(|(e, s)| (!s.advances).then_some(e))
+                    .collect();
+                crate::abilities::advance(world, &skipped);
                 let released: Vec<_> = world
                     .query::<crate::melee::Stagger>()
                     .filter(|(_, s)| s.until <= time.tick)
@@ -859,7 +863,10 @@ impl Plugin for CombatPlugin {
                 for (_, tags) in world.query_mut::<crate::rules::Tags>() {
                     tags.expire(time.tick);
                 }
-                for (_, current, stats) in world.join_mut::<Vitals, Attributes>() {
+                for (id, current, stats) in world.join_mut::<Vitals, Attributes>() {
+                    if skipped.contains(&id) {
+                        continue;
+                    }
                     current.advance(*stats, time.delta);
                 }
                 crate::pursuit::refresh(world);

@@ -407,6 +407,9 @@ impl Plugin for ActivityPlugin {
                 return;
             };
             for (key, e) in order {
+                if !crate::play::LocalStep::active(w, e) {
+                    continue;
+                }
                 let dt = if key.is_some() {
                     let Some(v) = w.get::<SimStep>(e).filter(|v| v.tick == time.tick) else {
                         continue;

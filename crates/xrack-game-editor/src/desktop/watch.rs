@@ -1,4 +1,4 @@
-//! Opt-in local reload. A pending model import owns a single scene token.
+//! Local asset hot reload. A pending model import owns a single scene token.
 //! Changed files never replace a user's unsaved open map.
 use super::{Editor, project};
 use std::{collections::BTreeMap, io, path::Path, time::SystemTime};
@@ -102,13 +102,66 @@ impl Editor {
         Ok(())
     }
 }
+struct Batch {
+    observed: Stamps,
+    result: io::Result<(Models, AssetDatabase)>,
+}
+
+fn reload(
+    db: &AssetDatabase,
+    keys: &[String],
+    root: Option<&Path>,
+    observed: &std::cell::RefCell<Stamps>,
+) -> io::Result<(Models, AssetDatabase)> {
+    let mut next = db.clone();
+    let mut dirty = AssetDatabase::default();
+    let mut models = BTreeMap::new();
+    for key in keys {
+        let source = db
+            .source(key)
+            .ok_or_else(|| super::invalid("Missing source"))?;
+        let file = &source.file;
+        if let Some(root) = root
+            && (!file.starts_with(root) || file.canonicalize()? != *file)
+        {
+            return Err(super::invalid("Asset path changed outside project"));
+        }
+        let inputs = if project::model_key(key) {
+            let loaded = match root {
+                Some(root) => xrack_scene_import::load_project_mesh(file, root, &|path| {
+                    observed
+                        .borrow_mut()
+                        .entry(path.to_owned())
+                        .or_insert_with(|| stamp(path));
+                }),
+                None => {
+                    xrack_scene_import::load_declared_mesh(file, Default::default(), &source.inputs)
+                }
+            }
+            .map_err(io::Error::other)?;
+            models.insert(key.clone(), loaded.asset);
+            loaded.inputs
+        } else {
+            dirty.register(key, file.clone(), source.inputs.clone())?;
+            source.inputs.clone()
+        };
+        next.register(key, file.clone(), inputs)?;
+    }
+    Ok((
+        (models, project::images(&dirty)?, project::sounds(&dirty)?),
+        next,
+    ))
+}
+
 pub struct Watch {
     map: Stamp,
     assets: Stamps,
     attempted: Option<Stamps>,
-    pool: AssetPool<u64, Models>,
+    candidate: Option<Stamps>,
+    observed: Stamps,
+    pool: AssetPool<u64, Batch>,
     scope: SceneScope,
-    pending: Option<(u64, Stamps)>,
+    pending: Option<(u64, Stamps, AssetDatabase)>,
     epoch: u64,
 }
 impl Watch {
@@ -117,6 +170,8 @@ impl Watch {
             map: stamp(path),
             assets: inputs(assets),
             attempted: None,
+            candidate: None,
+            observed: Default::default(),
             pool: AssetPool::new(usize::MAX, 1),
             scope: SceneScope::new(),
             pending: None,
@@ -125,6 +180,8 @@ impl Watch {
     }
     pub fn refreshed(&mut self, db: &AssetDatabase, keys: &[String]) {
         self.pending = None;
+        self.candidate = None;
+        self.observed.clear();
         self.attempted = None;
         for key in keys {
             if let Some(s) = db.source(key) {
@@ -139,86 +196,99 @@ impl Watch {
     pub fn saved(&mut self, path: &Path) {
         self.map = stamp(path);
     }
-    fn poll(&mut self, db: &AssetDatabase) -> io::Result<Option<(Models, Stamps)>> {
+    fn poll(
+        &mut self,
+        db: &AssetDatabase,
+        root: Option<&Path>,
+    ) -> io::Result<Option<(Models, AssetDatabase)>> {
         let current = inputs(db);
-        if let Some((key, seen)) = &self.pending {
+        let unchanged = |seen: &Stamps| seen.iter().all(|(p, v)| stamp(p) == *v);
+        if let Some((key, seen, sources)) = &self.pending {
             let errors = self.pool.poll();
+            let stale = *seen != current || sources != db;
             if let Some((_, error)) = errors.into_iter().next() {
-                let stale = *seen != current;
                 self.pending = None;
                 if !stale {
                     return Err(io::Error::other(error));
                 }
             } else {
-                let Some(models) = self.pool.get(key) else {
+                let Some(batch) = self.pool.get(key) else {
                     return Ok(None);
                 };
-                let stale = *seen != current;
                 self.pending = None;
-                if !stale {
-                    return Ok(Some(((*models).clone(), current)));
+                if !stale && unchanged(&batch.observed) {
+                    self.observed = batch.observed.clone();
+                    return batch
+                        .result
+                        .as_ref()
+                        .cloned()
+                        .map(Some)
+                        .map_err(|e| io::Error::other(e.to_string()));
                 }
             }
+            self.attempted = None;
         }
         if current == self.assets {
             self.attempted = None;
+            self.candidate = None;
+            self.observed.clear();
+            return Ok(None);
         }
-        if current != self.assets && self.attempted.as_ref() != Some(&current) {
-            self.pool.trim();
-            self.epoch = self.epoch.wrapping_add(1);
-            // Keep the declared key for every shared input. Exclude unaffected
-            // meshes from the worker request and preserve their GPU identities.
-            let mut dirty = AssetDatabase::default();
-            for (key, source) in db.iter() {
-                if source
-                    .inputs
-                    .iter()
-                    .any(|p| current.get(p) != self.assets.get(p))
-                {
-                    dirty.register(key, source.file.clone(), source.inputs.clone())?;
-                }
-            }
-            let db = dirty;
-            let bytes = current
-                .values()
-                .flatten()
-                .fold(0usize, |n, (_, size)| n.saturating_add(*size as usize))
-                .max(1);
-            self.pool
-                .preload(self.epoch, bytes, self.scope.token(), move |_| {
-                    Ok((
-                        project::models(&db).map_err(|e| e.to_string())?,
-                        project::images(&db).map_err(|e| e.to_string())?,
-                        project::sounds(&db).map_err(|e| e.to_string())?,
-                    ))
+        if self.attempted.as_ref() == Some(&current) && unchanged(&self.observed) {
+            return Ok(None);
+        }
+        // Coalesce multi-file saves and editor atomic renames.
+        if self.candidate.as_ref() != Some(&current) {
+            self.candidate = Some(current);
+            return Ok(None);
+        }
+        self.candidate = None;
+        let changed = current
+            .iter()
+            .filter(|(p, v)| self.assets.get(*p) != Some(*v))
+            .map(|(p, _)| p.as_path());
+        let keys: Vec<_> = db
+            .affected_recursive(changed)
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        self.pool.trim();
+        self.epoch = self.epoch.wrapping_add(1);
+        let root = root.map(Path::to_owned);
+        let sources = db.clone();
+        self.pool
+            .preload(self.epoch, 1, self.scope.token(), move |_| {
+                let observed = std::cell::RefCell::new(Stamps::new());
+                let result = reload(&sources, &keys, root.as_deref(), &observed);
+                Ok(Batch {
+                    observed: observed.into_inner(),
+                    result,
                 })
-                .map_err(io::Error::other)?;
-            // Do not spin on a failed import. Next time an input changes,
-            // diff against the last *published* set, not this attempt.
-            self.attempted = Some(current.clone());
-            self.pending = Some((self.epoch, current));
-        }
+            })
+            .map_err(io::Error::other)?;
+        self.attempted = Some(current.clone());
+        self.pending = Some((self.epoch, current, db.clone()));
         Ok(None)
     }
 }
 impl Editor {
     pub(super) fn changed_files(&mut self) -> io::Result<Option<&'static str>> {
-        if self.drag.is_some() || self.session.is_some() || self.pending_import.is_some() {
+        if self.drag.is_some() || self.peer.is_some() || self.pending_import.is_some() {
             return Ok(None);
         }
-        if let Some(status) = self.poll_prefabs(false)? {
+        if self.session.is_none()
+            && let Some(status) = self.poll_prefabs(false)?
+        {
             return Ok(Some(status));
         }
         let Some(watch) = &mut self.watch else {
             return Ok(None);
         };
-        let models = watch.poll(&self.sources)?;
+        let models = watch.poll(&self.sources, self.levels.directory.as_deref())?;
         let current = stamp(self.file.path());
-        let map_changed = current != watch.map;
-        if map_changed {
-            watch.map = current;
-        }
-        if let Some(((changed, images, audio), seen)) = models {
+        let map_changed = self.session.is_none() && current != watch.map;
+        if let Some(((changed, images, audio), sources)) = models {
+            let audio_changed = !audio.is_empty();
             let mut models = self.assets.clone();
             models.extend(changed);
             let mut textures = self.images.clone();
@@ -231,15 +301,25 @@ impl Editor {
                 crate::play::validate_audio(map, &sounds)?;
                 super::workbench::motion::validate(map, &models)?;
             }
-            if let Some(w) = self.watch.as_mut() {
-                w.assets = seen;
-                w.attempted = None;
+            if audio_changed {
+                if let Some(session) = &mut self.session {
+                    session.set_sounds(&sounds)?;
+                }
+                self.inspector.sounds(&sounds)?;
+                self.audition = None;
             }
+            if let Some(w) = self.watch.as_mut() {
+                // Preserve the exact stamps used for the job, including newly discovered files.
+                let mut seen = w.attempted.take().unwrap_or_default();
+                seen.append(&mut w.observed);
+                let graph = sources.dependents();
+                seen.retain(|p, _| graph.contains_key(p.as_path()));
+                w.assets = seen;
+            }
+            self.sources = sources;
             self.assets = models;
             self.images = textures;
-            self.inspector.sounds(&sounds)?;
             self.sounds = sounds;
-            self.audition = None;
             self.edited_models = Default::default();
             self.forest = Default::default();
             self.surfaces = Default::default();
@@ -249,6 +329,9 @@ impl Editor {
         }
         if !map_changed {
             return Ok(None);
+        }
+        if let Some(watch) = &mut self.watch {
+            watch.map = current;
         }
         if self.doc.dirty() {
             return Ok(Some(

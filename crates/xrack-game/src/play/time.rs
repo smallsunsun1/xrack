@@ -7,17 +7,26 @@ use serde::{Deserialize, Serialize};
 #[derive(Default, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SceneTime {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) clocks: BTreeMap<u32, (u64, u8)>,
     extra: u64,
     pending: Vec<(u32, i32)>,
 }
 impl SceneTime {
     pub(crate) fn empty(&self) -> bool {
-        self.extra == 0 && self.pending.is_empty()
+        self.extra == 0 && self.pending.is_empty() && self.clocks.is_empty()
     }
     pub fn film_tick(&self, world: u64) -> u64 {
         world.saturating_add(self.extra)
     }
     pub(super) fn validate(&self, map: &WorldMap) -> io::Result<()> {
+        if self
+            .clocks
+            .iter()
+            .any(|(id, (_, phase))| *phase >= 100 || !map.objects.iter().any(|p| p.id == *id))
+        {
+            return Err(invalid("Invalid time domain checkpoint"));
+        }
         if self.pending.len() > 4096
             || self
                 .pending

@@ -90,3 +90,56 @@ fn host_injects_resources_and_updates_overlapping_queries() -> Result<(), Box<dy
     assert_eq!(world.get::<Battery>(spare).unwrap().0, 30);
     Ok(())
 }
+
+#[test]
+fn host_schedules_typed_resources_and_complementary_writers()
+-> Result<(), Box<dyn std::error::Error>> {
+    use xrack_ecs::{Not, Read, Res, ResMut, Resource, System, With, Write};
+    #[derive(Resource)]
+    struct Budget(u32);
+    #[derive(Resource)]
+    struct Sum(u32);
+
+    let mut world = World::new();
+    let charged = world.spawn((Battery(10), Reserve(3)));
+    let spare = world.spawn((Battery(10),));
+    world.insert_resource(Budget(100));
+    world.insert_resource(Sum(0));
+    world.pack_archetypes(&[]);
+    let mut plan = Schedule::new();
+    plan.set_execution(Execution::Parallel);
+    plan.system(
+        "charge",
+        &[],
+        System::each_filtered::<(Write<Battery>, Read<Reserve>), With<Reserve>>(
+            |_, (mut battery, reserve), _| battery.0 += reserve.0,
+        )?,
+    );
+    plan.system(
+        "drain",
+        &[],
+        System::each_filtered::<(Write<Battery>,), Not<With<Reserve>>>(|_, (mut battery,), _| {
+            battery.0 -= 1
+        })?,
+    );
+    plan.system(
+        "audit",
+        &["charge", "drain"],
+        System::params_for::<(Res<Budget>, ResMut<Sum>), (Read<Battery>,)>(
+            |(budget, sum), rows, _| {
+                rows.for_each(|_, (b,)| sum.0 += b.0.min(budget.0));
+            },
+        )?,
+    );
+    plan.system(
+        "settle",
+        &["audit"],
+        System::resources::<(ResMut<Budget>, Res<Sum>)>(|(budget, sum), _| budget.0 -= sum.0)?,
+    );
+    plan.prepare(&mut world)?;
+    plan.run(&mut world)?;
+    assert_eq!(world.get::<Battery>(charged).unwrap().0, 13);
+    assert_eq!(world.get::<Battery>(spare).unwrap().0, 9);
+    assert_eq!(world.resource::<Budget>().unwrap().0, 78);
+    Ok(())
+}

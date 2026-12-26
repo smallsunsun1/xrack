@@ -39,6 +39,28 @@ impl Pattern {
         }
         Some(Self(out))
     }
+    pub(crate) fn spans(&self, world: &World, terms: &[query::Access]) -> Option<Vec<query::Span>> {
+        let mut spans = world.query_spans(terms)?;
+        for &(id, _) in self.0.iter().flatten() {
+            if world
+                .columns
+                .get(&id)
+                .is_some_and(|c| !c.entities().is_empty() && c.runs().is_empty())
+            {
+                return None;
+            }
+        }
+        spans.retain(|span| {
+            self.matches(|key| {
+                world.columns.get(&key).is_some_and(|col| {
+                    col.runs()
+                        .binary_search_by_key(&span.group, |r| r.group)
+                        .is_ok()
+                })
+            })
+        });
+        Some(spans)
+    }
     fn combine<const N: usize>(terms: [Self; N], any: bool) -> Option<Self> {
         if any {
             let mut result = Self(Vec::new());
@@ -159,6 +181,14 @@ combine!(A:a,B:b,C:c,D:d,E:e,F:f,G:g);
 combine!(A:a,B:b,C:c,D:d,E:e,F:f,G:g,H:h);
 
 impl World {
+    // Share the same structural predicate and group checks with the paired
+    // executor. A stale marker column requires per-entity lookup until flush.
+    fn filtered_spans<Q: Query, F: QueryFilter>(&self) -> Option<Vec<query::Span>> {
+        self.layout.as_ref()?;
+        let pattern = F::pattern(false)?;
+        Q::with_access(|terms| pattern.spans(self, terms))
+    }
+
     pub fn for_each_filtered<Q: Query, F: QueryFilter>(
         &mut self,
         visit: impl for<'a> FnMut(Entity, Q::Row<'a>),
@@ -175,6 +205,16 @@ impl World {
         let Some(column) = self.columns.get(&lead) else {
             return Ok(0);
         };
+        if let Some(spans) = self.filtered_spans::<Q, F>() {
+            if spans.is_empty() {
+                return Ok(0);
+            }
+            return Ok(Q::visit_selected(
+                Columns::local(self, writes, since),
+                Some(query::Selection::Packed(spans)),
+                visit,
+            ));
+        }
         let positions: Vec<usize> = {
             let matches = F::prepare(self, since);
             column
@@ -189,7 +229,7 @@ impl World {
         }
         Ok(Q::visit_selected(
             Columns::local(self, writes, since),
-            Some(positions),
+            Some(query::Selection::Rows(positions)),
             visit,
         ))
     }
@@ -198,6 +238,16 @@ impl World {
         since: Revision,
         mut visit: impl for<'a> FnMut(Entity, Q::Row<'a>),
     ) -> Result<usize, DuplicateComponent> {
+        if self.layout.is_some() {
+            Q::with_access(query::validate)?;
+            if let Some(spans) = self.filtered_spans::<Q, F>() {
+                return Ok(Q::visit_selected(
+                    Columns::shared(self, since),
+                    Some(query::Selection::Packed(spans)),
+                    visit,
+                ));
+            }
+        }
         let matches = F::prepare(self, since);
         let mut count = 0;
         self.for_each_read_since::<Q>(since, |id, row| {

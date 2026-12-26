@@ -266,6 +266,7 @@ export component Studio inherits Window {
     in-out property <string> film-shot-frames;
     in property <string> film-channel;
     in-out property <string> film-scalar;
+    in-out property <string> film-field-path: "Appearance.pitch";
     in-out property <string> film-clip;
     in-out property <string> film-fade;
     in-out property <string> film-offset: "0";
@@ -1533,7 +1534,7 @@ export component Studio inherits Window {
     sync-clock := GameClock { steps-per-second: 15; running <- root.online && !root.disconnected && !root.playing;
         step(delta,elapsed,tick) => {root.issue.emit("sync-tick", board.mouse-x / 1px, board.mouse-y / 1px, (board.has-hover || board.contains-press) && root.panel == 0 ? 1 : 0,0);}
     }
-    watch-clock := GameClock { steps-per-second: 2; running <- root.watching && !root.playing && !root.player && !root.game-live;
+    watch-clock := GameClock { steps-per-second: 2; running <- root.watching && !root.player && !root.game-live;
         step(delta,elapsed,tick) => {root.issue.emit("watch-tick",0,0,0,0);}
     }
     in property <bool> multi;
@@ -3401,7 +3402,7 @@ export component Studio inherits Window {
                 pos-x <-> root.film-x;py <-> root.film-y;pz <-> root.film-z;yaw <-> root.film-yaw;size-value <-> root.film-scale;
                 source-frame <-> root.film-offset;speed-percent <-> root.film-speed;span-frames <-> root.film-span;
                 shot-active <- root.film-shot-active;shot-range <- root.film-shot-range;
-                scalar-name <- root.film-channel;scalar-value <-> root.film-scalar;
+                field-path <-> root.film-field-path;scalar-name <- root.film-channel;scalar-value <-> root.film-scalar;
                 shot-name <-> root.film-shot-name;shot-frames <-> root.film-shot-frames;
                 clip-name <-> root.film-clip;fade <-> root.film-fade;code <-> root.film-code;shown <-> root.film-visible;looping <-> root.film-repeat;
                 change(verb,a,b,c)=>{root.send(verb,a,b,c,0);}

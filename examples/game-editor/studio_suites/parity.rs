@@ -1336,6 +1336,12 @@ fn check_world_and_motion_tools(
         assert_eq!(a.component().get_command(), cmd);
         assert_eq!(live.get("command")?, Value::String(cmd.into()));
     }
+    a.update(|ui| ui.set_film_lane(1));
+    b.update(|ui| ui.set("film-lane", Value::Int(1)).unwrap());
+    a.click("film-bind");
+    b.click("film-bind");
+    assert_eq!(a.component().get_command(), "film-bind");
+    assert_eq!(live.get("command")?, Value::String("film-bind".into()));
     a.update(|ui| ui.set_film_lane(2));
     b.update(|ui| ui.set("film-lane", Value::Int(2)).unwrap());
     a.click("film-timing");
@@ -1903,6 +1909,10 @@ fn check_panels_and_scene_tools(
     b.update(|app| app.set("atlas-open", Value::Bool(true)).unwrap());
     for (id, command) in [
         ("atlas-n", "atlas-edge"),
+        ("atlas-ne", "atlas-edge"),
+        ("atlas-se", "atlas-edge"),
+        ("atlas-sw", "atlas-edge"),
+        ("atlas-nw", "atlas-edge"),
         ("atlas-sprite", "atlas-tab"),
         ("atlas-art", "atlas-tab"),
         ("atlas-close", "atlas-close"),

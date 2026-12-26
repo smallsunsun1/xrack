@@ -55,20 +55,83 @@ pub fn load_declared_mesh(
     options: MeshImportOptions,
     declared: &BTreeSet<PathBuf>,
 ) -> Result<MeshFile, String> {
-    load(path, options, Some(declared)).map_err(|error| format!("{}: {error}", path.display()))
+    load(path, options, Some(Inputs::Declared(declared)))
+        .map_err(|error| format!("{}: {error}", path.display()))
+}
+
+/// Discover dependencies during a local Studio reimport. The callback also
+/// sees missing local sidecars so creating one can wake a failed job.
+pub fn load_project_mesh(
+    path: &Path,
+    root: &Path,
+    observe: &dyn Fn(&Path),
+) -> Result<MeshFile, String> {
+    load(
+        path,
+        Default::default(),
+        Some(Inputs::Project(root, observe)),
+    )
+    .map_err(|error| format!("{}: {error}", path.display()))
+}
+
+#[derive(Clone, Copy)]
+enum Inputs<'a> {
+    Declared(&'a BTreeSet<PathBuf>),
+    Project(&'a Path, &'a dyn Fn(&Path)),
+}
+fn asset_path(
+    base: &Path,
+    relative: &Path,
+    inputs: Option<Inputs<'_>>,
+    kind: &str,
+) -> Result<PathBuf, String> {
+    let declared = match inputs {
+        Some(Inputs::Declared(files)) => Some(files),
+        Some(Inputs::Project(root, observe)) => {
+            let path = base.join(relative);
+            let resolved = match path.canonicalize() {
+                Ok(p) => p,
+                Err(err) => {
+                    if let Some(parent) = path.parent().and_then(|p| p.canonicalize().ok())
+                        && parent.starts_with(root)
+                        && let Some(file) = path.file_name()
+                    {
+                        observe(&parent.join(file));
+                    }
+                    return Err(err.to_string());
+                }
+            };
+            if !resolved.starts_with(root) {
+                return Err(format!("{kind} outside the project"));
+            }
+            observe(&resolved);
+            return Ok(resolved);
+        }
+        None => None,
+    };
+    xrack_assets::files::asset_path(base, relative, declared, kind)
 }
 
 fn load(
     path: &Path,
     options: MeshImportOptions,
-    declared: Option<&BTreeSet<PathBuf>>,
+    declared: Option<Inputs<'_>>,
 ) -> Result<MeshFile, String> {
     let source = MeshSource::from_path(path)?;
     let path = path.canonicalize().map_err(|error| error.to_string())?;
-    if declared.is_some_and(|files| !files.contains(&path)) {
-        return Err("undeclared mesh".into());
+    match declared {
+        Some(Inputs::Declared(files)) if !files.contains(&path) => {
+            return Err("undeclared mesh".into());
+        }
+        Some(Inputs::Project(root, observe)) => {
+            if !path.starts_with(root) {
+                return Err("mesh outside the project".into());
+            }
+            observe(&path);
+        }
+        _ => {}
     }
-    let (mut asset, inputs) = source.load(&path, declared)?;
+    let (mut asset, inputs) = source.load_with(&path, declared)?;
     if options.lightmap_uv {
         asset = asset.map_material_variants(|mesh| source.generate_lightmap_uv(mesh))?;
     }

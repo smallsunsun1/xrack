@@ -246,7 +246,9 @@ impl SquadNavigation {
     fn replan(&mut self, w: &mut World, ids: &[Entity], changed: bool) -> Result<(), &'static str> {
         let mut queue = Vec::new();
         for &id in ids {
-            if w.get::<Vitals>(id).is_some_and(|v| !v.alive()) {
+            if !crate::play::LocalStep::active(w, id)
+                || w.get::<Vitals>(id).is_some_and(|v| !v.alive())
+            {
                 continue;
             }
             let route = w.get_mut::<SquadGoal>(id).ok_or("missing route")?;
@@ -302,7 +304,8 @@ impl SquadNavigation {
         let mut actors = Vec::new();
         for (i, &id) in ids.iter().enumerate() {
             let pos = current(w, id).ok_or("missing pose")?;
-            let alive = w.get::<Vitals>(id).is_none_or(Vitals::alive);
+            let alive = crate::play::LocalStep::active(w, id)
+                && w.get::<Vitals>(id).is_none_or(Vitals::alive);
             let route = w.get_mut::<SquadGoal>(id).ok_or("missing route")?;
             let mut preferred = Vector3D::default();
             while alive
@@ -353,6 +356,9 @@ impl SquadNavigation {
             return Err("invalid crowd solution");
         }
         for (id, movement) in ids.into_iter().zip(moves) {
+            if !crate::play::LocalStep::active(w, id) {
+                continue;
+            }
             if let Some(t) = w.get_mut::<LocalTransform>(id) {
                 let mut matrix = t.0.coefficients();
                 matrix[9] += movement.velocity.x * seconds;

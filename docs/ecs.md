@@ -429,9 +429,30 @@ schedule.system("report", &[], update);
 ```
 
 Each callback finishes borrowing its rows before the next query begins.
-Overlapping accesses are therefore allowed in sequence. Resource and
-query-set systems run exclusively. Use deferred commands for structural
-edits. See [the external host test](../examples/game-plugin/tests/host.rs)
+Overlapping accesses are therefore allowed in sequence. Dynamic query sets
+(`System::params` and `System::query_set`) run exclusively. When the row
+type is known, declare it alongside the resources so the scheduler can
+check both kinds of access before launching workers.
+
+```rust
+let audit = System::params_for::<(Res<Limit>, ResMut<Report>), (Read<Battery>,)>(
+    |(limit, report), rows, _| {
+        report.total = 0;
+        rows.for_each(|_, (battery,)| report.total += battery.0.min(limit.0));
+    },
+)?;
+schedule.system("audit", &[], audit);
+```
+
+`QueryView::for_each` consumes one view. The callback runs once per enabled
+invocation, including when no rows match. Use `System::resources::<P>`
+for a callback with just the injected tuple and commands. Readers of the
+same resource may overlap. A writer waits for prior readers and writers of
+that resource. Locals belong to each system. These systems use the ordinary
+column scheduler, so two writes to the same component still serialize here.
+Missing resources preserve the change cursor. A worker panic restores
+ownership of columns and resources, keeps direct writes and drops unpublished
+commands. Use deferred commands for structural edits. See [the external host test](../examples/game-plugin/tests/host.rs)
 and [resource injection](../crates/xrack-ecs/src/params.rs).
 
 ### Sparse joins and row parallelism
@@ -450,7 +471,12 @@ rows in the leading column. A custom batching strategy changes the
 threshold. The same layout is prepared for serial runs of these systems.
 Revision filters keep their own selection path. Structural commands are
 coalesced at wave boundaries, including after removal, reinsertion or
-entity-slot reuse.
+entity-slot reuse. The scheduler collects requested columns for a wave
+before building a layout. Call `schedule.prepare(&mut world)?` after
+loading the scene to prepare all eligible stages together. This validates
+dependencies and flushes pending structural edits without evaluating
+conditions, invoking systems or advancing change cursors. Explicit sparse
+exclusions and the automatic packing threshold still apply.
 
 For example, soldiers have position, velocity and health. Buildings have
 position and health. Obstacles have only position. The following direct
@@ -474,7 +500,10 @@ See [range selection](../crates/xrack-ecs/src/query/plan.rs).
 
 A structural change first invalidates the affected physical ranges. Until
 the next scheduler boundary, ordinary lookups and sparse joins remain valid.
-Call `world.flush_archetypes()` to publish edits outside a schedule. Its
+Call `world.flush_archetypes()` to publish edits outside a schedule. The
+layout folds insertions and removals into each touched entity's previous
+signature in edit order. Retiring a generation drops its pending edits.
+Only matching generations can reuse a slot's saved location. The returned
 `MigrationStats` records reclassified entities, realigned columns and row
 positions inspected. Unmoved runs can keep their existing prefix. When all columns of a run shift by the same amount, the layout
 rotates their common row mapping. The overlap stays in place. Divergent
@@ -525,7 +554,7 @@ change stamps, and discards unpublished commands. A serial schedule,
 a small column, or a query already running beside another system uses
 one worker for the query. WebAssembly always runs rows on the caller.
 
-### Parallel systems sharing one component
+### Parallel systems sharing component columns
 
 ```rust
 schedule.set_execution(Execution::Parallel);
@@ -537,19 +566,36 @@ schedule.each::<(Write<Health>, Without<Player>)>(
 );
 ```
 
-The planner can pair adjacent unconditional queries with the same leading
-column and opposing presence tests on the same marker. At least one
-system writes the lead. Other terms must be shared and cannot use revision
-filters. Before dispatch, the scheduler verifies nonoverlap of the actual
-published ranges and partitions the column into disjoint mutable slices.
-Each side preserves its own packed order. Deferred commands publish in
-registration order. The runtime uses the shared row pool and needs one
-available helper. Missing ranges, sparse layouts or an exhausted budget
-fall back to ordinary execution. The planned batch is an opportunity to
-overlap, not a promise of two threads. Inspect `SystemTiming::worker`.
+The planner can pair adjacent unconditional systems when their structural
+filters cannot match the same entity. This includes multiple shared writes,
+reordered tuples, optional inputs and nested boolean filters.
 
-Unrelated markers, optional components, general boolean filters, multiple
-writes, conditions and explicit dependencies do not establish this proof.
+```rust
+type Team = Or<(With<Player>, With<Frozen>)>;
+let left = System::each_filtered::<(Write<Health>, Write<Position>), Team>(
+    |_, (mut hp, mut p), _| { hp.0 += 1; p.0 += 2; },
+)?;
+let right = System::each_filtered::<(Write<Position>, Write<Health>), Not<Team>>(
+    |_, (mut p, mut hp), _| { p.0 -= 2; hp.0 -= 1; },
+)?;
+schedule.system("team", &[], left).system("others", &[], right);
+```
+
+Here a frozen nonplayer belongs to `Team`, so replacing `Not<Team>` with
+`Without<Player>` would force serial execution. The planner expands
+presence tests into alternatives, capped at 64 alternatives and 64 tests
+per conjunction. Every left/right pair must disagree on a marker.
+Revision filters, unknown predicates and expressions beyond the cap keep
+the ordinary execution path. Conditions and explicit dependencies remain
+ordering boundaries.
+
+At dispatch, the scheduler checks all physical ranges for overlap before
+splitting the columns. Each side visits its own packed order. Deferred
+commands publish in registration order. Missing ranges, unpacked columns
+or an exhausted helper budget fall back to ordinary execution. Check
+`SystemTiming::worker` for actual placement. Single-system and direct
+filtered queries also reuse published ranges for structural filters.
+An edited marker falls back to entity checks until its ranges are current.
 See [the scoped executor](../crates/xrack-ecs/src/disjoint.rs).
 
 ### Shared CPU budget

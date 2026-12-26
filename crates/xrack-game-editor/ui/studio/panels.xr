@@ -614,6 +614,7 @@ export component Sequencer inherits Rectangle {
     in property <string> scalar-name;
     in-out property <string> scalar-value;
     in-out property <string> clip-name;
+    in-out property <string> field-path;
     in-out property <string> fade;
     in-out property <string> code;
     in-out property <bool> shown;
@@ -717,6 +718,8 @@ export component Sequencer inherits Rectangle {
         }
         Text {visible <- root.lane==3;x:14px;y:43px;font-size:12px;color:#b6cce8;text <- @tr("trigger-scene-cue-code-int");}
         cine-code := LineEdit {visible <- root.lane==3;x:14px;y:69px;width:333px;height:30px;accessible-name <- @tr("event-id");text <-> root.code;}
+        cine-field := LineEdit {visible <- root.lane==1 || root.lane>=4;x:164px;y:153px;width:136px;height:26px;accessible-name <- @tr("film-field-path");text <-> root.field-path;}
+        film-bind := Tool {visible <- root.lane==1 || root.lane>=4;x:304px;y:153px;width:52px;height:26px;title <- @tr("film-bind");run=>{root.send("film-bind");}}
         film-property := Tool {visible <- root.lane==1 || root.lane>=4;x:11px;y:153px;width:148px;height:26px;title <- root.lane==1 ? @tr("property-track") : @tr("next-property");run=>{root.send("film-channel");}}
         Text {visible <- root.lane>=4;x:14px;y:43px;color:#b6cce8;font-size:13px;text <- root.scalar-name;}
         cine-scalar := LineEdit {visible <- root.lane>=4;x:14px;y:69px;width:333px;height:30px;accessible-name <- root.scalar-name;text <-> root.scalar-value;}

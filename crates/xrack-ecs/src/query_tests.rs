@@ -483,3 +483,432 @@ fn typed_change_pages_match_exact_stamps_after_moves_and_bulk_borrows() {
         1
     );
 }
+
+type Allies = Or<(With<Player>, With<Frozen>)>;
+type AllyRows = (Write<Health>, Write<Position>, Read<Speed>);
+type EnemyRows = (Write<Position>, Write<Health>, Optional<Speed>);
+
+#[test]
+fn boolean_regions_lend_multiple_writes_across_reordered_tuples_and_edits() {
+    let mut w = World::new();
+    let ids: Vec<_> = (0..10003)
+        .map(|n| {
+            let id = w.spawn((Health(n), Position(n)));
+            if n % 2 == 0 {
+                w.insert(id, Player).unwrap();
+            }
+            if n % 3 == 0 {
+                w.insert(id, Frozen).unwrap();
+            }
+            if n % 5 != 1 || n % 2 == 0 || n % 3 == 0 {
+                w.insert(id, Speed(2)).unwrap();
+            }
+            id
+        })
+        .collect();
+    let mut plan = Schedule::new();
+    plan.set_execution(Execution::Parallel);
+    plan.set_profiling(true);
+    plan.system(
+        "allies",
+        &[],
+        System::each_filtered::<AllyRows, Allies>(|_, (mut hp, mut pos, s), cmd| {
+            if pos.0 == 0 {
+                cmd.spawn((Log(1),));
+            }
+            hp.0 += s.0;
+            pos.0 += 4;
+        })
+        .unwrap(),
+    );
+    plan.system(
+        "enemies",
+        &[],
+        System::each_filtered::<EnemyRows, Not<Allies>>(|_, (mut pos, mut hp, s), cmd| {
+            if pos.0 == 1 {
+                cmd.spawn((Log(2),));
+            }
+            hp.0 -= s.map_or(1, |v| v.0);
+            pos.0 -= 4;
+        })
+        .unwrap(),
+    );
+    plan.prepare(&mut w).unwrap();
+    if !cfg!(target_family = "wasm") {
+        assert_eq!(plan.batches().unwrap()[0].systems, ["allies", "enemies"]);
+        assert!(w.query_plan::<AllyRows>().unwrap().dense_runs.is_some());
+    }
+    assert!(plan.timings().is_empty());
+    let budget = ComputeBudget::new(NonZeroUsize::new(2).unwrap());
+    for step in 0..2 {
+        if step == 1 {
+            w.remove::<Player>(ids[2]);
+            w.insert(ids[5], Frozen).unwrap();
+        }
+        let since = w.revision();
+        budget.run(|| plan.run(&mut w)).unwrap();
+        if !cfg!(target_family = "wasm") && budget.participants() > 1 {
+            assert_ne!(plan.timings()[0].worker, plan.timings()[1].worker);
+        }
+        assert_eq!(
+            plan.timings().iter().filter_map(|s| s.rows).sum::<usize>(),
+            ids.len()
+        );
+        assert_eq!(w.changed::<Health>(since).count(), ids.len());
+        assert_eq!(w.changed::<Position>(since).count(), ids.len());
+        assert_eq!(w.changed::<Speed>(since).count(), 0);
+        for (i, &id) in ids.iter().enumerate() {
+            let n = i as i32;
+            let ally = i % 2 == 0 || i % 3 == 0;
+            let applied = if step == 1 && (i == 2 || i == 5) {
+                0
+            } else if ally {
+                step + 1
+            } else {
+                -step - 1
+            };
+            let speed = w.get::<Speed>(id).map_or(1, |s| s.0);
+            assert_eq!(w.get::<Position>(id).unwrap().0, n + 4 * applied);
+            assert_eq!(w.get::<Health>(id).unwrap().0, n + speed * applied);
+        }
+        if step == 0 {
+            assert!(w.query::<Log>().map(|(_, l)| l.0).eq([1, 2]));
+        }
+    }
+}
+
+#[test]
+fn only_proven_boolean_disjointness_can_relax_a_write_conflict() {
+    fn groups<A: QueryFilter, B: QueryFilter>() -> usize {
+        let mut s = Schedule::new();
+        s.set_execution(Execution::Parallel);
+        s.system(
+            "one",
+            &[],
+            System::each_filtered::<(Write<Health>,), A>(|_, _, _| {}).unwrap(),
+        );
+        s.system(
+            "two",
+            &[],
+            System::each_filtered::<(Write<Health>,), B>(|_, _, _| {}).unwrap(),
+        );
+        s.batches().unwrap().len()
+    }
+    assert_eq!(groups::<Allies, Without<Player>>(), 2);
+    assert_eq!(groups::<Changed<Health>, Not<Changed<Health>>>(), 2);
+    assert_eq!(groups::<Added<Player>, Without<Player>>(), 2);
+    if !cfg!(target_family = "wasm") {
+        assert_eq!(
+            groups::<Not<(With<Player>, Without<Frozen>)>, (With<Player>, Without<Frozen>)>(),
+            1
+        );
+    }
+}
+
+#[test]
+fn coalesced_edits_follow_recycled_slots_and_last_membership() {
+    let mut w = World::new();
+    let id = w.spawn((Position(1), Speed(1)));
+    let stable = w.spawn((Position(2), Speed(2)));
+    w.pack_archetypes(&[]);
+    let rev = w.revision();
+    w.remove::<Speed>(id);
+    w.insert(id, Speed(6)).unwrap();
+    assert!(w.despawn(id));
+    let tmp = w.spawn((Health(9),));
+    assert!(w.despawn(tmp));
+    let last = w.spawn((Position(3), Speed(4)));
+    assert_eq!(last.slot, id.slot);
+    w.remove::<Speed>(stable);
+    w.insert(stable, Speed(3)).unwrap();
+    w.remove::<Speed>(last);
+    w.insert(last, Speed(5)).unwrap();
+    assert_eq!(w.flush_archetypes().entities, 2);
+    assert_eq!(w.flush_archetypes().entities, 0);
+    assert_eq!(w.changed::<Speed>(rev).count(), 2);
+    assert_eq!(w.query::<Health>().count(), 0);
+    assert_eq!(
+        w.for_each_read::<(Read<Position>, Read<Speed>)>(|id, (p, v)| {
+            assert!(id == stable || id == last);
+            assert_eq!((p.0, v.0), if id == last { (3, 5) } else { (2, 3) });
+        }),
+        Ok(2)
+    );
+}
+
+#[derive(Resource)]
+struct Distance(i32);
+
+#[cfg(not(target_family = "wasm"))]
+#[test]
+fn typed_system_params_share_reads_and_order_conflicting_accesses() {
+    let budget = ComputeBudget::new(NonZeroUsize::new(2).unwrap());
+    if budget.participants() < 2 {
+        return;
+    }
+    let (send, recv) = mpsc::sync_channel(1);
+    let (reply, wait) = mpsc::sync_channel(1);
+    let (recv, wait) = (Mutex::new(recv), Mutex::new(wait));
+    let mut w = World::new();
+    let id = w.spawn((Health(1), Speed(2)));
+    w.insert_resource(Rate(3));
+    w.insert_resource(Total(0));
+    w.insert_resource(Distance(0));
+    let mut plan = Schedule::new();
+    plan.set_execution(Execution::Parallel);
+    plan.set_profiling(true);
+    plan.system(
+        "heal",
+        &[],
+        System::params_for::<(Res<Rate>, ResMut<Total>, Local<i32>), (Write<Health>,)>(
+            move |(rate, total, step), rows, cmd| {
+                send.send(()).unwrap();
+                wait.lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(5))
+                    .unwrap();
+                *step += 1;
+                rows.for_each(|_, (mut hp,)| {
+                    hp.0 += rate.0;
+                    total.0 += hp.0;
+                });
+                cmd.spawn((Log(*step),));
+            },
+        )
+        .unwrap(),
+    );
+    plan.system(
+        "move",
+        &[],
+        System::params_for::<(Res<Rate>, ResMut<Distance>), (Write<Speed>,)>(
+            move |(rate, dist), rows, _| {
+                recv.lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(5))
+                    .unwrap();
+                reply.send(()).unwrap();
+                rows.for_each(|_, (mut speed,)| {
+                    speed.0 += rate.0;
+                    dist.0 += speed.0;
+                });
+            },
+        )
+        .unwrap(),
+    );
+    plan.system(
+        "report",
+        &[],
+        System::resources::<(Res<Total>, Res<Distance>, ResMut<Rate>)>(|(sum, dist, rate), cmd| {
+            cmd.spawn((Log(sum.0 + dist.0),));
+            rate.0 += 1;
+        })
+        .unwrap(),
+    );
+    let batches = plan.batches().unwrap();
+    assert_eq!(batches.len(), 2);
+    assert_eq!(batches[0].systems, ["heal", "move"]);
+    assert_eq!(batches[1].systems, ["report"]);
+    for _ in 0..2 {
+        budget.run(|| plan.run(&mut w)).unwrap();
+        assert_ne!(plan.timings()[0].worker, plan.timings()[1].worker);
+        assert_eq!(plan.timings()[1].rows, Some(1));
+    }
+    assert_eq!(w.get::<Health>(id).unwrap().0, 8);
+    assert_eq!(w.get::<Speed>(id).unwrap().0, 9);
+    assert_eq!(w.resource::<Total>().unwrap().0, 12);
+    assert_eq!(w.resource::<Distance>().unwrap().0, 14);
+    assert!(w.ordered::<Log>().map(|(_, l)| l.0).eq([1, 9, 2, 26]));
+}
+
+#[test]
+fn missing_params_preserve_cursors_and_empty_queries_still_run() {
+    assert!(
+        System::params_for::<(Res<Rate>, ResMut<Rate>), (Write<Health>,)>(|_, _, _| {}).is_err()
+    );
+    assert!(
+        System::params_for::<(Res<Rate>,), (Read<Health>, Write<Health>)>(|_, _, _| {}).is_err()
+    );
+    let mut w = World::new();
+    let mut plan = Schedule::new();
+    plan.set_execution(Execution::Parallel);
+    plan.set_profiling(true);
+    plan.system(
+        "sum",
+        &[],
+        System::params_for::<(Res<Rate>, ResMut<Total>, Local<i32>), (Changed<Health>,)>(
+            |(rate, total, count), rows, cmd| {
+                *count += 1;
+                cmd.spawn((Log(*count),));
+                rows.for_each(|_, (hp,)| total.0 += hp.0 * rate.0);
+            },
+        )
+        .unwrap(),
+    );
+    w.insert_resource(Total(0));
+    w.spawn((Health(2),));
+    let rev = w.resource_revision();
+    plan.run(&mut w).unwrap();
+    assert!(plan.timings()[0].skipped);
+    assert!(!w.resource_changed::<Total>(rev));
+    w.insert_resource(Rate(3));
+    plan.run(&mut w).unwrap();
+    assert_eq!(plan.timings()[0].rows, Some(1));
+    plan.run(&mut w).unwrap();
+    assert_eq!(plan.timings()[0].rows, Some(0));
+    assert_eq!(w.resource::<Total>().unwrap().0, 6);
+    assert!(w.ordered::<Log>().map(|(_, l)| l.0).eq([1, 2]));
+}
+
+#[test]
+fn failed_typed_batch_restores_shared_and_unique_loans_before_retry() {
+    let mut w = World::new();
+    let id = w.spawn((Health(5),));
+    w.insert_resource(Rate(2));
+    w.insert_resource(Total(0));
+    let stamp = w.resource_revision();
+    let mut p = Schedule::new();
+    p.set_execution(Execution::Parallel);
+    p.system(
+        "read",
+        &[],
+        System::resources::<(Res<Rate>,)>(|(r,), cmd| {
+            cmd.spawn((Log(r.0),));
+        })
+        .unwrap(),
+    );
+    p.system(
+        "fail",
+        &[],
+        System::params_for::<(Res<Rate>, ResMut<Total>, Local<bool>), (Write<Health>,)>(
+            |(r, total, done), rows, cmd| {
+                rows.for_each(|_, (mut hp,)| {
+                    hp.0 += r.0;
+                    total.0 += 1;
+                });
+                cmd.spawn((Log(3),));
+                if !*done {
+                    *done = true;
+                    panic!("injected failure");
+                }
+            },
+        )
+        .unwrap(),
+    );
+    assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| p.run(&mut w))).is_err());
+    assert_eq!(w.query::<Log>().count(), 0);
+    assert_eq!(w.get::<Health>(id).unwrap().0, 7);
+    assert_eq!(w.resource::<Total>().unwrap().0, 1);
+    assert!(!w.resource_changed::<Rate>(stamp));
+    assert!(w.resource_changed::<Total>(stamp));
+    p.run(&mut w).unwrap();
+    assert_eq!(w.get::<Health>(id).unwrap().0, 9);
+    assert!(w.ordered::<Log>().map(|(_, l)| l.0).eq([2, 3]));
+}
+
+#[test]
+fn filtered_ranges_fall_back_on_pending_and_sparse_markers() {
+    let mut w = World::new();
+    let a = w.spawn((Health(1), Player));
+    let b = w.spawn((Health(2),));
+    let c = w.spawn((Health(3), Frozen));
+    let check = |w: &mut World, expected: &[Entity]| {
+        let mut read = Vec::new();
+        let mut write = Vec::new();
+        w.for_each_read_filtered::<(Read<Health>,), Allies>(Revision::default(), |id, _| {
+            read.push(id)
+        })
+        .unwrap();
+        w.for_each_filtered::<(Write<Health>,), Allies>(|id, (mut h,)| {
+            write.push(id);
+            h.0 += 1;
+        })
+        .unwrap();
+        assert_eq!(read, write);
+        assert_eq!(read.len(), expected.len());
+        assert!(expected.iter().all(|id| read.contains(id)));
+    };
+    w.pack_archetypes(&[]);
+    check(&mut w, &[a, c]);
+    w.insert(b, Player).unwrap();
+    w.remove::<Player>(a);
+    check(&mut w, &[b, c]);
+    w.flush_archetypes();
+    check(&mut w, &[b, c]);
+    w.pack_archetypes(&[std::any::TypeId::of::<Player>()]);
+    check(&mut w, &[b, c]);
+    w.remove::<Player>(b);
+    check(&mut w, &[c]);
+}
+
+#[test]
+fn panic_in_later_block_keeps_all_column_stamps_and_discards_both_command_buffers() {
+    let mut w = World::new();
+    for i in 0..131 {
+        w.spawn((Position(i), Health(i), Player));
+        w.spawn((Position(i), Health(i)));
+    }
+    w.pack_archetypes(&[]);
+    let mut s = Schedule::new();
+    s.set_execution(Execution::Parallel);
+    s.system(
+        "a",
+        &[],
+        System::each_filtered::<(Write<Health>, Write<Position>), Allies>(
+            |_, (mut h, mut p), cmd| {
+                h.0 += 1;
+                p.0 += 1;
+                cmd.spawn((Log(1),));
+            },
+        )
+        .unwrap(),
+    );
+    s.system(
+        "b",
+        &[],
+        System::each_filtered::<(Write<Position>, Write<Health>), Not<Allies>>(
+            |_, (mut p, mut h), cmd| {
+                p.0 += 1;
+                cmd.spawn((Log(2),));
+                if p.0 == 101 {
+                    panic!("later block");
+                }
+                h.0 += 1;
+            },
+        )
+        .unwrap(),
+    );
+    let since = w.revision();
+    assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.run(&mut w))).is_err());
+    assert_eq!(w.changed::<Position>(since).count(), 232);
+    assert_eq!(w.changed::<Health>(since).count(), 231);
+    assert_eq!(w.query::<Log>().count(), 0);
+    assert_eq!(w.query::<Position>().count(), 262);
+}
+
+#[test]
+fn schedule_preparation_does_not_invoke_conditions_or_skip_first_change() {
+    let mut w = World::new();
+    w.spawn((Health(3),));
+    let mut s = Schedule::new();
+    let seen = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let called = seen.clone();
+    s.system(
+        "once",
+        &[],
+        System::each::<(Changed<Health>,)>(|_, (h,), cmd| {
+            cmd.spawn((Log(h.0),));
+        })
+        .run_if(move |_| {
+            called.store(true, std::sync::atomic::Ordering::Relaxed);
+            true
+        }),
+    );
+    let since = w.revision();
+    s.prepare(&mut w).unwrap();
+    assert_eq!(since, w.revision());
+    assert!(!seen.load(std::sync::atomic::Ordering::Relaxed));
+    s.run(&mut w).unwrap();
+    s.prepare(&mut w).unwrap();
+    s.run(&mut w).unwrap();
+    assert!(w.ordered::<Log>().map(|(_, l)| l.0).eq([3]));
+}

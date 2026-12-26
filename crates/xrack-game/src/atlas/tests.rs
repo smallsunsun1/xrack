@@ -988,3 +988,47 @@ fn frame_progress_preserves_reverse_ping_pong_and_variant_phase() -> io::Result<
     assert_eq!(f.frame_progress(), 0.5);
     Ok(())
 }
+
+#[test]
+fn diagonal_masks_fall_back_then_reconnect_across_a_terrain_set() -> io::Result<()> {
+    let mut t = Terrain::sample([3, 3], 16, |_| 0, |_| Surface::Grass)?;
+    let mut set = TileSet::new(
+        "shore.xrtex".into(),
+        Grid {
+            columns: 8,
+            rows: 3,
+            ..Default::default()
+        },
+    )?;
+    let g = Surface::Grass.palette_index();
+    set.tiles[g].terrain_set = 7;
+    for (mask, first) in [(15, 2), (38, 3), (255, 4)] {
+        set.tiles[g].rules_mut(mask).insert(
+            mask,
+            Strip {
+                first,
+                frames: 2,
+                ticks: 1,
+            },
+        );
+    }
+    let plan = set.resolve(&t)?;
+    assert_eq!(plan.frames()[0], 3);
+    assert_eq!(plan.frames()[4], 4);
+    t.paint_tiles(&[[2, 0]], Surface::Water, TileBrush::Stroke)?;
+    assert_eq!(set.resolve(&t)?.frames()[4], 2);
+    set.tiles[Surface::Water.palette_index()].terrain_set = 7;
+    let mut p = set.resolve(&t)?;
+    assert_eq!(p.frames()[4], 4);
+    assert!(p.sample(1));
+    assert_eq!(p.frames()[4], 5);
+    assert!(!t.surfaces()[2].passable());
+    let mut map = WorldMap::new([3, 3], [16, 16])?;
+    map.scene.tileset = Some(set);
+    map.scene.terrain = Some(t);
+    assert_eq!(
+        WorldMap::from_scene(&map.to_scene()?)?.scene.tileset,
+        map.scene.tileset
+    );
+    Ok(())
+}

@@ -12,7 +12,8 @@ use xrack_runtime::scene3d::{
 };
 use xrack_syntax::wavefront::directives;
 
-use xrack_assets::files::{asset_path, local_path, read_asset};
+use crate::asset_path;
+use xrack_assets::files::{local_path, read_asset};
 
 const MAX_FACE_CORNERS: usize = 64;
 const MAX_LIBRARIES: usize = 32;
@@ -47,7 +48,7 @@ struct Geometry<'a> {
 
 pub(super) fn load(
     path: &Path,
-    declared: Option<&BTreeSet<PathBuf>>,
+    declared: Option<crate::Inputs<'_>>,
 ) -> Result<(MeshAsset, BTreeSet<PathBuf>), String> {
     let bytes = read_asset(path, "OBJ")?;
     let text = std::str::from_utf8(&bytes).map_err(|_| "OBJ must be UTF-8")?;
@@ -359,7 +360,7 @@ fn triangulate(
 }
 
 struct MaterialLoader<'a> {
-    declared: Option<&'a BTreeSet<PathBuf>>,
+    declared: Option<crate::Inputs<'a>>,
     inputs: BTreeSet<PathBuf>,
     definitions: BTreeMap<String, Material>,
     images: BTreeMap<PathBuf, (Arc<MeshImage>, bool)>,

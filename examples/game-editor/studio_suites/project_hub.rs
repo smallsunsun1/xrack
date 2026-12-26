@@ -664,3 +664,47 @@ fn organize_current_scene_from_project_panel_and_keep_save_identity()
     assert!(studio::open_project(&root, false).is_ok());
     Ok(())
 }
+
+#[test]
+fn local_play_discovers_replaced_sidecars_and_recovers_without_restarting()
+-> Result<(), Box<dyn std::error::Error>> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().join("hot");
+    projects::create(&root, "arena")?;
+    let manifest = std::fs::read(root.join("assets.json"))?;
+    let (mut app, _owner) = studio::open_project(&root, false)?;
+    assert!(app.get_watching());
+    app.invoke_action("play".into());
+    assert!(app.get_playing(), "{}", app.get_notice());
+    let obj = root.join("assets/beacon.obj");
+    let mtl = root.join("assets/replacement.mtl");
+    let material = std::fs::read_to_string(root.join("assets/beacon.mtl"))?;
+    let poll = |app: &mut Studio, failure: bool| {
+        let start = std::time::Instant::now();
+        loop {
+            app.invoke_action("watch-tick".into());
+            let status = app.get_notice();
+            if (failure && status.contains("Hot reload failed"))
+                || (!failure && status.contains("Models and materials updated"))
+            {
+                break;
+            }
+            assert!(start.elapsed().as_secs() < 6, "{status}");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(app.get_playing());
+    };
+    std::fs::write(
+        &obj,
+        std::fs::read_to_string(&obj)?.replace("beacon.mtl", "replacement.mtl"),
+    )?;
+    poll(&mut app, true);
+    std::fs::write(&mtl, &material)?;
+    poll(&mut app, false);
+    std::fs::write(&mtl, "newmtl broken\nKd bad\n")?;
+    poll(&mut app, true);
+    std::fs::write(&mtl, format!("{material}\n# fixed\n"))?;
+    poll(&mut app, false);
+    assert_eq!(std::fs::read(root.join("assets.json"))?, manifest);
+    Ok(())
+}

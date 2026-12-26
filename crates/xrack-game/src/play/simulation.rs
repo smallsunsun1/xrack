@@ -155,10 +155,17 @@ impl SceneSystems {
             }
         }
         let per_second = 1000 / STEP.as_millis() as u64;
-        if second && frame.is_multiple_of(per_second) {
-            let ids: Vec<_> = world.query::<Appearance>().map(|(e, _)| e).collect();
-            for id in ids {
-                world.send(Second(id, (frame / per_second) as i64));
+        if second && (frame.is_multiple_of(per_second) || !self.time.clocks.is_empty()) {
+            let ids: Vec<_> = world
+                .query::<Appearance>()
+                .filter_map(|(e, _)| {
+                    let at = LocalStep::frame(world, e, frame);
+                    (LocalStep::active(world, e) && at.is_multiple_of(per_second))
+                        .then_some((e, at))
+                })
+                .collect();
+            for (id, at) in ids {
+                world.send(Second(id, (at / per_second) as i64));
             }
         }
         Ok(())
@@ -258,6 +265,7 @@ impl SceneHost for SceneWorld {
             scene: &self.scene,
             layer: &self.layer,
             systems: &mut self.systems,
+            registry: self.modules.registry(),
         }
     }
 }

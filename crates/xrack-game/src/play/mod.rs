@@ -25,12 +25,14 @@ pub use migration::Migration;
 pub use roster::{
     Roster, TreeHandle, TreeSpawner, prototype, resolve_tree, spawned_trees, world_pose,
 };
+mod domains;
 #[cfg(test)]
 mod reliability;
 #[cfg(test)]
 mod tests;
 mod tick;
 mod time;
+pub use domains::{LocalStep, TimeDomain, TimeMode};
 pub use tick::{SceneAccess, SceneHost, step_scene};
 pub use time::{Pacing, Realtime, SceneTime};
 mod differences;

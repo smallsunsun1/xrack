@@ -115,7 +115,15 @@ fn behaviors(world: &mut World, _: &mut xrack_ecs::Commands) {
         .query::<Vitals>()
         .filter_map(|(e, v)| (!v.alive()).then_some(e))
         .collect();
+    let clocks: BTreeMap<_, _> = world.query::<LocalStep>().map(|(id, s)| (id, *s)).collect();
     for (id, pose, behavior) in world.join_mut::<LocalTransform, Behavior>() {
+        let mut time = time;
+        if let Some(step) = clocks.get(&id) {
+            if !step.advances {
+                continue;
+            }
+            time.tick = step.tick;
+        }
         if fallen.contains(&id) {
             continue;
         }
@@ -222,6 +230,9 @@ impl Destination {
         let reached = world
             .ordered::<Self>()
             .filter_map(|(actor, d)| {
+                if !LocalStep::active(world, actor) {
+                    return None;
+                }
                 if d.waypoints.len() == 1 && d.next() == d.goal {
                     return None;
                 }
@@ -262,17 +273,23 @@ impl Plugin for Movement {
         plan.system(
             "studio.motion",
             &[],
-            System::par_each::<(Write<LocalTransform>, Read<Motion>, Optional<Vitals>)>(
-                |_, (mut t, m, life), _| {
-                    if life.is_some_and(|v| !v.alive()) {
-                        return;
-                    }
-                    if !m.gravity && m.speed != 0 {
-                        let p = t.0.origin();
-                        t.set_position(p.x + f64::from(m.speed) * STEP.as_secs_f64(), p.y, p.z);
-                    }
-                },
-            ),
+            System::par_each::<(
+                Write<LocalTransform>,
+                Read<Motion>,
+                Optional<Vitals>,
+                Optional<LocalStep>,
+            )>(|_, (mut t, m, life, clock), _| {
+                if clock.is_some_and(|s| !s.advances) {
+                    return;
+                }
+                if life.is_some_and(|v| !v.alive()) {
+                    return;
+                }
+                if !m.gravity && m.speed != 0 {
+                    let p = t.0.origin();
+                    t.set_position(p.x + f64::from(m.speed) * STEP.as_secs_f64(), p.y, p.z);
+                }
+            }),
         );
         plan.system(
             "studio.xr-drive",
@@ -283,7 +300,11 @@ impl Plugin for Movement {
                 Optional<Vitals>,
                 Optional<Destination>,
                 Optional<SquadGoal>,
-            )>(|_, (drive, mut t, life, dest, goal), _| {
+                Optional<LocalStep>,
+            )>(|_, (drive, mut t, life, dest, goal, clock), _| {
+                if clock.is_some_and(|s| !s.advances) {
+                    return;
+                }
                 if drive.0 == [0, 0]
                     || dest.is_some()
                     || goal.is_some()
@@ -304,7 +325,11 @@ impl Plugin for Movement {
                 Read<Patrol>,
                 Write<Cursor>,
                 Optional<Vitals>,
-            )>(|_, (mut pose, route, mut cursor, life), _| {
+                Optional<LocalStep>,
+            )>(|_, (mut pose, route, mut cursor, life, clock), _| {
+                if clock.is_some_and(|s| !s.advances) {
+                    return;
+                }
                 if !life.is_some_and(|v| !v.alive()) {
                     cursor.advance(&mut pose, route);
                 }
@@ -324,7 +349,11 @@ impl Plugin for Movement {
                 Optional<Vitals>,
                 Optional<crate::motion::RootMotion>,
                 Optional<CharacterMotor>,
-            )>(|_, (mut pose, dest, life, root, motor), _| {
+                Optional<LocalStep>,
+            )>(|_, (mut pose, dest, life, root, motor, clock), _| {
+                if clock.is_some_and(|s| !s.advances) {
+                    return;
+                }
                 if root.is_some() || motor.is_some() || dest.guarded {
                     return;
                 }
@@ -346,7 +375,11 @@ impl Plugin for Movement {
                 Optional<Vitals>,
                 Optional<crate::activity::CharacterController3D>,
                 Optional<crate::motion::RootMotion>,
-            )>(|_, (pose, dest, mut motor, life, drive, root), _| {
+                Optional<LocalStep>,
+            )>(|_, (pose, dest, mut motor, life, drive, root, clock), _| {
+                if clock.is_some_and(|s| !s.advances) {
+                    return;
+                }
                 if root.is_some() {
                     return;
                 }

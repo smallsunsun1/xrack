@@ -131,6 +131,19 @@ enum Operation {
 }
 
 impl Operation {
+    fn layout_request(&self) -> Option<crate::archetype::LayoutRequest<'_>> {
+        match self {
+            Self::Query {
+                access, batching, ..
+            } => Some((access, Some(batching.unwrap_or_default()), None)),
+            Self::Filtered { access, kernel, .. } => Some((
+                access,
+                Some(crate::BatchingStrategy::default()),
+                Some(&kernel.pattern),
+            )),
+            _ => None,
+        }
+    }
     fn resources(&self) -> &[ResourceAccess] {
         match self {
             Self::Query { resources, .. } => resources,

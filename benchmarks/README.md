@@ -83,6 +83,15 @@ A [separate Cargo workspace](runtime/bevy/README.md) runs the same
 workload with Bevy ECS and XRack under one Rust release profile.
 The Bevy dependencies are only used by this comparison.
 
+Run `bazel run --config=fast-ui //benchmarks:ecs_queries -- --advanced`
+for two additional 100,000-entity workloads. The first partitions actors
+by `Player OR Frozen` and its complement. Both systems write health and
+position in opposite tuple order. The second shares a read-only resource
+between two systems writing separate columns. Each workload runs in serial
+and parallel with the same inputs. Preparation is timed separately. The
+driver verifies every final value by entity after all 36 invocations.
+These CPU-heavy callbacks measure available overlap, not whole-game FPS.
+
 ## Automatic ECS migration
 
 Run `bazel run --config=fast-ui //benchmarks:ecs_rows -- --migration`.

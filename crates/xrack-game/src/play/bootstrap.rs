@@ -49,6 +49,18 @@ impl SceneWorld {
         restore: Option<(FixedTime, &xrack_ecs::ComponentData)>,
         adapter: impl ActorSetup,
     ) -> io::Result<Self> {
+        if let Some(film) = &map.scene.cinematic {
+            for (&id, actor) in &film.actors {
+                for field in actor.fields.values() {
+                    let data = map
+                        .scene
+                        .components(id)
+                        .and_then(|d| d.get(&field.component))
+                        .ok_or_else(|| invalid("Missing timeline component"))?;
+                    field.validate_fields(reg.registry(), data)?;
+                }
+            }
+        }
         let phase = if adapter.upgrading() {
             Activation::Upgrade
         } else if restore.is_some() {

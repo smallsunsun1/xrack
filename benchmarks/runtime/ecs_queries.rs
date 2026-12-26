@@ -30,6 +30,9 @@ fn work(mut n: u64, add: u64) -> u64 {
     n
 }
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if std::env::args().any(|arg| arg == "--advanced") {
+        return advanced();
+    }
     let mut w = World::new();
     let mut buildings = Vec::new();
     let mut expected = 0;
@@ -98,6 +101,98 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     for (n, (_, hp)) in battle.ordered::<Health>().enumerate() {
         let correct = (0..37).fold(n as u64, |v, _| work(v, if n % 2 == 0 { 3 } else { 7 }));
         assert_eq!(hp.0, correct);
+    }
+    Ok(())
+}
+
+fn advanced() -> Result<(), Box<dyn std::error::Error>> {
+    use xrack_ecs::{Not, Or, Res, Resource, System};
+    #[derive(Component)]
+    struct Frozen;
+    #[derive(Resource)]
+    struct Rate(u64);
+    type Group = Or<(With<Player>, With<Frozen>)>;
+    println!("operation,p50_us,p95_us");
+    for (mode, label) in [
+        (Execution::Serial, "serial"),
+        (Execution::Parallel, "parallel"),
+    ] {
+        let mut w = World::new();
+        w.insert_resource(Rate(13));
+        for n in 0..100000u64 {
+            let id = w.spawn((Health(n), Position(n), Velocity(n)));
+            if n % 3 == 0 {
+                assert!(w.insert(id, Player).is_ok());
+            }
+            if n % 4 == 0 {
+                assert!(w.insert(id, Frozen).is_ok());
+            }
+        }
+        let mut plan = Schedule::new();
+        plan.set_execution(mode);
+        plan.system(
+            "team",
+            &[],
+            System::each_filtered::<(Write<Health>, Write<Position>), Group>(
+                |_, (mut hp, mut p), _| {
+                    hp.0 = work(hp.0, 3);
+                    p.0 = work(p.0, 5);
+                },
+            )?,
+        );
+        plan.system(
+            "rest",
+            &[],
+            System::each_filtered::<(Write<Position>, Write<Health>), Not<Group>>(
+                |_, (mut p, mut hp), _| {
+                    hp.0 = work(hp.0, 7);
+                    p.0 = work(p.0, 11);
+                },
+            )?,
+        );
+        let start = Instant::now();
+        plan.prepare(&mut w)?;
+        let prep = start.elapsed().as_secs_f64() * 1e6;
+        println!("prepare_{label},{prep:.3},{prep:.3}");
+        sample(&format!("multi_write_{label}"), || {
+            assert!(plan.run(black_box(&mut w)).is_ok())
+        });
+        let mut injected = Schedule::new();
+        injected.set_execution(mode);
+        injected.system(
+            "health",
+            &[],
+            System::params_for::<(Res<Rate>,), (Write<Health>,)>(|(rate,), rows, _| {
+                rows.for_each(|_, (mut hp,)| hp.0 = work(hp.0, rate.0));
+            })?,
+        );
+        injected.system(
+            "velocity",
+            &[],
+            System::params_for::<(Res<Rate>,), (Write<Velocity>,)>(|(rate,), rows, _| {
+                rows.for_each(|_, (mut v,)| v.0 = work(v.0, rate.0));
+            })?,
+        );
+        sample(&format!("shared_resource_{label}"), || {
+            assert!(injected.run(black_box(&mut w)).is_ok())
+        });
+        for (n, (id, hp)) in w.ordered::<Health>().enumerate() {
+            let (h, p) = if n % 3 == 0 || n % 4 == 0 {
+                (3, 5)
+            } else {
+                (7, 11)
+            };
+            let repeat = |start, add| (0..36).fold(start, |v, _| work(v, add));
+            assert_eq!(hp.0, repeat(repeat(n as u64, h), 13));
+            assert_eq!(
+                w.get::<Position>(id).map(|v| v.0),
+                Some(repeat(n as u64, p))
+            );
+            assert_eq!(
+                w.get::<Velocity>(id).map(|v| v.0),
+                Some(repeat(n as u64, 13))
+            );
+        }
     }
     Ok(())
 }
