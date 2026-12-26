@@ -213,7 +213,7 @@ impl SquadNavigation {
             *output = source.and_then(|at| Self::plan_path(mesh, at, *target));
         };
         if jobs.len() >= 4 {
-            xrack_ecs::ComputeBudget::current().for_each_scoped(&mut jobs, plan);
+            xrack_ecs::ComputeBudget::current().for_each_adaptive(&mut jobs, plan);
         } else {
             jobs.iter_mut().for_each(plan);
         }

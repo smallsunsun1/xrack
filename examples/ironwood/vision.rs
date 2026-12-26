@@ -28,6 +28,8 @@ fn point(i: usize) -> Pos {
     )
 }
 
+type Footprints = BTreeMap<Observer, Vec<(usize, u8)>>;
+
 #[derive(Clone)]
 pub(crate) struct Vision {
     heights: Vec<f64>,
@@ -35,7 +37,7 @@ pub(crate) struct Vision {
     canopy: Vec<bool>,
     trees: Vec<usize>,
     // Cells lit by an observer are reused until it moves or a tree falls.
-    footprints: BTreeMap<Observer, Vec<(usize, u8)>>,
+    footprints: Footprints,
     pub percent: usize,
     light: Arc<Vec<u8>>,
     charted: Vec<bool>,
@@ -244,7 +246,8 @@ impl Vision {
             .filter(|s| s.controlled_by(side) && s.place == Place::Beacon)
             .map(|s| (s.pos, 11.5, true));
         let mut active = BTreeMap::new();
-        let mut brightness = vec![0u8; SIZE];
+        let reset = self.footprints.is_empty();
+        let mut new = Vec::new();
         for (p, r, raised) in units.chain(beacons) {
             let cell = Self::index(p);
             let r = if raised { r } else { r * (1. - 0.27 * night) };
@@ -256,10 +259,43 @@ impl Vision {
             if active.contains_key(&observer) {
                 continue;
             }
-            let cells = self
-                .footprints
-                .remove(&observer)
-                .unwrap_or_else(|| self.footprint(observer));
+            match self.footprints.remove(&observer) {
+                Some(cells) => {
+                    active.insert(observer, cells);
+                }
+                None => {
+                    active.insert(observer, Vec::new());
+                    new.push((observer, Vec::new()));
+                }
+            }
+        }
+        // Only departed observers remain in the previous map. The maximum can
+        // decrease exclusively inside their old footprints. Additions never
+        // require revisiting stationary observers.
+        if !reset && self.footprints.is_empty() && new.is_empty() {
+            self.footprints = active;
+            return;
+        }
+        let mut brightness = if reset {
+            vec![0; SIZE]
+        } else {
+            let mut light = self.light.as_ref().clone();
+            if !self.footprints.is_empty() {
+                repair_light(&mut light, &self.footprints, &active);
+            }
+            light
+        };
+        // Workers see the same terrain and canopy. Reduce in input order on
+        // the owner thread so visibility never depends on completion order.
+        let project = |(observer, cells): &mut (Observer, Vec<(usize, u8)>)| {
+            *cells = self.footprint(*observer);
+        };
+        if new.len() >= 4 {
+            xrack_ecs::ComputeBudget::current().for_each_adaptive(&mut new, project);
+        } else {
+            new.iter_mut().for_each(project);
+        }
+        for (observer, cells) in new {
             for &(i, v) in &cells {
                 brightness[i] = brightness[i].max(v);
             }
@@ -277,6 +313,43 @@ impl Vision {
     }
 }
 
+// Sorted cell IDs let us skip whole rows of an overlapping footprint.
+// A reset (tree or terrain edit) bypasses this path entirely.
+fn repair_light(light: &mut [u8], removed: &Footprints, retained: &Footprints) {
+    let mut rows = [(W, 0usize); H];
+    for observer in removed.keys() {
+        let (x, y, r) = (observer.cell % W, observer.cell / W, observer.radius);
+        for (start, end) in &mut rows[y.saturating_sub(r)..=(y + r).min(H - 1)] {
+            *start = (*start).min(x.saturating_sub(r));
+            *end = (*end).max((x + r + 1).min(W));
+        }
+    }
+    for (y, &(start, end)) in rows.iter().enumerate() {
+        if start < end {
+            light[y * W + start..y * W + end].fill(0);
+        }
+    }
+    for (observer, cells) in retained {
+        let (x, y, r) = (observer.cell % W, observer.cell / W, observer.radius);
+        let mut rest = &cells[..];
+        let first = y.saturating_sub(r);
+        for (offset, &(lo, hi)) in rows[first..=(y + r).min(H - 1)].iter().enumerate() {
+            let row = first + offset;
+            if lo >= hi || x + r < lo || x.saturating_sub(r) >= hi {
+                continue;
+            }
+            let begin = row * W + lo;
+            let end = row * W + hi;
+            rest = &rest[rest.partition_point(|&(i, _)| i < begin)..];
+            let n = rest.partition_point(|&(i, _)| i < end);
+            for &(i, v) in &rest[..n] {
+                light[i] = light[i].max(v);
+            }
+            rest = &rest[n..];
+        }
+    }
+}
+
 // Keep the unfiltered projection separate. A changed fog row also changes
 // two output rows on either side, including rows with no movement.
 #[derive(Default)]
@@ -285,6 +358,9 @@ pub(crate) struct MapCache {
     terrain: Option<std::sync::Weak<xrack_game::terrain::Terrain>>,
     charted: Vec<bool>,
     source_rows: Vec<std::ops::RangeInclusive<usize>>,
+    preserves_columns: bool,
+    #[cfg(test)]
+    filtered_pixels: usize,
     alpha: Vec<u8>,
     sums: Vec<u16>,
     fog: Vec<u8>,
@@ -314,6 +390,13 @@ impl MapCache {
         let projection = vision.cartography();
         if reset {
             self.terrain = terrain;
+            // Current terrain projection only shifts rows. Keep the full row
+            // fallback for any future projection that also moves columns.
+            self.preserves_columns = projection
+                .fog_index
+                .iter()
+                .enumerate()
+                .all(|(i, &j)| i % W == j % W);
             self.source_rows = projection
                 .fog_index
                 .chunks_exact(W)
@@ -332,20 +415,27 @@ impl MapCache {
                 pixel[..3].copy_from_slice(&[shade, shade + 4, shade + 9]);
             }
         }
-        let mut changed = [false; H];
-        for (y, flag) in changed.iter_mut().enumerate() {
-            let row = y * W..(y + 1) * W;
-            if !reset
-                && self
-                    .light
-                    .as_ref()
-                    .is_some_and(|old| old[row.clone()] == vision.light[row.clone()])
-                && self.charted[row.clone()] == vision.charted[row.clone()]
-            {
-                continue;
+        let mut changed = [(W, 0); H];
+        for (y, span) in changed.iter_mut().enumerate() {
+            let start = y * W;
+            let row = start..start + W;
+            if !reset && let Some(old) = &self.light {
+                if old[row.clone()] == vision.light[row.clone()]
+                    && self.charted[row.clone()] == vision.charted[row.clone()]
+                {
+                    continue;
+                }
+                let differs =
+                    |&i: &usize| old[i] != vision.light[i] || self.charted[i] != vision.charted[i];
+                let Some(first) = row.clone().find(differs) else {
+                    continue;
+                };
+                let last = row.rev().find(differs).unwrap_or(first);
+                *span = (first - start, last - start + 1);
+            } else {
+                *span = (0, W);
             }
-            *flag = true;
-            for i in row {
+            for i in start + span.0..start + span.1 {
                 let shade = if vision.charted[i] {
                     0.53 + f64::from(vision.light[i]) * 0.0018
                 } else {
@@ -357,14 +447,21 @@ impl MapCache {
                 self.map[i * 4..i * 4 + 3].copy_from_slice(&rgb);
             }
         }
-        let mut filter = [false; H];
+        // A dirty source row can project onto several destination rows.
+        // Expand each axis exactly once for the separable 5x5 box filter.
+        let mut filter = [(W, 0); H];
         for (y, src) in self.source_rows.iter().enumerate() {
-            if !changed[src.clone()].contains(&true) {
+            let (mut lo, mut hi) = changed[src.clone()]
+                .iter()
+                .fold((W, 0), |(a, b), &(l, h)| (a.min(l), b.max(h)));
+            if lo >= hi {
                 continue;
             }
+            if !self.preserves_columns {
+                (lo, hi) = (0, W);
+            }
             let start = y * W;
-            let end = start + W;
-            for i in start..end {
+            for i in start + lo..start + hi {
                 let j = projection.fog_index[i];
                 let level = vision.light[j];
                 let value = if vision.charted[j] || level >= 96 {
@@ -375,17 +472,30 @@ impl MapCache {
                 self.alpha[i] = value;
                 self.fog[4 * i + 3] = value;
             }
-            for (sum, window) in self.sums[start + 2..end - 2]
+            let left = lo.saturating_sub(2).max(2);
+            let right = (hi + 2).min(W - 2);
+            for (sum, window) in self.sums[start + left..start + right]
                 .iter_mut()
-                .zip(self.alpha[start..end].windows(5))
+                .zip(self.alpha[start + left - 2..start + right + 2].windows(5))
             {
                 *sum = window.iter().map(|&v| u16::from(v)).sum();
             }
-            filter[y.saturating_sub(2)..=(y + 2).min(H - 1)].fill(true);
+            for (l, h) in &mut filter[y.saturating_sub(2)..=(y + 2).min(H - 1)] {
+                *l = (*l).min(left);
+                *h = (*h).max(right);
+            }
         }
-        for y in 2..H - 2 {
-            if filter[y] {
-                for i in y * W + 2..(y + 1) * W - 2 {
+        #[cfg(test)]
+        {
+            self.filtered_pixels = 0;
+        }
+        for (y, &(lo, hi)) in filter.iter().enumerate().take(H - 2).skip(2) {
+            if lo < hi {
+                #[cfg(test)]
+                {
+                    self.filtered_pixels += hi - lo;
+                }
+                for i in y * W + lo..y * W + hi {
                     self.fog[i * 4 + 3] = ((self.sums[i - 2 * W]
                         + self.sums[i - W]
                         + self.sums[i]
@@ -465,12 +575,23 @@ mod tests {
             let (fog, map) = v.reference_pixels();
             assert!(cache.fog == fog && cache.map == map);
         }
+        assert!(cache.filtered_pixels > 0 && cache.filtered_pixels < SIZE / 8);
         let ground = crate::terrain::Ground(Some(Arc::new(crate::terrain::initial().unwrap())));
         v.use_ground(&ground);
         assert!(cache.update(&v).is_some());
         let (fog, map) = v.reference_pixels();
         assert!(cache.fog == fog && cache.map == map);
         assert!(cache.update(&v).is_none());
+        for step in 0..27 {
+            let light = Arc::make_mut(&mut v.light);
+            for i in [step, W * 4 + step * 3, SIZE - 1 - step, W * 80 + step] {
+                light[i] ^= 173;
+                v.charted[i] = !v.charted[i];
+            }
+            assert!(cache.update(&v).is_some());
+            let (fog, map) = v.reference_pixels();
+            assert!(cache.fog == fog && cache.map == map, "step {step}");
+        }
     }
 
     #[test]
@@ -520,6 +641,39 @@ mod tests {
         assert!(vision.sees(edge));
     }
 
+    #[test]
+    fn sparse_visibility_matches_full_rebuild_with_overlapping_moving_groups() {
+        let game = Battle::seeded(7);
+        let scout = game.hero().unwrap();
+        let mut incremental = Vision::default();
+        let mut reference = Vision::default();
+        let mut bodies: Vec<_> = (0..18)
+            .map(|i| Body {
+                pos: Pos((i % 6) as f64 * 5. - 17., (i / 6) as f64 * 4. - 6.),
+                ..scout
+            })
+            .collect();
+        for tick in 0..20 {
+            bodies[0].pos = Pos(-30. + tick as f64 * 3., -17.);
+            bodies[2].pos = bodies[3].pos;
+            if tick == 8 {
+                bodies.truncate(10);
+            }
+            if tick == 14 {
+                bodies.clear();
+            }
+            let night = if tick > 10 { 1. } else { 0. };
+            reference.footprints.clear();
+            reference.update(&bodies, &[], [0; 3], night);
+            incremental.update(&bodies, &[], [0; 3], night);
+            assert!(reference.light == incremental.light, "tick {tick}");
+            assert!(reference.charted == incremental.charted);
+            assert_eq!(reference.percent, incremental.percent);
+            if bodies.is_empty() {
+                break;
+            }
+        }
+    }
     #[test]
     fn chopping_a_tree_reopens_sight_without_moving_the_observer() {
         let game = Battle::seeded(7);

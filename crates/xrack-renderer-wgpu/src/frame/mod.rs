@@ -1,6 +1,7 @@
 pub(crate) mod composition;
 pub(crate) mod display_list;
 pub(crate) mod encoding;
+pub(crate) mod fill_commands;
 pub(crate) mod layer_compositor;
 pub(crate) mod mixed_tree;
 #[cfg(not(target_family = "wasm"))]

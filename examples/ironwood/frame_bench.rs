@@ -733,6 +733,11 @@ fn geometry_stats(gpu: &Renderer, args: &Args) {
     }
     let stats = gpu.scene_draw_stats();
     eprintln!("direct_underlays={}", stats.direct_underlays);
+    let display = gpu.display_batch_stats();
+    eprintln!(
+        "fill_stacks recorded={} replayed={}",
+        display.recorded_fill_stacks, display.replayed_fill_stacks
+    );
     let atlas = gpu.opacity_atlas_stats();
     eprintln!(
         "atlas tiles={} instances={} instance_draws={} submissions={}",

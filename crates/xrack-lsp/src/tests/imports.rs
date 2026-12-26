@@ -78,6 +78,24 @@ fn installed_sdk_imports_support_completion_diagnostics_and_navigation() {
         std::fs::create_dir_all(&bin).unwrap();
         let installed = bin.join(binary.file_name().unwrap());
         std::fs::copy(&binary, &installed).unwrap();
+        // Reproduce the installed server directory, outside Bazel's runfiles.
+        #[cfg(xrack_windows_allocator)]
+        {
+            let redirect = if cfg!(target_arch = "aarch64") {
+                "mimalloc-redirect-arm64.dll"
+            } else {
+                "mimalloc-redirect.dll"
+            };
+            for dll in ["mimalloc-override.dll", redirect] {
+                let source = binary.with_file_name(dll);
+                std::fs::copy(&source, bin.join(dll)).unwrap_or_else(|error| {
+                    panic!(
+                        "cannot stage {} for the SDK probe: {error}",
+                        source.display()
+                    )
+                });
+            }
+        }
         let result = std::process::Command::new(installed)
             .args([
                 "--exact",
@@ -89,7 +107,8 @@ fn installed_sdk_imports_support_completion_diagnostics_and_navigation() {
             .unwrap();
         assert!(
             result.status.success() && String::from_utf8_lossy(&result.stdout).contains("1 passed"),
-            "SDK import check failed: {}\n{}",
+            "SDK import check failed ({}): {}\n{}",
+            result.status,
             String::from_utf8_lossy(&result.stdout),
             String::from_utf8_lossy(&result.stderr),
         );

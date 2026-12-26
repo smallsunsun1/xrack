@@ -828,12 +828,11 @@ impl InstanceBuffers {
         (probes, lightmaps): (Option<Arc<[u8]>>, bool),
     ) -> Option<Arc<ColorPlan>> {
         let view = view.filter(|_| {
-            !self.reference && allow_compaction
+            !self.reference
+                && allow_compaction
                 && !include_blended
                 && probes.is_none()
-                && set.lightmaps.is_none()
-                && set.view.is_none()
-                && set.plan.draws.len() >= 128
+                && set.can_group_opaque()
         });
         let lightmaps = lightmaps && set.lightmap_parameters.is_some();
         if visibility.visible_count() == 0
@@ -1260,11 +1259,8 @@ impl ColorPlan {
             });
         }
         if let Some(view) = view {
-            let begin = indices.len();
+            debug_assert!(set.can_group_opaque());
             view.coalesce(&mut draws, &mut indices, objects);
-            if let Some(data) = &set.data {
-                data_rows.extend(indices[begin..].iter().map(|&i| data.rows[i as usize]));
-            }
         }
         let (compact, compact_data) = if indices.is_empty() {
             (None, None)
@@ -1567,6 +1563,20 @@ impl InstanceSet {
         self.vertices.len() >= 3072 && self.rigid_stream()
     }
 
+    // A mixed skeletal scene spends more time proving separation than
+    // it saves on its handful of rigid draws. Only consider rigid sets
+    // with many separate submissions, no extra streams or sorted passes.
+    pub(super) fn can_group_opaque(&self) -> bool {
+        self.plan.rigid
+            && (128..=4096).contains(&self.plan.draws.len())
+            && self.view.is_none()
+            && self.data.is_none()
+            && self.lightmaps.is_none()
+            && self.plan.transparent.is_empty()
+            && self.plan.transparent_tables.is_empty()
+            && self.plan.transmissive.is_empty()
+            && self.plan.sorted_blends.is_empty()
+    }
     pub(super) fn rigid_stream(&self) -> bool {
         self.plan.rigid
             && !self.plan.draws.is_empty()

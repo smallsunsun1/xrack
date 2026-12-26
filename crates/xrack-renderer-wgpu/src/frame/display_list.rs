@@ -4229,6 +4229,10 @@ impl Renderer {
 /// Batches emitted by the renderer's display lists, accumulated since creation.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct DisplayBatchStats {
+    /// Small repeated rectangles replayed with the current layout clips.
+    pub replayed_fill_stacks: u64,
+    /// New or changed sets of layered rectangle fills.
+    pub recorded_fill_stacks: u64,
     /// Pixel-aligned sprite quads retained after validating the source lease.
     pub reused_sprite_quads: u64,
     /// Tile quads reused for an unchanged viewport and data revision.

@@ -50,7 +50,9 @@ struct Run {
 impl BatchView {
     pub(in crate::scene3d) fn new(camera: &SceneCamera, size: [u32; 2]) -> Option<Self> {
         let rows = camera.clip_rows();
-        if camera.has_custom_projection()
+        if !camera.is_orthographic()
+            || camera.has_custom_projection()
+            || rows.iter().flatten().any(|v| !v.is_finite())
             || rows[3][..3] != [0.; 3]
             || rows[3][3] <= 0.
             || size.contains(&0)
@@ -159,6 +161,10 @@ impl BatchView {
                     bounds,
                 });
             }
+            if runs.len() == end - begin && written == begin {
+                written = end;
+                continue;
+            }
             // Run heads are in ascending source order. The write cursor
             // cannot pass the next head, so future members remain intact.
             for run in &runs {
@@ -183,52 +189,83 @@ impl BatchView {
 }
 
 #[cfg(test)]
-mod tests{
+mod tests {
     use super::*;
-    fn row(i:u32,x:f64)->SceneObject{
-        SceneObject::from_mesh(i.to_string(),if i%2==0{Mesh3D::Box}else{Mesh3D::Sphere},[x,0.,0.],[1.;3],[0.;3],Color(0xffffffff)).unwrap()
+    fn row(i: u32, x: f64) -> SceneObject {
+        SceneObject::from_mesh(
+            i.to_string(),
+            if i.is_multiple_of(2) {
+                Mesh3D::Box
+            } else {
+                Mesh3D::Sphere
+            },
+            [x, 0., 0.],
+            [1.; 3],
+            [0.; 3],
+            Color(0xffffffff),
+        )
+        .unwrap()
     }
-    fn draws(n:u32)->Vec<ColorDraw>{
-        (0..n).map(|i|ColorDraw{source:i,instances:i..i+1,compacted:false}).collect()
+    fn draws(n: u32) -> Vec<ColorDraw> {
+        (0..n)
+            .map(|i| ColorDraw {
+                source: i,
+                instances: i..i + 1,
+                compacted: false,
+            })
+            .collect()
     }
-    const VIEW:BatchView=BatchView{projection:[[1.,0.,0.,0.],[0.,1.,0.,0.]],guard:[0.01,0.01]};
+    const VIEW: BatchView = BatchView {
+        projection: [[1., 0., 0., 0.], [0., 1., 0., 0.]],
+        guard: [0.01, 0.01],
+    };
     #[test]
-    fn stable_compaction_retains_every_row_and_existing_index_prefix(){
-        let objects:Vec<_>=(0..67).map(|i|row(i,3.*f64::from(i))).collect();
-        let mut input=draws(67);
-        let mut indices=vec![99,100];
-        VIEW.coalesce(&mut input,&mut indices,&objects);
-        assert_eq!(&indices[..2],&[99,100]);
-        assert_eq!(input.len(),6);
-        let mut seen=vec![];
+    fn stable_compaction_retains_every_row_and_existing_index_prefix() {
+        let objects: Vec<_> = (0..67).map(|i| row(i, 3. * f64::from(i))).collect();
+        let mut input = draws(67);
+        let mut indices = vec![99, 100];
+        VIEW.coalesce(&mut input, &mut indices, &objects);
+        assert_eq!(&indices[..2], &[99, 100]);
+        assert_eq!(input.len(), 6);
+        let mut seen = vec![];
         for draw in input {
-            let rows=if draw.compacted {indices[draw.instances.start as usize..draw.instances.end as usize].to_vec()} else{draw.instances.collect()};
-            assert!(rows.windows(2).all(|p|p[0]<p[1]));
-            assert!(rows.iter().all(|&i|i%2==draw.source%2));
+            let rows = if draw.compacted {
+                indices[draw.instances.start as usize..draw.instances.end as usize].to_vec()
+            } else {
+                draw.instances.collect()
+            };
+            assert!(rows.windows(2).all(|p| p[0] < p[1]));
+            assert!(rows.iter().all(|&i| i % 2 == draw.source % 2));
             seen.extend(rows);
         }
         seen.sort_unstable();
-        assert_eq!(seen,(0..67).collect::<Vec<_>>());
+        assert_eq!(seen, (0..67).collect::<Vec<_>>());
     }
     #[test]
-    fn blockers_and_camera_rotation_preserve_submission_order(){
-        let mut objects:Vec<_>=(0..32).map(|i|row(i,f64::from(i)*3.)).collect();
-        objects[2]=row(2,3.);
-        let mut input=draws(32);
-        let mut indices=vec![];
-        VIEW.coalesce(&mut input,&mut indices,&objects);
-        assert_eq!((input[0].source,input[1].source,input[2].source),(0,1,2));
-        let mut side=VIEW;
-        side.projection[0]=[0.,0.,1.,0.];
-        let mut input=draws(32);
+    fn blockers_and_camera_rotation_preserve_submission_order() {
+        let mut objects: Vec<_> = (0..32).map(|i| row(i, f64::from(i) * 3.)).collect();
+        objects[2] = row(2, 3.);
+        let mut input = draws(32);
+        let mut indices = vec![];
+        VIEW.coalesce(&mut input, &mut indices, &objects);
+        assert_eq!(
+            (input[0].source, input[1].source, input[2].source),
+            (0, 1, 2)
+        );
+        let mut side = VIEW;
+        side.projection[0] = [0., 0., 1., 0.];
+        let mut input = draws(32);
         indices.clear();
-        side.coalesce(&mut input,&mut indices,&objects);
-        assert_eq!(input.len(),32);
+        side.coalesce(&mut input, &mut indices, &objects);
+        assert_eq!(input.len(), 32);
         assert!(indices.is_empty());
-        let mut input=draws(32);
-        input[1].compacted=true;
-        objects[2]=row(2,6.);
-        VIEW.coalesce(&mut input,&mut indices,&objects);
-        assert_eq!((input[0].source,input[1].source,input[2].source),(0,1,2));
+        let mut input = draws(32);
+        input[1].compacted = true;
+        objects[2] = row(2, 6.);
+        VIEW.coalesce(&mut input, &mut indices, &objects);
+        assert_eq!(
+            (input[0].source, input[1].source, input[2].source),
+            (0, 1, 2)
+        );
     }
 }

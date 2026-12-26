@@ -181,6 +181,10 @@ The [benchmark](../examples/game-editor/world_systems.rs) alternates one and fou
 
 The [perception pass](../crates/xrack-game/src/perception.rs) shares a spatial grid when at least 32 guards need targets. Workers choose geometric candidates. The ordered combat loop checks that the candidate is still alive and eligible, and searches again if an earlier attack killed it. The [formation planner](../crates/xrack-game/src/squad.rs) can evaluate four or more routes concurrently against one navigation mesh. It validates the full order before committing any slot and preserves the retry queue's age order. Both systems inherit `ComputeBudget::current()` from their enclosing world or schedule.
 
+For CPU tasks that can execute in any order, [`ComputeBudget::for_each_adaptive`](../crates/xrack-ecs/src/budget.rs) measures overlap between chunks, including the last worker's start delay. Two poor dispatches trigger four serial batches. Further unsuccessful probes double the delay up to 64 batches. A successful probe restores normal sharing. A bounded history separates call sites and powers of two of the input length within each budget. The existing `for_each_scoped` path uses the available permits without this feedback.
+
+Choose independent jobs that write to disjoint slots. Reduce the outputs in a deterministic order. A job waiting for a sibling could deadlock when the dispatch runs serially. Ironwood uses this pattern for visibility footprints, and the game runtime uses it for target acquisition and formation routing. The timing feedback never changes the number of simulation steps.
+
 ### Where a gameplay change belongs
 
 A skill has three identifiers. The catalog key identifies the ability across edits, the zero-based slot identifies the current binding, and the placement ID identifies the target across a save or replay. ECS entity handles are local to one running world.

@@ -1115,3 +1115,50 @@ fn altar_recruits_a_third_hero_and_unlocks_the_tier_card() -> Result<(), Box<dyn
     std::fs::remove_file(target)?;
     Ok(())
 }
+
+#[test]
+fn retained_battle_hud_replays_and_replaces_changed_commands()
+-> Result<(), Box<dyn std::error::Error>> {
+    use xrack_testing::{Size, UiDriver};
+    let (game, _session) = ironwood_game::battle_replay(96)?;
+    let mut driver = UiDriver::headless(game, Size::new(1280., 720.));
+    let make = || {
+        pollster::block_on(Renderer::new(
+            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+            None,
+        ))
+    };
+    let mut reference = make()?;
+    reference.set_subtree_geometry_enabled(false);
+    let mut retained = make()?;
+    for tick in 0..4 {
+        if tick != 1 {
+            driver.advance_frame(std::time::Duration::from_millis(50));
+        }
+        let draw = |r: &mut Renderer| {
+            r.snapshot_prepared(
+                driver.scene(),
+                driver.layout().clone(),
+                1280,
+                720,
+                1.,
+                driver.input(),
+            )
+        };
+        let before = retained.display_batch_stats();
+        let expected = draw(&mut reference)?.rgba;
+        let actual = draw(&mut retained)?.rgba;
+        assert!(expected == actual, "different HUD pixels at frame {tick}");
+        let after = retained.display_batch_stats();
+        if tick == 1 {
+            assert!(after.replayed_fill_stacks > before.replayed_fill_stacks);
+            assert_eq!(after.recorded_fill_stacks, before.recorded_fill_stacks);
+        } else {
+            assert!(
+                after.recorded_fill_stacks > before.recorded_fill_stacks,
+                "no new commands at {tick}"
+            );
+        }
+    }
+    Ok(())
+}

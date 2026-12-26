@@ -148,7 +148,7 @@ impl SearchPass {
             return pass;
         }
         let grid = index(world, keys);
-        budget.for_each_scoped(&mut jobs, |(id, p, eyes, home, result)| {
+        budget.for_each_adaptive(&mut jobs, |(id, p, eyes, home, result)| {
             *result = nearest(world, &grid, *id, *p, (*home, *eyes), false);
         });
         pass.nearest = jobs.into_iter().map(|(id, _, _, _, v)| (id, v)).collect();

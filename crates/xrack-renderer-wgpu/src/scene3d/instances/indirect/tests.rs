@@ -1025,44 +1025,63 @@ fn current_frame_occluder_keeps_edges_and_reveals_hidden_instances() -> Result<(
 }
 
 #[test]
-fn separated_rigid_actors_batch_in_orthographic_color_only()->Result<()> {
-    let records=(0..160).map(|i|RecordValue::new("Actor",[
-        ("id".to_string(),Value::String(format!("actor-{i}"))),
-        ("mesh".to_string(),Value::String(if i%2==0{"primitive:box"}else{"primitive:sphere"}.into())),
-        ("x".to_string(),Value::Float((i%16) as f64-7.5)),
-        ("y".to_string(),Value::Float((i/16) as f64-4.5)),
-        ("z".to_string(),Value::Float(0.)),
-        ("yaw".to_string(),Value::Float(0.)),
-        ("pitch".to_string(),Value::Float(0.)),
-        ("roll".to_string(),Value::Float(0.)),
-        ("scale-x".to_string(),Value::Float(0.35)),
-        ("scale-y".to_string(),Value::Float(0.35)),
-        ("scale-z".to_string(),Value::Float(0.35)),
-        ("color".to_string(),Value::Color(Color(0x55cc88ff))),
-    ].into())).collect();
-    let model=record_objects(&RecordList::new("Actor",records),|_|None,|_|None);
-    assert_eq!(model.objects().len(),160);
-    let mut window=scene(2,false);
-    let view=&mut window.children[0];
-    view.set_property("model",Value::SceneObjects(model));
-    view.set_property("camera-orthographic-height",Value::Float(12.));
-    view.set_property("camera-pitch",Value::Float(0.));
-    let mut baseline=setup()?;
+fn separated_rigid_actors_batch_in_orthographic_color_only() -> Result<()> {
+    let records = (0..160)
+        .map(|i| {
+            RecordValue::new(
+                "Actor",
+                [
+                    ("id".to_string(), Value::String(format!("actor-{i}"))),
+                    (
+                        "mesh".to_string(),
+                        Value::String(
+                            if i % 2 == 0 {
+                                "primitive:box"
+                            } else {
+                                "primitive:sphere"
+                            }
+                            .into(),
+                        ),
+                    ),
+                    ("x".to_string(), Value::Float((i % 16) as f64 - 7.5)),
+                    ("y".to_string(), Value::Float((i / 16) as f64 - 4.5)),
+                    ("z".to_string(), Value::Float(0.)),
+                    ("yaw".to_string(), Value::Float(0.)),
+                    ("pitch".to_string(), Value::Float(0.)),
+                    ("roll".to_string(), Value::Float(0.)),
+                    ("scale-x".to_string(), Value::Float(0.35)),
+                    ("scale-y".to_string(), Value::Float(0.35)),
+                    ("scale-z".to_string(), Value::Float(0.35)),
+                    ("color".to_string(), Value::Color(Color(0x55cc88ff))),
+                ]
+                .into(),
+            )
+        })
+        .collect();
+    let model = record_objects(&RecordList::new("Actor", records), |_| None, |_| None);
+    assert_eq!(model.objects().len(), 160);
+    let mut window = scene(2, false);
+    let view = &mut window.children[0];
+    view.set_property("model", Value::SceneObjects(model));
+    view.set_property("camera-orthographic-height", Value::Float(12.));
+    view.set_property("camera-pitch", Value::Float(0.));
+    let mut baseline = setup()?;
     baseline.use_reference_batches()?;
-    let mut actual=setup()?;
-    for yaw in [0.,90.,0.] {
-        camera(&mut window,yaw,false);
-        let input=Interaction::default();
-        let a=actual.scene_draw_stats();
-        let b=baseline.scene_draw_stats();
-        let left=actual.snapshot(&window,640,360,1.,&input)?.rgba;
-        let right=baseline.snapshot(&window,640,360,1.,&input)?.rgba;
-        let merged=actual.scene_draw_stats().color_draws-a.color_draws;
-        let original=baseline.scene_draw_stats().color_draws-b.color_draws;
-        assert!(left==right,"view {yaw}, draws {merged} vs {original}");
-        assert!(original>0);
-        if yaw==0. && crate::scene3d::instances::batch_materials() {
-            assert!(merged<original,"draws {merged} vs {original}");
+    let mut actual = setup()?;
+    for yaw in [0., 90., 0.] {
+        camera(&mut window, yaw, false);
+        let input = Interaction::default();
+        let a = actual.scene_draw_stats();
+        let b = baseline.scene_draw_stats();
+        let left = actual.snapshot(&window, 640, 360, 1., &input)?.rgba;
+        let right = baseline.snapshot(&window, 640, 360, 1., &input)?.rgba;
+        let merged = actual.scene_draw_stats().color_draws - a.color_draws;
+        let original = baseline.scene_draw_stats().color_draws - b.color_draws;
+        assert!(left == right, "view {yaw}, draws {merged} vs {original}");
+        eprintln!("orthographic view {yaw} degrees: {original} draws, {merged} after batching");
+        assert!(original > 0);
+        if yaw == 0. && crate::scene3d::instances::batch_materials() {
+            assert!(merged < original, "draws {merged} vs {original}");
         }
     }
     Ok(())

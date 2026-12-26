@@ -941,6 +941,22 @@ The final version measured two additional full-size frames with dimensions of 38
 
 The results for the short period of time do not represent the long-term stability of physical 4K screens. They also do not include data from initial cold starts. The examples used in the comparison period underwent other localization adjustments. The measurements were taken from the same Ironwood source code at the beginning of this round.
 
+### Retained HUD and local visibility updates
+
+Repeated HUD rows such as health bars can replay an ordered stack of rectangle fills. The renderer checks the immutable row identity, paint order, geometry and visibility and applies the current clips. An unsupported material or effect takes the normal paint path. The `fill_stacks` line from `frame_bench` reports recorded and replayed stacks including warm-up. These are CPU paint commands. A replay still incurs raster and GPU submission work.
+
+[Visibility](vision.rs) keeps each stationary observer's contribution. When an observer departs, only the old footprint's row spans need repair. Newly visible observers can compute line of sight in parallel. A terrain or canopy edit discards stale footprints. The tactical map uses horizontal spans and the separable fog filter expands damage by two pixels on each axis. Map images are still published as complete snapshots.
+
+For a fixed replay at 20 simulation steps and 60 requested samples per simulated second, run
+
+```sh
+bazel run --config=fast-ui //examples/ironwood:frame_bench -- \
+  --window-replay --uhd --surface 1280x720@1 --battle-size 96 \
+  --skip 4 --warmup 32 --frames 43 --queue-depth 2 --samples-per-tick 3 --retire-trace
+```
+
+This records 129 measured samples. The two-deep queue overlaps CPU and GPU work. Use the native presentation trace below to assess display deadlines. For a serial diagnostic, omit the last three options and add `--battle-csv /tmp/ironwood-battle.csv` to separate simulation, routing and publication.
+
 ### Four-player combat and sustained performance
 
 The `--battle-size` field specifies the number of combat units for each faction, with values ranging from 8 to 96. The official game window displays from the Western Commander's perspective. The command, battle, verification, and rollback logic for a single server and four independent TCP clients are reused in a normal room. Four seats are controlled by commands sent by the script, while the three background clients do not have separate rendering windows. The port is assigned by the system using the IPv4 loop address, and no test rules are enabled in normal rooms.

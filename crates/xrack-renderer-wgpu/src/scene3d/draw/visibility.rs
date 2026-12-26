@@ -613,7 +613,7 @@ impl<'a> Batches<'a> {
                     && view.raster == RasterMode::Fill
                     && !view.region.maps_viewport()
                     && frame.extensions.is_none()
-                    && eligibility.count >= 128
+                    && instances.is_some_and(|set| set.can_group_opaque())
                     && instances::batch_materials()
                 {
                     instances::BatchView::new(view.raster_camera, view.raster_size)

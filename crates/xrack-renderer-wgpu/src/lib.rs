@@ -503,6 +503,7 @@ pub struct Renderer {
     display_batching: bool,
     display_batch_stats: DisplayBatchStats,
     row_paint: display_list::RowPaintCache,
+    fill_commands: frame::fill_commands::Cache,
     mixed_trees: frame::mixed_tree::Cache,
     sprites: frame::sprites::Cache,
     custom_encoder: Option<wgpu::CommandEncoder>,
@@ -983,6 +984,7 @@ impl Renderer {
             display_batching: true,
             display_batch_stats: DisplayBatchStats::default(),
             row_paint: Default::default(),
+            fill_commands: Default::default(),
             mixed_trees: Default::default(),
             sprites: Default::default(),
             custom_encoder: None,
@@ -1064,6 +1066,7 @@ impl Renderer {
         self.render_graph = Default::default();
         self.paint_trees = Default::default();
         self.mixed_trees = Default::default();
+        self.fill_commands = Default::default();
         self.builtin_nodes = Default::default();
         self.row_layouts = Default::default();
         self.row_paint = Default::default();
@@ -1327,6 +1330,7 @@ impl Renderer {
             self.render_graph = Default::default();
             self.paint_trees = Default::default();
             self.mixed_trees = Default::default();
+            self.fill_commands = Default::default();
             self.flat_batches = Default::default();
         }
         self.subtree_geometry = enabled;
@@ -1509,6 +1513,7 @@ impl Renderer {
             self.render_graph = Default::default();
             self.paint_trees = Default::default();
             self.mixed_trees = Default::default();
+            self.fill_commands = Default::default();
             self.viewport_gpu_timing.invalidate();
             self.scene3d.viewport_collector.set_gpu(None);
             self.scene3d.viewport_collector.reset_frame_timing();
@@ -2072,6 +2077,7 @@ impl Renderer {
             self.render_graph.synchronize(scene);
         }
         self.mixed_trees.begin_frame(canvas_changed);
+        self.fill_commands.begin_frame();
         self.sprites.begin_frame(canvas_changed);
         self.row_paint.begin_frame();
         if self.cache_opaque_layers || self.inspect_scene {
@@ -2761,6 +2767,19 @@ impl Renderer {
             return self.paint_group(clip, opacity, |renderer| {
                 renderer.paint_element(node, layout, path, frame, in_layout)
             });
+        }
+        if node.kind == ItemKind::Rectangle
+            && (1..=3).contains(&node.children.len())
+            && node.routing_row_key().is_some()
+            && frame.damage.is_none()
+            && frame.cleared_background.is_none_or(|bg| !bg.covers(node))
+            && self.display_batching
+            && self.subtree_geometry
+            && !self.using_capture_canvas()
+            && !self.retained_layers.vectors.opacity_passthrough
+            && let Some(result) = self.paint_fill_stack(node, layout)
+        {
+            return result;
         }
         if !self.rectangle_batches.disabled
             && matches!(item_paint(node), ItemPaint::Rectangle)
