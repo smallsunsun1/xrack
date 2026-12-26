@@ -6,7 +6,6 @@ impl Session {
         &mut self,
         perform: impl FnOnce(&mut scene_play::Roster<'_>) -> io::Result<T>,
     ) -> io::Result<T> {
-        let ready = self.actors.listens("ready");
         let mut retired = |id: u32| {
             #[cfg(not(target_arch = "wasm32"))]
             self.actors.monitor.forget(id);
@@ -22,7 +21,9 @@ impl Session {
             systems: &mut self.systems,
             pivots: &mut self.pivots,
             scripted: |w, e| w.has::<logic::ActorSource>(e),
-            ready,
+            // Pending activation is checkpoint state. Listener presence
+            // must not change strict replay between native and scripted hosts.
+            ready: true,
             retired: Some(&mut retired),
         })
     }

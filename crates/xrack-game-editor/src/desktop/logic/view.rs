@@ -269,6 +269,8 @@ impl Canvas {
                 pin,
                 first: input(0),
                 second: input(1),
+                third: input(2),
+                fourth: input(3),
                 output: n.outputs.first().cloned().unwrap_or_default(),
                 other: n.outputs.get(1).cloned().unwrap_or_default(),
             });

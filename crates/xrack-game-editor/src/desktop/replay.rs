@@ -411,6 +411,29 @@ enum LocalEvent {
         x: f64,
         z: f64,
     },
+    Passage {
+        network: u32,
+        link: u32,
+        open: bool,
+    },
+    #[serde(rename = "destination_3d")]
+    Destination3D {
+        actor: u32,
+        landing: u32,
+    },
+    Interlude {
+        pulses: u16,
+        film: bool,
+        dialogue: bool,
+    },
+    SpawnTree {
+        owner: u32,
+        at: [u32; 2],
+    },
+    RecycleTree {
+        owner: u32,
+        root: Option<u32>,
+    },
     CastSlot {
         actor: u32,
         slot: u32,
@@ -488,6 +511,15 @@ impl LocalEvent {
                 slot,
                 target,
             } => *actor != 0 && *target != 0 && (*slot as usize) < xrack_game::abilities::MAX_SLOTS,
+            Self::Passage { network, link, .. } => *network > 0 && *link < 64,
+            Self::Destination3D { actor, landing } => *actor > 0 && *landing < 64,
+            Self::Interlude {
+                pulses,
+                film,
+                dialogue,
+            } => (1..=600).contains(pulses) && (*film || *dialogue),
+            Self::SpawnTree { owner, .. } => *owner != 0,
+            Self::RecycleTree { owner, root } => *owner != 0 && *root != Some(0),
             Self::Cast { actor } => *actor != Some(0),
             Self::Choice { actor, .. } => *actor != 0,
         }
@@ -559,6 +591,37 @@ impl LocalEvent {
                 slot,
                 target,
             } => return game.cast_slot(actor, slot, target),
+            Self::Passage {
+                network,
+                link,
+                open,
+            } => {
+                return game.issue(xrack_game::GameplayCommand::Passage {
+                    network,
+                    link,
+                    open,
+                });
+            }
+            Self::Destination3D { actor, landing } => {
+                return game.issue(xrack_game::GameplayCommand::Destination3D { actor, landing });
+            }
+            Self::Interlude {
+                pulses,
+                film,
+                dialogue,
+            } => {
+                return game.issue(xrack_game::GameplayCommand::Interlude {
+                    pulses,
+                    film,
+                    dialogue,
+                });
+            }
+            Self::SpawnTree { owner, at } => {
+                return game.issue(xrack_game::GameplayCommand::SpawnTree { owner, at });
+            }
+            Self::RecycleTree { owner, root } => {
+                return game.issue(xrack_game::GameplayCommand::RecycleTree { owner, root });
+            }
             Self::Cast { actor } => return game.cast_actor(actor),
             Self::Choice {
                 actor,

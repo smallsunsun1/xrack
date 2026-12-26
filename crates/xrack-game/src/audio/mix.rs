@@ -165,7 +165,15 @@ impl Processor {
 }
 
 const BLOCK: usize = 128;
+struct InsertProcessor {
+    gain: f32,
+    processor: Processor,
+}
 pub struct Mixer {
+    order: Vec<usize>,
+    paths: Vec<Vec<(usize, f32)>>,
+    direct: Vec<f32>,
+    inserts: Vec<Vec<InsertProcessor>>,
     processors: Vec<Processor>,
     blocks: Vec<[[f32; 2]; BLOCK]>,
     candidates: Vec<(f32, u64, [f32; 2])>,
@@ -192,6 +200,10 @@ impl Mixer {
             paused: false,
             capacity,
             voices: Default::default(),
+            order: (0..buses).collect(),
+            paths: vec![Vec::new(); buses],
+            direct: vec![1.; buses],
+            inserts: (0..buses).map(|_| Vec::new()).collect(),
             buses: vec![Bus::default(); buses],
             processors: vec![Processor::new(BusEffects::default(), sample_rate); buses],
             blocks: vec![[[0.; 2]; BLOCK]; buses],
@@ -199,6 +211,38 @@ impl Mixer {
             delay: vec![[0.; 2]; (sample_rate * 67 / 1000) as usize],
             tap: 0,
         })
+    }
+    pub(super) fn install_routes(&mut self, plan: super::routing::Routing) -> io::Result<()> {
+        if plan.order.len() != self.buses.len() {
+            return Err(bad("Mixer topology changed"));
+        }
+        let mut inserts = Vec::new();
+        for chain in plan.inserts {
+            let mut effects = Vec::new();
+            for b in chain {
+                if b.cutoff > self.rate / 2 {
+                    return Err(bad("Invalid insert cutoff"));
+                }
+                let fx = BusEffects {
+                    detector: b.detector.checked_sub(1).map(|v| v as usize),
+                    threshold: b.threshold as f32 * 0.01,
+                    ratio: b.ratio as f32,
+                    attack_ms: b.attack as f32,
+                    release_ms: b.release as f32,
+                    low_pass_hz: b.cutoff as f32,
+                };
+                effects.push(InsertProcessor {
+                    gain: if b.muted { 0. } else { b.gain as f32 * 0.01 },
+                    processor: Processor::new(fx, self.rate),
+                });
+            }
+            inserts.push(effects);
+        }
+        self.inserts = inserts;
+        self.order = plan.order;
+        self.paths = plan.paths;
+        self.direct = plan.direct;
+        Ok(())
     }
     pub fn bus(&mut self, bus: usize, params: Bus) -> io::Result<()> {
         if !(0.0..=8.).contains(&params.gain) || !(0.0..=1.).contains(&params.send) {
@@ -415,16 +459,34 @@ impl Mixer {
             for (i, frame) in chunk.iter_mut().enumerate() {
                 let mut dry = [0.; 2];
                 let mut send = [0.; 2];
-                for (bus, p) in self.processors.iter_mut().enumerate() {
+                for &bus in &self.order {
+                    let p = &mut self.processors[bus];
                     let params = self.buses[bus];
                     if params.muted || params.gain == 0. {
                         p.low = [0.; 2];
                         continue;
                     }
                     let detector = p.fx.detector.unwrap_or(bus);
-                    let y = p.process(self.blocks[bus][i], self.blocks[detector][i]);
+                    let mut y = p.process(self.blocks[bus][i], self.blocks[detector][i]);
+                    for insert in &mut self.inserts[bus] {
+                        let input = y.map(|v| v * insert.gain);
+                        let side = insert
+                            .processor
+                            .fx
+                            .detector
+                            .map_or(input, |detector| self.blocks[detector][i]);
+                        y = insert.processor.process(input, side);
+                    }
+                    for &(to, weight) in &self.paths[bus] {
+                        let gain = weight * self.buses[to].gain;
+                        if !self.buses[to].muted {
+                            for (v, source) in self.blocks[to][i].iter_mut().zip(y) {
+                                *v += gain * source;
+                            }
+                        }
+                    }
                     for c in 0..2 {
-                        dry[c] += y[c];
+                        dry[c] += y[c] * self.direct[bus];
                         send[c] += y[c] * params.send;
                     }
                 }
@@ -656,15 +718,20 @@ pub struct SceneVoice<'a> {
 }
 
 pub struct SceneMixer {
+    settings: super::AudioMix,
     mixer: Mixer,
     staged: Vec<(u64, Playing)>,
 }
 impl SceneMixer {
     pub fn new(settings: &crate::audio::AudioMix, voice_limit: usize) -> io::Result<Self> {
         Ok(Self {
+            settings: settings.clone(),
             staged: Vec::new(),
             mixer: settings.mixer(crate::audio::SAMPLE_RATE, voice_limit)?,
         })
+    }
+    pub fn named_meter(&self, name: &str) -> Option<BusMeter> {
+        self.mixer.meter(self.settings.index(name)?)
     }
     pub fn meter(&self, bus: crate::audio::SoundBus) -> Option<BusMeter> {
         self.mixer.meter(bus.index())
@@ -683,7 +750,19 @@ impl SceneMixer {
         if output.is_empty() {
             return Ok(());
         }
-        settings.apply(&mut self.mixer)?;
+        if settings != &self.settings {
+            if settings.extra != self.settings.extra
+                || settings.sends != self.settings.sends
+                || settings.inserts != self.settings.inserts
+            {
+                let mut next = settings.mixer(self.mixer.rate, self.mixer.capacity)?;
+                next.cursor = self.mixer.cursor;
+                self.mixer = next;
+            } else {
+                settings.apply(&mut self.mixer)?;
+            }
+            self.settings = settings.clone();
+        }
         let cursor = self.mixer.cursor;
         let voices = &mut self.mixer.voices;
         self.staged.clear();
@@ -706,7 +785,7 @@ impl SceneMixer {
             }
             let sample = (s.cursor % clip.frames()) as usize;
             let gain = f32::from(s.gain) * 0.01;
-            let bus = s.bus.index();
+            let bus = settings.input_bus(s).map_err(bad)?;
             let old = voices.get(&id);
             let mut filter = 0.;
             let voice = if s.spatial {

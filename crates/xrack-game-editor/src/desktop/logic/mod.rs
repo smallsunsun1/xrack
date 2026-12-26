@@ -50,7 +50,10 @@ fn token(raw: f64, pending: Option<(usize, usize)>) -> io::Result<(usize, usize)
     if raw == -1. {
         return pending.ok_or_else(|| invalid("Connect matching pin shapes"));
     }
-    if !raw.is_finite() || raw.fract() != 0. || !(0.0..160.).contains(&raw) {
+    if !raw.is_finite()
+        || raw.fract() != 0.
+        || !(0.0..(source::MAX_NODES * 4) as f64).contains(&raw)
+    {
         return Err(invalid("Invalid output pin"));
     }
     Ok((raw as usize / 4, raw as usize % 4))
@@ -95,6 +98,8 @@ impl Canvas {
         };
         ui.set_xr_left(value(0));
         ui.set_xr_right(value(1));
+        ui.set_xr_third(value(2));
+        ui.set_xr_fourth(value(3));
     }
     fn load(&mut self, ui: &mut Studio, id: u32, text: &str, key: usize) {
         *self = Self {
@@ -531,11 +536,21 @@ impl Editor {
                         let left = ui.get_xr_left();
                         let right = ui.get_xr_right();
                         let node = doc.node(selected)?;
-                        let changes = [(0, left.as_str()), (1, right.as_str())];
+                        let third = ui.get_xr_third();
+                        let fourth = ui.get_xr_fourth();
+                        let changes = [
+                            (0, left.as_str()),
+                            (1, right.as_str()),
+                            (2, third.as_str()),
+                            (3, fourth.as_str()),
+                        ];
                         if node.inputs.is_empty() {
                             return Err(invalid("Select a node with inputs"));
                         }
-                        doc.replace(selected, &changes[..node.inputs.len()])?
+                        let values = changes
+                            .get(..node.inputs.len())
+                            .ok_or_else(|| invalid("Edit additional arguments in source"))?;
+                        doc.replace(selected, values)?
                     }
                     "xr-extract" => {
                         select = selected;

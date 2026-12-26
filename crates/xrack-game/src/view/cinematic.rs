@@ -41,6 +41,92 @@ impl Shot {
         }
     }
 }
+/// Numeric presentation channels. A missing key preserves the live value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Property {
+    Yaw,
+    Scale,
+    LightPower,
+    LightRadius,
+    Red,
+    Green,
+    Blue,
+    Alpha,
+}
+impl Property {
+    pub const ALL: [Self; 8] = [
+        Self::Yaw,
+        Self::Scale,
+        Self::LightPower,
+        Self::LightRadius,
+        Self::Red,
+        Self::Green,
+        Self::Blue,
+        Self::Alpha,
+    ];
+    pub fn range(self) -> std::ops::RangeInclusive<i32> {
+        match self {
+            Self::Yaw => -3600..=3600,
+            Self::Scale => 1..=10000,
+            Self::LightPower => 0..=5000,
+            Self::LightRadius => 1..=5000,
+            _ => 0..=255,
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Yaw => "Yaw (deg)",
+            Self::Scale => "Scale (%)",
+            Self::LightPower => "Light (%)",
+            Self::LightRadius => "Radius (cm)",
+            Self::Red => "Tint R",
+            Self::Green => "Tint G",
+            Self::Blue => "Tint B",
+            Self::Alpha => "Alpha",
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScalarKey {
+    pub value: i32,
+    pub curve: CameraCurve,
+}
+
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+pub struct Channels {
+    pub yaw: Option<f64>,
+    pub scale: Option<f64>,
+    pub power: Option<f64>,
+    pub radius: Option<f64>,
+    pub rgba: [Option<u8>; 4],
+}
+impl Channels {
+    pub fn sample(track: Option<(&ActorTrack, f64)>) -> Self {
+        let Some((t, at)) = track else {
+            return Self::default();
+        };
+        let get = |key| t.property(key, at);
+        Self {
+            yaw: get(Property::Yaw),
+            scale: get(Property::Scale).map(|v| v * 0.01),
+            power: get(Property::LightPower).map(|v| v * 0.01),
+            radius: get(Property::LightRadius).map(|v| v * 0.01),
+            rgba: [
+                Property::Red,
+                Property::Green,
+                Property::Blue,
+                Property::Alpha,
+            ]
+            .map(|key| get(key).map(|v| v.round() as u8)),
+        }
+    }
+    pub fn tint(&self, base: u32) -> u32 {
+        let values = base.to_be_bytes();
+        u32::from_be_bytes(std::array::from_fn(|i| self.rgba[i].unwrap_or(values[i])))
+    }
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TransformKey {
     pub mm: [i64; 3],
@@ -116,6 +202,8 @@ impl ActorTrack {
 #[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ActorTrack {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub properties: BTreeMap<Property, BTreeMap<u32, ScalarKey>>,
     pub muted: bool,
     pub poses: BTreeMap<u32, TransformKey>,
     pub clips: BTreeMap<u32, ClipKey>,
@@ -156,6 +244,18 @@ fn span<T>(keys: &BTreeMap<u32, T>, at: f64) -> Option<(&T, &T, f64)> {
     Some((a, b, (at - f64::from(from)) / f64::from(to - from)))
 }
 impl ActorTrack {
+    pub fn property(&self, key: Property, frame: f64) -> Option<f64> {
+        if self.muted {
+            return None;
+        }
+        let (a, b, t) = span(self.properties.get(&key)?, frame)?;
+        let t = match a.curve {
+            CameraCurve::Cut => 0.,
+            CameraCurve::Linear => t,
+            CameraCurve::Smooth => t * t * (3. - 2. * t),
+        };
+        Some(f64::from(a.value) * (1. - t) + f64::from(b.value) * t)
+    }
     pub fn placement(&self, at: f64) -> Option<PlacementSample> {
         if self.muted {
             return None;
@@ -243,6 +343,15 @@ impl Cinematic {
                             || k.span > 0 && k.span > self.end - n + 1
                     })
                     || t.cues.keys().any(|&n| !check(n))
+                    || t.properties.values().map(BTreeMap::len).sum::<usize>()
+                        + t.poses.len()
+                        + t.clips.len()
+                        + t.cues.len()
+                        > 1024
+                    || t.properties.iter().any(|(prop, keys)| {
+                        keys.iter()
+                            .any(|(&at, k)| !check(at) || !prop.range().contains(&k.value))
+                    })
             })
         {
             return Err(io::Error::other(
@@ -377,6 +486,7 @@ pub enum Lane {
     Transform(u32),
     Animation(u32),
     Event(u32),
+    Property(u32, Property),
 }
 #[derive(Clone, Copy, Debug)]
 pub enum RangeEdit {
@@ -463,6 +573,18 @@ impl Cinematic {
                 Lane::Animation(id) => {
                     retime(&mut actor(&mut next, id)?.clips, range, copy, target)?
                 }
+                Lane::Property(id, property) => {
+                    let track = actor(&mut next, id)?;
+                    let values = track
+                        .properties
+                        .get_mut(&property)
+                        .ok_or_else(|| io::Error::other("Missing property track"))?;
+                    let count = retime(values, range, copy, target)?;
+                    if values.is_empty() {
+                        track.properties.remove(&property);
+                    }
+                    count
+                }
                 Lane::Event(id) => retime(&mut actor(&mut next, id)?.cues, range, copy, target)?,
             };
         }
@@ -531,5 +653,64 @@ fn split_preserves_trimmed_reverse_motion_and_empty_gaps() -> io::Result<()> {
     assert!(track.split_clip(10).is_err());
     assert!(track.split_clip(22).is_err());
     assert_eq!(track, old);
+    Ok(())
+}
+
+#[test]
+fn scalar_channels_sample_in_render_units_and_leave_simulation_untouched() -> io::Result<()> {
+    let mut film = Cinematic::default();
+    film.end = 60;
+    let t = film.actors.entry(1).or_default();
+    for (p, a, b) in [
+        (Property::Yaw, -20, 40),
+        (Property::Scale, 100, 200),
+        (Property::LightPower, 50, 250),
+        (Property::LightRadius, 100, 300),
+        (Property::Red, 10, 20),
+        (Property::Green, 80, 100),
+        (Property::Blue, 90, 100),
+        (Property::Alpha, 0, 200),
+    ] {
+        t.properties.insert(
+            p,
+            [
+                (
+                    0,
+                    ScalarKey {
+                        value: a,
+                        curve: CameraCurve::Linear,
+                    },
+                ),
+                (
+                    20,
+                    ScalarKey {
+                        value: b,
+                        curve: CameraCurve::Cut,
+                    },
+                ),
+            ]
+            .into(),
+        );
+    }
+    let values = Channels::sample(Some((t, 10.)));
+    assert_eq!(
+        (values.yaw, values.scale, values.power, values.radius),
+        (Some(10.), Some(1.5), Some(1.5), Some(2.))
+    );
+    assert_eq!(values.tint(0), u32::from_be_bytes([15, 90, 95, 100]));
+    t.muted = true;
+    assert_eq!(Channels::sample(Some((t, 3.))), Channels::default());
+    t.muted = false;
+    let mut restored: Cinematic = serde_json::from_slice(&serde_json::to_vec(&film)?)?;
+    restored.validate(|id| id == 1)?;
+    let t = restored.actors.get_mut(&1).unwrap();
+    assert_eq!(Channels::sample(Some((t, 10.))), values);
+    t.properties
+        .get_mut(&Property::Alpha)
+        .unwrap()
+        .get_mut(&20)
+        .unwrap()
+        .value = 256;
+    assert!(restored.validate(|_| true).is_err());
     Ok(())
 }

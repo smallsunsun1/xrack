@@ -457,7 +457,15 @@ impl Program {
                     member.clone(),
                     PropertyBinding {
                         definition: Rc::clone(definition),
-                        value: Property::default(),
+                        value: Property::default().traced(
+                            format!("{}.{}", member.owner, member.name),
+                            |v| match v {
+                                Value::Int(n) => Some(n.to_string()),
+                                Value::Float(n) => Some(n.to_string()),
+                                Value::Bool(n) => Some(n.to_string()),
+                                _ => None,
+                            },
+                        ),
                         input: local.get(member).cloned(),
                         shadowed_by_control: controls.contains_key(member),
                     },

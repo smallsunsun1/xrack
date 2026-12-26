@@ -50,6 +50,11 @@ impl MigrationContext<'_> {
 
 type Attach = Arc<dyn Fn(&mut World, Entity, Activation) -> io::Result<()> + Send + Sync>;
 type Retire = Arc<dyn Fn(&World, Entity) + Send + Sync>;
+#[derive(Clone)]
+struct Probe {
+    name: String,
+    value: Arc<dyn Fn(&World, Entity) -> Option<i64> + Send + Sync>,
+}
 type Observe = Arc<dyn Fn(&World, Entity, &mut dyn FnMut(u64)) + Send + Sync>;
 type Register =
     fn(&mut Registry, &str, usize, Option<xrack_ecs::ComponentMigration>) -> Result<(), EditError>;
@@ -67,6 +72,7 @@ pub struct Declaration {
     migrate: Option<xrack_ecs::ComponentMigration>,
     activate: Option<Attach>,
     observe: Option<Observe>,
+    probes: Vec<Probe>,
     retire: Option<Retire>,
 }
 
@@ -88,6 +94,7 @@ pub fn authored<T: Component + Reflect + Default + Clone>(name: &'static str) ->
             },
             activate: None,
             observe: None,
+            probes: vec![],
             retire: None,
         },
         std::marker::PhantomData,
@@ -193,6 +200,15 @@ impl<T: Component> Definition<T> {
         }));
         self
     }
+    /// Include a stable integer in the gameplay fingerprint and name it in
+    /// first-difference reports. Use deterministic values, never ECS handles.
+    pub fn replay_field(mut self, field: &'static str, read: fn(&T) -> i64) -> Self {
+        self.0.probes.push(Probe {
+            name: format!("{}.{field}", self.0.name),
+            value: Arc::new(move |w, e| w.get::<T>(e).map(read)),
+        });
+        self
+    }
     pub fn build(self) -> Declaration {
         self.0
     }
@@ -203,6 +219,7 @@ pub struct ComponentPlan {
     definitions: BTreeMap<&'static str, Declaration>,
     activations: Vec<Attach>,
     observers: Vec<Observe>,
+    probes: Vec<Probe>,
     retirement: Vec<Retire>,
 }
 impl ComponentPlan {
@@ -220,6 +237,15 @@ impl ComponentPlan {
         let mut names = BTreeSet::new();
         let mut staged = registry.clone();
         for d in &definitions {
+            let mut keys = BTreeSet::new();
+            for probe in &d.probes {
+                if !valid_probe(&probe.name) || !keys.insert(&probe.name) {
+                    return Err(io::Error::other(format!(
+                        "Invalid or duplicate replay field {}",
+                        probe.name
+                    )));
+                }
+            }
             if !names.insert(d.name)
                 || self.definitions.contains_key(d.name)
                 || staged.version(d.name).is_some()
@@ -259,6 +285,7 @@ impl ComponentPlan {
         for d in definitions {
             self.activations.extend(d.activate.iter().cloned());
             self.retirement.extend(d.retire.iter().cloned());
+            self.probes.extend(d.probes.iter().cloned());
             self.observers.extend(d.observe.iter().cloned());
             self.definitions.insert(d.name, d);
         }
@@ -296,7 +323,35 @@ impl ComponentPlan {
         for sample in &self.observers {
             sample(world, actor, emit);
         }
+        self.replay_fields(world, actor, &mut |name, v| {
+            for byte in name.bytes() {
+                emit(u64::from(byte));
+            }
+            emit(v as u64);
+        });
     }
+    pub(crate) fn replay_fields(
+        &self,
+        world: &World,
+        actor: Entity,
+        emit: &mut dyn FnMut(&str, i64),
+    ) {
+        for probe in &self.probes {
+            if let Some(value) = (probe.value)(world, actor) {
+                emit(&probe.name, value);
+            }
+        }
+    }
+}
+
+pub(crate) fn valid_probe(name: &str) -> bool {
+    name.len() <= 128
+        && name.contains('.')
+        && name.split('.').all(|s| {
+            !s.is_empty()
+                && s.bytes()
+                    .all(|v| v.is_ascii_alphanumeric() || v == b'_' || v == b'-')
+        })
 }
 
 pub fn standard() -> Vec<Declaration> {

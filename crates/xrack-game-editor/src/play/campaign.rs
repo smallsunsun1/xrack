@@ -202,6 +202,10 @@ impl Session {
                     .ok_or_else(|| invalid("No active choice"))?;
                 self.choose_dialogue(actor, beat, yes)
             }
+            HudAction::Pace(pace) => {
+                xrack_game::play::Realtime::pace(self, pace);
+                Ok(())
+            }
             HudAction::Cast => self.cast_actor(hero),
             HudAction::CastSlot(slot, target) => self.cast_player_slot(slot, target),
             _ => Err(invalid("Expected a gameplay command")),

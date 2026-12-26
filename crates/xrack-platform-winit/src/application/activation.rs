@@ -162,6 +162,10 @@ impl<C: Component> Application<C> {
                 | xrack_runtime::action_trace::Origin::Keyboard => self.profile_input_at,
                 _ => None,
             };
+            let inspector = self
+                .component
+                .window_inspector(&self.base_scene)
+                .filter(|i| i.profiling());
             let mut dispatch = || match self.frame.prepared() {
                 Some(frame) => frame.dispatch(
                     &mut self.component,
@@ -172,16 +176,32 @@ impl<C: Component> Application<C> {
                     .component
                     .dispatch_at(self.frame.scene(), &target.path, "clicked"),
             };
-            let clicked = if let Some((recorder, node, generation)) = node {
-                recorder.dispatch_click(
-                    &node,
-                    target.row_key,
-                    xrack_runtime::action_trace::Activation { origin, input_at },
-                    generation,
-                    dispatch,
-                )
+            let invoke = || {
+                if let Some((recorder, node, generation)) = node {
+                    recorder.dispatch_click(
+                        &node,
+                        target.row_key,
+                        xrack_runtime::action_trace::Activation { origin, input_at },
+                        generation,
+                        dispatch,
+                    )
+                } else {
+                    dispatch()
+                }
+            };
+            let clicked = if let Some(inspector) = inspector {
+                let mut result = false;
+                inspector.measure_update(|| {
+                    xrack_runtime::update_profile::record(
+                        "click",
+                        target.element_id().unwrap_or("<unnamed>"),
+                        None,
+                    );
+                    result = invoke();
+                });
+                result
             } else {
-                dispatch()
+                invoke()
             };
             if clicked {
                 self.refresh_scene();

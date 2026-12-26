@@ -161,10 +161,62 @@ pub struct Failure {
     pub focused: Option<String>,
     pub expected: Option<Json>,
     pub actual: Option<Json>,
+    pub reproduction: Json,
+    pub source: Option<Json>,
+    pub snapshot: Json,
+    pub timeline: Vec<Json>,
+}
+
+impl Failure {
+    /// Bazel collects these files even if the generated Rust test fails.
+    pub fn export(&self) -> Result<String, String> {
+        let root = std::env::var_os("TEST_UNDECLARED_OUTPUTS_DIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        let folder = root.join(format!(
+            "xrack-failure-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.create(&folder).map_err(|e| e.to_string())?;
+        let path = folder.join("replay.xrtest");
+        for (file, data) in [
+            (path.clone(), self.reproduction.clone()),
+            (
+                folder.join("failure.json"),
+                serde_json::to_value(self).map_err(|e| e.to_string())?,
+            ),
+        ] {
+            std::fs::write(
+                file,
+                serde_json::to_vec_pretty(&data).map_err(|e| e.to_string())?,
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        Ok(path.display().to_string())
+    }
 }
 
 impl std::fmt::Display for Failure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Some(s) = &self.source {
+            write!(
+                f,
+                "{}:{}:{}: ",
+                s["file"].as_str().unwrap_or_default(),
+                s["line"],
+                s["column"]
+            )?;
+        }
         write!(f, "step {}: {}", self.step, self.message)?;
         if let (Some(expected), Some(actual)) = (&self.expected, &self.actual) {
             write!(f, " (expected {expected}, actual {actual})")?;
@@ -352,6 +404,29 @@ impl Scenario {
         export: impl Fn(&mut C) -> Result<Vec<String>, String>,
         restore: impl Fn(&[String]) -> Result<C, String>,
     ) -> Result<Report, String> {
+        self.observe(
+            component,
+            backend,
+            read,
+            take_error,
+            (export, restore),
+            |_, _| {},
+        )
+    }
+
+    /// Observe the committed scene at step zero and after each attempted step.
+    pub fn observe<C: Component>(
+        &self,
+        component: C,
+        backend: &'static str,
+        read: impl Fn(&C, &str) -> Result<Json, String>,
+        take_error: impl Fn(&C) -> Option<String>,
+        (export, restore): (
+            impl Fn(&mut C) -> Result<Vec<String>, String>,
+            impl Fn(&[String]) -> Result<C, String>,
+        ),
+        mut observe: impl FnMut(usize, &UiDriver<C>),
+    ) -> Result<Report, String> {
         self.validate()?;
         let mut last_use = BTreeMap::new();
         for (index, step) in self.steps.iter().enumerate() {
@@ -371,8 +446,27 @@ impl Scenario {
         if let Some(error) = take_error(ui.component()) {
             return Err(format!("failed to prepare the initial frame: {error}"));
         }
+        observe(0, &ui);
+        let mut timeline = std::collections::VecDeque::new();
         for (index, action) in self.steps.iter().enumerate() {
-            let result = apply(&mut ui, action, &read, &mut saves, &export, &restore);
+            let mut result = Ok(());
+            let sample = xrack_runtime::update_profile::measure(|| {
+                result = apply(&mut ui, action, &read, &mut saves, &export, &restore);
+            });
+            observe(index + 1, &ui);
+            if let Some(s) = sample {
+                if timeline.len() == 32 {
+                    timeline.pop_front();
+                }
+                timeline.push_back(serde_json::json!({
+                    "step": index+1,"layoutRuns":s.layout_runs,"layoutReuses":s.layout_reuses,
+                    "cpuMicros":s.cpu_micros,"truncated":s.causes_truncated,
+                    "events":s.causes.iter().map(|e|serde_json::json!({
+                        "kind":e.kind,"target":e.target,"source":e.source,"before":e.before,
+                        "after":e.after,"nanos":e.nanos,"bytes":e.bytes
+                    })).collect::<Vec<_>>()
+                }));
+            }
             if let Step::Checkpoint { name }
             | Step::RestoreCheckpoint { name }
             | Step::ExpectCheckpoint { name } = action
@@ -387,7 +481,49 @@ impl Scenario {
                 None => result,
             };
             if let Err(failure) = result {
+                let target = self.steps[..=index]
+                    .iter()
+                    .rev()
+                    .find_map(|step| match step {
+                        Step::ExpectNode { id, .. }
+                        | Step::Click { id }
+                        | Step::Fill { id, .. }
+                        | Step::Scroll { id, .. } => Some(id.as_str()),
+                        _ => None,
+                    });
+                let node = target
+                    .and_then(|id| ui.find_path(id).ok())
+                    .and_then(|path| ui.scene().at_path(&path));
+                let source=node.and_then(|node|node.action_source()).map(|s|{
+                    let source=s.source();
+                    let at=source.handler.as_ref().unwrap_or(&source.element);
+                    serde_json::json!({"component":source.component,"file":at.file,"line":at.line,"column":at.column,
+                        "elementLine":source.element.line,"element":target})
+                });
+                let mut replay = self.clone();
+                replay.steps.truncate(index + 1);
+                if let Ok(source) = std::path::Path::new(&replay.source).canonicalize()
+                    && let Some(path) = source.to_str()
+                {
+                    replay.source = path.to_owned();
+                }
+                let snapshot = node.map(|node| {
+                    node.properties
+                        .iter()
+                        .take(64)
+                        .filter_map(|(key, value)| match value {
+                            Value::Bool(_) | Value::Int(_) | Value::Float(_) | Value::Length(_) => {
+                                Some((*key, value_json(value)?))
+                            }
+                            _ => None,
+                        })
+                        .collect::<BTreeMap<_, _>>()
+                });
                 report.failure = Some(Failure {
+                    reproduction: serde_json::to_value(replay).map_err(|e| e.to_string())?,
+                    source,
+                    snapshot: serde_json::json!({"target":target,"properties":snapshot,"asserted":failure.actual}),
+                    timeline: timeline.into_iter().collect(),
                     step: index + 1,
                     action: action.clone(),
                     message: failure.message,

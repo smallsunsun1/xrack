@@ -1,0 +1,34 @@
+export component ActorLogic inherits Object {
+    signal pose(yaw: int, scale: int);
+    signal tilt(pitch: int, roll: int);
+    signal drive(vx: int, vz: int);
+
+    callback action-vector(left: string, right: string, up: string, down: string) -> vector3d;
+    callback action-axis(negative: string, positive: string) -> float;
+    callback action-strength(name: string) -> float;
+    callback action-pressed(name: string) -> bool;
+    callback set-velocity(velocity: vector3d);
+    callback play-clip(name: string, restart: bool);
+    callback queue-clip(name: string);
+    callback queued-clip-count() -> int;
+    callback clear-clip-queue();
+
+    public function tick(frame: int, hp: int) {
+        let velocity = root.action-vector("left", "right", "up", "down");
+        root.set-velocity(velocity);
+        let facing = root.action-axis("left", "right");
+        if facing < 0.0 {
+            root.pose.emit(180, 100);
+        }
+        if facing > 0.0 {
+            root.pose.emit(0, 100);
+        }
+        if hp <= 0 {
+            root.clear-clip-queue();
+        } else if root.action-pressed("interact") && root.action-strength("interact") > 0.0 && root.queued-clip-count() == 0 {
+            root.play-clip("Cast", true);
+            root.queue-clip("Recover");
+            root.queue-clip("Idle");
+        }
+    }
+}

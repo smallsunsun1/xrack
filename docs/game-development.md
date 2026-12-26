@@ -53,6 +53,10 @@ fn simulate() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
+`SceneWorld::record_actions("arena", ReplayMode::Gameplay)` begins a trial at tick zero. The world applies and records accepted `issue` calls. Use `finish_recording()` for the tape and `replay_actions("arena", tape)` on a fresh world. A replay pauses at its last tick or on a difference. `branch_recording()` keeps the completed prefix. A local input actor with at least one named action is required.
+
+Use `GameplayCommand::SpawnTree { owner, at }` to queue a hierarchy at map coordinates. The owner needs a `TreeSpawner` with an authored prototype. Use `GameplayCommand::RecycleTree { owner, root }` to retire a specific instance or pass `None` for the oldest. Both commands commit in placement order after simulation and actor events. Checkpoints retain uncommitted orders and any pending ready events. Script requests use the same spawner and run again during playback.
+
 The [game core](../crates/xrack-game/src/play/mod.rs) owns component declarations, admission and retirement, movement, commands, simulation events and replay validation. [Studio's host](../crates/xrack-game-editor/src/play/bootstrap.rs) extends the schema with script and asset-editing records. It supplies the actor VM, debugger, project campaign and presentation adapters. Use that host to execute a scene containing XRack actor sources. A bare world has no script loader or project shop. Restoring a checkpoint pauses it. Call `set_paused(false)` to resume automatic stepping.
 
 A new rule belongs in the core if a native game, installed player and Studio should agree on its outcome. Keep file dialogs, undo history, device input mapping, binding a VM and displaying a breakpoint in the host. Both consume the same [tick pipeline](../crates/xrack-game/src/play/tick.rs). The [cross-host test](../crates/xrack-game-editor/src/play/trial_tests.rs) swaps checkpoints during combat and compares the state at each step.
@@ -136,6 +140,8 @@ A failed spawn discards the staged entity and its placement. Keep activation cal
 
 ### Find a familiar Godot workflow
 
+See the [Godot 4.8 workflow comparison](game-godot.md) for the differences in lifetime, input sampling, animation, audio, navigation and deployment.
+
 Try [the Field Kit workflow](game-workflows.md) to use scene IDs, paint interactive
 prefabs, link a state machine and publish the same project on the Web.
 
@@ -185,6 +191,29 @@ See [Create and play a project](../examples/game-editor/README.md#create-and-pla
 ### Check a project before distribution
 
 Use [release checks and gameplay integration](game-readiness.md) to verify all saved levels, rehearse an incremental installation, register native save data, route controls when a player changes seats, and plan paths across streamed regions. The same document lists which checks still require a host or a device.
+
+## Gameplay time, navigation and network presentation
+
+Use `GameSession::set_paused` for a full stop. A debugger can still advance one fixed tick explicitly. For hit stop, a dialogue box or slow motion, call `Realtime::pulse` at the normal fixed frequency and draw even when the pulse returns `false`.
+
+~~~rust
+use xrack_game::play::{Pacing, Realtime};
+
+// Freeze combat for two pulses, then run at half speed.
+game.pace(Pacing::new(50, 2, true, true)?);
+for _ in 0..12 {
+    game.pulse()?;
+}
+game.pace(Pacing::default());
+~~~
+
+This advances five world ticks. The two flags keep autoplay film and dialogue running on skipped pulses. Awards and gameplay cues wait for the next world tick. The pacing policy and fractional phase belong to the host. Saves retain elapsed film time and outstanding cues. A replay reissues the presentation advances between fixed steps. It does not reproduce wall-clock delays. A HUD may declare `callback pace(rate: int, hold: int, film: bool, dialogue: bool);`. A rate of zero holds gameplay until the host changes it.
+
+[The lift example](../examples/game-editor/gameplay_test/lift.rs) shows the map and its [actor script](../examples/game-editor/samples/lift.xr). Use up to 64 landings, each with a floor and XYZ position in millimetres, and 64 links per `TraversalMap`. `TraversalAgent.network` identifies the map. Set `goal` to a landing index or `follow` to a placement. The latter picks the closest landing in three dimensions. A destination command clears the follow target.
+
+The planner minimizes wait plus travel ticks. Agents share the next hop for matching requests within one step. Closing a door blocks entry and cancels a pending wait. A rider already in transit reaches the next landing. Only one controller should own the root transform. A traversal route cannot drive a rigid body or a character motor. For free movement on one floor, use the existing navigation mesh and controllers.
+
+Use `StateClient::poses().sample(id, fraction, max_distance, max_ticks)` to draw remote movement between the two latest accepted snapshots. The fraction is clamped to the interval. A new parent, prototype, large jump or long gap snaps to the latest position. A hidden actor disappears immediately. `state()` and `sync()` retain the authoritative coordinates.
 
 ## Runtime services
 
@@ -464,6 +493,9 @@ The [actions fixture](../examples/game-editor/samples/actions.xr) forwards
 an axis to a physics character and reacts to a named interaction.
 
 ~~~xr
+callback action-strength(name: string) -> float;
+callback action-axis(negative: string, positive: string) -> float;
+callback action-vector(left: string, right: string, up: string, down: string) -> vector3d;
 callback action-held(name: string) -> bool;
 callback action-pressed(name: string) -> bool;
 callback action-released(name: string) -> bool;
@@ -481,6 +513,8 @@ produce one press and the last release. Repeated transitions in a step
 coalesce to one press and one release, with the final edge matching the
 held state. A tap between ticks therefore delivers both edges. The gamepad
 dead zone is radial. XZ movement and XY look have unit length or less.
+
+The [action chain](../examples/game-editor/samples/action-chain.xr) uses all three queries in one actor. Rust callers use `InputActions::strength`, `axis` and `vector`. Queries read the last committed sample. A direction projects the mixed XZ movement onto its assigned axis. It can be fractional. Other actions return 0 or 1. An unknown action returns 0. Use `has-action` when an unknown mapping is an error. The vector has length at most one, so diagonal movement has no speed bonus. The mixer has already applied the stick dead zone. The Rust result is `[x, z]` and the script result is `Vector3D.new(x, 0.0, z)`.
 
 The Studio session routes unaddressed input to all actors with this component.
 For local multiplayer use `Session::input_key_for`, `input_gamepad_for`,
@@ -752,6 +786,20 @@ between the two markers for a visible hit window.
 | `seek-clip-frame(index: int)`, `clip-frame()` | Seek silently or read the logical index. `sprite-frame()` returns the actual sheet cell. |
 | `clip-duration()`, `clip-complete()` | Duration in ticks at 100%, including the return span in ping-pong mode, and the completion flag for a one-shot. |
 | `animation-marker(name: string, count: int)` | Multiple visits to a key in one step are coalesced and ordered by the first visit. The native `SpriteMarker` also includes the clip and logical index. |
+
+#### Queue a sprite sequence
+
+Use `play-clip` to interrupt, then `queue-clip` to append up to eight named clips. This [sample](../examples/game-editor/samples/action-chain.xr) plays a cast, a recovery and a looping idle. Attach `InputActions`, `CharacterMotor`, `Appearance`, `Attributes` and a `Flipbook` with those three names.
+
+```xr
+root.play-clip("Cast", true);
+root.queue-clip("Recover");
+root.queue-clip("Idle");
+```
+
+Every clip with a successor must be a one-shot. Trying to append after a loop fails immediately. `queued-clip-count()` excludes the current clip. `clear-clip-queue()` leaves it running. Reissuing the same clip without restart keeps its queue. An actual switch or explicit restart clears it. Renaming a clip also updates references in the queue. Clear a queued reference before deleting its clip.
+
+The fixed step carries unused source time into each successor, including during reverse and fractional playback. A completion reports the name and last cell of the clip that ended, even if the next clip is already active. Saving preserves the queue. Exporting an atlas preset strips it.
 
 The preview and player advance the same integer clock. The fractional
 remainder, completion latch and pending first marker survive a checkpoint.

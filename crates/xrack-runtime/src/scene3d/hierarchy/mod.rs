@@ -1979,8 +1979,49 @@ struct LodGroup {
     levels: Vec<LodLevel>,
     fixed_level: Option<usize>,
     morph_error_scale: f64,
+    // Maximum single-copy radius, independent of spacing across the table.
+    instance_radius: Option<f64>,
     // Derived bounds of the primary posed renderables, independent of the replacement.
     bounds: Bounds3D,
+}
+
+// Automatic simplification preserves the single rigid mesh's transforms, vertex
+// attributes and materials. Authored, multi-part, styled and deforming assets
+// still require the full pose/replacement path.
+fn rigid_table_levels(
+    rows: &mut [SceneObject],
+    source: &SceneNode,
+    levels: &[LodLevel],
+    adaptive: bool,
+) -> Option<f64> {
+    let [mesh] = source.mesh.as_ref()?.geometry_meshes() else {
+        return None;
+    };
+    if rows.len() != source.placements.as_ref()?.len()
+        || rows
+            .iter()
+            .any(|o| &o.mesh != mesh || o.skin_palette().is_some() || o.morph_weights().is_some())
+    {
+        return None;
+    }
+    let proxies: Arc<[_]> = levels
+        .iter()
+        .map(|level| {
+            let [proxy] = level.mesh.geometry_meshes() else {
+                return None;
+            };
+            Some((level.threshold.cutoff(source.lod_bias), proxy.clone()))
+        })
+        .collect::<Option<Vec<_>>>()?
+        .into();
+    let mut radius = 0.0_f64;
+    for o in rows {
+        radius = radius.max(LodProjection::Orthographic(1.).size(o.world_bounds()));
+        if adaptive {
+            o.instance_lods = Some(proxies.clone());
+        }
+    }
+    Some(radius)
 }
 
 impl LodGroup {
@@ -2024,7 +2065,10 @@ impl LodGroup {
                 return Single(0);
             };
             (
-                projection.size(self.bounds) * self.morph_error_scale,
+                match (projection, self.instance_radius) {
+                    (LodProjection::Orthographic(scale), Some(radius)) => scale * radius,
+                    _ => projection.size(self.bounds),
+                } * self.morph_error_scale,
                 fade,
                 0.0,
                 f64::INFINITY,
@@ -4097,6 +4141,28 @@ impl SceneModel {
                 .as_ref()
                 .map_or(Some(0), |mask| mask[usize::from(object.lighting_index)])
         };
+        // Replace mesh handles in a single copy. Never expand a second table
+        // just to copy the same poses into the selected geometry.
+        if coverage.is_none()
+            && self.lod_groups.iter().zip(levels).all(|(group, choice)| {
+                matches!(choice, LodChoice::Single(0))
+                    || group.instance_radius.is_some() && matches!(choice, LodChoice::Single(_))
+            })
+        {
+            let mut rows = source.to_vec();
+            let mut count = 0;
+            for (group, choice) in self.lod_groups.iter().zip(levels) {
+                if let Some(index) = choice.dominant().checked_sub(1) {
+                    let mesh = &group.levels[index].mesh.geometry_meshes()[0];
+                    for row in &mut rows[group.range.clone()] {
+                        row.mesh = mesh.clone();
+                        row.instance_lods = None;
+                    }
+                    count += 1;
+                }
+            }
+            return SceneGeometry::with_lod_nodes(rows.into(), count, None);
+        }
         let mut objects = Vec::with_capacity(source.len());
         let mut lod_objects = branch_levels
             .iter()
@@ -6296,7 +6362,18 @@ fn prepare_nodes(
                     } else {
                         1.0
                     };
+                    let instance_radius = (automatic && source.placements.is_some())
+                        .then(|| {
+                            rigid_table_levels(
+                                &mut objects[start..end],
+                                &source,
+                                &levels,
+                                fixed_level.is_none(),
+                            )
+                        })
+                        .flatten();
                     lod_groups.push(LodGroup {
+                        instance_radius,
                         range: start..end,
                         source,
                         mount,

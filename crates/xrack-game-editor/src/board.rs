@@ -199,7 +199,12 @@ fn orientation(map: &WorldMap, id: u32, session: Option<&play::Session>) -> (f64
         scale = [pose.scale_x, pose.scale_z];
     }
     // A positive yaw about Y turns +X toward -Z. The board's Z points down.
-    (-(yaw + f64::from(visual.spin) * seconds) % 360., scale)
+    let channels =
+        xrack_game::view::cinematic::Channels::sample(session.and_then(|s| s.cinematic_track(id)));
+    let angle = channels
+        .yaw
+        .unwrap_or(yaw + f64::from(visual.spin) * seconds);
+    (-angle % 360., channels.scale.map_or(scale, |s| [s; 2]))
 }
 
 #[derive(Default)]

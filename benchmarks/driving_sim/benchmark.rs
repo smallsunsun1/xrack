@@ -1114,7 +1114,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             None
         };
     let layers = renderer.opacity_layer_stats();
-    let report = json!({
+    let mut report = json!({
         "adapter": adapter.name, "backend": format!("{:?}", adapter.backend), "size": size,
         "logical_size": logical_size, "pixel_ratio": args.pixel_ratio,
         "setup_ms": setup_ms, "cold_ms": cold_ms, "cold_submit_ms": cold_submit_ms,
@@ -1147,6 +1147,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "hdr_resolves": stats.hdr_resolves - baseline.hdr_resolves,
         "mesh_uploads": renderer.scene_mesh_uploads(), "pixel_hashes": pixel_hashes,
     });
+    report["gpu_lod_batches"] = (stats.gpu_lod_batches - baseline.gpu_lod_batches).into();
+    report["gpu_indirect_draws"] = (stats.gpu_indirect_draws - baseline.gpu_indirect_draws).into();
     fs::write(
         args.output.join("xrack.json"),
         serde_json::to_vec_pretty(&report)?,

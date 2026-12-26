@@ -106,7 +106,7 @@ export component XrBox inherits Rectangle {
     private property <length> sy;
     private property <int> key <- root.card.key;
     private property <string> node-title <- root.key==0 && root.card.entry ? @tr("actor-frame-title") : root.card.branch ? @tr("actor-branch-title") : root.card.title;
-    x <- root.card.x * 1px; y <- root.card.y * 1px; width:176px; height:126px;
+    x <- root.card.x * 1px; y <- root.card.y * 1px; width:176px; height <- root.card.fourth!="" ? 176px : root.card.third!="" ? 149px : 126px;
     border-radius:8px; border-width:2px; background:#1c222c;
     border-color <- root.card.current ? #ffcc73 : root.card.chosen ? #8abaff : root.card.visited ? #64ddbb : #414955;
     Rectangle { x:2px;y:2px;width:172px;height:29px;border-radius:6px;background <- root.card.tone; }
@@ -117,6 +117,8 @@ export component XrBox inherits Rectangle {
     Text { x:95px;y:41px;color:#b3bfd0;font-size:11px;text <- root.card.branch ? @tr("after") : @tr("next-2"); }
     Text { x:29px;y:70px;width <- root.card.branch ? 87px : 136px;color:#bbeadd;font-size:12px;text <- root.card.first; }
     Text { x:29px;y:98px;width <- root.card.output!="" ? 66px : 134px;color:#bbeadd;font-size:12px;text <- root.card.second; }
+    Text { visible <- root.card.third!="";x:29px;y:126px;width:134px;color:#bbeadd;font-size:12px;text <- root.card.third; }
+    Text { visible <- root.card.fourth!="";x:29px;y:154px;width:134px;color:#bbeadd;font-size:12px;text <- root.card.fourth; }
     Text { x:28px;y <- root.card.entry || root.card.branch ? 70px : 98px;width:119px; horizontal-alignment:right; color <- root.card.branch ? #c3f2bb : #8adec9;font-size:12px;text <- root.card.branch ? @tr("true") : root.card.output; }
     Text { x:28px;y:98px;width:119px; horizontal-alignment:right;color <- root.card.branch ? #ffb3a6 : #8adec9;font-size:12px;text <- root.card.branch ? @tr("false") : root.card.other; }
     select-node := TouchArea { width:100%;height:100%; accessible-name <- root.node-title;
@@ -136,6 +138,8 @@ export component XrBox inherits Rectangle {
     no-out := XrOutlet {visible <- root.card.branch;x:149px;y:92px;token <- root.key*4+2;caption <- @tr("if-false");selected <- root.card.pin==2;pick=>{root.wire.emit("xr-pin",root.key,2,0);} }
     a-in := XrInlet {visible <- root.card.first!="";x:1px;y:64px;caption <- @tr("first-data-input");data-pin:true;receive(token)=>{root.wire.emit("xr-bind",root.key,0,token);} }
     b-in := XrInlet {visible <- root.card.second!="";x:1px;y:92px;caption <- @tr("second-data-input");data-pin:true;receive(token)=>{root.wire.emit("xr-bind",root.key,1,token);} }
+    c-in := XrInlet {visible <- root.card.third!="";x:1px;y:120px;caption <- @tr("third-data-input");data-pin:true;receive(token)=>{root.wire.emit("xr-bind",root.key,2,token);} }
+    d-in := XrInlet {visible <- root.card.fourth!="";x:1px;y:148px;caption <- @tr("fourth-data-input");data-pin:true;receive(token)=>{root.wire.emit("xr-bind",root.key,3,token);} }
     a-out := XrOutlet {visible <- root.card.output!="";x:149px;y <- root.card.entry ? 64px : 92px;caption <- root.card.output;data-pin:true;token <- root.key*4;selected <- root.card.pin==3;pick=>{root.wire.emit("xr-data",root.key,0,0);} }
     b-out := XrOutlet {visible <- root.card.other!="";x:149px;y:92px;caption <- root.card.other;data-pin:true;token <- root.key*4+1;selected <- root.card.pin==4;pick=>{root.wire.emit("xr-data",root.key,1,0);} }
 }

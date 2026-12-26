@@ -21,6 +21,38 @@ pub struct SourceLocation {
     pub column: usize,
 }
 
+thread_local! {
+    static STATEMENT: std::cell::Cell<Option<&'static SourceLocation>> = const { std::cell::Cell::new(None) };
+}
+
+/// Source for a native panic hook or Rust debugger during a generated
+/// handler. Release components omit the statement probes.
+pub fn current_statement() -> Option<&'static SourceLocation> {
+    STATEMENT.get()
+}
+
+#[doc(hidden)]
+#[must_use]
+pub struct StatementGuard(
+    Option<&'static SourceLocation>,
+    std::marker::PhantomData<Rc<()>>,
+);
+impl Drop for StatementGuard {
+    fn drop(&mut self) {
+        STATEMENT.set(self.0);
+    }
+}
+
+/// A stable native breakpoint for debug/test builds. Nested callbacks
+/// restore their callers, including on early return and panic unwind.
+#[doc(hidden)]
+#[inline(never)]
+pub fn enter_statement(location: &'static SourceLocation) -> StatementGuard {
+    let guard = StatementGuard(STATEMENT.replace(Some(location)), std::marker::PhantomData);
+    crate::update_profile::statement(location);
+    guard
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ActionSource {
     pub component: Cow<'static, str>,
@@ -35,7 +67,7 @@ pub enum ActionSourceRef {
 }
 
 impl ActionSourceRef {
-    fn source(&self) -> &ActionSource {
+    pub fn source(&self) -> &ActionSource {
         match self {
             Self::Compiled(source) => source,
             Self::Loaded(source) => source,

@@ -23,6 +23,9 @@ pub trait ActorSetup {
 impl ActorSetup for () {}
 
 pub struct SceneWorld {
+    // Keep the exact spawn schema, including module-defined components.
+    pub(super) modules: std::sync::Arc<GameModules<PhysicsBridge>>,
+    pub(super) trial: replay::Trial,
     pub app: GameApp<PhysicsBridge>,
     pub pool: crate::spawn::SpawnPool,
     pub scene: WorldMap,
@@ -144,9 +147,19 @@ impl SceneWorld {
                 .ok_or_else(|| invalid("Joint body not attached"))?;
             configure_joint(&mut app.world, &layer, entity)?;
         }
+        let fallback = crate::audio::AudioMix::default();
+        let mix = app
+            .world
+            .join::<crate::audio::AudioMix, Placement>()
+            .min_by_key(|(_, _, p)| p.id)
+            .map_or(&fallback, |(_, mix, _)| mix);
+        for (_, source) in app.world.query::<crate::audio::SoundSource>() {
+            mix.input_bus(source).map_err(invalid)?;
+        }
         let scene = map.capture_world_components(reg.registry(), &app.world, &layer)?;
 
         sync::validate(&app.world, &layer)?;
+        crate::navigation::traversal::validate(&app.world)?;
         let mut groups = crate::groups::GroupIndex::default();
         groups
             .rebuild(&mut app.world, &scene, &layer)
@@ -154,6 +167,8 @@ impl SceneWorld {
 
         roster::refresh_handles(&mut app.world);
         Ok(Self {
+            modules: std::sync::Arc::new(reg.clone()),
+            trial: Default::default(),
             app,
             pool: crate::spawn::SpawnPool::new(128),
             scene,

@@ -1093,3 +1093,25 @@ fn planner_calls_expose_callbacks_and_contact_types() {
     let invalid = "component Demo inherits Window { public pure function tick() -> bool { Native.clear-zone() } }";
     assert!(!analysis::analyze(URI, invalid, None).diagnostics.is_empty());
 }
+
+#[test]
+fn unsaved_actor_callbacks_expose_named_axes_and_the_fourth_direction() {
+    let header = concat!(
+        "export component ActorLogic inherits Object { ",
+        "callback action-vector(left: string, right: string, up: string, down: string) -> vector3d; ",
+        "callback queue-clip(name: string); ",
+        "public function tick(frame: int, hp: int) { ",
+    );
+    let list = complete_at(&format!("{header}root.queue-c| }} }}"));
+    assert!(
+        list.iter().any(|item| item["label"] == "queue-clip"),
+        "{list:?}"
+    );
+    let source = format!(r#"{header}let v = root.action-vector("left", "right", "up", "#);
+    let hints = completion::signature_help(&source, (0, source.len()), None);
+    assert_eq!(hints["activeParameter"], 3, "{hints}");
+    assert_eq!(
+        hints["signatures"][0]["parameters"][3]["label"],
+        "down: string"
+    );
+}

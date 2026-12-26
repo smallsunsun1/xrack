@@ -446,6 +446,8 @@ Each scene has four bookmarks and one ten-second track at 30 frames per second, 
 
 ### Scene sequencer
 
+Select an actor transform lane and click **Property track**. Cycle through yaw in degrees, scale in percent, light power in hundredths, radius in centimetres, and red, green, blue and alpha from 0 to 255. Enter an integer and set a key. Light channels require `SceneLight`. Each lane has its own interpolation and shares the actor mute switch. Delete its last key to restore the live value. Property tracks affect presentation only.
+
 Open **3D Edit → View → Sequencer**. The sequencer shares one 30 fps clock across the camera and all objects. It starts with ten seconds. Adjust the range in one-second increments up to ten minutes. Shortening the range fails if it would cut off a key. The timeline is stored in the scene and travels with export and packaging. The original **Camera track** remains a local camera sketch. **Import camera** copies that sketch into an empty scene camera track.
 
 - Choose the camera lane, orbit or move the camera and click **Set key**. Use **Smooth**, **Linear** or **Switch** for the outgoing interval. Projection changes cut between shots.
@@ -868,7 +870,7 @@ The [motor example](samples/motor.xr) reads and writes a reflected three-dimensi
 
 #### Registering a plugin interface
 
-After registering the component, expose methods and map ECS payloads to a target entity. Names are unique within a registry. Use XRack-compatible identifiers. Signatures support zero to two parameters and a single result or `()`. Use `i64`, `f64`, `bool`, `String` or `[f64; 3]`. Vectors use the existing `vector3d` DSL type. In a preview value box enter three finite coordinates separated by commas. In source use `Vector3D.new(2.0, 0.0, -1.0)`.
+After registering the component, expose methods and map ECS payloads to a target entity. Names are unique within a registry. Use XRack-compatible identifiers. Actor methods and queries support up to four parameters and a single result or `()`. Actor signals support up to two parameters. The [action chain](samples/action-chain.xr) uses four named directions and queues sprite clips. Use `i64`, `f64`, `bool`, `String` or `[f64; 3]`. Vectors use the existing `vector3d` DSL type. In a preview value box enter three finite coordinates separated by commas. In source use `Vector3D.new(2.0, 0.0, -1.0)`.
 
 ```rust
 registry.register_query::<Meter, (), i64>(

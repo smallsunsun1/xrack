@@ -160,6 +160,19 @@ impl<'a> Generator<'a> {
         let expression = |op| self.expr_in(op, context);
         let mut statements = TokenStream::new();
         for statement in operations {
+            if !matches!(statement.kind(), OperationKind::Return | OperationKind::End)
+                && !statement.kind().is_expression()
+                && let Some(loc) = statement.source_location()
+            {
+                let source = trace_location(self.trace_entry, loc);
+                statements.extend(quote! {
+                    #[cfg(any(test,debug_assertions))]
+                    let _xr_statement = {
+                        static LOCATION: ::xrack_runtime::action_trace::SourceLocation = #source;
+                        ::xrack_runtime::action_trace::enter_statement(&LOCATION)
+                    };
+                });
+            }
             match statement.kind() {
                 OperationKind::LoopBreak => statements.extend(quote!(break;)),
                 OperationKind::LoopContinue => statements.extend(quote!(continue;)),

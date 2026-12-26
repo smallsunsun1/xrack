@@ -39,7 +39,7 @@ impl Session {
     }
 
     fn local_input(&mut self, mut send: impl FnMut(&mut InputActions) -> bool) -> bool {
-        if self.runtime.app.paused() || self.is_replaying() {
+        if self.runtime.app.paused() || self.systems.pacing.frozen() || self.is_replaying() {
             return false;
         }
         let mut accepted = false;
@@ -52,7 +52,7 @@ impl Session {
     /// Address a persistent placement when local players have separate controls.
     /// Unbound actors, paused sessions and active replays reject live input.
     fn actor_input(&mut self, actor: u32, send: impl FnOnce(&mut InputActions) -> bool) -> bool {
-        if self.runtime.app.paused() || self.is_replaying() {
+        if self.runtime.app.paused() || self.systems.pacing.frozen() || self.is_replaying() {
             return false;
         }
         let Some(entity) = self.entity(actor) else {

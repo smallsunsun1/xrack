@@ -14,6 +14,23 @@ pub(super) fn expose(r: &mut Registry) -> Result<(), EditError> {
                 .map_err(|_| EditError::InvalidValue)
         },
     )?;
+    r.register_method::<Flipbook, (String,), ()>(
+        "Flipbook",
+        "queue-clip",
+        &["name"],
+        |sprite, (name,)| {
+            sprite
+                .queue_clip(&name)
+                .map_err(|_| EditError::InvalidValue)
+        },
+    )?;
+    r.register_method::<Flipbook, (), ()>("Flipbook", "clear-clip-queue", &[], |sprite, ()| {
+        sprite.clear_queue();
+        Ok(())
+    })?;
+    r.register_query::<Flipbook, (), i64>("Flipbook", "queued-clip-count", &[], |sprite, ()| {
+        Ok(sprite.queued.len() as i64)
+    })?;
     r.register_query::<Flipbook, (String,), bool>(
         "Flipbook",
         "has-clip",

@@ -50,6 +50,9 @@ impl FrameReason {
 
 #[derive(Clone, Debug, Default)]
 pub struct UpdateSample {
+    pub frame: Option<u64>,
+    pub causes: Vec<Cause>,
+    pub causes_truncated: bool,
     pub property_evaluations: usize,
     pub property_cache_hits: usize,
     pub layout_runs: usize,
@@ -248,6 +251,7 @@ pub fn transfer_window_image() {
 
 #[doc(hidden)]
 pub fn texture_upload(bytes: usize) {
+    scoped_bytes(bytes);
     count(|sample| sample.texture_upload_bytes += bytes);
 }
 
@@ -259,6 +263,7 @@ pub fn quad_batch(quads: usize) {
 
 #[doc(hidden)]
 pub fn quad_batch_upload(bytes: usize) {
+    scoped_bytes(bytes);
     count(|sample| {
         sample.quad_batches += 1;
         sample.vertex_bytes += bytes;
@@ -272,10 +277,203 @@ pub fn glyph_batch() {
 
 #[doc(hidden)]
 pub fn geometry_upload(bytes: usize) {
+    scoped_bytes(bytes);
     count(|sample| sample.geometry_upload_bytes += bytes);
 }
 
 #[doc(hidden)]
 pub fn reused_geometry() {
     count(|sample| sample.geometry_reuses += 1);
+}
+
+/// Observations in execution order. No value getter is invoked for diagnostics.
+#[derive(Clone, Debug)]
+pub struct Cause {
+    pub kind: &'static str,
+    pub target: String,
+    pub source: Option<String>,
+    pub before: Option<String>,
+    pub after: Option<String>,
+    pub nanos: Option<u64>,
+    pub bytes: Option<usize>,
+}
+
+impl UpdateSample {
+    fn event(&mut self, kind: &'static str, target: &str) -> Option<&mut Cause> {
+        if self.causes.len() >= 256 {
+            self.causes_truncated = true;
+            return None;
+        }
+        self.causes.push(Cause {
+            kind,
+            target: target.to_owned(),
+            source: None,
+            before: None,
+            after: None,
+            nanos: None,
+            bytes: None,
+        });
+        self.causes.last_mut()
+    }
+}
+
+pub fn record(kind: &'static str, target: &str, source: Option<&str>) {
+    count(|s| {
+        if let Some(event) = s.event(kind, target) {
+            event.source = source.map(str::to_owned);
+        }
+    });
+}
+
+pub(crate) fn change(target: &str, values: impl FnOnce() -> (Option<String>, Option<String>)) {
+    count(|s| {
+        if let Some(event) = s.event("write", target) {
+            (event.before, event.after) = values();
+        }
+    });
+}
+
+// Scoped work can include descendant calls. Only attribute direct uploads to
+// the innermost scope. Batched work outside any scope remains frame-wide.
+thread_local! {
+    static OWNER: std::cell::Cell<Option<usize>> = const {std::cell::Cell::new(None)};
+}
+#[must_use]
+pub struct Work(Option<(usize, Option<usize>, Instant)>);
+pub fn work(kind: &'static str, id: &str, field: Option<&str>) -> Work {
+    let mut result = Work(None);
+    count(|s| {
+        let index = s.causes.len();
+        if let Some(event) = s.event(kind, id) {
+            if let Some(field) = field {
+                event.target.push('.');
+                event.target.push_str(field);
+            }
+            result.0 = Some((index, OWNER.replace(Some(index)), Instant::now()));
+        }
+    });
+    result
+}
+impl Drop for Work {
+    fn drop(&mut self) {
+        if let Some((index, prev, start)) = self.0 {
+            OWNER.set(prev);
+            count(|s| {
+                if let Some(e) = s.causes.get_mut(index) {
+                    e.nanos = Some(start.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64);
+                }
+            });
+        }
+    }
+}
+
+pub(crate) fn read(name: &str, kind: &'static str) {
+    count(|s| {
+        let owner = OWNER
+            .get()
+            .and_then(|i| s.causes.get(i))
+            .map(|e| e.target.clone());
+        if let Some(event) = s.event(kind, name) {
+            event.source = owner;
+        }
+    });
+}
+
+pub fn upload(kind: &'static str, target: &str, bytes: usize) {
+    if bytes == 0 {
+        return;
+    }
+    count(|s| {
+        if let Some(e) = s.event(kind, target) {
+            e.bytes = Some(bytes);
+        }
+    });
+}
+
+fn scoped_bytes(bytes: usize) {
+    if let Some(index) = OWNER.get() {
+        count(|s| {
+            if let Some(event) = s.causes.get_mut(index) {
+                event.bytes = Some(event.bytes.unwrap_or_default().saturating_add(bytes));
+            }
+        });
+    }
+}
+
+#[test]
+fn labels_follow_real_invalidations_without_reading_unused_bindings() {
+    let health = crate::Property::<i64>::default().traced("root.health", |n| Some(n.to_string()));
+    let text = crate::Property::<String>::default().traced("healthText.text", |_| None);
+    let read = || text.get(|| health.get(|| 100).to_string());
+    assert_eq!(read(), "100");
+    let sample = measure(|| {
+        health.set_if_changed(90);
+        health.set_if_changed(90);
+        let _work = work("binding", "healthText", Some("text"));
+        assert_eq!(read(), "90");
+        assert_eq!(read(), "90");
+        geometry_upload(24);
+    })
+    .unwrap();
+    let writes: Vec<_> = sample.causes.iter().filter(|c| c.kind == "write").collect();
+    assert_eq!(writes.len(), 1);
+    assert_eq!(
+        (writes[0].before.as_deref(), writes[0].after.as_deref()),
+        (Some("100"), Some("90"))
+    );
+    assert!(sample.causes.iter().any(|c| c.kind == "invalidate"
+        && c.source.as_deref() == Some("root.health")
+        && c.target == "healthText.text"));
+    assert!(
+        sample
+            .causes
+            .iter()
+            .any(|c| c.kind == "binding" && c.bytes == Some(24))
+    );
+    assert!(
+        sample
+            .causes
+            .iter()
+            .any(|c| c.kind == "hit" && c.source.as_deref() == Some("healthText.text"))
+    );
+}
+
+pub(super) fn statement(at: &crate::action_trace::SourceLocation) {
+    count(|s| {
+        if let Some(event) = s.event("statement", &at.file) {
+            event.source = Some(format!("{}:{}", at.line, at.column));
+        }
+    });
+}
+
+#[test]
+fn stored_inputs_report_the_executed_branch_and_nested_statement_scope() {
+    use crate::action_trace::{SourceLocation, current_statement, enter_statement};
+    static OUTER: SourceLocation = SourceLocation {
+        file: std::borrow::Cow::Borrowed("test.xr"),
+        line: 4,
+        column: 1,
+    };
+    static INNER: SourceLocation = SourceLocation {
+        file: std::borrow::Cow::Borrowed("test.xr"),
+        line: 9,
+        column: 1,
+    };
+    let health = crate::Property::default().traced("root.health", |v: &i64| Some(v.to_string()));
+    health.set(90);
+    let s = measure(|| {
+        let _outer = enter_statement(&OUTER);
+        {
+            let _inner = enter_statement(&INNER);
+            assert_eq!(current_statement(), Some(&INNER));
+        }
+        assert_eq!(current_statement(), Some(&OUTER));
+        let _scope = work("binding", "healthText", Some("text"));
+        assert_eq!(health.get_once(|| panic!()), 90);
+    })
+    .unwrap();
+    assert!(current_statement().is_none());
+    assert!(s.causes.iter().any(|e| e.target == "root.health"
+        && e.kind == "read"
+        && e.source.as_deref() == Some("healthText.text")));
 }

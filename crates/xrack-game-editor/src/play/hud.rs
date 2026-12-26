@@ -23,6 +23,15 @@ impl HudAction {
             ("save", []) => Self::Save,
             ("load", []) => Self::Load,
             ("cast", []) => Self::Cast,
+            ("pace", [I(rate), I(hold), B(film), B(dialogue)]) => Self::Pace(
+                xrack_game::play::Pacing::new(
+                    (*rate).try_into().ok()?,
+                    (*hold).try_into().ok()?,
+                    *film,
+                    *dialogue,
+                )
+                .ok()?,
+            ),
             ("cast-slot", [I(slot), I(target)])
                 if (0..xrack_game::abilities::MAX_SLOTS as i64).contains(slot) =>
             {

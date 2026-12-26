@@ -300,12 +300,16 @@ impl PlayerSession {
         .map_err(io::Error::other)?;
         let before = self.simulation.tick();
         if plan.steps != 0 {
-            self.advance(plan.steps)?;
+            for _ in 0..plan.steps {
+                xrack_game::play::Realtime::pulse(&mut self.simulation.session)
+                    .map_err(io::Error::other)?;
+            }
+            self.simulation.sample();
         }
         let count = self.simulation.tick() - before;
         self.remainder = plan.remainder;
         let alpha = self.display_fraction();
-        self.redraw |= self.simulation.session.present(alpha) || count > 0;
+        self.redraw |= self.simulation.session.present(alpha) || plan.steps > 0;
         self.last_frame = Some(now);
         Ok(count)
     }

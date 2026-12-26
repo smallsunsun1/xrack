@@ -2,7 +2,7 @@
 //! callbacks. Requests are resolved in placement order after all scripts ran.
 use super::bodies::{configure_actor, configure_joint};
 use super::*;
-use crate::{GameModules, spawn::SpawnPool};
+use crate::{GameModules, GameplayCommand, spawn::SpawnPool};
 use xrack_ecs::Entity;
 
 /// Actor commands are applied in placement order at the end of the simulation step.
@@ -26,6 +26,23 @@ impl TreeSpawner {
             ..Default::default()
         }
     }
+    /// Queue a hierarchy checkout for the end of the next simulation step.
+    pub fn request_spawn(&mut self, at: [u32; 2]) -> Result<(), EditError> {
+        if self.prototype.id().is_none() {
+            return Err(EditError::InvalidValue);
+        }
+        self.enqueue(Request::Create(at))
+    }
+    /// None selects the oldest living copy. Named copies must belong to this owner.
+    pub fn request_recycle(&mut self, root: Option<EntityRef>) -> Result<(), EditError> {
+        if root.is_some_and(|key| !self.live.contains(&key)) {
+            return Err(EditError::InvalidValue);
+        }
+        self.enqueue(Request::Recycle(root))
+    }
+    pub fn instances(&self) -> &[EntityRef] {
+        &self.live
+    }
     pub(super) fn forget(&mut self, id: u32) {
         self.live.retain(|entry| entry.id() != Some(id));
     }
@@ -42,6 +59,60 @@ impl TreeSpawner {
 enum Request {
     Create([u32; 2]),
     Recycle(Option<EntityRef>),
+}
+
+/// Preserve accepted orders between a host command and the next commit.
+/// Requests use placement IDs, never process-local handles or script data.
+pub(super) fn pending_orders(world: &World) -> Vec<GameplayCommand> {
+    let mut queued = world
+        .join::<TreeSpawner, Placement>()
+        .filter(|(_, s, _)| !s.pending.is_empty())
+        .collect::<Vec<_>>();
+    queued.sort_unstable_by_key(|(_, _, p)| p.id);
+    queued
+        .into_iter()
+        .flat_map(|(_, s, p)| {
+            s.pending.iter().map(move |order| match *order {
+                Request::Create(at) => GameplayCommand::SpawnTree { owner: p.id, at },
+                Request::Recycle(root) => GameplayCommand::RecycleTree {
+                    owner: p.id,
+                    root: root.and_then(|r| r.id()),
+                },
+            })
+        })
+        .collect()
+}
+
+pub(super) fn queue_order(
+    world: &mut World,
+    map: &WorldMap,
+    layer: &ObjectLayer,
+    event: &GameplayCommand,
+) -> io::Result<()> {
+    let owner = match *event {
+        GameplayCommand::SpawnTree { owner, at: [x, z] } => {
+            if !map.extent().is_some_and(|[w, h]| x < w && z < h) {
+                return Err(invalid("Spawn point outside scene"));
+            }
+            owner
+        }
+        GameplayCommand::RecycleTree { owner, .. } => owner,
+        _ => return Err(invalid("Expected a hierarchy order")),
+    };
+    let actor = layer
+        .entity(owner)
+        .ok_or_else(|| invalid("Missing tree owner"))?;
+    let spawner = world
+        .get_mut::<TreeSpawner>(actor)
+        .ok_or_else(|| invalid("Missing TreeSpawner"))?;
+    match *event {
+        GameplayCommand::SpawnTree { at, .. } => spawner.request_spawn(at),
+        GameplayCommand::RecycleTree { root, .. } => {
+            spawner.request_recycle(root.map(EntityRef::new))
+        }
+        _ => return Err(invalid("Invalid hierarchy order")),
+    }
+    .map_err(io::Error::other)
 }
 
 #[derive(Clone, Default, Reflect, Component)]
@@ -70,18 +141,15 @@ pub(super) fn expose(r: &mut Registry) -> Result<(), EditError> {
         "spawn-tree",
         &["x", "y"],
         |s, (x, y)| {
-            if s.prototype.id().is_none() {
-                return Err(EditError::InvalidValue);
-            }
             let at = [
                 u32::try_from(x).map_err(|_| EditError::InvalidValue)?,
                 u32::try_from(y).map_err(|_| EditError::InvalidValue)?,
             ];
-            s.enqueue(Request::Create(at))
+            s.request_spawn(at)
         },
     )?;
     r.register_method::<TreeSpawner, (), ()>("TreeSpawner", "recycle-tree", &[], |s, ()| {
-        s.enqueue(Request::Recycle(None))
+        s.request_recycle(None)
     })?;
     r.register_query::<TreeSpawner, (), i64>("TreeSpawner", "tree-count", &[], |s, ()| {
         Ok(s.live.len() as i64)
@@ -101,12 +169,7 @@ pub(super) fn expose(r: &mut Registry) -> Result<(), EditError> {
         "TreeSpawner",
         "recycle-instance",
         &["id"],
-        |s, (key,)| {
-            if !s.live.contains(&key) {
-                return Err(EditError::InvalidValue);
-            }
-            s.enqueue(Request::Recycle(Some(key)))
-        },
+        |s, (key,)| s.request_recycle(Some(key)),
     )
 }
 

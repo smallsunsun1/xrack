@@ -180,6 +180,12 @@ impl Item for Text {
     }
 
     fn measure(&self, cx: &mut MeasureContext<'_>) -> crate::linear::Metrics {
+        let _measurement = xrack_runtime::update_profile::work(
+            "text-measure",
+            cx.node.element_id().unwrap_or("<unnamed>"),
+            None,
+        );
+
         let size = if crate::uses_label_layout(cx.node) {
             cx.layout.measure_label(cx.node, cx.available.width)
         } else if cx.node.kind == ItemKind::Text {

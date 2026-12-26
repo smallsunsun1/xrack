@@ -5,7 +5,10 @@ use crate::studio_ui::{FilmLane, FilmShot};
 use std::{collections::BTreeMap, fmt::Write, io};
 use xrack_game::view::{
     CameraCurve, OrbitRig,
-    cinematic::{ActorTrack, Cinematic, ClipKey, Lane, MAX_FRAME, RangeEdit, Shot, TransformKey},
+    cinematic::{
+        ActorTrack, Cinematic, ClipKey, Lane, MAX_FRAME, Property, RangeEdit, ScalarKey, Shot,
+        TransformKey,
+    },
     shots::ShotEdit,
 };
 
@@ -22,17 +25,25 @@ pub(super) struct Preview {
     solo_end: Option<u32>,
     shot_first: Option<u32>,
 }
+fn channel(lane: i64) -> Option<Property> {
+    let index = usize::try_from(lane.checked_sub(4)?).ok()?;
+    Property::ALL.get(index).copied()
+}
 fn lane_key(id: u32, kind: i64) -> Lane {
     match kind {
         1 => Lane::Transform(id),
         2 => Lane::Animation(id),
         3 => Lane::Event(id),
-        _ => Lane::Camera,
+        _ => channel(kind).map_or(Lane::Camera, |prop| Lane::Property(id, prop)),
     }
 }
 fn exists(film: &Cinematic, lane: Lane) -> bool {
     match lane {
         Lane::Camera => true,
+        Lane::Property(id, prop) => film
+            .actors
+            .get(&id)
+            .is_some_and(|t| t.properties.contains_key(&prop)),
         Lane::Transform(id) | Lane::Animation(id) | Lane::Event(id) => {
             film.actors.contains_key(&id)
         }
@@ -48,7 +59,10 @@ fn keys(film: &Cinematic, id: u32, lane: i64) -> Vec<u32> {
     match lane {
         1 => track.poses.keys().copied().collect(),
         2 => track.clips.keys().copied().collect(),
-        _ => track.cues.keys().copied().collect(),
+        3 => track.cues.keys().copied().collect(),
+        _ => channel(lane)
+            .and_then(|c| track.properties.get(&c))
+            .map_or_else(Vec::new, |k| k.keys().copied().collect()),
     }
 }
 fn edit<T>(track: &mut BTreeMap<u32, T>, from: u32, to: u32, remove: bool) -> io::Result<()> {
@@ -234,6 +248,16 @@ impl Editor {
                 for (kind, label) in [(1, "Transform"), (2, "Clip"), (3, "Event")] {
                     add(key, kind, format!("#{key}   {label}"), track.muted);
                 }
+                for (index, prop) in Property::ALL.into_iter().enumerate() {
+                    if track.properties.contains_key(&prop) {
+                        add(
+                            key,
+                            index as i64 + 4,
+                            format!("#{key}  {}", prop.label()),
+                            track.muted,
+                        );
+                    }
+                }
             }
             ui.set_film_lanes(rows);
             ui.set_film_shots(
@@ -282,9 +306,24 @@ impl Editor {
             0 => film.camera.contains_key(&at),
             1 => t.is_some_and(|t| t.poses.contains_key(&at)),
             2 => t.is_some_and(|t| t.clips.contains_key(&at)),
-            _ => t.is_some_and(|t| t.cues.contains_key(&at)),
+            3 => t.is_some_and(|t| t.cues.contains_key(&at)),
+            _ => channel(preview.lane)
+                .and_then(|c| t?.properties.get(&c))
+                .is_some_and(|keys| keys.contains_key(&at)),
         });
-        let interpolation = if preview.lane == 0 {
+        let interpolation = if let Some(prop) = channel(preview.lane) {
+            ui.set_film_channel(prop.label().into());
+            let v = t
+                .and_then(|t| t.property(prop, f64::from(at)))
+                .unwrap_or(match prop {
+                    Property::Yaw => 0.,
+                    Property::Scale | Property::LightPower | Property::LightRadius => 100.,
+                    _ => 255.,
+                });
+            ui.set_film_scalar(format!("{v:.0}"));
+            t.and_then(|t| t.properties.get(&prop)?.get(&at))
+                .map(|key| key.curve)
+        } else if preview.lane == 0 {
             film.camera.get(&at).map(|k| k.curve)
         } else {
             t.and_then(|v| v.poses.get(&at)).map(|k| k.curve)
@@ -408,8 +447,11 @@ impl Editor {
                     state.lanes.clear();
                     state.lanes.insert(Lane::Camera);
                     for &id in film.actors.keys() {
-                        for k in 1..=3 {
-                            state.lanes.insert(lane_key(id, k));
+                        for k in 1..=3 + Property::ALL.len() as i64 {
+                            let key = lane_key(id, k);
+                            if exists(&film, key) {
+                                state.lanes.insert(key);
+                            }
                         }
                     }
                 }
@@ -501,7 +543,8 @@ impl Editor {
                     let id = values[0] as u32;
                     let lane = values[1] as i64;
                     if !((id == 0 && lane == 0)
-                        || ((1..=3).contains(&lane) && film.actors.contains_key(&id)))
+                        || ((1..=3 + Property::ALL.len() as i64).contains(&lane)
+                            && film.actors.contains_key(&id)))
                     {
                         return Err(invalid("Track changed"));
                     }
@@ -603,6 +646,13 @@ impl Editor {
                 changed = true;
                 seek = true;
             }
+            "film-channel" if id != 0 && film.actors.contains_key(&id) => {
+                lane = if lane < 4 || channel(lane + 1).is_none() {
+                    4
+                } else {
+                    lane + 1
+                };
+            }
             "film-add" => {
                 id = self
                     .selected
@@ -687,9 +737,17 @@ impl Editor {
                         .get_mut(&id)
                         .and_then(|t| t.poses.get_mut(&f))
                         .map(|k| &mut k.curve),
-                    _ => None,
+                    _ => channel(lane)
+                        .and_then(|c| {
+                            film.actors
+                                .get_mut(&id)?
+                                .properties
+                                .get_mut(&c)?
+                                .get_mut(&f)
+                        })
+                        .map(|k| &mut k.curve),
                 }
-                .ok_or_else(|| invalid("Locate a camera or transform keyframe"))?;
+                .ok_or_else(|| invalid("Locate a keyframe with an interpolation curve"))?;
                 *c = curve(*c);
                 changed = true;
             }
@@ -706,7 +764,18 @@ impl Editor {
                     match lane {
                         1 => edit(&mut t.poses, f, to, remove)?,
                         2 => edit(&mut t.clips, f, to, remove)?,
-                        _ => edit(&mut t.cues, f, to, remove)?,
+                        3 => edit(&mut t.cues, f, to, remove)?,
+                        _ => {
+                            let prop = channel(lane).ok_or_else(|| invalid("Unknown channel"))?;
+                            let values = t
+                                .properties
+                                .get_mut(&prop)
+                                .ok_or_else(|| invalid("Missing property key"))?;
+                            edit(values, f, to, remove)?;
+                            if values.is_empty() {
+                                t.properties.remove(&prop);
+                            }
+                        }
                     }
                 }
                 if !remove {
@@ -729,6 +798,32 @@ impl Editor {
                         .get_mut(&id)
                         .ok_or_else(|| invalid("Select a track"))?;
                     match lane {
+                        n if n >= 4 => {
+                            let prop = channel(n).ok_or_else(|| invalid("Unknown channel"))?;
+                            let value = ui
+                                .get_film_scalar()
+                                .trim()
+                                .parse::<i32>()
+                                .map_err(|_| invalid("Enter an integer property value"))?;
+                            if !prop.range().contains(&value) {
+                                return Err(invalid("Value outside property range"));
+                            }
+                            if matches!(prop, Property::LightPower | Property::LightRadius)
+                                && !self
+                                    .doc
+                                    .current()
+                                    .scene
+                                    .components(id)
+                                    .is_some_and(|c| c.contains_key("SceneLight"))
+                            {
+                                return Err(invalid(
+                                    "Attach SceneLight before setting a light key",
+                                ));
+                            }
+                            let keys = t.properties.entry(prop).or_default();
+                            let curve = keys.get(&f).map_or(CameraCurve::Linear, |k| k.curve);
+                            keys.insert(f, ScalarKey { value, curve });
+                        }
                         1 => {
                             let mm = [
                                 number(&ui.get_film_x())?,

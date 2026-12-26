@@ -358,6 +358,7 @@ impl AtlasPreset {
                 ] {
                     fields.remove(key);
                 }
+                fields.retain(|key, _| !key.starts_with("queued"));
                 StoredArt::Sprite(fields)
             }
         };
@@ -387,6 +388,7 @@ impl AtlasPreset {
                 ]
                 .iter()
                 .any(|key| fields.contains_key(*key))
+                    || fields.keys().any(|k| k.starts_with("queued"))
                 {
                     return Err(invalid("Unexpected playback state in atlas preset"));
                 }

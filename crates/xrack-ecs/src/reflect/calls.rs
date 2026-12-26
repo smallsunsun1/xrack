@@ -108,30 +108,25 @@ impl ArgumentList for () {
         vec![]
     }
 }
-impl<A: Atom> ArgumentList for (A,) {
-    const TYPES: &'static [ScalarType] = &[A::KIND];
-    fn decode(args: &[Scalar]) -> Result<Self, EditError> {
-        let [one] = args else {
-            return Err(EditError::InvalidValue);
-        };
-        Ok((A::get(one)?,))
-    }
-    fn encode(self) -> Vec<Scalar> {
-        vec![self.0.scalar()]
-    }
-}
-impl<A: Atom, B: Atom> ArgumentList for (A, B) {
-    const TYPES: &'static [ScalarType] = &[A::KIND, B::KIND];
-    fn decode(args: &[Scalar]) -> Result<Self, EditError> {
-        let [one, two] = args else {
-            return Err(EditError::InvalidValue);
-        };
-        Ok((A::get(one)?, B::get(two)?))
-    }
-    fn encode(self) -> Vec<Scalar> {
-        vec![self.0.scalar(), self.1.scalar()]
+macro_rules! arguments {
+    ($($ty:ident $slot:ident),+) => {
+        impl<$($ty:Atom),+> ArgumentList for ($($ty,)+) {
+            const TYPES:&'static [ScalarType]=&[$($ty::KIND),+];
+            fn decode(args:&[Scalar])->Result<Self,EditError>{
+                let [$($slot),+]=args else{return Err(EditError::InvalidValue);};
+                Ok(($($ty::get($slot)?,)+))
+            }
+            fn encode(self)->Vec<Scalar>{
+                let ($($slot,)+)=self;
+                vec![$($slot.scalar()),+]
+            }
+        }
     }
 }
+arguments!(A a);
+arguments!(A a,B b);
+arguments!(A a,B b,C c);
+arguments!(A a,B b,C c,D d);
 
 trait Draft: Send {
     fn value(&self) -> &dyn Any;

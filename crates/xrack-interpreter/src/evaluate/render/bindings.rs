@@ -49,6 +49,7 @@ impl Instance {
                 continue;
             }
             xrack_runtime::update_profile::visual_binding(&element.id, name);
+            let _work = xrack_runtime::update_profile::work("binding", &element.id, Some(name));
             let value = self.evaluate(&binding.expression, &[])?;
             match binding.plan {
                 Plan::Canvas => {

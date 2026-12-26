@@ -78,6 +78,13 @@ pub(super) fn flipbook(sprite: &Flipbook, add: &mut dyn FnMut(u64)) {
     for byte in sprite.active.as_bytes() {
         add((*byte).into());
     }
+    // Preserve the digest of recordings made before queueing was introduced.
+    for clip in &sprite.queued {
+        add(0x100 + clip.len() as u64);
+        for byte in clip.bytes() {
+            add(byte.into());
+        }
+    }
 }
 pub(super) fn platform_controller2d(c: &PlatformController2D, add: &mut dyn FnMut(u64)) {
     if let Some(status) = &c.state {

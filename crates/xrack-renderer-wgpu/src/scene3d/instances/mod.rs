@@ -65,6 +65,7 @@ impl Upload {
 
 #[derive(Default)]
 struct VertexTransfers {
+    translate: Option<wgpu::ComputePipeline>,
     compute: bool,
     protected: HashSet<wgpu::Buffer>,
     bytes: u64,
@@ -72,7 +73,111 @@ struct VertexTransfers {
     allocations: u64,
 }
 
+// Keep static colors, lighting flags and linear transforms resident. Use
+// absolute f32 words so repeated movement never accumulates rounding error.
+fn translation_patch(old: &[InstanceVertex], new: &[InstanceVertex]) -> Option<Vec<u8>> {
+    if old.len() != new.len() {
+        return None;
+    }
+    let mut axes = 0u32;
+    let mut changed = 0;
+    for (a, b) in old.iter().zip(new) {
+        if a == b {
+            continue;
+        }
+        changed += 1;
+        let mut copy = *a;
+        for i in 0..3 {
+            if a.transform[i][3] != b.transform[i][3] {
+                axes |= 1 << i;
+                copy.transform[i][3] = b.transform[i][3];
+            }
+        }
+        if copy != *b {
+            return None;
+        }
+    }
+    if changed <= old.len() / 2 || axes == 0 {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(8 + 4 * new.len() * axes.count_ones() as usize);
+    bytes.extend((new.len() as u32).to_ne_bytes());
+    bytes.extend(axes.to_ne_bytes());
+    for i in 0..3 {
+        if axes & (1 << i) != 0 {
+            for v in new {
+                bytes.extend(v.transform[i][3].to_ne_bytes());
+            }
+        }
+    }
+    Some(bytes)
+}
+
 impl VertexTransfers {
+    fn move_rows(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        old: &InstanceSet,
+        rows: &[InstanceVertex],
+    ) -> Option<(wgpu::Buffer, Upload)> {
+        use xrack_painter::renderer::programs::DevicePrograms as _;
+        if !old.buffer.usage().contains(wgpu::BufferUsages::STORAGE)
+            || !super::instance_compact::eligible(device, rows.len() as u64 * INSTANCE_STRIDE)
+            || old.buffer.size() > device.limits().max_storage_buffer_binding_size
+        {
+            return None;
+        }
+        let bytes = translation_patch(&old.vertices, rows)?;
+        let pipeline = self.translate.get_or_insert_with(|| {
+            let module = device.cached_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("Instance translations"),
+                source: wgpu::ShaderSource::Wgsl(include_str!("../instance_compact.wgsl").into()),
+            });
+            device.cached_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some("Instance translations"),
+                layout: None,
+                module: &module,
+                entry_point: Some("translate_rows"),
+                compilation_options: Default::default(),
+                cache: None,
+            })
+        });
+        let patch = buffer(
+            device,
+            "Absolute instance translations",
+            &bytes,
+            wgpu::BufferUsages::STORAGE,
+        );
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Resident instance translations"),
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: patch.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: old.buffer.as_entire_binding(),
+                },
+            ],
+        });
+        let mut pass = crate::viewport_gpu_timing::compute_pass(
+            encoder,
+            &wgpu::ComputePassDescriptor {
+                label: Some("Update instance translations"),
+                timestamp_writes: None,
+            },
+        );
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, &group, &[]);
+        pass.dispatch_workgroups(rows.len().div_ceil(32) as u32, 1, 1);
+        self.bytes += bytes.len() as u64;
+        self.patches += 1;
+        Some((old.buffer.clone(), Upload::Patched))
+    }
+
     fn use_buffer(&mut self, buffer: &wgpu::Buffer) {
         self.protected.insert(buffer.clone());
     }
@@ -325,6 +430,10 @@ impl InstanceBuffers {
         }
     }
 
+    pub fn uploaded_bytes(&self) -> u64 {
+        self.transfers.bytes
+    }
+
     pub fn begin_frame(&mut self) {
         self.frustum.used = false;
         {
@@ -429,6 +538,91 @@ impl InstanceBuffers {
         result
     }
 
+    pub fn lod_plan(
+        &mut self,
+        (device, queue, encoder, uploads): InstanceGpu<'_>,
+        set: &Arc<InstanceSet>,
+        objects: &[SceneObject],
+        meshes: &mut super::MeshCache,
+        camera: &SceneCamera,
+        stats: &mut super::SceneDrawStats,
+    ) -> Option<Arc<ColorPlan>> {
+        let projection = camera.instance_lod_projection()?;
+        if self.keep_casters || !set.supports_gpu_frustum() || projection[0] <= 0. {
+            return None;
+        }
+        let mut batches = super::instance_compact::Batches::default();
+        batches.lod_bins = true;
+        let mut draws = Vec::new();
+        let mut bins = Vec::new();
+        let mut offset = 0u32;
+        for range in set.draw_ranges() {
+            let rows = &objects[range.start as usize..range.end as usize];
+            let first = &rows[0];
+            let levels = first.instance_lods();
+            if levels.is_empty()
+                || rows.iter().any(|o| {
+                    !std::ptr::eq(o.instance_lods(), levels) && o.instance_lods() != levels
+                })
+            {
+                return None;
+            }
+            let mut min = -1.;
+            for (max, kind) in levels
+                .iter()
+                .map(|(size, mesh)| (*size as f32, mesh))
+                .chain(std::iter::once((0., &first.mesh)))
+            {
+                if !max.is_finite()
+                    || (max <= min && max != 0.)
+                    || (max == 0. && !std::ptr::eq(kind, &first.mesh))
+                {
+                    return None;
+                }
+                let mesh = meshes.get(device, queue, kind);
+                batches.push(range, first, mesh, offset)?;
+                batches.lod([min, max], projection);
+                let end = offset.checked_add(range.len() as u32)?;
+                draws.push(ColorDraw {
+                    source: range.start,
+                    instances: offset..end,
+                    compacted: true,
+                });
+                bins.push(kind.clone());
+                offset = end;
+                min = max;
+            }
+        }
+        let count = objects.len();
+        batches.finish(count as u32);
+        let (compact, mut indirect) = self.frustum.encode(
+            (device, encoder, uploads),
+            &set.buffer,
+            count as u32,
+            (camera.clip_rows(), false),
+            &batches,
+            stats,
+        )?;
+        self.recorded = None;
+        self.hit = false;
+        indirect.lod_meshes = bins;
+        stats.gpu_lod_batches += draws.len() as u64;
+        Some(Arc::new(ColorPlan {
+            source: Arc::downgrade(set),
+            visibility: Arc::new(SceneVisibility::all(count)),
+            include_blended: false,
+            allow_compaction: true,
+            probes: None,
+            lightmaps: false,
+            indirect: Some(indirect),
+            compact_lightmaps: None,
+            compact: Some(compact),
+            compact_data: None,
+            compact_rows: Vec::new(),
+            draws,
+        }))
+    }
+
     pub fn frustum_plan(
         &mut self,
         (device, queue, encoder, uploads): InstanceGpu<'_>,
@@ -470,7 +664,7 @@ impl InstanceBuffers {
             for range in set.draw_ranges() {
                 let object = &objects[range.start as usize];
                 let mesh = meshes.get(device, queue, &object.mesh);
-                batch.push(range, object, mesh)?;
+                batch.push(range, object, mesh, range.start)?;
             }
             batch.finish(count as u32);
             &self.resident_batches.insert((Arc::downgrade(set), batch)).1
@@ -709,14 +903,19 @@ impl InstanceBuffers {
                             })
                             .min_by_key(|set| {
                                 (set.vertices.len() != vertices.len(), set.buffer.size())
+                            });
+                        let (buffer, update) = previous
+                            .and_then(|set| {
+                                self.transfers.move_rows(device, encoder, set, vertices)
                             })
-                            .map(|set| (&set.buffer, set.vertices.iter().copied()));
-                        let (buffer, update) = self.transfers.upload(
-                            (device, queue, &mut *encoder, &mut *uploads),
-                            "XRack 3D instances",
-                            vertices.iter().copied(),
-                            previous,
-                        );
+                            .unwrap_or_else(|| {
+                                self.transfers.upload(
+                                    (device, queue, &mut *encoder, &mut *uploads),
+                                    "XRack 3D instances",
+                                    vertices.iter().copied(),
+                                    previous.map(|set| (&set.buffer, set.vertices.iter().copied())),
+                                )
+                            });
                         if update.overwrites_cached_rows() {
                             patched_vertices = Some(buffer.clone());
                         }
@@ -1817,4 +2016,35 @@ fn batch_transparent_parts(
     }
     parts[rectangles[first].0..].sort_unstable_by_key(by_part);
     false
+}
+
+#[test]
+fn resident_translation_patch_preserves_exact_words_and_rejects_other_edits() {
+    let row = InstanceVertex {
+        transform: [[0.; 4]; 3],
+        color: Color(0xffffffff),
+        tint_alpha: 1.,
+        metadata: 3,
+        lighting_index: 7,
+    };
+    let old = [row; 4];
+    let mut moved = old;
+    for (i, v) in moved.iter_mut().enumerate() {
+        v.transform[0][3] = 1.25 + i as f32;
+        v.transform[2][3] = -(i as f32);
+    }
+    let bytes = translation_patch(&old, &moved).unwrap();
+    let words: Vec<u32> = bytes
+        .chunks_exact(4)
+        .map(|w| u32::from_ne_bytes(w.try_into().unwrap()))
+        .collect();
+    assert_eq!(&words[..2], &[4, 5]);
+    for i in 0..4 {
+        assert_eq!(words[i + 2], moved[i].transform[0][3].to_bits());
+        assert_eq!(words[i + 6], moved[i].transform[2][3].to_bits());
+    }
+    assert!(translation_patch(&old, &moved[1..]).is_none());
+    assert!(translation_patch(&old, &old).is_none());
+    moved[2].lighting_index = 9;
+    assert!(translation_patch(&old, &moved).is_none());
 }

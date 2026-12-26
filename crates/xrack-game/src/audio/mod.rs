@@ -1,5 +1,7 @@
 //! Portable, reflected settings shared by scene components and the mixer.
 pub mod mix;
+mod routing;
+pub use routing::{Insert, NamedBus, SendRoute};
 mod source;
 mod wave;
 pub use source::{
@@ -48,32 +50,49 @@ impl Default for MixBus {
 pub struct AudioMix {
     /// Music, dialogue, effects and ambience in stable routing order.
     pub buses: [MixBus; 4],
+    pub extra: Vec<NamedBus>,
+    pub sends: Vec<SendRoute>,
+    pub inserts: Vec<Insert>,
 }
 impl AudioMix {
     pub fn validate(&self) -> Result<(), &'static str> {
-        if self.buses.iter().any(|b| {
-            b.gain > 200
-                || b.send > 100
-                || b.cutoff > 20000
-                || b.detector > 4
-                || !(1..=100).contains(&b.threshold)
-                || !(1..=100).contains(&b.ratio)
-                || b.attack > 5000
-                || b.release > 10000
-        }) {
+        self.plan()?;
+        if self
+            .buses
+            .iter()
+            .chain(self.extra.iter().map(|n| &n.settings))
+            .chain(self.inserts.iter().map(|i| &i.settings))
+            .any(|b| {
+                b.gain > 200
+                    || b.send > 100
+                    || b.cutoff > 20000
+                    || b.detector > 4
+                    || !(1..=100).contains(&b.threshold)
+                    || !(1..=100).contains(&b.ratio)
+                    || b.attack > 5000
+                    || b.release > 10000
+            })
+        {
             return Err("Invalid audio bus settings");
         }
         Ok(())
     }
     pub fn mixer(&self, rate: u32, voices: usize) -> std::io::Result<mix::Mixer> {
-        let mut mix = mix::Mixer::new(rate, self.buses.len(), voices)?;
+        self.validate().map_err(std::io::Error::other)?;
+        let mut mix = mix::Mixer::new(rate, self.buses.len() + self.extra.len(), voices)?;
         self.apply(&mut mix)?;
         Ok(mix)
     }
     pub(crate) fn apply(&self, mix: &mut mix::Mixer) -> std::io::Result<()> {
         use mix::{Bus, BusEffects};
         self.validate().map_err(std::io::Error::other)?;
-        for (i, b) in self.buses.iter().enumerate() {
+        mix.install_routes(self.plan().map_err(std::io::Error::other)?)?;
+        for (i, b) in self
+            .buses
+            .iter()
+            .chain(self.extra.iter().map(|n| &n.settings))
+            .enumerate()
+        {
             mix.bus(
                 i,
                 Bus {

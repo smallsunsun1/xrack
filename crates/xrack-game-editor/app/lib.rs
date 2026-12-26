@@ -190,6 +190,13 @@ enum Task {
         #[arg(long, requires = "plan")]
         apply: bool,
     },
+    /// Preview changed asset dependencies. Pass the reviewed token to publish the revisions.
+    ReimportChanged {
+        #[arg(long)]
+        project: PathBuf,
+        #[arg(long)]
+        apply: Option<String>,
+    },
     /// Inspect source dependencies or validate a batch of input moves.
     AssetPaths {
         #[arg(long)]
@@ -973,6 +980,15 @@ fn dispatch_task(
             };
             let report =
                 studio::organize_scenes(project, &actions, *apply).map_err(|e| e.to_string())?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?
+            );
+            return Ok(());
+        }
+        Some(Task::ReimportChanged { project, apply }) => {
+            let report = studio::reimport_changed(project, profile, apply.as_deref())
+                .map_err(|e| e.to_string())?;
             println!(
                 "{}",
                 serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?

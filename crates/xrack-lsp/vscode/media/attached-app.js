@@ -273,11 +273,33 @@
         const entries = filter ? all.filter(e => e.decisions.renderInputs?.includes(filter)) : all;
         const generation = snapshot.trace?.generation;
         const sample = snapshot.updates?.findLast(sample => sample.generation === generation);
-        const signature = JSON.stringify([node?.name, entries, sample, generation, filter, plan.truncated]);
+        const frame = snapshot.updates?.findLast(s => s.generation === generation && s.frame != null && s.causes?.length)?.frame;
+        const changes = snapshot.updates?.filter(s => frame != null && s.generation === generation && s.frame === frame) ?? [];
+        const render = snapshot.renderSamples?.find(s => frame != null && s.generation === generation && s.frame === frame);
+        const signature = JSON.stringify([node?.name, entries, sample, changes, render, generation, filter, plan.truncated]);
         if (signature === updateState) return;
         updateState = signature;
 
         const content = document.createDocumentFragment();
+        if (changes.length) {
+            content.append(element('h4', 'Observed work · frame ' + frame));
+            const steps = [...changes, ...(render ? [render] : [])];
+            const list = element('ol', '');
+            for (const event of steps.flatMap(s => s.causes ?? [])) {
+                const value = event.kind === 'write' ? ' ' + (event.before ?? '?') + ' → ' + (event.after ?? '?') : '';
+                const from = event.source ? (event.kind === 'invalidate' ? ' from ' : ' during ') + event.source : '';
+                const time = event.nanos == null ? '' : ' · ' + (event.nanos / 1e6).toFixed(3) + ' ms';
+                const bytes = event.bytes == null ? '' : ' · ' + event.bytes + ' B';
+                const item = element('li', event.kind + ' ' + event.target + value + from + time + bytes);
+                if (node?.name && (event.target === node.name || event.target.startsWith(node.name + '.'))) item.style.fontWeight = 'bold';
+                list.append(item);
+            }
+            content.append(list);
+            if (steps.some(s => s.causesTruncated)) content.append(element('p', 'Event limit reached'));
+            if (render) content.append(element('p', 'Frame totals · ' +
+                (render.imageUploadBytes + render.geometryUploadBytes + render.batchedVertexBytes) +
+                ' B image / geometry / batch uploads · ' + render.geometryReuses + ' geometry reuses'));
+        }
         if (sample) {
             const summary = [
                 sample.propertyEvaluations + ' property evaluations',

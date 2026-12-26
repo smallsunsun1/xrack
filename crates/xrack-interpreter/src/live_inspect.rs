@@ -294,10 +294,23 @@ pub(crate) fn snapshot(ui: &ReloadableInstance, versions: SourceVersions) -> Jso
             "version": 1, "steps": steps, "truncated": truncated, "textCapture": text_capture,
         });
     }
+    fn events(sample: &xrack_runtime::update_profile::UpdateSample) -> Vec<serde_json::Value> {
+        sample
+            .causes
+            .iter()
+            .map(|c| {
+                json!({
+                    "kind": c.kind,"target":c.target,"source":c.source,"before":c.before,
+                    "after":c.after,"nanos":c.nanos,"bytes":c.bytes
+                })
+            })
+            .collect()
+    }
     if let Some(samples) = inspector.samples() {
         payload["updatePlan"] = instance.program().update_plan.as_ref().clone();
         payload["updates"] = json!(samples.into_iter().map(|(id, generation, sample)| json!({
-            "id": id, "generation": generation, "propertyEvaluations": sample.property_evaluations,
+            "id": id, "generation": generation, "frame": sample.frame,
+            "causes":events(&sample),"causesTruncated":sample.causes_truncated,"propertyEvaluations": sample.property_evaluations,
             "propertyCacheHits": sample.property_cache_hits, "layoutRuns": sample.layout_runs,
             "layoutReuses": sample.layout_reuses,
             "layoutDirectReuses": sample.layout_direct_reuses,
@@ -319,7 +332,8 @@ pub(crate) fn snapshot(ui: &ReloadableInstance, versions: SourceVersions) -> Jso
             let sample = render.update;
             let changes = render.scene;
             json!({
-            "frame": render.frame, "generation": render.generation, "cpuMicros": sample.cpu_micros,
+            "frame": render.frame, "generation": render.generation,
+            "causes":events(&sample),"causesTruncated":sample.causes_truncated,"cpuMicros": sample.cpu_micros,
             "preparedRevision": render.prepared_revision,
             "inputToPresentSubmitMicros": render.input_to_submit_micros,
             "primitiveDispatches": sample.draw_primitives, "quadBatches": sample.quad_batches,

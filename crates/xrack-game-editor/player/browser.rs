@@ -397,14 +397,16 @@ impl Play {
             Duration::from_secs_f64(delta),
         )
         .map_err(io::Error::other)?;
-        s.run_steps(plan.steps, |s, _| {
+        for _ in 0..plan.steps {
+            if !xrack_game::play::Realtime::pulse(s).map_err(io::Error::other)? {
+                continue;
+            }
             if self.audio.len() + 2 * s.audio_frames().len() > 48000 {
                 self.audio.clear();
             }
             self.audio
                 .extend_from_slice(s.audio_frames().as_flattened());
-        })
-        .map_err(io::Error::other)?;
+        }
         self.accumulator = plan.remainder;
         s.present(self.accumulator.as_secs_f64() / clock.delta.as_secs_f64());
         self.game.simulation.resample();

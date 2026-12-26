@@ -105,6 +105,14 @@ fn production_cinematic_tracks_are_portable_and_seek_never_dispatches_cues()
     assert_eq!(ui.component().get_film_lanes()[0].count, 2);
     ui.click("film-add");
     assert_eq!(ui.component().get_film_lanes().len(), 4);
+    ui.click("film-property");
+    ui.update(|a| {
+        a.set_film_scalar("45".into());
+        a.invoke_action("film-record".into());
+    });
+    assert_eq!(ui.component().get_film_lanes().len(), 5);
+    assert_eq!(ui.component().get_film_lanes()[4].count, 1);
+    ui.update(|a| a.invoke_send("film-select".into(), 1., 1., 0., 0.));
     let start = ui.component().get_film_x().parse::<f64>()?;
     ui.update(|a| {
         a.invoke_send("film-seek".into(), 30., 0., 0., 0.);

@@ -374,9 +374,9 @@ impl Compiler {
             .map_or((&packet.descriptors, packet.candidates), |(runs, n)| {
                 (runs, *n)
             });
-        let camera = slot
-            .camera
-            .upload(device, encoder, uploads, clip, keep_casters, stats);
+        let camera =
+            slot.camera
+                .upload(device, encoder, uploads, clip, (keep_casters, false), stats);
         let runs: [Option<wgpu::Buffer>; 2] = std::array::from_fn(|i| {
             RunBuffer::update(
                 &mut slot.runs[i],
@@ -526,7 +526,11 @@ impl InstanceBuffers {
             stats,
         )?;
         let (draws, starts) = packet.visible(&visibility);
-        let indirect = Indirect { args, starts };
+        let indirect = Indirect {
+            args,
+            starts,
+            lod_meshes: Vec::new(),
+        };
         Some(Arc::new(ColorPlan {
             source: Arc::downgrade(set),
             visibility,

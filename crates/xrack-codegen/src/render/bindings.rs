@@ -139,6 +139,11 @@ impl<'a> Generator<'a> {
                 _ => {}
             }
             let value = self.project_binding_value(element, binding, plan, id, value)?;
+            let label = element.attribute("id").unwrap_or_default();
+            let value = quote!({
+                let _trace=::xrack_runtime::update_profile::work("binding",#label,::core::option::Option::Some(#key));
+                #value
+            });
             let storage_key = property_key(key);
             if binding_op == OperationKind::LayoutBind {
                 out.extend(quote!(#name.set_instance_layout_property(#storage_key, #value);));

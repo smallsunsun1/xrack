@@ -56,6 +56,46 @@ export component BoxDemo inherits Window {
 - **2D and 3D synthesis**. A window can be used `render-mode: "underlay"` or `"overlay"` to select a drawing layer for a relatively ordinary content. It also uses the visual output as the texture of other elements.
 - **Physics and particles**. `Physics3D` Provides world, joints and space queries. `particle-emitters` and `particle-affectors` describe the launcher and the influencer, respectively, and can set tails, models and light for particles.
 
+## Instanced mesh detail and uploads
+
+Use `@mesh-url("vehicle.glb", auto-lod)` on a model with an `instance-table`.
+The importer generates simplified meshes when it can preserve the asset within
+the error budget. A regular mesh URL keeps the original geometry.
+
+* For a rigid table with a single unmodified mesh, an orthographic camera
+  estimates the largest individual copy in logical pixels. Spacing the rows
+  farther apart does not force full detail. A shared level can reuse the
+  existing poses without sampling the whole table again.
+* Large opaque runs that still need the primary level can classify rows on
+  the GPU for a standard lens. The compute passes test the frustum and
+  projected extent, scan visible bits in source order, and gather into
+  disjoint per-level ranges. Indirect commands read the counts on device.
+  This path uses extra scratch space proportional to rows times levels.
+  `gpu_lod_batches` counts submitted bins, including empty ones. Indirect
+  draw count does not reveal the number of triangles that reached the GPU.
+* Manual factors, authored distance levels, fading, skinning, morphs and
+  unsupported streams keep their corresponding CPU paths. Shadow passes
+  that require the complete caster list do not use per-copy GPU bins.
+  Picking uses the CPU-selected geometry and stable placement identity.
+* A large retained instance stream with translation-only edits can receive
+  absolute coordinate columns. Changes to rotation, scale, flags, tint or
+  population use the normal upload path. Unchanged columns stay resident.
+
+To compare the original, automatic and forced levels, use an empty output
+path on a compute-capable GPU. Pass `--baseline /path/to/old/driving_sim_bench`
+to include a previously built binary with the same replay interface.
+
+```sh
+bazel build //benchmarks:driving_sim_bench
+python3 -B benchmarks/driving_sim/verify_lod.py .tools/fleet-lod-run
+```
+
+The replay checks for 10,000 populated cells, identical transforms, and
+actual indirect execution in a separate mixed-scale grid. It saves raw RGBA
+frames, upload and submission counters, sampled silhouette overlap, and
+warm offscreen throughput including queue drain. It does not measure VSync
+or desktop composition.
+
 ## Hardware world batches
 
 The renderer automatically selects [native GPU visibility](gpu-world.md#automatic-native-instance-rendering) for large opaque scenes with multiple meshes and material runs with frustum culling enabled. A camera counts toward the 65,535-node scene limit. A single imported instance table still accepts up to 4,096 placements. For explicit crowd batches, see the [per-device atlas limits](gpu-world.md#physical-texture-budgets) and [animation reuse](gpu-world.md#animation-reuse) contracts.

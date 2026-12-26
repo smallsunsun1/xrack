@@ -57,6 +57,11 @@ pub struct SceneSave {
     /// subtree can be saved before the next fixed step.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pending_activation: Vec<u32>,
+    /// Deferred hierarchy changes accepted since the last completed step.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) pending_roster: Vec<crate::GameplayCommand>,
+    #[serde(default, skip_serializing_if = "crate::play::SceneTime::empty")]
+    pub(crate) scene_time: crate::play::SceneTime,
     rows: Vec<State>,
 }
 pub struct RestoredScene {
@@ -195,6 +200,8 @@ impl SceneSave {
             resources: ComponentData::new(),
             progress: None,
             pending_activation: vec![],
+            pending_roster: vec![],
+            scene_time: Default::default(),
             rows,
         };
         save.validate(map)?;

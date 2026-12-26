@@ -413,6 +413,8 @@ pub struct SceneDrawStats {
     pub history_frames: u64,
     /// Contiguous mesh/material runs processed in the native GPU query.
     pub gpu_frustum_batches: u64,
+    /// Number of GPU-classified indirect geometry bins, including empty bins.
+    pub gpu_lod_batches: u64,
     /// Candidate rows before GPU frustum tests. No visibility readback.
     pub gpu_frustum_candidates: u64,
     /// Short opaque runs classified, compacted and counted in one compute pass.
@@ -4123,7 +4125,11 @@ impl MeshColorDraws<'_> {
         let mut shared = 0;
         for (ordinal, batch) in color_batches.chain(raw_batches).enumerate() {
             let object = &self.objects[batch.source as usize];
-            let kind = &object.mesh;
+            let kind = self
+                .plan
+                .and_then(|p| p.indirect.as_ref())
+                .and_then(|i| i.lod_meshes.get(ordinal))
+                .unwrap_or(&object.mesh);
             let eligible = match stage {
                 DepthPass::Material {
                     transmission,
@@ -4310,6 +4316,13 @@ impl MeshColorDraws<'_> {
         view: Option<orthographic_indices::View>,
     ) -> Option<OpaqueBundleKey> {
         let mut draws = Vec::new();
+        if self
+            .plan
+            .and_then(|p| p.indirect.as_ref())
+            .is_some_and(|i| !i.lod_meshes.is_empty())
+        {
+            return None;
+        }
         let view = view.filter(|_| self.plan.is_none());
         for (ordinal, draw) in self.set.color_draws(self.plan, self.visibility).enumerate() {
             let object = &self.objects[draw.source as usize];
@@ -4406,7 +4419,11 @@ impl MeshColorDraws<'_> {
         let mut active_lightmap = None;
         for (ordinal, draw) in self.set.color_draws(self.plan, self.visibility).enumerate() {
             let object = &self.objects[draw.source as usize];
-            let kind = &object.mesh;
+            let kind = self
+                .plan
+                .and_then(|p| p.indirect.as_ref())
+                .and_then(|i| i.lod_meshes.get(ordinal))
+                .unwrap_or(&object.mesh);
             let has_parts = match output.pass {
                 ColorPass::Opaque => kind.has_opaque_parts(),
                 ColorPass::Transmission => kind.has_depth_writing_transmission(),

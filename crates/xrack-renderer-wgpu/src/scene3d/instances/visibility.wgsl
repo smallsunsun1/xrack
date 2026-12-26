@@ -24,13 +24,13 @@ fn finish_batch(batch: Run, count: u32) {
 }
 @compute @workgroup_size(32)
 fn short_runs(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index) lane: u32) {
-    let batch = runs[group.x];
+    let batch = load_run(group.x);
     let count = emit_rows(batch, batch.rows.x, lane, 0u);
     if lane == 0u { finish_batch(batch, count); }
 }
 @compute @workgroup_size(32)
 fn long_runs(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index) lane: u32) {
-    let batch = runs[group.x];
+    let batch = load_run(group.x);
     var count = 0u;
     for (var first = batch.rows.x; first < batch.rows.y; first += 32u) {
         if lane == 0u { atomicStore(&visible_bits, 0u); }
@@ -46,7 +46,7 @@ fn long_runs(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_inde
 var<workgroup> lanes: array<atomic<u32>, 4>;
 @compute @workgroup_size(128)
 fn wide_runs(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index) lane: u32) {
-    let batch = runs[group.x];
+    let batch = load_run(group.x);
     let word = lane >> 5u;
     let bit = 1u << (lane & 31u);
     var count = 0u;

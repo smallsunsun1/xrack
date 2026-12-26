@@ -141,6 +141,13 @@ impl<'a> Generator<'a> {
             let field = property_field(owner, property_name);
             let init = self.operand(property, 0)?;
             let value_type = value_type(init)?;
+            let label = format!("{owner}.{property_name}");
+            let describe = match value_type {
+                Type::Int | Type::Float | Type::Bool => {
+                    quote!(|v| ::core::option::Option::Some(::std::string::ToString::to_string(v)))
+                }
+                _ => quote!(|_| ::core::option::Option::None),
+            };
             let getter = getter(owner, property_name, &value_type);
             let visibility = property.attr("visibility")?;
             let getter_visibility = if owner == "root"
@@ -204,13 +211,13 @@ impl<'a> Generator<'a> {
                         (false, None) => unreachable!(),
                     };
                     defaults
-                        .extend(quote!(#field: (#incoming).unwrap_or_default().protect_binding(),));
+                        .extend(quote!(#field: (#incoming).unwrap_or_default().traced(#label,#describe).protect_binding(),));
                     if self.initialize_once {
                         once_initializers.extend(quote!(self.__state.#field.freeze_initial();));
                     }
                 } else {
                     fields.extend(quote!(#field: ::xrack_runtime::Property<#rust_type>,));
-                    defaults.extend(quote!(#field: ::core::default::Default::default(),));
+                    defaults.extend(quote!(#field: ::xrack_runtime::Property::<#rust_type>::default().traced(#label,#describe),));
                 }
                 let mut read = quote!(self.__state.#field.get(|| #expression));
                 shared_read = quote!(self.__state.#field.get_shared(|| #expression));

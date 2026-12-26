@@ -2,7 +2,7 @@ use super::{
     COMMAND, Command, DELTA, FULL, HELLO, Hello, MAX_REQUEST_BYTES, PROTOCOL, RESPONSE, Request,
     StateReply, StateStatus, StateTiming, StateTraffic, invalid,
 };
-use crate::play::sync::{ActorReplica, FieldRequest, PeerInput, SceneFrame};
+use crate::play::sync::{ActorReplica, FieldRequest, PeerInput, PoseHistory, SceneFrame};
 use std::{collections::VecDeque, io, net::SocketAddr};
 use xrack_ecs::World;
 use xrack_game::{
@@ -14,6 +14,7 @@ pub struct StateClient {
     channel: Channel,
     hello: Option<Hello>,
     frame: Option<SceneFrame>,
+    poses: PoseHistory,
     sequence: u64,
     waiting: VecDeque<(u64, u64)>,
     replies: VecDeque<StateReply>,
@@ -41,6 +42,7 @@ impl StateClient {
             channel,
             hello: None,
             frame: None,
+            poses: PoseHistory::default(),
             sequence: 0,
             waiting: VecDeque::new(),
             replies: VecDeque::new(),
@@ -57,6 +59,9 @@ impl StateClient {
     }
     pub fn state(&self) -> Option<&SceneFrame> {
         self.frame.as_ref()
+    }
+    pub fn poses(&self) -> &PoseHistory {
+        &self.poses
     }
     pub fn rejection(&mut self) -> Option<u64> {
         self.rejected.take()
@@ -145,16 +150,19 @@ impl StateClient {
                     {
                         return Err(invalid("Unexpected or stale state baseline"));
                     }
+                    self.poses.observe(&frame);
                     self.frame = Some(frame);
                     self.traffic.full += 1;
                     self.traffic.state_bytes += message.bytes.len() as u64;
                     count += 1;
                 }
                 DELTA => {
-                    self.frame
+                    let frame = self
+                        .frame
                         .as_mut()
-                        .ok_or_else(|| invalid("Missing state baseline"))?
-                        .apply_delta_bytes(&message.bytes)?;
+                        .ok_or_else(|| invalid("Missing state baseline"))?;
+                    frame.apply_delta_bytes(&message.bytes)?;
+                    self.poses.observe(frame);
                     self.traffic.delta += 1;
                     self.traffic.state_bytes += message.bytes.len() as u64;
                     count += 1;

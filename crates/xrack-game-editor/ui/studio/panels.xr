@@ -611,6 +611,8 @@ export component Sequencer inherits Rectangle {
     in property <string> shot-range;
     in-out property <string> shot-name;
     in-out property <string> shot-frames;
+    in property <string> scalar-name;
+    in-out property <string> scalar-value;
     in-out property <string> clip-name;
     in-out property <string> fade;
     in-out property <string> code;
@@ -673,7 +675,7 @@ export component Sequencer inherits Rectangle {
         Text {x:12px;y:144px;width:341px;height:34px;wrap:word-wrap;font-size:11px;color:#9fb8d3;text <- @tr("timeline-help");}
     }
     Rectangle {visible <- !root.batch;x:777px;y:50px;width:367px;height:184px;background:#202a39;border-radius:6px;
-        Text {x:12px;y:12px;width:195px;font-size:13px;color:#d1e7ff;font-weight:650;text <- root.lane==0 ? @tr("scene-camera") : "#"+root.actor+(root.lane==1 ? ("   " + @tr("transform-2")) : root.lane==2 ? ("   " + @tr("animation-clip")) : ("   " + @tr("event")));}
+        Text {x:12px;y:12px;width:195px;font-size:13px;color:#d1e7ff;font-weight:650;text <- root.lane==0 ? @tr("scene-camera") : "#"+root.actor+(root.lane>=4 ? "   "+root.scalar-name : root.lane==1 ? ("   " + @tr("transform-2")) : root.lane==2 ? ("   " + @tr("animation-clip")) : ("   " + @tr("event")));}
         film-mute := Tool {visible <- root.lane!=0;x:212px;y:5px;width:62px;height:28px;title <- root.muted?@tr("enable"):@tr("mute-2");active <- root.muted;run=>{root.send("film-mute");}}
         film-remove := Tool {visible <- root.lane!=0;x:279px;y:5px;width:78px;height:28px;title <- @tr("remove-group");danger:true;run=>{root.send("film-remove");}}
         Rectangle {visible <- root.lane==0 && root.shot-active;width:367px;height:113px;background:#00000000;
@@ -715,13 +717,16 @@ export component Sequencer inherits Rectangle {
         }
         Text {visible <- root.lane==3;x:14px;y:43px;font-size:12px;color:#b6cce8;text <- @tr("trigger-scene-cue-code-int");}
         cine-code := LineEdit {visible <- root.lane==3;x:14px;y:69px;width:333px;height:30px;accessible-name <- @tr("event-id");text <-> root.code;}
+        film-property := Tool {visible <- root.lane==1 || root.lane>=4;x:11px;y:153px;width:148px;height:26px;title <- root.lane==1 ? @tr("property-track") : @tr("next-property");run=>{root.send("film-channel");}}
+        Text {visible <- root.lane>=4;x:14px;y:43px;color:#b6cce8;font-size:13px;text <- root.scalar-name;}
+        cine-scalar := LineEdit {visible <- root.lane>=4;x:14px;y:69px;width:333px;height:30px;accessible-name <- root.scalar-name;text <-> root.scalar-value;}
         film-write := Tool {x:11px;y:120px;width:108px;height:29px;accent:true;title <- root.keyed?@tr("update-key"):@tr("set-key");run=>{root.send("film-record");}}
         film-split := Tool {visible <- !root.keyed && root.lane==2;x:125px;y:120px;width:116px;height:29px;title <- @tr("split-section");run=>{root.send("film-split");}}
-        film-interp := Tool {visible <- root.keyed && root.lane<2;x:125px;y:120px;width:66px;height:29px;title <- root.curve;run=>{root.send("film-curve");}}
+        film-interp := Tool {visible <- root.keyed && (root.lane<2 || root.lane>=4);x:125px;y:120px;width:66px;height:29px;title <- root.curve;run=>{root.send("film-curve");}}
         film-earlier := Tool {visible <- root.keyed;x:198px;y:120px;width:39px;height:29px;title:"−1";run=>{root.change.emit("film-move",root.frame - 1,0,0);}}
         film-later := Tool {visible <- root.keyed;x:242px;y:120px;width:39px;height:29px;title:"+1";run=>{root.change.emit("film-move",root.frame+1,0,0);}}
         film-delete := Tool {visible <- root.keyed;x:286px;y:120px;width:70px;height:29px;danger:true;title <- @tr("delete");run=>{root.send("film-delete");}}
-        Text {x:13px;y:158px;font-size:11px;color:#93aecc;text <- root.lane==0 && root.shot-active ? @tr("shot-help") : root.lane==2 && root.timing ? @tr("section-help") : @tr("event-preview-help");}
+        Text {visible <- root.lane!=1 && root.lane<4;x:13px;y:158px;font-size:11px;color:#93aecc;text <- root.lane==0 && root.shot-active ? @tr("shot-help") : root.lane==2 && root.timing ? @tr("section-help") : @tr("event-preview-help");}
     }
 }
 

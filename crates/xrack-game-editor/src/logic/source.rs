@@ -14,7 +14,7 @@ use xrack_parser::{
 pub const FILE: &str = "actor.xr";
 pub const EXAMPLE: &str = include_str!("actor.xr");
 pub const LIMIT: usize = xrack_game::authoring::MAX_COMPONENT_FIELD_BYTES;
-const MAX_NODES: usize = 128;
+pub(crate) const MAX_NODES: usize = 128;
 
 #[derive(Default)]
 pub struct Input {
@@ -394,8 +394,8 @@ impl Ranges<'_> {
             self.exact(")")?;
             self.exact(";")?;
         } else {
-            if call.arguments.len() == 2 {
-                args.push(self.input(&call.arguments[0], scope, ",")?);
+            for argument in &call.arguments[..call.arguments.len() - 1] {
+                args.push(self.input(argument, scope, ",")?);
             }
             args.push(self.last_argument(&call.arguments[call.arguments.len() - 1], scope)?);
         }

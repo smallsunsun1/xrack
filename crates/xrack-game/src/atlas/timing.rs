@@ -334,7 +334,17 @@ impl Flipbook {
     pub fn advance_with_markers(
         &mut self,
         dt: u64,
+        send: impl FnMut(&str, &FrameKey, u64),
+    ) -> (bool, u64) {
+        self.advance_sequence(dt, send, |_, _| {})
+    }
+    /// Carry hundredths of a source tick across one-shots. Even a very
+    /// large catch-up visits at most MAX_QUEUED + 1 clips.
+    pub(super) fn advance_sequence(
+        &mut self,
+        dt: u64,
         mut send: impl FnMut(&str, &FrameKey, u64),
+        mut ended: impl FnMut(&str, u16),
     ) -> (bool, u64) {
         if !self.playing || self.speed == 0 || dt == 0 {
             return (false, 0);
@@ -343,6 +353,41 @@ impl Flipbook {
             self.playing = false;
             return (false, 0);
         }
+        if self.queued.len() > Self::MAX_QUEUED {
+            return (false, 0);
+        }
+        let mut rate =
+            u128::from(dt) * u128::from(self.speed.unsigned_abs()) + u128::from(self.subtick);
+        let mut completed = false;
+        loop {
+            let (finished, cycles, remaining) = self.advance_clip(rate, &mut send);
+            if !finished {
+                return (completed, cycles);
+            }
+            completed = true;
+            ended(&self.active, self.frame());
+            if self.queued.is_empty() {
+                return (true, 0);
+            }
+            let next = self.queued.remove(0);
+            if self.named(&next).is_none() {
+                self.clear_queue();
+                return (true, 0);
+            }
+            self.active = next;
+            self.rewind();
+            self.playing = true;
+            rate = remaining;
+            if rate == 0 {
+                return (true, 0);
+            }
+        }
+    }
+    fn advance_clip(
+        &mut self,
+        rate: u128,
+        send: &mut impl FnMut(&str, &FrameKey, u64),
+    ) -> (bool, u64, u128) {
         let clock = Timeline::new(self);
         if clock.strip.validate(self.grid).is_err()
             || (!self.active.is_empty()
@@ -350,11 +395,10 @@ impl Flipbook {
                     .named(&self.active)
                     .is_none_or(|c| c.validate_keys(self.grid).is_err()))
         {
-            return (false, 0);
+            return (false, 0, 0);
         }
         let reverse = self.speed < 0;
-        let rate =
-            u128::from(dt) * u128::from(self.speed.unsigned_abs()) + u128::from(self.subtick);
+        let mut remaining = 0;
         let steps = rate / 100;
         let period = u128::from(clock.period);
         let before = clock.position(self.elapsed);
@@ -362,6 +406,9 @@ impl Flipbook {
         let (next, cycles, finished, span) = if clock.mode == Playback::Once {
             let left = if reverse { from + 1 } else { period - from };
             let done = steps >= left;
+            if done {
+                remaining = rate - left * 100;
+            }
             let end = if reverse {
                 from.saturating_sub(steps)
             } else {
@@ -400,6 +447,7 @@ impl Flipbook {
             } else {
                 cycles.min(u128::from(u64::MAX)) as u64
             },
+            remaining,
         )
     }
 }

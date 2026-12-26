@@ -95,11 +95,37 @@ pub fn ground_actor(
 
 impl SceneWorld {
     pub fn issue(&mut self, event: &GameplayCommand) -> io::Result<()> {
-        self.systems
-            .issue(&mut self.app.world, &self.scene, &self.layer, None, event)
+        self.systems.issue_live(
+            &mut self.trial,
+            &mut self.app.world,
+            &self.scene,
+            &self.layer,
+            None,
+            event,
+        )
     }
 }
 impl SceneSystems {
+    /// Validate and record external commands exactly once. AI and script actions
+    /// are simulated again and therefore never injected from the tape.
+    pub fn issue_live(
+        &mut self,
+        trial: &mut replay::Trial,
+        world: &mut World,
+        scene: &WorldMap,
+        layer: &ObjectLayer,
+        campaign: Option<&Campaign>,
+        event: &GameplayCommand,
+    ) -> io::Result<()> {
+        if trial.is_replaying() {
+            return Err(invalid("Take control before issuing live commands"));
+        }
+        self.issue(world, scene, layer, campaign, event)?;
+        if trial.is_recording() {
+            trial.order(event.clone());
+        }
+        Ok(())
+    }
     pub fn issue(
         &mut self,
         world: &mut World,
@@ -129,6 +155,53 @@ struct Commands<'a> {
 impl Commands<'_> {
     fn apply(&mut self, event: &GameplayCommand) -> io::Result<()> {
         match *event {
+            GameplayCommand::Interlude {
+                pulses,
+                film,
+                dialogue,
+            } => {
+                self.systems
+                    .time
+                    .advance(self.world, self.scene, pulses, film, dialogue)?;
+            }
+            GameplayCommand::Passage {
+                network,
+                link,
+                open,
+            } => {
+                self.layer
+                    .entity(network)
+                    .and_then(|e| {
+                        self.world
+                            .get_mut::<crate::navigation::traversal::TraversalMap>(e)
+                    })
+                    .ok_or_else(|| invalid("Unknown traversal network"))?
+                    .set_open(link, open)?;
+            }
+            GameplayCommand::Destination3D { actor, landing } => {
+                use crate::navigation::traversal::{TraversalAgent, TraversalMap};
+                let e = self
+                    .layer
+                    .entity(actor)
+                    .ok_or_else(|| invalid("Unknown traversal actor"))?;
+                let mut a = self
+                    .world
+                    .get::<TraversalAgent>(e)
+                    .cloned()
+                    .ok_or_else(|| invalid("Missing TraversalAgent"))?;
+                let map = a
+                    .network
+                    .id()
+                    .and_then(|id| self.layer.entity(id))
+                    .and_then(|id| self.world.get::<TraversalMap>(id))
+                    .ok_or_else(|| invalid("Unknown traversal network"))?;
+                a.goal = landing;
+                a.follow = EntityRef::default();
+                a.validate(map)?;
+                self.world
+                    .insert(e, a)
+                    .map_err(|_| invalid("Missing agent"))?;
+            }
             GameplayCommand::Notify {
                 sender,
                 ref group,
@@ -146,6 +219,9 @@ impl Commands<'_> {
                 let entity = ground_actor(self.world, self.layer, self.scene, target, Some(actor))?;
                 self.systems
                     .apply_ground(self.scene, self.world, entity, target)?;
+            }
+            GameplayCommand::SpawnTree { .. } | GameplayCommand::RecycleTree { .. } => {
+                roster::queue_order(self.world, self.scene, self.layer, event)?;
             }
             GameplayCommand::Slot {
                 actor,

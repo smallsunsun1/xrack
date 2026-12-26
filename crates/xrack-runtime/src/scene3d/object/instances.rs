@@ -36,6 +36,11 @@ pub struct InstanceOrder {
 
 impl SceneObject {
     #[doc(hidden)]
+    pub fn instance_lods(&self) -> &[(f64, super::Mesh3D)] {
+        self.instance_lods.as_deref().unwrap_or_default()
+    }
+
+    #[doc(hidden)]
     pub fn instance_order(&self) -> Option<InstanceOrder> {
         self.instance_order
     }

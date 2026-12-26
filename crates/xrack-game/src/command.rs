@@ -5,6 +5,12 @@ use std::io;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum GameplayCommand {
+    /// Time spent in presentation between two simulation steps.
+    Interlude {
+        pulses: u16,
+        film: bool,
+        dialogue: bool,
+    },
     Notify {
         sender: u32,
         group: String,
@@ -21,6 +27,23 @@ pub enum GameplayCommand {
         actor: u32,
         #[serde(with = "coordinates")]
         point: [f64; 2],
+    },
+    Passage {
+        network: u32,
+        link: u32,
+        open: bool,
+    },
+    Destination3D {
+        actor: u32,
+        landing: u32,
+    },
+    SpawnTree {
+        owner: u32,
+        at: [u32; 2],
+    },
+    RecycleTree {
+        owner: u32,
+        root: Option<u32>,
     },
     Slot {
         actor: u32,
@@ -46,6 +69,11 @@ pub enum GameplayCommand {
 impl GameplayCommand {
     pub fn validate(&self) -> io::Result<()> {
         match *self {
+            Self::Interlude {
+                pulses,
+                film,
+                dialogue,
+            } if (1..=600).contains(&pulses) && (film || dialogue) => {}
             Self::Notify {
                 sender, ref group, ..
             } if sender != 0 && crate::groups::Groups::valid_name(group) => {}
@@ -65,6 +93,10 @@ impl GameplayCommand {
                 slot,
                 target,
             } if actor != 0 && target != 0 && (slot as usize) < crate::abilities::MAX_SLOTS => {}
+            Self::Passage { network, link, .. } if network != 0 && link < 64 => {}
+            Self::Destination3D { actor, landing } if actor != 0 && landing < 64 => {}
+            Self::SpawnTree { owner, .. } if owner != 0 => {}
+            Self::RecycleTree { owner, root } if owner != 0 && root != Some(0) => {}
             Self::Choice { actor, .. } if actor != 0 => {}
             Self::Buy { actor, item } | Self::Equip { actor, item, .. }
                 if actor != 0 && item != 0 => {}

@@ -223,6 +223,28 @@ fn failed_assertions_return_nonzero_and_keep_the_failure_context() {
     assert_eq!(report["failure"]["expected"], 99);
     assert_eq!(report["failure"]["actual"], 1);
     assert_eq!(report["failure"]["focused"], "increment");
+    let failed = &report["failure"];
+    assert_eq!(failed["source"]["element"], "increment");
+    assert!(failed["source"]["line"].as_u64().unwrap() > 0);
+    assert_eq!(failed["reproduction"]["steps"].as_array().unwrap().len(), 2);
+    assert_eq!(failed["snapshot"]["asserted"], 1);
+    let events = failed["timeline"][0]["events"].as_array().unwrap();
+    assert!(
+        events
+            .iter()
+            .any(|e| e["kind"] == "write" && e["target"] == "root.count" && e["after"] == "1"),
+        "{events:?}"
+    );
+    let replay = output_dir.join("replay.xrtest");
+    fs::write(
+        &replay,
+        serde_json::to_vec(&failed["reproduction"]).unwrap(),
+    )
+    .unwrap();
+    let output = run(&compiler, &replay);
+    assert!(!output.status.success());
+    let rerun: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(rerun["failure"]["actual"], failed["actual"]);
 }
 
 #[test]

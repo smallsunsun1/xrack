@@ -407,6 +407,19 @@ impl Simulation {
                 at[2] -= dz;
                 orientation.get_or_insert([0.; 3])[1] = yaw;
             }
+            let channels = xrack_game::view::cinematic::Channels::sample(track);
+            if let Some(yaw) = channels.yaw {
+                orientation.get_or_insert([0.; 3])[1] = yaw;
+            }
+            if size != Some(0.) && channels.scale.is_some() {
+                size = channels.scale;
+            }
+            let tint = visual.map(|v| u32::from_be_bytes([v.tint[0], v.tint[1], v.tint[2], 255]));
+            let tint = if channels.rgba.iter().any(Option::is_some) {
+                Some(Color(channels.tint(tint.unwrap_or(u32::MAX))))
+            } else {
+                tint.map(Color)
+            };
             let translation = translate(at);
             let motion = performance.motion;
             let animation = motion.as_ref().map(|m| m.clip());
@@ -419,8 +432,7 @@ impl Simulation {
                     model: mesh,
                     collision_radius: world.get::<play::Collider>(e).map(|c| c.extent() * units),
                     material: self.materials.get(&id).cloned().unwrap_or_default(),
-                    tint: visual
-                        .map(|v| Color(u32::from_be_bytes([v.tint[0], v.tint[1], v.tint[2], 255]))),
+                    tint,
                     animation,
                     layers: motion.map(|m| m.layers).unwrap_or_default(),
                 },

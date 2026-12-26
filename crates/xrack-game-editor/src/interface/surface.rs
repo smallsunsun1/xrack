@@ -14,6 +14,7 @@ fn signature(name: &str) -> Option<&'static [ValueType]> {
         "cast" | "save" | "load" | "back" => &[],
         "buy" => &[I],
         "cast-slot" => &[I, I],
+        "pace" => &[I, I, B, B],
         "equip" => &[I, B],
         "setting" => &[S, I],
         "bind-key" => &[S, S, S],

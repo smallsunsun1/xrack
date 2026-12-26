@@ -66,6 +66,24 @@ impl SceneSystems {
             .filter_map(|&id| Some(Ready(layer.entity(id)?, id)))
             .collect();
     }
+    /// Called after the live ownership index has been rebuilt. Restore never
+    /// drains this queue or delivers its ready events ahead of the clock.
+    pub fn restore_orders(
+        &mut self,
+        app: &mut GameApp<PhysicsBridge>,
+        map: &WorldMap,
+        layer: &ObjectLayer,
+        save: &SceneSave,
+    ) -> io::Result<()> {
+        save.scene_time.validate(map)?;
+        self.time = save.scene_time.clone();
+        self.restore_pending(layer, save.pending_activation());
+        for command in &save.pending_roster {
+            command.validate()?;
+            roster::queue_order(&mut app.world, map, layer, command)?;
+        }
+        Ok(())
+    }
     pub fn checkpoint(
         &self,
         source: &WorldMap,
@@ -77,6 +95,8 @@ impl SceneSystems {
     ) -> io::Result<SceneSave> {
         let mut save =
             SceneSave::capture_live(source, scene, layer, &app.world, checkpoint, app.time())?;
+        save.pending_roster = roster::pending_orders(&app.world);
+        save.scene_time = self.time.clone();
         save.capture_resource::<SessionStats>(&app.world, "session")?;
         save.capture_resource::<Facts>(&app.world, "facts")?;
         save.capture_registered(&app.world, resources)?;
@@ -120,7 +140,7 @@ impl SceneWorld {
             live.scene = original;
         }
         live.systems
-            .restore_pending(&live.layer, save.pending_activation());
+            .restore_orders(&mut live.app, &live.scene, &live.layer, save)?;
         SceneSystems::prepare_pursuit(&live.scene, &mut live.app.world)?;
         Ok(live)
     }

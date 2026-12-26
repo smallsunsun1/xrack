@@ -29,6 +29,7 @@ pub use recording::{ActionReplay, ReplayMode};
 pub enum HudAction {
     Navigate(xrack_game::campaign::Destination),
     Pause(bool),
+    Pace(xrack_game::play::Pacing),
     Save,
     Load,
     Buy(i64),
@@ -324,9 +325,12 @@ impl GameProfile {
             original.validate_components(self)?;
             session.scene = original;
         }
-        session
-            .systems
-            .restore_pending(&session.layer, save.pending_activation());
+        session.systems.restore_orders(
+            &mut session.runtime.app,
+            &session.scene,
+            &session.layer,
+            save,
+        )?;
         session.resume_campaign(save.progress())?;
         Ok(session)
     }

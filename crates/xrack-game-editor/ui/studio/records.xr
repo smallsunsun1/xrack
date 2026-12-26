@@ -118,7 +118,7 @@ export struct XrField { slot:int, owner:string, path:string, kind:string, captio
 export struct XrCard {
     key:int, x:int, y:int, line:int, title:string, tone:color, entry:bool, marked:bool,
     branch:bool, chosen:bool, visited:bool, current:bool, pin:int,
-    first:string, second:string, output:string, other:string
+    first:string, second:string, third:string, fourth:string, output:string, other:string
 }
 
 export struct DockCell {x:float,y:float,w:float,h:float,shown:bool}

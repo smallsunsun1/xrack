@@ -29,6 +29,10 @@ struct Run {
     elements: u32,
     high: vec3f,
     first_element: u32,
+    lod: vec4f,
+    output_start:u32,
+    perspective:f32,
+    padding:vec2u,
     rows: vec2u,
     first_block: u32,
     first_part: u32,
@@ -37,7 +41,27 @@ struct VisibleBlock { source:u32, mask:u32, offset:u32, caster_end:u32 }
 struct ViewQuery { clip:array<vec4f,4>, flags:vec4u }
 @group(0) @binding(3) var<uniform> view_query: ViewQuery;
 @group(0) @binding(4) var<storage,read_write> commands: array<u32>;
-@group(0) @binding(5) var<storage,read> runs:array<Run>;
+// Normal and mixed draws retain the 48-byte (three vector) descriptor.
+// Only screen-space bins insert two additional vectors before the row range.
+@group(0) @binding(5) var<storage,read> runs:array<vec4u>;
+fn run_stride()->u32 { return select(3u,5u,view_query.flags.y!=0u); }
+fn load_run(i:u32)->Run {
+    let stride=run_stride();
+    let start=i*stride;
+    let lo=runs[start];
+    let hi=runs[start+1u];
+    let end=runs[start+stride-1u];
+    var lod=vec4f(0.);
+    var output_start=end.x;
+    var perspective=0.;
+    if stride==5u {
+        lod=bitcast<vec4f>(runs[start+2u]);
+        output_start=runs[start+3u].x;
+        perspective=bitcast<f32>(runs[start+3u].y);
+    }
+    return Run(bitcast<vec3f>(lo.xyz),lo.w,bitcast<vec3f>(hi.xyz),hi.w,
+        lod,output_start,perspective,vec2u(0u),end.xy,end.z,end.w);
+}
 @group(0) @binding(6) var<storage,read_write> masks:array<VisibleBlock>;
 // Counts and offsets have the same first three words for indexed and
 // nonindexed draws. A zero base works on devices without first-instance.
@@ -80,6 +104,17 @@ fn in_view(index:u32,query:Run)->bool{
     let radius=vec3f(x.y,y.y,z_bounds.y);
     let w=view_query.clip[3];
     let z=view_query.clip[2];
+    if query.lod.z > 0. {
+        // Same logical-pixel diameter as LodProjection::size; objects
+        // intersecting the near plane always belong to the finest bin.
+        let r=length(radius);
+        var pixels=r*query.lod.z;
+        if query.perspective>0. {
+            let nearest=dot(w,vec4f(center,1.))-r;
+            pixels=select(3.402823e38,pixels/max(1.e-30,nearest),nearest>query.lod.w);
+        }
+        if pixels<=query.lod.x || (query.lod.y>0. && pixels>query.lod.y) {return false;}
+    }
     return !(outside(w,view_query.clip[0],center,radius)||outside(w,-view_query.clip[0],center,radius)
         ||outside(w,view_query.clip[1],center,radius)||outside(w,-view_query.clip[1],center,radius)
         ||outside(z,vec4f(0.),center,radius)||outside(w,-z,center,radius));
@@ -89,12 +124,12 @@ var<workgroup> visible_bits: atomic<u32>;
 fn classify_rows(@builtin(workgroup_id) group:vec3u,@builtin(local_invocation_index) lane:u32){
     // The last record is the exclusive end sentinel.
     var left=0u;
-    var right=arrayLength(&runs)-1u;
+    var right=arrayLength(&runs)/run_stride()-1u;
     while right-left>1u{
         let mid=(left+right)/2u;
-        if runs[mid].first_block<=group.x {left=mid;}else{right=mid;}
+        if load_run(mid).first_block<=group.x {left=mid;}else{right=mid;}
     }
-    let batch=runs[left];
+    let batch=load_run(left);
     let first=batch.rows.x+(group.x-batch.first_block)*32u;
     let row=first+lane;
     if row<batch.rows.y && in_view(row,batch){atomicOr(&visible_bits,1u<<lane);}
@@ -105,8 +140,8 @@ fn classify_rows(@builtin(workgroup_id) group:vec3u,@builtin(local_invocation_in
 var<workgroup> sums:array<u32,32>;
 @compute @workgroup_size(32)
 fn prefix_rows(@builtin(workgroup_id) group:vec3u,@builtin(local_invocation_index) lane:u32){
-    let batch=runs[group.x];
-    let next=runs[group.x+1u];
+    let batch=load_run(group.x);
+    let next=load_run(group.x+1u);
     let span=(next.first_block-batch.first_block+31u)/32u;
     let first=batch.first_block+lane*span;
     let last=min(first+span,next.first_block);
@@ -127,7 +162,7 @@ fn prefix_rows(@builtin(workgroup_id) group:vec3u,@builtin(local_invocation_inde
         write_parts(batch, next.first_part, total);
     }
     workgroupBarrier();
-    for(var i=first;i<last;i++){masks[i].offset+=batch.rows.x+sums[lane];}
+    for(var i=first;i<last;i++){masks[i].offset+=batch.output_start+sums[lane];}
 }
 
 @compute @workgroup_size(32)
@@ -153,13 +188,27 @@ fn copy_visible(block:VisibleBlock,lane:u32) {
 // global rank. No intermediate mask, global scan or gather pass is needed.
 @compute @workgroup_size(32)
 fn compact_run(@builtin(workgroup_id) group:vec3u,@builtin(local_invocation_index) lane:u32){
-    let batch=runs[group.x];
+    let batch=load_run(group.x);
     let row=batch.rows.x+lane;
     if row<batch.rows.y && in_view(row,batch){atomicOr(&visible_bits,1u<<lane);}
     workgroupBarrier();
     let bits=atomicLoad(&visible_bits);
-    if lane==0u{write_parts(batch,runs[group.x+1u].first_part,countOneBits(bits));}
+    if lane==0u{write_parts(batch,load_run(group.x+1u).first_part,countOneBits(bits));}
     if row<batch.rows.y{
-        copy_visible(VisibleBlock(batch.rows.x,bits,batch.rows.x,select(0u,batch.rows.y,view_query.flags.x!=0u)),lane);
+        copy_visible(VisibleBlock(batch.rows.x,bits,batch.output_start,select(0u,batch.rows.y,view_query.flags.x!=0u)),lane);
+    }
+}
+
+// [live row count, dirty translation axes, one dense column per set bit].
+@compute @workgroup_size(32)
+fn translate_rows(@builtin(global_invocation_id) id:vec3u) {
+    let count = original[0];
+    if id.x >= count { return; }
+    var column = 2u + id.x;
+    for(var axis=0u; axis<3u; axis++) {
+        if (original[1] & (1u<<axis)) != 0u {
+            compacted[id.x*18u+axis*4u+3u] = original[column];
+            column += count;
+        }
     }
 }

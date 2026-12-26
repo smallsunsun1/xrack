@@ -44,6 +44,7 @@ impl Session {
             layer,
             pivots,
             systems,
+            ..
         } = prepared;
         let frame = app.time().tick;
         actors.update(&mut app.world, frame, reg, restore.is_none(), &layer)?;

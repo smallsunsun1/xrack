@@ -1457,3 +1457,86 @@ fn warden_kit_selects_hostiles_and_replays_explicit_skill_slots() -> io::Result<
     ok(&["--project", "manual", "--verify-replay", "tape.xrreplay"])?;
     Ok(())
 }
+
+#[test]
+fn dependency_reimport_reviews_sidecars_and_rejects_stale_publication() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let studio = PathBuf::from(std::env::var_os("XRACK_TEST_STUDIO").unwrap()).canonicalize()?;
+    let run = |args: &[&str]| {
+        Command::new(&studio)
+            .current_dir(tmp.path())
+            .env("HOME", tmp.path())
+            .args(args)
+            .output()
+    };
+    let success = |args: &[&str]| -> io::Result<Vec<u8>> {
+        let out = run(args)?;
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        Ok(out.stdout)
+    };
+    success(&["new", "kit", "--template", "field-kit"])?;
+    let project = tmp.path().join("kit");
+    let index = project.join("assets.json");
+    success(&["asset-paths", "--project", "kit", "--index"])?;
+    let prior = fs::read(&index)?;
+    let manifest: serde_json::Value = serde_json::from_slice(&prior)?;
+    let row = &manifest["assets"]["beacon.obj"];
+    let sidecar = row["inputs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v.as_str())
+        .find(|s| s.ends_with(".mtl"))
+        .unwrap();
+    let file = project.join(sidecar);
+    let preview = || -> io::Result<serde_json::Value> {
+        Ok(serde_json::from_slice(&success(&[
+            "reimport-changed",
+            "--project",
+            "kit",
+        ])?)?)
+    };
+    let apply = |p: &serde_json::Value| {
+        run(&[
+            "reimport-changed",
+            "--project",
+            "kit",
+            "--apply",
+            p["token"].as_str().unwrap(),
+        ])
+    };
+    let source = fs::read_to_string(&file)?;
+    fs::remove_file(&file)?;
+    let missing = preview()?;
+    assert_eq!(missing["missing"], serde_json::json!([sidecar]));
+    assert!(!apply(&missing)?.status.success());
+    fs::write(&file, format!("{source}\n# first revision\n"))?;
+    let plan = preview()?;
+    assert_eq!(plan["changed"], serde_json::json!([sidecar]));
+    assert_eq!(
+        plan["affected"]["beacon.obj"],
+        row["revision"].as_u64().unwrap() + 1
+    );
+    assert!(plan["scenes"]["beacon.obj"].is_object(), "{plan}");
+    fs::write(&file, format!("{source}\n# second revision\n"))?;
+    assert!(!apply(&plan)?.status.success());
+    assert_eq!(prior, fs::read(&index)?);
+    let updated = preview()?;
+    let out = apply(&updated)?;
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(preview()?["affected"], serde_json::json!({}));
+    let current: serde_json::Value = serde_json::from_slice(&fs::read(index)?)?;
+    assert_eq!(
+        current["assets"]["beacon.obj"]["revision"],
+        updated["affected"]["beacon.obj"]
+    );
+    Ok(())
+}

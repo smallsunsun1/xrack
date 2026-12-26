@@ -216,6 +216,7 @@ function registerAttach(context) {
             trace: snapshot?.trace,
             updatePlan: snapshot?.updatePlan,
             updates: snapshot?.updates,
+            renderSamples: snapshot?.renderSamples,
             diagnostics: snapshot?.diagnostics,
             viewportStatistics: snapshot?.viewportStatistics,
             recording: snapshot?.recording && {

@@ -666,6 +666,11 @@ impl<C: Component, T: TextMeasurer> UiDriver<C, T> {
         self.find_path(id).unwrap_or_else(|error| panic!("{error}"))
     }
 
+    /// Current logical extent, including viewport steps during a replay.
+    pub fn viewport_size(&self) -> Size {
+        self.frame.viewport()
+    }
+
     /// Prepared layout for the current frame, usable with the native renderer.
     pub fn layout(&self) -> &LayoutNode {
         self.frame.layout()

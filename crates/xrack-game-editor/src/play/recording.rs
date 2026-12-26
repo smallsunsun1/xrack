@@ -108,21 +108,13 @@ impl Session {
         self.trial.cancel_recording();
     }
     pub(super) fn before_actions(&mut self) -> io::Result<()> {
-        let app = &mut self.runtime.app;
-        let tick = app.time().tick;
-        for command in self
-            .trial
-            .before_actions(&mut app.world, &self.layer, tick)?
-        {
-            self.systems.issue(
-                &mut app.world,
-                &self.scene,
-                &self.layer,
-                self.campaign.as_ref(),
-                command,
-            )?;
-        }
-        Ok(())
+        self.trial.apply_inputs(
+            &mut self.runtime.app,
+            &self.scene,
+            &self.layer,
+            &mut self.systems,
+            self.campaign.as_ref(),
+        )
     }
     pub(super) fn after_actions(&mut self) -> io::Result<()> {
         let Some(mode) = self.trial.mode() else {
@@ -133,13 +125,17 @@ impl Session {
             &self.runtime.app.world,
             tick,
             self.profile.components(),
+            &self.systems.time,
             mode,
             || self.checkpoint(&self.scene),
         )?;
-        if self
-            .trial
-            .after_actions(&mut self.runtime.app.world, &self.layer, tick, check)?
-        {
+        if self.trial.after_actions(
+            &mut self.runtime.app.world,
+            &self.layer,
+            tick,
+            check,
+            self.profile.components(),
+        )? {
             self.pause_after_step();
         }
         Ok(())

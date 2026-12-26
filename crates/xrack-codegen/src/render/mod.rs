@@ -357,14 +357,16 @@ impl<'a> Generator<'a> {
             let handler = element
                 .children_of(OperationKind::Handler)
                 .find(|child| child.attribute("name") == Some("clicked"));
-            if (kind == ItemKind::Button || handler.is_some())
+            if (element.attribute("id").is_some_and(|name| !name.is_empty())
+                || kind == ItemKind::Button
+                || handler.is_some())
                 && let Some(location) = element.source_location()
             {
                 let component = self.component_name;
-                let location = trace_location(self.entry_file, location);
+                let location = trace_location(self.trace_entry, location);
                 let handler = handler
                     .and_then(OperationRef::source_location)
-                    .map(|at| trace_location(self.entry_file, at))
+                    .map(|at| trace_location(self.trace_entry, at))
                     .map_or_else(
                         || quote!(::core::option::Option::None),
                         |location| quote!(::core::option::Option::Some(#location)),

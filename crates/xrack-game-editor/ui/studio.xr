@@ -264,6 +264,8 @@ export component Studio inherits Window {
     in property <string> film-shot-range;
     in-out property <string> film-shot-name;
     in-out property <string> film-shot-frames;
+    in property <string> film-channel;
+    in-out property <string> film-scalar;
     in-out property <string> film-clip;
     in-out property <string> film-fade;
     in-out property <string> film-offset: "0";
@@ -1195,6 +1197,8 @@ export component Studio inherits Window {
     changed xr-buffer(previous,current) => { root.xr-report-open=false; }
     in-out property <string> xr-left;
     in-out property <string> xr-right;
+    in-out property <string> xr-third;
+    in-out property <string> xr-fourth;
     in-out property <string> xr-frame:"24";
     in-out property <string> xr-hp:"45";
     in-out property <string> xr-file;
@@ -3295,8 +3299,10 @@ export component Studio inherits Window {
                 Rectangle {visible <- (!root.xr-palette && !root.xr-debug) || !root.xr-attached || root.xr-code;x <- root.workspace-width - 281px;y:52px;width:281px;height <- root.workspace-height - 165px;background:#1c212a;
                     Text {x:17px;y:16px;width:248px;color:#edf2fc;font-size:15px;font-weight:680;text <- root.xr-selection;}
                     Text {x:17px;y:44px;width:250px;color:#94a4bc;font-size:12px;text <- root.xr-field-detail!="" ? root.xr-field-detail : root.xr-inputs==0 ? @tr("inputs-are-the-fixed-frame-and-health") : @tr("expression-xrack-dsl");}
-                    xr-a := LineEdit {visible <- root.xr-inputs>0;enabled <- !root.playing;x:16px;y:68px;width:248px;accessible-name <- @tr("first-expression");text <-> root.xr-left;}
-                    xr-b := LineEdit {visible <- root.xr-inputs>1;enabled <- !root.playing;x:16px;y:109px;width:248px;accessible-name <- @tr("second-expression");text <-> root.xr-right;}
+                    xr-a := LineEdit {visible <- root.xr-inputs>0;enabled <- !root.playing;x:16px;y:68px;width <- root.xr-inputs>2?120px:248px;accessible-name <- @tr("first-expression");text <-> root.xr-left;}
+                    xr-b := LineEdit {visible <- root.xr-inputs>1;enabled <- !root.playing;x <- root.xr-inputs>2?144px:16px;y <- root.xr-inputs>2?68px:109px;width <- root.xr-inputs>2?120px:248px;accessible-name <- @tr("second-expression");text <-> root.xr-right;}
+                    xr-c := LineEdit {visible <- root.xr-inputs>2;enabled <- !root.playing;x:16px;y:109px;width:120px;accessible-name <- @tr("third-expression");text <-> root.xr-third;}
+                    xr-d := LineEdit {visible <- root.xr-inputs>3;enabled <- !root.playing;x:144px;y:109px;width:120px;accessible-name <- @tr("fourth-expression");text <-> root.xr-fourth;}
                     Text {visible <- root.xr-inputs==0 && root.xr-field-detail=="";x:17px;y:73px;width:248px;color:#76d9c1;font-size:13px;wrap:word-wrap;height:75px;text <- @tr("actor-tick-help");}
                     Text {visible <- root.xr-inputs==0 && root.xr-field-detail!="";x:17px;y:75px;width:248px;height:75px;wrap:word-wrap;color:#76d9c1;font-size:13px;
                         text <- root.xr-help;}
@@ -3395,6 +3401,7 @@ export component Studio inherits Window {
                 pos-x <-> root.film-x;py <-> root.film-y;pz <-> root.film-z;yaw <-> root.film-yaw;size-value <-> root.film-scale;
                 source-frame <-> root.film-offset;speed-percent <-> root.film-speed;span-frames <-> root.film-span;
                 shot-active <- root.film-shot-active;shot-range <- root.film-shot-range;
+                scalar-name <- root.film-channel;scalar-value <-> root.film-scalar;
                 shot-name <-> root.film-shot-name;shot-frames <-> root.film-shot-frames;
                 clip-name <-> root.film-clip;fade <-> root.film-fade;code <-> root.film-code;shown <-> root.film-visible;looping <-> root.film-repeat;
                 change(verb,a,b,c)=>{root.send(verb,a,b,c,0);}

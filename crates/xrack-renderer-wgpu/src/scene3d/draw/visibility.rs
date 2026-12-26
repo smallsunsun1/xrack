@@ -33,6 +33,10 @@ impl Culling<'_> {
             && SceneUploads::supported(ctx.device)
             && let Some((set, objects)) = instances.zip(self.objects)
             && set.supports_gpu_frustum()
+            && !set
+                .draw_ranges()
+                .iter()
+                .any(|range| !objects[range.start as usize].instance_lods().is_empty())
             && let Some(view) =
                 orthographic_indices::View::new(self.view.culling_camera, self.view.raster_size)
         {
@@ -63,14 +67,26 @@ impl Culling<'_> {
         }
         let (set, objects) = instances.zip(self.objects)?;
         if set.supports_gpu_frustum()
-            && let Some(plan) = scene.instances.frustum_plan(
-                (ctx.device, queue, ctx.encoder, &mut scene.uploads),
-                set,
-                objects,
-                &mut scene.meshes,
-                self.view.culling_camera,
-                stats,
-            )
+            && let Some(plan) = scene
+                .instances
+                .lod_plan(
+                    (ctx.device, queue, ctx.encoder, &mut scene.uploads),
+                    set,
+                    objects,
+                    &mut scene.meshes,
+                    self.view.culling_camera,
+                    stats,
+                )
+                .or_else(|| {
+                    scene.instances.frustum_plan(
+                        (ctx.device, queue, ctx.encoder, &mut scene.uploads),
+                        set,
+                        objects,
+                        &mut scene.meshes,
+                        self.view.culling_camera,
+                        stats,
+                    )
+                })
         {
             if scene.instances.hit {
                 stats.xrg_visibility_hits += 1;
@@ -398,6 +414,7 @@ impl Culling<'_> {
                 model.resolve_nodes(node.strings("selected-nodes"))
             }),
         };
+        let previous_bytes = scene.instances.uploaded_bytes();
         let instances = self
             .objects
             .filter(|_| eligibility.count != 0 || eligibility.has_mesh_draws)
@@ -408,6 +425,14 @@ impl Culling<'_> {
                     &selected,
                 )
             });
+        xrack_runtime::update_profile::upload(
+            "instance-upload",
+            node.element_id().unwrap_or("<unnamed>"),
+            scene
+                .instances
+                .uploaded_bytes()
+                .saturating_sub(previous_bytes) as usize,
+        );
         let keep_casters = node.boolean("shadows", false);
         scene.instances.retain_shadow_rows(keep_casters);
         let covered = self.fully_inside(scene, ctx, queue, instances.as_ref());

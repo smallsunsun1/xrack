@@ -133,7 +133,7 @@ impl ResidentCamera {
         encoder: &mut wgpu::CommandEncoder,
         uploads: &mut super::SceneUploads,
         clip: [[f32; 4]; 4],
-        casters: bool,
+        (casters, lod): (bool, bool),
         stats: &mut super::SceneDrawStats,
     ) -> wgpu::Buffer {
         let mut bytes = [0; 80];
@@ -146,6 +146,7 @@ impl ResidentCamera {
             *dst = word.to_ne_bytes();
         }
         bytes[64..68].copy_from_slice(&u32::from(casters).to_ne_bytes());
+        bytes[68..72].copy_from_slice(&u32::from(lod).to_ne_bytes());
         if let Some((prior, buf)) = &mut self.0 {
             if *prior != bytes
                 && let Some(size) = wgpu::BufferSize::new(80)
@@ -189,6 +190,8 @@ pub(super) struct Indirect {
     pub args: wgpu::Buffer,
     // Byte offset of the first part of each draw, in scene order.
     pub starts: Vec<u64>,
+    // Only populated for GPU screen-space bins, in indirect draw order.
+    pub lod_meshes: Vec<xrack_runtime::scene3d::Mesh3D>,
 }
 
 #[derive(Default)]
@@ -197,10 +200,15 @@ pub(super) struct Batches {
     commands: PartCommands,
     starts: Vec<u64>,
     groups: u32,
+    output_rows: u32,
+    pub lod_bins: bool,
 }
 impl Batches {
     pub fn finish(&mut self, rows: u32) {
         self.descriptors.extend([0; 32]);
+        if self.lod_bins {
+            self.descriptors.extend([0; 32]);
+        }
         self.range(rows, rows);
     }
     pub fn push(
@@ -208,6 +216,7 @@ impl Batches {
         rows: &std::ops::Range<u32>,
         object: &xrack_runtime::scene3d::SceneObject,
         mesh: &super::MeshBuffer,
+        destination: u32,
     ) -> Option<()> {
         let (low, high) = object.render_bounds();
         if rows.is_empty()
@@ -224,10 +233,27 @@ impl Batches {
         }
         bounds(&mut self.descriptors, (low, high), &mesh.parts);
         self.starts.push(self.commands.len() as u64);
+        if self.lod_bins {
+            self.descriptors.extend([0; 16]);
+            self.descriptors.extend(destination.to_ne_bytes());
+            self.descriptors.extend([0; 12]);
+            self.output_rows = self
+                .output_rows
+                .max(destination.checked_add(rows.len() as u32)?);
+        }
         self.range(rows.start, rows.end);
         self.groups += rows.len().div_ceil(32) as u32;
         self.commands.append(&mesh.parts);
         Some(())
+    }
+    // The same input range can feed several disjoint output ranges. Each
+    // gets its own prefix sum and indirect count, with no GPU readback.
+    pub fn lod(&mut self, [min, max]: [f32; 2], [scale, near, perspective]: [f32; 3]) {
+        let start = self.descriptors.len() - 48;
+        for (i, x) in [min, max, scale, near].into_iter().enumerate() {
+            self.descriptors[start + 4 * i..start + 4 * i + 4].copy_from_slice(&x.to_ne_bytes());
+        }
+        self.descriptors[start + 20..start + 24].copy_from_slice(&perspective.to_ne_bytes());
     }
     fn range(&mut self, first: u32, end: u32) {
         for value in [
@@ -259,13 +285,14 @@ impl Frustum {
         stats: &mut super::SceneDrawStats,
     ) -> Option<(wgpu::Buffer, Indirect)> {
         use wgpu::BufferUsages as Use;
-        let size = u64::from(rows) * INSTANCE_STRIDE;
+        let size = u64::from(batches.output_rows.max(rows)) * INSTANCE_STRIDE;
         let groups = batches.groups;
         let count = batches.starts.len() as u32;
         let limits = device.limits();
         if !eligible(device, size)
             || count == 0
-            || size > source.size()
+            || u64::from(rows) * INSTANCE_STRIDE > source.size()
+            || size > limits.max_buffer_size
             || !clip.as_flattened().iter().all(|x| x.is_finite())
             || groups.max(count) > limits.max_compute_workgroups_per_dimension
             || (batches.descriptors.len().max(batches.commands.len()) as u64)
@@ -307,14 +334,19 @@ impl Frustum {
             ));
         }
         let (blocks, vertices) = slot.scratch.as_ref()?;
-        let params = slot
-            .camera
-            .upload(device, encoder, uploads, clip, keep_casters, stats);
+        let params = slot.camera.upload(
+            device,
+            encoder,
+            uploads,
+            clip,
+            (keep_casters, batches.lod_bins),
+            stats,
+        );
         let [descriptors, commands] = &mut slot.tables;
         let runs = table(descriptors, device, &batches.descriptors, None, stats);
         let args = batches.commands.allocate(commands, device, stats);
         let classify = [(0, source), (3, &params), (5, &runs), (6, blocks)];
-        let scan = [(4, &args), (5, &runs), (6, blocks)];
+        let scan = [(3, &params), (4, &args), (5, &runs), (6, blocks)];
         let gather = [(0, source), (2, vertices), (6, blocks)];
         let single = [
             (0, source),
@@ -408,6 +440,7 @@ impl Frustum {
             Indirect {
                 args,
                 starts: batches.starts.clone(),
+                lod_meshes: Vec::new(),
             },
         ))
     }

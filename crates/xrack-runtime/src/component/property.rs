@@ -331,6 +331,7 @@ impl Default for Dependents {
 
 #[derive(Default)]
 struct DependencyNode {
+    label: OnceCell<std::borrow::Cow<'static, str>>,
     changes_only: bool,
     dirty: Cell<bool>,
     evaluating: Cell<bool>,
@@ -458,6 +459,13 @@ impl DependencyNode {
         while let Some(binding) = next.take() {
             next = pending.pop();
             if !binding.dirty.replace(true) {
+                if let Some(name) = binding.label.get() {
+                    crate::update_profile::record(
+                        "invalidate",
+                        name,
+                        self.label.get().map(|n| n.as_ref()),
+                    );
+                }
                 binding.push_dependents(|n| enqueue(&mut next, &mut pending, n), true);
             }
         }
@@ -543,6 +551,7 @@ pub struct ChangeSignal(Rc<DependencyNode>);
 impl ChangeSignal {
     pub(crate) fn changes_only() -> Self {
         Self(Rc::new(DependencyNode {
+            label: OnceCell::new(),
             changes_only: true,
             dirty: Cell::new(false),
             evaluating: Cell::new(false),
@@ -901,6 +910,7 @@ enum Stored<T> {
 ///
 /// The default closure supplied to `get` describes the same binding on each read.
 pub struct Property<T> {
+    describe: Option<fn(&T) -> Option<String>>,
     value: RefCell<Stored<T>>,
     binding: Option<Box<dyn Fn() -> T>>,
     dependency: Rc<DependencyNode>,
@@ -915,10 +925,22 @@ impl<T> Default for Property<T> {
 impl<T> Property<T> {
     pub fn new(binding: Option<Box<dyn Fn() -> T>>) -> Self {
         Self {
+            describe: None,
             value: RefCell::new(Stored::Unset),
             binding,
             dependency: Rc::default(),
         }
+    }
+
+    #[doc(hidden)]
+    pub fn traced(
+        mut self,
+        label: impl Into<std::borrow::Cow<'static, str>>,
+        describe: fn(&T) -> Option<String>,
+    ) -> Self {
+        let _ = self.dependency.label.set(label.into());
+        self.describe = Some(describe);
+        self
     }
 
     pub fn set(&self, value: T) {
@@ -990,6 +1012,18 @@ impl<T> Property<T> {
     }
 
     fn replace(&self, value: Stored<T>, changed: bool) {
+        if changed
+            && let (Some(name), Some(describe)) = (self.dependency.label.get(), self.describe)
+        {
+            crate::update_profile::change(name, || {
+                let scalar = |stored: &Stored<T>| match stored {
+                    Stored::Explicit(v) => describe(v.value()),
+                    Stored::Cached(v) if !self.dependency.dirty.get() => describe(v.value()),
+                    _ => None,
+                };
+                (scalar(&self.value.borrow()), scalar(&value))
+            });
+        }
         let previous = self.value.replace(value);
         self.dependency.detach();
         self.dependency.dirty.set(true);
@@ -1038,7 +1072,12 @@ impl<T: Clone> Property<T> {
     pub fn explicit_value(&self) -> Option<T> {
         self.dependency.track();
         match &*self.value.borrow() {
-            Stored::Explicit(value) => Some(value.value().clone()),
+            Stored::Explicit(value) => {
+                if let Some(name) = self.dependency.label.get() {
+                    crate::update_profile::read(name, "read");
+                }
+                Some(value.value().clone())
+            }
             _ => None,
         }
     }
@@ -1059,6 +1098,9 @@ impl<T: Clone> Property<T> {
     pub fn try_get_once<E>(&self, initialize: impl FnOnce() -> Result<T, E>) -> Result<T, E> {
         if let Some(value) = self.cached_value() {
             self.dependency.track();
+            if let Some(name) = self.dependency.label.get() {
+                crate::update_profile::read(name, "read");
+            }
             return Ok(value);
         }
         let value = self.try_get(initialize)?;
@@ -1097,6 +1139,9 @@ impl<T: Clone> Property<T> {
             && let Some(value) = self.share_current()
         {
             crate::update_profile::property(false);
+            if let Some(name) = self.dependency.label.get() {
+                crate::update_profile::read(name, "hit");
+            }
             return Ok(value);
         }
         let read = || match &self.binding {
@@ -1144,11 +1189,19 @@ impl<T: Clone> Property<T> {
         );
         let mode = self.dependency.track();
         match &*self.value.borrow() {
-            Stored::Explicit(value) => return Ok(value.value().clone()),
+            Stored::Explicit(value) => {
+                if let Some(name) = self.dependency.label.get() {
+                    crate::update_profile::read(name, "read");
+                }
+                return Ok(value.value().clone());
+            }
             Stored::Cached(value)
                 if mode != ReadMode::Projected && !self.dependency.dirty.get() =>
             {
                 crate::update_profile::property(false);
+                if let Some(name) = self.dependency.label.get() {
+                    crate::update_profile::read(name, "hit");
+                }
                 return Ok(value.value().clone());
             }
             Stored::Unset | Stored::Cached(_) => {}
@@ -1184,6 +1237,9 @@ impl<T: Clone> Property<T> {
 
     fn evaluate_binding<E>(&self, read: impl FnOnce() -> Result<T, E>) -> Result<T, E> {
         crate::update_profile::property(true);
+        if let Some(name) = self.dependency.label.get() {
+            crate::update_profile::read(name, "evaluate");
+        }
         self.dependency.evaluate(read).inspect_err(|_| {
             if !self.dependency.dirty.replace(true) {
                 self.dependency.notify();
@@ -1232,6 +1288,14 @@ impl<T> Default for InputProperty<T> {
 }
 
 impl<T> InputProperty<T> {
+    #[doc(hidden)]
+    pub fn traced(self, label: &'static str, describe: fn(&T) -> Option<String>) -> Self {
+        match self {
+            Self::Local(value) => Self::Local(value.traced(label, describe)),
+            other => other,
+        }
+    }
+
     pub fn bound(read: impl Fn() -> T + 'static) -> Self {
         Self::Local(Property::new(Some(Box::new(read))))
     }

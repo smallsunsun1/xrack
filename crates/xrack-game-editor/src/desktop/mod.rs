@@ -91,7 +91,7 @@ mod project;
 pub use asset_pack::{PackReport, export_asset_pack, import_asset_pack, reimport_asset_pack};
 mod fingerprints;
 mod relocate;
-pub use fingerprints::index_asset_inputs;
+pub use fingerprints::{ReimportReport, index_asset_inputs, reimport_changed};
 mod scene_files;
 pub use relocate::{
     AssetChanges, AssetImpact, AssetMove, relocate_assets, relocate_assets_with_usage,

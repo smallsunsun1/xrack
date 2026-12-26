@@ -357,3 +357,14 @@ Run `preflight` before publishing. A rejected scene property reports its scene f
 ## Follow actor signals
 
 During a monitored XRack actor invocation the inspector lists emitted signals in order, including arguments. A breakpoint condition such as `signal.pose >= 1` is entered as the source `signal.pose`, the comparison and the numeric threshold. The count belongs to that invocation and is checked after a successful ECS batch. The trace records up to 128 emissions and the first 16 arguments of each emission. Display strings are limited to 128 characters. Truncation of the emission list disables count conditions for that sample. Actor trace JSON Lines expose `signals` and `omitted_signals`. A `signal.name` watch reads the count alongside component field watches.
+
+## Review external source edits
+
+When a texture, mesh or material changes outside Studio, ask which asset keys and saved levels depend on the modified input. Close Studio or save drafts before publishing.
+
+~~~sh
+"$studio" reimport-changed --project "$game"
+"$studio" reimport-changed --project "$game" --apply "$reviewed_token"
+~~~
+
+Read `changed`, `unindexed`, `missing`, `affected`, `scenes`, `added_inputs` and `retired_inputs`. Supply the `token` from the reviewed preview. A project without recorded fingerprints treats its inputs as unindexed. Missing files must be restored or relinked first. The preview reloads affected model dependencies and validates the candidate catalog. The apply command recomputes the plan and checks sources and manifest before replacing `assets.json`. Each touched key advances once. Retired files stay on disk. Run the normal cook command for a new bundle.

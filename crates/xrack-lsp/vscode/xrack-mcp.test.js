@@ -32,7 +32,8 @@ test('MCP queries, waits for and interacts with the live session', {
             { component: 'Search', element: 'status', decisions: { renderSlot: 0, renderInputs: ['loading'] } },
             { component: 'Dialog', element: 'status', decisions: { renderSlot: 0, renderInputs: ['loading'] } },
         ] },
-        updates: [{ id: 1, layoutRuns: 0, layoutReuses: 1,
+        renderSamples: [{ frame: 4, geometryUploadBytes: 208 }, { frame: 5, geometryUploadBytes: 0 }],
+        updates: [{ id: 1, frame: 4, causes: [{kind:'write',target:'root.health',before:'100',after:'90'}], layoutRuns: 0, layoutReuses: 1,
             layoutReasons: [{ reason: 'CompatibleScene', count: 1 }] }],
         properties: [{ name: 'query', kind: 'String', value: 'xr' }],
         tree: { nodes: [{ key: 'root', parent: null, source: { file: source, line: 1 } }] },
@@ -79,6 +80,9 @@ test('MCP queries, waits for and interacts with the live session', {
     const profile = await call('get_update_profile', { session: id, element: 'submit' });
     assert.equal(profile.structuredContent.plan.entries[0].decisions.updateEffect, 'paint');
     assert.equal(profile.structuredContent.updates[0].layoutReuses, 1);
+    const frame = await call('get_update_profile', { session: id, frame: 4 });
+    assert.equal(frame.structuredContent.updates[0].causes[0].after,'90');
+    assert.deepEqual(frame.structuredContent.renderSamples,[{frame:4,geometryUploadBytes:208}]);
     const planned = await call('get_update_profile', { session: id, inputProperty: 'loading', component: 'Search' });
     assert.equal(planned.structuredContent.plan.entries.length, 1);
     assert.equal(planned.structuredContent.plan.entries[0].decisions.renderSlot, 0);

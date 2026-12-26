@@ -22,6 +22,7 @@ Open **arena** and press **Play**. The two-shot introduction ends after two seco
 | Shop and equipment | Buy the blade, equip it and check that 25 gold remains |
 | Platform controls | Press and release the movement key across a fixed-step boundary |
 | Encounter | Bind the Warden to placement 4, play 175 steps and require a real ability activation in the installed actor trace |
+| Sound routing | Send the board sound through a named bus with a half-gain insert. Compare the output with the dry signal and installed WAV |
 | Distribution | Cook and install to a new directory, verify each recording against both the source and installed game |
 | Negative control | Change the Warden's health in the temporary source and require the original tape to fail at tick 1 |
 

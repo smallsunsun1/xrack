@@ -4,9 +4,12 @@ use crate::{GameError, GameSession, combat::CombatEvent, navigation::SlideCollis
 
 #[derive(Default)]
 pub struct SceneSystems {
+    pub time: SceneTime,
+    pub pacing: Pacing,
     pub(super) groups: crate::groups::GroupIndex,
     pub(super) navigation: Option<SquadNavigation>,
     pub pending_ready: Vec<Ready>,
+    pub(super) arrivals: Vec<crate::navigation::traversal::Arrived>,
 }
 impl SceneSystems {
     fn bake_navigation(map: &WorldMap, pursuit: bool) -> Result<SquadNavigation, &'static str> {
@@ -52,6 +55,9 @@ impl SceneSystems {
         e: xrack_ecs::Entity,
         target: [f64; 2],
     ) -> io::Result<()> {
+        if world.has::<crate::navigation::traversal::TraversalAgent>(e) {
+            return Err(invalid("Select a traversal landing for this actor"));
+        }
         if world.has::<crate::physics::Rider>(e) {
             return Err(invalid("Dismount before issuing a movement command"));
         }
@@ -104,6 +110,8 @@ impl SceneSystems {
         map: &WorldMap,
         world: &mut World,
     ) -> Result<Vec<SlideCollision>, GameError> {
+        self.arrivals = crate::navigation::traversal::step(world)
+            .map_err(|e| GameError::Host(e.to_string()))?;
         Destination::advance(map, world);
         let slides = controls::walk(map, world);
         Self::prepare_pursuit(map, world).map_err(|e| GameError::Host(e.to_string()))?;
@@ -131,11 +139,16 @@ impl SceneSystems {
         self.groups
             .dispatch(world, map, layer)
             .map_err(|e| GameError::Host(e.to_string()))?;
+        for arrival in self.arrivals.drain(..) {
+            world.send(arrival);
+        }
         for slide in slides {
             world.send(slide);
         }
         match_poses(world, time).map_err(|e| crate::GameError::Host(e.into()))?;
-        scene_cues(world, map, layer, frame, false).map_err(|e| GameError::Host(e.to_string()))?;
+        self.time.deliver(world, layer);
+        scene_cues(world, map, layer, self.time.film_tick(frame), false)
+            .map_err(|e| GameError::Host(e.to_string()))?;
         for event in self.pending_ready.drain(..) {
             if world.contains(event.0) {
                 world.send(event);
@@ -174,13 +187,71 @@ impl GameSession for SceneWorld {
         self.app.paused()
     }
     fn set_paused(&mut self, paused: bool) {
+        if paused {
+            replay::release_inputs(&mut self.app.world);
+        }
         self.app.pause(paused);
     }
     fn fixed_step(&mut self) -> Result<(), GameError> {
-        step_scene(self)
+        if let Err(error) = step_scene(self) {
+            self.cancel_recording();
+            self.take_control();
+            self.app.pause(true);
+            return Err(error);
+        }
+        Ok(())
     }
 }
 impl SceneHost for SceneWorld {
+    fn inputs(&mut self) -> Result<(), GameError> {
+        self.trial
+            .apply_inputs(
+                &mut self.app,
+                &self.scene,
+                &self.layer,
+                &mut self.systems,
+                None,
+            )
+            .map_err(|e| GameError::Host(e.to_string()))
+    }
+    fn actor_events(&mut self) -> Result<(), GameError> {
+        if self.app.world.query::<TreeSpawner>().next().is_some() {
+            let modules = self.modules.clone();
+            self.roster(&modules)
+                .flush_tree_commands()
+                .map_err(|e| GameError::Host(e.to_string()))?;
+        }
+        Ok(())
+    }
+    fn committed(&mut self) -> Result<(), GameError> {
+        let Some(mode) = self.trial.mode() else {
+            return Ok(());
+        };
+        let tick = self.app.time().tick;
+        let sum = replay::fingerprint(
+            &self.app.world,
+            tick,
+            self.modules.components(),
+            &self.systems.time,
+            mode,
+            || self.checkpoint(&self.scene, &self.modules),
+        )
+        .map_err(|e| GameError::Host(e.to_string()))?;
+        if self
+            .trial
+            .after_actions(
+                &mut self.app.world,
+                &self.layer,
+                tick,
+                sum,
+                self.modules.components(),
+            )
+            .map_err(|e| GameError::Host(e.to_string()))?
+        {
+            self.app.pause(true);
+        }
+        Ok(())
+    }
     fn access(&mut self) -> SceneAccess<'_> {
         SceneAccess {
             app: &mut self.app,

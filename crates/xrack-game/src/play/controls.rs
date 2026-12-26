@@ -20,6 +20,27 @@ pub(super) fn expose(r: &mut Registry) -> Result<(), EditError> {
             move |input, (name,)| Ok(query(input, &name)),
         )?;
     }
+    r.register_query::<InputActions, (String,), f64>(
+        "InputActions",
+        "action-strength",
+        &["name"],
+        |a, (name,)| Ok(a.strength(&name)),
+    )?;
+    r.register_query::<InputActions, (String, String), f64>(
+        "InputActions",
+        "action-axis",
+        &["negative", "positive"],
+        |a, (negative, positive)| Ok(a.axis(&negative, &positive)),
+    )?;
+    r.register_query::<InputActions, (String, String, String, String), [f64; 3]>(
+        "InputActions",
+        "action-vector",
+        &["left", "right", "up", "down"],
+        |a, (left, right, up, down)| {
+            let [x, z] = a.vector(&left, &right, &up, &down);
+            Ok([x, 0., z])
+        },
+    )?;
     for (name, movement) in [("input-movement", true), ("input-look", false)] {
         r.register_query::<InputActions, (), [f64; 3]>(
             "InputActions",

@@ -95,6 +95,11 @@ fn projected_state_keeps_authority_and_hierarchy_across_connections()
             let id = |key: u32| NetId(u64::from(key));
             assert_eq!(other.owner(), Some(b));
             assert!(first.state().unwrap().get(id(b)).is_none());
+            assert_eq!(first.poses().interval()[1], first.state().unwrap().tick());
+            assert!(first.poses().sample(id(b), 0.5, 100., 10).is_none());
+            for (key, _, row) in first.state().unwrap().iter() {
+                assert_eq!(first.poses().sample(key, 1., 100., 10), row.position);
+            }
             assert!(first.state().unwrap().get(id(sensor)).is_some());
             assert!(
                 first

@@ -116,18 +116,25 @@ pub struct Port {
     pub parameters: Vec<(String, ScalarType)>,
     pub result: Option<ScalarType>,
 }
+// Events also have a two-field manual trigger in the debugger.
+fn argument_limit(event: bool) -> usize {
+    if event { 2 } else { 4 }
+}
+
 impl Port {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn parse(cb: &Callback) -> io::Result<Self> {
         let bad = || {
             io::Error::other(format!(
-                "L{} · {} Use up to two typed parameters and an optional return value",
-                cb.span.line, cb.name
+                "L{} · {} Use up to {} typed parameters and an optional return value",
+                cb.span.line,
+                cb.name,
+                argument_limit(cb.signal)
             ))
         };
         let pure = cb.method && cb.pure && cb.private && cb.return_type.is_some() && !cb.signal;
         if !available(&cb.name)
-            || cb.parameters.len() > 2
+            || cb.parameters.len() > argument_limit(cb.signal)
             || (!pure && (cb.private || cb.pure || cb.method))
             || cb.alias.is_some()
             || cb.observation.is_some()
@@ -193,6 +200,9 @@ impl Port {
     }
     #[cfg(not(target_arch = "wasm32"))]
     pub fn arguments(&self, text: [String; 2]) -> io::Result<Vec<Value>> {
+        if self.parameters.len() > text.len() {
+            return Err(io::Error::other("Not enough event arguments"));
+        }
         self.parameters
             .iter()
             .zip(text)
@@ -334,7 +344,7 @@ pub fn attached(reg: &Registry, map: &WorldMap, id: u32) -> impl Iterator<Item =
     let mut add = |target, via: Option<(String, String)>| {
         for native in reg.callables().filter(|c| {
             available(c.name())
-                && c.parameters().len() <= 2
+                && c.parameters().len() <= argument_limit(c.is_event())
                 && c.parameters().iter().all(|p| identifier(&p.name))
                 && map
                     .scene

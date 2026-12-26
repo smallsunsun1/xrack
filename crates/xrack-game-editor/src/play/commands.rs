@@ -1,24 +1,17 @@
 //! Translate host intent to resolved commands. The gameplay layer owns
 //! validation and execution. Only accepted live input is added to the tape.
-use super::{GameplayCommand, Placement, Session, invalid};
+use super::{GameplayCommand, Placement, Session};
 use std::io;
 use xrack_game::groups::{Delivery, Groups};
 impl Session {
     pub fn issue(&mut self, command: GameplayCommand) -> io::Result<()> {
-        if self.is_replaying() {
-            return Err(invalid("Take control before issuing live commands"));
-        }
-        self.apply_command(&command)?;
-        self.trial.order(command);
-        Ok(())
-    }
-    pub(super) fn apply_command(&mut self, event: &GameplayCommand) -> io::Result<()> {
-        self.systems.issue(
+        self.systems.issue_live(
+            &mut self.trial,
             &mut self.runtime.app.world,
             &self.scene,
             &self.layer,
             self.campaign.as_ref(),
-            event,
+            &command,
         )
     }
 

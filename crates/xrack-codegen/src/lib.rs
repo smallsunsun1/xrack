@@ -572,6 +572,9 @@ struct Generator<'a> {
     markdown: &'a BTreeMap<&'a str, Ident>,
     paths: &'a BTreeMap<&'a str, Ident>,
     entry_file: &'a str,
+    // Relative trace labels follow the original component, even when the
+    // optimized module is loaded from another directory.
+    trace_entry: &'a str,
     with_fonts: bool,
     with_locale: bool,
     with_appearance: bool,
@@ -1269,6 +1272,7 @@ fn generate_with_resources(
             markdown: &markdown,
             paths: &path_names,
             entry_file,
+            trace_entry: op.source_file().unwrap_or(entry_file),
             with_fonts: !fonts.is_empty(),
             with_locale,
             with_appearance,

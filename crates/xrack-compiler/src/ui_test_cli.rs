@@ -70,6 +70,14 @@ pub(crate) fn run(
         .unwrap_or_else(|| Path::new("."))
         .join(&scenario.source);
     let target_text = source(&target)?;
+    let mut scenario = scenario;
+    if aot {
+        // Keep Bazel action inputs relocatable. The test runner can resolve
+        // the workspace-relative path before writing its failure bundle.
+        scenario.source = filename(&target)?.to_owned();
+    } else if let Ok(target) = target.canonicalize() {
+        scenario.source = filename(&target)?.to_owned();
+    }
     if aot {
         let generated = xrack_compiler::compile(&target_text, filename(&target)?)?;
         let module = Module::parse(&generated.mlir).map_err(error)?;
@@ -108,7 +116,13 @@ pub(crate) fn run(
         .map_err(error)?;
     super::write_output(output, serde_json::to_string_pretty(&report)?)?;
     if let Some(failure) = report.failure {
-        return Err(error(format!("{}: {failure}", path.display())));
+        let replay = failure
+            .export()
+            .unwrap_or_else(|e| format!("export failed: {e}"));
+        return Err(error(format!(
+            "{}: {failure} [replay: {replay}]",
+            path.display()
+        )));
     }
     Ok(())
 }
@@ -542,7 +556,8 @@ fn aot_test(scenario: &Scenario, module: &Module) -> Result<TokenStream, Compile
             };
             let report = #run?;
             if let Some(failure) = report.failure {
-                return Err(failure.to_string());
+                let path=failure.export().unwrap_or_else(|e|format!("export failed: {e}"));
+                return Err(format!("{failure} [replay: {path}]"));
             }
             Ok(())
         }

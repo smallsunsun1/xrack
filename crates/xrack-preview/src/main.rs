@@ -1,6 +1,7 @@
 //! Long-lived offscreen preview host used by the VS Code extension.
 mod dialog;
 mod game_file;
+mod replay;
 mod scene_edit;
 mod scene_measure;
 mod timeline;
@@ -3084,6 +3085,14 @@ fn run() -> io::Result<()> {
 }
 
 fn main() -> io::Result<()> {
+    let mut args = std::env::args_os().skip(1);
+    if args.next().is_some_and(|a| a == "--replay-ui-test") {
+        let (Some(test), Some(output)) = (args.next(), args.next()) else {
+            return Err(io::Error::other("expected a .xrtest and output directory"));
+        };
+        return replay::run(&PathBuf::from(test), &PathBuf::from(output)).map_err(io::Error::other);
+    }
+
     let subscriber = tracing_subscriber::fmt()
         .without_time()
         .with_ansi(false)

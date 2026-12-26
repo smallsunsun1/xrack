@@ -665,6 +665,7 @@ impl Editor {
                     let track = film_time.and_then(|at| {
                         Some((map.scene.cinematic.as_ref()?.actors.get(&p.id)?, at))
                     });
+                    let channels = xrack_game::view::cinematic::Channels::sample(track);
                     let stage = track.and_then(|(track, at)| track.placement(at));
                     let [x, alt, z] = stage.map_or([x, alt, z], |s| s.position);
                     if let Some(effect) =
@@ -682,7 +683,7 @@ impl Editor {
                     if let Some(lamp) = actor
                         .and_then(|(world, e)| world.get::<play::SceneLight>(e).copied())
                         .or_else(|| play::read::<play::SceneLight>(map, p.id, "SceneLight"))
-                        .filter(|l| l.enabled && l.energy > 0)
+                        .filter(|l| l.enabled && channels.power.unwrap_or(l.energy as f64) > 0.)
                     {
                         let [r, g, b] = lamp.rgb;
                         lamps.push(crate::studio_ui::SceneLamp {
@@ -690,8 +691,8 @@ impl Editor {
                             y: alt + f64::from(lamp.height_cm) * 0.01,
                             z,
                             rgb: Color(u32::from_be_bytes([r, g, b, 255])),
-                            power: f64::from(lamp.energy) * 0.01,
-                            radius: f64::from(lamp.radius_cm) * 0.01,
+                            power: channels.power.unwrap_or(f64::from(lamp.energy) * 0.01),
+                            radius: channels.radius.unwrap_or(f64::from(lamp.radius_cm) * 0.01),
                         });
                     }
                     let appearance = actor
@@ -788,6 +789,9 @@ impl Editor {
                         track,
                     );
                     let (yaw, [dx, dz]) = performance.facing(yaw);
+                    let yaw = channels.yaw.unwrap_or(yaw);
+                    let size_factor = channels.scale.unwrap_or(size_factor);
+                    let tint = channels.tint(tint);
                     let (x, z) = (x - dx, z - dz);
                     let vitals = actor.and_then(|(w, e)| w.get::<xrack_game::combat::Vitals>(e));
                     let attrs = actor.and_then(|(w, e)| w.get::<xrack_game::combat::Attributes>(e));

@@ -1,5 +1,6 @@
 //! Local Play captures resolved action frames and accepted gameplay commands.
 //! The authored level, transient device IDs and save files stay outside the tape.
+use super::differences::{Recorder, Trace};
 pub use super::replay_check::fingerprint;
 use super::{ObjectLayer, Placement, World, invalid};
 use crate::activity::{InputActions, InputPlayback, InputRecorder, InputRecording};
@@ -45,6 +46,8 @@ pub struct ActionTape {
     channels: Vec<Channel>,
     orders: Vec<Command>,
     checks: Vec<u64>,
+    #[serde(default, skip_serializing_if = "Trace::empty")]
+    diagnostics: Trace,
     #[serde(skip)]
     changes: std::sync::OnceLock<Vec<u32>>,
 }
@@ -70,6 +73,9 @@ impl ActionTape {
     }
     pub fn ticks(&self) -> u32 {
         self.ticks
+    }
+    pub fn diagnostic_ticks(&self) -> u32 {
+        self.diagnostics.coverage()
     }
     pub fn commands(&self) -> usize {
         self.orders.len()
@@ -103,6 +109,7 @@ impl ActionTape {
             || !valid_scene(&self.scene)
             || !(1..=InputRecording::MAX_TICKS).contains(&self.ticks)
             || self.checks.len() != self.ticks as usize
+            || !self.diagnostics.valid(self.ticks)
             || self.channels.is_empty()
             || self.orders.len() > MAX_ORDERS
         {
@@ -159,6 +166,7 @@ struct Recording {
     orders: Vec<Command>,
     checks: Vec<u64>,
     overflow: bool,
+    diagnostics: Recorder,
 }
 struct Playing {
     actors: BTreeMap<u32, InputPlayback>,
@@ -168,6 +176,30 @@ struct Playing {
 impl Trial {
     pub fn order(&mut self, order: GameplayCommand) {
         if let Some(r) = &mut self.recording {
+            // A long slow-motion interval should consume one order per
+            // contiguous group of at most 600 presentation pulses.
+            if let GameplayCommand::Interlude {
+                pulses,
+                film,
+                dialogue,
+            } = &order
+                && let Some(Command {
+                    tick,
+                    order:
+                        GameplayCommand::Interlude {
+                            pulses: prior,
+                            film: f,
+                            dialogue: d,
+                        },
+                }) = r.orders.last_mut()
+                && *tick == r.checks.len() as u32
+                && *f == *film
+                && *d == *dialogue
+                && *prior <= 600u16.saturating_sub(*pulses)
+            {
+                *prior += *pulses;
+                return;
+            }
             if r.orders.len() == MAX_ORDERS {
                 r.overflow = true;
                 return;
@@ -247,6 +279,7 @@ impl Trial {
                 orders: vec![],
                 checks: vec![],
                 overflow: false,
+                diagnostics: Recorder::default(),
             }),
             ..Default::default()
         };
@@ -274,7 +307,7 @@ impl Trial {
                 })
             })
             .collect::<io::Result<Vec<_>>>()?;
-        let result = Arc::new(ActionTape {
+        let mut result = ActionTape {
             format: ActionTape::FORMAT,
             mode: r.mode,
             scene: r.scene.clone(),
@@ -287,9 +320,15 @@ impl Trial {
                 .cloned()
                 .collect(),
             checks: r.checks.clone(),
+            diagnostics: r.diagnostics.trace.clone(),
             changes: Default::default(),
-        });
+        };
+        // Diagnostics never crowd valid input and checks out of the tape.
+        if !result.diagnostics.empty() && serde_json::to_vec(&result)?.len() > MAX_BYTES {
+            result.diagnostics = Trace::default();
+        }
         result.validate()?;
+        let result = Arc::new(result);
         self.recording = None;
         self.saved = Some(result.clone());
         Ok(result)
@@ -375,6 +414,7 @@ impl Trial {
             scene: tape.scene.clone(),
             orders: tape.orders[..play.next_order].to_vec(),
             checks: tape.checks[..at as usize].to_vec(),
+            diagnostics: tape.diagnostics.branch(at as u32),
             actors,
             overflow: false,
         };
@@ -433,6 +473,7 @@ impl Trial {
         layer: &ObjectLayer,
         tick: u64,
         check: u64,
+        plan: &crate::components::ComponentPlan,
     ) -> io::Result<bool> {
         let Some(mode) = self.mode() else {
             return Ok(false);
@@ -451,6 +492,9 @@ impl Trial {
                         .ok_or_else(|| invalid("Input actions removed during recording"))?,
                 )?;
             }
+            if mode != ReplayMode::Input {
+                r.diagnostics.push(world, tick, plan);
+            }
             r.checks.push(check);
             let next = r
                 .actors
@@ -465,8 +509,12 @@ impl Trial {
         } else if let Some(tape) = &self.saved {
             let expected = tape.checks.get(tick.saturating_sub(1) as usize);
             if expected != Some(&check) {
+                let detail = tape
+                    .diagnostics
+                    .explain(world, tick, plan)
+                    .unwrap_or_else(|| format!("expected digest {expected:?}, got {check}"));
                 return Err(invalid(&format!(
-                    "First control replay difference at frame {tick} ({mode:?}, expected {expected:?}, got {check})"
+                    "First control replay difference at frame {tick} ({mode:?}, {detail})"
                 )));
             }
             if tick == u64::from(tape.ticks) {
@@ -481,5 +529,59 @@ impl Trial {
 pub fn release_inputs(world: &mut World) {
     for (_, input) in world.query_mut::<InputActions>() {
         input.release_all();
+    }
+}
+
+impl Trial {
+    /// Both native and scripted scenes apply orders before the fixed step.
+    pub fn apply_inputs(
+        &mut self,
+        app: &mut crate::GameApp<crate::physics::PhysicsBridge>,
+        scene: &crate::map::WorldMap,
+        layer: &ObjectLayer,
+        systems: &mut super::SceneSystems,
+        campaign: Option<&crate::campaign::Campaign>,
+    ) -> io::Result<()> {
+        let tick = app.time().tick;
+        for command in self.before_actions(&mut app.world, layer, tick)? {
+            systems.issue(&mut app.world, scene, layer, campaign, command)?;
+        }
+        Ok(())
+    }
+}
+
+impl super::SceneWorld {
+    pub fn record_actions(&mut self, scene: &str, mode: ReplayMode) -> io::Result<()> {
+        let tick = self.app.time().tick;
+        self.trial
+            .record_actions_with_mode(&mut self.app.world, &self.layer, tick, scene, mode)
+    }
+    pub fn finish_recording(&mut self) -> io::Result<Arc<ActionTape>> {
+        self.trial.finish_recording()
+    }
+    pub fn recorded_actions(&self) -> Option<Arc<ActionTape>> {
+        self.trial.recorded_actions()
+    }
+    pub fn replay_actions(&mut self, scene: &str, tape: Arc<ActionTape>) -> io::Result<()> {
+        let tick = self.app.time().tick;
+        self.trial
+            .replay_actions(&mut self.app.world, &self.layer, tick, scene, tape)
+    }
+    pub fn take_control(&mut self) {
+        self.trial.take_control(&mut self.app.world);
+    }
+    pub fn branch_recording(&mut self) -> io::Result<()> {
+        let tick = self.app.time().tick;
+        self.trial
+            .branch_recording(&mut self.app.world, &self.layer, tick)
+    }
+    pub fn is_recording(&self) -> bool {
+        self.trial.is_recording()
+    }
+    pub fn is_replaying(&self) -> bool {
+        self.trial.is_replaying()
+    }
+    pub fn cancel_recording(&mut self) {
+        self.trial.cancel_recording();
     }
 }

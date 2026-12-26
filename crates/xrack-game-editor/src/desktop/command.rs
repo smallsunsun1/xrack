@@ -522,11 +522,16 @@ impl Editor {
                     } else {
                         super::play::AudioMode::Silent
                     });
-                    if let Err(e) = session.step() {
+                    let step = if action == "tick" {
+                        xrack_game::play::Realtime::pulse(session)
+                    } else {
+                        session.step().map(|_| true)
+                    };
+                    if let Err(e) = step {
                         session.pause(true);
                         return Err(io::Error::other(e));
                     }
-                    if action == "tick" {
+                    if matches!(step, Ok(true)) && action == "tick" {
                         self.gameplay.fixed(session);
                     }
                     if let Some((id, node)) =

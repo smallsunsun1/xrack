@@ -858,3 +858,91 @@ fn sprite_uses_the_authored_state_clip_even_when_poses_match()
     );
     Ok(())
 }
+
+#[test]
+fn queued_one_shots_match_small_steps_and_preserve_order_through_checkpoints() -> io::Result<()> {
+    use xrack_ecs::Inspection;
+    for speed in [125, -125, 1600, -1600] {
+        let mut sprite = keyed_clip(Playback::Once, speed)?;
+        let mut tail = sprite.clips[0].clone();
+        tail.name = "Recover".into();
+        sprite.define(None, tail.clone())?;
+        tail.name = "Idle".into();
+        tail.mode = Playback::Loop;
+        sprite.define(None, tail)?;
+        sprite.queue_clip("Recover")?;
+        sprite.queue_clip("Idle")?;
+        let before = sprite.clone();
+        assert!(sprite.queue_clip("Attack").is_err());
+        assert!(sprite.queue_clip("unknown").is_err());
+        assert!(sprite.remove_clip("Recover").is_err());
+        assert_eq!(sprite, before);
+        let mut renamed = sprite.named("Recover").unwrap().clone();
+        renamed.name = "Land".into();
+        sprite.define(Some("Recover"), renamed)?;
+        assert_eq!(sprite.queued, ["Land", "Idle"]);
+        let mut preset = sprite.clone();
+        preset.clear_queue();
+        assert_eq!(
+            AtlasPreset::decode(&AtlasPreset::Sprite(sprite.clone()).encode()?)?,
+            AtlasPreset::Sprite(preset)
+        );
+        sprite.playing = false;
+        assert!(!sprite.advance(20));
+        sprite.playing = true;
+        let mut fine = Flipbook::from_fields(&Inspection::collect(&sprite).stored)
+            .map_err(io::Error::other)?;
+        let mut once = vec![];
+        let mut steps = vec![];
+        sprite.advance_sequence(
+            19,
+            |_, _, _| {},
+            |clip, frame| once.push((clip.to_string(), frame)),
+        );
+        for _ in 0..19 {
+            fine.advance_sequence(
+                1,
+                |_, _, _| {},
+                |clip, frame| steps.push((clip.to_string(), frame)),
+            );
+        }
+        assert_eq!(once, steps);
+        assert_eq!(
+            once.iter().map(|v| v.0.as_str()).collect::<Vec<_>>(),
+            ["Attack", "Land"]
+        );
+        assert_eq!(sprite, fine);
+        assert_eq!(sprite.active, "Idle");
+        assert!(sprite.queued.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn queued_clip_boundaries_are_bounded_and_keep_original_finish_names() -> io::Result<()> {
+    let mut sprite = keyed_clip(Playback::Once, 1600)?;
+    for _ in 0..Flipbook::MAX_QUEUED {
+        sprite.queue_clip("Attack")?;
+    }
+    assert!(sprite.queue_clip("Attack").is_err());
+    assert!(!sprite.play_clip("Attack", false)?);
+    assert_eq!(sprite.queued.len(), Flipbook::MAX_QUEUED);
+    sprite.play_clip("Attack", true)?;
+    assert!(sprite.queued.is_empty());
+    sprite.queue_clip("Attack")?;
+    let mut ends = 0;
+    sprite.advance_sequence(
+        u64::MAX,
+        |_, _, _| {},
+        |name, frame| {
+            assert_eq!(name, "Attack");
+            assert_eq!(frame, 5);
+            ends += 1;
+        },
+    );
+    assert_eq!(ends, 2);
+    assert!(sprite.completed);
+    sprite.queue_clip("Attack")?;
+    assert!(sprite.playing && !sprite.completed);
+    Ok(())
+}

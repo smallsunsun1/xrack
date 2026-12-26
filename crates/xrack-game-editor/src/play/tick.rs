@@ -153,3 +153,12 @@ impl Session {
 fn host(e: impl std::fmt::Display) -> GameError {
     GameError::Host(e.to_string())
 }
+
+impl scene_play::Realtime for Session {
+    fn interlude(&mut self, command: GameplayCommand) -> io::Result<()> {
+        self.issue(command)
+    }
+    fn replaying(&self) -> bool {
+        self.is_replaying()
+    }
+}

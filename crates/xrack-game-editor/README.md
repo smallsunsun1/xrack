@@ -350,7 +350,7 @@ Open **Tools → Assets → Audio mixer** or create a preset from the command li
 "$studio" asset /tmp/Dialogue.xrmix
 ~~~
 
-The buses are music, dialogue, effects and ambience. Click a bus heading, then
+The four monitor inputs are music, dialogue, effects and ambience. Click a bus heading, then
 **Load WAV** to attach a local effect up to ten seconds and 16 MiB. Channels
 with no file stay silent when any clip is attached. Clearing all inputs restores
 the one-second test tones. The green and blue bars show peak and RMS levels
@@ -364,6 +364,8 @@ Detector zero uses the same bus. **Bypassed** disables the compressor, filter
 and delay sends while preserving gain, mute and routing. **Export WAV** writes
 a new 48 kHz stereo PCM file. The mixer preset contains processing settings.
 The selected WAV files, solo and speaker positions are session inputs.
+
+In a scene or preset, `AudioMix.extra` adds up to 28 named buses. Set `SoundSource.route` to a name to override its built-in bus. Use `sends` for up to 64 directed routes. Each sends an integer percentage of processed audio, leaving the remainder in the direct mix. Total sends from one bus cannot exceed 100 percent. Unknown destinations, duplicate edges and cycles fail validation. `inserts` run in declaration order, up to eight per bus and 64 overall. Delay sends live on the bus. Detector indices 1 through 4 still refer to the four built-ins. For a packaged example see [Watchtower](../../examples/game-editor/acceptance/rehearse.py).
 
 Use the same processors in a build without an audio device.
 

@@ -456,6 +456,14 @@ impl WindowInspector {
         }
         let generation = state.generation;
         let frame = state.next_frame;
+        // Bind pending updates to the actual submitted frame. A dropped
+        // surface acquisition never invents a frame for an input.
+        for (_, epoch, pending) in state.samples.iter_mut().rev() {
+            if *epoch != generation || pending.frame.is_some() {
+                break;
+            }
+            pending.frame = Some(frame);
+        }
         state.render_samples.push_back(RenderSample {
             frame,
             generation,
@@ -794,4 +802,42 @@ mod tests {
         assert!(!inspector.attached());
         assert!(inspector.selected_path().is_none());
     }
+}
+
+#[test]
+fn pending_updates_join_only_the_next_submitted_frame_in_the_same_generation() {
+    let inspector = WindowInspector::default();
+    inspector.configure_observation(false, false, true, false);
+    inspector.measure_update(|| update_profile::record("click", "decrement", None));
+    inspector
+        .measure_update(|| update_profile::layout(update_profile::FrameReason::CompatibleScene));
+    assert!(
+        inspector
+            .samples()
+            .unwrap()
+            .iter()
+            .all(|(_, _, s)| s.frame.is_none())
+    );
+    let _feedback = inspector.presentation_feedback();
+    inspector.push_render_sample(UpdateSample::default(), None, 1, SceneChanges::default());
+    let first = inspector.render_samples()[0].frame;
+    assert!(
+        inspector
+            .samples()
+            .unwrap()
+            .iter()
+            .all(|(_, _, s)| s.frame == Some(first))
+    );
+    inspector.measure_update(|| {});
+    inspector.advance_generation();
+    inspector.measure_update(|| {});
+    let _feedback = inspector.presentation_feedback();
+    inspector.push_render_sample(UpdateSample::default(), None, 2, SceneChanges::default());
+    let samples = inspector.samples().unwrap();
+    assert_eq!(samples.last().unwrap().2.frame, Some(first + 1));
+    assert!(
+        !samples
+            .iter()
+            .any(|(_, epoch, s)| *epoch != samples.last().unwrap().1 && s.frame == Some(first + 1))
+    );
 }

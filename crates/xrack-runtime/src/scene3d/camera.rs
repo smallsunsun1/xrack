@@ -2001,6 +2001,25 @@ impl SceneCamera {
             .then_some([right, down])
     }
 
+    /// Logical pixel scale and near plane for the rigid, standard lens GPU classifier.
+    #[doc(hidden)]
+    pub fn instance_lod_projection(&self) -> Option<[f32; 3]> {
+        if self.lod_bias <= 0.0 {
+            return None;
+        }
+        let params = match self.lod_projection() {
+            LodProjection::Orthographic(scale) => [(scale / self.lod_bias) as f32, 0., 0.],
+            LodProjection::Perspective {
+                vertical_scale,
+                near,
+                lateral: None,
+                ..
+            } => [(vertical_scale / self.lod_bias) as f32, near, 1.],
+            _ => return None,
+        };
+        params.iter().all(|v| v.is_finite()).then_some(params)
+    }
+
     pub(crate) fn lod_projection(&self) -> LodProjection {
         let [_, _, width, height] = self.content;
         if self.has_custom_projection() {

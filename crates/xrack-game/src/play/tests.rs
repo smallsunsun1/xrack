@@ -108,6 +108,7 @@ fn native_tape_uses_the_same_commands_and_stable_placement_ids()
             &world.app.world,
             world.clock().tick,
             modules.components(),
+            &world.systems.time,
             ReplayMode::Gameplay,
             || panic!("no checkpoint in gameplay mode"),
         )
@@ -115,7 +116,13 @@ fn native_tape_uses_the_same_commands_and_stable_placement_ids()
     for _ in 0..3 {
         let clock = a.step_checked()?;
         let sum = check(&a)?;
-        assert!(!trial.after_actions(&mut a.app.world, &a.layer, clock.tick, sum)?);
+        assert!(!trial.after_actions(
+            &mut a.app.world,
+            &a.layer,
+            clock.tick,
+            sum,
+            modules.components()
+        )?);
     }
     let tape = ActionTape::decode(&trial.finish_recording()?.encode()?)?;
     let mut b = SceneWorld::start(&map, &modules)?;
@@ -128,7 +135,13 @@ fn native_tape_uses_the_same_commands_and_stable_placement_ids()
         let clock = b.step_checked()?;
         let sum = check(&b)?;
         assert_eq!(
-            player.after_actions(&mut b.app.world, &b.layer, clock.tick, sum)?,
+            player.after_actions(
+                &mut b.app.world,
+                &b.layer,
+                clock.tick,
+                sum,
+                modules.components()
+            )?,
             tick == 2
         );
     }
@@ -156,5 +169,473 @@ fn host_cannot_skip_a_tick_and_publish_actor_events() -> Result<(), Box<dyn std:
     let mut bad = BadHost(SceneWorld::start(&arena()?, &modules()?)?);
     assert!(step_scene(&mut bad).is_err());
     assert_eq!(bad.0.clock().tick, 0);
+    Ok(())
+}
+
+#[test]
+fn native_spawner_commits_at_step_end_and_delivers_ready_exactly_once_after_restore()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut map = arena()?;
+    let mut owner = map.scene.components(1).unwrap().clone();
+    owner.insert(
+        "TreeSpawner".into(),
+        Inspection::collect(&TreeSpawner::new(2)).stored,
+    );
+    map.set_components(1, owner)?;
+    let mut child = map.scene.components(2).unwrap().clone();
+    child.insert(
+        "Appearance".into(),
+        Inspection::collect(&Appearance::default()).stored,
+    );
+    map.set_components(2, child)?;
+    let modules = modules()?;
+    let mut scene = SceneWorld::start(&map, &modules)?;
+    let id = scene.layer.entity(1).unwrap();
+    scene
+        .app
+        .world
+        .get_mut::<TreeSpawner>(id)
+        .unwrap()
+        .request_spawn([750, 700])
+        .unwrap();
+    scene.set_paused(true);
+    assert_eq!(scene.drive_to(1, 1)?, 0);
+    assert_eq!(scene.scene.objects.len(), 2);
+    let queued = scene.checkpoint(&map, &modules)?;
+    let queued = crate::save::SceneSave::decode(&queued.encode()?)?;
+    let mut saved_before = SceneWorld::restore(&map, &queued, &modules)?;
+    assert_eq!(saved_before.scene.objects.len(), 2);
+    saved_before.step_checked()?;
+    scene.step_checked()?;
+    assert_eq!(
+        scene.checkpoint(&map, &modules)?.encode()?,
+        saved_before.checkpoint(&map, &modules)?.encode()?
+    );
+    let handle = spawned_trees(&scene.app.world, 1)[0];
+    assert_eq!(scene.scene.objects.len(), 3);
+    assert_eq!(
+        scene.app.world.get::<TreeSpawner>(id).unwrap().instances(),
+        &[handle.root()]
+    );
+    let checkpoint = scene.checkpoint(&map, &modules)?;
+    let mut resumed = SceneWorld::restore(&map, &checkpoint, &modules)?;
+    resumed.step_checked()?;
+    let ready = resumed.app.world.current_events::<Ready>();
+    assert_eq!(ready.len(), 1);
+    assert_eq!(ready[0].1, handle.root().id().unwrap());
+    let owner = resumed.layer.entity(1).unwrap();
+    resumed
+        .app
+        .world
+        .get_mut::<TreeSpawner>(owner)
+        .unwrap()
+        .request_recycle(Some(handle.root()))
+        .unwrap();
+    let recycle = resumed.checkpoint(&map, &modules)?;
+    let mut resumed = SceneWorld::restore(&map, &recycle, &modules)?;
+    // Restoring creates a different ECS world. Resolve the placement again.
+    assert!(!resumed.app.world.contains(owner));
+    let owner = resumed.layer.entity(1).unwrap();
+    assert!(resolve_tree(&resumed.app.world, &resumed.layer, handle).is_some());
+    resumed.step_checked()?;
+    assert!(resumed.app.world.current_events::<Ready>().is_empty());
+    assert!(resolve_tree(&resumed.app.world, &resumed.layer, handle).is_none());
+    assert!(
+        resumed
+            .app
+            .world
+            .get_mut::<TreeSpawner>(owner)
+            .unwrap()
+            .request_recycle(Some(handle.root()))
+            .is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn native_session_owns_trial_injection_branching_and_failure_pause()
+-> Result<(), Box<dyn std::error::Error>> {
+    let map = arena()?;
+    let modules = modules()?;
+    for mode in [replay::ReplayMode::Gameplay, replay::ReplayMode::Strict] {
+        let mut scene = SceneWorld::start(&map, &modules)?;
+        scene.record_actions("arena", mode)?;
+        let order = GameplayCommand::Slot {
+            actor: 1,
+            slot: 0,
+            target: 2,
+        };
+        scene.issue(&order)?;
+        assert!(scene.issue(&order).is_err());
+        scene.drive_to(4, 4)?;
+        let tape = scene.finish_recording()?;
+        assert_eq!(tape.commands(), 1);
+        let mut copy = SceneWorld::start(&map, &modules)?;
+        copy.replay_actions("arena", tape.clone())?;
+        assert!(copy.issue(&order).is_err());
+        assert_eq!(copy.drive_to(8, 8)?, 4);
+        assert!(!copy.is_replaying() && copy.is_paused());
+        assert_eq!(
+            copy.checkpoint(&map, &modules)?.encode()?,
+            scene.checkpoint(&map, &modules)?.encode()?
+        );
+        let mut branch = SceneWorld::start(&map, &modules)?;
+        branch.replay_actions("arena", tape.clone())?;
+        branch.step_checked()?;
+        branch.branch_recording()?;
+        branch.step_checked()?;
+        assert_eq!(branch.finish_recording()?.ticks(), 2);
+        let mut changed = SceneWorld::start(&map, &modules)?;
+        changed.replay_actions("arena", tape)?;
+        let foe = changed.layer.entity(2).unwrap();
+        // Values above maximum health are clamped by the combat timer.
+        changed.app.world.get_mut::<Vitals>(foe).unwrap().health /= 2;
+        assert!(
+            changed
+                .step_checked()
+                .unwrap_err()
+                .to_string()
+                .contains("difference at frame 1")
+        );
+        assert!(changed.is_paused() && !changed.is_replaying());
+    }
+    Ok(())
+}
+
+#[test]
+fn native_pause_drops_pending_input_and_releases_a_sampled_hold_once()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut scene = SceneWorld::start(&arena()?, &modules()?)?;
+    let id = scene.layer.entity(1).unwrap();
+    scene
+        .app
+        .world
+        .get_mut::<InputActions>(id)
+        .unwrap()
+        .key("d", true);
+    scene.step_checked()?;
+    assert!(
+        scene
+            .app
+            .world
+            .get::<InputActions>(id)
+            .unwrap()
+            .held("right")
+    );
+    scene
+        .app
+        .world
+        .get_mut::<InputActions>(id)
+        .unwrap()
+        .key("Space", true);
+    scene.set_paused(true);
+    scene.set_paused(true);
+    scene.set_paused(false);
+    scene.step_checked()?;
+    let sample = scene.app.world.get::<InputActions>(id).unwrap();
+    assert!(sample.just_released("right"));
+    assert!(!sample.just_pressed("interact"));
+    scene.step_checked()?;
+    assert!(
+        !scene
+            .app
+            .world
+            .get::<InputActions>(id)
+            .unwrap()
+            .just_released("right")
+    );
+    Ok(())
+}
+
+#[test]
+fn sparse_trace_names_changed_actor_field_and_observed_hit()
+-> Result<(), Box<dyn std::error::Error>> {
+    let map = arena()?;
+    let modules = modules()?;
+    let mut original = SceneWorld::start(&map, &modules)?;
+    original.record_actions("arena", replay::ReplayMode::Gameplay)?;
+    original.issue(&GameplayCommand::Slot {
+        actor: 1,
+        slot: 0,
+        target: 2,
+    })?;
+    original.step_checked()?;
+    let expected = original
+        .app
+        .world
+        .get::<Vitals>(original.layer.entity(2).unwrap())
+        .unwrap()
+        .health;
+    let tape = original.finish_recording()?;
+    assert_eq!(tape.diagnostic_ticks(), 1);
+    let mut copy = SceneWorld::start(&map, &modules)?;
+    copy.replay_actions(
+        "arena",
+        Arc::new(replay::ActionTape::decode(&tape.encode()?)?),
+    )?;
+    let id = copy.layer.entity(2).unwrap();
+    copy.app.world.get_mut::<Vitals>(id).unwrap().health -= 5;
+    let error = copy.step_checked().unwrap_err().to_string();
+    for text in [
+        "frame 1",
+        "actor #2",
+        "Vitals.health",
+        &format!("expected {expected}"),
+        &format!("actual {}", expected - 5),
+        "from #1",
+    ] {
+        assert!(error.contains(text), "{error}");
+    }
+    Ok(())
+}
+
+#[test]
+fn combat_hold_leaves_dialogue_and_film_running_without_duplicate_cues()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::activity::{Beat, Cue};
+    let modules = modules()?;
+    let mut map = arena()?;
+    let mut data = map.scene.components(1).unwrap().clone();
+    let lines = Sequence {
+        beats: vec![
+            Beat {
+                duration: 4,
+                cue: Cue::Dialogue("Wait".into()),
+                ..Default::default()
+            },
+            Beat {
+                duration: 1,
+                cue: Cue::Award {
+                    key: "coin".into(),
+                    amount: 5,
+                },
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+    data.insert("Sequence".into(), Inspection::collect(&lines).stored);
+    map.set_components(1, data)?;
+    let mut game = SceneWorld::start(&map, &modules)?;
+    game.record_actions("arena", replay::ReplayMode::Gameplay)?;
+    game.issue(&GameplayCommand::Slot {
+        actor: 1,
+        slot: 0,
+        target: 2,
+    })?;
+    game.pace(Pacing::new(100, 4, true, true)?);
+    for _ in 0..4 {
+        assert!(!game.pulse()?);
+    }
+    let actor = game.layer.entity(1).unwrap();
+    assert_eq!(game.clock().tick, 0);
+    assert_eq!(game.systems.time.film_tick(0), 4);
+    assert_eq!(game.app.world.get::<Sequence>(actor).unwrap().cursor, 1);
+    assert_eq!(game.app.world.resource::<Facts>().unwrap().value("coin"), 0);
+    assert_eq!(game.app.world.get::<Vitals>(actor).unwrap().cooldown, 0);
+    let file = game.checkpoint(&map, &modules)?;
+    let mut saved = SceneWorld::restore(&map, &file, &modules)?;
+    saved.step_checked()?;
+    assert!(game.pulse()?);
+    assert_eq!(
+        game.app
+            .world
+            .current_events::<SceneCue>()
+            .iter()
+            .map(|v| v.1)
+            .collect::<Vec<_>>(),
+        vec![7]
+    );
+    assert_eq!(saved.app.world.current_events::<SceneCue>().len(), 1);
+    assert_eq!(game.app.world.resource::<Facts>().unwrap().value("coin"), 5);
+    assert_eq!(game.app.world.get::<Vitals>(actor).unwrap().cooldown, 80);
+    let tape = game.finish_recording()?;
+    let mut replay = SceneWorld::start(&map, &modules)?;
+    replay.replay_actions("arena", tape)?;
+    replay.step_checked()?;
+    assert_eq!(replay.app.world.current_events::<SceneCue>().len(), 1);
+    game.pace(Pacing::new(50, 0, false, false)?);
+    for _ in 0..8 {
+        game.pulse()?;
+    }
+    assert_eq!(game.clock().tick, 5);
+    assert_eq!(game.app.world.get::<Vitals>(actor).unwrap().cooldown, 76);
+    assert!(game.app.world.current_events::<SceneCue>().is_empty());
+    Ok(())
+}
+
+#[test]
+fn closing_bridge_replans_to_a_lift_and_resumes_mid_crossing()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::navigation::traversal::*;
+    let mut map = arena()?;
+    let net = map.place("routes", [800, 1000])?;
+    let npc = map.place("courier", [1000, 1200])?;
+    let graph = TraversalMap {
+        points: [[0, 0, 0], [1000, 0, 0], [0, 3000, 0], [1000, 3000, 0]]
+            .into_iter()
+            .map(|p| Landing {
+                millimetres: p,
+                floor: if p[1] == 0 { 0 } else { 1 },
+            })
+            .collect(),
+        links: vec![
+            Link {
+                kind: Passage::Door,
+                wait_ticks: 1,
+                ..Default::default()
+            },
+            Link {
+                from: 1,
+                to: 3,
+                kind: Passage::Bridge,
+                ..Default::default()
+            },
+            Link {
+                from: 0,
+                to: 2,
+                kind: Passage::Lift,
+                wait_ticks: 2,
+                travel_ticks: 4,
+                ..Default::default()
+            },
+            Link {
+                from: 2,
+                to: 3,
+                ..Default::default()
+            },
+        ],
+    };
+    assert_eq!(graph.route(0, 3), Some(vec![0, 1]));
+    let mut shut = graph.clone();
+    shut.set_open(1, false)?;
+    assert_eq!(shut.route(0, 3), Some(vec![2, 3]));
+    shut.set_open(2, false)?;
+    assert!(shut.route(0, 3).is_none());
+    map.set_components(
+        net,
+        [("TraversalMap".into(), Inspection::collect(&graph).stored)].into(),
+    )?;
+    let agent = TraversalAgent {
+        network: EntityRef::new(net),
+        goal: 3,
+        ..Default::default()
+    };
+    map.set_components(
+        npc,
+        [("TraversalAgent".into(), Inspection::collect(&agent).stored)].into(),
+    )?;
+    let follower = map.place("pursuer", [1200, 1200])?;
+    let chase = TraversalAgent {
+        network: EntityRef::new(net),
+        follow: EntityRef::new(npc),
+        ..Default::default()
+    };
+    map.set_components(
+        follower,
+        [("TraversalAgent".into(), Inspection::collect(&chase).stored)].into(),
+    )?;
+    let modules = modules()?;
+    let mut conflict = map.clone();
+    let mut data = map.scene.components(npc).unwrap().clone();
+    data.insert(
+        "CharacterMotor".into(),
+        Inspection::collect(&crate::physics::CharacterMotor::default()).stored,
+    );
+    conflict.set_components(npc, data)?;
+    assert!(SceneWorld::start(&conflict, &modules).is_err());
+    let mut live = SceneWorld::start(&map, &modules)?;
+    live.record_actions("arena", replay::ReplayMode::Gameplay)?;
+    live.step_checked()?;
+    live.issue(&GameplayCommand::Passage {
+        network: net,
+        link: 0,
+        open: false,
+    })?;
+    live.drive_to(5, 5)?;
+    let id = live.layer.entity(npc).unwrap();
+    let y = live
+        .app
+        .world
+        .get::<LocalTransform>(id)
+        .unwrap()
+        .0
+        .origin()
+        .y;
+    assert_eq!(y, 1.5);
+    let shown = world_pose(&live.app.world, &live.layer, &live.pivots, npc).unwrap();
+    assert_eq!(shown.origin().y, y);
+    let checkpoint = live.checkpoint(&map, &modules)?;
+    let mut resumed = SceneWorld::restore(&map, &checkpoint, &modules)?;
+    for scene in [&mut resumed, &mut live] {
+        scene.issue(&GameplayCommand::Passage {
+            network: net,
+            link: 0,
+            open: true,
+        })?;
+        scene.step_checked()?;
+        scene.step_checked()?;
+        let arrived = scene.app.world.current_events::<Arrived>();
+        assert_eq!((arrived[0].floor, arrived[0].kind), (1, Passage::Lift));
+        scene.step_checked()?;
+        let cursor = scene
+            .app
+            .world
+            .get::<TraversalAgent>(scene.layer.entity(npc).unwrap())
+            .unwrap();
+        assert_eq!((cursor.landing, cursor.replans), (3, 3));
+        let follower = scene
+            .app
+            .world
+            .get::<TraversalAgent>(scene.layer.entity(follower).unwrap())
+            .unwrap();
+        assert_eq!(follower.goal, 2);
+    }
+    let mut player = SceneWorld::start(&map, &modules)?;
+    player.replay_actions("arena", live.finish_recording()?)?;
+    assert_eq!(player.drive_to(12, 12)?, 8);
+    assert_eq!(
+        player.checkpoint(&map, &modules)?.encode()?,
+        resumed.checkpoint(&map, &modules)?.encode()?
+    );
+    Ok(())
+}
+
+#[test]
+fn module_replay_fields_participate_in_checks_and_sparse_reports()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::components::authored;
+    #[derive(Component, Reflect, Default, Clone)]
+    struct Heat {
+        charge: i32,
+    }
+    let mut modules = modules()?;
+    let build = || authored::<Heat>("Heat").replay_field("charge", |h| i64::from(h.charge));
+    assert!(
+        modules
+            .declare(vec![build().replay_field("charge", |_| 1).build()])
+            .is_err()
+    );
+    modules.declare(vec![build().build()])?;
+    let mut map = arena()?;
+    let mut components = map.scene.components(1).unwrap().clone();
+    components.insert(
+        "Heat".into(),
+        Inspection::collect(&Heat { charge: -7 }).stored,
+    );
+    map.set_components(1, components)?;
+    let mut source = SceneWorld::start(&map, &modules)?;
+    source.record_actions("arena", replay::ReplayMode::Gameplay)?;
+    source.step_checked()?;
+    let tape = source.finish_recording()?;
+    let mut peer = SceneWorld::start(&map, &modules)?;
+    peer.replay_actions(
+        "arena",
+        Arc::new(replay::ActionTape::decode(&tape.encode()?)?),
+    )?;
+    let actor = peer.layer.entity(1).unwrap();
+    peer.app.world.get_mut::<Heat>(actor).unwrap().charge = 42;
+    let err = peer.step_checked().unwrap_err().to_string();
+    assert!(err.contains("Heat.charge, expected -7, actual 42"), "{err}");
     Ok(())
 }

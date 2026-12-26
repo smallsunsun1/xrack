@@ -361,3 +361,42 @@ fn remote_samples_are_atomic_scoped_and_have_independent_release() {
     input.release_remote();
     assert_eq!(input.consume().released, 0);
 }
+
+#[test]
+fn named_axes_use_committed_samples_and_preserve_fractional_sticks() -> std::io::Result<()> {
+    let mut a = InputActions::default();
+    let movement = |input: &InputActions| input.vector("left", "right", "up", "down");
+    assert!(a.key("d", true));
+    assert_eq!(movement(&a), [0.; 2]);
+    a.consume();
+    assert_eq!(a.axis("left", "right"), 1.);
+    assert!(a.key("a", true));
+    a.consume();
+    assert_eq!(movement(&a), [0.; 2]);
+    a.release_all();
+    a.consume();
+    a.gamepad(pad(1, 0, 0.05, 0.));
+    a.consume();
+    assert_eq!(movement(&a), [0.; 2]);
+    a.gamepad(pad(1, 0, 0.3, -0.4));
+    let sample = a.consume();
+    assert!(sample.movement.x > 0. && sample.movement.x < 1.);
+    assert_eq!(movement(&a), [sample.movement.x, sample.movement.z]);
+    assert_eq!(a.strength("up"), -sample.movement.z);
+    assert_eq!(a.strength("unknown"), 0.);
+    let mut recorder = InputRecorder::new(&a, 50)?;
+    recorder.push(&a)?;
+    let mut b = InputActions::default();
+    let mut player = recorder.snapshot()?.playback(&b, 50)?;
+    player.queue(&mut b)?;
+    b.consume();
+    assert_eq!(movement(&a), movement(&b));
+    b.release_all();
+    b.action("interact", true);
+    b.action("right", true);
+    b.consume();
+    let [x, z] = b.vector("left", "right", "up", "interact");
+    assert_eq!(x, z);
+    assert!((x.hypot(z) - 1.).abs() < 1e-12);
+    Ok(())
+}

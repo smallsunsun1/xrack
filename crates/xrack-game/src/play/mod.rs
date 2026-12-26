@@ -28,7 +28,10 @@ pub use roster::{
 #[cfg(test)]
 mod tests;
 mod tick;
+mod time;
 pub use tick::{SceneAccess, SceneHost, step_scene};
+pub use time::{Pacing, Realtime, SceneTime};
+mod differences;
 mod observation;
 mod platform;
 mod playback;

@@ -607,6 +607,68 @@ XRACK_REPLAY_FILE=/absolute/path/recording.json \
 
 To convert clicks and fills in the same source version into independently run tests at the Attach panel point **Save UI Test**. When you select a saving position, you can add an open attribute or focus to the generated `.xrtest`. Opens the test file and runs **XRack: Run UI Test**, the output panel will show the number of steps passed and the first failed site. Recording with thermal load steps is still available **Copy Recording** for export for exclusive playback. See [Declared UI Test](testing/README.md#declarative-ui-tests).
 
+### Follow an input to a submitted frame
+
+Run a live interpreter session with UI profiling enabled. In **Attach to
+Running App**, open the update plan and trigger a named button. **Observed
+work** groups the click, writes, dependency invalidations, binding scopes,
+reads, cache hits, text measurement and directly attributed GPU uploads by
+source generation and submitted frame. Selecting an element highlights its
+events. The same records are available through MCP `get_update_profile`
+with an optional numeric `frame` filter.
+
+* A write includes the old value only if it was already available and
+  current. Numeric and boolean values are shown. Strings and complex values
+  are omitted. Inspecting a write never forces a lazy property.
+* A binding scope measures the expression and any nested work. A read
+  identifies a consumer in the reported scope. An invalidation identifies
+  the originating property when known. The compiler's render inputs remain
+  potential dependencies, including branches that did not execute.
+* Layout decisions and shared batches belong to the frame. An element
+  receives a byte count only for tracked uploads in its own scope. A missing
+  count does not prove that no GPU work occurred. A sample with no frame is
+  still pending or was never submitted. Presentation is a separate event.
+* Each sample retains up to 256 events and reports truncation. UI test
+  timelines retain the latest 32 steps. Test step numbers are independent of
+  native frame numbers.
+
+### Reproduce a failing UI test
+
+Run **XRack: Run UI Test** on a saved test in a trusted workspace. When an
+assertion fails, the extension saves `replay.xrtest` and `failure.json` in
+a private temporary directory. The report includes the event prefix, the
+actual assertion value, a bounded snapshot of scalar target properties and
+available source locations. **Go to source** opens the mapped declaration
+or click handler. Replay uses the current source files and assets. The
+recording contains literal test input, so review it before sharing.
+
+The bundled preview host replays the prefix with the interpreter. The
+comparison shows the state before the last input, the final state and
+changed pixels within the final viewport. These are fresh GPU snapshots,
+not a golden-image assertion. Use **XRack: Replay Last UI Test Failure**
+after an edit, or open the saved test and run it directly. Without a GPU
+the event prefix and JSON report still work.
+
+```sh
+bazel build //crates/xrack-preview:xrack-preview
+bazel-bin/crates/xrack-preview/xrack-preview --replay-ui-test replay.xrtest .tools/ui-replay
+```
+
+| Capability | Interpreter | Rust AOT |
+| --- | --- | --- |
+| Named element and click handler source locations | MLIR locations | Generated source metadata |
+| Scalar write and binding events during an instrumented UI test | Yes | Yes |
+| Failure report and replay prefix | CLI JSON and VS Code | Generated Rust test failure artifacts |
+| Interactive `.xr` breakpoints, stepping and live inspection | Yes | Use a native debugger for compiled Rust |
+| VS Code image replay | Interpreter | Re-runs the input through the interpreter |
+
+For generated tests and native debug builds, set a Rust function breakpoint
+on `xrack_runtime::action_trace::enter_statement` and inspect its `location`
+argument. A panic hook can call `xrack_runtime::action_trace::current_statement()`
+before unwinding to read the innermost instrumented handler location. Only
+statements retained by MLIR with source locations have probes. Release
+components omit them.
+
 ### Replay an asynchronous search
 
 [Return to scene](../tests/tooling/async_search_scene.json) search sequence `cloud` and `sensor` and change the result line from 30px to 42px. The scene delivers the result of request 2 and then the late request 1. Both backends cross-reference the query, load the status and results at each step. In the interpreter, source version 1 saves 42px layouts after reloading. Rust AOT performs the same input and business assertion, using the layout that it generates when it is constructed.

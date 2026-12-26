@@ -61,10 +61,40 @@ def rehearse(studio: Path, output: Path, kit: Path) -> None:
             (HERE / "opening.json").read_bytes()
         )
         scene_path.write_text(json.dumps(scene), encoding="utf-8")
+        # Route the starter's real sound through a named bus and an insert.
+        # Verify a signal change as well as byte equality after installation.
+        def render(project, name):
+            target = root / name
+            run(
+                "soundtrack", "--project", project, "--scene", "2",
+                "--ticks", "40", "--output", target,
+            )
+            return target.read_bytes()
+
+        dry = render("game", "dry.wav")
+        board = root / "game/board.xrscene"
+        data = json.loads(board.read_bytes())
+        source = next(o["components"] for o in data["objects"]
+                      if "SoundSource" in o.get("components", {}))
+        source["SoundSource"]["route"] = "beacon"
+        source["AudioMix"] = {
+            "extra.len": "1", "extra[0].name": "beacon",
+            "sends.len": "1", "sends[0].from": "beacon",
+            "sends[0].to": "effects", "sends[0].percent": "100",
+            "inserts.len": "1", "inserts[0].bus": "beacon",
+            "inserts[0].settings.gain": "50",
+        }
+        board.write_text(json.dumps(data), encoding="utf-8")
+        routed = render("game", "routed.wav")
+        if routed == dry or not any(routed[44:]):
+            raise RuntimeError("Expected audible output with reduced gain")
+
         destination = output / "Watchtower.xrgame"
         run("--project", "game", "--cook", "bundle")
         run("--install", "bundle", "--export", destination)
 
+        if render(destination, "installed.wav") != routed:
+            raise RuntimeError("Installed bus routing changed the soundtrack")
         trials = json.loads((HERE / "trials.json").read_bytes())
         for level, batches in trials.items():
             ticks = sum(batch["steps"] for batch in batches)
@@ -119,7 +149,9 @@ def rehearse(studio: Path, output: Path, kit: Path) -> None:
             output / "arena.xrreplay",
             reject=True,
         )
-        if "difference at frame 1 " not in result:
+        if not all(text in result for text in (
+            "difference at frame 1 ", "actor #4", "Vitals.health", "expected", "actual",
+        )):
             raise RuntimeError(result)
 
     print(f"Verified board, platform and combat. Open {destination} in Studio.")

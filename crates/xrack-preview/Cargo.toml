@@ -16,3 +16,4 @@ xrack-interpreter = { workspace = true, features = ["live-reload"] }
 xrack-layout.workspace = true
 xrack-renderer-wgpu.workspace = true
 xrack-runtime.workspace = true
+xrack-testing = { path = "../xrack-testing" }

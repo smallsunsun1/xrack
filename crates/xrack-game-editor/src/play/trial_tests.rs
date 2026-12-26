@@ -401,3 +401,77 @@ fn native_and_hosted_scenes_exchange_checkpoints_and_continue_in_lockstep()
     }
     Ok(())
 }
+
+#[test]
+fn deferred_tree_orders_cross_host_boundaries_in_both_saves_and_tapes()
+-> Result<(), Box<dyn std::error::Error>> {
+    use xrack_game::{
+        GameSession,
+        play::{SceneWorld, TreeSpawner, spawned_trees},
+    };
+    let profile = GameProfile::new()?;
+    let modules = xrack_game::play::modules()?;
+    let mut map = arena(&["slash", "bash"], 8, 100)?;
+    let mut data = map.scene.components(1).unwrap().clone();
+    data.insert(
+        "TreeSpawner".into(),
+        Inspection::collect(&TreeSpawner::new(2)).stored,
+    );
+    map.set_components(1, data)?;
+    let mut target = map.scene.components(2).unwrap().clone();
+    target.insert(
+        "Appearance".into(),
+        Inspection::collect(&Appearance::default()).stored,
+    );
+    map.set_components(2, target)?;
+    let mut game = SceneWorld::start(&map, &modules)?;
+    game.record_actions("arena", ReplayMode::Strict)?;
+    assert!(
+        game.issue(&GameplayCommand::SpawnTree {
+            owner: 1,
+            at: [99999, 0]
+        })
+        .is_err()
+    );
+    assert!(
+        game.issue(&GameplayCommand::RecycleTree {
+            owner: 1,
+            root: Some(2)
+        })
+        .is_err()
+    );
+    game.issue(&GameplayCommand::SpawnTree {
+        owner: 1,
+        at: [900, 500],
+    })?;
+    let file = game.checkpoint(&map, &modules)?;
+    let mut loaded = profile.restore(&map, &file, Default::default())?;
+    assert!(loaded.spawned_trees(1).is_empty());
+    loaded.step()?;
+    game.step_checked()?;
+    let handles = spawned_trees(&game.app.world, 1);
+    assert_eq!(handles.len(), 1);
+    assert_eq!(loaded.spawned_trees(1), handles);
+    assert_eq!(
+        loaded.checkpoint(&map)?.pending_activation(),
+        &[handles[0].root().id().unwrap()]
+    );
+    game.issue(&GameplayCommand::RecycleTree {
+        owner: 1,
+        root: handles[0].root().id(),
+    })?;
+    game.step_checked()?;
+    let tape = game.finish_recording()?;
+    assert_eq!(tape.commands(), 2);
+    let mut hosted = profile.start(&map, Default::default())?;
+    hosted.replay_actions(
+        "arena",
+        std::sync::Arc::new(ActionReplay::decode(&tape.encode()?)?),
+    )?;
+    hosted.step()?;
+    assert_eq!(hosted.spawned_trees(1), handles);
+    hosted.step()?;
+    assert!(hosted.spawned_trees(1).is_empty());
+    assert!(hosted.is_paused() && !hosted.is_replaying());
+    Ok(())
+}

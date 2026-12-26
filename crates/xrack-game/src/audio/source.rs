@@ -79,6 +79,8 @@ impl SoundClip {
 pub struct SoundSource {
     pub clip: AssetRef,
     pub bus: SoundBus,
+    /// Optional named mixer input. Empty uses the four standard categories.
+    pub route: String,
     #[inspect(label = "Gain (%)", max = 200)]
     pub gain: u16,
     pub spatial: bool,
@@ -96,6 +98,7 @@ impl Default for SoundSource {
         Self {
             clip: Default::default(),
             bus: SoundBus::Effects,
+            route: String::new(),
             gain: 100,
             spatial: true,
             radius_cm: 2000,
@@ -108,7 +111,9 @@ impl Default for SoundSource {
 }
 impl SoundSource {
     pub fn validate(&self) -> io::Result<()> {
-        if self.gain > 200
+        if self.route.len() > 64
+            || self.route.chars().any(char::is_control)
+            || self.gain > 200
             || self.obstruction > 100
             || !(1..=1_000_000).contains(&self.radius_cm)
             || self.cursor > 10 * SAMPLE_RATE

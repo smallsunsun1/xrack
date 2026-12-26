@@ -270,6 +270,15 @@ pub(crate) enum Primitive<'a> {
 
 impl Renderer {
     pub(crate) fn draw_primitive(&mut self, primitive: Primitive<'_>) -> Result<(), String> {
+        let _scope = if let Primitive::Label { node, .. } = &primitive {
+            Some(xrack_runtime::update_profile::work(
+                "paint-label",
+                node.element_id().unwrap_or("<unnamed>"),
+                None,
+            ))
+        } else {
+            None
+        };
         xrack_runtime::update_profile::draw_primitive();
         match primitive {
             Primitive::Rectangle(rectangle) => rectangle.draw(&mut self.canvas),

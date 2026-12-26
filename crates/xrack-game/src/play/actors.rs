@@ -209,6 +209,15 @@ pub fn collider(map: &WorldMap, id: u32) -> Option<Collider> {
     })
 }
 pub fn pivot(map: &WorldMap, id: u32) -> f64 {
+    // Landings are authored in world space at the root. A traversal actor
+    // has no body centre to subtract when reconstructing its visible pose.
+    if map
+        .scene
+        .components(id)
+        .is_some_and(|c| c.contains_key("TraversalAgent"))
+    {
+        return 0.;
+    }
     if let Some(motor) = read::<CharacterMotor>(map, id, "CharacterMotor") {
         motor.radius + 0.5 * motor.segment
     } else {

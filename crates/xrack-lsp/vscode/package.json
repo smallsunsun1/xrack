@@ -173,6 +173,10 @@
         }
       },
       {
+        "command": "xrack.replayUiFailure",
+        "title": "XRack: Replay Last UI Test Failure"
+      },
+      {
         "command": "xrack.runUiTest",
         "title": "XRack: Run UI Test",
         "icon": "$(beaker)"

@@ -269,7 +269,7 @@ form should perform external effects during preview. `register_event` maps
 current ECS events to the component on one exact entity generation.
 
 The [callable registry](../crates/xrack-ecs/src/reflect/calls.rs) accepts
-zero to two arguments and an optional result. Types are `i64`, finite `f64`,
+zero to four arguments and an optional result. Studio actor events accept up to two parameters. Types are `i64`, finite `f64`,
 `bool`, finite `[f64; 3]` and `String`. `Scalar::Text` owns its string.
 Borrow a scalar or clone it when keeping an event argument. Method and
 signal text crossing the actor or IPC boundary supports at most 1,024

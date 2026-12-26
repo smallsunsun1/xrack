@@ -2,6 +2,28 @@
 use super::*;
 
 fn expose(r: &mut Registry) -> Result<(), EditError> {
+    use crate::navigation::traversal::{Arrived, TraversalAgent, TraversalMap};
+    r.register_method::<TraversalMap, (i64, bool), ()>(
+        "TraversalMap",
+        "set-passage-open",
+        &["link", "open"],
+        |map, (i, v)| {
+            map.set_open(i.try_into().map_err(|_| EditError::InvalidValue)?, v)
+                .map_err(|_| EditError::InvalidValue)
+        },
+    )?;
+    r.register_query::<TraversalAgent, (), i64>(
+        "TraversalAgent",
+        "current-landing",
+        &[],
+        |a, ()| Ok(a.landing.into()),
+    )?;
+    r.register_event::<TraversalAgent, Arrived, (i64, i64)>(
+        "TraversalAgent",
+        "landing-reached",
+        &["landing", "floor"],
+        |e| Some((e.actor, (e.landing.into(), e.floor.into()))),
+    )?;
     sound::expose(r)?;
     controls::expose(r)?;
     detection::expose(r)?;

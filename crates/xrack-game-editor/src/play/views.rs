@@ -134,7 +134,8 @@ impl Session {
         Some((self.scene.scene.cinematic.as_ref()?.actors.get(&id)?, frame))
     }
     pub fn cinematic_frame(&self) -> Option<f64> {
-        let time = self.runtime.app.time();
+        let mut time = self.runtime.app.time();
+        time.tick = self.systems.time.film_tick(time.tick);
         self.scene
             .scene
             .cinematic

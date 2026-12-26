@@ -1,9 +1,11 @@
 //! Studio tools, player sessions and matching source and AOT actor code.
+mod action_chain;
 mod campaign;
 mod character;
 mod collision;
 mod distribution;
 mod groups;
+mod lift;
 mod platform;
 mod replay;
 mod sensors;

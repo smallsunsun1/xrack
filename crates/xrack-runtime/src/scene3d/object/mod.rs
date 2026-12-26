@@ -31,6 +31,8 @@ pub struct SceneObject {
     /// World-unit offset used only by depth-sorted transparency.
     depth_bias: f64,
     pub(crate) lod_coverage: u8,
+    // Shared by the rigid rows of one automatic mesh table, coarsest first.
+    pub(crate) instance_lods: Option<Arc<[(f64, Mesh3D)]>>,
     motion_vector_enabled: bool,
     motion_vector_scale: f32,
     pub(crate) instancing_lod: InstancingLodRange,

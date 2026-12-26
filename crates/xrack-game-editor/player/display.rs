@@ -225,6 +225,7 @@ impl Play {
             };
             let origin = matrix.origin();
             let track = film.and_then(|(at, film)| Some((film.actors.get(&p.id)?, at)));
+            let channels = xrack_game::view::cinematic::Channels::sample(track);
             let stage = track.and_then(|(track, at)| track.placement(at));
             if stage.is_some_and(|s| !s.visible) {
                 continue;
@@ -232,7 +233,7 @@ impl Play {
             let [x, y, z] = stage.map_or([origin.x, origin.y, origin.z], |s| s.position);
             if let Some(l) = world
                 .get::<SceneLight>(entity)
-                .filter(|v| v.enabled && v.energy > 0)
+                .filter(|v| v.enabled && channels.power.unwrap_or(v.energy as f64) > 0.)
             {
                 let [r, g, b] = l.rgb;
                 lamps.push(PointLamp {
@@ -240,8 +241,8 @@ impl Play {
                     y: y + f64::from(l.height_cm) * 0.01,
                     z,
                     rgb: Color(u32::from_be_bytes([r, g, b, 255])),
-                    power: f64::from(l.energy) * 0.01,
-                    radius: f64::from(l.radius_cm) * 0.01,
+                    power: channels.power.unwrap_or(f64::from(l.energy) * 0.01),
+                    radius: channels.radius.unwrap_or(f64::from(l.radius_cm) * 0.01),
                 });
             }
             if let Some(effect) = world.get::<ParticleEffect>(entity) {
@@ -292,6 +293,10 @@ impl Play {
                 scale = [s.scale; 3];
             }
             let (yaw, offset) = performance.facing(yaw);
+            let yaw = channels.yaw.unwrap_or(yaw);
+            if let Some(v) = channels.scale {
+                scale = [v; 3];
+            }
             let (x, z) = if imported {
                 (x - offset[0], z - offset[1])
             } else {
@@ -315,6 +320,7 @@ impl Play {
             } else {
                 0x80c3d3ff
             }));
+            let tint = Color(channels.tint(tint.0));
             let motion = performance.motion;
             let clip = motion.as_ref().map(|m| m.clip()).unwrap_or_default();
             let (overrides, lift) = if let Some(performance) = &motion {

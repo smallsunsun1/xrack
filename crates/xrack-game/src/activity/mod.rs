@@ -305,12 +305,28 @@ impl Sequence {
     }
     /// Called with elapsed simulation ticks. Skipping consumes cosmetic
     /// waits while honoring conditions and applying each award exactly once.
-    pub fn advance(&mut self, mut ticks: u64, facts: &mut Facts, mut emit: impl FnMut(u32, &Cue)) {
+    pub fn advance(&mut self, ticks: u64, facts: &mut Facts, emit: impl FnMut(u32, &Cue)) {
+        self.advance_inner(ticks, facts, false, emit)
+    }
+    /// Dialogue-only pulses cannot award items or execute actor actions.
+    pub fn advance_dialogue(&mut self, ticks: u64, facts: &mut Facts, emit: impl FnMut(u32, &Cue)) {
+        self.advance_inner(ticks, facts, true, emit)
+    }
+    fn advance_inner(
+        &mut self,
+        mut ticks: u64,
+        facts: &mut Facts,
+        dialogue_only: bool,
+        mut emit: impl FnMut(u32, &Cue),
+    ) {
         if self.paused || self.awaiting_choice || self.finished() || !self.valid() {
             return;
         }
         let skip = std::mem::take(&mut self.skip);
         while let Some(b) = self.beats.get(self.cursor as usize) {
+            if dialogue_only && matches!(b.cue, Cue::Award { .. } | Cue::Action(_)) {
+                break;
+            }
             if self.remaining == 0 {
                 if !b.condition.is_empty() && facts.value(&b.condition) < b.minimum {
                     if b.otherwise == 0 {

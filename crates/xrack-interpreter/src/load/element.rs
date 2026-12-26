@@ -413,7 +413,10 @@ impl<'m> Loader<'m> {
         let click_handler = op.children().find(|child| {
             child.kind() == OperationKind::Handler && child.attribute("name") == Some("clicked")
         });
-        let action_source = if op.item_kind() == Some(ItemKind::Button) || click_handler.is_some() {
+        let action_source = if op.attribute("id").is_some_and(|name| !name.is_empty())
+            || op.item_kind() == Some(ItemKind::Button)
+            || click_handler.is_some()
+        {
             trace_location(op).map(|element| {
                 runtime::action_trace::ActionSourceRef::Loaded(Rc::new(
                     runtime::action_trace::ActionSource {

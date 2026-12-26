@@ -109,6 +109,7 @@ pub fn configure_actor(
         }
     }
     if scripted
+        && !world.has::<crate::navigation::traversal::TraversalAgent>(e)
         && !world.has::<TopDownController>(e)
         && !world.has::<crate::platform::PlatformController2D>(e)
         && parent.is_none()

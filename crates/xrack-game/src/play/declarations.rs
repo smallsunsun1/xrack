@@ -8,6 +8,28 @@ use crate::platform::{MovingPlatform2D, PlatformController2D};
 pub(super) fn builtins() -> Vec<Declaration> {
     let mut plan = crate::components::standard();
     plan.extend([
+        authored::<crate::navigation::traversal::TraversalMap>("TraversalMap")
+            .check(|map| map.validate())
+            .observe(|map, add| {
+                for l in &map.links {
+                    add(l.enabled.into());
+                }
+            })
+            .build(),
+        authored::<crate::navigation::traversal::TraversalAgent>("TraversalAgent")
+            .observe(|agent, add| {
+                for v in [
+                    agent.landing,
+                    agent.goal,
+                    agent.crossing,
+                    agent.elapsed,
+                    agent.replans,
+                ] {
+                    add(v.into());
+                }
+                add(agent.blocked.into());
+            })
+            .build(),
         authored::<Appearance>("Appearance")
             .observe(observation::appearance)
             .build(),

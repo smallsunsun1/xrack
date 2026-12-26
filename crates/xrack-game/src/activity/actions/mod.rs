@@ -177,6 +177,33 @@ impl InputActions {
     pub fn held(&self, name: &str) -> bool {
         self.active(name, |f| f.held)
     }
+    /// Strength in the completed input frame. A direction projects the
+    /// mixed XZ vector. A non-directional binding is a digital button.
+    pub fn strength(&self, name: &str) -> f64 {
+        let Some((index, live)) = self.index(name).zip(self.live.as_ref()) else {
+            return 0.;
+        };
+        let frame = &live.sampled;
+        if frame.held & (1i64 << index) == 0 {
+            return 0.;
+        }
+        let direction = self.bindings[index].direction;
+        if direction == MovementAxis::None {
+            return 1.;
+        }
+        let (x, z) = direction.vector();
+        (frame.movement.x * x + frame.movement.z * z).clamp(0., 1.)
+    }
+    pub fn axis(&self, negative: &str, positive: &str) -> f64 {
+        self.strength(positive) - self.strength(negative)
+    }
+    /// The input mixer already applied each device's radial dead zone.
+    pub fn vector(&self, left: &str, right: &str, up: &str, down: &str) -> [f64; 2] {
+        let x = self.axis(left, right);
+        let z = self.axis(up, down);
+        let scale = x.hypot(z).max(1.);
+        [x / scale, z / scale]
+    }
     pub fn just_pressed(&self, name: &str) -> bool {
         self.active(name, |f| f.pressed)
     }

@@ -8,6 +8,7 @@ pub fn fingerprint(
     world: &World,
     tick: u64,
     plan: &ComponentPlan,
+    time: &super::SceneTime,
     mode: ReplayMode,
     checkpoint: impl FnOnce() -> io::Result<SceneSave>,
 ) -> io::Result<u64> {
@@ -16,6 +17,9 @@ pub fn fingerprint(
         return Ok(check);
     }
 
+    if !time.empty() {
+        mix(&mut check, time.film_tick(tick));
+    }
     let mut actors: Vec<_> = world.query::<Placement>().map(|(e, p)| (p.id, e)).collect();
     actors.sort_unstable_by_key(|&(id, _)| id);
     for (id, actor) in actors {

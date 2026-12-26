@@ -68,6 +68,125 @@ pub struct ActorReplica {
 }
 pub type SceneFrame = StateFrame<ActorReplica>;
 
+#[derive(Clone, Copy)]
+struct Pose {
+    parent: Option<NetId>,
+    prototype: Option<u32>,
+    from: [f64; 3],
+    to: [f64; 3],
+}
+
+/// Render positions only. Retain neither fields nor positions of actors that
+/// leave the latest visibility set. Never write samples back into the ECS.
+#[derive(Default)]
+pub struct PoseHistory {
+    stream: u64,
+    interval: [u64; 2],
+    poses: BTreeMap<NetId, Pose>,
+}
+impl PoseHistory {
+    pub fn observe(&mut self, frame: &SceneFrame) {
+        let continuous = frame.stream() == self.stream && self.interval[1] < frame.tick();
+        let mut visible = BTreeMap::new();
+        for (id, parent, actor) in frame.iter() {
+            let Some(to) = actor.position.filter(|p| p.iter().all(|n| n.is_finite())) else {
+                continue;
+            };
+            let prototype = actor.prototype;
+            let from = self
+                .poses
+                .get(&id)
+                .filter(|prior| {
+                    continuous && prior.parent == parent && prior.prototype == prototype
+                })
+                .map_or(to, |prior| prior.to);
+            visible.insert(
+                id,
+                Pose {
+                    parent,
+                    prototype,
+                    from,
+                    to,
+                },
+            );
+        }
+        self.poses = visible;
+        self.stream = frame.stream();
+        self.interval = [
+            if continuous {
+                self.interval[1]
+            } else {
+                frame.tick()
+            },
+            frame.tick(),
+        ];
+    }
+    pub fn interval(&self) -> [u64; 2] {
+        self.interval
+    }
+
+    /// Fraction of the last two accepted updates. Clamp at either end,
+    /// snapping teleports and network gaps to the newest known position.
+    pub fn sample(
+        &self,
+        id: NetId,
+        fraction: f64,
+        max_distance: f64,
+        max_ticks: u64,
+    ) -> Option<[f64; 3]> {
+        let p = self.poses.get(&id)?;
+        if !fraction.is_finite() || !max_distance.is_finite() || max_distance < 0.0 {
+            return None;
+        }
+        let d = std::array::from_fn::<_, 3, _>(|i| p.to[i] - p.from[i]);
+        if self.interval[1] - self.interval[0] > max_ticks
+            || d[0].hypot(d[1]).hypot(d[2]) > max_distance
+        {
+            return Some(p.to);
+        }
+        let t = fraction.clamp(0.0, 1.0);
+        Some(std::array::from_fn(|i| p.from[i] * (1.0 - t) + p.to[i] * t))
+    }
+}
+
+#[test]
+fn display_interpolation_never_leaks_or_mutates_state() -> io::Result<()> {
+    let id = NetId(7);
+    let frame = |stream, tick, x: Option<f64>, prototype| {
+        SceneFrame::from_rows(
+            stream,
+            tick,
+            x.into_iter().map(|x| {
+                (
+                    id,
+                    None,
+                    ActorReplica {
+                        prototype,
+                        position: Some([x, 1., 2.]),
+                        fields: Default::default(),
+                    },
+                )
+            }),
+        )
+    };
+    let mut poses = PoseHistory::default();
+    poses.observe(&frame(1, 1, Some(2.), None)?);
+    let newer = frame(1, 4, Some(8.), None)?;
+    poses.observe(&newer);
+    assert_eq!(poses.interval(), [1, 4]);
+    assert_eq!(poses.sample(id, 0.5, 8., 4), Some([5., 1., 2.]));
+    assert_eq!(poses.sample(id, 0.5, 5., 4), Some([8., 1., 2.]));
+    assert_eq!(poses.sample(id, 0.5, 8., 2), Some([8., 1., 2.]));
+    assert_eq!(newer.get(id).unwrap().position, Some([8., 1., 2.]));
+    poses.observe(&frame(1, 5, None, None)?);
+    assert_eq!(poses.sample(id, 0., 8., 4), None);
+    for (stream, tick, x, proto) in [(1, 6, 3., None), (1, 7, 4., Some(3)), (2, 8, 5., Some(3))] {
+        poses.observe(&frame(stream, tick, Some(x), proto)?);
+        assert_eq!(poses.sample(id, 0., 8., 4), Some([x, 1., 2.]));
+    }
+    Ok(())
+}
+
 pub fn validate(world: &World, layer: &ObjectLayer) -> io::Result<()> {
     for (entity, sync) in world.query::<NetworkSync>() {
         let mut names = BTreeSet::new();

@@ -21,8 +21,8 @@ const tools = {
         schema({ session: string, id: string, generation, text: { type: 'string', minLength: 0, maxLength: 2048 } })],
     get_recording: ['Export the opt-in, named native UI actions as a versioned replay recording.',
         schema({ session: string })],
-    get_update_profile: ['Read compiler decisions and window samples. Filter planned branches by component, element or exact render input property. Timing samples remain window-wide.',
-        schema({ session: string, element: string, component: string, inputProperty: string }, ['session'])],
+    get_update_profile: ['Read compiler decisions and window samples. Filter planned branches by component, element or exact render input property. Select a submitted frame to see measured causes. Unscoped timings and batched uploads remain window-wide.',
+        schema({ session: string, element: string, component: string, inputProperty: string, frame: generation }, ['session'])],
     wait_for_property: ['Wait for a typed property value or model row count to equal the requested value.',
         schema({ session: string, nodeKey: string, property: string,
             field: { enum: ['value', 'count'] }, equals: { type: ['string', 'boolean', 'number'] },
@@ -172,6 +172,7 @@ async function call(project, name, args) {
         case 'get_update_profile': {
             if (!snapshot.updatePlan) throw new Error('Launch the live app with XRACK_PROFILE_UI=1');
             const plan = snapshot.updatePlan;
+            const samples = rows => (rows ?? []).filter(s => args.frame == null || s.frame === args.frame);
             const entries = plan.entries.filter(entry =>
                 (!args.element || entry.element === args.element) &&
                 (!args.component || entry.component === args.component) &&
@@ -179,9 +180,9 @@ async function call(project, name, args) {
             return {
                 ...result,
                 plan: { ...plan, entries },
-                updates: snapshot.updates ?? [],
-                renderSamples: snapshot.renderSamples ?? [],
-                presentedFrames: snapshot.presentedFrames ?? [],
+                updates: samples(snapshot.updates),
+                renderSamples: samples(snapshot.renderSamples),
+                presentedFrames: samples(snapshot.presentedFrames),
                 viewportStatistics: snapshot.viewportStatistics ?? null,
             };
         }

@@ -96,6 +96,10 @@ INPUT
 "$editor" --project "$project" --verify-replay "$work/walk.xrreplay"
 ~~~
 
+On the first failed gameplay or strict check, look for a placement ID, component field, expected value and actual value. An observed combat event gives context when available. A simultaneous hit alone does not establish causality. For a custom component, register a stable integer alongside its declaration, for example `authored::<Heat>("Heat").replay_field("charge", |h| i64::from(h.charge)).build()`. Keep this callback pure. The field contributes to the gameplay fingerprint even when optional diagnostics have reached their limit. Only register values you are willing to share in a recording.
+
+[The recorder](../crates/xrack-game/src/play/differences.rs) tracks the first 256 placement IDs in sorted order and stores up to 8,192 changes. It stops at the last complete tick that fits. `ActionTape::diagnostic_ticks()` reports coverage. If the optional values would exceed the file limit, encoding can omit them. Fingerprint checks continue for the whole trial.
+
 For local trials, add `--replay-mode` when recording. The mode travels with the file and is preserved by **Record here**.
 
 | Mode | What a later verification checks | When to use it |
@@ -120,6 +124,8 @@ a specific placement. Local trials can also use the following events.
 | Virtual stick | `{"type":"stick","actor":2,"x":0.5,"z":-0.8}` | Use components in −1 to 1. Send two zeros to release. |
 | Destination | `{"type":"move","actor":2,"x":7,"z":3}` | Give a placement a target in world units. |
 | Skill | `{"type":"cast","actor":1}` | Cast the primary skill and record the resolved target. |
+| Spawn a tree | `{"type":"spawn_tree","owner":1,"at":[320,160]}` | Queue a copy of the owner's hierarchy in map coordinates. |
+| Recycle a tree | `{"type":"recycle_tree","owner":1,"root":null}` | Retire the oldest live copy. A numeric root must belong to this owner. |
 | Targeted skill | `{"type":"cast_slot","actor":1,"slot":1,"target":3}` | Cast the second skill at placement 3. |
 | Dialogue | `{"type":"choice","actor":1,"beat":0,"accept":true}` | Resolve the current choice by speaker and zero-based beat. |
 

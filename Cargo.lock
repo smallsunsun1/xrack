@@ -6535,6 +6535,7 @@ dependencies = [
  "xrack-layout",
  "xrack-renderer-wgpu",
  "xrack-runtime",
+ "xrack-testing",
 ]
 
 [[package]]

@@ -1,0 +1,22 @@
+export component ActorLogic inherits Object {
+    signal pose(yaw: int, scale: int);
+    signal tilt(pitch: int, roll: int);
+    signal drive(vx: int, vz: int);
+    signal landing-reached(landing: int, floor: int);
+
+    callback current-landing() -> int;
+    callback set-passage-open(link: int, open: bool);
+
+    public function tick(frame: int, hp: int) {
+        if frame == 0 {
+            root.set-passage-open(0, true);
+        }
+    }
+
+    on root.landing-reached(landing, floor) => {
+        if floor == 1 && root.current-landing() == landing {
+            root.pose.emit(90, 100);
+            root.set-passage-open(0, false);
+        }
+    }
+}

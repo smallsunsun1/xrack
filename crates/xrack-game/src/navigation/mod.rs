@@ -6,6 +6,7 @@ mod ground;
 mod mesh;
 pub use ground::{GroundAgent, GroundHit, GroundMotion, GroundTarget};
 mod tiles;
+pub mod traversal;
 pub use controller::{SlideCollision, StepMotion, TopDownController};
 pub use mesh::*;
 

@@ -81,6 +81,7 @@ impl SceneObject {
             opacity: 1.0,
             depth_bias: 0.0,
             lod_coverage: 0,
+            instance_lods: None,
             motion_vector_enabled: true,
             motion_vector_scale: 1.0,
             instancing_lod: InstancingLodRange::ALL,

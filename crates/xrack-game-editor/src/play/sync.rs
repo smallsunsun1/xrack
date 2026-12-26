@@ -1,6 +1,6 @@
 //! Authorize reflected fields against the host's script and inspection policy.
 use super::{Session, invalid};
-pub use network::{ActorReplica, Audience, NetworkSync, SceneFrame, SyncedField};
+pub use network::{ActorReplica, Audience, NetworkSync, PoseHistory, SceneFrame, SyncedField};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, io};
 use xrack_ecs::{FieldEdit, FieldKind, Registry, World};
