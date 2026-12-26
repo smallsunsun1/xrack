@@ -1147,6 +1147,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "hdr_resolves": stats.hdr_resolves - baseline.hdr_resolves,
         "mesh_uploads": renderer.scene_mesh_uploads(), "pixel_hashes": pixel_hashes,
     });
+    report["gpu_parent_dispatches"] =
+        (stats.gpu_parent_dispatches - baseline.gpu_parent_dispatches).into();
+    report["gpu_parent_instances"] =
+        (stats.gpu_parent_instances - baseline.gpu_parent_instances).into();
+    report["gpu_parent_bytes"] = (stats.gpu_parent_bytes - baseline.gpu_parent_bytes).into();
+    report["gpu_local_transform_bytes"] =
+        (stats.gpu_local_transform_bytes - baseline.gpu_local_transform_bytes).into();
     report["gpu_lod_batches"] = (stats.gpu_lod_batches - baseline.gpu_lod_batches).into();
     report["gpu_indirect_draws"] = (stats.gpu_indirect_draws - baseline.gpu_indirect_draws).into();
     fs::write(

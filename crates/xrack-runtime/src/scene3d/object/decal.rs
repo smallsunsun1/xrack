@@ -38,7 +38,7 @@ impl SceneObject {
         {
             return None;
         }
-        let relative = self.transform.relative_to(decal.transform)?;
+        let relative = self.world_transform().relative_to(decal.transform)?;
         let recipe = Recipe {
             mesh: self.mesh.clone(),
             skin: self.skin.clone(),
@@ -65,7 +65,7 @@ impl SceneObject {
         let mut object = Self::from_transform(
             self.id.clone(),
             mesh.styled(decal.material.as_ref()),
-            self.transform,
+            self.world_transform(),
             decal.color,
         );
         object.source_row = self.source_row;

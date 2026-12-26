@@ -519,6 +519,19 @@ py_binary(
 )
 
 py_test(
+    name = "ui_frame_report_test",
+    size = "small",
+    srcs = [
+        "profiling/ui_frame_report.py",
+        "profiling/ui_frame_report_test.py",
+    ],
+    data = ["profiling/ui_frame_report.html"],
+    imports = ["profiling"],
+    main = "profiling/ui_frame_report_test.py",
+    python_version = "3.11",
+)
+
+py_test(
     name = "gpu_bench_test",
     size = "small",
     srcs = [

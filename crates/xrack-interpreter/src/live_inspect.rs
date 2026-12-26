@@ -335,6 +335,11 @@ pub(crate) fn snapshot(ui: &ReloadableInstance, versions: SourceVersions) -> Jso
             "frame": render.frame, "generation": render.generation,
             "causes":events(&sample),"causesTruncated":sample.causes_truncated,"cpuMicros": sample.cpu_micros,
             "preparedRevision": render.prepared_revision,
+            "sceneSync":{"compared":sample.scene_compared, "reused":sample.scene_reused,"reconciled":sample.scene_reconciled},
+            "worker":sample.worker.map(|w|json!({
+                "queueUs":w.queue_us,"encodeSubmitUs":w.encode_submit_us,"presentCallUs":w.present_call_us,
+                "overlapUs":w.overlap_us,"deferredRedraws":w.deferred_redraws,"pressureUs":w.pressure_us,
+            })),
             "inputToPresentSubmitMicros": render.input_to_submit_micros,
             "primitiveDispatches": sample.draw_primitives, "quadBatches": sample.quad_batches,
             "glyphBatches": sample.glyph_batches, "queueSubmissions": sample.gpu_submissions,

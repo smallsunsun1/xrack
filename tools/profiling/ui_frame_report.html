@@ -11,6 +11,13 @@
     #xrack-frame-profile .fr-values { display: flex; flex-wrap: wrap; gap: .4em 1.2em; font-variant-numeric: tabular-nums; }
     #xrack-frame-profile .fr-values div { display: grid; gap: .25em; }
     #xrack-frame-profile dd { margin: 0; }
+    #xrack-frame-profile .fr-comparison { display:grid; grid-template-columns:auto minmax(60px,1fr) auto auto; gap:6px 15px; align-items:center; margin-block:10px; font-variant-numeric:tabular-nums; }
+    #xrack-frame-profile .fr-comparison progress { width:100%; height:12px; accent-color:var(--viz-series-3); }
+    #xrack-frame-profile [data-causes] { overflow-wrap:anywhere; margin-block:8px; }
+    #xrack-frame-profile [data-causes] ol { max-height:220px; overflow:auto; }
+    #xrack-frame-profile .fr-path { display:flex; flex-wrap:wrap; gap:6px; align-items:center; margin-block:12px; }
+    #xrack-frame-profile .fr-path span { background:color-mix(in srgb,var(--viz-series-3) 10%,transparent); padding:5px 10px; border-radius:6px; font-variant-numeric:tabular-nums; }
+    #xrack-frame-profile .fr-path small { color:var(--muted-foreground); }
     #xrack-frame-profile .fr-actions { display: grid; gap: .5em; overflow-wrap: anywhere; }
     #xrack-frame-profile .fr-actions[hidden] { display: none; }
     #xrack-frame-profile .fr-actions li + li { margin-top: .7em; }
@@ -38,6 +45,7 @@
     <h2>XRack Frame analysis</h2>
     <label>Capture <select class="form-select" data-run></select></label>
     <button class="btn" type="button" data-peak>Slowest frame</button>
+    <button class="btn" type="button" data-pressure hidden>Longest deferred redraw</button>
   </div>
   <section class="fr-timeline" data-timeline hidden>
     <div class="fr-heading">
@@ -63,6 +71,12 @@
   <div aria-live="polite">
     <h3 data-detail-title></h3>
     <dl class="fr-values" data-details></dl>
+    <section data-observed hidden>
+      <h3>Frame comparison</h3>
+      <div data-comparison class="fr-comparison"></div>
+      <p data-worker class="text-small"></p>
+      <div data-causes></div>
+    </section>
     <div class="fr-actions" data-actions hidden>
       <h3>Related actions</h3>
       <ul data-action-list></ul>
@@ -138,18 +152,19 @@
           input: "var(--viz-series-1)", ui: "var(--viz-series-1)",
           background: "var(--viz-series-2)", resume: "var(--viz-series-2)",
           write: "var(--viz-series-3)", submit: "var(--viz-series-3)",
-          present: "var(--viz-series-4)"
+          present: "var(--viz-series-4)", worker: "var(--viz-series-2)"
         };
         const origin = timeline.start_us;
         const extent = Math.max(1, ...timeline.segments.map(segment => segment.end_us - origin));
         const elapsed = duration => duration < 1000 ? duration + " µs" : ms(duration);
         const summary = root.querySelector("[data-timeline-summary]");
+        const displayed = timeline.segments.find(s => s.kind === "present");
         const visible = timeline.presented;
         summary.textContent = visible.length
           ? visible.map(({elapsed_us, frame, result_index}) =>
               `${result_index === 1 ? "Click to first result" : "Click to subsequent result"} ${ms(elapsed_us)} (Frame ${frame})`
             ).join(" · ")
-          : "Recorded action interval";
+          : displayed ? "Input to display · " + ms(displayed.end_us - origin) : "Recorded action interval";
         const axis = root.querySelector("[data-timeline-axis]");
         axis.replaceChildren(...[0, .5, 1].map(position => {
           const tick = document.createElement("span");
@@ -212,6 +227,70 @@
           return item;
         }));
       }
+      function observed(capture, at) {
+        const frame = capture.frames[at];
+        const data = capture.observations?.[frame.frame];
+        root.querySelector('[data-observed]').hidden = !data;
+        if (!data) return;
+        const previous = capture.frames[at - 1];
+        const stages = f => {
+          const s = capture.observations?.[f.frame]?.counters ?? {};
+          const rows = [['UI preparation', f.prepare_us], ['Draw', f.draw_us], ['Acquire', f.acquire_us]];
+          if (s.handoff_us != null) rows.push(['Worker queue',s.render_start_us - s.handoff_us],
+            ['Encode + submit',s.queue_submit_us - s.render_start_us],
+            ['Present call',s.present_submit_us - s.queue_submit_us],['CPU overlap',s.overlap_us],
+            ['Deferred redraw',s.pressure_us]);
+          return rows.filter(([,v])=>v != null);
+        };
+        const make=(tag,text)=>{const el=document.createElement(tag);el.textContent=text;return el;};
+        const prev = new Map(previous && previous.frame + 1 === frame.frame ? stages(previous) : []);
+        const chart = root.querySelector('[data-comparison]');
+        chart.replaceChildren();
+        const values=stages(frame);
+        const max=Math.max(1,...values.map(([,v])=>v));
+        for (const [label,n] of values) {
+          const bar = document.createElement('progress');
+          bar.setAttribute('aria-label',label);
+          bar.max=max;bar.value=n;
+          const diff=n-prev.get(label);
+          chart.append(make('span',label),bar,make('span',ms(n)),make('small',
+            prev.has(label) ? (diff>0?'+':'')+ms(diff) : '—'));
+        }
+        const stats=data.counters;
+        const notes=['Δ vs previous frame · intervals overlap'];
+        if (stats.compared != null) notes.push(stats.compared+' visited / '+stats.reused+' unchanged · '+stats.reconciled+' keyed reconciliations');
+        if (stats.deferred_redraws != null) notes.push(stats.deferred_redraws+' deferred redraws');
+        root.querySelector('[data-worker]').textContent=notes.join(' · ');
+        const causes=root.querySelector('[data-causes]');
+        causes.replaceChildren();
+        if (!data.events.length && !stats.truncated) return;
+        const writes = new Map(), details=document.createElement('details'), list=document.createElement('ol');
+        for (const e of data.events) {
+          let label=e.kind+' '+e.target;
+          if(e.kind==='write') {
+            label+=' '+(e.before||'?')+' → '+(e.after||'?');
+            writes.set(e.target,label);
+          }
+          if(e.source && writes.has(e.target) && ['evaluate','read','hit'].includes(e.kind)) {
+            const route=make('div','');
+            route.className='fr-path';
+            route.append(make('span',writes.get(e.target)),make('small','read by'),make('span',e.source));
+            const element=e.source.split('.')[0];
+            for(const kind of ['text-measure','paint-label']) {
+              const work=data.events.filter(ev=>ev.target===element && ev.kind===kind && ev.nanos);
+              if(work.length) route.append(make('small','·'),make('span',kind+' '+
+                (work.reduce((sum,v)=>sum+Number(v.nanos),0)/1000).toFixed(1)+' µs'));
+            }
+            causes.append(route);
+          }
+          if(e.source) label+=' · '+e.source;
+          if(e.nanos) label+=' · '+(Number(e.nanos)/1e6).toFixed(4)+' ms';
+          if(e.bytes) label+=' · '+e.bytes+' B';
+          list.append(make('li',e.phase+' · '+label));
+        }
+        details.append(make('summary','Observed work · '+data.events.length+' events'+(stats.truncated?' (truncated)':'')),list);
+        causes.append(details);
+      }
       function render() {
         const capture = captures[Number(run.value)];
         const at = Number(slider.value);
@@ -237,18 +316,37 @@
           group.append(label, measurement);
           return group;
         }));
+        observed(capture, at);
         renderActions(capture.actions, frame.frame);
         draw(capture, at);
+      }
+      function chooseAction(capture) {
+        renderTimeline();
+        const click = capture.timelines?.[Number(operation.value)]?.click;
+        if (!click) return;
+        const index = capture.frames.findIndex(f => capture.actions[f.frame]?.some(
+          action => action.phase === 'click' && action.action === click.action));
+        if (index >= 0) slider.value = index;
       }
       function chooseCapture() {
         const capture = captures[Number(run.value)];
         slider.min = 0;
         slider.max = capture.frames.length - 1;
         slider.value = capture.peak;
+        const pressure = root.querySelector("[data-pressure]");
+        pressure.hidden = !capture.frames.some(f => capture.observations?.[f.frame]?.counters?.pressure_us > 0);
+        pressure.onclick = () => {
+          let max = -1;
+          for (const [index,f] of capture.frames.entries()) {
+            const us = capture.observations?.[f.frame]?.counters?.pressure_us;
+            if (us > max) { max = us; slider.value = index; }
+          }
+          render();
+        };
         operation.replaceChildren(...(capture.timelines || []).map(({click}, index) =>
           new Option("#" + click.action + " · " + [click.component, click.element || click.kind].filter(Boolean).join("."), index)
         ));
-        renderTimeline();
+        chooseAction(capture);
         const legend = phases.filter(([key]) => capture.frames.some(frame => frame[key] > 0));
         root.querySelector("[data-legend]").replaceChildren(...legend.map(([, label, color]) => {
           const entry = document.createElement("span");
@@ -263,7 +361,10 @@
       for (const [index, capture] of captures.entries()) run.add(new Option(capture.name, index));
       run.addEventListener("change", chooseCapture);
       slider.addEventListener("input", render);
-      operation.addEventListener("change", renderTimeline);
+      operation.addEventListener("change", () => {
+        chooseAction(captures[Number(run.value)]);
+        render();
+      });
       root.querySelector("[data-peak]").addEventListener("click", () => {
         slider.value = captures[Number(run.value)].peak;
         render();

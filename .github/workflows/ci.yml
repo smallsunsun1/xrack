@@ -245,6 +245,14 @@ jobs:
             --nocache_test_results --test_env=WGPU_BACKEND=vulkan \
             --test_env=RUST_TEST_THREADS=1 --test_timeout=1200 \
             --test_env=XRACK_PEER_VERIFY_ONLY=1 --local_test_jobs=1 "${suites[@]}"
+      - name: Retain mismatched HUD images
+        if: failure() && steps.pixels.outcome == 'failure'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: frame-comparison-${{ github.run_attempt }}
+          path: bazel-testlogs/tests/frame_golden_test/
+          retention-days: 7
+          if-no-files-found: ignore
       - name: Report oversized GPU failures
         if: failure() && steps.pixels.outcome == 'failure'
         shell: bash
@@ -279,10 +287,24 @@ jobs:
       - name: Test language, runtime and desktop behavior
         run: bazel test --announce_rc --lockfile_mode=update //tests:ci_core //tests:ci_regression
       - name: Test host contracts, game smoke tests and mobile scaffolding
+        id: host_contracts
         if: matrix.os == 'ubuntu-24.04'
         run: >-
           bazel test --lockfile_mode=update --test_output=errors
+          --noruns_per_test_detects_flakes
+          '--runs_per_test=//examples/(game-editor:watchtower_test|emberwatch:playthrough_test)$@2'
+          '--flaky_test_attempts=//examples/(game-editor:watchtower_test|emberwatch:playthrough_test)$@1'
           //tests:ci_hosts //tests:ci_games_smoke //tests:ci_editor
+      - name: Retain game failure logs and rehearsal inputs
+        if: failure() && steps.host_contracts.outcome == 'failure'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: game-reproduction-${{ github.run_attempt }}
+          if-no-files-found: ignore
+          retention-days: 7
+          path: |
+            bazel-testlogs/examples/game-editor/watchtower_test/
+            bazel-testlogs/examples/emberwatch/playthrough_test/
       - name: Run all remaining game groups on main
         if: matrix.os == 'ubuntu-24.04' && github.event_name != 'pull_request'
         run: bazel test --lockfile_mode=update //tests:ci_games
@@ -563,3 +585,16 @@ jobs:
           fi
           bazel test --lockfile_mode=update --jobs=4 --keep_going --test_output=errors \
             --test_env=WGPU_BACKEND "${test_env[@]}" --nocache_test_results --local_test_jobs=1 $SUITES
+      - name: Verify the game tests catch known faults
+        if: matrix.suite == '//tests:ci_examples //tests:ci_playthrough'
+        id: mutation
+        run: python3 -B tools/ci/game_mutations.py
+      - name: Retain mutation results
+        if: always() && steps.mutation.outcome != 'skipped' && matrix.suite == '//tests:ci_examples //tests:ci_playthrough'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: gameplay-mutations-${{ github.run_attempt }}
+          path: .tools/game-mutations/
+          include-hidden-files: true
+          retention-days: 7
+          if-no-files-found: ignore

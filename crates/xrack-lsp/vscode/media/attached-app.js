@@ -249,6 +249,113 @@
     let inputOptions;
     renderInput.addEventListener('change', () => select());
 
+    let pickedFrame;
+    const ms = value => (value / 1000).toFixed(3) + ' ms';
+    function showFrameHistory(rows, generation, node, content) {
+        const history = byId('frame-history');
+        const pinned = pickedFrame?.generation === generation
+            && rows.find(row => row.frame === pickedFrame.frame);
+        if (!pinned) pickedFrame = undefined;
+        const current = pinned || rows.at(-1);
+        if (!current) {
+            history.replaceChildren(element('p', 'Waiting for a submitted frame'));
+            return;
+        }
+        const previous = rows.find(row => row.frame === current.frame - 1);
+        const controls = element('div', undefined, 'history-controls');
+        const follow = element('button', 'Latest');
+        follow.setAttribute('aria-pressed', String(!pinned));
+        follow.onclick = () => { pickedFrame = undefined; select(); };
+        controls.append(follow);
+        const scale = Math.max(1, ...rows.map(r => (r.updateUs ?? 0) + (r.drawUs ?? 0)));
+        for (const row of rows) {
+            const label = '#' + row.frame + (row.click ? ' · ' + row.click : '');
+            const button = element('button', undefined, 'history-frame');
+            button.setAttribute('aria-pressed', String(current === row));
+            button.setAttribute('aria-label', label);
+            const meter = element('progress');
+            meter.max = scale;
+            meter.value = (row.updateUs ?? 0) + (row.drawUs ?? 0);
+            button.title = label + ' · ' + ms(meter.value) + ' captured UI work';
+            button.append(meter, element('small', (row.click ? '● ' : '') + row.frame));
+            button.onclick = () => { pickedFrame = {generation, frame: row.frame}; select(); };
+            controls.append(button);
+        }
+        const heading = element('h3', 'Frame ' + current.frame + (current.click ? ' · ' + current.click : ''));
+        history.replaceChildren(controls, heading);
+        const stages = [['updateUs', 'Update'], ['drawUs', 'Draw'], ['workerUs', 'Worker encode + submit'],
+            ['pressureUs', 'Redraw deferred'], ['inputUs', 'Input to handoff']];
+        const limit = Math.max(1, ...stages.map(([key]) => current[key] ?? 0));
+        const grid = element('div', undefined, 'frame-stages');
+        for (const [key, title] of stages) {
+            if (current[key] == null) continue;
+            const meter = element('progress');
+            meter.setAttribute('aria-label', title);
+            meter.max = limit;
+            meter.value = current[key];
+            const diff = previous?.[key] == null ? null : current[key] - previous[key];
+            grid.append(element('span', title), meter, element('span', ms(current[key])),
+                element('small', diff == null ? '—' : (diff > 0 ? '+' : '') + ms(diff)));
+        }
+        history.append(grid, element('small', 'Last column compares the previous frame. Worker and UI intervals can overlap.'));
+        const render = current.render;
+        if (render?.sceneSync) {
+            const sync = render.sceneSync;
+            history.append(element('p', 'Scene · ' + sync.compared + ' visited · ' + sync.reused +
+                ' unchanged · ' + sync.reconciled + ' keyed reconciliations'));
+            if (render.sceneChanges) history.append(element('small', 'Identities · ' +
+                (sync.compared + sync.reused - render.sceneChanges.inserted) + ' retained · ' +
+                render.sceneChanges.inserted + ' inserted · ' + render.sceneChanges.removed + ' removed'));
+        }
+        if (render?.worker) {
+            const worker = render.worker;
+            history.append(element('p', 'Worker · queued ' + ms(worker.queueUs) + ' · overlap ' +
+                ms(worker.overlapUs) + ' · ' + worker.deferredRedraws + ' deferred redraws'));
+        }
+        if (render) history.append(element('p', current.bytes + ' B image / geometry / batch uploads · ' +
+            (render.geometryReuses ?? 0) + ' geometry reuses'));
+        const sum = key => current.changes.reduce((n, s) => n + (s[key] ?? 0), 0);
+        if (current.changes.length) {
+            content.append(element('p', sum('propertyEvaluations') + ' property evaluations · ' +
+                sum('propertyCacheHits') + ' cache hits · ' + sum('layoutRuns') + ' layouts · ' +
+                sum('layoutReuses') + ' reuses · ' + sum('layoutReprojections') + ' reprojections · ' +
+                sum('materializedRows') + ' rows materialized'));
+            const reasons = current.changes.flatMap(s => s.layoutReasons ?? []);
+            if (reasons.length) content.append(element('p', 'Layout decisions · ' +
+                reasons.map(r => r.reason + ' × ' + r.count).join(', ')));
+            const views = current.changes.flatMap(s => s.viewRows ?? []).filter(r => r.id === node?.name);
+            if (views.length) content.append(element('p', node.name + ' · ' +
+                views.reduce((n, r) => n + r.rows, 0) + ' rows materialized'));
+            const reads = current.changes.flatMap(s => s.visualBindingReads ?? []).filter(r => r.id === node?.name);
+            if (reads.length) content.append(element('p', 'Visual binding reads · ' +
+                reads.map(r => r.property + ' × ' + r.reads).join(', ')));
+        }
+        const linked = xrackFrames.links(current.events);
+        if (linked.length) content.append(element('h4', 'Reads after writes'));
+        for (const {write, binding} of linked) {
+            const line = element('p', write.target + ' ' + (write.before ?? '?') + ' → ' + (write.after ?? '?') + '  ›  ');
+            const candidates = snapshot.updatePlan.entries.map((e, index) => ({e,index}))
+                .filter(({e}) => e.source && e.element + '.' + e.property === binding);
+            if (candidates.length === 1) line.append(openButton(binding, {planIndex:candidates[0].index, generation}));
+            else line.append(element('span', binding));
+            content.append(line);
+        }
+        const details = element('details');
+        details.append(element('summary', 'Observed events · ' + current.events.length + (current.truncated ? ' (truncated)' : '')));
+        const list = element('ol', undefined, 'cause-events');
+        for (const e of current.events) {
+            let label = e.kind + ' ' + e.target;
+            if (e.kind === 'write') label += ' ' + (e.before ?? '?') + ' → ' + (e.after ?? '?');
+            if (e.source) label += (e.kind === 'dirty' ? ' · ' : e.kind === 'invalidate' ? ' from ' : ' during ') + e.source;
+            if (e.nanos != null) label += ' · ' + (e.nanos / 1e6).toFixed(4) + ' ms';
+            if (e.bytes != null) label += ' · ' + e.bytes + ' B';
+            const relevant = node?.name && (e.target === node.name || e.target.startsWith(node.name + '.'));
+            list.append(element('li', label, relevant ? 'selected-cause' : ''));
+        }
+        details.append(list);
+        content.append(details);
+    }
+
     function showUpdates(node) {
         const plan = snapshot.updatePlan;
         byId('update-section').hidden = !plan;
@@ -271,62 +378,15 @@
         }
         const filter = renderInput.value;
         const entries = filter ? all.filter(e => e.decisions.renderInputs?.includes(filter)) : all;
-        const generation = snapshot.trace?.generation;
-        const sample = snapshot.updates?.findLast(sample => sample.generation === generation);
-        const frame = snapshot.updates?.findLast(s => s.generation === generation && s.frame != null && s.causes?.length)?.frame;
-        const changes = snapshot.updates?.filter(s => frame != null && s.generation === generation && s.frame === frame) ?? [];
-        const render = snapshot.renderSamples?.find(s => frame != null && s.generation === generation && s.frame === frame);
-        const signature = JSON.stringify([node?.name, entries, sample, changes, render, generation, filter, plan.truncated]);
+        const generation = snapshot.trace?.generation ?? snapshot.renderSamples?.at(-1)?.generation
+            ?? snapshot.updates?.at(-1)?.generation;
+        const rows = xrackFrames.summarize(snapshot, generation);
+        const signature = JSON.stringify([node?.key, entries, snapshot.updates, snapshot.renderSamples,
+            generation, filter, plan.truncated, pickedFrame]);
         if (signature === updateState) return;
         updateState = signature;
-
         const content = document.createDocumentFragment();
-        if (changes.length) {
-            content.append(element('h4', 'Observed work · frame ' + frame));
-            const steps = [...changes, ...(render ? [render] : [])];
-            const list = element('ol', '');
-            for (const event of steps.flatMap(s => s.causes ?? [])) {
-                const value = event.kind === 'write' ? ' ' + (event.before ?? '?') + ' → ' + (event.after ?? '?') : '';
-                const from = event.source ? (event.kind === 'invalidate' ? ' from ' : ' during ') + event.source : '';
-                const time = event.nanos == null ? '' : ' · ' + (event.nanos / 1e6).toFixed(3) + ' ms';
-                const bytes = event.bytes == null ? '' : ' · ' + event.bytes + ' B';
-                const item = element('li', event.kind + ' ' + event.target + value + from + time + bytes);
-                if (node?.name && (event.target === node.name || event.target.startsWith(node.name + '.'))) item.style.fontWeight = 'bold';
-                list.append(item);
-            }
-            content.append(list);
-            if (steps.some(s => s.causesTruncated)) content.append(element('p', 'Event limit reached'));
-            if (render) content.append(element('p', 'Frame totals · ' +
-                (render.imageUploadBytes + render.geometryUploadBytes + render.batchedVertexBytes) +
-                ' B image / geometry / batch uploads · ' + render.geometryReuses + ' geometry reuses'));
-        }
-        if (sample) {
-            const summary = [
-                sample.propertyEvaluations + ' property evaluations',
-                sample.propertyCacheHits + ' property cache hits',
-                sample.layoutRuns + ' layouts',
-                ...(sample.layoutDirectReuses == null
-                    ? [sample.layoutReuses + ' layout reuses']
-                    : [
-                        sample.layoutDirectReuses + ' direct layout reuses',
-                        sample.layoutReprojections + ' layout reprojections',
-                    ]),
-                sample.materializedRows + ' rows materialized',
-                (sample.cpuMicros / 1000).toFixed(2) + ' ms CPU',
-            ];
-            content.append(element('p', 'Latest window update #' + sample.id));
-            content.append(element('p', summary.join(' · ')));
-            if (sample.layoutReasons?.length) {
-                const reasons = sample.layoutReasons.map(({ reason, count }) =>
-                    reason.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase() + ' × ' + count);
-                content.append(element('p', 'Layout decisions · ' + reasons.join(', ')));
-            }
-            const view = sample.viewRows?.find(view => view.id === node?.name);
-            if (view) content.append(element('p', node.name + ' · ' + view.rows + ' rows materialized'));
-            const reads = sample.visualBindingReads?.filter(read => read.id === node?.name) ?? [];
-            if (reads.length) content.append(element('p', 'Visual binding reads · ' + reads
-                .map(read => read.property + ' × ' + read.reads).join(', ')));
-        }
+        showFrameHistory(rows, generation, node, content);
         content.append(element('h3', filter ? 'Branches reading ' + filter : 'Compiler plan'));
         for (const entry of entries.slice(0, 20)) {
             const item = element('p', undefined, 'frame-location');

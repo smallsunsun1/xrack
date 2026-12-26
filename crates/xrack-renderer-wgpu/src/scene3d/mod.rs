@@ -82,6 +82,7 @@ mod fog;
 mod grid;
 mod instance_compact;
 mod instances;
+pub use instances::pick::InstancePick;
 pub(crate) mod item_textures;
 mod lens_flare;
 mod lighting;
@@ -456,6 +457,12 @@ pub struct SceneDrawStats {
     pub gpu_compaction_mask_bytes: u64,
     /// Host bytes sent to direct or compacted vertex instance buffers.
     pub instance_upload_bytes: u64,
+    /// Compute submissions that reapplied parent matrices to resident local poses.
+    pub gpu_parent_dispatches: u64,
+    pub gpu_parent_instances: u64,
+    /// Dynamic group descriptors and immutable local matrices, respectively.
+    pub gpu_parent_bytes: u64,
+    pub gpu_local_transform_bytes: u64,
     /// Existing instance buffers updated with a bounded subset of rows.
     pub partial_instance_uploads: u64,
     /// New vertex instance buffers initialized with all their rows.

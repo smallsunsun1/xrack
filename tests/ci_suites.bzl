@@ -208,6 +208,7 @@ def xrack_test_suites():
             "//crates/xrack-lsp/vscode:clip_editor_test",
             "//crates/xrack-lsp/vscode:curve_editor_test",
             "//crates/xrack-lsp/vscode:debugger_test",
+            "//crates/xrack-lsp/vscode:frame_history_test",
             "//crates/xrack-lsp/vscode:game_project_test",
             "//crates/xrack-lsp/vscode:ik_timeline_test",
             "//crates/xrack-lsp/vscode:joint_map_test",
@@ -217,6 +218,7 @@ def xrack_test_suites():
             "//crates/xrack-lsp/vscode:scene_translation_test",
             "//crates/xrack-lsp/vscode:stage_grid_test",
             "//crates/xrack-lsp/vscode:tiled_stage_import_test",
+            "//crates/xrack-lsp/vscode:ui_replay_test",
             "//crates/xrack-lsp/vscode:world_test",
         ],
     )
@@ -495,6 +497,7 @@ def xrack_test_suites():
             "//tools:mobile_starter_test",
             "//tools:new_mobile_app_test",
             "//tools:order_profile_test",
+            "//tools:ui_frame_report_test",
             "//tools:profile_flow_test",
             "//tools:profile_template_test",
         ],
@@ -533,6 +536,7 @@ def xrack_test_suites():
         tags = ["manual"],
         tests = [
             "//tests:canvas_clear_test",
+            "//tests:frame_golden_test",
             "//benchmarks:transcript_layout_benchmark",
         ],
     )
@@ -581,6 +585,7 @@ def xrack_test_suites():
             "//tests:declarative_timeline_aot_test",
             "//tests:dynamic_children_test",
             "//tests:enum_payload_test",
+            "//tests:frame_consistency_test",
             "//tests:loader_test",
             "//tests:property_ownership_test",
             "//tests:spatial_repeat_test",

@@ -35,9 +35,49 @@ pub struct InstanceOrder {
 }
 
 impl SceneObject {
+    pub(in crate::scene3d) fn relocate(&mut self, rows: u32, scopes: u16) {
+        if let Some(row) = self.source_row {
+            self.source_row = std::num::NonZeroU32::new(row.get() + rows);
+        }
+        if let Some(order) = &mut self.instance_order {
+            order.group[0] += rows;
+        }
+        if self.lighting_index != 0 {
+            self.lighting_index += scopes;
+        }
+    }
     #[doc(hidden)]
     pub fn instance_lods(&self) -> &[(f64, super::Mesh3D)] {
         self.instance_lods.as_deref().unwrap_or_default()
+    }
+
+    #[doc(hidden)]
+    pub fn table_parent(&self) -> Option<(u64, u32, [[f32; 4]; 3])> {
+        let parent = self.surface_instances.as_ref()?.parent.as_ref()?;
+        Some((
+            parent.table.resource_id(),
+            self.instance_order?.ordinal,
+            parent.world.rows(),
+        ))
+    }
+
+    #[doc(hidden)]
+    pub fn shares_table_parent(&self, other: &Self) -> bool {
+        self.surface_instances
+            .as_ref()
+            .zip(other.surface_instances.as_ref())
+            .is_some_and(|(a, b)| Arc::ptr_eq(a, b))
+    }
+
+    #[doc(hidden)]
+    pub fn local_instance_rows(&self) -> Option<[[f32; 4]; 3]> {
+        let parent = self.surface_instances.as_ref()?.parent.as_ref()?;
+        Some(
+            parent
+                .table
+                .transform(self.instance_order?.ordinal as usize)?
+                .rows(),
+        )
     }
 
     #[doc(hidden)]
@@ -124,7 +164,7 @@ impl Instance3D {
             object.id.clone(),
             address,
             object.color,
-            object.transform,
+            object.world_transform(),
             object.instance_data(),
         )
     }

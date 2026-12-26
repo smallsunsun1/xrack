@@ -1,7 +1,8 @@
 //! Reuse prepared 3D geometry and spatial queries throughout one program.
 use std::{
     cell::{Cell, OnceCell, RefCell},
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
+    rc::Rc,
     sync::{Arc, Weak},
 };
 
@@ -10,8 +11,8 @@ use crate::{
     scene3d::camera::{CameraMatrixCache, SceneCameraSettings},
     scene3d::hierarchy::{
         FragmentPlacementRow, RepeatProjectionCache, SceneAttachmentCache, SceneModel, SceneNode,
-        SceneNodeDefinition, ScenePreparation, SceneRecordColumns, model_nodes, prepare_model,
-        prepare_record_scene, rest_mesh_objects,
+        SceneNodeDefinition, ScenePreparation, SceneRecordColumns, model_nodes,
+        prepare_cached_model, prepare_record_scene, rest_mesh_objects,
     },
     scene3d::instance_table::{InstanceTable3D, InstanceTableRow},
     scene3d::mesh::animation::{AnimatedMesh, MeshAsset},
@@ -40,6 +41,60 @@ struct MeshPreloadProjection {
     keys: Vec<String>,
     truncated: bool,
     meshes: SceneMeshPreload,
+}
+
+/// Invalidated by stable row key, even for edits through another handle.
+/// Cache the authored node before assigning its current index or resolving
+/// hierarchy edges. Inserts, sorting and removals still rebuild those edges.
+type RowNodes = HashMap<crate::RowKey, Option<Box<SceneNode>>>;
+
+#[derive(Clone)]
+pub(crate) struct ProjectedRows {
+    nodes: Rc<RefCell<RowNodes>>,
+    _observer: Rc<crate::component::model::RowKeyObserver>,
+    pub(super) hierarchy: Rc<RefCell<super::hierarchy::RetainedHierarchy>>,
+}
+
+impl ProjectedRows {
+    fn new<T>(model: &VecModel<T>) -> Self {
+        let nodes = Rc::new(RefCell::new(HashMap::new()));
+        let dirty = nodes.clone();
+        let hierarchy = Rc::new(RefCell::new(super::hierarchy::RetainedHierarchy::default()));
+        let changes = hierarchy.clone();
+        let observer: Rc<crate::component::model::RowKeyObserver> = Rc::new(move |key| {
+            if dirty.borrow_mut().remove(&key).is_some() {
+                changes.borrow_mut().invalidate(key);
+            }
+        });
+        model.observe_row_keys(&observer);
+        Self {
+            nodes,
+            _observer: observer,
+            hierarchy,
+        }
+    }
+
+    pub(super) fn remember(&self, scene: &Arc<SceneModel>) {
+        let nodes = self.nodes.borrow();
+        self.hierarchy
+            .borrow_mut()
+            .remember(scene, |key| nodes.get(&key)?.as_deref());
+    }
+
+    pub(super) fn project(
+        &self,
+        key: crate::RowKey,
+        build: impl FnOnce() -> Option<SceneNode>,
+    ) -> Option<SceneNode> {
+        if let Some(node) = self.nodes.borrow().get(&key) {
+            return node.as_deref().cloned();
+        }
+        let node = build();
+        self.nodes
+            .borrow_mut()
+            .insert(key, node.clone().map(Box::new));
+        node
+    }
 }
 
 struct Projection {
@@ -579,7 +634,8 @@ impl SceneProjectionCache {
             schema,
             (true, preparation),
             |inputs, observe_rows| {
-                prepare_model(
+                prepare_cached_model(
+                    inputs.rows.as_ref(),
                     &model,
                     |row| project(row, inputs),
                     true,
@@ -600,7 +656,8 @@ impl SceneProjectionCache {
             schema,
             (false, ScenePreparation::Geometry),
             |inputs, observe_rows| {
-                prepare_model(
+                prepare_cached_model(
+                    inputs.rows.as_ref(),
                     &model,
                     |row| project(row, inputs),
                     false,
@@ -726,8 +783,26 @@ impl SceneProjectionCache {
             }
         }
         crate::update_profile::scene_projection(false);
-        let mesh_inputs = SceneMeshInputs::default();
+        let mut mesh_inputs = SceneMeshInputs::default();
+        // SceneNode owns substantial authoring state. Bound the second copy
+        // across the six cached projections, even for very large models.
+        if source.1.is_none() && model.len() <= 16_384 {
+            // Release the cache's reference before looking for an exclusive
+            // snapshot. Live views and outstanding queries keep their own Arc.
+            let mut projections = self.projections.borrow_mut();
+            let rows = projections
+                .iter()
+                .position(|old| {
+                    old.source == source
+                        && old.schema.as_ref() == schema
+                        && old.renderables == renderables
+                        && old.preparation == preparation
+                })
+                .and_then(|index| projections.remove(index)?.mesh_inputs.rows);
+            mesh_inputs.rows = Some(rows.unwrap_or_else(|| ProjectedRows::new(model)));
+        }
         let scene = build(&mesh_inputs, true);
+        mesh_inputs.finish_rows();
         if renderables {
             self.share_particle_surface_tables(&scene);
         }
@@ -781,6 +856,40 @@ fn bake_particle_meshes(
 mod temporary_inputs {
     use super::*;
     use crate::Property;
+
+    #[test]
+    fn shared_scene_only_projects_changed_keys_and_rechecks_nested_models() {
+        let cache = SceneProjectionCache::default();
+        let model = VecModel::from(vec![1_i64, 2, 3]);
+        let calls = RefCell::new(Vec::new());
+        let evaluate = || {
+            cache.model_nodes(model.clone(), "Rows", |row, _| {
+                calls.borrow_mut().push(row);
+                None
+            });
+            calls.take()
+        };
+        assert_eq!(evaluate(), [1, 2, 3]);
+        assert!(evaluate().is_empty());
+        assert!(model.set_row(1, 20));
+        assert_eq!(evaluate(), [20]);
+        assert!(model.insert(1, 10));
+        assert_eq!(evaluate(), [10]);
+        assert_eq!(model.remove(0), Some(1));
+        assert!(evaluate().is_empty());
+        let nested = VecModel::from(vec![1_i64]);
+        let read_nested = || {
+            cache.model_nodes(model.clone(), "Nested", |row, inputs| {
+                inputs.remember(&nested);
+                calls.borrow_mut().push(row);
+                None
+            });
+            calls.take()
+        };
+        assert_eq!(read_nested(), [10, 20, 3]);
+        nested.push(2);
+        assert_eq!(read_nested(), [10, 20, 3]);
+    }
 
     #[test]
     fn inline_scene_observes_nested_edits_but_not_temporary_list_destruction() {

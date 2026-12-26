@@ -23,6 +23,63 @@ recorded during synchronization. Their command encoder travels with the
 batch. Producer flushes required before a readback remain ordering barriers.
 The window owns at most one in-flight CPU handoff and drains it before
 acquiring another drawable, reconfiguring the surface or closing.
+The scene index keeps node identities and logical paths across frames. Shared
+branches skip comparison. A change in child order, a viewport row change or
+a different mount triggers a keyed reconciliation. It updates retained entries
+in place, pools rows still in the model and retires missing keys. A new source
+generation discards the old identities. Coalescing GPU upload ranges does not
+invalidate unaffected paint slots between sparse edits.
+
+### Property-driven render ranges
+
+For a fixed declaration tree, the compiler's `xr.render_plan` provides the
+slot numbers and local effects. Both Rust AOT and the interpreter capture the
+direct properties read while evaluating each dynamic element. Existing
+property links propagate changes through computed values. Changing a
+conditional binding replaces its previous read set at the next sync.
+
+The compiler can assign `xr.render_slot` to a pure leaf with independent
+root inputs as well as to a subtree. On a hit, the generated code and
+interpreter return the shared node without evaluating its bindings. A leaf
+inside an already cached branch gets no extra slot. Dynamic templates,
+opaque calls and untracked owners keep the ordinary evaluation path. The
+budget is 256 slots per component and 16 distinct tracked names per branch.
+Inspect `xr.render_inputs` for possible dependencies and compare node storage
+or binding reads to verify reuse. Dirty ranges alone cannot establish that
+evaluation was skipped.
+
+After drawing the first frame, `Renderer::pending_render_ranges()` returns
+candidate half-open ranges before the next render. For example, two adjacent
+elements at slots 1 and 2 produce `1..3`. Repeated writes are coalesced.
+`Renderer::render_dirty_ranges()` describes the most recently synchronized
+frame, including structural and externally supplied changes. These are
+declaration IDs relative to the root, not pixel rectangles or a guarantee
+that an entire frame can be skipped. Read `dependency_invalidations` on
+`render_graph_stats()` for the number of signalled slots.
+
+Each renderer owns its subscriptions. Replacing the scene generation or
+disabling subtree geometry releases them. Repeated rows, loaders and other
+dynamic mounts still use their runtime identities. A missing or incompatible
+plan falls back to scene comparison. The renderer checks actual reads, so
+an unused arm of a conditional does not subscribe the element to that input.
+
+### Desktop scheduling
+
+A busy desktop window defers redraw requests before ticking animations or
+touching renderer resources. The worker wakes that window once when it has
+released the handoff. Requests during that interval share one wake. A late
+notification cannot release another frame. Resize, suspend and teardown
+keep the resource fence. Game pacing and mobile display links retain their
+own scheduling policies.
+
+Ordinary macOS Metal windows request one frame of latency (two drawables).
+Game windows keep their own frame budget. Set `XRACK_METAL_FRAME_LATENCY=2`
+to compare triple buffering. Dedicated presentation and drawable workers
+request interactive scheduling on macOS. This does not change the priority
+of user tasks. Compare the presentation timestamps in `.timeline.csv` with
+`at_us` for the same frame. A shorter queue can reduce presentation lag while
+increasing the wait for an available drawable. Check the interval between
+presentations as well as UI and worker P95.
 
 With `XRACK_FRAME_PROFILE_DIR`, inspect `.pipeline.csv` for completed handoffs.
 `overlap_us` intersects the worker's encode-to-submit interval with the next
@@ -33,6 +90,23 @@ composition and custom passes have their own GPU intervals. `present_submit_us`
 marks scheduling. Use `.timeline.csv` for Metal display feedback. The
 [native probe](../../benchmarks/paint_nodes/README.md) also exercises resizing and the
 standard wgpu surface.
+
+The **Frame comparison** section of the HTML report joins the companion
+files by frame number. The final column compares the selected frame with
+its immediate predecessor. Missing stages and gaps stay unmeasured. UI
+preparation, worker encoding and backpressure can overlap.
+
+* `deferred_redraws` counts redraw requests that arrived while the worker
+  still owned a handoff. `pressure_us` is the interval from the first such
+  request until the worker completed the present call. This is time the UI
+  could spend servicing events, not a measurement of CPU time saved.
+* `.causes.csv` records observed input, update and renderer work. Each phase
+  retains up to 96 events for each of the most recent 240 frames. The
+  summary marks truncation. Node counts refer to the scene index. A shared
+  subtree can skip thousands of entries without an equal reduction in draw calls.
+* Perfetto receives worker queue, encode and present intervals. Binding
+  measurements have durations but no independent clock origin. Inspect them
+  on the submitted frame marker. Use presentation feedback to measure display.
 
 For sampled UI frames, `.ui-gpu.csv` contains the application frame ID,
 renderer frame ID, measured pass count, `ui_busy_ns` and `ui_span_ns`.

@@ -48,8 +48,8 @@ impl SceneObject {
                 })
         };
         let local = interpolate(|vertex| vertex.position);
-        let position = self.transform.linear * local + self.transform.origin;
-        let normal = (self.transform.inverse.transpose() * interpolate(|vertex| vertex.normal))
+        let position = self.world_linear() * local + self.transform.origin;
+        let normal = (self.world_inverse().transpose() * interpolate(|vertex| vertex.normal))
             .try_normalize(1e-12)?
             * if back_face { -1.0 } else { 1.0 };
         let interpolate_uv = |slot| {

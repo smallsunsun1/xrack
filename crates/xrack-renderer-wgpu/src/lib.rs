@@ -53,7 +53,6 @@ mod scene3d;
 #[cfg(not(target_family = "wasm"))]
 pub use frame::offscreen::{OffscreenPacer, OffscreenQueue, SnapshotQueue};
 pub use frame::transient_textures::TransientUsage;
-pub use scene3d::SceneDrawStats;
 pub use scene3d::extensions::{
     SceneExtensionAttachment, SceneExtensionCapture, SceneExtensionCaptureInput,
     SceneExtensionDepth, SceneExtensionFrame, SceneExtensionMaterial, SceneExtensionPreColor,
@@ -66,6 +65,7 @@ pub use scene3d::item_textures::{
 };
 pub use scene3d::ray::configure_ray_tracing;
 pub use scene3d::world as gpu_world;
+pub use scene3d::{InstancePick, SceneDrawStats};
 use xrack_runtime::scene3d::ENABLED as SCENE_3D_ENABLED;
 mod theme;
 #[cfg(target_os = "android")]
@@ -1302,6 +1302,12 @@ impl Renderer {
     /// the mounted root, independent of the module's declaration offset.
     pub fn render_dirty_ranges(&self) -> &[std::ops::Range<usize>] {
         self.render_graph.dirty()
+    }
+
+    /// Conservative declaration ranges signalled by the previous snapshot's
+    /// live inputs. Offsets are relative to the root, just like render_dirty_ranges.
+    pub fn pending_render_ranges(&self) -> Vec<std::ops::Range<usize>> {
+        self.render_graph.pending_ranges()
     }
 
     pub fn render_graph_stats(&self) -> RenderGraphStats {

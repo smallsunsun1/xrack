@@ -9,7 +9,7 @@ use std::{
 thread_local! {
     static INPUT_PATHS: RefCell<Vec<InputPath>> = const { RefCell::new(Vec::new()) };
     static EVALUATING: RefCell<EvaluationContext> = const {
-        RefCell::new(EvaluationContext { binding: None, watches: Vec::new(), projections: Vec::new() })
+        RefCell::new(EvaluationContext { binding: None, paint: None, watches: Vec::new(), projections: Vec::new() })
     };
 }
 
@@ -27,9 +27,86 @@ struct InputState {
 }
 
 struct EvaluationContext {
+    paint: Option<PaintReads>,
     binding: Option<Rc<DependencyNode>>,
     watches: Vec<Rc<ReadWatch>>,
     projections: Vec<HashMap<*const DependencyNode, Weak<DependencyNode>>>,
+}
+
+// Read only the direct inputs of a visual expression. The normal property
+// graph propagates invalidation through computed values, including cache hits.
+struct PaintReads {
+    owner: *const DependencyNode,
+    sources: RefCell<Vec<Weak<DependencyNode>>>,
+}
+
+/// UI-thread scope used by both generated and interpreted fixed declarations.
+#[doc(hidden)]
+pub struct RenderReadScope {
+    previous: Option<PaintReads>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct RenderInputs(Rc<[Weak<DependencyNode>]>);
+
+impl RenderReadScope {
+    pub fn begin() -> Self {
+        EVALUATING.with(|current| {
+            let mut current = current.borrow_mut();
+            let owner = current
+                .binding
+                .as_ref()
+                .map_or(std::ptr::null(), Rc::as_ptr);
+            Self {
+                previous: current.paint.replace(PaintReads {
+                    owner,
+                    sources: RefCell::default(),
+                }),
+            }
+        })
+    }
+    pub fn finish(self, node: &mut crate::Node) {
+        let sources = EVALUATING.with(|c| c.borrow_mut().paint.take());
+        if let Some(reads) = sources {
+            let sources = reads.sources.into_inner();
+            if !sources.is_empty() || node.0.render_inputs.is_some() {
+                Rc::make_mut(&mut node.0).render_inputs =
+                    (!sources.is_empty()).then(|| RenderInputs(sources.into()));
+            }
+        }
+    }
+}
+impl Drop for RenderReadScope {
+    fn drop(&mut self) {
+        EVALUATING.with(|c| c.borrow_mut().paint = self.previous.take());
+    }
+}
+
+impl crate::Node {
+    #[doc(hidden)]
+    pub fn same_render_inputs(&self, other: &Self) -> bool {
+        match (&self.0.render_inputs, &other.0.render_inputs) {
+            (None, None) => true,
+            (Some(a), Some(b)) => {
+                Rc::ptr_eq(&a.0, &b.0)
+                    || (a.0.len() == b.0.len()
+                        && a.0.iter().zip(b.0.iter()).all(|(a, b)| Weak::ptr_eq(a, b)))
+            }
+            _ => false,
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn watch_render_inputs(&self, wake: impl Fn() + 'static) -> Option<PropertyTracker> {
+        let inputs = self.0.render_inputs.as_ref()?;
+        let tracker = PropertyTracker::new(wake);
+        tracker.evaluate(|| {
+            for dep in inputs.0.iter().filter_map(Weak::upgrade) {
+                dep.track();
+            }
+        });
+        Some(tracker)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -354,6 +431,23 @@ impl DependencyNode {
             } else {
                 ReadMode::ReuseOnly
             };
+            if let Some(reads) = &current.paint
+                && mode == ReadMode::Normal
+                && current
+                    .binding
+                    .as_ref()
+                    .map_or(std::ptr::null(), Rc::as_ptr)
+                    == reads.owner
+                && Rc::as_ptr(self) != reads.owner
+            {
+                let mut sources = reads.sources.borrow_mut();
+                if !sources
+                    .last()
+                    .is_some_and(|w| w.as_ptr() == Rc::as_ptr(self))
+                {
+                    sources.push(Rc::downgrade(self));
+                }
+            }
             for watch in &current.watches {
                 watch.observe(self);
             }

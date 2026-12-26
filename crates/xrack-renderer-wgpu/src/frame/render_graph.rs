@@ -1,6 +1,6 @@
 //! UI-thread render graph. One flat arena per fixed declaration tree. Dynamic
 //! mounts keep their own path/row based caches; a declaration isn't a RowKey.
-use std::ops::Range;
+use std::{cell::RefCell, collections::BTreeSet, ops::Range, rc::Rc};
 use xrack_layout::item::{ItemPaint, ItemPaintSlot, paint};
 use xrack_painter::renderer::DirtyRanges;
 use xrack_runtime::{Node, RenderPlan};
@@ -11,7 +11,10 @@ const MAX_SLOTS: usize = 4096;
 pub struct RenderGraphStats {
     pub slots: usize,
     pub compared: usize,
+    /// Mounted declarations invalidated by a live property since the last sync.
+    pub dependency_invalidations: usize,
     pub skipped: usize,
+    /// Dirty declarations before merging gaps in the bounded upload ranges.
     pub dirty: usize,
     pub ranges: usize,
     pub planned_roots: usize,
@@ -24,17 +27,47 @@ pub(crate) struct RenderGraph {
     first: u32,
     slots: Vec<Option<Slot>>,
     dirty: DirtyRanges,
+    pending: Rc<RefCell<BTreeSet<usize>>>,
+    // Preorder produces sorted, nested or disjoint spans. Keep the exact
+    // runs separately so merging small gaps for transport cannot evict
+    // clean item paint caches. Bounded by MAX_SLOTS, reused each sync.
+    invalid: Vec<Range<usize>>,
     stats: RenderGraphStats,
 }
 
 struct Slot {
+    inputs: Option<xrack_runtime::PropertyTracker>,
     source: Node,
     visual: ItemPaintSlot,
     boundary: bool,
     scoped: bool,
 }
 
+fn watch(
+    node: &Node,
+    index: usize,
+    marks: &Rc<RefCell<BTreeSet<usize>>>,
+) -> Option<xrack_runtime::PropertyTracker> {
+    let weak = Rc::downgrade(marks);
+    node.watch_render_inputs(move || {
+        if let Some(dirty) = weak.upgrade() {
+            dirty.borrow_mut().insert(index);
+        }
+    })
+}
+
 impl RenderGraph {
+    pub fn pending_ranges(&self) -> Vec<Range<usize>> {
+        let mut ranges = DirtyRanges::default();
+        for &index in self.pending.borrow().iter() {
+            ranges.mark(index..index + 1);
+        }
+        ranges.intervals().to_vec()
+    }
+    fn reset(&mut self) {
+        self.slots.clear();
+        self.pending.borrow_mut().clear();
+    }
     pub fn stats(&self) -> RenderGraphStats {
         self.stats
     }
@@ -45,32 +78,34 @@ impl RenderGraph {
 
     pub fn synchronize(&mut self, root: &Node) {
         self.dirty.clear();
+        self.invalid.clear();
         self.stats = RenderGraphStats::default();
         let Some(plan) = root.render_plan() else {
-            self.slots.clear();
+            self.reset();
             return;
         };
         let span = plan.declarations();
         if span.len() > MAX_SLOTS || plan.local() & RenderPlan::STRUCTURE != 0 {
-            self.slots.clear();
+            self.reset();
             return;
         }
         if span.start != self.first || span.len() != self.slots.len() {
             self.first = span.start;
-            self.slots.clear();
+            self.reset();
             self.slots.resize_with(span.len(), Default::default);
         }
+        self.stats.dependency_invalidations = self.pending.borrow().len();
         // Static sharing, delegates and hand-modified trees can invalidate
         // declaration order. Never address an unrelated slot in that case.
         if self.visit(root, 0) != Some(span.len()) {
-            self.slots.clear();
+            self.reset();
             self.dirty.clear();
             self.stats = RenderGraphStats::default();
             return;
         }
         self.stats.slots = self.slots.len();
-        self.stats.ranges = self.dirty.intervals().len();
-        for range in self.dirty.intervals() {
+        for range in &self.invalid {
+            self.dirty.mark(range.clone());
             self.stats.dirty += range.len();
             for slot in self.slots[range.clone()].iter_mut().flatten() {
                 // Recompute only the affected draw scopes. Layout, input,
@@ -79,6 +114,7 @@ impl RenderGraph {
                 slot.boundary = planned_root(&slot.source);
             }
         }
+        self.stats.ranges = self.dirty.intervals().len();
     }
 
     fn visit(&mut self, node: &Node, index: usize) -> Option<usize> {
@@ -91,12 +127,26 @@ impl RenderGraph {
         if end > self.slots.len() {
             return None;
         }
+        let mut changed_end = index;
         if let Some(slot) = self.slots.get_mut(index)?.as_mut() {
             if slot.source.shares_storage_with(node) {
                 self.stats.skipped += span.len();
                 return Some(end);
             }
             self.stats.compared += 1;
+            let pending = self.pending.borrow_mut().remove(&index);
+            // A property can select a different source at runtime. Replace
+            // reverse links only for invalidated or rebound expressions.
+            if pending || !slot.source.same_render_inputs(node) {
+                slot.inputs = watch(node, index, &self.pending);
+            }
+            if pending {
+                xrack_runtime::update_profile::record(
+                    "render-input",
+                    node.element_id().unwrap_or("<unnamed>"),
+                    None,
+                );
+            }
             if slot.source.render_plan() != Some(plan)
                 || slot.source.kind != node.kind
                 || slot.source.element_id() != node.element_id()
@@ -104,19 +154,35 @@ impl RenderGraph {
                 || slot.source.dynamic_mount_key() != node.dynamic_mount_key()
             {
                 slot.visual = ItemPaintSlot::default();
-                self.dirty.mark(index..end);
-            } else if !slot.source.same_own_paint_inputs(node) {
-                self.dirty.mark(index..index + 1);
+                changed_end = end;
+            } else if (pending
+                && plan.local() & (RenderPlan::TEXT | RenderPlan::PAINT | RenderPlan::CLIP) != 0)
+                || !slot.source.same_own_paint_inputs(node)
+            {
+                // A table/model may keep the same handle across a mutation.
+                // A direct paint dependency therefore invalidates its own slot
+                // even when comparing the two handles would report equality.
+                changed_end = index + 1;
             }
             slot.source = node.clone();
         } else {
             self.slots[index] = Some(Slot {
+                inputs: watch(node, index, &self.pending),
                 source: node.clone(),
                 visual: ItemPaintSlot::default(),
                 boundary: false,
                 scoped: false,
             });
-            self.dirty.mark(index..end);
+            changed_end = end;
+        }
+        if changed_end > index {
+            if let Some(last) = self.invalid.last_mut()
+                && index <= last.end
+            {
+                last.end = last.end.max(changed_end);
+            } else {
+                self.invalid.push(index..changed_end);
+            }
         }
         // Descendants of a Loader, conditional or repeat have live identity.
         // They continue through the keyed path. Fixed siblings remain indexed.
@@ -126,6 +192,11 @@ impl RenderGraph {
         if node.list.is_some() || plan.local() & RenderPlan::STRUCTURE != 0 {
             self.slots[index].as_mut()?.scoped = node.list.is_some();
             self.slots[index + 1..end].fill_with(Default::default);
+            if end > index + 1 {
+                self.pending
+                    .borrow_mut()
+                    .retain(|&i| i <= index || i >= end);
+            }
             return Some(end);
         }
         // The display list accepts a fixed set of leaf roles and passive
@@ -209,6 +280,89 @@ mod tests {
         for i in (10..210).step_by(2) {
             assert!(dirty.intervals().iter().any(|span| span.contains(&i)));
         }
+    }
+
+    #[test]
+    fn observed_properties_schedule_only_the_active_branches() {
+        use xrack_runtime::{Property, RenderReadScope};
+        let a = Property::<i64>::default();
+        let b = Property::<i64>::default();
+        let choose = Property::<bool>::default();
+        let doubled = Property::<i64>::default();
+        let render = || {
+            let mut root = Node::new("Window", None);
+            root.set_render_plan(RenderPlan::new(11, 14, 0, RenderPlan::TEXT));
+            for i in 0..2 {
+                let mut label = Node::new("Text", None);
+                label.set_render_plan(RenderPlan::new(
+                    12 + i,
+                    13 + i,
+                    RenderPlan::TEXT,
+                    RenderPlan::TEXT,
+                ));
+                let reads = RenderReadScope::begin();
+                let value = if i == 0 && choose.get(|| true) {
+                    doubled.get(|| a.get(|| 1) * 2)
+                } else {
+                    b.get(|| 0)
+                };
+                label.properties.insert("text", value.to_string().into());
+                reads.finish(&mut label);
+                root.children.push(label);
+            }
+            root
+        };
+        let mut graph = RenderGraph::default();
+        let old = render();
+        graph.synchronize(&old);
+        a.set_if_changed(2);
+        a.set_if_changed(3);
+        assert_eq!(graph.pending_ranges(), vec![1..2]);
+        // An old snapshot can be submitted before the new scene is evaluated.
+        graph.synchronize(&old);
+        assert_eq!(graph.pending_ranges(), vec![1..2]);
+        graph.synchronize(&render());
+        assert_eq!(graph.dirty(), &[1..2]);
+        assert!(graph.pending_ranges().is_empty());
+        choose.set(false);
+        graph.synchronize(&render());
+        a.set(9);
+        assert!(graph.pending_ranges().is_empty());
+        b.set(11);
+        assert_eq!(graph.pending_ranges(), vec![1..3]);
+        graph.synchronize(&render());
+        assert_eq!(graph.stats().dependency_invalidations, 2);
+        assert_eq!(graph.dirty(), &[1..3]);
+        graph.synchronize(&Node::new("Window", None));
+        b.set(15);
+        assert!(graph.pending_ranges().is_empty());
+    }
+
+    #[test]
+    fn merged_upload_gaps_do_not_invalidate_clean_visuals() {
+        let mut root = Node::new("Window", None);
+        root.set_render_plan(RenderPlan::new(0, 129, 0, 0));
+        for i in 1..129 {
+            let mut child = Node::new("Rectangle", None);
+            child.set_render_plan(RenderPlan::new(i, i + 1, 0, 0));
+            root.children.push(child);
+        }
+        let mut graph = RenderGraph::default();
+        graph.synchronize(&root);
+        assert_eq!(graph.stats().dirty, 129);
+        for child in root.children.iter_mut().step_by(2) {
+            child
+                .properties
+                .insert("background", xrack_runtime::Color(0xdeadbeff).into());
+        }
+        graph.synchronize(&root);
+        assert_eq!(graph.stats().dirty, 64);
+        assert_eq!(graph.invalid.len(), 64);
+        assert!(graph.dirty().len() <= 32);
+        assert!(graph.dirty().iter().map(|span| span.len()).sum::<usize>() > 64);
+        graph.synchronize(&root);
+        assert_eq!(graph.stats().dirty, 0);
+        assert_eq!(graph.stats().skipped, 129);
     }
 
     #[test]

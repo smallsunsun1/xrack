@@ -1,9 +1,84 @@
 """Rendering targets in the //tests package."""
 
-load("@rules_rust//rust:defs.bzl", "rust_test")
+load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
 load("//bazel:xrack.bzl", "xr_ui_library")
 
 def rendering_targets():
+    xr_ui_library(
+        name = "oracle_ui",
+        src = "rendering/oracle/hud.xr",
+    )
+
+    rust_library(
+        name = "frame_cases",
+        testonly = True,
+        srcs = ["rendering/oracle/frames.rs"],
+        crate_root = "rendering/oracle/frames.rs",
+        compile_data = ["rendering/oracle/hud.xr"],
+        edition = "2024",
+        deps = [
+            ":oracle_ui",
+            "//crates/xrack-compiler:xrack_compiler",
+            "//crates/xrack-interpreter:xrack_interpreter",
+            "//crates/xrack-layout:xrack_layout",
+            "//crates/xrack-runtime:xrack_runtime",
+            "//crates/xrack-testing:xrack_testing",
+        ],
+    )
+
+    rust_test(
+        name = "frame_consistency_test",
+        srcs = ["rendering/oracle/frame_consistency_test.rs"],
+        edition = "2024",
+        deps = [
+            ":frame_cases",
+            "//crates/xrack-layout:xrack_layout",
+            "//crates/xrack-runtime:xrack_runtime",
+        ],
+    )
+
+    oracle_fonts = [
+        "//examples/layout:fonts/demo.ttc",
+        "//examples/puzzle3d:fonts/xrack-outline-example.ttf",
+    ]
+
+    xr_ui_library(
+        name = "golden_scenes_ui",
+        src = "rendering/oracle/scenes.xr",
+        assets = oracle_fonts,
+        sources = ["//crates/xrack:ui/canvas.xr"],
+    )
+
+    rust_test(
+        name = "frame_golden_test",
+        srcs = [
+            "rendering/oracle/frame_golden_test.rs",
+            "rendering/oracle/pixels.rs",
+            "rendering/oracle/rich.rs",
+        ],
+        crate_root = "rendering/oracle/frame_golden_test.rs",
+        data = oracle_fonts + [
+            "rendering/oracle/scenes.xr",
+            "//crates/xrack:ui/canvas.xr",
+        ],
+        compile_data = ["rendering/oracle/scenes.xr"] + native.glob(["rendering/oracle/golden/*.png"]),
+        edition = "2024",
+        tags = ["manual", "requires-gpu"],
+        deps = [
+            ":frame_cases",
+            ":golden_scenes_ui",
+            ":gpu_readback",
+            "//crates/xrack-compiler:xrack_compiler",
+            "//crates/xrack-interpreter:xrack_interpreter",
+            "//crates/xrack-runtime:xrack_runtime",
+            "//crates/xrack-layout:xrack_layout",
+            "//crates/xrack-renderer-wgpu:xrack_renderer_wgpu",
+            "@crates//:png",
+            "@crates//:pollster",
+            "@crates//:wgpu",
+        ],
+    )
+
     xr_ui_library(
         name = "canvas_clear_ui",
         src = "rendering/canvas/canvas_clear.xr",

@@ -77,6 +77,35 @@ impl SceneTransform {
         ))
     }
 
+    pub(in crate::scene3d) fn translation_only(self) -> bool {
+        self.linear == Matrix3::identity() && self.inverse == Matrix3::identity() && !self.reflected
+    }
+
+    // The placement has already passed the table decoder. Store its world
+    // origin and parity, leaving both bases local until a consumer needs them.
+    pub(in crate::scene3d) fn place_rigid(self, mut local: Self, basis_limit: f32) -> Option<Self> {
+        // Three products contribute to each component. Near the validation
+        // boundary use the original rounded matrix checks, including inverse.
+        if local
+            .linear
+            .iter()
+            .chain(local.inverse.iter())
+            .any(|v| v.abs() > basis_limit)
+        {
+            self.child(local)?;
+        }
+        local.origin = self.linear * local.origin + self.origin;
+        local.reflected ^= self.reflected;
+        local.checked_origin()
+    }
+
+    pub(super) fn checked_origin(self) -> Option<Self> {
+        self.origin
+            .iter()
+            .all(|v| v.abs() <= 1_000_000.)
+            .then_some(self)
+    }
+
     pub(crate) fn child(self, local: Self) -> Option<Self> {
         Self {
             linear: self.linear * local.linear,

@@ -1,0 +1,68 @@
+// An integer-aligned HUD. Flat opaque edges make its pixels portable across adapters.
+export component ProbeHud inherits Window {
+    in property <length> fill-width: 40px;
+    in property <length> shift: 0px;
+    in property <color> tint: #2ed1a0;
+    in property <bool> alert: false;
+    in property <bool> interactive: true;
+    in property <bool> recording: false;
+    in property <bool> passive: false;
+    width <- 96px;
+    height <- 64px;
+    background <- #101828;
+    // Deliberately disjoint from the clipped paint group below.
+    Rectangle {
+        x <- 8px; y <- 2px; width <- 6px; height <- 4px;
+        background <- root.recording ? #ff3355 : #101828;
+    }
+    panel := Rectangle {
+        x <- 8px; y <- 12px; width <- 80px; height <- 40px;
+        transform <- Transform2D.translation(root.shift, 0px);
+        background <- #34445c;
+        clip <- true;
+        Rectangle {
+            x <- 4px; y <- 4px; width <- 72px; height <- 16px;
+            background <- #17253a;
+            clip <- true;
+            meter := Rectangle {
+                width <- root.fill-width; height <- 16px;
+                background <- root.tint;
+                if !root.passive : use-meter := TouchArea {
+                    width <- 100%; height <- 100%;
+                    enabled <- root.interactive;
+                    clicked => {}
+                }
+            }
+        }
+        Rectangle {
+            x <- 4px; y <- 26px; width <- 16px; height <- 8px;
+            background <- #aac0dc;
+        }
+        if root.alert : Rectangle {
+            x <- 60px; y <- 10px; width <- 28px; height <- 24px;
+            background <- #ffc857;
+            Rectangle {
+                x <- 4px; y <- 4px; width <- 4px; height <- 12px;
+                background <- #101828;
+            }
+        }
+    }
+}
+
+// Keep this subtree free of hit handlers and conditional placeholders.
+// Its transform is eligible for measurement reuse even when clipped.
+export component MovingMeter inherits Window {
+    in property <length> offset: 0px;
+    width <- 96px;
+    height <- 64px;
+    background <- #101828;
+    Rectangle {
+        x <- 8px; y <- 12px; width <- 80px; height <- 40px;
+        clip <- true;
+        transform <- Transform2D.translation(root.offset, 0px);
+        Rectangle {
+            x <- 4px; y <- 4px; width <- 90px; height <- 16px;
+            background <- #2ed1a0;
+        }
+    }
+}

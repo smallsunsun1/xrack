@@ -57,3 +57,25 @@ export component SpatialRepeatProbe inherits Window {
         }
     }
 }
+
+struct ProjectedBox {
+    id: string, mesh: string, x: float, y: float, z: float,
+    yaw: float, pitch: float, roll: float,
+    scale-x: float, scale-y: float, scale-z: float, color: color,
+}
+
+export component ProjectionProbe inherits Window {
+    private pure function box-row(name: string, x: float) -> ProjectedBox {
+        ProjectedBox { id: name, mesh: "primitive:box", x: x, y: 0, z: 0,
+            yaw: 0, pitch: 0, roll: 0, scale-x: 1, scale-y: 1, scale-z: 1, color: #fff }
+    }
+    private property <[ProjectedBox]> boxes: [
+        root.box-row("left", -2), root.box-row("middle", 0), root.box-row("right", 2)
+    ];
+    callback move-one() => { Model.set(root.boxes, 1, root.box-row("middle", 1)); }
+    callback shift-rows() => {
+        Model.remove(root.boxes, 0);
+        Model.append(root.boxes, root.box-row("last", 3));
+    }
+    SceneView3D { model <- Scene3D.prepare(root.boxes); }
+}

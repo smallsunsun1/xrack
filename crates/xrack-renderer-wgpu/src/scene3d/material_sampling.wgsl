@@ -8,9 +8,10 @@ fn xr_material_wrap_uv(uv: f32, mode: u32) -> f32 {
 }
 
 fn xr_material_wrap_texel(texel: i32, size: i32, mode: u32) -> i32 {
-    // After normalizing UV, linear samples extend by at most one texel.
+    // xr_material_sample_point has already normalized the coordinate. The
+    // only possible repeat overflow is -1 or size, even for a one-texel mip.
     if mode == 1u {
-        return (texel + size) % size;
+        return select(select(texel, 0, texel >= size), size - 1, texel < 0);
     }
     return clamp(texel, 0, size - 1);
 }
@@ -51,10 +52,14 @@ fn xr_material_sample_level(image: texture_2d<f32>, uv: vec2<f32>, flags: u32, l
         let sample_point = pixel - vec2(0.5);
         let base = vec2<i32>(floor(sample_point));
         let fraction = fract(sample_point);
-        let top = mix(xr_material_load(image, base, size, wrap, level),
-            xr_material_load(image, base + vec2(1, 0), size, wrap, level), fraction.x);
-        let bottom = mix(xr_material_load(image, base + vec2(0, 1), size, wrap, level),
-            xr_material_load(image, base + vec2(1, 1), size, wrap, level), fraction.x);
+        // Addressing is separable. Resolve the two endpoints on each axis
+        // once, retaining the exact four texels and interpolation order.
+        let lo = xr_material_address(base, size, wrap);
+        let hi = xr_material_address(base + vec2(1), size, wrap);
+        let top = mix(textureLoad(image, lo, level),
+            textureLoad(image, vec2(hi.x, lo.y), level), fraction.x);
+        let bottom = mix(textureLoad(image, vec2(lo.x, hi.y), level),
+            textureLoad(image, hi, level), fraction.x);
         return mix(top, bottom, fraction.y);
     }
     return xr_material_load(image, vec2<i32>(pixel), size, wrap, level);

@@ -37,7 +37,7 @@ impl ParticleTriangleSource {
         };
         Self {
             mesh,
-            transform: object.transform,
+            transform: object.world_transform(),
             skin: object.skin.as_ref().map(|pose| pose.palette.clone()),
             morph: position_weights(object).cloned(),
         }
@@ -54,7 +54,7 @@ impl ParticleTriangleSource {
     }
 
     pub(crate) fn matches(&self, object: &SceneObject) -> bool {
-        self.transform == object.transform
+        self.transform == object.world_transform()
             && self.skin.as_ref() == object.skin.as_ref().map(|pose| &pose.palette)
             && self.morph.as_ref() == position_weights(object)
             && match (&self.mesh, &object.mesh) {

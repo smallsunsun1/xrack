@@ -48,11 +48,26 @@ impl FrameReason {
     }
 }
 
+/// CPU timestamps for a completed worker handoff, not GPU display time.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct WorkerProfile {
+    pub queue_us: u64,
+    pub encode_submit_us: u64,
+    pub present_call_us: u64,
+    pub overlap_us: u64,
+    pub deferred_redraws: u64,
+    pub pressure_us: u64,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct UpdateSample {
+    pub worker: Option<WorkerProfile>,
     pub frame: Option<u64>,
     pub causes: Vec<Cause>,
     pub causes_truncated: bool,
+    pub scene_compared: usize,
+    pub scene_reused: usize,
+    pub scene_reconciled: usize,
     pub property_evaluations: usize,
     pub property_cache_hits: usize,
     pub layout_runs: usize,
@@ -133,6 +148,14 @@ fn count(update: impl FnOnce(&mut UpdateSample)) {
         if let Some(sample) = current.borrow_mut().as_mut() {
             update(sample);
         }
+    });
+}
+
+pub(crate) fn sync_scene(compared: usize, reused: usize, full: bool) {
+    count(|sample| {
+        sample.scene_compared += compared;
+        sample.scene_reused += reused;
+        sample.scene_reconciled += usize::from(full);
     });
 }
 

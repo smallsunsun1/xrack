@@ -19,12 +19,40 @@ unsafe extern "C" {
     fn CACurrentMediaTime() -> f64;
 }
 
-pub(crate) fn configured_frame_latency() -> Option<u32> {
-    match std::env::var("XRACK_METAL_FRAME_LATENCY").ok().as_deref() {
-        Some("1") => Some(1),
-        Some("2") => Some(2),
-        _ => None,
+pub(crate) fn frame_latency(game: Option<u32>, override_value: Option<&str>) -> u32 {
+    match override_value {
+        Some("1") => 1,
+        Some("2") => 2,
+        // Ordinary UI uses two drawables. Preserve the game's explicit
+        // pacing contract, including overlap for uncapped simulations.
+        _ => game.unwrap_or(1),
     }
+}
+
+// Dedicated drawable and presentation workers are in the critical path
+// of the same interaction as the main thread. Leave app executors alone.
+pub(crate) fn configure_display_worker() {
+    std::thread_local! {
+        static INITIALIZED: () = {
+            unsafe extern "C" {
+                fn pthread_set_qos_class_self_np(class: u32, relative_priority: i32) -> i32;
+            }
+            const QOS_CLASS_USER_INTERACTIVE: u32 = 0x21;
+            // SAFETY: Darwin pthread/qos.h, valid class and neutral offset.
+            // The call affects only this worker. Denial keeps system defaults.
+            let _ = unsafe { pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0) };
+        };
+    }
+    INITIALIZED.with(|_| {});
+}
+
+#[test]
+fn metal_latency_keeps_game_policy_and_explicit_overrides() {
+    assert_eq!(frame_latency(None, None), 1);
+    assert_eq!(frame_latency(Some(2), None), 2);
+    assert_eq!(frame_latency(Some(2), Some("1")), 1);
+    assert_eq!(frame_latency(None, Some("2")), 2);
+    assert_eq!(frame_latency(Some(2), Some("0")), 2);
 }
 
 fn gpu_probe(texture: &wgpu::Texture, enabled: bool) -> Option<u64> {
@@ -178,6 +206,7 @@ fn acquisition_pool() -> Option<&'static tokio::runtime::Runtime> {
     POOL.get_or_init(|| {
         tokio::runtime::Builder::new_current_thread()
             .thread_name("xrack-drawable")
+            .on_thread_start(configure_display_worker)
             .max_blocking_threads(2)
             .build()
             .ok()

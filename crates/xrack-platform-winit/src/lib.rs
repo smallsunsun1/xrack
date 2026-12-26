@@ -782,10 +782,11 @@ impl WindowState {
             config.desired_maximum_frame_latency = options.max_frames_in_flight.into();
         }
         #[cfg(target_os = "macos")]
-        if renderer.adapter.get_info().backend == wgpu::Backend::Metal
-            && let Some(latency) = metal_presentation::configured_frame_latency()
-        {
-            config.desired_maximum_frame_latency = latency;
+        if renderer.adapter.get_info().backend == wgpu::Backend::Metal {
+            config.desired_maximum_frame_latency = metal_presentation::frame_latency(
+                game_window.map(|options| options.max_frames_in_flight.into()),
+                std::env::var("XRACK_METAL_FRAME_LATENCY").ok().as_deref(),
+            );
         }
         config.present_mode = wgpu::PresentMode::AutoVsync;
         surface.configure(&renderer.device, &config);
@@ -1014,6 +1015,8 @@ impl WindowState {
 }
 
 pub(crate) enum UserEvent {
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_family = "wasm")))]
+    WindowSubmitted(std::sync::Arc<window_pipeline::SubmissionSignal>),
     #[cfg(target_os = "macos")]
     FrameRetired,
     #[cfg(target_os = "macos")]

@@ -1,0 +1,113 @@
+import "../../../examples/layout/fonts/demo.ttc";
+import "../../../examples/puzzle3d/fonts/xrack-outline-example.ttf";
+import { Canvas, Canvas2D, CanvasBlend, CanvasLineCap, CanvasLineJoin } from "../../../crates/xrack/ui/canvas.xr";
+
+export component FontPlate inherits Window {
+    in property <bool> alternate: false;
+    width: 192px; height: 112px;
+    background: #101828;
+    default-font-family: "XRack Demo";
+    Text {
+        x: 10px; y: 5px; width: 170px; height: 30px;
+        text: "XRACK WiWi";
+        font-size: 20px;
+        font-weight <- root.alternate ? 700 : 400;
+        color: #e6f3ff;
+    }
+    Text {
+        x: 10px; y: 37px; width: 170px; height: 28px;
+        text: "XRACK WiWi";
+        font-size: 20px;
+        font-weight <- root.alternate ? 400 : 700;
+        color: #5ce6c8;
+    }
+    Rectangle {
+        x: 10px; y: 69px; width: 116px; height: 34px;
+        background: #293852;
+        clip: true;
+        Text {
+            x <- root.alternate ? -6px : 4px;
+            width: 170px; height: 34px;
+            font-family: "XRack Outline Example";
+            font-size <- root.alternate ? 32px : 26px;
+            text: "ORX ORX"; color: #ffc857;
+        }
+    }
+}
+
+export component CanvasPlate inherits Window {
+    in property <bool> alternate: false;
+    width: 192px; height: 112px; background: #101828;
+    Canvas {
+        x: 8px; y: 8px;
+        canvas-width: 176px; canvas-height: 96px;
+        tile-size: 32px;
+        commands <- [
+            Canvas2D.with-fill-paint(
+                Canvas2D.rectangle(0px, 0px, 176px, 96px, #ffffff),
+                Canvas2D.linear-paint(0px, 0px, 176px, 96px,
+                    @linear-gradient(90deg, #123553 0%, #225984 52%, #502867 100%))),
+            Canvas2D.clipped-path(
+                Canvas2D.ellipse(6px, 7px, 104px, 78px, #5ce6c8),
+                "M4 12 H110 L92 74 H8 Z M34 32 H64 V54 H34 Z", true),
+            Canvas2D.with-opacity(Canvas2D.transformed(
+                Canvas2D.path("M46 64 C56 4 116 8 126 56 Q94 90 46 64 Z", #ff7863, #ffd397, 2px),
+                Transform2D.translation(root.alternate ? 18px : 0px, 2px)), 0.8),
+            Canvas2D.stroke-style(Canvas2D.stroke-path(
+                "M12 76 L40 60 L66 80 L96 42 L134 76 L166 24", #fff2c2, 4px),
+                CanvasLineCap::Round, CanvasLineJoin::Round, 4.0),
+            Canvas2D.with-shadow(Canvas2D.ellipse(128px, 16px, 30px, 30px, #ffce55),
+                #000000aa, 4px, 4px, 5px),
+            Canvas2D.with-blend(Canvas2D.ellipse(root.alternate ? 122px : 134px, 22px,
+                18px, 18px, #00000000), CanvasBlend::Clear)
+        ];
+    }
+}
+
+export component SpatialPlate inherits Window {
+    in property <bool> alternate: false;
+    width: 192px; height: 112px; background: #101828;
+    SceneView3D {
+        width: 192px; height: 112px; camera: "eye";
+        scene-background: #101828; scene-tone-map: none;
+        ambient-intensity: 0.62;
+        eye := Camera3D {
+            position: Point3D.new(3, 4, 9);
+            look-at-point: Point3D.new(0, 0.4, 0);
+            orthographic-height: 4;
+        }
+        Light3D {
+            kind: "directional"; intensity: 1.3;
+            orientation: Quaternion3D.look-rotation(Vector3D.new(-0.5, -0.8, -0.4));
+        }
+        Model3D {
+            mesh: "primitive:box"; color: #405773;
+            position: Point3D.new(0, -0.12, 0);
+            scale: Vector3D.new(5.4, 0.24, 2.8);
+        }
+        Node3D {
+            position: Point3D.new(-0.62, 0.8, 0);
+            orientation <- Quaternion3D.from-axis-angle(Vector3D.new(0, 1, 0), root.alternate ? 53 : 16);
+            Model3D {
+                mesh: "primitive:box"; color: #29c3b1;
+                scale: Vector3D.new(1.7, 1.6, 1.1);
+            }
+            Model3D {
+                mesh: "primitive:box"; color: #ffe79c;
+                position: Point3D.new(0.52, 0.4, 0.6);
+                scale: Vector3D.new(0.25, 0.36, 0.15);
+            }
+        }
+        Model3D {
+            mesh: "primitive:sphere"; color: #ff704c;
+            position <- Point3D.new(root.alternate ? 0.08 : 1.38, 0.76, root.alternate ? 1.05 : 0.45);
+            scale: Vector3D.new(0.76, 0.76, 0.76);
+        }
+        // Submitted last, but behind the sphere in the first view.
+        Model3D {
+            mesh: "primitive:box"; color: #9880e6;
+            position: Point3D.new(1.06, 0.91, -0.91);
+            scale: Vector3D.new(0.62, 1.82, 0.5);
+        }
+    }
+}

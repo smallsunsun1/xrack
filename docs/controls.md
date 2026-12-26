@@ -1890,7 +1890,7 @@ The primary viewer `open_deferred_outline()` delivers page sizes before handing 
 
 Original example is default instantaneously submitted. Enter `--frame-coalesce` to submit by display beat on a trial basis. When enabled, the first visible piece of debris is delivered immediately, the following piece of debris that has arrived is updated in a frame rotation, and the expired request is removed when the visual update is made. The host has acquired the current drawable at frameback execution, the current frame contains these updates directly, and the next frame is scheduled when the animation is still running or is returned to create a status to be processed.
 
-The macOS Metal window accepts `XRACK_METAL_FRAME_LATENCY=1` or `2` against two and three Drawables. An example of a PDF `--profile-present --profile-gpu` can be used for the same frame of diagnosis for the drawable, GPU-dependent completion and actual presentation time.
+Ordinary macOS Metal windows default to two drawables. Set `XRACK_METAL_FRAME_LATENCY=1` for two drawables or `2` for three. Game windows keep their own frame budget unless explicitly overridden. The PDF example accepts `--profile-present --profile-gpu` to compare acquisition, GPU completion and presentation for the same frame.
 
 The viewer's directories and links use `PdfSession` the document outline and page link data that you deliver. `PdfDestination::Location` Keeps the coordinates and zooms within the page specified by the internal link visible, and converts the rotated page coordinates. Example: Record the reading position before jump, click Return to restore the original scroll position and zoom. The desktop example gives HTTP and HTTPS external links to the system default browser for processing.
 

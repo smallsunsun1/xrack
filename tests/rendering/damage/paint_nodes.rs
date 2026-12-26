@@ -1448,6 +1448,85 @@ fn window_tail_observes_the_final_drawable_in_submission_order() -> TestResult {
 }
 
 #[test]
+fn live_inputs_mark_ranges_before_rendering_on_both_backends() -> TestResult {
+    let compiled = xrack_compiler::compile(
+        include_str!("window_damage.xr"),
+        "tests/rendering/damage/window_damage.xr",
+    )?;
+    let dynamic = xrack_interpreter::load_mlir(&compiled.mlir)?.create("PropertyRangeProbe")?;
+    let mut generated = window_damage_ui::PropertyRangeProbe::new();
+    let gpu = device()?;
+    let mut aot = Renderer::with_device(gpu.clone())?;
+    let mut interpreter = Renderer::with_device(gpu)?;
+    let input = Interaction::default();
+    let mut prior: Option<[Node; 2]> = None;
+    for (step, (property, value, expected)) in [
+        ("init", 0, vec![]),
+        ("health", 90, vec![1..3]),
+        ("health", 90, vec![]),
+        ("unused", 2, vec![]),
+        ("alternate", 1, vec![2..3]),
+        ("health", 75, vec![1..2]),
+        ("mana", 31, vec![2..4]),
+        ("alternate", 0, vec![2..3]),
+        ("mana", 60, vec![3..4]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        match property {
+            "health" => generated.set_health(value),
+            "mana" => generated.set_mana(value),
+            "alternate" => generated.set_alternate(value != 0),
+            "unused" => generated.set_unused(value),
+            _ => {}
+        }
+        if step != 0 {
+            dynamic.set(
+                property,
+                if property == "alternate" {
+                    (value != 0).into()
+                } else {
+                    xrack_runtime::Value::Int(value)
+                },
+            )?;
+        }
+        assert_eq!(aot.pending_render_ranges(), expected, "AOT step {step}");
+        assert_eq!(
+            interpreter.pending_render_ranges(),
+            expected,
+            "interpreter step {step}"
+        );
+        let current = [generated.render(), dynamic.try_render()?.as_ref().clone()];
+        if let Some(previous) = &prior {
+            for (before, after) in previous.iter().zip(&current) {
+                for (index, child) in after.children.iter().enumerate() {
+                    let dirty = expected.iter().any(|range| range.contains(&(index + 1)));
+                    assert_eq!(
+                        child.shares_storage_with(&before.children[index]),
+                        !dirty,
+                        "unexpected binding work at step {step}, child {index}"
+                    );
+                }
+            }
+        }
+        let left = aot.snapshot(&current[0], 300, 160, 1., &input)?;
+        let right = interpreter.snapshot(&current[1], 300, 160, 1., &input)?;
+        prior = Some(current);
+        assert!(left.rgba == right.rgba, "pixel mismatch at step {step}");
+        if step != 0 {
+            assert_eq!(aot.render_dirty_ranges(), expected.as_slice());
+            assert_eq!(interpreter.render_dirty_ranges(), expected.as_slice());
+        }
+        assert!(
+            aot.pending_render_ranges().is_empty()
+                && interpreter.pending_render_ranges().is_empty()
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn compiled_render_graph_tracks_actual_edits_and_preserves_control_pixels() -> TestResult {
     let compiled = xrack_compiler::compile(
         include_str!("window_damage.xr"),

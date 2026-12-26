@@ -29,15 +29,7 @@ impl ScenePart {
     ) -> impl Iterator<Item = SceneObject> + 'a {
         geometry.iter().map(|source| {
             let mut object = source.clone();
-            if let Some(row) = object.scene_row() {
-                object = object.with_source_row(row + self.row_offset);
-            }
-            if let Some(order) = &mut object.instance_order {
-                order.group[0] += self.row_offset;
-            }
-            if object.lighting_index != 0 {
-                object.lighting_index += self.scope_offset;
-            }
+            object.relocate(self.row_offset, self.scope_offset);
             object
         })
     }
@@ -227,6 +219,33 @@ impl SceneComposition {
                 .map_or(0, |part| part.scope_offset + part.model.scope_span);
             self.section_ranks(scope_span)
         });
+        // Camera + fleet is a common composition. Allocate the exact final
+        // slice once instead of growing an iterator's Vec and then copying
+        // every SceneObject into Arc storage. Keep the original stream if
+        // no row or lighting index needs relocation.
+        if ranks.is_none() && lod_nodes.is_none() {
+            let mut visible = self
+                .parts
+                .iter()
+                .zip(geometries)
+                .filter(|(_, selected)| !selected.geometry.is_empty());
+            if let Some((part, selected)) = visible.next()
+                && visible.next().is_none()
+                && selected.geometry.len() <= MAX_NODES
+            {
+                let original = selected.geometry.objects();
+                let objects = if part.row_offset == 0 && part.scope_offset == 0 {
+                    original.clone()
+                } else {
+                    let mut copy: Arc<[SceneObject]> = Arc::from(original.as_ref());
+                    for object in Arc::make_mut(&mut copy) {
+                        object.relocate(part.row_offset, part.scope_offset);
+                    }
+                    copy
+                };
+                return SceneGeometry::with_lod_nodes(objects, lod_objects, None);
+            }
+        }
         let objects = self
             .parts
             .iter()

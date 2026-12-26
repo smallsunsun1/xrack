@@ -11,6 +11,8 @@ Start with the smallest suite that can reproduce the issue. Run these commands f
 | AOT and interpreter parity | [ui/parity](ui/parity/) | `bazel test //tests:interpreter_parity_test` |
 | Control state and input | [ui/controls](ui/controls/) and [ui/interaction](ui/interaction/) | `bazel test //tests:control_states_test //tests:ui_interaction_test` |
 | Declarative test runner | [declarative_ui](declarative_ui/) | `bazel test //tests:declarative_ui_cli_test` |
+| Generated gameplay and save continuity | [Reproduce a seed or mutant](../tools/ci/README.md#reproduce-a-generated-case) | `bazel test //crates/xrack-game:game_test` |
+| Frame consistency and reference images | [Frame comparisons](rendering/oracle/README.md) | `bazel test //tests:frame_consistency_test` and `//tests:frame_golden_test` with a GPU |
 | Game queries and world state | [game](game/) | `bazel test //tests:game_queries_test` |
 | Transforms, damage and pixel output | [rendering](rendering/) | `bazel test //tests:transform2d_test` or `bazel test //tests:gpu_test` with a GPU |
 | Models, picking and 3D captures | [scene3d](scene3d/) | `bazel test //tests:spatial_repeat_test` or `bazel test //tests:scene3d_test` with a GPU |

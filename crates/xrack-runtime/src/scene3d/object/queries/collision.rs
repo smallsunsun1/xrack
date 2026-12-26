@@ -57,7 +57,7 @@ impl SceneObject {
         {
             return;
         }
-        let linear = self.transform.linear.cast::<f64>();
+        let linear = self.world_linear().cast::<f64>();
         let origin = self.transform.origin.cast::<f64>();
         let local = linear
             .try_inverse()
@@ -104,7 +104,7 @@ impl SceneObject {
             [92, 232, 193, 230]
         };
         let to_world = |local: [f32; 3]| -> [f32; 3] {
-            (self.transform.linear * Vector3::from(local) + self.transform.origin).into()
+            (self.world_linear() * Vector3::from(local) + self.transform.origin).into()
         };
         let mut append = |points: [[f32; 3]; 2]| {
             output.extend(points.map(|position| PhysicsDebugVertex { position, color }));
@@ -161,7 +161,7 @@ impl SceneObject {
         if sweep.span(max).entry(self.world_bounds()).is_none() {
             return None;
         }
-        let linear = self.transform.linear.cast::<f64>();
+        let linear = self.world_linear().cast::<f64>();
         let origin = self.transform.origin.cast::<f64>();
         let inverse = linear.try_inverse();
         let local_center = inverse.map(|inverse| inverse * (sweep.origin - origin));

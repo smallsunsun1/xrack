@@ -95,6 +95,136 @@ fn camera(node: &mut Node, yaw: f64, cull: bool) {
 }
 
 #[test]
+fn parent_transform_composition_matches_cold_rows_and_resets_after_rotation() -> Result<()> {
+    use xrack_runtime::InstanceTable3D;
+    let table = InstanceTable3D::from_rows((0..1024).map(|i| {
+        [
+            [0.08, 0., 0., (i % 32) as f32 * 0.13 - 2.],
+            [0., 0.08, 0., (i / 32) as f32 * 0.09 - 1.4],
+            [0., 0., 0.08, 0.],
+            [1., 0.4, 0.3, 1.],
+            [0.; 4],
+        ]
+    }))
+    .unwrap();
+    let scene_at = |x: f64, yaw: f64, sx: f64, tint: Color| {
+        let record = RecordValue::new(
+            "Group",
+            [
+                ("id", Value::String("group".to_owned())),
+                ("mesh", Value::String("primitive:box".to_owned())),
+                ("instance-table", Value::InstanceTable3D(table.clone())),
+                ("x", Value::Float(x)),
+                ("y", Value::Float(0.)),
+                ("z", Value::Float(0.)),
+                ("yaw", Value::Float(yaw)),
+                ("pitch", Value::Float(0.)),
+                ("roll", Value::Float(0.)),
+                ("scale-x", Value::Float(sx)),
+                ("scale-y", Value::Float(1.)),
+                ("scale-z", Value::Float(1.)),
+                ("color", Value::Color(tint)),
+            ]
+            .into_iter()
+            .map(|(k, v)| (k.to_owned(), v))
+            .collect(),
+        );
+        let model = record_objects(&RecordList::new("Group", vec![record]), |_| None, |_| None);
+        let mut window = scene(1, false);
+        window.children[0]
+            .properties
+            .insert("model", Value::SceneObjects(model));
+        window
+    };
+    let mut renderer = setup()?;
+    if !super::super::super::instance_compact::eligible(&renderer.device, 1024 * INSTANCE_STRIDE)
+        || !renderer
+            .adapter
+            .get_downlevel_capabilities()
+            .flags
+            .contains(wgpu::DownlevelFlags::COMPUTE_SHADERS)
+    {
+        return Ok(());
+    }
+    let white = Color(0xffffffff);
+    let input = Interaction::default();
+    let mut prior = None;
+    for (i, (x, angle, scale, color)) in [
+        (0., 0., 1., white),
+        (0.5, 0., 1., white),
+        (-0.3, 32., 1.25, white),
+        (-0.2, 0., 1., white),
+        (0.1, 0., 1., Color(0x0099ffff)),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let node = scene_at(x, angle, scale, color);
+        let before = renderer.scene_draw_stats();
+        let actual = renderer.snapshot(&node, 640, 360, 1., &input)?.rgba;
+        let after = renderer.scene_draw_stats();
+        let Some(Value::SceneObjects(model)) = node.children[0].properties.get("model") else {
+            panic!("scene")
+        };
+        let objects = model.objects();
+        let rows = objects[511].transform_rows();
+        for (dx, layers) in [(0., None), (100., None), (0., Some(0))] {
+            use xrack_runtime::{Point3D, Vector3D, scene3d::ray_hit};
+            let origin = Point3D::new(f64::from(rows[0][3]) + dx, rows[1][3].into(), 5.);
+            let direction = Vector3D::new(0., 0., -1.);
+            let cpu = ray_hit(objects, origin, direction, 100., layers);
+            assert_eq!(cpu.valid, dx == 0. && layers.is_none());
+            let mut pick = renderer.pick_instances(objects, origin, direction, 100., layers);
+            assert!(
+                pick.uses_gpu(),
+                "missing resident instance stream on frame {i}"
+            );
+            renderer.device.poll(wgpu::PollType::wait_indefinitely())?;
+            assert_eq!(pick.poll(), std::task::Poll::Ready(cpu));
+            assert!(pick.candidate_count().unwrap() < 8);
+        }
+        let expected = setup()?.snapshot(&node, 640, 360, 1., &input)?.rgba;
+        assert_eq!(
+            after.gpu_parent_dispatches - before.gpu_parent_dispatches,
+            u64::from((1..4).contains(&i)),
+            "frame {i}"
+        );
+        if i == 1 {
+            assert_eq!(
+                after.gpu_local_transform_bytes - before.gpu_local_transform_bytes,
+                1024 * 48
+            );
+        }
+        if i == 2 || i == 3 {
+            assert_eq!(
+                after.gpu_local_transform_bytes,
+                before.gpu_local_transform_bytes
+            );
+        }
+        assert!(
+            prior.as_ref() != Some(&actual),
+            "pose not updated on frame {i}"
+        );
+        if angle == 0. {
+            assert!(expected == actual, "frame {i}");
+        } else {
+            // Metal can fuse multiply-adds at a triangle edge.
+            let changed = actual
+                .chunks_exact(4)
+                .zip(expected.chunks_exact(4))
+                .filter(|(a, b)| a != b)
+                .count();
+            assert!(
+                changed < 64,
+                "{changed} differing pixels after affine composition"
+            );
+        }
+        prior = Some(actual);
+    }
+    Ok(())
+}
+
+#[test]
 fn fused_supersampling_preserves_half_float_rounding_and_skips_effects() -> Result<()> {
     let mut renderer = setup()?;
     if renderer.device.adapter_info().backend != wgpu::Backend::Metal {

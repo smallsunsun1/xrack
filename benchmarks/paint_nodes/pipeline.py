@@ -102,6 +102,23 @@ def summarize(directory: Path, threaded: bool, resize: bool) -> Metrics:
             raise ValueError(
                 "Scroll probe did not encode painter passes and atlas quads on the worker"
             )
+        if "deferred_redraws" in pipeline[0]:
+            active = [r for r in pipeline if r["frame"] in selected]
+            counts = [int(r["deferred_redraws"]) for r in active]
+            metrics["deferred_redraws"] = sum(counts)
+            metrics["pressured_frames"] = sum(n > 0 for n in counts)
+            values["pressure"] = []
+            for row, count in zip(active, counts, strict=True):
+                delay = int(row["pressure_us"])
+                elapsed = int(row["present_submit_us"]) - int(row["handoff_us"])
+                if not 0 <= delay <= elapsed + 1 or (not count and delay):
+                    raise ValueError(f"Invalid backpressure interval at {row}")
+                values["pressure"].append(delay / 1e3)
+        values["worker_queue"] = [
+            (int(r["render_start_us"]) - int(r["handoff_us"])) / 1e3
+            for r in pipeline
+            if r["frame"] in selected
+        ]
         values["worker"] = [
             (int(r["queue_submit_us"]) - int(r["render_start_us"])) / 1e3
             for r in pipeline

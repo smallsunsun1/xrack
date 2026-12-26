@@ -2716,15 +2716,21 @@ fn render_schedule_skips_callbacks_conditionals_and_same_input_nesting() {
     .optimize()
     .unwrap();
     let component = module.operations().next().unwrap();
-    assert_eq!(component.render_slot_count(), 1);
+    assert_eq!(component.render_slot_count(), 2);
     let root = component
         .children_of(mlir::OperationKind::Element)
         .next()
         .unwrap();
-    let scheduled = root
-        .children_of(mlir::OperationKind::Element)
-        .find(|child| child.render_slot().is_some())
-        .unwrap();
+    let mut children = root.children_of(mlir::OperationKind::Element);
+    let leaf = children.next().unwrap();
+    assert_eq!(leaf.render_slot(), Some(0));
+    assert_eq!(
+        leaf.string_array_attribute("xr.render_inputs").unwrap(),
+        ["open"]
+    );
+    let scheduled = children.next().unwrap();
+    assert_eq!(scheduled.render_slot(), Some(1));
+    assert!(children.all(|child| child.render_slot().is_none()));
     assert_eq!(
         scheduled
             .string_array_attribute("xr.render_inputs")

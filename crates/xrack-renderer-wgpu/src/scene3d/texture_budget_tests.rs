@@ -10,6 +10,136 @@ use xrack_runtime::{
 
 use crate::{RenderDevice, Renderer};
 
+#[test]
+#[ignore = "requires a graphics adapter for exact shader sampling checks"]
+fn material_bilinear_endpoints_match_four_independent_addresses()
+-> Result<(), Box<dyn std::error::Error>> {
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let wgsl = include_str!("material_sampling.wgsl");
+    let helpers = wgsl.split_once("fn xr_material_world_position").unwrap().0;
+    let sample = &wgsl
+        [wgsl.find("fn xr_material_load(").unwrap()..wgsl.find("fn xr_material_decode(").unwrap()];
+    let reference = r#"
+@group(0) @binding(0) var image: texture_2d<f32>;
+@group(0) @binding(1) var<storage,read_write> mismatches: atomic<u32>;
+fn coordinate(v:i32, n:i32, mode:u32)->i32 {
+    if mode==1u { return (v+n)%n; }
+    return clamp(v,0,n-1);
+}
+fn tap(p:vec2i, n:vec2i, mode:vec2u, level:i32)->vec4f {
+    return textureLoad(image,vec2i(coordinate(p.x,n.x,mode.x),coordinate(p.y,n.y,mode.y)),level);
+}
+@compute @workgroup_size(8,8)
+fn check(@builtin(global_invocation_id) id:vec3u) {
+    let mode=vec2u(id.z%3u,(id.z/3u)%3u);
+    let level=i32(id.z/9u);
+    let size=vec2i(textureDimensions(image,level));
+    let flags=2u | (mode.x<<2u) | (mode.y<<4u);
+    let uv=(vec2f(id.xy)-32.)/16.;
+    let pos=xr_material_sample_point(uv,size,mode)-.5;
+    let p=vec2i(floor(pos));
+    let f=fract(pos);
+    let a=mix(tap(p,size,mode,level),tap(p+vec2i(1,0),size,mode,level),f.x);
+    let b=mix(tap(p+vec2i(0,1),size,mode,level),tap(p+vec2i(1),size,mode,level),f.x);
+    if any(mix(a,b,f.y)!=xr_material_sample_level(image,uv,flags,level)){
+        atomicAdd(&mismatches,1u);
+    }
+}"#;
+    let gpu = &device.device;
+    let module = gpu.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: None,
+        source: wgpu::ShaderSource::Wgsl(format!("{helpers}{sample}{reference}").into()),
+    });
+    let pipeline = gpu.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: None,
+        layout: None,
+        module: &module,
+        entry_point: Some("check"),
+        compilation_options: Default::default(),
+        cache: None,
+    });
+    let image = gpu.create_texture(&wgpu::TextureDescriptor {
+        label: None,
+        size: wgpu::Extent3d {
+            width: 5,
+            height: 3,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 3,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    for level in 0..3 {
+        let extent = image
+            .size()
+            .mip_level_size(level, wgpu::TextureDimension::D2);
+        let pixels: Vec<u8> = (0..extent.width * extent.height * 4)
+            .map(|k| (k * 97 + level * 11) as u8)
+            .collect();
+        device.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                mip_level: level,
+                ..image.as_image_copy()
+            },
+            &pixels,
+            wgpu::TexelCopyBufferLayout {
+                bytes_per_row: Some(extent.width * 4),
+                ..Default::default()
+            },
+            extent,
+        );
+    }
+    let view = image.create_view(&Default::default());
+    let buffer = |usage| {
+        gpu.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: 4,
+            usage,
+            mapped_at_creation: false,
+        })
+    };
+    let result = buffer(wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC);
+    let read = buffer(wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST);
+    let group = gpu.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None,
+        layout: &pipeline.get_bind_group_layout(0),
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(&view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: result.as_entire_binding(),
+            },
+        ],
+    });
+    let mut encoder = gpu.create_command_encoder(&Default::default());
+    {
+        let mut pass = encoder.begin_compute_pass(&Default::default());
+        pass.set_pipeline(&pipeline);
+        pass.set_bind_group(0, &group, &[]);
+        pass.dispatch_workgroups(10, 10, 27);
+    }
+    encoder.copy_buffer_to_buffer(&result, 0, &read, 0, 4);
+    device.queue.submit([encoder.finish()]);
+    let (tx, rx) = std::sync::mpsc::channel();
+    read.slice(..).map_async(wgpu::MapMode::Read, move |v| {
+        let _ = tx.send(v);
+    });
+    gpu.poll(wgpu::PollType::wait_indefinitely())?;
+    rx.recv()??;
+    assert_eq!(&*read.slice(..).get_mapped_range()?, &[0; 4]);
+    read.unmap();
+    Ok(())
+}
+
 fn row<const N: usize>(fields: [(&str, Value); N]) -> RecordValue {
     RecordValue::new(
         "Row",

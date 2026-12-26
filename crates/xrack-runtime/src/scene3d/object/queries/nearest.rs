@@ -21,7 +21,7 @@ impl SceneObject {
         let sections = filtered.as_ref().unwrap_or(sections);
         let pose = self.vertex_deformation();
         let origin = self.transform.origin.cast::<f64>();
-        let linear = self.transform.linear.cast::<f64>();
+        let linear = self.world_linear().cast::<f64>();
         let mut best: Option<ClosestSurface> = None;
         let mut inspect = |vertex: usize, limit: f64| {
             let triangle = pose.deform::<false>(vertex, *self.mesh.triangle_at(vertex));

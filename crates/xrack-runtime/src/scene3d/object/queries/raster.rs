@@ -57,8 +57,7 @@ impl SceneObject {
             let world = self
                 .raster_vertices::<false>(pose, topology, vertex)
                 .map(|v| {
-                    (self.transform.linear * Vector3::from(v.position) + self.transform.origin)
-                        .into()
+                    (self.world_linear() * Vector3::from(v.position) + self.transform.origin).into()
                 });
             let shape = match topology {
                 MeshTopology::Points => view.point(world[0], material.point_size),
@@ -210,8 +209,8 @@ impl SceneObject {
             imported_placement: self.imported_placement,
             section_plane_index: None,
             distance: hit.distance,
-            position: (self.transform.origin + self.transform.linear * local).into(),
-            normal: (self.transform.inverse.transpose() * normal)
+            position: (self.transform.origin + self.world_linear() * local).into(),
+            normal: (self.world_inverse().transpose() * normal)
                 .normalize()
                 .into(),
             local_position: local.into(),

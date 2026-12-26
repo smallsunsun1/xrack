@@ -20,6 +20,51 @@ The inventory queries actual Bazel rules including generated and manual targets.
 | Scheduled Linux run | Examples, playthroughs, 3D and GPU examples using Vulkan software rendering |
 | Specific environments | Mobile device tests and desktop window tests require their platform harnesses. Hardware spatial testing uses the `spatial-gpu` workflow input. Packaging and Python have separate steps. |
 
+## Verify a game change locally
+
+Run `python3.12 -B tools/ci/game_reliability.py --repeat 2` from the checkout you want to verify. One pass is the default. Use `--jobs 2` to limit concurrent build actions. The [runner](game_reliability.py) selects nine targets for the compiler, interpreter parity, frame consistency, game core, hosted sessions, Studio, export, Watchtower and Emberwatch. Add `--gpu` for the [offscreen reference images](../../tests/rendering/oracle/README.md). It uses the fast UI configuration and keeps the Bazel build cache.
+
+The runner checks each Bazel test result. A retry, cache hit, missing run, duplicate result or failed execution fails the run. Inspect the printed `.tools/game-verification/run-*/report.json` for per-run statuses, errors, revision and source digest. Stable local edits are supported. The runner compares HEAD, tracked files and non-ignored untracked files before and after Bazel. A change makes the result inconclusive and returns a nonzero exit status. The checks cannot see a transient edit reverted before the final snapshot, ignored inputs or changes outside the checkout.
+
+On Ubuntu x64 the host step runs [Watchtower](../../examples/game-editor/acceptance/README.md) and [Emberwatch](../../examples/emberwatch/README.md) twice each. Both executions must pass. The step keeps the other suites at their normal run count. On failure, inspect the `game-reproduction` artifact for logs and any Watchtower inputs retained before the sandbox closed. A build failure may occur before any test can write evidence.
+
+## Reproduce a generated case
+
+The [game tests](../../crates/xrack-game/src/play/reliability.rs) compare route cost with a separate all-pairs algorithm and compare simulation ticks with an integer clock model. The save test sends the same commands to two worlds. One runs continuously. The other drops its world, decodes a saved byte stream and resumes before the next step. It checks the complete checkpoint bytes and the IDs and order of ready and cinematic events on every subsequent step. Each case starts at its own seed. A failing prefix can be reproduced without playing earlier cases.
+
+~~~sh
+bazel test --config=fast-ui --nocache_test_results --test_env=XRACK_TEST_SEED=42 --test_output=errors //crates/xrack-game:game_test //tests:frame_consistency_test
+python3.12 -B tools/ci/game_reliability.py --seed 42 --repeat 2 --gpu
+~~~
+
+Omit the seed flag to run the full default corpus. The selected seed applies to generated cases, leaving ordinary tests enabled.
+
+## Check that the tests detect a regression
+
+~~~sh
+python3.12 -B tools/ci/game_mutations.py
+python3.12 -B tools/ci/game_mutations.py --case clock-boundary
+~~~
+
+The [mutation runner](game_mutations.py) copies the game package into temporary Bazel package roots. It first runs the exact test names selected by the cases on the unmodified package, then rebuilds one faulty production expression at a time. It disables optimization for the game test binary during this experiment. The regular regression gate still uses the optimized build.
+
+| Area | Faults exercised |
+| --- | --- |
+| Simulation and navigation | Miss an exact clock boundary, cross a closed passage, ignore a wait cost |
+| Saves and diagnostics | Lose the film clock and pending cues, drop the ready queue, report mana for health |
+| Controls and combat | Drop a release during a rapid re-press, undercharge a skill |
+| Animation and cinematics | Reverse queued playback, accept an extra clip, misinterpret the scale unit |
+| Audio | Leak a routed signal into the direct mix, accept feedback |
+| Replication | Interpolate across a session change, keep a hidden actor visible |
+
+A kill requires a failed assertion in the named test. Generated cases also report the seed. Each selected test must execute exactly once. A survivor, missing case, duplicate source site, unexpected panic, build failure, retry or timeout fails verification. Repeat `--case` to select several faults. The JSON report and per-case logs are in `.tools/game-mutations/`. These 15 samples measure only the listed faults.
+
+The [image tests](../../tests/rendering/oracle/README.md) independently compile three faulty scenes in memory. They run in the pixel suite and are excluded from the Rust mutation score.
+
+The Linux nightly playthrough job runs the mutation check after the normal suites. On a deliberate code change, update the fault site and its expected failing test together. Pull requests run offline checks for the mutation sites and classification rules.
+
+## macOS measurement
+
 To reproduce the macOS measurement, first run the following commands on a single host.
 
 ```sh

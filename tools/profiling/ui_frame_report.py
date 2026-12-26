@@ -118,6 +118,7 @@ def action_timelines(
     path: Path,
     frames: list[dict[str, int | None]],
     actions: dict[int, list[FrameAction]],
+    workers: dict[int, dict[str, int]] | None = None,
 ) -> list[ActionTimeline]:
     moments: dict[int, list[TimingSegment]] = {}
     presented_frames: dict[int, int] = {}
@@ -210,7 +211,26 @@ def action_timelines(
             submitted = submissions[frame]
             completed = callback_end if link["phase"] == "click" else link["at_us"]
             label = "Update on click" if link["phase"] == "click" else "Results updated"
-            if submitted >= completed:
+            worker = (workers or {}).get(frame)
+            if worker and worker["handoff_us"] >= completed:
+                handoff = worker["handoff_us"]
+                begin = worker["render_start_us"]
+                submitted = worker["queue_submit_us"]
+                for part, phase, a, b in [
+                    ("UI to handoff", "submit", completed, handoff),
+                    ("Worker queue", "worker", handoff, begin),
+                    ("Encode and submit", "worker", begin, submitted),
+                ]:
+                    segments.append(
+                        {
+                            "label": f"{label} · {part} · Frame {frame}",
+                            "kind": phase,
+                            "start_us": a,
+                            "end_us": b,
+                            "frame": frame,
+                        }
+                    )
+            elif submitted >= completed:
                 segments.append(
                     {
                         "label": f"{label} · Pending submit · Frame {frame}",
@@ -250,7 +270,88 @@ def action_timelines(
     return timelines
 
 
+class Observations(TypedDict):
+    events: list[dict[str, str]]
+    counters: dict[str, int]
+
+
+def observations(path: Path, selected: set[int]) -> dict[int, Observations]:
+    """Join by submitted frame ID, never by the position of a sampled row."""
+    output: dict[int, Observations] = {}
+    for suffix in ("pipeline", "causes"):
+        companion = path.with_suffix(f".{suffix}.csv")
+        if not companion.is_file():
+            continue
+        with companion.open(encoding="utf-8", newline="") as stream:
+            for row in csv.DictReader(stream):
+                frame = int(row["frame"])
+                if frame not in selected:
+                    continue
+                item = output.setdefault(frame, {"events": [], "counters": {}})
+                if suffix == "pipeline":
+                    times = {
+                        k: int(row[k])
+                        for k in (
+                            "handoff_us",
+                            "render_start_us",
+                            "queue_submit_us",
+                            "present_submit_us",
+                            "overlap_us",
+                            "deferred_redraws",
+                            "pressure_us",
+                        )
+                        if row.get(k)
+                    }
+                    if not (
+                        times["handoff_us"]
+                        <= times["render_start_us"]
+                        <= times["queue_submit_us"]
+                        <= times["present_submit_us"]
+                    ):
+                        raise ValueError(
+                            f"{companion}: out-of-order handoff at frame {frame}"
+                        )
+                    if "handoff_us" in item["counters"]:
+                        raise ValueError(
+                            f"{companion}: duplicate handoff at frame {frame}"
+                        )
+                    if (
+                        any(v < 0 for v in times.values())
+                        or times.get("pressure_us", 0)
+                        > times["present_submit_us"] - times["handoff_us"] + 1
+                    ):
+                        raise ValueError(
+                            f"{companion}: invalid worker interval at frame {frame}"
+                        )
+                    item["counters"].update(times)
+                elif row["kind"] == "summary":
+                    item["counters"].update(
+                        {
+                            k: int(row[k])
+                            for k in ("compared", "reused", "reconciled", "truncated")
+                        }
+                    )
+                else:
+                    item["events"].append(
+                        {
+                            k: row[k]
+                            for k in (
+                                "phase",
+                                "kind",
+                                "target",
+                                "source",
+                                "before",
+                                "after",
+                                "nanos",
+                                "bytes",
+                            )
+                        }
+                    )
+    return output
+
+
 class CaptureData(TypedDict):
+    observations: dict[int, Observations]
     name: str
     frames: list[dict[str, int | None]]
     actions: dict[int, list[FrameAction]]
@@ -289,11 +390,25 @@ def load_capture(path: Path) -> CaptureData:
         raise ValueError(f"{path}: frame IDs must increase")
     p95 = sorted(scores)[math.ceil(len(scores) * 0.95) - 1]
     actions = read_actions(path, set(identifiers))
+    details = observations(path, set(identifiers))
+    workers = {
+        k: v["counters"] for k, v in details.items() if "handoff_us" in v["counters"]
+    }
+    for frame in frames:
+        timing = workers.get(int(frame["frame"] or 0))
+        if timing and frame["at_us"] is not None:
+            # The UI CSV timestamps the end of GUI recording. A worker can
+            # submit before or after that timestamp. Use its observed fence.
+            if frame["input_to_submit_us"] is not None:
+                origin = frame["at_us"] - frame["input_to_submit_us"]
+                frame["input_to_submit_us"] = max(0, timing["queue_submit_us"] - origin)
+            frame["at_us"] = timing["queue_submit_us"]
     return {
         "name": path.stem,
         "frames": frames,
         "actions": actions,
-        "timelines": action_timelines(path, frames, actions),
+        "observations": details,
+        "timelines": action_timelines(path, frames, actions, workers),
         "p95": p95,
         "peak": max(range(len(frames)), key=scores.__getitem__),
         "overBudget": sum(score > budget for score, budget in zip(scores, budgets)),
@@ -331,6 +446,8 @@ def write_perfetto(path: Path, captures: list[CaptureData]) -> None:
             (2, "Tokio background"),
             (3, "Window presentation"),
             (4, "Click to result presented"),
+            (5, "Window render worker"),
+            (6, "Deferred redraws"),
         ):
             events.append(
                 {
@@ -342,6 +459,64 @@ def write_perfetto(path: Path, captures: list[CaptureData]) -> None:
                 }
             )
         for frame in capture["frames"]:
+            number = frame["frame"]
+            observed = (
+                capture["observations"].get(number) if number is not None else None
+            )
+            if observed is not None:
+                stats = observed["counters"]
+                if "handoff_us" in stats:
+                    start, submit, end = (
+                        stats[k]
+                        for k in (
+                            "render_start_us",
+                            "queue_submit_us",
+                            "present_submit_us",
+                        )
+                    )
+                    for lane, label, begin, finish in [
+                        (4, "Worker queue", stats["handoff_us"], start),
+                        (4, "Encode and submit", start, submit),
+                        (4, "Present call", submit, end),
+                        (5, "Deferred redraw", end - stats.get("pressure_us", 0), end),
+                    ]:
+                        if finish > begin:
+                            events.append(
+                                {
+                                    "name": label,
+                                    "ph": "X",
+                                    "cat": "xrack.worker",
+                                    "pid": track,
+                                    "tid": track + lane,
+                                    "ts": begin + offset,
+                                    "dur": finish - begin,
+                                    "args": {
+                                        "frame": number,
+                                        "deferred_redraws": stats.get(
+                                            "deferred_redraws"
+                                        ),
+                                    },
+                                }
+                            )
+                if frame["at_us"] is not None and observed["events"]:
+                    # Bindings have duration but no independent timestamp. Keep
+                    # them on a frame marker rather than inventing start times.
+                    events.append(
+                        {
+                            "name": "Observed frame work",
+                            "cat": "xrack.scene",
+                            "ph": "i",
+                            "s": "t",
+                            "pid": track,
+                            "tid": track,
+                            "ts": frame["at_us"] + offset,
+                            "args": {
+                                "frame": number,
+                                "work": observed["events"],
+                                **stats,
+                            },
+                        }
+                    )
             for metric in (*PHASES, "work_us", "input_to_submit_us"):
                 at = frame["at_us"]
                 if at is not None and frame[metric] is not None:
@@ -393,6 +568,8 @@ def write_perfetto(path: Path, captures: list[CaptureData]) -> None:
                 )
             for segment in timeline["segments"]:
                 kind = segment["kind"]
+                if kind == "worker":  # already present on the worker track
+                    continue
                 tid = {"background": 2, "present": 3, "submit": 3}.get(kind, 1)
                 events.append(
                     {
@@ -453,6 +630,7 @@ def main() -> None:
                     ".gpu.csv",
                     ".ui-gpu.csv",
                     ".pipeline.csv",
+                    ".causes.csv",
                 )
             )
         ]

@@ -301,7 +301,7 @@ pub use pointer::{
     TouchPoint, TouchPoints,
 };
 pub use property::ComponentLifetime;
-pub use property::{ChangeSignal, InputProperty, Property, PropertyTracker};
+pub use property::{ChangeSignal, InputProperty, Property, PropertyTracker, RenderReadScope};
 pub use property::{ItemMounts, MountedItem, MountedItemId};
 pub use range::{
     DialInputMode, IndicatorState, ProgressRange, RangeAction, ScrollBarRange, ScrollSnapMode,
@@ -2150,6 +2150,7 @@ pub struct Node(Rc<NodeStorage>);
 #[derive(Clone, Debug)]
 struct NodeStorage {
     render_plan: Option<RenderPlan>,
+    render_inputs: Option<property::RenderInputs>,
     data: NodeData,
     action_source: Option<action_trace::ActionSourceRef>,
     frozen: bool,
@@ -2705,6 +2706,7 @@ impl Node {
         };
         Self(Rc::new(NodeStorage {
             render_plan: None,
+            render_inputs: None,
             action_source: None,
             data,
             frozen: false,

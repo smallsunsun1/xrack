@@ -780,6 +780,25 @@ struct ClosestSurface {
     position: Vector3<f32>,
 }
 
+#[doc(hidden)]
+pub fn pick_ray_parameters(
+    origin: Point3D,
+    direction: Vector3D,
+    max_distance: f64,
+) -> Option<[f32; 8]> {
+    let (ray, max) = world_ray(origin, direction, max_distance)?;
+    Some([
+        ray.origin.x,
+        ray.origin.y,
+        ray.origin.z,
+        max,
+        ray.direction.x,
+        ray.direction.y,
+        ray.direction.z,
+        0.,
+    ])
+}
+
 fn world_ray(origin: Point3D, direction: Vector3D, max_distance: f64) -> Option<(Ray3D, f32)> {
     let max = max_distance as f32;
     if !max.is_finite() || max_distance < 0.0 {
@@ -1971,9 +1990,49 @@ fn nearest_surface<'a>(
     objects: &'a [SceneObject],
     query: SceneRay<'_>,
 ) -> Option<(&'a SceneObject, SurfaceHit)> {
+    nearest_candidates(objects.iter().enumerate(), query)
+}
+
+/// Refine a conservative candidate mask in original draw order. Keep the
+/// original indices for layer selection, ties and instance identities.
+#[doc(hidden)]
+pub fn ray_hit_candidates(
+    objects: &[SceneObject],
+    origin: Point3D,
+    direction: Vector3D,
+    max_distance: f64,
+    layers: Option<i64>,
+    mask: &[u32],
+) -> Hit3D {
+    let Some(query) = world_query(origin, direction, max_distance, layers) else {
+        return Hit3D::default();
+    };
+    let candidates = mask
+        .iter()
+        .copied()
+        .enumerate()
+        .flat_map(|(word, mut bits)| {
+            std::iter::from_fn(move || {
+                if bits == 0 {
+                    return None;
+                }
+                let index = word * 32 + bits.trailing_zeros() as usize;
+                bits &= bits - 1;
+                objects.get(index).map(|item| (index, item))
+            })
+        });
+    nearest_candidates(candidates, query)
+        .map(|(object, hit)| Hit3D::from(object.describe_hit(query.ray, hit)))
+        .unwrap_or_default()
+}
+
+fn nearest_candidates<'a>(
+    objects: impl Iterator<Item = (usize, &'a SceneObject)>,
+    query: SceneRay<'_>,
+) -> Option<(&'a SceneObject, SurfaceHit)> {
     let mut best: Option<(&SceneObject, SurfaceHit)> = None;
     let mut closest = query.max;
-    for (index, item) in objects.iter().enumerate() {
+    for (index, item) in objects {
         if query.includes(index, item)
             && let Some(hit) = if query.raster.is_some() {
                 query.hit_object(item, closest)

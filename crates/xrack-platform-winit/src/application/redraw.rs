@@ -159,6 +159,21 @@ impl<C: Component> Application<C> {
         if let Some(s) = &mut span {
             s.resume_in(Phase::Events);
         }
+        #[cfg(not(any(target_os = "android", target_os = "ios", target_family = "wasm")))]
+        if let Some(state) = &mut self.state {
+            if let Some(events) = &self.events
+                && state.pipeline.defer(events)
+            {
+                return Ok(());
+            }
+            // A successful readiness check guarantees a reply or disconnect.
+            // Hosts without a proxy retain the synchronous fence.
+            if let Some(timing) = state.pipeline.drain()?
+                && let Some(profiler) = &mut self.frame_profiler
+            {
+                profiler.pipeline_complete(timing);
+            }
+        }
         // Further redraw requests can arrive while a drawable is pending.
         // Coalesce them without ticking animations or acquiring another one.
         #[cfg(target_os = "macos")]
@@ -436,12 +451,6 @@ impl<C: Component> Application<C> {
             self.session.timers.reset_frame_baselines();
             return Ok(());
         }
-        #[cfg(not(any(target_os = "android", target_os = "ios", target_family = "wasm")))]
-        if let Some(timing) = state.pipeline.drain()?
-            && let Some(profiler) = &mut self.frame_profiler
-        {
-            profiler.pipeline_complete(timing);
-        }
         // Drain and release a prefetched texture before resizing its layer.
         if (state.config.width, state.config.height) != (size.width, size.height) {
             #[cfg(target_os = "macos")]
@@ -489,9 +498,10 @@ impl<C: Component> Application<C> {
         }
         let inspector = self.component.window_inspector(&self.base_scene);
         let profile = inspector.as_ref().filter(|inspector| inspector.profiling());
-        state
-            .renderer
-            .set_scene_observation(self.component.source_generation(), profile.is_some());
+        state.renderer.set_scene_observation(
+            self.component.source_generation(),
+            profile.is_some() || self.frame_profiler.is_some(),
+        );
         state
             .renderer
             .set_viewport_statistics_enabled(profile.is_some());
@@ -871,6 +881,7 @@ impl<C: Component> Application<C> {
                 .take()
                 .map(|start| xrack_runtime::frame_profile::micros(start.elapsed()));
             if let Some((profiler, submitted_at)) = self.frame_profiler.as_mut().zip(submitted_at) {
+                profiler.observe("render", &sample);
                 profiler.submit(
                     xrack_runtime::frame_profile::Frame {
                         revision: prepared.generation(),
@@ -892,6 +903,14 @@ impl<C: Component> Application<C> {
                     prepared.generation(),
                     state.renderer.scene_changes(),
                 );
+                #[cfg(not(any(
+                    target_os = "android",
+                    target_os = "ios",
+                    target_family = "wasm"
+                )))]
+                state
+                    .pipeline
+                    .observe(self.events.as_ref(), inspector.worker_observer());
             }
         }
         if self.loader_frame_scene.as_ptr() != Rc::as_ptr(self.frame.scene()) {

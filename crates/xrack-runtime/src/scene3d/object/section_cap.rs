@@ -124,8 +124,12 @@ impl SceneObject {
             ends[index..].fill(vertices.len());
         }
         let mesh = Mesh3D::prepare_section_cap(vertices)?;
-        let mut cap =
-            Self::from_transform(self.id.clone(), mesh, self.transform, Color(0xffffffff));
+        let mut cap = Self::from_transform(
+            self.id.clone(),
+            mesh,
+            self.world_transform(),
+            Color(0xffffffff),
+        );
         cap.source_row = self.source_row;
         cap.lighting_index = self.lighting_index;
         cap.section_rank = self.section_rank;
@@ -233,7 +237,7 @@ impl SceneObject {
 
         // Convert the tessellation back to the source mesh's posed local
         // coordinates so a cap hit preserves the object's local space.
-        let linear = self.transform.linear.cast::<f64>();
+        let linear = self.world_linear().cast::<f64>();
         let inverse = linear.try_inverse()?;
         let origin = self.transform.origin.cast::<f64>();
         let local_normal = (linear.transpose() * -unit)

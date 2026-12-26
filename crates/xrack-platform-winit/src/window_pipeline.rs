@@ -1,11 +1,66 @@
 //! At most one submitted drawable per window may outlive the UI sync point.
 //! The producer owns every component, layout and callback. The consumer owns
 //! only the detached encoder, its GPU resources and the drawable.
+use crate::{UserEvent, WindowEvents};
 use std::{
-    sync::mpsc::{self, Receiver},
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicU8, Ordering},
+        mpsc::{self, Receiver},
+    },
     time::Instant,
 };
 use xrack_renderer_wgpu::Renderer;
+use xrack_runtime::update_profile::WorkerProfile;
+
+const RUNNING: u8 = 0;
+const WAITING: u8 = 1;
+const COMPLETE: u8 = 2;
+
+/// One signal per handoff. The event owns this token so a late wake cannot
+/// release a different submission, including after a surface replacement.
+#[derive(Default)]
+pub(crate) struct SubmissionSignal {
+    state: AtomicU8,
+    wake: OnceLock<WindowEvents>,
+}
+
+impl SubmissionSignal {
+    fn park(&self) -> bool {
+        !matches!(
+            self.state
+                .compare_exchange(RUNNING, WAITING, Ordering::AcqRel, Ordering::Acquire),
+            Err(COMPLETE)
+        )
+    }
+
+    fn finish(&self) -> bool {
+        self.state.swap(COMPLETE, Ordering::AcqRel) == WAITING
+    }
+}
+
+// Also wake the event loop if the worker drops the job without a reply.
+struct Reply {
+    send: Option<mpsc::SyncSender<Result<Timing, String>>>,
+    signal: Arc<SubmissionSignal>,
+}
+impl Reply {
+    fn complete(mut self, result: Result<Timing, String>) {
+        if let Some(send) = self.send.take() {
+            let _ = send.send(result);
+        }
+    }
+}
+impl Drop for Reply {
+    fn drop(&mut self) {
+        drop(self.send.take());
+        if self.signal.finish()
+            && let Some(events) = self.signal.wake.get()
+        {
+            events.post(UserEvent::WindowSubmitted(self.signal.clone()));
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(crate) struct Timing {
@@ -17,9 +72,27 @@ pub(crate) struct Timing {
     pub submitted: Instant,
     pub presented: Instant,
     pub next_prepare: Option<(Instant, Instant)>,
+    pub deferred_redraws: u64,
+    pub first_deferred: Option<Instant>,
 }
 
 impl Timing {
+    pub fn profile(&self) -> WorkerProfile {
+        let elapsed = |a: Instant, b: Instant| {
+            xrack_runtime::frame_profile::micros(b.saturating_duration_since(a))
+        };
+        WorkerProfile {
+            queue_us: elapsed(self.handed_off, self.render_start),
+            encode_submit_us: elapsed(self.render_start, self.submitted),
+            present_call_us: elapsed(self.submitted, self.presented),
+            overlap_us: xrack_runtime::frame_profile::micros(self.overlap()),
+            deferred_redraws: self.deferred_redraws,
+            pressure_us: self
+                .first_deferred
+                .map_or(0, |t| elapsed(t, self.presented)),
+        }
+    }
+
     pub fn overlap(&self) -> std::time::Duration {
         self.next_prepare
             .map_or(std::time::Duration::ZERO, |(start, end)| {
@@ -30,6 +103,10 @@ impl Timing {
 }
 
 struct Pending {
+    signal: Arc<SubmissionSignal>,
+    deferred_redraws: u64,
+    first_deferred: Option<Instant>,
+    observer: Option<Box<dyn FnOnce(WorkerProfile)>>,
     done: Receiver<Result<Timing, String>>,
     next_prepare: Option<(Instant, Instant)>,
 }
@@ -40,6 +117,49 @@ pub(crate) struct WindowPipeline {
 }
 
 impl WindowPipeline {
+    /// Called before input sampling, animation ticks or surface acquisition.
+    /// Coalesce redraws while busy. The event loop keeps servicing input.
+    pub fn defer(&mut self, events: &WindowEvents) -> bool {
+        let Some(p) = &mut self.pending else {
+            return false;
+        };
+        if p.signal.state.load(Ordering::Acquire) == COMPLETE {
+            return false;
+        }
+        p.signal.wake.get_or_init(|| events.clone());
+        if !p.signal.park() {
+            return false;
+        }
+        p.first_deferred.get_or_insert_with(Instant::now);
+        p.deferred_redraws = p.deferred_redraws.saturating_add(1);
+        true
+    }
+
+    pub fn matches(&self, signal: &Arc<SubmissionSignal>) -> bool {
+        self.pending
+            .as_ref()
+            .is_some_and(|p| Arc::ptr_eq(signal, &p.signal))
+    }
+
+    pub fn observe(
+        &mut self,
+        events: Option<&WindowEvents>,
+        observer: impl FnOnce(WorkerProfile) + 'static,
+    ) {
+        if let Some(p) = &mut self.pending {
+            p.observer = Some(Box::new(observer));
+            // A static UI may have no subsequent redraw. Publish the final
+            // sample without scheduling a synthetic frame. If the worker
+            // won the race, the UI thread is responsible for the wake.
+            if let Some(events) = events {
+                p.signal.wake.get_or_init(|| events.clone());
+                if !p.signal.park() {
+                    events.post(UserEvent::WindowSubmitted(p.signal.clone()));
+                }
+            }
+        }
+    }
+
     pub fn dispatch(
         &mut self,
         renderer: &mut Renderer,
@@ -58,6 +178,22 @@ impl WindowPipeline {
     ) {
         debug_assert!(self.pending.is_none());
         let (send, done) = mpsc::sync_channel(1);
+        let signal = Arc::<SubmissionSignal>::default();
+        let reply = Reply {
+            send: Some(send),
+            signal: signal.clone(),
+        };
+        #[cfg(target_os = "macos")]
+        let prepare = {
+            let producer = std::thread::current().id();
+            move || {
+                // enqueue_window can run inline when threading is disabled.
+                if std::thread::current().id() != producer {
+                    crate::metal_presentation::configure_display_worker();
+                }
+                prepare()
+            }
+        };
         let handed_off = Instant::now();
         renderer.dispatch_window_with_tail(
             prepare,
@@ -66,7 +202,9 @@ impl WindowPipeline {
                 let result = objc2::rc::autoreleasepool(|_| present(token));
                 #[cfg(not(target_os = "macos"))]
                 let result = present(token);
-                let _ = send.send(result.map(|()| Timing {
+                reply.complete(result.map(|()| Timing {
+                    first_deferred: None,
+                    deferred_redraws: 0,
                     frame,
                     handed_off,
                     work,
@@ -79,6 +217,10 @@ impl WindowPipeline {
             },
         );
         self.pending = Some(Pending {
+            signal,
+            first_deferred: None,
+            deferred_redraws: 0,
+            observer: None,
             done,
             next_prepare: None,
         });
@@ -101,6 +243,11 @@ impl WindowPipeline {
             .recv()
             .map_err(|_| "window render thread disconnected")??;
         timing.next_prepare = pending.next_prepare;
+        timing.first_deferred = pending.first_deferred;
+        timing.deferred_redraws = pending.deferred_redraws;
+        if let Some(observe) = pending.observer {
+            observe(timing.profile());
+        }
         Ok(Some(timing))
     }
 }
@@ -118,10 +265,52 @@ mod tests {
     use super::*;
     use std::time::Duration;
     #[test]
+    fn bursts_arm_one_wake_and_a_finished_frame_never_parks() {
+        let gate = SubmissionSignal::default();
+        for _ in 0..1000 {
+            assert!(gate.park());
+        }
+        assert!(gate.finish());
+        assert!(!gate.finish());
+        assert!(!gate.park());
+        let ready = SubmissionSignal::default();
+        assert!(!ready.finish());
+        assert!(!ready.park());
+    }
+
+    #[test]
+    fn disconnect_unparks_waiter_and_rejects_a_late_signal() {
+        let signal = Arc::<SubmissionSignal>::default();
+        let (send, done) = mpsc::sync_channel(1);
+        let mut pipeline = WindowPipeline {
+            pending: Some(Pending {
+                signal: signal.clone(),
+                done,
+                first_deferred: None,
+                deferred_redraws: 0,
+                observer: None,
+                next_prepare: None,
+            }),
+        };
+        assert!(pipeline.matches(&signal));
+        assert!(!pipeline.matches(&Arc::default()));
+        assert!(signal.park());
+        drop(Reply {
+            send: Some(send),
+            signal: signal.clone(),
+        });
+        assert!(!signal.park());
+        assert!(pipeline.drain().is_err());
+        assert!(!pipeline.matches(&signal));
+    }
+
+    #[test]
     fn only_actual_worker_and_gui_work_overlap() {
         let t = Instant::now();
         let at = |n| t + Duration::from_micros(n);
         let mut timing = Timing {
+            first_deferred: Some(at(30)),
+            deferred_redraws: 3,
             frame: 1,
             work: Default::default(),
             pipelines: Default::default(),
@@ -131,6 +320,8 @@ mod tests {
             presented: at(95),
             next_prepare: Some((at(3), at(25))),
         };
+        assert_eq!(timing.profile().pressure_us, 65);
+        assert_eq!(timing.profile().deferred_redraws, 3);
         assert_eq!(timing.overlap(), Duration::from_micros(17));
         timing.next_prepare = Some((at(60), at(80)));
         assert_eq!(timing.overlap(), Duration::ZERO);

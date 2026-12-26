@@ -9,7 +9,7 @@ use crate::scene3d::{Mesh3D, MeshPbr, MeshTangent, MeshTopology, MeshVertex};
 impl SceneObject {
     pub(crate) fn particle_prototype(&self) -> Option<Mesh3D> {
         let pose = self.vertex_deformation();
-        if self.transform.linear == Matrix3::identity()
+        if self.world_linear() == Matrix3::identity()
             && self.transform.origin == Vector3::zeros()
             && !pose.is_deformed()
         {
@@ -17,12 +17,12 @@ impl SceneObject {
         }
         let mesh = self.mesh.material_source()?;
         let mut vertices = Vec::with_capacity(self.mesh.vertices().len());
-        let normal_transform = self.transform.inverse.transpose();
+        let normal_transform = self.world_inverse().transpose();
         let mut triangle_bases = Vec::new();
         let mut parts = Mesh3D::Imported(mesh.clone()).parts().to_vec();
         let mut push = |mut vertex: MeshVertex| {
             vertex.position = (self.transform.origin
-                + self.transform.linear * Vector3::from(vertex.position))
+                + self.world_linear() * Vector3::from(vertex.position))
             .into();
             let normal = normal_transform * Vector3::from(vertex.normal);
             vertex.normal = normal.try_normalize(1e-12).unwrap_or(Vector3::y()).into();
@@ -83,7 +83,7 @@ impl SceneObject {
                     .map_or_else(Matrix3::identity, |rows| {
                         Matrix3::from_fn(|r, c| rows[r][c])
                     });
-                let inverse = previous * self.transform.inverse;
+                let inverse = previous * self.world_inverse();
                 part.volume_inverse = Some(std::array::from_fn(|r| {
                     std::array::from_fn(|c| inverse[(r, c)])
                 }));
@@ -153,9 +153,8 @@ impl SceneObject {
                 ^ reflected
                 ^ skin.is_some_and(|linear| linear.determinant() < 0.);
             let local = basis.map(|(linear, _)| linear).or(skin);
-            let transform = local.map_or(self.transform.linear, |linear| {
-                self.transform.linear * linear
-            });
+            let transform =
+                local.map_or(self.world_linear(), |linear| self.world_linear() * linear);
             let sign = if mirrored {
                 original_sign.saturating_neg()
             } else {

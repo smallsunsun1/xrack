@@ -45,7 +45,16 @@ enum Slot {
     Mount(RowKey),
 }
 
+type Address = (Option<SceneNodeId>, Slot);
+
+struct PathEntry {
+    live: bool,
+    id: SceneNodeId,
+    address: Address,
+}
+
 struct Entry {
+    live: bool,
     id: SceneNodeId,
     scene: Node,
     ordinal: usize,
@@ -55,8 +64,8 @@ struct Entry {
 /// Reconciles committed scene nodes without using a row's position as its identity.
 #[derive(Default)]
 pub struct SceneIndex {
-    entries: BTreeMap<(Option<SceneNodeId>, Slot), Entry>,
-    paths: BTreeMap<Vec<usize>, SceneNodeId>,
+    entries: BTreeMap<Address, Entry>,
+    paths: BTreeMap<Vec<usize>, PathEntry>,
     scene: Option<Node>,
     generation: u64,
     views: BTreeMap<SceneNodeId, crate::ListRowLocator>,
@@ -64,7 +73,7 @@ pub struct SceneIndex {
 
 impl SceneIndex {
     pub fn node_at(&self, path: &[usize]) -> Option<SceneNodeId> {
-        self.paths.get(path).copied()
+        self.paths.get(path).map(|entry| entry.id)
     }
 
     pub fn is_pooled(&self, id: SceneNodeId) -> bool {
@@ -75,36 +84,87 @@ impl SceneIndex {
 
     pub fn synchronize(&mut self, scene: &Node, generation: u64) -> SceneChanges {
         if self.generation == generation
-            && self
-                .scene
-                .as_ref()
-                .is_some_and(|old| old.shares_storage_with(scene))
+            && let Some(old) = &self.scene
         {
-            return SceneChanges::default();
+            if old.shares_storage_with(scene) {
+                crate::update_profile::sync_scene(0, self.paths.len(), false);
+                return SceneChanges::default();
+            }
+            // Commit only after checking all changed branches. A late mismatch
+            // must leave the previous tree intact for keyed reconciliation.
+            if self.entries.len() == self.paths.len()
+                && let Some(changes) = self.patch(scene)
+            {
+                self.scene = Some(scene.clone());
+                return changes;
+            }
+        }
+        self.reconcile(scene, generation)
+    }
+
+    fn patch(&mut self, scene: &Node) -> Option<SceneChanges> {
+        let mut patches = Vec::new();
+        collect_changes(
+            self.scene.as_ref()?,
+            scene,
+            None,
+            &self.paths,
+            &mut Vec::new(),
+            &mut patches,
+        )?;
+        // A list locator can change independently of its mounted rows.
+        // Preserve the keyed path and its bounded pool in this case.
+        if patches.iter().any(|(slot, node, _)| {
+            self.views.contains_key(&slot.id) || node.row_locator().is_some()
+        }) {
+            return None;
         }
         let mut changes = SceneChanges::default();
-        let mut previous = std::mem::take(&mut self.entries);
+        crate::update_profile::sync_scene(
+            patches.len(),
+            self.paths.len().saturating_sub(patches.len()),
+            false,
+        );
+        for (slot, node, parent) in patches {
+            let entry = self.entries.get_mut(&slot.address)?;
+            compare(&entry.scene, node, parent, &mut changes);
+            entry.scene = node.clone();
+        }
+        Some(changes)
+    }
+
+    fn reconcile(&mut self, scene: &Node, generation: u64) -> SceneChanges {
+        let mut changes = SceneChanges::default();
         if self.generation != generation {
-            changes.removed = previous.len();
-            previous.clear();
+            changes.removed = self.entries.len();
+            self.entries.clear();
+            self.paths.clear();
         }
         self.generation = generation;
-        self.paths.clear();
         self.views.clear();
+        let mut shared = 0;
+        // Relink changing paths in place. Rows that just shifted in the
+        // viewport keep their address, ID and previous paint inputs.
+
         self.visit(
             scene,
             None,
             Slot::Root,
             &mut Vec::new(),
-            &mut previous,
+            &mut shared,
             &mut changes,
         );
+        self.paths
+            .retain(|_, entry| std::mem::take(&mut entry.live));
         // A logical row can still be in the model after its renderer leaves
         // the viewport. Keep a bounded set of detached identities for it and
         // its children. A deleted model key is always retired.
         const MAX_POOLED_NODES: usize = 256;
         let mut kept = BTreeSet::new();
-        for ((parent, slot), mut entry) in previous {
+        self.entries.retain(|(parent, slot), entry| {
+            if std::mem::take(&mut entry.live) {
+                return true;
+            }
             let keep = kept.len() < MAX_POOLED_NODES
                 && parent.is_some_and(|parent| {
                     kept.contains(&parent)
@@ -123,11 +183,12 @@ impl SceneIndex {
                 }
                 entry.pooled = true;
                 kept.insert(entry.id);
-                self.entries.insert((parent, slot), entry);
             } else {
                 changes.removed += 1;
             }
-        }
+            keep
+        });
+        crate::update_profile::sync_scene(self.paths.len().saturating_sub(shared), shared, true);
         self.scene = Some(scene.clone());
         changes
     }
@@ -138,7 +199,7 @@ impl SceneIndex {
         parent: Option<(SceneNodeId, ItemKind)>,
         slot: Slot,
         path: &mut Vec<usize>,
-        previous: &mut BTreeMap<(Option<SceneNodeId>, Slot), Entry>,
+        shared: &mut usize,
         changes: &mut SceneChanges,
     ) {
         if node.kind == ItemKind::Empty {
@@ -147,29 +208,53 @@ impl SceneIndex {
         let parent_kind = parent.map(|(_, kind)| kind);
         let parent = parent.map(|(id, _)| id);
         let ordinal = path.last().copied().unwrap_or_default();
-        let id = match previous.remove(&(parent, slot.clone())) {
-            Some(old) if same_slot(&old.scene, node) => {
-                changes.moved += usize::from(ordinal != old.ordinal);
-                changes.reused_rows += usize::from(old.pooled && matches!(slot, Slot::Row(..)));
-                compare(&old.scene, node, parent_kind, changes);
-                old.id
-            }
-            old => {
-                changes.removed += usize::from(old.is_some());
+        let address = (parent, slot);
+        let id = if let Some(entry) = self.entries.get_mut(&address) {
+            if same_slot(&entry.scene, node) {
+                changes.moved += usize::from(ordinal != entry.ordinal);
+                changes.reused_rows +=
+                    usize::from(entry.pooled && matches!(address.1, Slot::Row(..)));
+                if entry.scene.shares_storage_with(node) {
+                    *shared += 1;
+                } else {
+                    compare(&entry.scene, node, parent_kind, changes);
+                    entry.scene = node.clone();
+                }
+            } else {
+                changes.removed += 1;
                 changes.inserted += 1;
-                SceneNodeId::allocate()
+                entry.id = SceneNodeId::allocate();
+                entry.scene = node.clone();
             }
+            entry.live = true;
+            entry.ordinal = ordinal;
+            entry.pooled = false;
+            entry.id
+        } else {
+            changes.inserted += 1;
+            let id = SceneNodeId::allocate();
+            self.entries.insert(
+                address.clone(),
+                Entry {
+                    live: true,
+                    id,
+                    scene: node.clone(),
+                    ordinal,
+                    pooled: false,
+                },
+            );
+            id
         };
-        self.paths.insert(path.clone(), id);
-        self.entries.insert(
-            (parent, slot),
-            Entry {
-                id,
-                scene: node.clone(),
-                ordinal,
-                pooled: false,
-            },
-        );
+        let next = PathEntry {
+            live: true,
+            id,
+            address,
+        };
+        if let Some(existing) = self.paths.get_mut(path.as_slice()) {
+            *existing = next;
+        } else {
+            self.paths.insert(path.clone(), next);
+        }
         if let Some(locator) = &node.row_locator() {
             self.views.insert(id, locator.clone());
         }
@@ -193,10 +278,47 @@ impl SceneIndex {
                 Slot::Child(index)
             };
             path.push(index);
-            self.visit(child, parent, slot, path, previous, changes);
+            self.visit(child, parent, slot, path, shared, changes);
             path.pop();
         }
     }
+}
+
+// A storage match prunes the entire branch, even when a parent has
+// changed. Logical indices matter for virtualized table columns.
+fn collect_changes<'a>(
+    old: &Node,
+    node: &'a Node,
+    parent: Option<ItemKind>,
+    paths: &'a BTreeMap<Vec<usize>, PathEntry>,
+    path: &mut Vec<usize>,
+    patches: &mut Vec<(&'a PathEntry, &'a Node, Option<ItemKind>)>,
+) -> Option<()> {
+    if old.shares_storage_with(node) {
+        return Some(());
+    }
+    if !same_slot(old, node) || old.children.len() != node.children.len() {
+        return None;
+    }
+    if node.kind == ItemKind::Empty {
+        return Some(());
+    }
+    let slot = paths.get(path)?;
+    patches.push((slot, node, parent));
+    for ((a, prior), (b, child)) in old
+        .materialized_children()
+        .zip(node.materialized_children())
+    {
+        if a != b {
+            return None;
+        }
+        if !prior.shares_storage_with(child) {
+            path.push(b);
+            collect_changes(prior, child, Some(node.kind), paths, path, patches)?;
+            path.pop();
+        }
+    }
+    Some(())
 }
 
 fn same_slot(old: &Node, new: &Node) -> bool {
@@ -208,6 +330,20 @@ fn same_slot(old: &Node, new: &Node) -> bool {
 
 fn compare(old: &Node, new: &Node, parent_kind: Option<ItemKind>, changes: &mut SceneChanges) {
     let delta = old.changes_as_child(new, parent_kind);
+    if let Some(id) = new.element_id() {
+        for (changed, kind) in [
+            (delta.measure, "measure"),
+            (delta.transform, "transform"),
+            (delta.clip, "clip"),
+            (delta.paint, "paint"),
+            (delta.input, "input"),
+            (delta.accessibility, "accessibility"),
+        ] {
+            if changed {
+                crate::update_profile::record("dirty", id, Some(kind));
+            }
+        }
+    }
     changes.measure += usize::from(delta.measure);
     changes.transform += usize::from(delta.transform);
     changes.clip += usize::from(delta.clip);
@@ -220,6 +356,90 @@ fn compare(old: &Node, new: &Node, parent_kind: Option<ItemKind>, changes: &mut 
 mod tests {
     use super::*;
     use crate::{Color, VecModel};
+
+    fn grouped(n: usize) -> Node {
+        let mut root = Node::new("Window", None);
+        for _ in 0..n {
+            let mut group = Node::new("Rectangle", None);
+            for _ in 0..n {
+                let mut leaf = Node::new("Rectangle", Some("tile"));
+                leaf.mark_paint_only_background();
+                group.children.push(leaf);
+            }
+            root.children.push(group);
+        }
+        root
+    }
+
+    #[test]
+    fn patch_only_replaces_changed_ancestors_and_preserves_sibling_ids() {
+        let mut root = grouped(10);
+        let mut index = SceneIndex::default();
+        assert_eq!(index.synchronize(&root, 0).inserted, 111);
+        let id = index.node_at(&[9, 9]);
+        root.children[4].children[6]
+            .properties
+            .insert("background", Color(0x123456ff).into());
+        let sample = crate::update_profile::measure(|| {
+            let changes = index.synchronize(&root, 0);
+            assert_eq!((changes.paint, changes.measure), (1, 0));
+        })
+        .unwrap();
+        assert_eq!(
+            (
+                sample.scene_compared,
+                sample.scene_reused,
+                sample.scene_reconciled
+            ),
+            (3, 108, 0)
+        );
+        assert_eq!(index.node_at(&[9, 9]), id);
+        assert!(sample.causes.iter().any(|e| e.kind == "dirty"
+            && e.target == "tile"
+            && e.source.as_deref() == Some("paint")));
+        // A structural edit after a paint edit must not swallow the paint.
+        root.children[0].children[1]
+            .properties
+            .insert("background", Color(0xffffffff).into());
+        root.children[9].children.pop();
+        let changes = index.synchronize(&root, 0);
+        assert_eq!((changes.removed, changes.paint), (1, 1));
+        assert_eq!(index.node_at(&[9, 9]), None);
+    }
+
+    #[test]
+    #[ignore = "local CPU benchmark; compare the same updates on both paths"]
+    fn sparse_scene_sync_benchmark() {
+        let mut root = grouped(100);
+        let mut retained = SceneIndex::default();
+        let mut rebuilt = SceneIndex::default();
+        retained.synchronize(&root, 0);
+        rebuilt.synchronize(&root, 0);
+        let mut timings = [Vec::new(), Vec::new()];
+        for j in 0..110 {
+            let leaf = &mut root.children[j % 100].children[(j * 7) % 100];
+            leaf.properties
+                .insert("background", Color(0x123400ff + (j as u32) * 256).into());
+            let mut result = [SceneChanges::default(); 2];
+            for k in [j % 2, 1 - j % 2] {
+                let start = std::time::Instant::now();
+                result[k] = if k == 0 {
+                    rebuilt.reconcile(&root, 0)
+                } else {
+                    retained.synchronize(&root, 0)
+                };
+                if j >= 10 {
+                    timings[k].push(start.elapsed().as_nanos());
+                }
+            }
+            assert_eq!(result[0], result[1]);
+            assert_eq!(result[1].paint, 1);
+        }
+        for (name, mut t) in ["reconcile", "patch"].into_iter().zip(timings) {
+            t.sort_unstable();
+            println!("{name} p50={}ns p95={}ns", t[49], t[94]);
+        }
+    }
 
     #[test]
     fn row_ids_follow_reordering_and_are_replaced_after_removal() {

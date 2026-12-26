@@ -47,6 +47,7 @@ async function runningApps() {
 function page(webview, media) {
     const nonce = randomBytes(16).toString('hex');
     const script = webview.asWebviewUri(vscode.Uri.joinPath(media, 'attached-app.js'));
+    const history = webview.asWebviewUri(vscode.Uri.joinPath(media, 'frame-history.js'));
     const stylesheet = webview.asWebviewUri(vscode.Uri.joinPath(media, 'attached-app.css'));
     const viewportStatistics = webview.asWebviewUri(vscode.Uri.joinPath(media, 'viewport-statistics.js'));
     return `<!doctype html>
@@ -82,6 +83,7 @@ function page(webview, media) {
 </section>
 <section id="update-section" hidden aria-labelledby="update-title">
   <h2 id="update-title">UI updates</h2>
+  <div id="frame-history"></div>
   <label id="render-filter" hidden>Render input
     <select id="render-input"><option value="">All decisions</option></select>
   </label>
@@ -98,6 +100,7 @@ function page(webview, media) {
 </section>
 </main>
 <script nonce="${nonce}" src="${viewportStatistics}"></script>
+<script nonce="${nonce}" src="${history}"></script>
 <script nonce="${nonce}" src="${script}"></script>
 </body></html>`;
 }

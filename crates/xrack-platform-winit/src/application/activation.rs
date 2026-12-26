@@ -189,16 +189,32 @@ impl<C: Component> Application<C> {
                     dispatch()
                 }
             };
-            let clicked = if let Some(inspector) = inspector {
+            let clicked = if inspector.is_some() || self.frame_profiler.is_some() {
                 let mut result = false;
-                inspector.measure_update(|| {
+                let click = || {
                     xrack_runtime::update_profile::record(
                         "click",
                         target.element_id().unwrap_or("<unnamed>"),
                         None,
                     );
                     result = invoke();
-                });
+                };
+                let sample = if let Some(inspector) = &inspector {
+                    inspector.measured_sample(
+                        self.frame_profiler.as_ref().map(|p| p.next_frame()),
+                        click,
+                    )
+                } else {
+                    xrack_runtime::update_profile::measure(click)
+                };
+                if let Some(sample) = sample {
+                    if let Some(profiler) = &mut self.frame_profiler {
+                        profiler.observe("input", &sample);
+                    }
+                    if let Some(inspector) = inspector {
+                        inspector.push_sample(sample);
+                    }
+                }
                 result
             } else {
                 invoke()

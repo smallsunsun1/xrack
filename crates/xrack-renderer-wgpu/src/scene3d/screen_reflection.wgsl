@@ -179,22 +179,30 @@ fn trace_ray(origin: vec3<f32>, n: vec3<f32>, ray: vec3<f32>, limits: vec3<f32>,
                 continue;
             }
         }
-        if segment_depth(start.z, end.z, fraction, weights) < view_depth(pixel, raw) {
+        let ray_z = segment_depth(start.z, end.z, fraction, weights);
+        let surface_z = view_depth(pixel, raw);
+        if ray_z < surface_z {
             continue;
         }
         var lo = f32(index - 1u) / steps;
         var hi = fraction;
+        // The upper endpoint has already passed the bounds and clear-depth
+        // checks. Keep its signed separation whenever the bracket shrinks.
+        var gap = ray_z - surface_z;
         for (var j = 0; j < 4; j += 1) {
             let mid = 0.5 * (lo + hi);
             let at = mix(uv0, uv1, mid);
-            if within(at) && error_at(start, end, at, mid, weights) >= 0.0 {
-                hi = mid;
-            } else {
-                lo = mid;
+            if within(at) {
+                let mid_gap = error_at(start, end, at, mid, weights);
+                if mid_gap >= 0.0 {
+                    hi = mid;
+                    gap = mid_gap;
+                    continue;
+                }
             }
+            lo = mid;
         }
         let hit_uv = mix(uv0, uv1, hi);
-        let gap = error_at(start, end, hit_uv, hi, weights);
         if gap < 0.0 || gap > thickness {
             // We crossed the edge of a foreground object with no plausible
             // surface intersection. Looking behind it is not observable.

@@ -6,6 +6,8 @@ pub(crate) mod delegates;
 mod loaded_physics;
 mod motion;
 mod repeat;
+mod retained;
+pub(super) use retained::RetainedHierarchy;
 mod subtree_lod;
 
 use super::spatial::{PhysicsDeclarations, SpatialParticleSystem};
@@ -917,6 +919,7 @@ impl SceneNode {
         let Some(objects) = objects.filter(|_| !template.is_empty()) else {
             return;
         };
+        let rigid_table = template.len() == 1 && table.len() >= 128;
         let parts: Vec<_> = template
             .into_iter()
             .filter_map(|object| {
@@ -924,24 +927,50 @@ impl SceneNode {
                 let nested = part
                     .imported_placement()
                     .is_some_and(|(_, instance)| instance.is_some());
+                let direct = part.identity_placement();
+                let parent = (rigid_table
+                    && direct
+                    && part.skin_palette().is_none()
+                    && part.morph_weights().is_none())
+                .then_some(root);
                 let identity = table
-                    .surface_instance_source(nested, part.mesh.uses_base_items())
+                    .surface_instance_source(nested, part.mesh.uses_base_items(), parent)
                     .map(Arc::new);
-                Some((part, identity))
+                Some((part, identity, direct))
             })
             .collect();
         if parts.is_empty() {
             return;
         }
         let count = table.len().min((MAX_NODES - objects.len()) / parts.len());
+        // Whole-table movement changes only the origin of each immutable
+        // placement. Do not multiply linear and inverse matrices for it.
+        let translation_only = root.translation_only();
+        let deferred = !translation_only && parts[0].1.as_ref().is_some_and(|s| s.parent.is_some());
+        let basis_limit = if deferred {
+            333_330.0 / root.linear.amax().max(root.inverse.amax())
+        } else {
+            0.0
+        };
         let samples = table.indices().take(count).filter_map(|index| {
             let mut sample = table.sample(index)?;
-            sample.transform = root.child(sample.transform)?;
+            if translation_only {
+                sample.transform.origin += root.origin;
+                sample.transform = sample.transform.checked_origin()?;
+            } else if deferred {
+                sample.transform = root.place_rigid(sample.transform, basis_limit)?;
+            } else {
+                sample.transform = root.child(sample.transform)?;
+            }
             Some((index as u32, sample))
         });
-        let place = |(part, identity): &(SceneObject, Option<_>),
+        let place = |(part, identity, direct): &(SceneObject, Option<_>, bool),
                      (index, sample): (u32, InstancePlacement)| {
-            let mut object = part.clone().with_parent_transform(sample.transform)?;
+            let mut object = if *direct {
+                part.clone().at_placement(sample.transform)
+            } else {
+                part.clone().with_parent_transform(sample.transform)?
+            };
             let (node, inner) = part.imported_placement().unwrap_or((NO_MESH_NODE, None));
             let ordinal = inner.map_or(index, |inner| {
                 index * super::MAX_MESH_INSTANCES as u32 + inner
@@ -1535,6 +1564,16 @@ impl CaptureRoots {
 
 type DistanceSelections = VecDeque<([f32; 3], Arc<SceneVisibility>)>;
 
+struct GeometrySummary {
+    model_blends: Vec<u32>,
+    material_probe_rows: Vec<u32>,
+    shared_layers: u64,
+    raster_size: f32,
+    distance_lods: Vec<usize>,
+    has_section_caps: bool,
+    lod_fade: bool,
+}
+
 impl SceneGeometry {
     fn new(objects: Vec<SceneObject>, lod_objects: usize) -> Arc<Self> {
         Self::with_lod_nodes(objects.into(), lod_objects, None)
@@ -1567,6 +1606,37 @@ impl SceneGeometry {
                 material_probe_rows.push(index as u32);
             }
         }
+        Self::from_summary(
+            objects,
+            lod_objects,
+            lod_nodes,
+            GeometrySummary {
+                model_blends,
+                material_probe_rows,
+                shared_layers,
+                raster_size,
+                distance_lods,
+                has_section_caps,
+                lod_fade,
+            },
+        )
+    }
+
+    fn from_summary(
+        objects: Arc<[SceneObject]>,
+        lod_objects: usize,
+        lod_nodes: Option<Arc<LodSceneNodes>>,
+        summary: GeometrySummary,
+    ) -> Arc<Self> {
+        let GeometrySummary {
+            model_blends,
+            material_probe_rows,
+            shared_layers,
+            raster_size,
+            distance_lods,
+            has_section_caps,
+            lod_fade,
+        } = summary;
         Arc::new(Self {
             objects,
             model_blends,
@@ -1993,6 +2063,7 @@ fn rigid_table_levels(
     source: &SceneNode,
     levels: &[LodLevel],
     adaptive: bool,
+    radius: f64,
 ) -> Option<f64> {
     let [mesh] = source.mesh.as_ref()?.geometry_meshes() else {
         return None;
@@ -2014,10 +2085,8 @@ fn rigid_table_levels(
         })
         .collect::<Option<Vec<_>>>()?
         .into();
-    let mut radius = 0.0_f64;
-    for o in rows {
-        radius = radius.max(LodProjection::Orthographic(1.).size(o.world_bounds()));
-        if adaptive {
+    if adaptive {
+        for o in rows {
             o.instance_lods = Some(proxies.clone());
         }
     }
@@ -4149,7 +4218,10 @@ impl SceneModel {
                     || group.instance_radius.is_some() && matches!(choice, LodChoice::Single(_))
             })
         {
-            let mut rows = source.to_vec();
+            // Allocate directly in the retained slice rather than making a
+            // temporary full-table Vec and moving it to a second allocation.
+            let mut storage: Arc<[SceneObject]> = Arc::from(source.objects().as_ref());
+            let rows = Arc::make_mut(&mut storage);
             let mut count = 0;
             for (group, choice) in self.lod_groups.iter().zip(levels) {
                 if let Some(index) = choice.dominant().checked_sub(1) {
@@ -4161,7 +4233,7 @@ impl SceneModel {
                     count += 1;
                 }
             }
-            return SceneGeometry::with_lod_nodes(rows.into(), count, None);
+            return SceneGeometry::with_lod_nodes(storage, count, None);
         }
         let mut objects = Vec::with_capacity(source.len());
         let mut lod_objects = branch_levels
@@ -5675,7 +5747,35 @@ pub(crate) fn prepare_model<T: Clone>(
     renderables: bool,
     (observe_rows, preparation): (bool, ScenePreparation),
 ) -> Arc<SceneModel> {
-    let project_row = |index, row| {
+    prepare_cached_model(
+        None,
+        model,
+        project,
+        renderables,
+        (observe_rows, preparation),
+    )
+}
+
+pub(super) fn prepare_cached_model<T: Clone>(
+    rows: Option<&super::projection::ProjectedRows>,
+    model: &VecModel<T>,
+    project: impl Fn(T) -> Option<SceneNode>,
+    renderables: bool,
+    (observe_rows, preparation): (bool, ScenePreparation),
+) -> Arc<SceneModel> {
+    let persistent =
+        rows.filter(|_| observe_rows && renderables && preparation != ScenePreparation::Fragment);
+    if let Some(cache) = persistent {
+        let mut hierarchy = cache.hierarchy.take();
+        let result = hierarchy.patch(model.structure_stamp_untracked(), |index, key| {
+            cache.project(key, || project(model.row(index)?))
+        });
+        cache.hierarchy.replace(hierarchy);
+        if let Some(scene) = result {
+            return scene;
+        }
+    }
+    let project_row = |index: usize, row: T| {
         let mut node = project(row)?;
         node.row = index as u32;
         Some(node)
@@ -5684,7 +5784,15 @@ pub(crate) fn prepare_model<T: Clone>(
         // A live model can change through another handle after this read.
         let count = model.len().min(MAX_NODES);
         let nodes = (0..count)
-            .filter_map(|index| project_row(index, model.row(index)?))
+            .filter_map(|index| {
+                let Some(cache) = rows else {
+                    return project_row(index, model.row(index)?);
+                };
+                let key = model.row_key_untracked(index)?;
+                let mut node = cache.project(key, || project(model.row(index)?))?;
+                node.row = index as u32;
+                Some(node)
+            })
             .collect();
         (count, nodes)
     } else {
@@ -5724,7 +5832,11 @@ pub(crate) fn prepare_model<T: Clone>(
             .map(|row| model.row_key_untracked(row))
             .collect();
     }
-    Arc::new(scene)
+    let scene = Arc::new(scene);
+    if let Some(cache) = persistent {
+        cache.remember(&scene);
+    }
+    scene
 }
 
 #[cfg(test)]
@@ -6321,10 +6433,7 @@ fn prepare_nodes(
                 );
                 let end = objects.len();
                 if let Some((mut source, mount, mut levels, automatic)) = candidate
-                    && let Some(bounds) = objects[start..end]
-                        .iter()
-                        .map(SceneObject::world_bounds)
-                        .reduce(Bounds3D::union)
+                    && start < end
                 {
                     if levels
                         .iter()
@@ -6362,13 +6471,28 @@ fn prepare_nodes(
                     } else {
                         1.0
                     };
-                    let instance_radius = (automatic && source.placements.is_some())
+                    // The union and maximum per-copy size use the same posed box.
+                    let mut radius = 0.0_f64;
+                    let rigid_candidate = automatic && source.placements.is_some();
+                    let mut bounds = objects[start].world_bounds();
+                    if rigid_candidate {
+                        radius = LodProjection::Orthographic(1.).size(bounds);
+                    }
+                    for object in &objects[start + 1..end] {
+                        let next = object.world_bounds();
+                        bounds = bounds.union(next);
+                        if rigid_candidate {
+                            radius = radius.max(LodProjection::Orthographic(1.).size(next));
+                        }
+                    }
+                    let instance_radius = rigid_candidate
                         .then(|| {
                             rigid_table_levels(
                                 &mut objects[start..end],
                                 &source,
                                 &levels,
                                 fixed_level.is_none(),
+                                radius,
                             )
                         })
                         .flatten();
@@ -6706,7 +6830,8 @@ pub(super) fn prepare_record_scene(
     (camera_matrices, fields): (&CameraMatrixCache, &SceneRecordColumns),
     text_fonts: crate::scene3d::SceneTextFonts<'_>,
 ) -> Arc<SceneModel> {
-    prepare_model(
+    prepare_cached_model(
+        mesh_inputs.rows.as_ref(),
         list.model(),
         |row| {
             let slots = fields.0.select(&row);

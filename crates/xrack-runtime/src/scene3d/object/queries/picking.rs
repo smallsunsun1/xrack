@@ -69,8 +69,9 @@ impl SceneObject {
         includes: impl Fn(Option<&MeshMaterial>) -> bool,
     ) -> Option<SurfaceHit> {
         // Keep the ray parameter in world units under non-uniform scaling.
-        let local_origin = self.transform.inverse * (ray.origin - self.transform.origin);
-        let world_step = self.transform.inverse * ray.direction;
+        let inverse = self.world_inverse();
+        let local_origin = inverse * (ray.origin - self.transform.origin);
+        let world_step = inverse * ray.direction;
         if !overlaps_bounds(local_origin, world_step, self.bounds(), min, max) {
             return None;
         }
@@ -211,7 +212,7 @@ impl SceneObject {
                 .normalize()
         });
         let sign = if surface.back_face { -1.0 } else { 1.0 };
-        let world_normal = (self.transform.inverse.transpose() * local_normal).normalize();
+        let world_normal = (self.world_inverse().transpose() * local_normal).normalize();
         let slot = self
             .mesh
             .material_at(surface.vertex)

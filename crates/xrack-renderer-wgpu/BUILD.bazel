@@ -21,6 +21,7 @@ filegroup(
         "src/scene3d/grid.wgsl",
         "src/scene3d/instance_compact.wgsl",
         "src/scene3d/instances/visibility.wgsl",
+        "src/scene3d/instances/pick.wgsl",
         "src/scene3d/lens_flare.wgsl",
         "src/scene3d/linked_capture.wgsl",
         "src/scene3d/linked_resolve.wgsl",

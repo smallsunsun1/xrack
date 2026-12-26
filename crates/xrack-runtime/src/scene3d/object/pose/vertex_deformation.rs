@@ -59,7 +59,7 @@ impl SceneObject {
                     .deform::<false>(vertex, *self.mesh.triangle_at(vertex))
                     .map(|vertex| {
                         (self.transform.origin
-                            + self.transform.linear * Vector3::from(vertex.position))
+                            + self.world_linear() * Vector3::from(vertex.position))
                         .into()
                     });
                 if self.is_reflected() {
@@ -93,7 +93,7 @@ impl SceneObject {
         let local = Vector3::from(va.position) * a
             + Vector3::from(vb.position) * b
             + Vector3::from(vc.position) * c;
-        let world = self.transform.origin + self.transform.linear * local;
+        let world = self.transform.origin + self.world_linear() * local;
         world
             .iter()
             .all(|coordinate| coordinate.is_finite())

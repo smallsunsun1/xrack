@@ -11618,10 +11618,12 @@ fn mlir_roundtrip_preserves_typed_expressions_and_unicode() {
         callback add(step: int);
         add(step) => { root.n += step; }
     }"#;
-    let text = lower(source, "中文 file.xr");
+    // Both paths emit statement locations, including the source filename.
+    let filename = "中文 file.xr";
+    let text = lower(source, filename);
     let processed = mlir::process(&text).unwrap();
     let reparsed = mlir::process(&processed.to_mlir()).unwrap();
-    let rust = compile(source, "test.xr").unwrap().rust.to_string();
+    let rust = compile(source, filename).unwrap().rust.to_string();
     assert_eq!(
         xrack_compiler::codegen::generate(&reparsed)
             .unwrap()
@@ -11632,6 +11634,7 @@ fn mlir_roundtrip_preserves_typed_expressions_and_unicode() {
     assert!(rust.contains("pub struct App"));
     assert!(rust.contains("pub fn invoke_add"));
     assert!(rust.contains("你好"));
+    assert!(rust.contains(filename));
 }
 
 #[test]

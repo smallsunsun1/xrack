@@ -279,10 +279,24 @@ impl<'a> Generator<'a> {
             key: element_key(element)?,
         };
         self.emit_node_handles(site, out)?;
+        let plan = if self.use_visual_plan {
+            xrack_resources::ScenePlan::render(element)?
+        } else {
+            None
+        };
+        // Dynamic mounts and rows use their own runtime identity, not a
+        // declaration number shared across instances.
+        let track = plan.is_some_and(|plan| {
+            plan.local() != 0 && plan.local() & xrack_runtime::RenderPlan::STRUCTURE == 0
+        });
+        if track {
+            out.extend(quote!(let __xr_reads=::xrack_runtime::RenderReadScope::begin();));
+        }
         self.emit_element_bindings(site, out, binding_op)?;
-        if self.use_visual_plan
-            && let Some(plan) = xrack_resources::ScenePlan::render(element)?
-        {
+        if track {
+            out.extend(quote!(__xr_reads.finish(&mut #name);));
+        }
+        if let Some(plan) = plan {
             let std::ops::Range { start, end } = plan.declarations();
             let local = plan.local();
             let subtree = plan.subtree();

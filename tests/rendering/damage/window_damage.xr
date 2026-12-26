@@ -375,3 +375,25 @@ export component IncrementalGraphProbe inherits Window {
         }
     }
 }
+
+export component PropertyRangeProbe inherits Window {
+    width: 300px;
+    height: 160px;
+    in-out property <int> health: 100;
+    in-out property <int> mana: 60;
+    in-out property <bool> alternate: false;
+    in-out property <int> unused: 0;
+    bar := Rectangle {
+        width <- root.health * 1px;
+        height: 18px;
+        background: #236854;
+    }
+    label := Text {
+        y: 32px;
+        text <- "Value " + (root.alternate ? root.mana : root.health);
+    }
+    other := Text {
+        y: 80px;
+        text <- "Mana " + root.mana;
+    }
+}

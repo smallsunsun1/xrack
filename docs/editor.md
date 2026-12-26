@@ -632,6 +632,16 @@ with an optional numeric `frame` filter.
   timelines retain the latest 32 steps. Test step numbers are independent of
   native frame numbers.
 
+Use the frame buttons in **UI updates** to pin a submitted frame. **Latest**
+resumes following the stream. A dot marks a recorded click. Compare the
+selected frame with its predecessor, including render worker queue time,
+scene reuse and deferred redraws. The history resets across source
+generations. Expand **Observed events** to see the ordered sample. A link
+from a write to a later read means that the binding read that property in
+the frame. It does not establish that the write was its only input. Source
+links require a unique match in the current compiler plan. For offline
+captures see [frame comparison](testing/profiling.md).
+
 ### Reproduce a failing UI test
 
 Run **XRack: Run UI Test** on a saved test in a trusted workspace. When an

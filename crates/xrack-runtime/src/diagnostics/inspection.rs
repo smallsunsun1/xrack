@@ -486,6 +486,26 @@ impl WindowInspector {
         self.0.borrow().viewport_statistics.clone()
     }
 
+    /// Late completion may arrive after reload, eviction or another submission.
+    /// The callback stays on the UI thread and never owns the window.
+    pub fn worker_observer(&self) -> impl FnOnce(update_profile::WorkerProfile) + 'static {
+        let state = self.0.borrow();
+        let key = (state.generation, state.next_frame);
+        let weak = Rc::downgrade(&self.0);
+        move |worker| {
+            if let Some(state) = weak.upgrade()
+                && let Some(render) = state
+                    .borrow_mut()
+                    .render_samples
+                    .iter_mut()
+                    .rev()
+                    .find(|r| (r.generation, r.frame) == key)
+            {
+                render.update.worker = Some(worker);
+            }
+        }
+    }
+
     pub fn render_samples(&self) -> Vec<RenderSample> {
         self.0.borrow().render_samples.iter().cloned().collect()
     }
@@ -523,6 +543,18 @@ impl WindowInspector {
         frame: Option<(u64, u64)>,
         update: impl FnOnce(),
     ) -> Option<crate::frame_profile::Preparation> {
+        let sample = self.measured_sample(frame, update)?;
+        let preparation = crate::frame_profile::Preparation::from(&sample);
+        self.push_sample(sample);
+        Some(preparation)
+    }
+
+    #[doc(hidden)]
+    pub fn measured_sample(
+        &self,
+        frame: Option<(u64, u64)>,
+        update: impl FnOnce(),
+    ) -> Option<UpdateSample> {
         let (generation, requests) = {
             let mut state = self.0.borrow_mut();
             (
@@ -539,10 +571,7 @@ impl WindowInspector {
             // Several result writes can be coalesced in one native frame.
             requests = ?requests
         );
-        let sample = span.in_scope(|| update_profile::measure(update))?;
-        let preparation = crate::frame_profile::Preparation::from(&sample);
-        self.push_sample(sample);
-        Some(preparation)
+        span.in_scope(|| update_profile::measure(update))
     }
 
     pub fn samples(&self) -> Option<Vec<(u64, u64, UpdateSample)>> {
@@ -821,6 +850,7 @@ fn pending_updates_join_only_the_next_submitted_frame_in_the_same_generation() {
     let _feedback = inspector.presentation_feedback();
     inspector.push_render_sample(UpdateSample::default(), None, 1, SceneChanges::default());
     let first = inspector.render_samples()[0].frame;
+    let observe = inspector.worker_observer();
     assert!(
         inspector
             .samples()
@@ -833,6 +863,15 @@ fn pending_updates_join_only_the_next_submitted_frame_in_the_same_generation() {
     inspector.measure_update(|| {});
     let _feedback = inspector.presentation_feedback();
     inspector.push_render_sample(UpdateSample::default(), None, 2, SceneChanges::default());
+    observe(update_profile::WorkerProfile {
+        deferred_redraws: 3,
+        ..Default::default()
+    });
+    let renders = inspector.render_samples();
+    assert!(renders.last().unwrap().update.worker.is_none());
+    if let Some(first_sample) = renders.iter().find(|s| s.frame == first) {
+        assert_eq!(first_sample.update.worker.unwrap().deferred_redraws, 3);
+    }
     let samples = inspector.samples().unwrap();
     assert_eq!(samples.last().unwrap().2.frame, Some(first + 1));
     assert!(

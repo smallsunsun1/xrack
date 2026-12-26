@@ -40,7 +40,7 @@ impl SceneObject {
             }
             let vertices = pose.deform::<false>(vertex, *self.mesh.triangle_at(vertex));
             let points = vertices.map(|vertex| {
-                self.transform.linear * Vector3::from(vertex.position) + self.transform.origin
+                self.world_linear() * Vector3::from(vertex.position) + self.transform.origin
             });
             let cull = material.map_or(MeshCullMode::None, |material| material.cull_mode);
             if cull != MeshCullMode::None {

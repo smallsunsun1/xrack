@@ -303,9 +303,18 @@ impl Instance {
             .as_deref()
             .map(|action| self.present_action(action, &mut node))
             .transpose()?;
+        let reads = element
+            .render_plan
+            .filter(|plan| {
+                plan.local() != 0 && plan.local() & xrack_runtime::RenderPlan::STRUCTURE == 0
+            })
+            .map(|_| xrack_runtime::RenderReadScope::begin());
         let mut pending = self.evaluate_bindings(element, &mut node, is_instance)?;
         self.apply_control_properties(element, &mut node, picker_value)?;
         self.apply_state_properties(element, &mut node, is_instance)?;
+        if let Some(reads) = reads {
+            reads.finish(&mut node);
+        }
         if is_instance {
             if let Some((cache, source)) = placement_cache {
                 *cache.borrow_mut() = Some(PlacedScene {

@@ -159,6 +159,10 @@ def main() -> None:
         results[mode] = {
             "submitted_triangles": report["color_vertex_references"] / (3 * frames),
             "instance_bytes": report["instance_upload_bytes"] / frames,
+            "parent_dispatches": report.get("gpu_parent_dispatches", 0) / frames,
+            "parent_instances": report.get("gpu_parent_instances", 0) / frames,
+            "parent_bytes": report.get("gpu_parent_bytes", 0) / frames,
+            "local_matrix_bytes": report.get("gpu_local_transform_bytes", 0) / frames,
             "gpu_bins": report.get("gpu_lod_batches", 0) / frames,
             "indirect_draws": report.get("gpu_indirect_draws", 0) / frames,
             "prepare_ms": statistics.median(report["prepare_ms"]),
@@ -170,6 +174,11 @@ def main() -> None:
         raise ValueError("The small rigid copies did not select a proxy")
     if results["auto"]["instance_bytes"] >= 720000:
         raise ValueError("The instance stream was fully rewritten")
+    auto = results["auto"]
+    if auto["parent_dispatches"] != 1 or auto["parent_instances"] != 10_000:
+        raise ValueError("Expected GPU parent updates for all four groups")
+    if auto["local_matrix_bytes"] or auto["instance_bytes"] > 256:
+        raise ValueError("Warm frames must not resend the local pose table")
     if not results["mixed"]["gpu_bins"] or not results["mixed"]["indirect_draws"]:
         raise ValueError("Mixed-size GPU bins were not executed")
     check_mixed(out)

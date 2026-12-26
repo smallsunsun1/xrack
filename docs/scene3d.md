@@ -77,9 +77,33 @@ the error budget. A regular mesh URL keeps the original geometry.
   unsupported streams keep their corresponding CPU paths. Shadow passes
   that require the complete caster list do not use per-copy GPU bins.
   Picking uses the CPU-selected geometry and stable placement identity.
-* A large retained instance stream with translation-only edits can receive
-  absolute coordinate columns. Changes to rotation, scale, flags, tint or
-  population use the normal upload path. Unchanged columns stay resident.
+* On a compute-capable device, large rigid tables can retain their local
+  affine matrices on the GPU. The parent update pass composes world rows
+  before culling and drawing. It uses absolute transforms, so replaying a
+  motion does not accumulate drift. Groups with an identical table and
+  slice share a single local buffer. For direct rigid tables the CPU keeps
+  the world origin and winding, composing the forward basis for bounds
+  and the inverse for local queries on demand. Captures and reparenting
+  materialize the full transform first. Automatic LOD computes group
+  bounds and the largest copy radius in one traversal.
+* The fast path requires a reusable stream of at least 1,024 rows, opaque
+  rigid placement, contiguous source indices, an identity mesh offset and
+  unchanged per-row material, lighting and selection data. It accepts up to
+  64 changed groups of at least 128 rows each. A translation descriptor
+  costs 32 bytes per moving group. An affine descriptor costs 64 bytes.
+  Local matrices cost 48 bytes per unique source row on the first upload.
+  Include this cost when comparing short-lived tables.
+* Population changes, unsupported devices, changes to winding, custom
+  data, sparse edits and deforming geometry retain their existing upload
+  paths. Repeated translation columns can still use an exactly verified
+  period. Independent movement can require dense coordinate uploads.
+
+Use the differences between two `Renderer::scene_draw_stats()` samples to
+check `gpu_parent_dispatches`, `gpu_parent_instances`, `gpu_parent_bytes` and
+`gpu_local_transform_bytes`. The last two are included in
+`instance_upload_bytes`. A warm steady-state run should have no local
+matrix uploads if the same table remains resident. The benchmark checks
+these counters alongside pixel coverage and GPU level selection.
 
 To compare the original, automatic and forced levels, use an empty output
 path on a compute-capable GPU. Pass `--baseline /path/to/old/driving_sim_bench`
@@ -95,6 +119,56 @@ actual indirect execution in a separate mixed-scale grid. It saves raw RGBA
 frames, upload and submission counters, sampled silhouette overlap, and
 warm offscreen throughput including queue drain. It does not measure VSync
 or desktop composition.
+
+### Updating and picking a shared model
+
+A shared mutable model with up to 16,384 rows can reuse authored nodes by
+stable row key. For a fixed hierarchy of uniquely named visible nodes and
+single static meshes, both backends also keep the depth-first order, subtree
+ranges and mapping from model rows to draw objects. A leaf edit visits that
+row. A parent edit visits its subtree in parent-first order, even when children
+were authored first. Overlapping updates are merged.
+
+The cache can keep two generations. A pinned scene, its geometry and its
+object slice remain immutable. When a generation becomes available, it
+replays the edits accumulated since its last use. The first frame, a change
+of structure, an incompatible row or two busy generations require a rebuild.
+A weak GPU reference can require moving contiguous object storage. Spatial
+indices and view-dependent query caches rebuild on demand. Full scene
+comparison, drawing and culling are separate costs.
+
+Inline lists, nested model dependencies and pending geometry jobs keep the
+full projection path. Physics, cameras, constraints, LOD groups, imported
+animation and instance tables use their existing preparation paths. To
+exercise sparse edits, run `bazel test //tests:spatial_repeat_test`. The test
+checks a 10,000-row hierarchy against a fresh projection and checks the
+visited row count independently of wall-clock timing.
+
+After a frame is submitted, native Rust clients can query the same immutable
+object slice that was drawn. For example, keep the ticket between frames.
+
+```rust
+let mut ticket = renderer.pick_instances(
+    geometry.objects(), origin, direction, 500.0, None,
+);
+// In a later event-loop iteration, after normal GPU progress
+if let std::task::Poll::Ready(hit) = ticket.poll() {
+    if hit.valid {
+        println!("{} instance {}", hit.object_id, hit.instance_index);
+    }
+}
+```
+
+For an eligible full resident stream of at least 128 instances, a compute
+pass reads the draw matrices and rejects ray misses against conservative
+boxes. Readback costs four bytes per 32 instances. Exact triangle tests run
+on the CPU in source order for surviving rows. The first query on a snapshot
+also scans its local bounds. Check `uses_gpu()` for dispatch and
+`candidate_count()` after completion. Unavailable compute, a different
+snapshot, a compacted view or readback failure falls back to a CPU query.
+The ticket refers to its original snapshot. Drop obsolete tickets when a
+newer pointer position supersedes them. Ordinary synchronous DSL picking
+continues to use the existing CPU path.
 
 ## Hardware world batches
 

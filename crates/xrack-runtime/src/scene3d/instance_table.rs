@@ -470,7 +470,20 @@ impl PartialEq for InstancePlacements {
     }
 }
 
+/// Immutable local-space input shared by copies of a single rigid mesh.
+/// CPU world transforms remain available to picking, collision and culling.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct TableParent {
+    pub table: InstancePlacements,
+    pub world: SceneTransform,
+    pub deferred_basis: bool,
+}
+
 impl InstancePlacements {
+    pub(super) fn resource_id(&self) -> u64 {
+        self.table.id
+    }
+
     pub fn new(
         table: InstanceTable3D,
         random: Option<SceneRandomInstances>,
@@ -503,11 +516,25 @@ impl InstancePlacements {
         &self,
         nested: bool,
         uses_item_texture: bool,
+        parent: Option<SceneTransform>,
     ) -> Option<SurfaceInstanceSource> {
+        let keys = self
+            .table
+            .source_rows
+            .as_ref()
+            .map(|source| source.keys.clone());
+        if keys.is_none() && parent.is_none() {
+            return None;
+        }
         Some(SurfaceInstanceSource {
-            keys: self.table.source_rows.as_ref()?.keys.clone(),
+            uses_item_texture: keys.is_some() && uses_item_texture,
+            keys,
             nested,
-            uses_item_texture,
+            parent: parent.map(|world| TableParent {
+                table: self.clone(),
+                deferred_basis: !world.translation_only(),
+                world,
+            }),
         })
     }
 
@@ -516,17 +543,19 @@ impl InstancePlacements {
     }
 }
 
-/// Shared identity data for the surfaces of a table's mesh part.
-#[derive(Debug, PartialEq)]
+/// Share the local table and picking keys through a single Arc. A scene
+/// copy must not incur a second atomic reference update per instance.
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct SurfaceInstanceSource {
-    keys: Arc<[RowKey]>,
+    keys: Option<Arc<[RowKey]>>,
+    pub(super) parent: Option<TableParent>,
     pub(super) nested: bool,
     pub(super) uses_item_texture: bool,
 }
 
 impl SurfaceInstanceSource {
     pub(super) fn key(&self, index: u32) -> Option<RowKey> {
-        self.keys.get(index as usize).copied()
+        self.keys.as_ref()?.get(index as usize).copied()
     }
 }
 

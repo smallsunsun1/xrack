@@ -49,7 +49,56 @@ pub(crate) use phases::Phase;
 mod stream;
 #[cfg(target_os = "macos")]
 pub(crate) use stream::Presented;
+#[derive(Default)]
+struct ObservedFrame {
+    number: u64,
+    // Input, update and render have separate budgets. A large list cannot
+    // evict the click that triggered it, or all the later render events.
+    events: [Vec<xrack_runtime::update_profile::Cause>; 3],
+    truncated: bool,
+    scene: [usize; 3],
+}
+
+impl ObservedFrame {
+    fn write(&self, output: &mut impl Write) -> std::io::Result<()> {
+        writeln!(
+            output,
+            "{},render,summary,,,,,,,{},{},{},{}",
+            self.number,
+            self.scene[0],
+            self.scene[1],
+            self.scene[2],
+            u8::from(self.truncated)
+        )?;
+        for (phase, events) in ["input", "update", "render"].into_iter().zip(&self.events) {
+            for event in events {
+                write!(output, "{},{},{}", self.number, phase, event.kind)?;
+                for value in [
+                    Some(event.target.as_str()),
+                    event.source.as_deref(),
+                    event.before.as_deref(),
+                    event.after.as_deref(),
+                ] {
+                    write!(
+                        output,
+                        ",\"{}\"",
+                        value.unwrap_or_default().replace('"', "\"\"")
+                    )?;
+                }
+                writeln!(
+                    output,
+                    ",{},{},,,,",
+                    event.nanos.map(|n| n.to_string()).unwrap_or_default(),
+                    event.bytes.map(|b| b.to_string()).unwrap_or_default()
+                )?;
+            }
+        }
+        Ok(())
+    }
+}
+
 pub(crate) struct WindowProfiler {
+    observed: std::collections::VecDeque<ObservedFrame>,
     stream: Option<stream::Stream>,
     phases: Option<phases::Clock>,
     directory: PathBuf,
@@ -129,6 +178,7 @@ impl WindowProfiler {
             actions: Recorder::new(window_id, started),
             capture: Capture::new(budget_us),
             rendered: Default::default(),
+            observed: Default::default(),
             #[cfg(not(any(target_os = "android", target_os = "ios", target_family = "wasm")))]
             pipeline: Default::default(),
             overlap: Scheduling::default(),
@@ -237,6 +287,37 @@ impl WindowProfiler {
         }
         self.pipeline.push_back(timing);
     }
+    pub(crate) fn observe(
+        &mut self,
+        phase: &str,
+        sample: &xrack_runtime::update_profile::UpdateSample,
+    ) {
+        let number = self.next_frame().1;
+        if self.observed.back().is_none_or(|f| f.number != number) {
+            if self.observed.len() == 240 {
+                self.observed.pop_front();
+            }
+            self.observed.push_back(ObservedFrame {
+                number,
+                ..Default::default()
+            });
+        }
+        let Some(frame) = self.observed.back_mut() else {
+            return;
+        };
+        let events = &mut frame.events[match phase {
+            "input" => 0,
+            "update" => 1,
+            _ => 2,
+        }];
+        let left = 96usize.saturating_sub(events.len());
+        frame.truncated |= sample.causes_truncated || sample.causes.len() > left;
+        events.extend(sample.causes.iter().take(left).cloned());
+        frame.scene[0] += sample.scene_compared;
+        frame.scene[1] += sample.scene_reused;
+        frame.scene[2] += sample.scene_reconciled;
+    }
+
     pub(crate) fn next_frame(&self) -> (u64, u64) {
         (self.window_id, self.capture.next_number())
     }
@@ -320,6 +401,19 @@ impl Drop for WindowProfiler {
             let mut actions = BufWriter::new(File::create(path.with_extension("actions.csv"))?);
             self.actions.write_csv(&mut actions)?;
             actions.flush()?;
+            if !self.observed.is_empty() {
+                let mut out = BufWriter::new(File::create(path.with_extension("causes.csv"))?);
+                writeln!(
+                    out,
+                    "frame,phase,kind,target,source,before,after,nanos,bytes,compared,reused,reconciled,truncated"
+                )?;
+                for sample in &self.observed {
+                    if sample.number < self.next_frame().1 {
+                        sample.write(&mut out)?;
+                    }
+                }
+                out.flush()?;
+            }
             let mut renders = BufWriter::new(File::create(path.with_extension("render.csv"))?);
             writeln!(
                 renders,
@@ -387,7 +481,7 @@ impl Drop for WindowProfiler {
                 let mut stream = BufWriter::new(File::create(path.with_extension("pipeline.csv"))?);
                 writeln!(
                     stream,
-                    "frame,handoff_us,render_start_us,queue_submit_us,present_submit_us,next_prepare_start_us,next_prepare_end_us,overlap_us,worker_canvases,worker_passes,worker_quads,worker_uploads"
+                    "frame,handoff_us,render_start_us,queue_submit_us,present_submit_us,next_prepare_start_us,next_prepare_end_us,overlap_us,worker_canvases,worker_passes,worker_quads,worker_uploads,deferred_redraws,pressure_us"
                 )?;
                 let us =
                     |at: Instant| frame_profile::micros(at.saturating_duration_since(self.started));
@@ -398,7 +492,7 @@ impl Drop for WindowProfiler {
                         .unwrap_or_default();
                     writeln!(
                         stream,
-                        "{},{},{},{},{},{start},{end},{},{},{},{},{}",
+                        "{},{},{},{},{},{start},{end},{},{},{},{},{},{},{}",
                         t.frame,
                         us(t.handed_off),
                         us(t.render_start),
@@ -408,7 +502,9 @@ impl Drop for WindowProfiler {
                         t.work.packets,
                         t.work.passes,
                         t.work.quads,
-                        t.work.uploads
+                        t.work.uploads,
+                        t.deferred_redraws,
+                        t.profile().pressure_us
                     )?;
                 }
                 stream.flush()?;

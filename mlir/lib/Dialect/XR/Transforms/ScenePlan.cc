@@ -610,7 +610,6 @@ struct RenderTreeAnalysis {
   struct Inputs {
     llvm::SmallVector<StringRef, 4> names;
     bool opaque = false;
-    bool formatsText = false;
 
     void merge(const Inputs &other) {
       opaque |= other.opaque;
@@ -658,7 +657,8 @@ struct RenderTreeAnalysis {
     return result;
   }
 
-  void schedule(ElementOp element, const Inputs *outer, int64_t &next) {
+  void schedule(ElementOp element, const Inputs *outer, int64_t &next,
+                bool cachedAncestor = false) {
     auto &span = spans.find(element)->second;
     if (next >= 256)
       return;
@@ -672,11 +672,11 @@ struct RenderTreeAnalysis {
         return;
     }
     const auto &inputs = span.inputs;
-    // A cache reading the exact same properties as its enclosing cache
-    // can never hit independently. Avoid a binding for every small leaf.
+    // Cache independent leaves too. Both backends track the actual reads
+    // of the selected branch. Avoid paying for another property per leaf
+    // when a scheduled subtree already shields it from unrelated edits.
     if (outer && !inputs.opaque && !inputs.names.empty() &&
-        (span.end - span.begin >= 2 ||
-         (inputs.formatsText && outer->opaque)) &&
+        (span.end - span.begin >= 2 || !cachedAncestor) &&
         (outer->opaque || inputs.names.size() < outer->names.size())) {
       span.slot = next++;
       outer = &inputs;
@@ -687,7 +687,8 @@ struct RenderTreeAnalysis {
         kind != ItemKind::ControlFrame)
       return;
     for (auto child : element.getBody().front().getOps<ElementOp>())
-      schedule(child, outer ? outer : &inputs, next);
+      schedule(child, outer ? outer : &inputs, next,
+               cachedAncestor || span.slot >= 0);
   }
   llvm::DenseMap<Operation *, Span> spans;
 
@@ -713,10 +714,6 @@ struct RenderTreeAnalysis {
           if (!staticValue(binding.getInput(), known)) {
             local |= dependency(element, binding.getName());
             inputs.merge(sources(binding.getInput(), sourcesByValue));
-            if (binding.getName() == "text" &&
-                isa_and_nonnull<ConcatOp, StringifyOp, BinaryOp>(
-                    binding.getInput().getDefiningOp()))
-              inputs.formatsText = true;
           }
         } else if (auto animation = dyn_cast<AnimateOp>(member)) {
           local |= dependency(element, animation.getName());

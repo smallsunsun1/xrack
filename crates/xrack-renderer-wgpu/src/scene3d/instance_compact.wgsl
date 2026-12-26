@@ -204,11 +204,47 @@ fn compact_run(@builtin(workgroup_id) group:vec3u,@builtin(local_invocation_inde
 fn translate_rows(@builtin(global_invocation_id) id:vec3u) {
     let count = original[0];
     if id.x >= count { return; }
-    var column = 2u + id.x;
+    let period = original[1] >> 3u;
+    let stride = select(count, period, period != 0u);
+    var column = 2u + id.x % stride;
     for(var axis=0u; axis<3u; axis++) {
         if (original[1] & (1u<<axis)) != 0u {
             compacted[id.x*18u+axis*4u+3u] = original[column];
-            column += count;
+            column += stride;
         }
+    }
+}
+
+// Local affine rows remain immutable. A parent applies to a contiguous
+// output run. Never touch the per-row color, shader ID or lighting words.
+@group(0) @binding(7) var<storage,read> local_poses:array<vec4f>;
+fn parent_row(i:u32)->vec4f {
+    return bitcast<vec4f>(vec4u(original[i],original[i+1u],original[i+2u],original[i+3u]));
+}
+@compute @workgroup_size(32)
+fn compose_parents(@builtin(global_invocation_id) id:vec3u) {
+    let translation=original[3]!=0u;
+    let descriptor=id.y*select(16u,8u,translation);
+    if id.x>=original[descriptor+2u] {return;}
+    let src=(original[descriptor+1u]+id.x)*3u;
+    let dest=(original[descriptor]+id.x)*18u;
+    let x=local_poses[src];
+    let y=local_poses[src+1u];
+    let z=local_poses[src+2u];
+    for(var i=0u; i<3u; i++) {
+        var row=local_poses[src+i];
+        if translation {
+            row.w+=bitcast<f32>(original[descriptor+4u+i]);
+        } else {
+            let p=parent_row(descriptor+4u+i*4u);
+            row=p.x*x+p.y*y+p.z*z;
+            row.w+=p.w;
+        }
+        let words=bitcast<vec4u>(row);
+        let out=dest+4u*i;
+        compacted[out]=words.x;
+        compacted[out+1u]=words.y;
+        compacted[out+2u]=words.z;
+        compacted[out+3u]=words.w;
     }
 }

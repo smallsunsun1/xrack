@@ -197,10 +197,15 @@ pub fn measure_preparation(
     frame: u64,
     update: impl FnOnce(),
 ) -> Option<Preparation> {
-    let span = tracing::debug_span!(target: ui_trace::TARGET, "window_update", window_id, frame);
-    span.in_scope(|| crate::update_profile::measure(update))
+    measure_update(window_id, frame, update)
         .as_ref()
         .map(Preparation::from)
+}
+
+#[doc(hidden)]
+pub fn measure_update(window_id: u64, frame: u64, update: impl FnOnce()) -> Option<UpdateSample> {
+    let span = tracing::debug_span!(target: ui_trace::TARGET, "window_update", window_id, frame);
+    span.in_scope(|| crate::update_profile::measure(update))
 }
 
 pub fn submitted(window_id: u64, frame: Frame) {

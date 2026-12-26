@@ -189,3 +189,110 @@ fn ordinary_repeats_project_and_route_in_aot_and_the_interpreter() -> TestResult
     assert_eq!(interpreted.take_error(), None);
     Ok(())
 }
+
+#[test]
+fn prepared_rows_keep_their_identity_and_current_index_across_edits() -> TestResult {
+    let preview = xrack_compiler::prepare_preview(
+        include_str!("spatial_repeat.xr"),
+        "tests/scene3d/spatial_repeat.xr",
+        Default::default(),
+    )?;
+    let interpreted = Program::from_module(&preview.module)?.create("ProjectionProbe")?;
+    let mut native = spatial_repeat_ui::ProjectionProbe::new();
+    for (step, expected) in [
+        [("left", -2.), ("middle", 0.), ("right", 2.)],
+        [("left", -2.), ("middle", 1.), ("right", 2.)],
+        [("middle", 1.), ("right", 2.), ("last", 3.)],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        match step {
+            1 => {
+                native.invoke_move_one();
+                interpreted.invoke("move-one", &[])?;
+            }
+            2 => {
+                native.invoke_shift_rows();
+                interpreted.invoke("shift-rows", &[])?;
+            }
+            _ => {}
+        }
+        for scene in [native.render(), interpreted.try_render()?.as_ref().clone()] {
+            let objects = model(&scene.children[0]).objects();
+            assert_eq!(objects.len(), expected.len());
+            for (index, (object, (id, x))) in objects.iter().zip(expected).enumerate() {
+                assert_eq!(object.id, id);
+                assert_eq!(object.scene_row(), Some(index as u32));
+                assert_eq!(object.transform_rows()[0][3], x);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn retained_hierarchy_visits_only_dirty_subtrees_and_preserves_pinned_scenes() {
+    use xrack_runtime::{
+        VecModel,
+        scene3d::{SceneNodeDefinition, SceneProjectionCache},
+        update_profile,
+    };
+    // Deliberately author children before parents. Subtree ranges are DFS
+    // ranks, not positions in the source model or the draw stream.
+    let rows = VecModel::from(
+        (0..10_000)
+            .map(|i| (i, if i < 2 { Some(i + 1) } else { None }, 0_i32))
+            .collect::<Vec<_>>(),
+    );
+    let cache = SceneProjectionCache::new();
+    let read = |cache: &SceneProjectionCache| {
+        cache.model_nodes(rows.clone(), "Node", |(id, parent, x), _| {
+            SceneNodeDefinition {
+                id: format!("n{id}"),
+                parent: parent.map(|p| format!("n{p}")).unwrap_or_default(),
+                position: [x as f64, 0., 0.],
+                scale: [1.; 3],
+                opacity: 1.,
+                visible: true,
+                mesh: if id == 1 { "" } else { "primitive:box" },
+                pickable: true,
+                layers: 1,
+                ..Default::default()
+            }
+            .prepare(|_| None, true)
+        })
+    };
+    let check = |count| {
+        let mut snapshot = None;
+        let profile = update_profile::measure(|| snapshot = Some(read(&cache))).unwrap();
+        assert_eq!(profile.model_rows_scanned, count);
+        let scene = snapshot.unwrap();
+        assert_eq!(scene.as_ref(), read(&SceneProjectionCache::new()).as_ref());
+        scene
+    };
+    drop(read(&cache));
+    rows.set_row(9000, (9000, None, 7));
+    drop(check(1));
+    rows.set_row(2, (2, None, 3));
+    rows.set_row(1, (1, Some(2), 5));
+    let pinned = check(3);
+    assert_eq!(pinned.objects()[0].transform_rows()[0][3], 8.);
+    rows.set_row(0, (0, Some(1), 2));
+    let second = read(&cache);
+    assert_eq!(second.objects()[0].transform_rows()[0][3], 10.);
+    assert_eq!(pinned.objects()[0].transform_rows()[0][3], 8.);
+    drop(pinned);
+    rows.set_row(9999, (9999, None, 11));
+    // The released generation must replay both edits while 'second' is live.
+    drop(check(2));
+    assert_eq!(second.objects().last().unwrap().transform_rows()[0][3], 0.);
+    drop(second);
+    rows.set_row(0, (0, Some(2), 9));
+    assert_eq!(read(&cache).objects()[0].transform_rows()[0][3], 12.);
+    rows.remove(1);
+    assert_eq!(
+        read(&cache).as_ref(),
+        read(&SceneProjectionCache::new()).as_ref()
+    );
+}

@@ -78,16 +78,22 @@ impl<C: Component> Application<C> {
         let mut update = || {
             redraw = self.refresh_after_update_inner(redraw_input, follow_caret, request_redraw);
         };
-        let preparation = if let Some(inspector) = inspector {
-            inspector.measure_update_for_frame(frame, update)
+        let sample = if let Some(inspector) = &inspector {
+            inspector.measured_sample(frame, update)
         } else if let Some((window_id, frame)) = frame.filter(|_| needs_update) {
-            xrack_runtime::frame_profile::measure_preparation(window_id, frame, update)
+            xrack_runtime::frame_profile::measure_update(window_id, frame, update)
         } else {
             update();
             None
         };
-        if let Some((profiler, preparation)) = self.frame_profiler.as_mut().zip(preparation) {
-            profiler.preparation.add(preparation);
+        if let Some(sample) = sample {
+            if let Some(profiler) = &mut self.frame_profiler {
+                profiler.preparation.add((&sample).into());
+                profiler.observe("update", &sample);
+            }
+            if let Some(inspector) = inspector {
+                inspector.push_sample(sample);
+            }
         }
         redraw
     }

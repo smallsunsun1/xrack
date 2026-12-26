@@ -26,6 +26,8 @@ pub use roster::{
     Roster, TreeHandle, TreeSpawner, prototype, resolve_tree, spawned_trees, world_pose,
 };
 #[cfg(test)]
+mod reliability;
+#[cfg(test)]
 mod tests;
 mod tick;
 mod time;

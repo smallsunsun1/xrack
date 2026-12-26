@@ -24,6 +24,8 @@ type InstanceGpu<'a> = (
 );
 
 mod indirect;
+mod parent;
+pub(crate) mod pick;
 pub(super) fn batch_materials() -> bool {
     indirect::policy() != indirect::Policy::Off
 }
@@ -65,6 +67,7 @@ impl Upload {
 
 #[derive(Default)]
 struct VertexTransfers {
+    parents: parent::Parents,
     translate: Option<wgpu::ComputePipeline>,
     compute: bool,
     protected: HashSet<wgpu::Buffer>,
@@ -100,12 +103,30 @@ fn translation_patch(old: &[InstanceVertex], new: &[InstanceVertex]) -> Option<V
     if changed <= old.len() / 2 || axes == 0 {
         return None;
     }
-    let mut bytes = Vec::with_capacity(8 + 4 * new.len() * axes.count_ones() as usize);
+    // Repeated tables and grids often share a column sequence. Test a
+    // bounded candidate and verify every dirty word, including the tail.
+    // A missed period costs bandwidth but never changes the pose.
+    let same = |a: &InstanceVertex, b: &InstanceVertex| {
+        (0..3).all(|i| {
+            axes & (1 << i) == 0 || a.transform[i][3].to_bits() == b.transform[i][3].to_bits()
+        })
+    };
+    let period = (1..=new.len().saturating_div(2).min(4096))
+        .find(|&i| same(&new[0], &new[i]))
+        .filter(|&i| new[i..].iter().zip(new).all(|(a, b)| same(a, b)))
+        .unwrap_or(new.len());
+    let mut bytes = Vec::with_capacity(8 + 4 * period * axes.count_ones() as usize);
     bytes.extend((new.len() as u32).to_ne_bytes());
-    bytes.extend(axes.to_ne_bytes());
+    // Bits 0..2 identify the axes. Zero in the high bits means dense.
+    let repeat = if period == new.len() {
+        0
+    } else {
+        period as u32
+    };
+    bytes.extend((axes | (repeat << 3)).to_ne_bytes());
     for i in 0..3 {
         if axes & (1 << i) != 0 {
-            for v in new {
+            for v in &new[..period] {
                 bytes.extend(v.transform[i][3].to_ne_bytes());
             }
         }
@@ -376,6 +397,7 @@ fn shrinking_and_regrowing_instance_streams_only_patch_live_rows() {
 
 pub(super) struct InstanceBuffers {
     sets: VecDeque<Arc<InstanceSet>>,
+    picks: pick::Picker,
     visibility: VecDeque<VisibilityQuery>,
     color_plans: VecDeque<Arc<ColorPlan>>,
     transfers: VertexTransfers,
@@ -405,6 +427,7 @@ impl InstanceBuffers {
     pub fn new(device: &wgpu::Device, compute: bool) -> Self {
         Self {
             sets: VecDeque::new(),
+            picks: pick::Picker::default(),
             visibility: VecDeque::new(),
             color_plans: VecDeque::new(),
             transfers: VertexTransfers {
@@ -472,6 +495,10 @@ impl InstanceBuffers {
         stats.gpu_compacted_instances = self.compactor.rows;
         stats.gpu_compaction_mask_bytes = self.compactor.bytes;
         stats.instance_upload_bytes = self.transfers.bytes;
+        stats.gpu_parent_dispatches = self.transfers.parents.dispatches;
+        stats.gpu_parent_instances = self.transfers.parents.instances;
+        stats.gpu_parent_bytes = self.transfers.parents.bytes;
+        stats.gpu_local_transform_bytes = self.transfers.parents.local_bytes;
         stats.partial_instance_uploads = self.transfers.patches;
         stats.instance_buffer_allocations = self.transfers.allocations;
     }
@@ -839,6 +866,9 @@ impl InstanceBuffers {
                     .map(|view| view.resident.clone())
             })
             .unwrap_or_else(|| {
+                if let Some(set) = self.refresh_parents(device, encoder, objects, selected) {
+                    return set;
+                }
                 if let Some(view) = self.retained_rows(objects, selected) {
                     let vertex_buffer = view.resident.buffer.clone();
                     let data = view.resident.data.as_ref().map(|resident| InstanceData {
@@ -971,6 +1001,14 @@ impl InstanceBuffers {
         // A zero-count override can leave only ordinary glTF nodes in a scene
         // that previously contained an instance table.
         residents.find_map(|resident| {
+            // Equal-sized views can only use the identity subsequence.
+            // A differing first row rules out the complete stream.
+            if objects.len() == resident.vertices.len()
+                && resident.vertices.first()
+                    != Some(&InstanceVertex::from_object(&objects[0], selected))
+            {
+                return None;
+            }
             let mut available = resident.vertices.iter().enumerate();
             let mut offsets = Vec::with_capacity(objects.len());
             for (index, object) in objects.iter().enumerate() {
@@ -1742,21 +1780,28 @@ impl InstanceSet {
     }
 }
 
+impl InstanceKey {
+    fn matches(&self, object: &SceneObject) -> bool {
+        self.mesh.matches(&object.mesh)
+            && self.order
+                == object
+                    .instance_order()
+                    .map(|order| (order.group, order.ordinal))
+            && self.reflected == object.is_reflected()
+            && self.draws_transparent
+                == (object.tint_alpha() > 0.0 && !object.mesh.blended_parts().is_empty())
+    }
+}
+
 impl InstanceDrawPlan {
     fn matches(&self, objects: &[SceneObject]) -> bool {
         self.keys.len() == objects.len()
-            && self.keys.iter().zip(objects).all(|(key, object)| {
-                key.mesh.matches(&object.mesh)
-                    && key.order
-                        == object
-                            .instance_order()
-                            .map(|order| (order.group, order.ordinal))
-                    && key.reflected == object.is_reflected()
-                    && key.draws_transparent
-                        == (object.tint_alpha() > 0.0 && !object.mesh.blended_parts().is_empty())
-            })
+            && self
+                .keys
+                .iter()
+                .zip(objects)
+                .all(|(key, obj)| key.matches(obj))
     }
-
     fn new(objects: &[SceneObject], view: Option<&InstanceView>) -> Self {
         let mut draws: Vec<Range<u32>> = Vec::new();
         let mut keys = Vec::with_capacity(objects.len());
@@ -2045,6 +2090,21 @@ fn resident_translation_patch_preserves_exact_words_and_rejects_other_edits() {
     }
     assert!(translation_patch(&old, &moved[1..]).is_none());
     assert!(translation_patch(&old, &old).is_none());
+    let mut tiled = moved.repeat(4);
+    tiled.push(moved[0]);
+    let old_grid = vec![row; tiled.len()];
+    let packed = translation_patch(&old_grid, &tiled).unwrap();
+    assert_eq!(packed.len(), bytes.len());
+    assert_eq!(
+        u32::from_ne_bytes(packed[4..8].try_into().unwrap()),
+        (4 << 3) | 5
+    );
+    assert_eq!(packed[8..], bytes[8..]);
+    tiled[16].transform[2][3] = 0.125;
+    assert_eq!(
+        translation_patch(&old_grid, &tiled).unwrap().len(),
+        8 + 8 * tiled.len()
+    );
     moved[2].lighting_index = 9;
     assert!(translation_patch(&old, &moved).is_none());
 }

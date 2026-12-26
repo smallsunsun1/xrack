@@ -81,6 +81,7 @@ type Read = Box<dyn Fn() -> bool>;
 #[doc(hidden)]
 #[derive(Default)]
 pub struct SceneMeshInputs {
+    pub(crate) rows: Option<crate::scene3d::projection::ProjectedRows>,
     transient: bool,
     reads: RefCell<BTreeMap<Stamp, Read>>,
     geometry_jobs: RefCell<Vec<Rc<GeometryRequest>>>,
@@ -91,6 +92,14 @@ impl SceneMeshInputs {
         Self {
             transient: true,
             ..Self::default()
+        }
+    }
+
+    pub(crate) fn finish_rows(&mut self) {
+        // Nested models and asynchronous geometry can change without a
+        // top-level row notification. Reproject these scenes in full.
+        if !self.reads.get_mut().is_empty() || !self.geometry_jobs.get_mut().is_empty() {
+            self.rows = None;
         }
     }
 

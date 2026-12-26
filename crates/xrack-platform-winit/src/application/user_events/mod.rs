@@ -18,6 +18,26 @@ impl<C: Component> Application<C> {
             UserEvent::MacDisplayOptionsChanged => return self.sync_mac_display_options(),
             #[cfg(target_os = "macos")]
             UserEvent::DrawableReady(signal) => return self.event_drawable_ready(signal),
+            #[cfg(not(any(target_os = "android", target_os = "ios", target_family = "wasm")))]
+            UserEvent::WindowSubmitted(signal) => {
+                if let Some(state) = &mut self.state
+                    && state.pipeline.matches(&signal)
+                {
+                    match state.pipeline.drain() {
+                        Ok(Some(timing)) => {
+                            if timing.deferred_redraws > 0 {
+                                state.window.request_redraw();
+                            }
+                            if let Some(profiler) = &mut self.frame_profiler {
+                                profiler.pipeline_complete(timing);
+                            }
+                        }
+                        Ok(None) => {}
+                        Err(error) => self.fail(error),
+                    }
+                }
+                return;
+            }
             UserEvent::PollTasks => self.tasks.poll_ready(),
             UserEvent::WebView(command) => return self.event_web_view(command),
             UserEvent::Clipboard(reply) => {

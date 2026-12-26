@@ -6,7 +6,7 @@ use crate::{
 use std::sync::Arc;
 use xrack_ecs::Inspection;
 
-fn arena() -> io::Result<WorldMap> {
+pub(super) fn arena() -> io::Result<WorldMap> {
     let mut map = WorldMap::new([36, 24], [100; 2])?;
     let actor = map.place("spawn", [500, 500])?;
     let foe = map.place("guard", [600, 500])?;
@@ -384,7 +384,10 @@ fn sparse_trace_names_changed_actor_field_and_observed_hit()
         &format!("actual {}", expected - 5),
         "from #1",
     ] {
-        assert!(error.contains(text), "{error}");
+        assert!(
+            error.contains(text),
+            "assertion failed: missing {text:?} in {error}"
+        );
     }
     Ok(())
 }
