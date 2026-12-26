@@ -815,8 +815,14 @@ impl Actors {
             let (output, fields) = active.invoke(tick, events, input)?;
             let mut fields = fields;
             let mut output = output;
-            if delivery.is_some()
-                && let Some(previous) = outputs.get(&id)
+            // A skipped local pulse keeps the last pose and drive. Explicit
+            // signals can still replace individual channels while paused.
+            if tick.is_none()
+                && let Some(previous) = outputs
+                    .get(&id)
+                    .copied()
+                    .or_else(|| prior.map(Memory::output))
+                    .or_else(|| self.outputs.get(&id).copied())
             {
                 output.pose = output.pose.or(previous.pose);
                 output.tilt = output.tilt.or(previous.tilt);
@@ -827,7 +833,9 @@ impl Actors {
                 storage.insert(entity, memory);
             } else if staged.is_some() && prior.is_some() {
                 storage.remove::<Memory>(entity);
-            } else if deliver && !active.storage.is_empty() {
+            } else if deliver
+                && (!active.storage.is_empty() || world.has::<xrack_game::play::LocalStep>(entity))
+            {
                 snapshots.insert(entity, active.checkpoint_storage(output)?);
             }
             receivers = std::mem::take(&mut fields.receivers);

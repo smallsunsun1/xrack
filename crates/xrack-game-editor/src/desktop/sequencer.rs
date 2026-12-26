@@ -216,6 +216,11 @@ impl Editor {
             preview.actor = 0;
             preview.lane = 0;
         }
+        if field_id(preview.lane).is_some() && !exists(film, lane_key(preview.actor, preview.lane))
+        {
+            preview.lane = 1;
+        }
+        preview.lanes.retain(|&lane| exists(film, lane));
         preview.frame = preview.frame.min(film.end);
         let at = preview.frame;
         let id = preview.actor;
@@ -505,7 +510,10 @@ impl Editor {
                 "film-range-all" if state.batch => {
                     state.lanes.clear();
                     state.lanes.insert(Lane::Camera);
-                    for &id in film.actors.keys() {
+                    for (&id, actor) in &film.actors {
+                        state
+                            .lanes
+                            .extend(actor.fields.keys().map(|&slot| Lane::Field(id, slot)));
                         for k in 1..=3 + Property::ALL.len() as i64 {
                             let key = lane_key(id, k);
                             if exists(&film, key) {

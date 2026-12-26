@@ -591,6 +591,7 @@ impl Roster<'_> {
         )?;
         for &(id, _) in &removed {
             self.pivots.remove(&id);
+            self.systems.time.clocks.remove(&id);
             if let Some(f) = self.retired.as_mut() {
                 f(id);
             }

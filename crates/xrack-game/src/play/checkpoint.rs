@@ -77,6 +77,12 @@ impl SceneSystems {
     ) -> io::Result<()> {
         save.scene_time.validate(map)?;
         self.time = save.scene_time.clone();
+        // Expose the restored local frames before the first draw. Do not
+        // spend a fractional pulse or emit a tick while loading a save.
+        if !self.time.clocks.is_empty() {
+            let tick = app.time().tick;
+            self.time.domains(&mut app.world, tick, false);
+        }
         self.restore_pending(layer, save.pending_activation());
         for command in &save.pending_roster {
             command.validate()?;

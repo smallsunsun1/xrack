@@ -44,7 +44,7 @@ impl LocalStep {
 }
 
 impl SceneTime {
-    pub(super) fn domains(&mut self, world: &mut World, global: u64) {
+    pub(super) fn domains(&mut self, world: &mut World, global: u64, advance: bool) {
         let mut roots = Vec::new();
         for (id, _) in world.query::<TimeDomain>() {
             let mut ancestor = world.parent(id);
@@ -67,7 +67,7 @@ impl SceneTime {
         let mut live = std::collections::BTreeSet::new();
         let base = LocalStep {
             tick: global,
-            advances: true,
+            advances: advance,
             paused: false,
         };
         let mut todo: Vec<_> = roots.into_iter().map(|e| (e, base)).collect();
@@ -85,7 +85,7 @@ impl SceneTime {
                 live.insert(placement.id);
                 let (ticks, phase) = self.clocks.entry(placement.id).or_default();
                 let paused = domain.paused || domain.percent == 0 || blocked;
-                let rate = if !paused && event {
+                let rate = if advance && !paused && event {
                     domain.percent.min(100)
                 } else {
                     0

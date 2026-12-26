@@ -35,7 +35,10 @@ pub fn step_scene(host: &mut impl SceneHost) -> Result<(), GameError> {
     let next = app.time().next_tick()?;
     host.inputs()?;
     let frame = host.access();
-    frame.systems.time.domains(&mut frame.app.world, next.tick);
+    frame
+        .systems
+        .time
+        .domains(&mut frame.app.world, next.tick, true);
     if let Some(film) = &frame.scene.scene.cinematic
         && film.autoplay
         && film.actors.values().any(|a| !a.fields.is_empty())

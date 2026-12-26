@@ -680,6 +680,17 @@ fn reflected_lanes_sample_roundtrip_and_reject_invalid_batches()
     let mut game = SceneWorld::start(&map, &modules)?;
     let hero = game.layer.entity(1).unwrap();
     let film = map.scene.cinematic.as_mut().unwrap();
+    use crate::view::cinematic::{Lane, RangeEdit};
+    let lanes = [Lane::Field(1, 0)].into();
+    let original = film.clone();
+    assert!(
+        film.edit_range(&lanes, [0, 0], RangeEdit::Copy(30))
+            .is_err()
+    );
+    assert_eq!(*film, original);
+    film.edit_range(&lanes, [0, 30], RangeEdit::Reverse)?;
+    assert_eq!(film.actors[&1].fields[&0].keys[&0].value, "100");
+    film.edit_range(&lanes, [0, 30], RangeEdit::Reverse)?;
     let apply = |film: &Cinematic, world: &mut World, n| {
         film.apply_fields(modules.registry(), world, |_| Some(hero), n)
     };
@@ -732,6 +743,8 @@ fn local_clock_preserves_fraction_across_save_and_controls_children()
     let mut game = SceneWorld::restore(&map, &file, &modules)?;
     let root = game.layer.entity(1).unwrap();
     let child = game.layer.entity(2).unwrap();
+    assert_eq!(LocalStep::frame(&game.app.world, child, 500), 0);
+    assert!(!LocalStep::active(&game.app.world, child));
     game.step_checked()?;
     let remaining = |g: &SceneWorld| g.app.world.get::<ActorTimer>(child).unwrap().remaining;
     assert_eq!(remaining(&game), 9);

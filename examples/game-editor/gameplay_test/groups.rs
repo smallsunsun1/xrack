@@ -419,3 +419,38 @@ fn restored_travel_crosses_a_full_machine_and_reports_arrival_exactly_once() -> 
     assert_eq!(arrivals, [127]);
     Ok(())
 }
+
+#[test]
+fn subtree_ticks_keep_the_last_pose_between_steps_and_after_restore() -> Test {
+    let profile = studio::GameProfile::new()?;
+    let mut map = crew(
+        &profile,
+        r#"export component ActorLogic inherits Object {
+        signal tilt(pitch: int, roll: int);
+        public function tick(frame: int, hp: int) {root.tilt.emit(frame,0);}
+    }"#,
+    )?;
+    let mut data = map.scene.components(2).unwrap().clone();
+    profile.attach_data(&mut data, "TimeDomain")?;
+    data.get_mut("TimeDomain")
+        .unwrap()
+        .insert("percent".into(), "50".into());
+    map.set_components(2, data)?;
+    let mut live = profile.start(&map, Default::default())?;
+    for step in 1..=6 {
+        live.step()?;
+        for id in [1, 2] {
+            assert_eq!(
+                live.actors.get(id).unwrap().tilt,
+                Some((step / 2, 0)),
+                "step {step} actor {id}"
+            );
+        }
+        if step == 3 {
+            let save = live.checkpoint(&map)?;
+            live = profile.restore(&map, &save, Default::default())?;
+            assert_eq!(live.actors.get(1).unwrap().tilt, Some((1, 0)));
+        }
+    }
+    Ok(())
+}
