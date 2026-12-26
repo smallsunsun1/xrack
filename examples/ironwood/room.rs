@@ -231,6 +231,14 @@ impl Game {
         }
     }
     fn step(&mut self, orders: &Commands) -> u64 {
+        self.step_measured(orders, None)
+    }
+
+    fn step_measured(
+        &mut self,
+        orders: &Commands,
+        sample: Option<&mut crate::battle::BattleSample>,
+    ) -> u64 {
         for (index, events) in orders.iter().enumerate().filter(|(_, v)| !v.is_empty()) {
             if self.fighters_per_side > 0 {
                 self.accepted[index] += events.len() as u64;
@@ -245,7 +253,7 @@ impl Game {
         if self.fighters_per_side > 0 && b.tick.is_multiple_of(10) {
             self.replacements += Self::reinforce(b, self.fighters_per_side);
         }
-        b.step();
+        b.step_measured(sample);
         self.duel.other.observe(b);
         for (seat, side) in self.support.iter_mut().zip(Side::ALL) {
             seat.prune(b, side);
@@ -924,7 +932,8 @@ pub(crate) mod endurance {
     }
 
     pub(crate) trait Source {
-        fn advance(&mut self) -> io::Result<bool>;
+        fn advance(&mut self, sample: Option<&mut crate::battle::BattleSample>)
+        -> io::Result<bool>;
         fn battle(&self) -> &Battle;
         fn report(&self, _elapsed: Duration, _visible: usize) {}
     }
@@ -946,7 +955,10 @@ pub(crate) mod endurance {
         fn battle(&self) -> &Battle {
             &self.game.duel.game
         }
-        fn advance(&mut self) -> io::Result<bool> {
+        fn advance(
+            &mut self,
+            mut sample: Option<&mut crate::battle::BattleSample>,
+        ) -> io::Result<bool> {
             let tick = self.battle().tick;
             let mut batch = Commands::default();
             for (index, next) in self.next.iter_mut().enumerate() {
@@ -955,7 +967,10 @@ pub(crate) mod endurance {
                     *next = tick + 80 + index as u32 * 7;
                 }
             }
-            self.game.step(&batch);
+            let digest = self.game.step_measured(&batch, sample.as_deref_mut());
+            if let Some(row) = sample {
+                row.digest = digest;
+            }
             Ok(true)
         }
     }
@@ -1006,7 +1021,10 @@ pub(crate) mod endurance {
         }
     }
     impl Source for Match {
-        fn advance(&mut self) -> io::Result<bool> {
+        fn advance(
+            &mut self,
+            _sample: Option<&mut crate::battle::BattleSample>,
+        ) -> io::Result<bool> {
             if self.peers.failed.load(Ordering::Acquire)
                 || self.drivers.iter().any(thread::JoinHandle::is_finished)
             {
@@ -1086,6 +1104,40 @@ mod tests {
             houses: [House::Grove, House::Ember],
         }
     }
+    #[test]
+    fn measured_replay_tracks_live_navigation_and_combat_without_changing_the_game()
+    -> io::Result<()> {
+        use super::endurance::{Replay, Source};
+        let mut plain = Replay::start(96)?;
+        let mut traced = Replay::start(96)?;
+        let mut overlap = 0;
+        let mut reused = 0;
+        for tick in 1..=78 {
+            let mut frame = crate::battle::BattleSample::default();
+            assert!(plain.advance(None)?);
+            assert!(traced.advance(Some(&mut frame))?);
+            assert_eq!(frame.tick, tick);
+            assert_eq!(Duel::battle_digest(plain.battle()), frame.digest);
+            assert!(frame.moved <= frame.routes && frame.searches <= frame.routes);
+            assert!(frame.reused_grids <= frame.searches);
+            reused += frame.reused_grids;
+            assert!(frame.search_ns <= frame.routing_ns && frame.routing_ns <= frame.actor_ns);
+            if tick >= 36
+                && frame.mobile >= 160
+                && frame.moved > 0
+                && frame.searches > 0
+                && frame.strikes + frame.damage_events > 0
+            {
+                overlap += 1;
+            }
+        }
+        assert!(
+            reused > 0 && overlap >= 32,
+            "expected a sustained mixed workload, got {overlap} ticks"
+        );
+        Ok(())
+    }
+
     #[test]
     fn reinforcement_scenario_keeps_replicas_and_normal_rooms_separate() {
         let mut standard = Game::new(rules());

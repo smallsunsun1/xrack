@@ -738,8 +738,14 @@ uses the caller alone. The schedule's Tokio handle controls system-level
 jobs. Row jobs can borrow the packed columns until their scope returns.
 Avoid blocking on another row inside a callback.
 
+For a single writable column and shared inputs, each packed worker
+opens the matching shared slices at its own physical offset before
+visiting rows. Optional inputs remain absent for the entire run when
+the signature omits them. Sparse traversals split by candidate count.
+Both paths merge commands and revision stamps in chunk order.
+
 The default minimum batch size is 4,096 candidates. Below 8,192 the query
-stays on the caller. For large packed multi-write queries with the entire
+stays on the caller. For large row queries with the entire
 worker pool available, the default strategy reserves a full share for
 the caller and splits the remaining rows into smaller jobs. This lets
 workers pick up more work as they finish. An explicit `batches_per_thread`

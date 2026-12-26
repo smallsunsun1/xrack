@@ -43,11 +43,11 @@ impl BatchingStrategy {
     }
 
     // The caller is outside the pool and cannot steal another job. Give it
-    // a full share of large multi-column jobs and divide the remaining rows
+    // a full share of large packed jobs and divide the remaining rows
     // into smaller tasks. Leave one task of slack for an uneven worker mix.
     // Explicit batching and partial pool ownership keep their original split.
     #[cfg(not(target_family = "wasm"))]
-    fn packed_split<const N: usize>(
+    fn packed_split(
         self,
         len: usize,
         count: usize,
@@ -55,8 +55,7 @@ impl BatchingStrategy {
         pool_width: usize,
     ) -> (usize, usize) {
         let participants = helpers + 1;
-        if N > 1
-            && self.per_thread.is_none()
+        if self.per_thread.is_none()
             && helpers >= 2
             && helpers == pool_width
             && len / self.minimum >= 3 * participants
@@ -220,45 +219,23 @@ pub(crate) fn dispatch<T: Component>(
     if work == 0 {
         return (0, 0);
     }
-    #[cfg(target_family = "wasm")]
-    let _ = strategy;
-    #[cfg(not(target_family = "wasm"))]
-    if let Some((pool, permits, count)) = parallelism(strategy, work) {
-        let budget = &permits.budget;
-        let mut results: Vec<_> = (0..count).map(|_| BatchResult::<1>::default()).collect();
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            pool.in_place_scope(|scope| {
-                let mut remaining = rows;
-                let (owner, workers) = results.split_last_mut().unwrap_or_else(|| unreachable!());
-                let visit = &visit;
-                for (i, out) in workers.iter_mut().enumerate() {
-                    let n = remaining.len().div_ceil(count - i);
-                    let (task, tail) = remaining.split(n);
-                    remaining = tail;
-                    scope.spawn(move |_| {
-                        out.count =
-                            budget.run(|| task.visit(&mut out.stamps[0], &mut out.commands, visit));
-                    });
-                }
-                owner.count = remaining.visit(&mut owner.stamps[0], &mut owner.commands, visit);
-            });
-        }));
-        // The scope joins even on panic. Preserve all direct writes, but
-        // publish deferred structural changes only after a successful join.
-        for out in &results {
-            column.last_write = column.last_write.max(out.stamps[0]);
-        }
-        if let Err(payload) = result {
-            std::panic::resume_unwind(payload);
-        }
-        let mut matched = 0;
-        for mut out in results {
-            commands.append(&mut out.commands);
-            matched += out.count;
-        }
-        return (matched, count);
+    if !strategy.worth_splitting(work) {
+        return (rows.visit(&mut column.last_write, commands, &visit), 1);
     }
-    (rows.visit(&mut column.last_write, commands, &visit), 1)
+    // Reuse one worker partition and ordered merge for ordinary dense rows,
+    // sparse candidates and packed joins. Rows::split also translates sparse
+    // offsets, so the jobs keep the selected entity order.
+    packed(
+        rows,
+        work,
+        [&mut column.last_write],
+        strategy,
+        commands,
+        Rows::split,
+        |part, out| {
+            out.count = part.visit(&mut out.stamps[0], &mut out.commands, &visit);
+        },
+    )
 }
 
 // The packed slices use independent offsets because each signature may
@@ -321,7 +298,7 @@ pub(crate) fn packed<R: Send, const N: usize>(
     #[cfg(not(target_family = "wasm"))]
     let parallel = parallelism(strategy, len).map(|(pool, permit, count)| {
         let (tasks, worker_rows) =
-            strategy.packed_split::<N>(len, count, permit.helpers, pool.current_num_threads());
+            strategy.packed_split(len, count, permit.helpers, pool.current_num_threads());
         (pool, permit, tasks, worker_rows)
     });
     #[cfg(not(target_family = "wasm"))]
@@ -380,16 +357,18 @@ mod tests {
     fn packed_workers_reserve_the_callers_share_and_honor_explicit_limits() {
         let strategy = BatchingStrategy::default();
         let len = 100003;
-        let (count, work) = strategy.packed_split::<3>(len, 8, 7, 7);
+        let (count, work) = strategy.packed_split(len, 8, 7, 7);
         assert_eq!(len - work, len.div_ceil(8));
         assert!(count > 8 && work / (count - 1) >= 4096);
-        assert_eq!(strategy.packed_split::<1>(len, 8, 7, 7), (8, len - len / 8));
-        assert_eq!(strategy.packed_split::<3>(len, 3, 2, 7), (3, len - len / 3));
-        assert_eq!(strategy.packed_split::<3>(32768, 8, 7, 7), (8, 28672));
+        assert_eq!(strategy.packed_split(3 * 4096 * 8 - 1, 8, 7, 7).0, 8);
+        assert_eq!(strategy.packed_split(3 * 4096 * 8, 8, 7, 7).0, count);
+        assert_eq!(strategy.packed_split(len, 2, 1, 1).0, 2);
+        assert_eq!(strategy.packed_split(len, 3, 2, 7), (3, len - len / 3));
+        assert_eq!(strategy.packed_split(32768, 8, 7, 7), (8, 28672));
         for limit in [1, 2, 3] {
             let explicit = strategy.batches_per_thread(limit);
             let n = explicit.batches(len, 8);
-            assert_eq!(explicit.packed_split::<3>(len, n, 7, 7), (n, len - len / n));
+            assert_eq!(explicit.packed_split(len, n, 7, 7), (n, len - len / n));
         }
     }
 }

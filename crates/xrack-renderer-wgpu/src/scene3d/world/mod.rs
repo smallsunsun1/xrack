@@ -30,6 +30,8 @@ pub use materials::{
     MaterialLayers, MaterialRange, MetallicRoughness, SurfaceResponse, WorldMaterial,
 };
 mod forces;
+mod motion;
+pub use motion::{MotionWave, ResidentMotion};
 mod scene;
 pub use forces::{Force, ParticleProgram};
 pub use graph::WorldPass;
@@ -246,6 +248,10 @@ pub struct Statistics {
     pub updated_probe_cells: u64,
     pub level_updates: [u64; 4],
     pub grid_origins: [[f32; 4]; 4],
+    /// Dispatches of the optional resident root-motion kernel.
+    pub motion_dispatches: u64,
+    /// Bytes of immutable per-slot wave data uploaded to the device.
+    pub motion_bytes: u64,
     pub actor_uploads: u64,
     pub indexed_vertices: u32,
     pub index_bytes: u64,
@@ -557,13 +563,15 @@ impl WorldReservation {
             + gpu::LIGHT_GRID_BYTES
             + 24 * 1024
             + if cat.scene.voxelize { 70 * 1024 } else { 0 };
+        let tracks = cat.motion.len() as u64 * 64;
         WorldReservation {
             source_bytes: geometry
+                + tracks
                 + vt.root.len() as u64
                 + cap * 128
                 + particles
                 + cat.stream.as_ref().map_or(0, |s| s.cpu_bytes() as u64),
-            buffer_bytes: buffers,
+            buffer_bytes: buffers + if tracks == 0 { 0 } else { cap * (80 + 64) },
             atlas_bytes: vt.root.len() as u64 * u64::from(vt.slots),
         }
     }
@@ -1360,7 +1368,8 @@ impl GpuWorld {
         if state.frame.seconds == seconds {
             return Ok(());
         }
-        let refresh = state.changes.animated > 0
+        let refresh = !state.catalog.motion.is_empty()
+            || state.changes.animated > 0
             || state.catalog.response.windy()
             || state.catalog.scene.particles.is_some();
         state.frame.seconds = seconds;

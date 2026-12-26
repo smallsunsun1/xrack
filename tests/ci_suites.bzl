@@ -374,6 +374,7 @@ def xrack_test_suites():
             "//examples/driving_sim:driving_sim_test",
             "//examples/game-editor:connection_test",
             "//examples/game-editor:gpu_test",
+            "//examples/game-editor:world_views_test",
             "//examples/ironwood:gpu_test",
             "//examples/mobile-remote-image:gpu_test",
             "//examples/pdf_viewer:parity_test",

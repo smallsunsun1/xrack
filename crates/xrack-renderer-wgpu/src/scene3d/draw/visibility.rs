@@ -196,6 +196,7 @@ pub(super) struct Masks {
 }
 
 pub(super) struct PlanInputs<'a> {
+    pub batch_view: Option<instances::BatchView>,
     pub node: &'a Node,
     pub instances: Option<&'a Arc<InstanceSet>>,
     pub objects: Option<&'a Arc<[SceneObject]>>,
@@ -237,6 +238,7 @@ impl Masks {
         input: PlanInputs<'_>,
     ) -> DrawPlans<'_> {
         let PlanInputs {
+            batch_view,
             node,
             instances,
             objects,
@@ -253,7 +255,7 @@ impl Masks {
         } = input;
         let visibility = self.visible();
         let culled = self.culled.as_ref();
-        let full_visibility = (culled.is_none() && partition)
+        let full_visibility = (culled.is_none() && (partition || batch_view.is_some()))
             .then(|| Arc::new(SceneVisibility::all(objects.map_or(0, |o| o.len()))));
         let mesh_draws = &self.mesh_draws;
         let mut color_plan_for = |slots, lightmaps| {
@@ -266,7 +268,7 @@ impl Masks {
                         set,
                         visibility,
                         objects,
-                        (weighted_meshes, true),
+                        (weighted_meshes, true, batch_view),
                         (slots, lightmaps),
                     )
                 })
@@ -312,7 +314,7 @@ impl Masks {
                         set,
                         &draw.visibility,
                         objects,
-                        (false, false),
+                        (false, false, None),
                         (probe_slots.clone(), true),
                     )
                 });
@@ -603,6 +605,21 @@ impl<'a> Batches<'a> {
             stats,
             gpu_plan,
             visibility::PlanInputs {
+                batch_view: if !partition
+                    && !capturing
+                    && !weighted_meshes
+                    && !view.depthless
+                    && view.stencil.is_none()
+                    && view.raster == RasterMode::Fill
+                    && !view.region.maps_viewport()
+                    && frame.extensions.is_none()
+                    && eligibility.count >= 128
+                    && instances::batch_materials()
+                {
+                    instances::BatchView::new(view.raster_camera, view.raster_size)
+                } else {
+                    None
+                },
                 node: source.node,
                 instances,
                 objects,

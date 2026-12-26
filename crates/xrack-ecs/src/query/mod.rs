@@ -345,11 +345,6 @@ trait Fetch: Term {
         revision: u64,
         selected: Option<&[usize]>,
     ) -> Self::View<'w>;
-    fn dense<'a>(
-        column: &'a mut Self::View<'_>,
-        index: Option<usize>,
-        revision: u64,
-    ) -> Option<Self::Item<'a>>;
     fn get<'a>(column: &'a mut Self::View<'_>, id: Entity, revision: u64)
     -> Option<Self::Item<'a>>;
 }
@@ -405,13 +400,6 @@ impl<T: Component> Fetch for Write<T> {
         selected: Option<&[usize]>,
     ) -> Self::View<'w> {
         column?.write(revision, selected)
-    }
-    fn dense<'a>(
-        column: &'a mut Self::View<'_>,
-        index: Option<usize>,
-        revision: u64,
-    ) -> Option<Self::Item<'a>> {
-        Self::at(column, index?, revision).map(|(_, item)| item)
     }
     fn get<'a>(
         column: &'a mut Self::View<'_>,
@@ -474,10 +462,6 @@ macro_rules! read_term {
             }
             $(const CHANGE: Option<Change> = Some($change);)?
             $(const PRESENCE: Option<bool> = Some($presence);)?
-            fn dense<'a>(column:&'a mut Self::View<'_>, index:Option<usize>, _:u64)->Option<Self::Item<'a>> {
-                let $value=column.and_then(|c|index.map(|i|&c.data[i]));
-                $result
-            }
             fn prepare<'w>(column: Option<Borrow<'w>>, _:u64, _:Option<&[usize]>) -> Self::View<'w> {
                 column?.read()
             }
@@ -628,18 +612,20 @@ macro_rules! query {
                         let (count,batches)=crate::batch::packed(
                             slice,span.len,[stamp],strategy,commands,crate::batch::Rows::split,
                             |mut part,out|{
+                                // The lead slice carries its physical start, but shared columns
+                                // can start elsewhere. Rebase each once per worker chunk.
+                                let mut offsets=span.offsets[1..].iter();
+                                $(
+                                    let offset=*offsets.next().unwrap_or_else(||unreachable!());
+                                    let start=if offset==usize::MAX {offset} else {offset+(part.start()-span.offsets[0])};
+                                    let mut $field=$field;
+                                    let (_,mut $field)=$ty::window(&mut $field,start,part.len());
+                                )*
+                                let _=&mut offsets;
                                 for i in 0..part.len(){
                                     let id=part.id(i);
-                                    let mut offsets=span.offsets[1..].iter();
-                                    $(let mut $field=$field;)*
-                                    $(
-                                        let offset=*offsets.next().unwrap_or_else(||unreachable!());
-                                        let index=(offset!=usize::MAX).then(||offset+part.start()-span.offsets[0]+i);
-                                        let Some($field)=$ty::dense(&mut $field,index,revision) else {continue;};
-                                    )*
-                                    let _=&mut offsets;
                                     let first=part.tracked(i,&mut out.stamps[0],revision);
-                                    run(id,(first,$($field,)*),&mut out.commands);
+                                    run(id,(first,$($ty::row(&mut $field,i,revision),)*),&mut out.commands);
                                     out.count+=1;
                                 }
                             });

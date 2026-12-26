@@ -321,8 +321,8 @@ fn decide(world: &mut World, graphs: &CompiledGraphs<DecisionGraph, Plan>) {
                 || world.get::<AbilityControl>(id).is_some_and(|c| c.pending)
         })
         .collect();
-    let mut candidates = None;
-    for id in actors {
+    let mut candidates = perception::SearchPass::default();
+    for (cursor, &id) in actors.iter().enumerate() {
         if !crate::play::LocalStep::active(world, id) {
             continue;
         }
@@ -428,9 +428,14 @@ fn decide(world: &mut World, graphs: &CompiledGraphs<DecisionGraph, Plan>) {
         let key = if let Some(request) = manual {
             request.target
         } else if automatic {
-            let Some(key) =
-                perception::acquire(world, id, &keys, &mut candidates, time.delta.as_secs_f64())
-            else {
+            let Some(key) = perception::acquire(
+                world,
+                id,
+                &keys,
+                &mut candidates,
+                &actors[cursor..],
+                time.delta.as_secs_f64(),
+            ) else {
                 if let Some(old) = world.remove::<Decision>(id).and_then(|d| d.active) {
                     world.send(RuleChanged {
                         entity: id,

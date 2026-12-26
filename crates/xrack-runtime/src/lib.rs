@@ -437,12 +437,12 @@ pub use text_input::{
 pub use time_picker::Time;
 #[doc(hidden)]
 pub use time_picker::{TimePickerOptions, TimePopupState};
-pub use timer::current_step_interpolation;
 #[doc(hidden)]
 pub use timer::{
     FrameTick, TimerCommand, TimerConfig, TimerDelivery, TimerQueue, TimerRegistration, TimerSlot,
     TimerTick,
 };
+pub use timer::{coalesce_frame_presentation, current_step_interpolation};
 pub use tree::{TreeAction, TreeCommand, TreeItem, TreeSelectionAction, TreeSnapshot, TreeState};
 #[doc(hidden)]
 pub use tree::{

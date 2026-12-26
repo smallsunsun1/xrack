@@ -238,6 +238,10 @@ impl Resources {
         let changes = inputs.changes;
         let enc = &mut *ctx.encoder;
         let q = ctx.queue;
+        let actors = self
+            .motion
+            .as_ref()
+            .map_or(&self.actors, |motion| &motion.rest);
         let len = f.actors.len();
         let entire = 0..len;
         let dirty = if first {
@@ -284,7 +288,7 @@ impl Resources {
                         },
                         wgpu::BindGroupEntry {
                             binding: 2,
-                            resource: self.actors.as_entire_binding(),
+                            resource: actors.as_entire_binding(),
                         },
                     ],
                 });
@@ -334,7 +338,7 @@ impl Resources {
                 for idx in span.start..end {
                     pack(data, idx);
                 }
-                q.write_buffer(&self.actors, span.start as u64 * 80, data);
+                q.write_buffer(actors, span.start as u64 * 80, data);
                 stats.actor_uploads += 1;
                 stats.actor_bytes += data.len() as u64;
             }

@@ -42,6 +42,10 @@ impl ComputeBudget {
             busy: AtomicUsize::new(0),
         }))
     }
+    /// Inherit the budget of an enclosing schedule or parallel world wave.
+    pub fn current() -> Self {
+        LOCAL.with(|slot| slot.borrow().clone()).unwrap_or_default()
+    }
     pub fn participants(&self) -> usize {
         self.0.limit + 1
     }
@@ -102,7 +106,7 @@ impl Drop for Permit {
     }
 }
 pub(crate) fn claim(wanted: usize) -> Permit {
-    let budget = LOCAL.with(|l| l.borrow().clone()).unwrap_or_default();
+    let budget = ComputeBudget::current();
     let mut used = budget.busy_helpers();
     let helpers = loop {
         let n = wanted.min(budget.0.limit - used);

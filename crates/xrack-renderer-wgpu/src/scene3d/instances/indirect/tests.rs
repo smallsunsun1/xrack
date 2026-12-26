@@ -13,13 +13,18 @@ fn with_data(count: usize, moved: bool, custom: bool) -> Node {
     with_moved_row(count, moved.then_some(7), custom)
 }
 fn with_moved_row(count: usize, moved: Option<usize>, custom: bool) -> Node {
+    build_scene(count, moved, custom, false)
+}
+fn build_scene(count: usize, moved: Option<usize>, custom: bool, centered: bool) -> Node {
     let records = (0..count)
         .map(|i| {
             // Different geometry and mirrored winding create both short and
             // long material ranges. Alternating visibility makes many CPU runs.
             let sphere = (31..48).contains(&i) || (600..616).contains(&i);
-            let far = i % 3 == 0;
-            let x = if far {
+            let far = !centered && i % 3 == 0;
+            let x = if centered {
+                0.
+            } else if far {
                 32.
             } else {
                 (i % 67) as f64 * 0.118 - 3.8
@@ -46,7 +51,14 @@ fn with_moved_row(count: usize, moved: Option<usize>, custom: bool) -> Node {
                         ),
                     ),
                     ("x", Value::Float(x)),
-                    ("y", Value::Float((i / 67) as f64 * 0.132 - 1.85)),
+                    (
+                        "y",
+                        Value::Float(if centered {
+                            0.
+                        } else {
+                            (i / 67) as f64 * 0.132 - 1.85
+                        }),
+                    ),
                     ("z", Value::Float((i % 7) as f64 * 0.018)),
                     ("yaw", Value::Float(0.)),
                     ("pitch", Value::Float(0.)),
@@ -398,6 +410,54 @@ fn relighting_reuses_only_valid_visibility() -> Result<()> {
 }
 
 #[test]
+fn direct_color_coalesces_adjacent_material_parts_without_changing_pixels() -> Result<()> {
+    fn capture(combine: bool) -> Result<(Vec<u8>, u64, u64)> {
+        let mut renderer = setup()?;
+        let input = Interaction::default();
+        renderer.snapshot(&scene(4, false), 640, 360, 1., &input)?;
+        let parts = &mut renderer
+            .scene3d
+            .scene
+            .as_mut()
+            .unwrap()
+            .meshes
+            .box_mesh
+            .parts;
+        let full = parts[0].clone();
+        let mid = full.vertices.start + 3;
+        assert!(mid < full.vertices.end);
+        parts[0].vertices.end = mid;
+        parts.push(full);
+        parts[1].vertices.start = mid;
+        if combine {
+            crate::scene3d::mark_material_batches(parts);
+        }
+        let before = renderer.scene_draw_stats();
+        let image = renderer.snapshot(&build_scene(1, None, false, true), 640, 360, 1., &input)?;
+        let after = renderer.scene_draw_stats();
+        Ok((
+            image.rgba,
+            after.color_draws - before.color_draws,
+            after.gpu_material_ranges_saved - before.gpu_material_ranges_saved,
+        ))
+    }
+    if !crate::scene3d::instances::batch_materials() {
+        return Ok(());
+    }
+    let (reference, before, _) = capture(false)?;
+    let (actual, after, saved) = capture(true)?;
+    assert!(
+        reference
+            .chunks_exact(4)
+            .any(|pixel| pixel != &reference[..4])
+    );
+    assert!(actual == reference);
+    assert_eq!(saved, 1);
+    assert_eq!(after + 1, before);
+    Ok(())
+}
+
+#[test]
 fn indirect_material_runs_preserve_order_offsets_and_boundaries() -> Result<()> {
     let mut renderer = setup()?;
     let window = scene(4, false);
@@ -428,10 +488,16 @@ fn indirect_material_runs_preserve_order_offsets_and_boundaries() -> Result<()> 
         .map(|cmd| u32::from_ne_bytes(cmd[0..4].try_into().unwrap()))
         .collect();
     assert_eq!(counts, [6, 0, 3, 3, 3]);
+    use crate::scene3d::direct_material_run;
+    assert_eq!(direct_material_run(&parts, 0), Some(0..6));
+    assert_eq!(direct_material_run(&parts, 1), None);
+    assert_eq!(direct_material_run(&parts, 2), Some(6..9));
+    assert_eq!(direct_material_run(&parts, 3), Some(9..12));
     assert_eq!(bytes.len(), 100);
     parts[1].vertices = 6..9;
     crate::scene3d::mark_material_batches(&mut parts);
     assert!(!parts[1].joined, "must not cover a gap");
+    assert_eq!(direct_material_run(&parts, 0), Some(0..3));
     Ok(())
 }
 
@@ -953,6 +1019,50 @@ fn current_frame_occluder_keeps_edges_and_reveals_hidden_instances() -> Result<(
             }
         } else if !curved {
             assert!(renderer.copy_material_commands().is_none());
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn separated_rigid_actors_batch_in_orthographic_color_only()->Result<()> {
+    let records=(0..160).map(|i|RecordValue::new("Actor",[
+        ("id".to_string(),Value::String(format!("actor-{i}"))),
+        ("mesh".to_string(),Value::String(if i%2==0{"primitive:box"}else{"primitive:sphere"}.into())),
+        ("x".to_string(),Value::Float((i%16) as f64-7.5)),
+        ("y".to_string(),Value::Float((i/16) as f64-4.5)),
+        ("z".to_string(),Value::Float(0.)),
+        ("yaw".to_string(),Value::Float(0.)),
+        ("pitch".to_string(),Value::Float(0.)),
+        ("roll".to_string(),Value::Float(0.)),
+        ("scale-x".to_string(),Value::Float(0.35)),
+        ("scale-y".to_string(),Value::Float(0.35)),
+        ("scale-z".to_string(),Value::Float(0.35)),
+        ("color".to_string(),Value::Color(Color(0x55cc88ff))),
+    ].into())).collect();
+    let model=record_objects(&RecordList::new("Actor",records),|_|None,|_|None);
+    assert_eq!(model.objects().len(),160);
+    let mut window=scene(2,false);
+    let view=&mut window.children[0];
+    view.set_property("model",Value::SceneObjects(model));
+    view.set_property("camera-orthographic-height",Value::Float(12.));
+    view.set_property("camera-pitch",Value::Float(0.));
+    let mut baseline=setup()?;
+    baseline.use_reference_batches()?;
+    let mut actual=setup()?;
+    for yaw in [0.,90.,0.] {
+        camera(&mut window,yaw,false);
+        let input=Interaction::default();
+        let a=actual.scene_draw_stats();
+        let b=baseline.scene_draw_stats();
+        let left=actual.snapshot(&window,640,360,1.,&input)?.rgba;
+        let right=baseline.snapshot(&window,640,360,1.,&input)?.rgba;
+        let merged=actual.scene_draw_stats().color_draws-a.color_draws;
+        let original=baseline.scene_draw_stats().color_draws-b.color_draws;
+        assert!(left==right,"view {yaw}, draws {merged} vs {original}");
+        assert!(original>0);
+        if yaw==0. && crate::scene3d::instances::batch_materials() {
+            assert!(merged<original,"draws {merged} vs {original}");
         }
     }
     Ok(())

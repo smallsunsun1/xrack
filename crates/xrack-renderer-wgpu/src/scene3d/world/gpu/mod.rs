@@ -100,6 +100,11 @@ pub(in crate::scene3d) fn precompile(device: &Device, particles: bool) {
     }
 }
 
+struct MotionPass {
+    rest: Buffer,
+    kernel: Compute,
+}
+
 struct Compute {
     pipeline: wgpu::ComputePipeline,
     groups: Vec<wgpu::BindGroup>,
@@ -201,6 +206,7 @@ pub(super) struct Resources {
     pub reset_pages: bool,
     uniforms: Buffer,
     actors: Buffer,
+    motion: Option<MotionPass>,
     scatter: Option<Compute>,
     mesh: Buffer,
     cloth: Option<cloth::Solver>,
@@ -425,6 +431,27 @@ impl Resources {
             Use::UNIFORM | Use::COPY_DST,
         );
         let actors = alloc("Crowd roots", n * 80, input);
+        let motion = if catalog.motion.is_empty() {
+            None
+        } else {
+            let rest = alloc("Resident rest transforms", n * 80, input);
+            let mut bytes = Vec::with_capacity(n as usize * 64);
+            for track in catalog.motion.iter().take(n as usize) {
+                for wave in track.waves {
+                    xyz(&mut bytes, wave.sine, wave.phase);
+                    xyz(&mut bytes, wave.cosine, wave.speed);
+                }
+            }
+            let tracks = buffer(d, "Resident motion tracks", &bytes, storage);
+            let program = shader(d, "Resident world motion", include_str!("../motion.wgsl"));
+            let kernel = Compute::new(
+                d,
+                &program,
+                "sample_root_motion",
+                &[&[(0, &uniforms), (1, &rest), (2, &tracks), (3, &actors)]],
+            );
+            Some(MotionPass { rest, kernel })
+        };
         let poses = alloc("Visible skeletal poses", pose_bytes, storage);
         let groups = catalog.ranges.len() as u32;
         let visible = alloc("Crowd indices", (n + 1) * 4 * u64::from(groups), storage);
@@ -934,6 +961,7 @@ impl Resources {
             reset_pages: false,
             uniforms,
             actors,
+            motion,
             // A batch needs at least 129 slots to form 65 disjoint spans.
             scatter: (n >= 129).then(|| {
                 Compute::new(
@@ -1187,6 +1215,21 @@ impl Resources {
         let residency = self.sync_assets(&ctx, &inputs, stats)?;
         let frame = self.plan_frame(&mut ctx, &inputs, residency, stats)?;
         let uploads = self.upload_frame(&mut ctx, &inputs, &frame, load, stats)?;
+        // Frame parameters and sparse rest-pose patches are now visible.
+        // All downstream passes consume the same sampled actor buffer.
+        if let Some(motion) = &self.motion {
+            if !self.initialized {
+                stats.motion_bytes += u64::from(inputs.batch.capacity) * 64;
+            }
+            if !inputs.frame.actors.is_empty() && (frame.moved || !self.initialized) {
+                motion.kernel.dispatch(
+                    ctx.encoder,
+                    0,
+                    [(inputs.frame.actors.len() as u32).div_ceil(64), 1, 1],
+                );
+                stats.motion_dispatches += 1;
+            }
+        }
         self.record_compute(&mut ctx, &inputs, &frame, &uploads, stats)?;
         self.finish_frame(ctx, inputs, frame, uploads, stats);
         Ok(())

@@ -64,28 +64,32 @@ impl<K: Copy + Ord + Hash> SpatialGrid<K> {
     /// Unordered, allocation-free traversal for reductions with an explicit
     /// tie break (e.g. closest hit). Use query for ordered event delivery.
     pub fn visit(&self, min: [f64; 2], max: [f64; 2], mut visit: impl FnMut(K)) {
+        self.visit_cells(min, max, |key| {
+            let p = self.points[&key];
+            if p[0] >= min[0] && p[0] <= max[0] && p[1] >= min[1] && p[1] <= max[1] {
+                visit(key);
+            }
+        });
+    }
+    /// Broad-phase candidates only. A caller with a packed position table
+    /// can apply its own exact test without another hash lookup per candidate.
+    pub(crate) fn visit_cells(&self, min: [f64; 2], max: [f64; 2], mut visit: impl FnMut(K)) {
         if (0..2).any(|i| !min[i].is_finite() || !max[i].is_finite() || min[i] > max[i]) {
             return;
         }
         let a = self.cell(min);
         let b = self.cell(max);
-        let inside =
-            |p: [f64; 2]| p[0] >= min[0] && p[0] <= max[0] && p[1] >= min[1] && p[1] <= max[1];
         let span = |n: usize| u64::from(a[n].abs_diff(b[n])) + 1;
         if span(0).saturating_mul(span(1)) > self.points.len() as u64 {
-            for (&k, &p) in &self.points {
-                if inside(p) {
-                    visit(k);
-                }
+            for &key in self.points.keys() {
+                visit(key);
             }
         } else {
             for x in a[0]..=b[0] {
                 for z in a[1]..=b[1] {
                     if let Some(bucket) = self.cells.get(&[x, z]) {
-                        for &k in bucket {
-                            if inside(self.points[&k]) {
-                                visit(k);
-                            }
+                        for &key in bucket {
+                            visit(key);
                         }
                     }
                 }

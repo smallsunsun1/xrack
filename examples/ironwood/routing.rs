@@ -26,13 +26,93 @@ fn segment(a: Pos, b: Pos, c: Pos) -> f64 {
     Pos(a.0 + t * dx, a.1 + t * dz).dist(c)
 }
 
-fn route(body: Body, goal: Pos, solid: &[&Body], ground: &Ground) -> VecDeque<Pos> {
-    let Some(mut nav) = grid() else {
+// Conservative broad phase. A point outside either expanded axis
+// cannot touch the swept disc. Keep the exact distance checks at edges.
+fn within_box(a: Pos, b: Pos, radius: f64) -> bool {
+    (a.0 - b.0).abs() <= radius + 1e-7 && (a.1 - b.1).abs() <= radius + 1e-7
+}
+
+/// Share just the obstacle raster within one simulation tick. Goal
+/// exclusions can change even for the same radius, so compare the actual
+/// stationary footprints before borrowing a cached layer.
+#[derive(Default)]
+pub(crate) struct RouteGrids {
+    layers: Vec<Layer>,
+    pub timed: bool,
+    pub searches: usize,
+    pub reused: usize,
+    pub search_ns: u128,
+}
+struct Layer {
+    radius: f64,
+    fixed: Vec<(Pos, f64)>,
+    grid: NavGrid,
+}
+
+impl RouteGrids {
+    pub fn new(timed: bool) -> Self {
+        Self {
+            timed,
+            ..Self::default()
+        }
+    }
+
+    fn obstacles<'a>(
+        &'a mut self,
+        radius: f64,
+        solid: &[&Body],
+    ) -> Option<std::borrow::Cow<'a, NavGrid>> {
+        let fixed = || {
+            solid
+                .iter()
+                .filter(|b| !b.kind.mobile())
+                .map(|b| (b.pos, b.radius))
+        };
+        let index = if let Some(i) = self
+            .layers
+            .iter()
+            .position(|l| l.radius == radius && l.fixed.iter().copied().eq(fixed()))
+        {
+            self.reused += 1;
+            i
+        } else {
+            let mut base = grid()?;
+            if self.layers.len() >= 8 {
+                for b in solid {
+                    base.block_disc([b.pos.0, b.pos.1], radius + b.radius + 0.04);
+                }
+                return Some(std::borrow::Cow::Owned(base));
+            }
+            let fixed: Vec<_> = fixed().collect();
+            for (p, r) in &fixed {
+                base.block_disc([p.0, p.1], radius + *r + 0.04);
+            }
+            self.layers.push(Layer {
+                radius,
+                fixed,
+                grid: base,
+            });
+            self.layers.len() - 1
+        };
+        let mut nav = std::borrow::Cow::Borrowed(&self.layers[index].grid);
+        for b in solid.iter().filter(|b| b.kind.mobile()) {
+            nav.to_mut()
+                .block_disc([b.pos.0, b.pos.1], radius + b.radius + 0.04);
+        }
+        Some(nav)
+    }
+}
+
+fn route(
+    body: Body,
+    goal: Pos,
+    solid: &[&Body],
+    ground: &Ground,
+    grids: &mut RouteGrids,
+) -> VecDeque<Pos> {
+    let Some(nav) = grids.obstacles(body.radius, solid) else {
         return VecDeque::new();
     };
-    for b in solid {
-        nav.block_disc([b.pos.0, b.pos.1], body.radius + b.radius + 0.04);
-    }
     nav.path_toward(
         [body.pos.0, body.pos.1],
         [goal.0, goal.1],
@@ -211,6 +291,25 @@ impl Route {
         bodies: &[Body],
         ground: &Ground,
     ) -> Pos {
+        self.advance_in(
+            body,
+            dest,
+            speed,
+            bodies,
+            ground,
+            &mut RouteGrids::default(),
+        )
+    }
+
+    pub fn advance_in(
+        &mut self,
+        body: Body,
+        dest: Pos,
+        speed: f64,
+        bodies: &[Body],
+        ground: &Ground,
+        grids: &mut RouteGrids,
+    ) -> Pos {
         let air = body.kind.air();
         let dest = if air {
             dest.clamp()
@@ -235,21 +334,44 @@ impl Route {
         } else {
             self.detour = self.detour.saturating_sub(1);
         }
-        let solid: Vec<_> = bodies
-            .iter()
-            .filter(|b| {
-                b.id != body.id
-                    && !air
-                    && !b.kind.air()
-                    && b.pos.dist(dest) > b.radius
-                    && (b.stationary || (self.detour > 0 && b.pos.dist(body.pos) < 3.6))
-            })
-            .collect();
+        // All candidate directions share the same maximum step. Build
+        // the local collision list once, while retaining every obstacle
+        // needed for long paths, including detours around other movers.
+        let mut solid = Vec::new();
+        let mut nearby = Vec::new();
+        let reach = body.radius + speed.abs() + body.pos.dist(body.pos.clamp());
+        for other in bodies {
+            if other.id == body.id || other.kind.air() != air {
+                continue;
+            }
+            if within_box(body.pos, other.pos, reach + other.radius) {
+                nearby.push(other);
+            }
+            if !air
+                && (other.stationary
+                    || (self.detour > 0
+                        && within_box(body.pos, other.pos, 3.6)
+                        && other.pos.dist(body.pos) < 3.6))
+                && (!within_box(dest, other.pos, other.radius)
+                    || other.pos.dist(dest) > other.radius)
+            {
+                solid.push(other);
+            }
+        }
         let clear = |p: Pos| {
-            (air || ground.cross(body.pos, p, body.radius))
-                && solid
-                    .iter()
-                    .all(|b| segment(body.pos, p, b.pos) >= body.radius + b.radius - 0.001)
+            if !air && !ground.cross(body.pos, p, body.radius) {
+                return false;
+            }
+            let lo = Pos(body.pos.0.min(p.0), body.pos.1.min(p.1));
+            let hi = Pos(body.pos.0.max(p.0), body.pos.1.max(p.1));
+            solid.iter().all(|b| {
+                let r = body.radius + b.radius;
+                b.pos.0 < lo.0 - r
+                    || b.pos.0 > hi.0 + r
+                    || b.pos.1 < lo.1 - r
+                    || b.pos.1 > hi.1 + r
+                    || segment(body.pos, p, b.pos) >= r - 0.001
+            })
         };
         while self.nodes.front().is_some_and(|p| p.dist(body.pos) < 0.16) {
             self.nodes.pop_front();
@@ -258,7 +380,12 @@ impl Route {
             self.nodes.clear();
             self.goal = Some(dest);
         } else if changed || replan || self.nodes.front().is_none_or(|&p| !clear(p)) {
-            self.nodes = route(body, dest, &solid, ground);
+            let start = grids.timed.then(std::time::Instant::now);
+            self.nodes = route(body, dest, &solid, ground, grids);
+            grids.searches += 1;
+            if let Some(at) = start {
+                grids.search_ns += at.elapsed().as_nanos();
+            }
             self.goal = Some(dest);
         }
         // Skip grid corners when the swept footprint fits. Avoid walking
@@ -284,22 +411,20 @@ impl Route {
                 let p = Pos(body.pos.0 + a.cos() * step, body.pos.1 + a.sin() * step).clamp();
                 if p != body.pos
                     && (air || ground.cross(body.pos, p, body.radius))
-                    && bodies.iter().all(|b| {
-                        b.id == body.id
-                            || b.kind.air() != air
-                            || if self.swept {
-                                let d = body.pos.dist(b.pos);
-                                let limit = body.radius + b.radius;
-                                let separation = segment(body.pos, p, b.pos);
-                                if d < limit {
-                                    p.dist(b.pos) > d && separation + 1e-8 >= d
-                                } else {
-                                    separation + 1e-8 >= limit
-                                }
+                    && nearby.iter().all(|b| {
+                        if self.swept {
+                            let d = body.pos.dist(b.pos);
+                            let limit = body.radius + b.radius;
+                            let separation = segment(body.pos, p, b.pos);
+                            if d < limit {
+                                p.dist(b.pos) > d && separation + 1e-8 >= d
                             } else {
-                                p.dist(b.pos) >= body.radius + b.radius
-                                    || p.dist(b.pos) > body.pos.dist(b.pos)
+                                separation + 1e-8 >= limit
                             }
+                        } else {
+                            p.dist(b.pos) >= body.radius + b.radius
+                                || p.dist(b.pos) > body.pos.dist(b.pos)
+                        }
                     })
                 {
                     return p;
@@ -317,6 +442,55 @@ mod swept_tests {
         battle::{Battle, Kind},
         skirmish::{Arena, Bot},
     };
+    #[test]
+    fn grid_reuse_is_radius_and_footprint_specific_and_never_leaks_a_detour() {
+        let b = Battle::skirmish(7, Arena::Ford, Bot::Passive);
+        let mut fixed = b.hero().unwrap();
+        fixed.kind = Kind::Tower;
+        fixed.pos = Pos(-8., 0.);
+        fixed.radius = 0.6;
+        let mut mobile = b.hero().unwrap();
+        mobile.pos = Pos(-4., 0.);
+        mobile.radius = 0.4;
+        let mut grids = RouteGrids::default();
+        let open = |nav: &NavGrid| nav.is_open([-4., 0.], |_| true);
+        assert!(open(&grids.obstacles(0.3, &[&fixed]).unwrap()));
+        assert!(!open(&grids.obstacles(0.3, &[&fixed, &mobile]).unwrap()));
+        assert!(open(&grids.obstacles(0.3, &[&fixed]).unwrap()));
+        assert_eq!(grids.reused, 2);
+        grids.obstacles(0.5, &[&fixed]).unwrap();
+        fixed.pos = Pos(-4., 0.);
+        assert!(!open(&grids.obstacles(0.3, &[&fixed]).unwrap()));
+        assert!(open(&grids.obstacles(0.3, &[]).unwrap()));
+        assert_eq!(grids.reused, 2);
+        for n in 1..=12 {
+            let radius = f64::from(n) * 0.1;
+            assert!(!open(&grids.obstacles(radius, &[&fixed]).unwrap()));
+        }
+        assert_eq!(grids.layers.len(), 8);
+    }
+
+    #[test]
+    fn candidate_bounds_include_clamped_steps_and_touching_neighbors() {
+        let start = Pos(-5., 0.);
+        assert!(within_box(start, Pos(-4., 0.), 1.));
+        assert!(within_box(start, Pos(-4. + 1e-9, 0.), 1.));
+        assert!(!within_box(start, Pos(0., 0.), 1.));
+        for p in [start, Pos(LIMIT_X + 1., 0.), Pos(0., -LIMIT_Z - 1.)] {
+            let step = 0.15;
+            let reach = step + p.dist(p.clamp());
+            for angle in 0..48 {
+                let a = f64::from(angle) * std::f64::consts::TAU / 48.;
+                let end = Pos(p.0 + step * a.cos(), p.1 + step * a.sin()).clamp();
+                for t in [0., 0.33, 0.75, 1.] {
+                    let center = Pos(p.0 + (end.0 - p.0) * t, p.1 + (end.1 - p.1) * t);
+                    let neighbor = Pos(center.0 + 0.7 * a.cos(), center.1 + 0.7 * a.sin());
+                    assert!(within_box(p, neighbor, reach + 0.7));
+                }
+            }
+        }
+    }
+
     #[test]
     fn a_large_step_cannot_cross_a_stationary_footprint() {
         let b = Battle::skirmish(7, Arena::Ford, Bot::Passive);

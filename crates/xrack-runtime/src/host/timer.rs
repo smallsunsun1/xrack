@@ -433,6 +433,7 @@ pub struct TimerDelivery {
 
 thread_local! {
     static STEP_FRACTION:Cell<Option<f64>>=const{Cell::new(None)};
+    static MERGE_PRESENTATION:Cell<bool>=const{Cell::new(false)};
 }
 
 /// Fraction of the next fixed step already accumulated on this display
@@ -442,15 +443,33 @@ pub fn current_step_interpolation() -> Option<f64> {
     STEP_FRACTION.get()
 }
 
+/// Opt the current final fixed step into a shared scene refresh with its
+/// companion FrameAnimation. Use only for a stable clock pair when the
+/// animation samples model state and never needs intermediate layout.
+/// Other callbacks, catch-up steps and ordinary timers keep their barriers.
+pub fn coalesce_frame_presentation() {
+    if STEP_FRACTION.get().is_some() {
+        MERGE_PRESENTATION.set(true);
+    }
+}
+
 impl TimerDelivery {
     pub fn fire(self) -> bool {
-        struct Restore(Option<f64>);
+        self.fire_inner().0
+    }
+
+    fn fire_inner(self) -> (bool, bool) {
+        struct Restore(Option<f64>, bool);
         impl Drop for Restore {
             fn drop(&mut self) {
                 STEP_FRACTION.set(self.0);
+                MERGE_PRESENTATION.set(self.1);
             }
         }
-        let _restore = Restore(STEP_FRACTION.replace(self.interpolation));
+        let _restore = Restore(
+            STEP_FRACTION.replace(self.interpolation),
+            MERGE_PRESENTATION.replace(false),
+        );
         let _canvas_frame = self
             .canvas_frame_cutoff
             .map(CanvasFrameDeliveryScope::enter);
@@ -463,7 +482,7 @@ impl TimerDelivery {
         if fired && let (Some(tick), Some(frame)) = (self.fixed_tick, self.frame) {
             tick.set(frame.current_frame);
         }
-        fired
+        (fired, MERGE_PRESENTATION.get())
     }
 }
 
@@ -742,6 +761,33 @@ impl TimerQueue {
         deliveries
     }
 
+    /// Fire at most one opted-in pair. The slot validates the live running
+    /// binding, revision and configuration again when the second callback fires.
+    pub fn fire_frame_group(
+        &self,
+        first: TimerDelivery,
+        rest: &mut std::iter::Peekable<impl Iterator<Item = TimerDelivery>>,
+        can_merge: impl FnOnce() -> bool,
+    ) -> bool {
+        if !self.frame_delivery_is_current(&first) {
+            return false;
+        }
+        let (fired, requested) = first.fire_inner();
+        if fired
+            && requested
+            && self.frames.len() == 2
+            && rest.peek().is_some_and(|d| {
+                matches!(d.registration.config.0, TimerSchedule::Frame)
+                    && self.frame_delivery_is_current(d)
+            })
+            && can_merge()
+            && let Some(second) = rest.next()
+        {
+            second.fire();
+        }
+        fired
+    }
+
     // A previous handler can stop, restart or remove another animation.
     pub fn frame_delivery_is_current(&self, delivery: &TimerDelivery) -> bool {
         self.frames
@@ -876,6 +922,54 @@ mod tests {
         assert!(!queue.has_frame_animations());
     }
 
+    #[test]
+    fn only_opted_in_pairs_merge_and_recheck_the_live_animation() {
+        fn run(opt_in: bool, barrier: bool, stop: bool) -> (usize, Vec<i64>) {
+            let start = Instant::now();
+            let game = TimerSlot::frame();
+            let animation = Rc::new(TimerSlot::frame());
+            let enabled = Rc::new(Cell::new(true));
+            let values = Rc::new(RefCell::new(vec![]));
+            let out = values.clone();
+            let active = enabled.clone();
+            let fixed = game.register(TimerConfig::fixed_step(20, 4), move |tick| {
+                out.borrow_mut().push(tick.frame.unwrap().current_frame);
+                if opt_in {
+                    coalesce_frame_presentation();
+                }
+                if stop {
+                    active.set(false);
+                }
+                true
+            });
+            let out = values.clone();
+            let slot = animation.clone();
+            let frame = animation.register(TimerConfig::frame(), move |tick| {
+                slot.deliver(
+                    &tick,
+                    || enabled.get().then(TimerConfig::frame),
+                    || {},
+                    || out.borrow_mut().push(-1),
+                )
+            });
+            let mut queue = TimerQueue::default();
+            queue.sync(start, [&fixed, &frame]);
+            queue.set_frame_baselines(start);
+            let mut batch = queue
+                .frame_deliveries(start + Duration::from_millis(100))
+                .into_iter()
+                .peekable();
+            let mut publications = 0;
+            while let Some(first) = batch.next() {
+                publications += usize::from(queue.fire_frame_group(first, &mut batch, || !barrier));
+            }
+            (publications, values.take())
+        }
+        assert_eq!(run(false, false, false), (3, vec![1, 2, -1]));
+        assert_eq!(run(true, false, false), (2, vec![1, 2, -1]));
+        assert_eq!(run(true, true, false), (3, vec![1, 2, -1]));
+        assert_eq!(run(true, false, true), (2, vec![1, 2]));
+    }
     #[test]
     fn fixed_clock_keeps_delivered_ticks_and_fraction_when_paused_or_rescaled() {
         let start = Instant::now();

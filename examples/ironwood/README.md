@@ -513,6 +513,73 @@ Another test with `--queue-depth 1` showed that the median time for rendering af
 
 Output both the UI and 3D elements to a 3840 × 2160 texture. Use `--uhd --window-replay --surface 3840x2160@2 --skip 174 --warmup 24 --frames 60 --queue-depth 2` to alternate between these two processes. The baseline and optimized offscreen throughput are 75.43 and 107.55 FPS respectively. This process includes simulating, layouting, and emptying the GPU queue, without any window rendering.
 
+### Checking movement, pathfinding and combat in the same frame
+
+Build `//examples/ironwood:frame_bench` and run two passes with the same
+four-seat command stream. The first pass measures serial offscreen frame
+latency. The second adds fixed-step diagnostics and GPU pass queries.
+
+```sh
+bazel build --config=fast-ui //examples/ironwood:frame_bench
+bench="$(bazel info bazel-bin)/examples/ironwood/frame_bench"
+"$bench" --window-replay --uhd --battle-size 96 --surface 1280x720@1 \
+  --skip 4 --warmup 32 --frames 43 > frames.csv
+"$bench" --window-replay --uhd --battle-size 96 --surface 1280x720@1 \
+  --skip 4 --warmup 32 --frames 43 --profile --battle-csv battle.csv \
+  > diagnostic.csv 2> passes.log
+```
+
+The scenario aims for 96 fighters per side. Workers and other mobile
+actors count toward `mobile`. The visible figure count can differ because
+of visibility and camera position. Join the two CSV files by `tick` and
+exclude `warm=1`. The first driver frame arms the clock, so `sim_tick`
+can differ from the driver frame index. Require `moved > 0`, `searches > 0`
+and either `strikes > 0` or `damage_events > 0` to select mixed frames.
+
+* `routes` counts movement attempts in the main actor loop. `moved` counts
+  positions that changed. `searches` counts actual grid planner calls,
+  including reroutes that found no path. `reused_grids` is the subset
+  that borrowed a static obstacle layer prepared earlier in that same
+  tick. The cache holds up to eight distinct radius/footprint combinations.
+  Moving blockers are added to a private copy, so a detour cannot obstruct
+  the next unit. Each request still performs its own path search.
+* `strikes` counts newly issued attacks. `damage_events` counts positive
+  damage results, including projectiles fired on earlier ticks.
+* `simulation_ns` includes input commands, the actor loop and the ordered
+  match digest. `actor_ns` includes `routing_ns`, which includes
+  `search_ns`. Do not add these nested intervals. `publish_ns` times
+  publishing the landscape and figures. Both simulation and publication
+  are part of `update_ns`.
+* `digest` is the room's deterministic state sample. Compare it per step
+  and use a separate `--capture` replay to compare pixels. File output
+  occurs after timing. `--battle-csv` requires serial mode.
+* `total_ns` covers the frame update, rendering commands, submission and
+  the wait for GPU completion. The wait includes synchronization and
+  excludes work that overlapped the CPU. This test does not present a
+  native window. Use native presentation timestamps for display cadence.
+
+For a separate throughput run use the same inputs with a bounded queue.
+
+```sh
+"$bench" --window-replay --uhd --battle-size 96 --surface 1280x720@1 \
+  --skip 4 --warmup 32 --frames 43 --queue-depth 2 --retire-trace \
+  > queue.csv 2> retire.log
+```
+
+The two slots let the CPU update a later frame before the older GPU fence
+is retired. The rate includes the final drain. The wait in a `producer`
+record is the time the producer spent acquiring a free slot. It is neither
+the GPU execution time nor a measurement of the monitor's refresh rate.
+Compare serial completion latency separately.
+
+The fixed step publishes the interpolated pose before its companion
+`FrameAnimation`. This pair opts into one scene preparation. A frame that
+has no fixed step still samples animation, and earlier catch-up steps still
+have their own publication boundaries. Typed Rust hosts retain list slots
+for noninteractive trails, spells, sparks and floating numbers. Unit
+selection and commands continue to use entity identities. The live ABI
+keeps its existing value-list fallback.
+
 ### Interpolated draws and combat effects
 
 The simulation frequency remains at 20 Hz. `frame_bench --window-replay --samples-per-tick 6 --queue-depth 2` divides 50 ms into equal parts between each step, and six interpolated poses are drawn. The skipped, warm-up, and statistical intervals are still calculated in simulation steps. The number of frames in the CSV file is based on the actual number of drawings. The skipped intervals only advance the simulation. The clock advances based on the difference between adjacent boundaries, and the sum of the six periods within one simulation step is exactly 50 ms. This setting describes the input load, and during runtime, it is not locked to 120 FPS.

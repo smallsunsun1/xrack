@@ -4,7 +4,7 @@
 use crate::spatial::SpatialGrid;
 use crate::{
     brain::Brain,
-    combat::{self, Attributes, Vitals},
+    combat::{Attributes, Vitals},
     transform::{GlobalTransform, LocalTransform},
 };
 use std::collections::BTreeMap;
@@ -81,12 +81,123 @@ pub(crate) fn retains(world: &World, id: Entity, other: Entity) -> bool {
         && hostile(world, id, other, *home, *eyes)
 }
 
-/// Stable placement order breaks ties regardless of archetype iteration order.
+type Actors = BTreeMap<u32, Entity>;
+#[derive(Default)]
+pub(crate) struct SearchPass {
+    grid: Option<TargetIndex>,
+    nearest: BTreeMap<Entity, u32>,
+}
+struct TargetIndex {
+    grid: SpatialGrid<usize>,
+    rows: Vec<(u32, Entity, [f64; 2], u32)>,
+}
+fn index(world: &World, keys: &Actors) -> TargetIndex {
+    let mut grid = SpatialGrid::new(12.);
+    let mut rows = Vec::with_capacity(keys.len());
+    for (&key, &actor) in keys {
+        if key != 0
+            && world.has::<Attributes>(actor)
+            && let Some(at) = position(world, actor)
+            && grid.set(rows.len(), at)
+        {
+            rows.push((key, actor, at, team(world, actor)));
+        }
+    }
+    TargetIndex { grid, rows }
+}
+
+impl SearchPass {
+    // Geometry and teams remain stable during the ordered combat loop. A
+    // previous attacker may have changed health, so defer the final life check.
+    pub(crate) fn prepare(world: &World, keys: &Actors, actors: &[Entity]) -> Self {
+        let mut pass = Self::default();
+        let budget = xrack_ecs::ComputeBudget::current();
+        if actors.len() < 32
+            || !crate::worlds::ai_enabled(world)
+            || budget.participants() <= budget.busy_helpers() + 1
+        {
+            return pass;
+        }
+        let mut jobs = Vec::new();
+        for &id in actors {
+            let Some(&eyes) = world.get::<Perception>(id) else {
+                continue;
+            };
+            if !crate::play::LocalStep::active(world, id)
+                || world
+                    .get::<Engagement>(id)
+                    .is_some_and(|e| e.target != 0 || e.returning)
+                || !world.get::<Brain>(id).is_some_and(|brain| brain.enabled)
+                || !world.get::<Vitals>(id).is_some_and(Vitals::alive)
+            {
+                continue;
+            }
+            let Some(p) = position(world, id) else {
+                continue;
+            };
+            let home = world.get::<Engagement>(id).copied().unwrap_or(Engagement {
+                home_x: p[0],
+                home_z: p[1],
+                ..Default::default()
+            });
+            if eyes.valid() && distance(home, p) <= f64::from(eyes.leash) {
+                jobs.push((id, p, eyes, home, 0));
+            }
+        }
+        if jobs.len() < 32 {
+            return pass;
+        }
+        let grid = index(world, keys);
+        budget.for_each_scoped(&mut jobs, |(id, p, eyes, home, result)| {
+            *result = nearest(world, &grid, *id, *p, (*home, *eyes), false);
+        });
+        pass.nearest = jobs.into_iter().map(|(id, _, _, _, v)| (id, v)).collect();
+        pass.grid = Some(grid);
+        pass
+    }
+}
+/// Use the same range and stable tie-breaks regardless of visit order.
+fn nearest(
+    world: &World,
+    index: &TargetIndex,
+    id: Entity,
+    p: [f64; 2],
+    (home, eyes): (Engagement, Perception),
+    require_alive: bool,
+) -> u32 {
+    let sight = f64::from(eyes.sight);
+    let mut best = sight;
+    let mut selected = 0;
+    let faction = team(world, id);
+    index
+        .grid
+        .visit_cells(p.map(|v| v - sight), p.map(|v| v + sight), |slot| {
+            let (key, target, at, side) = index.rows[slot];
+            let dx = p[0] - at[0];
+            let dz = p[1] - at[1];
+            if faction == side || dx.abs() > best || dz.abs() > best {
+                return;
+            }
+            let range = dx.hypot(dz);
+            if range > best
+                || (range == best && selected != 0 && key >= selected)
+                || distance(home, at) > f64::from(eyes.leash)
+                || (require_alive && !world.get::<Vitals>(target).is_some_and(Vitals::alive))
+            {
+                return;
+            }
+            best = range;
+            selected = key;
+        });
+    selected
+}
+
 pub(crate) fn acquire(
     world: &mut World,
     id: Entity,
     keys: &BTreeMap<u32, Entity>,
-    candidates: &mut Option<SpatialGrid<u32>>,
+    candidates: &mut SearchPass,
+    remaining: &[Entity],
     dt: f64,
 ) -> Option<EntityRef> {
     let eyes = *world.get::<Perception>(id)?;
@@ -116,35 +227,25 @@ pub(crate) fn acquire(
         state.returning = away >= 0.05;
     }
     if enabled && !state.returning && state.target == 0 {
-        // Build once per decision pass, and only when a guard needs a new
-        // target. A target may have died since another guard queried the grid.
-        let grid = candidates.get_or_insert_with(|| {
-            let mut grid = SpatialGrid::new(12.);
-            for (&key, &actor) in keys {
-                if key != 0
-                    && world.has::<Attributes>(actor)
-                    && let Some(at) = position(world, actor)
-                {
-                    grid.set(key, at);
-                }
-            }
-            grid
-        });
-        let sight = f64::from(eyes.sight);
-        let mut best = f64::INFINITY;
-        grid.visit(p.map(|v| v - sight), p.map(|v| v + sight), |key| {
-            let Some(&target) = keys.get(&key) else {
-                return;
-            };
-            if hostile(world, id, target, state, eyes)
-                && let Some(range) = combat::distance(world, id, target)
-                && range <= sight
-                && (range < best || range == best && key < state.target)
+        // No second scan, allocation or worker wakeup while everyone keeps
+        // their target. Only actors yet to act can benefit from this batch.
+        if candidates.grid.is_none() {
+            *candidates = SearchPass::prepare(world, keys, remaining);
+        }
+        state.target = match candidates.nearest.get(&id).copied() {
+            Some(0) => 0,
+            Some(key)
+                if keys
+                    .get(&key)
+                    .is_some_and(|&target| hostile(world, id, target, state, eyes)) =>
             {
-                best = range;
-                state.target = key;
+                key
             }
-        });
+            _ => {
+                let grid = candidates.grid.get_or_insert_with(|| index(world, keys));
+                nearest(world, grid, id, p, (state, eyes), true)
+            }
+        };
     }
     if enabled && state.returning {
         move_towards(
@@ -213,4 +314,79 @@ pub(crate) fn move_towards(
         matrix[11] += z;
         at.0 = xrack_runtime::scene3d::Transform3D::from_coefficients(matrix);
     }
+}
+
+#[test]
+fn batched_search_rechecks_a_kill_before_committing_the_next_target() {
+    use crate::{GameApp, map::Placement};
+    use std::{num::NonZeroUsize, time::Duration};
+    let mut app = GameApp::new(Duration::from_millis(20)).unwrap();
+    let mut ids = Vec::new();
+    let mut keys = Actors::new();
+    for n in 1..=66 {
+        let x = if n <= 64 {
+            0.
+        } else if n == 65 {
+            -1.
+        } else {
+            1.
+        };
+        let attrs = Attributes::default();
+        let actor = app.world.spawn((
+            Placement {
+                id: n,
+                kind: "unit".into(),
+                at: [0, 0],
+            },
+            LocalTransform::at(x, 0., 0.),
+            attrs,
+            Vitals::full(attrs),
+            Faction {
+                team: u32::from(n > 64),
+            },
+        ));
+        if n <= 64 {
+            app.world.insert(actor, Perception::default()).unwrap();
+            app.world
+                .insert(actor, Brain::default())
+                .map_err(|_| ())
+                .unwrap();
+            ids.push(actor);
+        }
+        keys.insert(n, actor);
+    }
+    app.propagate();
+    let budget = xrack_ecs::ComputeBudget::new(NonZeroUsize::new(4).unwrap());
+    let mut pass = budget.run(|| SearchPass::prepare(&app.world, &keys, &ids));
+    if budget.participants() > 1 {
+        assert_eq!(pass.nearest.len(), 64);
+    }
+    assert_eq!(
+        acquire(&mut app.world, ids[0], &keys, &mut pass, &ids, 0.02),
+        Some(EntityRef::new(65))
+    );
+    let mut retained = SearchPass::default();
+    assert_eq!(
+        acquire(&mut app.world, ids[0], &keys, &mut retained, &ids, 0.02),
+        Some(EntityRef::new(65))
+    );
+    assert!(retained.grid.is_none() && retained.nearest.is_empty());
+    app.world.get_mut::<Vitals>(keys[&65]).unwrap().health = 0;
+    assert_eq!(
+        acquire(&mut app.world, ids[1], &keys, &mut pass, &ids, 0.02),
+        Some(EntityRef::new(66))
+    );
+    app.world.get_mut::<Vitals>(keys[&66]).unwrap().health = 0;
+    assert_eq!(
+        acquire(&mut app.world, ids[2], &keys, &mut pass, &ids, 0.02),
+        None
+    );
+    assert_eq!(
+        app.world
+            .current_events::<TargetChanged>()
+            .iter()
+            .map(|e| e.target)
+            .collect::<Vec<_>>(),
+        [65, 66]
+    );
 }

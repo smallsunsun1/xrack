@@ -23,6 +23,7 @@ use xrack::{
     scene3d::{Point3D, Vector3D},
 };
 
+use xrack::renderer::gpu_world::{MotionWave, ResidentMotion};
 const DT: Duration = Duration::from_millis(20);
 const RATES: [u16; 4] = [100, 150, 75, 50];
 const MIB: u64 = 1 << 20;
@@ -32,6 +33,10 @@ const LIMITS: [u64; 4] = [16, 24, 20, 16];
 struct Args {
     #[arg(long)]
     benchmark: bool,
+    /// Animate decorative instances from immutable GPU motion tracks.
+    /// In benchmark mode compare against the parallel CPU simulation.
+    #[arg(long)]
+    resident: bool,
     #[arg(long)]
     snapshot: Option<PathBuf>,
     #[arg(long, requires = "benchmark")]
@@ -128,16 +133,104 @@ fn style(k: usize, i: usize) -> RenderStyle {
         ..Default::default()
     }
 }
-fn simulation(kind: usize, n: usize) -> Result<GameApp, String> {
+fn resident_particle(kind: usize, i: usize, n: usize) -> (Transform3D, ResidentMotion) {
+    let a = i as f64 / n as f64;
+    let (u, v, q) = (random(i, 1), random(i, 2), random(i, 3));
+    let x = (a - 0.5) * 9.6;
+    let wave = |s: [f64; 3], c: [f64; 3], phase: f64, speed: f32| MotionWave {
+        sine: s.map(|n| n as f32),
+        cosine: c.map(|n| n as f32),
+        phase: phase as f32,
+        speed,
+    };
+    let none = MotionWave::default();
+    let zero = [0.; 3];
+    let (pos, waves) = match kind {
+        0 => {
+            let z = (u - 0.5) * 4.;
+            (
+                [x, 0.2 * z + (v - 0.5) * 0.11, z * 0.48],
+                [
+                    wave([0., 0.63, 0.], zero, x * 1.14 + z * 1.3, 1.),
+                    wave(zero, [0., 0.31, 0.], x * 2.3 - z * 1.2, -1.),
+                ],
+            )
+        }
+        1 => {
+            let r = 3.65 * a.sqrt();
+            (
+                [0., (v - 0.5) * 0.19, 0.],
+                [
+                    wave(
+                        [0., 0.38 * r, r * 0.52],
+                        [r, 0.10 * r, 0.],
+                        2.1 * r + (i % 4) as f64 * TAU / 4. + (u - 0.5) * 0.62,
+                        0.65,
+                    ),
+                    none,
+                ],
+            )
+        }
+        2 => (
+            [x, (v - 0.5) * 0.16, 0.],
+            [
+                wave(
+                    [0., 0.95 + 0.43 * u, 0.],
+                    [0., 0., 0.88 + 0.48 * u],
+                    x * 1.15 + TAU * (i % 3) as f64 / 3.,
+                    1.,
+                ),
+                wave([0., 0.35, 0.], zero, x * 0.92, 1.7),
+            ],
+        ),
+        _ => {
+            let radial = if i.is_multiple_of(4) {
+                u
+            } else {
+                0.9 + u * 0.22
+            };
+            (
+                [x, (q - 0.5) * 0.10, 0.],
+                [
+                    wave(
+                        [0., 1.36 * radial, 0.],
+                        [0., 0., radial],
+                        x * 1.95 + (i % 2) as f64 * TAU / 2.,
+                        1.5,
+                    ),
+                    none,
+                ],
+            )
+        }
+    };
+    let size = 0.012 + 0.023 * q * q;
+    (
+        Transform3D::from_trs(
+            Point3D::new(pos[0], pos[1], pos[2]),
+            Quaternion3D::IDENTITY,
+            Vector3D::new(size, size, size),
+        ),
+        ResidentMotion { waves },
+    )
+}
+
+fn simulation(kind: usize, n: usize, resident: bool) -> Result<GameApp, String> {
     let mut app = GameApp::new(DT).map_err(|e| e.to_string())?;
     for i in 0..n {
         app.world.spawn((
             Model {
                 prefab: 1,
-                transform: particle(kind, i, n, 0.),
+                transform: if resident {
+                    resident_particle(kind, i, n).0
+                } else {
+                    particle(kind, i, n, 0.)
+                },
             },
             style(kind, i),
         ));
+    }
+    if resident {
+        return Ok(app);
     }
     app.schedule.system(
         "particle-field",
@@ -204,17 +297,34 @@ struct Monitor {
 }
 impl Monitor {
     fn new(prefix: &str, count: u32, workers: NonZeroUsize) -> Result<Self, String> {
+        Self::configured(prefix, count, workers, false)
+    }
+    fn configured(
+        prefix: &str,
+        count: u32,
+        workers: NonZeroUsize,
+        resident: bool,
+    ) -> Result<Self, String> {
         let mut set = WorldSet::new();
         let mut views = WorldViews::new(80 * MIB);
         let mut ids = Vec::new();
         for (i, rate) in RATES.into_iter().enumerate() {
             let id = set
-                .mount(simulation(i, count as usize)?)
+                .mount(simulation(i, count as usize, resident)?)
                 .map_err(|e| e.to_string())?;
             set.set_rate(id, rate).map_err(|e| e.to_string())?;
             let mut render = RenderWorld::default();
             let tag = format!("monitor/{prefix}/{i}");
-            render.register(1, move |shard| dots(&format!("{tag}/{shard}"), count))?;
+            render.register(1, move |shard| {
+                let world = dots(&format!("{tag}/{shard}"), count)?;
+                if !resident {
+                    return Ok(world);
+                }
+                let tracks = (0..count as usize)
+                    .map(|slot| resident_particle(i, slot, count as usize).1)
+                    .collect();
+                world.with_resident_motion(tracks)
+            })?;
             views.attach(
                 &mut set,
                 id,
@@ -307,7 +417,7 @@ fn renderer() -> Result<Renderer, String> {
 
 fn window(args: Args) -> Result<(), String> {
     let mut ui = WorldMonitor::new();
-    let mut monitor = Monitor::new("window", args.actors, args.workers)?;
+    let mut monitor = Monitor::configured("window", args.actors, args.workers, args.resident)?;
     monitor.prepare(&mut ui)?;
     monitor.bind_window(&mut ui);
     let owner = Rc::new(RefCell::new(monitor));
@@ -381,7 +491,7 @@ fn main() -> Result<(), String> {
     if args.snapshot.is_none() {
         return window(args);
     }
-    let mut demo = Monitor::new("render", args.actors, args.workers)?;
+    let mut demo = Monitor::configured("render", args.actors, args.workers, args.resident)?;
     let mut ui = WorldMonitor::new();
     let mut renderer = renderer()?;
     demo.advance(DT, true)?;
@@ -408,13 +518,45 @@ fn percentile(samples: &[Timings], field: fn(&Timings) -> Duration, p: usize) ->
     us.sort_by(f64::total_cmp);
     us[(us.len() * p).div_ceil(100) - 1]
 }
+fn pixel_diff(a: &Snapshot, b: &Snapshot, views_only: bool) -> (u64, u64) {
+    if !views_only && a.rgba == b.rgba {
+        return (0, u64::from(a.width) * u64::from(a.height));
+    }
+    let mut changed = 0;
+    let mut count = 0;
+    for y in 0..a.height as usize {
+        if views_only && !((142..430).contains(&y) || (550..838).contains(&y)) {
+            continue;
+        }
+        let row = y * a.width as usize;
+        let mut compare = |x: usize, len: usize| {
+            let start = (row + x) * 4;
+            let end = start + 4 * len;
+            changed += a.rgba[start..end]
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(b.rgba[start..end].as_chunks::<4>().0)
+                .filter(|(x, y)| x != y)
+                .count() as u64;
+            count += len as u64;
+        };
+        if views_only {
+            compare(29, 680);
+            compare(731, 680);
+        } else {
+            compare(0, a.width as usize);
+        }
+    }
+    (changed, count)
+}
 fn benchmark(args: &Args) -> Result<(), String> {
     use std::fmt::Write;
     const WARMUP: u32 = 12;
     let mut renderer = renderer()?;
     let mut monitors = [
         Monitor::new("serial", args.actors, args.workers)?,
-        Monitor::new("parallel", args.actors, args.workers)?,
+        Monitor::configured("parallel", args.actors, args.workers, args.resident)?,
     ];
     let mut screens = [WorldMonitor::new(), WorldMonitor::new()];
     let mut samples = [Vec::new(), Vec::new()];
@@ -430,19 +572,42 @@ fn benchmark(args: &Args) -> Result<(), String> {
         WARMUP,
         args.frames
     );
+    let modes = if args.resident {
+        ["cpu", "gpu"]
+    } else {
+        ["serial", "parallel"]
+    };
+    let mut before = [0; 2];
     let mut different = 0u64;
+    let mut total = 0u64;
+    let mut max_fraction = 0.0_f64;
+    let traffic = |m: &Monitor| {
+        m.ids.iter().flat_map(|&id| m.views.statistics(id)).fold(
+            [0u64; 3],
+            |[actors, tracks, passes], (_, _, s)| {
+                [
+                    actors + s.actor_bytes,
+                    tracks + s.motion_bytes,
+                    passes + s.motion_dispatches,
+                ]
+            },
+        )
+    };
     for i in 0..args.frames + WARMUP {
         let mut images = [None, None];
         for mode in if i.is_multiple_of(2) { [0, 1] } else { [1, 0] } {
             let demo = &mut monitors[mode];
             let ui = &mut screens[mode];
             let start = Instant::now();
-            demo.advance(DT, mode == 1)?;
+            demo.advance(DT, args.resident || mode == 1)?;
             let simulated = Instant::now();
             demo.prepare(ui)?;
             let prepared = Instant::now();
             let image = demo.capture(&mut renderer, ui)?;
             let end = Instant::now();
+            if i + 1 == WARMUP {
+                before[mode] = traffic(demo)[0];
+            }
             if i >= WARMUP {
                 let t = Timings {
                     simulation: simulated - start,
@@ -455,7 +620,7 @@ fn benchmark(args: &Args) -> Result<(), String> {
                     csv,
                     "{},{},{},{},{},{}",
                     i - WARMUP,
-                    if mode == 0 { "serial" } else { "parallel" },
+                    modes[mode],
                     t.simulation.as_micros(),
                     t.projection.as_micros(),
                     t.readback_frame.as_micros(),
@@ -468,16 +633,10 @@ fn benchmark(args: &Args) -> Result<(), String> {
         let [Some(a), Some(b)] = images else {
             return Err("Missing image".into());
         };
-        if a.rgba != b.rgba {
-            different += a
-                .rgba
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .zip(b.rgba.as_chunks::<4>().0.iter())
-                .filter(|(x, y)| x != y)
-                .count() as u64;
-        }
+        let (diff, count) = pixel_diff(&a, &b, args.resident);
+        max_fraction = max_fraction.max(diff as f64 / count as f64);
+        total += count;
+        different += diff;
         if i + 1 == args.frames + WARMUP
             && let Some(path) = &args.snapshot
         {
@@ -494,9 +653,11 @@ fn benchmark(args: &Args) -> Result<(), String> {
     for (label, field) in stages {
         let median = |mode: usize| percentile(&samples[mode], field, 50);
         println!(
-            "{label:<19} serial p50/p95 {:8.1}/{:8.1} us    parallel {:8.1}/{:8.1} us   {:.2}x",
+            "{label:<19} {} p50/p95 {:8.1}/{:8.1} us    {} {:8.1}/{:8.1} us   {:.2}x",
+            modes[0],
             median(0),
             percentile(&samples[0], field, 95),
+            modes[1],
             median(1),
             percentile(&samples[1], field, 95),
             median(0) / median(1)
@@ -506,7 +667,25 @@ fn benchmark(args: &Args) -> Result<(), String> {
     if let Some(path) = &args.csv {
         std::fs::write(path, csv).map_err(|e| e.to_string())?;
     }
-    if different != 0 {
+    println!(
+        "compared {total} pixels, worst pair {:.5}%",
+        max_fraction * 100.
+    );
+    for (index, m) in monitors.iter().enumerate() {
+        let [actor, tracks, passes] = traffic(m);
+        println!(
+            "{} actor upload bytes after warm-up {}, track bytes {tracks}, motion dispatches {passes}",
+            modes[index],
+            actor - before[index]
+        );
+        if args.resident && index == 1 && (actor != before[index] || passes == 0) {
+            return Err("Resident path did not stay on GPU".into());
+        }
+    }
+    if args.resident && max_fraction > 0.001 {
+        return Err("Motion exceeded 0.1% viewport pixel tolerance".into());
+    }
+    if !args.resident && different != 0 {
         return Err("Serial/parallel pixels diverged".into());
     }
     Ok(())
@@ -516,6 +695,65 @@ fn benchmark(args: &Args) -> Result<(), String> {
 mod tests {
     use super::*;
     type Test = Result<(), Box<dyn std::error::Error>>;
+    #[test]
+    fn resident_motion_matches_parallel_cpu_and_pauses_without_actor_uploads() -> Test {
+        let workers = NonZeroUsize::new(4).unwrap();
+        let mut cpu = Monitor::new("cpu-reference", 2048, workers)?;
+        let mut gpu = Monitor::configured("gpu-reference", 2048, workers, true)?;
+        let mut renderer = renderer()?;
+        let mut ui = WorldMonitor::new();
+        let mut paused = None;
+        let mut counters = None;
+        for frame in 0..10 {
+            for m in [&mut cpu, &mut gpu] {
+                m.set.pause(m.ids[1], (2..7).contains(&frame))?;
+                m.advance(DT * 2, true)?;
+                m.prepare(&mut ui)?;
+            }
+            let a = cpu.capture(&mut renderer, &ui)?;
+            let b = gpu.capture(&mut renderer, &ui)?;
+            let (changed, total) = pixel_diff(&a, &b, true);
+            assert!(
+                changed * 1000 <= total,
+                "frame {frame}: {changed} differing pixels"
+            );
+            if frame == 1 {
+                paused = Some(region(&b, 1));
+            }
+            if (2..7).contains(&frame) {
+                assert!(region(&b, 1) == *paused.as_ref().unwrap());
+            }
+            if frame == 8 {
+                assert!(region(&b, 1) != *paused.as_ref().unwrap());
+            }
+            let stats = gpu.views.statistics(gpu.ids[0]);
+            let s = &stats[0].2;
+            assert_eq!(s.motion_bytes, 2048 * 64);
+            if let Some((bytes, passes)) = counters {
+                assert_eq!(s.actor_bytes, bytes);
+                assert!(s.motion_dispatches > passes);
+            }
+            counters = Some((s.actor_bytes, s.motion_dispatches));
+        }
+        let bad = ResidentMotion {
+            waves: [MotionWave {
+                phase: f32::NAN,
+                ..Default::default()
+            }; 2],
+        };
+        assert!(
+            dots("invalid-motion", 1)?
+                .with_resident_motion(vec![bad])
+                .is_err()
+        );
+        assert!(
+            dots("short-motion", 2)?
+                .with_resident_motion(vec![ResidentMotion::default()])
+                .is_err()
+        );
+        Ok(())
+    }
+
     fn region(frame: &Snapshot, i: usize) -> Vec<u8> {
         let x = 29 + (i % 2) * 702;
         let y = 142 + (i / 2) * 408;

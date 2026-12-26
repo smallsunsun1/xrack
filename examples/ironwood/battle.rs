@@ -888,6 +888,26 @@ pub(crate) struct Battle {
     pub pending: Option<Kind>,
     pub assault: bool,
 }
+/// Optional measurements of one fixed simulation step. Routing includes
+/// grid searches. Actor time includes both routing and target selection.
+#[derive(Default, Clone, Copy, Debug)]
+pub struct BattleSample {
+    pub tick: u32,
+    pub mobile: usize,
+    pub moved: usize,
+    pub routes: usize,
+    pub searches: usize,
+    pub reused_grids: usize,
+    pub strikes: usize,
+    pub damage_events: usize,
+    pub simulation_ns: u128,
+    pub actor_ns: u128,
+    pub routing_ns: u128,
+    pub search_ns: u128,
+    pub publish_ns: u128,
+    pub digest: u64,
+}
+
 impl Battle {
     /// Fixed-step boundary only. Rebuild event readers and the schedule,
     /// preserving creation order and translating references in two passes.
@@ -2019,6 +2039,10 @@ impl Battle {
             .clamp(0., 1.)
     }
     pub fn step(&mut self) {
+        self.step_measured(None);
+    }
+
+    pub(crate) fn step_measured(&mut self, mut sample: Option<&mut BattleSample>) {
         if self.setup || self.paused || !self.result.is_empty() {
             return;
         }
@@ -2124,7 +2148,14 @@ impl Battle {
                 bolt.to = b.pos;
             }
         }
+        let actor_start = sample.as_ref().map(|_| std::time::Instant::now());
+        let previous_bolts = hits.len();
+        if let Some(frame) = sample.as_deref_mut() {
+            frame.tick = self.tick;
+            frame.mobile = bodies.iter().filter(|u| u.kind.mobile()).count();
+        }
         let mut targets = TargetIndex::new(&bodies);
+        let mut grids = crate::routing::RouteGrids::new(sample.is_some());
         for i in 0..bodies.len() {
             let body = bodies[i];
             let Some((u, effects)) = self.world.get_pair_mut::<Unit, Status>(body.id) else {
@@ -2255,7 +2286,8 @@ impl Battle {
                 if let Some(route) = self.world.get_mut::<Route>(body.id) {
                     route.swept = self.expanded;
                     route.steer = self.expedition;
-                    let next = route.advance(
+                    let route_start = sample.as_ref().map(|_| std::time::Instant::now());
+                    let next = route.advance_in(
                         body,
                         dest,
                         if body.kind.air() {
@@ -2265,7 +2297,13 @@ impl Battle {
                         },
                         &bodies,
                         &self.surface,
+                        &mut grids,
                     );
+                    if let (Some(frame), Some(start)) = (sample.as_deref_mut(), route_start) {
+                        frame.routes += 1;
+                        frame.routing_ns += start.elapsed().as_nanos();
+                        frame.moved += usize::from(next != body.pos);
+                    }
                     if next != body.pos
                         && let Some((unit, pos)) = self.world.get_pair_mut::<Unit, Pos>(body.id)
                     {
@@ -2284,6 +2322,13 @@ impl Battle {
             if let Some(anim) = self.world.get_mut::<AnimationState>(body.id) {
                 anim.advance(motion.clip());
             }
+        }
+        if let (Some(frame), Some(start)) = (sample.as_deref_mut(), actor_start) {
+            frame.strikes = hits.len() - previous_bolts;
+            frame.searches = grids.searches;
+            frame.search_ns = grids.search_ns;
+            frame.reused_grids = grids.reused;
+            frame.actor_ns = start.elapsed().as_nanos();
         }
         // Dense removal swaps the last component into a vacancy, so event
         // publication order can differ from the order in which exits are used.
@@ -2354,6 +2399,9 @@ impl Battle {
                 }
                 let adjusted = rules.map_or(raw.max(1), |r| r.physical_damage(kind, raw));
                 let damage = effects.hurt(target, adjusted, true, self.expanded);
+                if let Some(frame) = sample.as_deref_mut() {
+                    frame.damage_events += usize::from(damage > 0);
+                }
                 effects.flash = 3;
                 // Cap simultaneous visual work, never the number of attacks.
                 if self.impacts.len() < 96 && self.blue.vision.sees(hit.to) {

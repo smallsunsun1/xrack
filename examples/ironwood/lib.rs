@@ -194,8 +194,41 @@ fn display_fraction(seconds: f64) -> f64 {
     (ns % 50_000_000) as f64 / 50_000_000.
 }
 
+// These visual delegates have no handlers, local state or identity outside
+// the draw list. Retain each slot and update its inputs. Interactive lists
+// and actual units keep their own keyed publication paths.
+#[cfg(not(feature = "live-ui"))]
+fn publish_slots<T: PartialEq>(
+    ui: &mut Ironwood,
+    slots: &xrack_runtime::VecModel<T>,
+    current: fn(&Ironwood) -> xrack_runtime::VecModel<T>,
+    bind: fn(&mut Ironwood, xrack_runtime::VecModel<T>),
+    mut next: Vec<T>,
+) {
+    let previous = slots.len();
+    for i in (next.len()..previous).rev() {
+        slots.remove(i);
+    }
+    let shared = previous.min(next.len());
+    slots.set_sorted_rows(next.drain(..shared).enumerate().collect());
+    for value in next {
+        slots.push(value);
+    }
+    if current(ui) != *slots {
+        bind(ui, slots.clone());
+    }
+}
+
 #[derive(Default)]
 struct PublishedFigures {
+    #[cfg(not(feature = "live-ui"))]
+    trails: xrack_runtime::VecModel<ironwood_ui::Trail>,
+    #[cfg(not(feature = "live-ui"))]
+    effects: xrack_runtime::VecModel<Effect>,
+    #[cfg(not(feature = "live-ui"))]
+    sparks: xrack_runtime::VecModel<Effect>,
+    #[cfg(not(feature = "live-ui"))]
+    marks: xrack_runtime::VecModel<Mark>,
     props: Vec<Figure>,
     authored: std::collections::BTreeMap<xrack_ecs::Entity, xrack_game::presentation::AuthoredPose>,
     motion: Motion,
@@ -222,6 +255,9 @@ impl PublishedFigures {
                 // following animation callback will sample on this frame.
                 xrack_runtime::current_step_interpolation().unwrap_or(0.)
             };
+            // Both clocks are permanent root children. The companion callback
+            // samples these same poses without reading the intermediate layout.
+            xrack_runtime::coalesce_frame_presentation();
             self.motion.advance(ids, rows, tick);
             self.sample_full(ui, phase);
         } else {
@@ -1788,6 +1824,24 @@ impl Battle {
         interpolating: bool,
         inspected: Option<xrack_ecs::Entity>,
     ) {
+        macro_rules! visual_rows {
+            ($values:ident,$model:ident,$bind:ident,$read:ident,$write:ident) => {{
+                #[cfg(not(feature = "live-ui"))]
+                if let Some(state) = published.as_deref() {
+                    publish_slots(
+                        ui,
+                        &state.$values,
+                        Ironwood::$model,
+                        Ironwood::$bind,
+                        $values,
+                    );
+                } else {
+                    publish_rows(ui, true, Ironwood::$read, Ironwood::$write, $values);
+                }
+                #[cfg(feature = "live-ui")]
+                publish_rows(ui, true, Ironwood::$read, Ironwood::$write, $values);
+            }};
+        }
         let mut trails = Vec::with_capacity(self.bolts.len() + self.impacts.len());
         let mut effects: Vec<_> = self
             .bolts
@@ -1852,7 +1906,13 @@ impl Battle {
                     phase: f64::from(hit.age) / 6.,
                 }),
         );
-        publish_rows(ui, true, Ironwood::get_trails, Ironwood::set_trails, trails);
+        visual_rows!(
+            trails,
+            model_trails,
+            bind_model_trails,
+            get_trails,
+            set_trails
+        );
         effects.extend(
             self.pulses
                 .iter()
@@ -1914,30 +1974,26 @@ impl Battle {
             .filter(|fx| matches!(fx.kind,2..=4|6..=11))
             .map(spell_crest)
             .collect::<std::io::Result<Vec<_>>>();
-        publish_rows(
-            ui,
-            true,
-            Ironwood::get_effects,
-            Ironwood::set_effects,
+        visual_rows!(
             effects,
+            model_effects,
+            bind_model_effects,
+            get_effects,
+            set_effects
         );
-        publish_rows(
-            ui,
-            true,
-            Ironwood::get_marks,
-            Ironwood::set_marks,
-            self.numbers
-                .iter()
-                .filter(|n| !self.multiplayer || self.blue.vision.sees(n.pos))
-                .map(|n| Mark {
-                    x: n.pos.0,
-                    z: self.surface.depth(n.pos),
-                    text: format!("{:+}", n.amount),
-                    heal: n.amount > 0,
-                    phase: n.age as f64 / 16.,
-                })
-                .collect(),
-        );
+        let marks: Vec<_> = self
+            .numbers
+            .iter()
+            .filter(|n| !self.multiplayer || self.blue.vision.sees(n.pos))
+            .map(|n| Mark {
+                x: n.pos.0,
+                z: self.surface.depth(n.pos),
+                text: format!("{:+}", n.amount),
+                heal: n.amount > 0,
+                phase: n.age as f64 / 16.,
+            })
+            .collect();
+        visual_rows!(marks, model_marks, bind_model_marks, get_marks, set_marks);
         self.draw_ping(ui);
         ui.set_glow(1.1 + (self.tick as f64 * 0.23).sin() * 0.35);
         let frame = self.scene_frame();
@@ -2138,7 +2194,13 @@ impl Battle {
                 });
             }
         }
-        publish_rows(ui, true, Ironwood::get_sparks, Ironwood::set_sparks, sparks);
+        visual_rows!(
+            sparks,
+            model_sparks,
+            bind_model_sparks,
+            get_sparks,
+            set_sparks
+        );
         publish_rows(
             ui,
             true,
@@ -2956,6 +3018,7 @@ fn mount_duel(
     Ok((ui, scope))
 }
 
+pub use battle::BattleSample;
 pub use room::{Rules as RoomRules, Station};
 
 /// Four verified clients, two armies and one native player window.
@@ -2969,18 +3032,34 @@ pub fn battle_benchmark(
         room::endurance::Match::start(per_side)?,
         Some(seconds),
         smooth,
+        None,
     )
 }
 
 /// Headless playback fixes the four command streams to simulation ticks.
 pub fn battle_replay(per_side: u16) -> std::io::Result<(Ironwood, SceneScope)> {
-    battle_driver(room::endurance::Replay::start(per_side)?, None, true)
+    battle_driver(room::endurance::Replay::start(per_side)?, None, true, None)
+}
+
+/// Publish one diagnostic sample per verified fixed step, without changing
+/// the commands, the rendering endpoint or the simulation clock.
+pub fn measured_battle_replay(
+    per_side: u16,
+    trace: Rc<std::cell::Cell<BattleSample>>,
+) -> std::io::Result<(Ironwood, SceneScope)> {
+    battle_driver(
+        room::endurance::Replay::start(per_side)?,
+        None,
+        true,
+        Some(trace),
+    )
 }
 
 fn battle_driver(
     mut session: impl room::endurance::Source + 'static,
     seconds: Option<u32>,
     smooth: bool,
+    trace: Option<Rc<std::cell::Cell<BattleSample>>>,
 ) -> std::io::Result<(Ironwood, SceneScope)> {
     use std::time::{Duration, Instant};
     let mut ui = Ironwood::new();
@@ -3020,14 +3099,24 @@ fn battle_driver(
     let update = RefCell::new(move |ui: &mut Ironwood| {
         let elapsed = start.get_or_insert_with(Instant::now).elapsed();
         let mut end = seconds.is_some_and(|s| elapsed >= Duration::from_secs(s.into()));
-        match session.advance() {
+        let mut sample = trace.as_ref().map(|_| BattleSample::default());
+        let started = sample.as_ref().map(|_| Instant::now());
+        match session.advance(sample.as_mut()) {
             Ok(true) => {
+                let advanced = started.map(|_| Instant::now());
                 publish(
                     ui,
                     session.battle(),
                     &mut landscape,
                     &mut projection.borrow_mut(),
                 );
+                if let (Some(trace), Some(mut row), Some(start), Some(advanced)) =
+                    (&trace, sample, started, advanced)
+                {
+                    row.simulation_ns = (advanced - start).as_nanos();
+                    row.publish_ns = advanced.elapsed().as_nanos();
+                    trace.set(row);
+                }
                 last = elapsed;
             }
             Ok(false) => {}

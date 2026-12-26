@@ -992,3 +992,59 @@ fn repeated_structural_batch_reuses_edges_across_ticks_and_layout_rebuilds() {
         assert_eq!(count, if tick % 2 == 0 { 101 } else { 1 });
     }
 }
+
+#[test]
+fn single_writer_chunks_keep_order_and_rebase_shared_slices_across_groups() {
+    let mut world = World::new();
+    let mut ids = Vec::new();
+    for n in 0..2051 {
+        let id = world.spawn((Position(n),));
+        if n >= 257 {
+            world.insert(id, Speed(n + 1)).unwrap();
+        }
+        if n >= 1291 {
+            world.insert(id, Player).unwrap();
+        }
+        ids.push(id);
+    }
+    world.pack_archetypes(&[]);
+    let mut schedule = Schedule::new();
+    schedule.set_execution(Execution::Parallel);
+    schedule.set_profiling(true);
+    schedule.par_each_with::<(Write<Position>, Read<Speed>, Optional<Player>)>(
+        "move",
+        &[],
+        BatchingStrategy::default().min_batch_size(8),
+        |_, (mut p, s, team), cmd| {
+            assert_eq!(s.0, p.0 + 1);
+            assert_eq!(team.is_some(), p.0 >= 1291);
+            if p.0 % 29 == 0 {
+                cmd.spawn((Log(p.0),));
+            }
+            if p.0 % 2 == 0 {
+                p.0 += 1;
+            }
+        },
+    );
+    let expected = world
+        .query::<Position>()
+        .filter_map(|(_, p)| (p.0 >= 257 && p.0 % 29 == 0).then_some(p.0))
+        .collect::<Vec<_>>();
+    let before = world.revision();
+    let budget = ComputeBudget::new(NonZeroUsize::MAX);
+    budget.run(|| schedule.run(&mut world)).unwrap();
+    assert!(world.ordered::<Log>().map(|(_, l)| l.0).eq(expected));
+    assert_eq!(schedule.timings()[0].rows, Some(2051 - 257));
+    assert_eq!(
+        world.changed::<Position>(before).count(),
+        (257..2051).filter(|n| n % 2 == 0).count()
+    );
+    assert_eq!(world.changed::<Speed>(before).count(), 0);
+    assert_eq!(budget.busy_helpers(), 0);
+    for (n, id) in ids.into_iter().enumerate() {
+        assert_eq!(
+            world.get::<Position>(id).unwrap().0,
+            n as i32 + i32::from(n >= 257 && n % 2 == 0)
+        );
+    }
+}

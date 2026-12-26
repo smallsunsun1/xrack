@@ -1294,13 +1294,24 @@ fn plain_model<'a>(child: &'a Node, name: &str, parent: &str) -> Option<SceneNod
         match (key, value) {
             ("visible", Value::Bool(true)) | ("__xr-spatial-name", Value::String(_)) => {}
             ("mesh", Value::String(v)) => spec.mesh = v,
+            ("mesh-asset", Value::MeshAsset3D(asset)) => spec.mesh_asset = Some(asset),
+            ("material", Value::SpatialMaterial(style)) => {
+                spec.material = style.as_deref().cloned()
+            }
             ("position", Value::Point3D(v)) => spec.position = [v.x, v.y, v.z],
             ("scale", Value::Vector3D(v)) => spec.scale = [v.x, v.y, v.z],
             ("pivot", Value::Point3D(v)) => spec.pivot = [v.x, v.y, v.z],
             ("orientation", Value::Quaternion3D(v)) => spec.orientation = Some(*v),
             ("animation", Value::String(v)) => spec.animation.from.clip.clone_from(v),
-            ("animation-time", Value::Float(v)) => spec.animation.from.time = *v,
+            ("animation-time", Value::Float(v)) if v.is_finite() => spec.animation.from.time = *v,
             ("animation-loop", Value::Bool(v)) => spec.animation.from.looping = *v,
+            ("animation-to", Value::String(v)) => spec.animation.to.clip.clone_from(v),
+            ("animation-to-time", Value::Float(v)) if v.is_finite() => spec.animation.to.time = *v,
+            ("animation-to-loop", Value::Bool(v)) => spec.animation.to.looping = *v,
+            ("animation-blend", Value::Float(v)) if v.is_finite() => spec.animation.weight = *v,
+            ("opacity", Value::Float(v)) if v.is_finite() => spec.opacity = *v,
+            ("receives-reflections", Value::Bool(v)) => spec.receives_reflections = *v,
+            ("casts-reflections", Value::Bool(v)) => spec.casts_reflections = *v,
             ("casts-shadow", Value::Bool(v)) => spec.casts_shadow = *v,
             ("receives-shadow", Value::Bool(v)) => spec.receives_shadow = *v,
             ("pickable", Value::Bool(v)) => spec.pickable = *v,
@@ -1308,7 +1319,7 @@ fn plain_model<'a>(child: &'a Node, name: &str, parent: &str) -> Option<SceneNod
             _ => return None,
         }
     }
-    if spec.mesh.is_empty() {
+    if spec.mesh.is_empty() && spec.mesh_asset.is_none() {
         return None;
     }
     spec.id = name.to_owned();
@@ -1696,7 +1707,19 @@ fn plain_model_matches_authoring_defaults_and_falls_back_before_import() {
         ("animation", Value::String("Run".into())),
         ("animation-loop", Value::Bool(true)),
         ("animation-time", Value::Float(0.35)),
+        ("animation-to", Value::String("Idle".into())),
+        ("animation-to-time", Value::Float(0.7)),
+        ("animation-to-loop", Value::Bool(true)),
+        ("animation-blend", Value::Float(0.25)),
+        ("opacity", Value::Float(0.75)),
         ("casts-shadow", Value::Bool(false)),
+        ("casts-reflections", Value::Bool(false)),
+        ("receives-reflections", Value::Bool(false)),
+        ("mesh-asset", Value::MeshAsset3D(Default::default())),
+        (
+            "material",
+            Value::SpatialMaterial(Some(Arc::new(Default::default()))),
+        ),
     ] {
         child.set_property(key, value);
         assert!(plain_model(&child, "unit", "team").is_some());

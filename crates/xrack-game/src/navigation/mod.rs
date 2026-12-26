@@ -11,6 +11,8 @@ pub use controller::{SlideCollision, StepMotion, TopDownController};
 pub use mesh::*;
 
 pub type Point = [f64; 2];
+/// Cloning a stamped grid gives an independent obstacle mask for a local detour.
+#[derive(Clone)]
 pub struct NavGrid {
     origin: Point,
     size: [usize; 2],

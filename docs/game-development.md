@@ -152,6 +152,35 @@ Check each report independently. Rejected growth keeps the prior published rows,
 
 **Benchmark interpretation.** The monitor warms up for 12 pairs, alternates execution order and compares complete RGBA images. The CSV separates fixed-step simulation, instance projection and the remaining offscreen render including synchronization and CPU readback. The total excludes image comparison and PNG encoding. Use native presentation telemetry to measure actual display cadence.
 
+### Share one presentation between two clocks
+
+A fixed-step callback can call `xrack_runtime::coalesce_frame_presentation()` when it has published a pose and the following FrameAnimation only samples that model. See [Ironwood](../examples/ironwood/lib.rs) and [timer delivery](../crates/xrack-runtime/src/host/timer.rs). Both callbacks still execute in order. The native host, preview and test driver can prepare the scene once after the pair.
+
+Only opt in for two permanently mounted frame registrations. The call affects the final fixed step in the current batch. A hidden animation, a third registration, a different delivery order, a pending focus or scroll request, or a swipe event preserves the normal barrier. The second timer checks its current configuration before invoking the handler. Keep the normal refresh when a callback needs intermediate layout, hit testing or a new component tree.
+
+### Resident instance motion
+
+```sh
+bazel run //examples/game-editor:world_views -- --resident --actors 10000
+bazel run //examples/game-editor:world_views -- --resident --benchmark --actors 10000 --frames 120 --csv "$PWD/resident.csv"
+```
+
+Use [GpuWorld::with_resident_motion](../crates/xrack-renderer-wgpu/src/scene3d/world/motion.rs) on a new non-voxelized batch. Supply one track for each slot, in storage order. Each track contains two optional translation waves. Set unused coefficients to zero. A wave adds `sine * sin(phase + seconds * speed) + cosine * cos(phase + seconds * speed)` to the rest pose. Phases are in radians. The shader runs before visibility classification. Pausing, seeking and changing the time scale use the same absolute clock as the other render passes.
+
+The GPU keeps the rest poses and motion parameters resident. A slot adds 64 bytes of track storage and 80 bytes for the second actor buffer. Both are charged against its scene budget. Sparse CPU edits update rest poses. A reused slot keeps its track. Keep identity-sensitive physics, hit testing, multiplayer state and replay on the authoritative CPU simulation. These decorative offsets do not update ECS transforms or CPU spatial indices.
+
+With `--resident --benchmark`, both paths use the parallel CPU scheduler. The reference also updates every particle transform on the CPU. The GPU path only changes the clock after setup. Compare the four rendered regions, excluding the different reservation labels. Check that motion dispatches occurred and that warm actor uploads stayed at zero. The example tolerates at most 0.1% differing viewport pixels per pair because CPU and GPU trigonometry round differently. The default serial/parallel test still requires identical full frames.
+
+### Parallel work inside a single world
+
+```sh
+bazel run //examples/game-editor:world_systems
+```
+
+The [benchmark](../examples/game-editor/world_systems.rs) alternates one and four participants on the same workload. It measures forced target acquisition, an ordinary retained-target tick, and a formation order. It compares target choices, vitals and routes outside the timed interval. The acquisition burst is deliberately more expensive than a steady encounter.
+
+The [perception pass](../crates/xrack-game/src/perception.rs) shares a spatial grid when at least 32 guards need targets. Workers choose geometric candidates. The ordered combat loop checks that the candidate is still alive and eligible, and searches again if an earlier attack killed it. The [formation planner](../crates/xrack-game/src/squad.rs) can evaluate four or more routes concurrently against one navigation mesh. It validates the full order before committing any slot and preserves the retry queue's age order. Both systems inherit `ComputeBudget::current()` from their enclosing world or schedule.
+
 ### Where a gameplay change belongs
 
 A skill has three identifiers. The catalog key identifies the ability across edits, the zero-based slot identifies the current binding, and the placement ID identifies the target across a save or replay. ECS entity handles are local to one running world.

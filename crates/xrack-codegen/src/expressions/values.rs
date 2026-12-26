@@ -248,11 +248,23 @@ impl<'a> Generator<'a> {
             && source.attr("value")? == item
             && matches!(
                 value_type(op)?,
-                Type::Int | Type::Float | Type::Bool | Type::String | Type::Color | Type::Length
+                Type::Int
+                    | Type::Float
+                    | Type::Bool
+                    | Type::String
+                    | Type::Color
+                    | Type::Length
+                    | Type::MeshAsset3D
+                    | Type::MeshMaterial3D
             )
         {
             let row = format_ident!("__xr_projection_{index}");
-            let read = if value_type(op)? == Type::String {
+            // Immutable mesh handles can use their own signal. Updating a
+            // pose should not reread the complete record or its material.
+            let read = if matches!(
+                value_type(op)?,
+                Type::String | Type::MeshAsset3D | Type::MeshMaterial3D
+            ) {
                 quote!(v.#field.clone())
             } else {
                 quote!(v.#field)

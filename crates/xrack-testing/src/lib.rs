@@ -282,11 +282,25 @@ impl<C: Component, T: TextMeasurer> UiDriver<C, T> {
     /// Advance the clock and deliver a frame to FrameAnimation and GameClock.
     pub fn advance_frame(&mut self, elapsed: Duration) {
         self.advance_time(elapsed);
-        for delivery in self.session.timers.frame_deliveries(self.now) {
-            if self.session.timers.frame_delivery_is_current(&delivery) {
-                self.update(|_| {
-                    delivery.fire();
-                });
+        let mut deliveries = self
+            .session
+            .timers
+            .frame_deliveries(self.now)
+            .into_iter()
+            .peekable();
+        while let Some(delivery) = deliveries.next() {
+            let _focus = self.focus_requests.enter();
+            let _scroll = self.scroll_requests.enter();
+            if self
+                .session
+                .timers
+                .fire_frame_group(delivery, &mut deliveries, || {
+                    self.focus_requests.is_empty()
+                        && self.scroll_requests.is_empty()
+                        && !self.input.has_pending_swipe_events()
+                })
+            {
+                self.refresh();
             }
         }
     }

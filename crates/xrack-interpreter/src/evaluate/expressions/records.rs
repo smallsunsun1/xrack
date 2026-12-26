@@ -125,7 +125,7 @@ impl Instance {
                 };
                 record.field(name)
             }
-            let scalar = row.context.project_field(
+            let projected = row.context.project_field(
                 name,
                 |item| match field(item, name) {
                     Some(
@@ -134,7 +134,9 @@ impl Instance {
                         | Value::Bool(_)
                         | Value::Color(_)
                         | Value::Length(_)
-                        | Value::String(_)),
+                        | Value::String(_)
+                        | Value::MeshAsset3D(_)
+                        | Value::MeshMaterial3D(_)),
                     ) => Some(v.clone()),
                     _ => None,
                 },
@@ -147,10 +149,12 @@ impl Instance {
                     (Some(Value::String(a)), Some(Value::String(b))) => a != b,
                     (Some(Value::Bool(a)), Some(Value::Bool(b))) => a != b,
                     (Some(Value::Color(a)), Some(Value::Color(b))) => a != b,
+                    (Some(Value::MeshAsset3D(a)), Some(Value::MeshAsset3D(b))) => a != b,
+                    (Some(Value::MeshMaterial3D(a)), Some(Value::MeshMaterial3D(b))) => a != b,
                     _ => true,
                 },
             );
-            if let Some(value) = scalar {
+            if let Some(value) = projected {
                 return Ok(value);
             }
         }

@@ -4480,8 +4480,22 @@ impl PreviewScene {
             if self.window_closed || self.window_status.minimized == Some(true) {
                 self.session.timers.reset_frame_baselines();
             } else if self.session.timers.has_frame_animations() {
-                for delivery in self.session.timers.frame_deliveries(now) {
-                    if self.session.timers.frame_delivery_is_current(&delivery) && delivery.fire() {
+                let mut deliveries = self
+                    .session
+                    .timers
+                    .frame_deliveries(now)
+                    .into_iter()
+                    .peekable();
+                while let Some(delivery) = deliveries.next() {
+                    if self
+                        .session
+                        .timers
+                        .fire_frame_group(delivery, &mut deliveries, || {
+                            self.focus.is_empty()
+                                && self.scroll.is_empty()
+                                && !self.input.has_pending_swipe_events()
+                        })
+                    {
                         prepared = self.settle_frame(renderer, animated);
                         (scene, layout) = prepared.parts();
                     }

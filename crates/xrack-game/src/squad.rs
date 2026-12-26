@@ -172,9 +172,10 @@ impl SquadNavigation {
         Ok(self.mesh.revision() != old)
     }
     pub(crate) fn route(&self, w: &World, id: Entity, target: [f64; 2]) -> Option<SquadGoal> {
-        let plan = self
-            .mesh
-            .plan(current(w, id)?, point(target), 0.1, &[], false);
+        Self::plan_path(&self.mesh, current(w, id)?, target)
+    }
+    fn plan_path(mesh: &NavigationMesh, origin: Point3D, target: [f64; 2]) -> Option<SquadGoal> {
+        let plan = mesh.plan(origin, point(target), 0.1, &[], false);
         if !plan.complete || !plan.route.found {
             return None;
         }
@@ -193,6 +194,32 @@ impl SquadNavigation {
             path,
             ..Default::default()
         })
+    }
+    fn plan_paths(
+        &self,
+        w: &World,
+        orders: impl Iterator<Item = (Entity, [f64; 2])>,
+    ) -> Vec<(Entity, Option<SquadGoal>)> {
+        let mut jobs: Vec<_> = orders
+            .map(|(id, target)| (id, current(w, id), target, None))
+            .collect();
+        let mesh = &self.mesh;
+        let plan = |(_, source, target, output): &mut (
+            Entity,
+            Option<Point3D>,
+            [f64; 2],
+            Option<SquadGoal>,
+        )| {
+            *output = source.and_then(|at| Self::plan_path(mesh, at, *target));
+        };
+        if jobs.len() >= 4 {
+            xrack_ecs::ComputeBudget::current().for_each_scoped(&mut jobs, plan);
+        } else {
+            jobs.iter_mut().for_each(plan);
+        }
+        jobs.into_iter()
+            .map(|(id, _, _, result)| (id, result))
+            .collect()
     }
     /// All members or none. Preserve user assignment order when laying out slots.
     pub fn order(
@@ -220,13 +247,17 @@ impl SquadNavigation {
                 goal[0] + (col as f64 - (count - 1) as f64 / 2.) * 1.55,
                 goal[1] + row as f64 * 1.55,
             ];
-            routes.push((
-                id,
-                self.route(w, id, target)
-                    .ok_or("unreachable formation slot")?,
-            ));
+            routes.push((id, target));
         }
-        for (id, route) in routes {
+        let ready = self
+            .plan_paths(w, routes.into_iter())
+            .into_iter()
+            .map(|(id, path)| {
+                path.map(|route| (id, route))
+                    .ok_or("unreachable formation slot")
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        for (id, route) in ready {
             let _ = w.insert(id, route);
         }
         Ok(())
@@ -269,9 +300,13 @@ impl SquadNavigation {
         // Stable order on equal ages prevents a frequently changing obstacle
         // from starving the end of the formation.
         queue.sort_by_key(|v| v.0);
-        for (_, id, target) in queue.into_iter().take(self.replans) {
+        let orders = queue
+            .into_iter()
+            .take(self.replans)
+            .map(|(_, id, target)| (id, target));
+        for (id, result) in self.plan_paths(w, orders) {
             self.stats.attempted += 1;
-            if let Some(path) = self.route(w, id, target) {
+            if let Some(path) = result {
                 w.insert(id, path).map_err(|_| "missing actor")?;
             } else {
                 let route = w.get_mut::<SquadGoal>(id).ok_or("missing route")?;
@@ -423,4 +458,30 @@ fn queued_routes_are_fair_and_blocked_members_retry() {
     nav.step(&mut world, 0.02).unwrap();
     assert_eq!(nav.stats().attempted, 1);
     assert_eq!(nav.stats().waiting, 0);
+}
+
+#[test]
+fn parallel_orders_are_stable_and_a_bad_slot_preserves_every_prior_route() {
+    use std::num::NonZeroUsize;
+    let mut nav =
+        SquadNavigation::bake([32., 24.], |[x, z]| x.abs() > 1.0 || z.abs() > 2.0).unwrap();
+    let mut world = World::new();
+    let ids = (0..16)
+        .map(|i| world.spawn((LocalTransform::at(-9. + (i % 4) as f64, 0., (i / 4) as f64),)))
+        .collect::<Vec<_>>();
+    let paths = |world: &World| {
+        ids.iter()
+            .map(|&e| world.get::<SquadGoal>(e).unwrap().path.clone())
+            .collect::<Vec<_>>()
+    };
+    xrack_ecs::ComputeBudget::new(NonZeroUsize::MIN)
+        .run(|| nav.order(&mut world, &ids, [7., -1.]))
+        .unwrap();
+    let reference = paths(&world);
+    xrack_ecs::ComputeBudget::new(NonZeroUsize::new(4).unwrap())
+        .run(|| nav.order(&mut world, &ids, [7., -1.]))
+        .unwrap();
+    assert_eq!(paths(&world), reference);
+    assert!(nav.order(&mut world, &ids, [15., -1.]).is_err());
+    assert_eq!(paths(&world), reference);
 }

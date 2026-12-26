@@ -209,6 +209,16 @@ rust_test(
 )
 
 rust_binary(
+    name = "world_systems",
+    srcs = ["world_systems.rs"],
+    edition = "2024",
+    deps = [
+        "//crates/xrack-ecs:xrack_ecs",
+        "//crates/xrack-game:xrack_game",
+    ],
+)
+
+rust_binary(
     name = "independent_worlds",
     srcs = ["independent_worlds.rs"],
     compile_data = ["samples/arena.xrscene"],

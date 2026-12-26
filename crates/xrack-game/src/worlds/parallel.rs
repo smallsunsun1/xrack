@@ -112,6 +112,13 @@ impl<S: ParallelSession> WorldSet<S> {
         elapsed: Duration,
         budget: &ComputeBudget,
     ) -> BTreeMap<WorldId, WorldReport> {
+        budget.run(|| self.advance_in_budget(elapsed, budget))
+    }
+    fn advance_in_budget(
+        &mut self,
+        elapsed: Duration,
+        budget: &ComputeBudget,
+    ) -> BTreeMap<WorldId, WorldReport> {
         let pending = self.prepare_batch(elapsed);
         if budget.participants() < 2
             || pending

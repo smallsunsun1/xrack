@@ -57,16 +57,25 @@ impl<C: Component> Application<C> {
         }
         let mut ran = false;
         let mut redraw = false;
-        for delivery in self.session.timers.frame_deliveries(Instant::now()) {
-            if !self.session.timers.frame_delivery_is_current(&delivery) {
-                continue;
-            }
+        let mut deliveries = self
+            .session
+            .timers
+            .frame_deliveries(Instant::now())
+            .into_iter()
+            .peekable();
+        while let Some(delivery) = deliveries.next() {
             let fired = {
                 let _callback = self
                     .frame_profiler
                     .as_ref()
                     .and_then(|p| p.phase(Phase::Callback));
-                delivery.fire()
+                self.session
+                    .timers
+                    .fire_frame_group(delivery, &mut deliveries, || {
+                        self.focus_requests.is_empty()
+                            && self.scroll_requests.is_empty()
+                            && !self.input.has_pending_swipe_events()
+                    })
             };
             if fired {
                 ran = true;

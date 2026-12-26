@@ -839,9 +839,10 @@ fn native_and_interpreted_clocks_sample_between_fixed_steps()
         .sample_motion()
         .connect(move |v| capture.borrow_mut().push((v * 1000.).round() as i64));
     let capture = a.clone();
-    let _af = native
-        .frame()
-        .connect(move |_| capture.borrow_mut().push(-1));
+    let _af = native.frame().connect(move |_| {
+        capture.borrow_mut().push(-1);
+        xrack_runtime::coalesce_frame_presentation();
+    });
     let capture = b.clone();
     let _bs = live.connect("sample-motion", move |args| {
         let [Value::Float(v)] = args else {
@@ -850,7 +851,10 @@ fn native_and_interpreted_clocks_sample_between_fixed_steps()
         capture.borrow_mut().push((v * 1000.).round() as i64);
     })?;
     let capture = b.clone();
-    let _bf = live.connect("frame", move |_| capture.borrow_mut().push(-1))?;
+    let _bf = live.connect("frame", move |_| {
+        capture.borrow_mut().push(-1);
+        xrack_runtime::coalesce_frame_presentation();
+    })?;
     let size = Size::new(1280., 720.);
     let mut app = UiDriver::headless(native, size);
     let mut other = UiDriver::headless(live, size);
@@ -859,9 +863,20 @@ fn native_and_interpreted_clocks_sample_between_fixed_steps()
         other.advance_frame(Duration::from_millis(ms));
     }
     assert_eq!(a.borrow().as_slice(), b.borrow().as_slice());
-    let samples = a.borrow();
-    assert_eq!(samples.iter().filter(|&&v| v == -1).count(), 2);
-    assert!(samples.iter().filter(|&&v| v >= 0).count() >= 5);
+    {
+        let samples = a.borrow();
+        assert_eq!(samples.iter().filter(|&&v| v == -1).count(), 2);
+        assert!(samples.iter().filter(|&&v| v >= 0).count() >= 5);
+    }
+    // A catch-up frame emits every fixed step before sampling the display pose.
+    a.borrow_mut().clear();
+    b.borrow_mut().clear();
+    app.advance_frame(Duration::from_millis(105));
+    other.advance_frame(Duration::from_millis(105));
+    assert_eq!(*a.borrow(), *b.borrow());
+    assert_eq!(&a.borrow()[..2], &[-1, -1]);
+    assert_eq!(a.borrow().len(), 3);
+    assert_eq!(xrack_runtime::current_step_interpolation(), None);
     Ok(())
 }
 
@@ -1044,7 +1059,7 @@ fn spell_mesh_tracks_pose_and_retirement_in_both_hosts() -> Result<(), Box<dyn s
     native.set_has_river(true);
     native.set_river_mesh(water.clone());
     live.set("has-river", Value::Bool(true))?;
-    live.set("river-mesh", Value::MeshAsset3D(water))?;
+    live.set("river-mesh", Value::MeshAsset3D(water.clone()))?;
     let mut previous = None;
     for time in [0.0, 0.25, 1.75] {
         native.set_world_time(time);
@@ -1060,7 +1075,15 @@ fn spell_mesh_tracks_pose_and_retirement_in_both_hosts() -> Result<(), Box<dyn s
     }
     native.set_river_mesh(Default::default());
     live.set("river-mesh", Value::MeshAsset3D(Default::default()))?;
-    for alpha in [1., 0.5, 0.] {
+    let typed = xrack_runtime::VecModel::default();
+    let records = xrack_runtime::VecModel::default();
+    native.bind_model_surges(typed.clone());
+    live.set(
+        "surges",
+        Value::RecordList(RecordList::from_model("Surge", records.clone())),
+    )?;
+    for (step, alpha) in [1., 0.5, 0.5, 0.].into_iter().enumerate() {
+        let model = if step == 2 { &water } else { &model };
         let surge = ironwood_ui::Surge {
             model: model.clone(),
             x: 1.,
@@ -1085,14 +1108,20 @@ fn spell_mesh_tracks_pose_and_retirement_in_both_hosts() -> Result<(), Box<dyn s
             ]
             .into(),
         );
-        native.set_surges(if alpha > 0. { vec![surge] } else { vec![] });
-        live.set(
-            "surges",
-            Value::RecordList(RecordList::new(
-                "Surge",
-                if alpha > 0. { vec![record] } else { vec![] },
-            )),
-        )?;
+        match step {
+            0 => {
+                typed.push(surge);
+                records.push(record);
+            }
+            1 | 2 => {
+                assert!(typed.set_row(0, surge));
+                assert!(records.set_row(0, record));
+            }
+            _ => {
+                typed.clear();
+                records.clear();
+            }
+        }
         let a = native.render_shared();
         let b = live.render_shared();
         let (first, second) = (find(&a), find(&b));
@@ -1105,8 +1134,43 @@ fn spell_mesh_tracks_pose_and_retirement_in_both_hosts() -> Result<(), Box<dyn s
             assert!(first.properties.get(name).is_some());
             assert_eq!(first.properties.get(name), second.properties.get(name));
         }
+        assert_eq!(
+            first.properties.get("mesh-asset"),
+            Some(&Value::MeshAsset3D(model.clone()))
+        );
         assert_eq!(first.opacity(), alpha as f32);
         assert_eq!(first.opacity(), second.opacity());
     }
+    Ok(())
+}
+
+#[test]
+fn battle_visual_slots_keep_their_keys_while_values_and_lengths_change()
+-> Result<(), Box<dyn std::error::Error>> {
+    let (ui, _scope) = ironwood_game::battle_replay(32)?;
+    let mut driver = UiDriver::headless(ui, Size::new(1280., 720.));
+    let model = driver.component().model_trails();
+    let mut previous = Vec::new();
+    let mut overlap = 0;
+    let mut changed = false;
+    let mut resized = false;
+    for _ in 0..70 {
+        driver.advance_frame(std::time::Duration::from_millis(50));
+        let current = driver.component().model_trails();
+        assert_eq!(current, model);
+        let rows = current.snapshot();
+        resized |= !previous.is_empty() && rows.len() != previous.len();
+        for (index, ((key, old), row)) in previous.iter().zip(&rows).enumerate() {
+            assert_eq!(Some(*key), current.row_key(index));
+            changed |= old != row;
+            overlap += 1;
+        }
+        previous = rows
+            .into_iter()
+            .enumerate()
+            .map(|(j, row)| (current.row_key(j).unwrap(), row))
+            .collect();
+    }
+    assert!(overlap > 0 && changed && resized);
     Ok(())
 }

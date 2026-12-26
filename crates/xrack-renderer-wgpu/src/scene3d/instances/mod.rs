@@ -25,6 +25,8 @@ type InstanceGpu<'a> = (
 
 mod indirect;
 pub(super) mod materials;
+mod opaque;
+pub(super) use opaque::BatchView;
 mod parent;
 pub(super) use parent::TableDraw;
 pub(crate) mod pick;
@@ -417,7 +419,7 @@ pub(super) struct InstanceBuffers {
     materials: materials::Cache,
     tables: VecDeque<parent::Tables>,
     visibility: VecDeque<VisibilityQuery>,
-    color_plans: VecDeque<Arc<ColorPlan>>,
+    color_plans: VecDeque<opaque::Cached>,
     transfers: VertexTransfers,
     compactor: super::instance_compact::Compactor,
     frustum: super::instance_compact::Frustum,
@@ -821,18 +823,30 @@ impl InstanceBuffers {
         gpu: InstanceGpu<'_>,
         set: &Arc<InstanceSet>,
         visibility: &Arc<SceneVisibility>,
-        objects: &[SceneObject],
-        (include_blended, allow_compaction): (bool, bool),
+        objects: &Arc<[SceneObject]>,
+        (include_blended, allow_compaction, view): (bool, bool, Option<BatchView>),
         (probes, lightmaps): (Option<Arc<[u8]>>, bool),
     ) -> Option<Arc<ColorPlan>> {
+        let view = view.filter(|_| {
+            !self.reference && allow_compaction
+                && !include_blended
+                && probes.is_none()
+                && set.lightmaps.is_none()
+                && set.view.is_none()
+                && set.plan.draws.len() >= 128
+        });
         let lightmaps = lightmaps && set.lightmap_parameters.is_some();
         if visibility.visible_count() == 0
-            || !lightmaps && probes.is_none() && visibility.visible_count() == objects.len()
+            || view.is_none()
+                && !lightmaps
+                && probes.is_none()
+                && visibility.visible_count() == objects.len()
         {
             return None;
         }
         let index = self.color_plans.iter().position(|plan| {
-            plan.source.as_ptr() == Arc::as_ptr(set)
+            plan.matches(view, objects)
+                && plan.source.as_ptr() == Arc::as_ptr(set)
                 && plan.visibility == *visibility
                 && plan.include_blended == include_blended
                 && plan.allow_compaction == allow_compaction
@@ -841,13 +855,14 @@ impl InstanceBuffers {
         });
         let plan = index
             .and_then(|index| self.color_plans.remove(index))
+            .map(|entry| entry.plan)
             .unwrap_or_else(|| {
                 let plan = ColorPlan::new(
                     gpu.0,
                     set,
                     visibility,
                     objects,
-                    (include_blended, allow_compaction),
+                    (include_blended, allow_compaction, view),
                     (probes, lightmaps),
                     |indices, rows, data_rows| {
                         if set.view.is_none()
@@ -926,7 +941,8 @@ impl InstanceBuffers {
             self.transfers.use_buffer(&data.buffer);
         }
         self.color_plans.truncate(MAX_RETAINED_SETS - 1);
-        self.color_plans.push_front(plan.clone());
+        self.color_plans
+            .push_front(opaque::Cached::new(plan.clone(), view, objects));
         Some(plan)
     }
 
@@ -1171,7 +1187,7 @@ impl ColorPlan {
         set: &Arc<InstanceSet>,
         visibility: &Arc<SceneVisibility>,
         objects: &[SceneObject],
-        (include_blended, allow_compaction): (bool, bool),
+        (include_blended, allow_compaction, view): (bool, bool, Option<BatchView>),
         (probes, lightmaps): (Option<Arc<[u8]>>, bool),
         upload: impl FnOnce(
             &[u32],
@@ -1242,6 +1258,13 @@ impl ColorPlan {
                 instances: start..end,
                 compacted: true,
             });
+        }
+        if let Some(view) = view {
+            let begin = indices.len();
+            view.coalesce(&mut draws, &mut indices, objects);
+            if let Some(data) = &set.data {
+                data_rows.extend(indices[begin..].iter().map(|&i| data.rows[i as usize]));
+            }
         }
         let (compact, compact_data) = if indices.is_empty() {
             (None, None)

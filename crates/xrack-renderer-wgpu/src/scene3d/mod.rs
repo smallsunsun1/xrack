@@ -608,7 +608,7 @@ pub struct SceneDrawStats {
     pub scene_depth_pyramids: u64,
     pub instance_hiz_views: u64,
     pub shared_depth_draws: u64,
-    /// Adjacent equivalent ranges consumed by the preceding indirect draw.
+    /// Adjacent equivalent material ranges consumed by a preceding draw.
     pub gpu_material_ranges_saved: u64,
     pub shared_shadow_ranges: u64,
     /// Half-resolution ambient occlusion evaluation passes.
@@ -1129,6 +1129,20 @@ fn mark_material_batches(parts: &mut [GpuPart]) {
             && a.vertices.len().is_multiple_of(3)
             && b.vertices.len().is_multiple_of(3);
     }
+}
+
+// A direct draw can reuse the same certified material runs as indirect
+// commands. Keep original part indices for picking, depth and filtered lists.
+fn direct_material_run(parts: &[GpuPart], index: usize) -> Option<Range<u32>> {
+    let part = &parts[index];
+    if part.joined {
+        return None;
+    }
+    let mut range = part.vertices.clone();
+    for next in parts[index + 1..].iter().take_while(|p| p.joined) {
+        range.end = next.vertices.end;
+    }
+    Some(range)
 }
 
 struct GpuReplayMaterial {
@@ -4642,6 +4656,20 @@ impl MeshColorDraws<'_> {
                 active.batch = None;
                 continue;
             }
+            // A single instance preserves primitive order when extending the
+            // vertex range. Reordering parts across instances could change
+            // equal-depth winners. Indirect commands already encode their runs.
+            let merge_direct = mesh.parts.len() > 1
+                && draw.instances.len() == 1
+                && instances::batch_materials()
+                && matches!(output.pass, ColorPass::Opaque)
+                && output.raster == RasterMode::Fill
+                && !output.stenciled()
+                && output.capture_geometry.is_none()
+                && self.material_override.is_none()
+                && packet.is_none()
+                && filtered.is_none()
+                && !(draw.compacted && self.plan.is_some_and(|p| p.indirect.is_some()));
             for (part_index, part) in mesh.parts.iter().enumerate().filter(|(_, part)| {
                 part.visible
                     && match output.pass {
@@ -4658,7 +4686,17 @@ impl MeshColorDraws<'_> {
                 let elements = packet.map(|p| (&p.elements, &part.vertices)).or_else(|| {
                     filtered.map(|indices| (&indices.buffer, &indices.parts[part_index]))
                 });
-                let vertices = elements.map_or(&part.vertices, |(_, vertices)| vertices);
+                let merged;
+                let vertices = if merge_direct {
+                    let Some(range) = direct_material_run(&mesh.parts, part_index) else {
+                        stats.gpu_material_ranges_saved += 1;
+                        continue;
+                    };
+                    merged = range;
+                    &merged
+                } else {
+                    elements.map_or(&part.vertices, |(_, v)| v)
+                };
                 if vertices.is_empty() {
                     continue;
                 }
@@ -4723,7 +4761,13 @@ impl MeshColorDraws<'_> {
                     pipelines,
                     pass,
                     &mut active,
-                    (mesh, part, self.material_override, elements),
+                    (
+                        mesh,
+                        part,
+                        self.material_override,
+                        elements.map(|(buffer, _)| buffer),
+                        vertices,
+                    ),
                     (
                         draw.instances.clone(),
                         self.geometry.deformation_for(draw.source, output.raster),
@@ -4942,7 +4986,7 @@ impl MeshColorDraws<'_> {
                     pipelines,
                     pass,
                     &mut active,
-                    (mesh, part, None, None),
+                    (mesh, part, None, None, &part.vertices),
                     (draw.instances, deformation, None),
                     ColorOutput {
                         lightmapped,
@@ -5142,7 +5186,7 @@ fn draw_model_particles(
                     pipelines,
                     pass,
                     &mut active,
-                    (mesh, part, None, None),
+                    (mesh, part, None, None, &part.vertices),
                     (range, None, None),
                     output,
                 );
@@ -5204,11 +5248,12 @@ fn draw_part(
     pipelines: &mut Pipelines,
     pass: &mut RecordedRenderPass<'_>,
     active: &mut MeshDrawState,
-    (mesh, part, replacement, elements): (
+    (mesh, part, replacement, filtered_index, vertices): (
         &MeshBuffer,
         &GpuPart,
         Option<&GpuReplayMaterial>,
-        Option<(&wgpu::Buffer, &Range<u32>)>,
+        Option<&wgpu::Buffer>,
+        &Range<u32>,
     ),
     (instances, deformation, indirect): (
         Range<u32>,
@@ -5287,13 +5332,7 @@ fn draw_part(
             active.material_reuses += 1;
         }
     }
-    let (index, vertices) = match elements {
-        Some((index, vertices)) => (Some(index), vertices),
-        None => (
-            mesh.index.as_ref().map(|(buffer, _)| buffer),
-            &part.vertices,
-        ),
-    };
+    let index = filtered_index.or_else(|| mesh.index.as_ref().map(|(buffer, _)| buffer));
     if let Some((args, offset)) = indirect {
         pass.observe_mesh(mesh.label, &mesh.vertices, index);
         pass.indirect(args, offset, index.is_some());

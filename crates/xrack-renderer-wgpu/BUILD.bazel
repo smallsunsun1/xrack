@@ -102,6 +102,7 @@ filegroup(
         "src/scene3d/world/surface.wgsl",
         "src/scene3d/world/virtual.wgsl",
         "src/scene3d/world/meshlet.wgsl",
+        "src/scene3d/world/motion.wgsl",
         "src/scene3d/world/clusters.wgsl",
         "src/scene3d/world/pages.wgsl",
         "src/scene3d/world/particle.wgsl",

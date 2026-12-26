@@ -197,7 +197,10 @@ impl Resources {
         let casting = residency.casting;
         let residency_changed = residency.changed;
         let focus = inputs.focus;
-        let changed = first || changes.geometry || casting != self.casting;
+        let changed = first
+            || changes.geometry
+            || casting != self.casting
+            || (!catalog.motion.is_empty() && self.time != Some(f.seconds));
         let moved = changed
             || ((changes.animated > 0 || catalog.response.windy()) && self.time != Some(f.seconds));
         let levels = catalog.scene.light_levels;

@@ -104,6 +104,7 @@ impl Default for GpuScene {
     }
 }
 pub(super) struct Catalog {
+    pub motion: Vec<super::ResidentMotion>,
     pub cloth: Option<ClothGrid>,
     pub stream: Option<GeometryStream>,
     pub arena: Option<paging::arena::Member>,
@@ -230,6 +231,7 @@ impl Catalog {
             stream: None,
             arena: None,
             program: Default::default(),
+            motion: Vec::new(),
             native_shadows: false,
             virtual_shadows: false,
             cluster_occlusion: ClusterOcclusion::Disabled,

@@ -50,6 +50,9 @@ struct Args {
     /// Repeat a four-seat fight on fixed ticks, with no network timing jitter.
     #[arg(long,requires_all=["window_replay","uhd"],value_parser=clap::value_parser!(u16).range(8..=96))]
     battle_size: Option<u16>,
+    /// Emit per-step battle workload and nested CPU stage times after draining.
+    #[arg(long, requires = "battle_size", conflicts_with = "queue_depth")]
+    battle_csv: Option<PathBuf>,
     /// Reproduce the physical output surface and integer DPI scale, e.g. 3456x2168@2.
     #[arg(long, requires="window_replay", value_parser=parse_surface)]
     surface: Option<Surface>,
@@ -406,8 +409,17 @@ fn main() -> Result<()> {
     if args.samples_per_tick.is_some() && args.queue_depth == 0 {
         return Err("--samples-per-tick requires a positive --queue-depth".into());
     }
+    let trace = args
+        .battle_csv
+        .as_ref()
+        .map(|_| std::rc::Rc::new(std::cell::Cell::new(ironwood_game::BattleSample::default())));
+    let mut samples = Vec::new();
     let (mut app, _session) = if let Some(n) = args.battle_size {
-        ironwood_game::battle_replay(n)?
+        if let Some(trace) = &trace {
+            ironwood_game::measured_battle_replay(n, trace.clone())?
+        } else {
+            ironwood_game::battle_replay(n)?
+        }
     } else {
         ironwood_game::play(args.uhd, None, Some(33471), None)?
     };
@@ -537,6 +549,20 @@ fn main() -> Result<()> {
         let after = gpu.scene_draw_stats();
         let actors = game.component().get_figures();
         let warm = tick <= start + args.warmup;
+        if let Some(trace) = &trace {
+            let row = trace.take();
+            // The first driver frame arms the fixed clock before its first step.
+            if (row.tick == 0 && tick != 1)
+                || samples
+                    .last()
+                    .is_some_and(|(_, prev): &(u32, ironwood_game::BattleSample)| {
+                        row.tick != prev.tick + 1
+                    })
+            {
+                return Err(format!("missing or repeated simulation tick at frame {tick}").into());
+            }
+            samples.push((tick, row));
+        }
         println!(
             "{tick},{},{},{},{},{},{},{},{},{},{},{},{}",
             u8::from(warm),
@@ -667,6 +693,35 @@ fn main() -> Result<()> {
                 (tick == stop).then_some(&game),
             )?;
         }
+    }
+    if let Some(path) = args.battle_csv.as_ref() {
+        use std::io::Write;
+        let mut out = std::io::BufWriter::new(std::fs::File::create(path)?);
+        writeln!(
+            out,
+            "tick,sim_tick,mobile,moved,routes,searches,strikes,damage_events,simulation_ns,actor_ns,routing_ns,search_ns,publish_ns,digest,reused_grids"
+        )?;
+        for (tick, s) in samples {
+            writeln!(
+                out,
+                "{tick},{},{},{},{},{},{},{},{},{},{},{},{},{:016x},{}",
+                s.tick,
+                s.mobile,
+                s.moved,
+                s.routes,
+                s.searches,
+                s.strikes,
+                s.damage_events,
+                s.simulation_ns,
+                s.actor_ns,
+                s.routing_ns,
+                s.search_ns,
+                s.publish_ns,
+                s.digest,
+                s.reused_grids
+            )?;
+        }
+        out.flush()?;
     }
     geometry_stats(&gpu, &args);
     Ok(())
