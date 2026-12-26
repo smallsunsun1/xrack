@@ -173,8 +173,9 @@ impl ResidentCamera {
 #[derive(Default)]
 pub(super) struct Frustum {
     kernels: [Option<wgpu::ComputePipeline>; 6],
-    pub used: bool,
+    pub used: usize,
     resident: Slot,
+    second: Option<Box<Slot>>,
 }
 #[derive(Default)]
 struct Slot {
@@ -298,7 +299,16 @@ impl Frustum {
     pub fn discard_camera(&mut self) {
         self.resident.camera = Default::default();
         self.resident.screens = None;
+        if let Some(second) = &mut self.second {
+            second.camera = Default::default();
+            second.screens = None;
+        }
     }
+    pub fn trim(&mut self) {
+        self.resident = Default::default();
+        self.second = None;
+    }
+
     pub fn encode(
         &mut self,
         (device, encoder, uploads): (
@@ -345,13 +355,15 @@ impl Frustum {
             && limits.max_storage_buffers_per_shader_stage >= 4;
         // Encoders within a frame may submit in a different order. Never
         // alias the output of another viewport in this frame.
-        let additional_view = std::mem::replace(&mut self.used, true);
         let mut extra = Slot::default();
-        let slot = if additional_view {
-            &mut extra
-        } else {
-            &mut self.resident
+        let slot = match self.used {
+            0 => &mut self.resident,
+            1 if size <= 8 * 1024 * 1024 => {
+                self.second.get_or_insert_with(Default::default).as_mut()
+            }
+            _ => &mut extra,
         };
+        self.used += 1;
         let allocate = |label, size, usage| {
             device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some(label),

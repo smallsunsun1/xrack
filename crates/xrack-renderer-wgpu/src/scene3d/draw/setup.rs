@@ -115,6 +115,19 @@ impl<'a> Source<'a> {
         }
     }
 
+    pub(super) fn selection(&self) -> InstanceSelection {
+        InstanceSelection {
+            id: self
+                .node
+                .text("selected-object")
+                .unwrap_or_default()
+                .to_owned(),
+            rows: self.model.map_or_else(Vec::new, |model| {
+                model.resolve_nodes(self.node.strings("selected-nodes"))
+            }),
+        }
+    }
+
     pub(super) fn reflection(&self) -> bool {
         matches!(self.target.output, Destination::Reflection { .. })
     }

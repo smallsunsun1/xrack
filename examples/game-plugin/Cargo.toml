@@ -1,0 +1,19 @@
+[workspace]
+
+[package]
+name = "recharge-example"
+version = "0.1.0"
+edition = "2024"
+description = "A standalone fixed-step XRack game module"
+license = "MIT OR Apache-2.0"
+
+[lib]
+name = "xrack_example_recharge"
+
+[package.metadata.xrack]
+module = "example.recharge"
+api = 1
+
+[dependencies]
+xrack-game = { path = "../../crates/xrack-game", version = "=0.16.0" }
+xrack-ecs = { path = "../../crates/xrack-ecs", version = "=0.16.0" }

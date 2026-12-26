@@ -956,6 +956,12 @@ impl DirectionalShadowSpace {
         Self([right, up, forward])
     }
 
+    /// The same normalized basis used by directional shadow fitting on GPU.
+    #[doc(hidden)]
+    pub fn axes(self) -> [[f32; 3]; 3] {
+        self.0.map(Into::into)
+    }
+
     fn project(self, point: [f32; 3]) -> [f32; 3] {
         let point = Vector3::from(point);
         self.0.map(|axis| axis.dot(&point))

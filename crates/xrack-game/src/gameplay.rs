@@ -34,7 +34,7 @@ impl Lifetime {
         self.remaining
     }
     pub fn system() -> System {
-        System::each::<(Write<Self>,)>(|id, (mut life,), out| {
+        System::par_each::<(Write<Self>,)>(|id, (mut life,), out| {
             if life.remaining == 0 {
                 return;
             }

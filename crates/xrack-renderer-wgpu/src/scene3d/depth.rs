@@ -135,6 +135,15 @@ impl DepthPipelines {
         camera: &wgpu::Buffer,
         size: [u32; 2],
     ) -> wgpu::BindGroup {
+        self.camera_slice(device, camera.as_entire_binding(), size)
+    }
+
+    pub fn camera_slice(
+        &mut self,
+        device: &wgpu::Device,
+        binding: wgpu::BindingResource<'_>,
+        size: [u32; 2],
+    ) -> wgpu::BindGroup {
         let extent =
             if let Some((_, extent)) = self.point_extents.iter().find(|(old, _)| *old == size) {
                 extent.clone()
@@ -158,7 +167,7 @@ impl DepthPipelines {
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: camera.as_entire_binding(),
+                    resource: binding,
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,

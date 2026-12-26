@@ -341,17 +341,52 @@ fn main() -> Result<(), xrack_ecs::ScheduleError> {
 }
 ```
 
-[Queries](../crates/xrack-ecs/src/query.rs) accept tuples of one to eight distinct component types. The first term is a required `Read<T>` or `Write<T>`. Its packed column defines the callback order. A join can instead scan a smaller required column and sort its matching positions back into lead-column order. Each additional column is resolved once, then indexed by the full entity handle. A repeated type fails validation before execution. For a one-off query use `world.for_each::<Q>(...)` or `world.for_each_read::<Q>(...)`. The latter accepts only shared terms. Both return the number of matches or a duplicate-component error.
+[Queries](../crates/xrack-ecs/src/query.rs) accept tuples of one to eight distinct component types. The first term is a required `Read<T>`, `Write<T>`, `Changed<T>` or `Added<T>`. Its packed column defines the callback order. A join can instead scan a smaller required column and sort its matching positions back into lead-column order. Each additional column is resolved once, then indexed by the full entity handle. A repeated type fails validation before execution. For a one-off query use `world.for_each::<Q>(...)` or `world.for_each_read::<Q>(...)`. The latter accepts only shared terms. Both return the number of matches or a duplicate-component error.
 
 | Term | Row value | Match rule |
 | --- | --- | --- |
 | `Read<T>` | `&T` | T must be present |
+| `Changed<T>` | `&T` | T was added or written since the system last ran |
+| `Added<T>` | `&T` | T was newly inserted since the system last ran |
 | `Write<T>` | `Mut<'_, T>` | T must be present |
 | `Optional<T>` | `Option<&T>` | All rows |
 | `With<T>` | `()` | T must be present |
 | `Without<T>` | `()` | T must be absent |
 
 `Mut` records a write on mutable dereference. Inspecting a value through a shared borrow leaves the row unchanged. For comparable components, `set_if_neq` replaces the value only when it differs. A write-capable query can advance the global revision even if no row changes. Use `component_changed::<T>` to check a particular column.
+
+### Updating derived state
+
+`run_if_changed::<T>()` gates the entire system. To update only matching
+rows, put `Changed<T>` directly in the tuple where a read would go. The
+term returns the component, so a second `Read<T>` would be a duplicate.
+
+```rust
+schedule.each::<(Write<Label>, Changed<Score>)>(
+    "refresh-score", &[], |_, (mut label, score), _| {
+        label.set_if_neq(Label(score.0.to_string()));
+    },
+);
+```
+
+Each system has its own cursor. A skipped run keeps it. An initial run or a
+replacement world considers all live rows. Replacing an existing component
+is a write. Removing it and inserting it again counts as an addition. A
+removed row cannot be returned. Use `membership_changed` to reconcile a
+selection containing deleted rows. The filter tracks the named input, so
+adding a new output alone does not retrigger a previously seen input.
+
+A quiet input rejects the whole query using a column stamp. A partial
+update still scans revision stamps or a smaller required column. A full
+rewrite can stream the ordinary packed join. Direct callers can pass a
+`world.revision()` cursor to `for_each_since` and `for_each_read_since`.
+Without a cursor all matching live inputs are visible.
+
+Resources have a separate clock. Use `world.resource_revision()` with
+`world.resource_changed::<ScoreBoard>(cursor)`, or attach
+`run_if_resource_changed::<ScoreBoard>()` to a system. A successful
+`resource_mut` borrow counts as a write. `set_resource_if_neq` suppresses
+equal values. A resource update does not advance the component cursor.
 
 ### Sparse joins and row parallelism
 
@@ -362,7 +397,17 @@ matches. The planner revisits live counts on each run and keeps the lead
 scan unless a secondary column is at most one quarter as large. Row
 order remains stable across changes of driver and entity-slot recycling.
 
-Use row parallelism for expensive work on a single writable column.
+For stable populations, call `world.pack_archetypes(&[TypeId::of::<Temporary>()])`
+at a loading boundary. Import `std::any::TypeId` for that call. Entities
+with identical dense component sets are grouped in first-seen order. Listed
+volatile types stay sparse. Component values have a single owner. Repacking
+changes packed query order, never creation order, IDs or change stamps.
+`dense_pairs::<A, B>()` exposes matching contiguous slices and `join` uses
+them automatically. Adding or removing a component invalidates the affected
+column's ranges. The sparse path remains available until the next explicit
+pack. Avoid repacking every tick.
+
+Use row parallelism for expensive work on independent rows.
 
 ```rust
 schedule.set_execution(Execution::Parallel);
@@ -371,15 +416,68 @@ schedule.par_each::<(Write<Position>, Read<Velocity>)>(
 );
 ```
 
-A parallel row query takes one leading write and up to seven shared
-terms. Its callback must be independent of other rows. Each chunk owns
+A parallel row query accepts one or two leading writes followed by shared
+terms, up to eight terms total. Its callback must be independent of other rows.
+Two writes use disjoint contiguous runs when columns are packed, or an exact
+identity match when their entire row orders agree. Permuted sparse writes
+and two-write queries with revision filters take the ordinary serial join.
+
+```rust
+schedule.par_each::<(Write<Energy>, Write<Shield>)>(
+    "shield", &[], |_, (mut energy, mut shield), _| {
+        if energy.0 > 0 && shield.0 < 100 {
+            energy.0 -= 1;
+            shield.0 += 1;
+        }
+    },
+);
+```
+
+ Each chunk owns
 a disjoint mutable slice and a local command buffer. The coordinator
 joins them in packed order. A panic preserves direct writes and their
 change stamps, and discards unpublished commands. A serial schedule,
 a small column, or a query already running beside another system uses
-one worker for the query. Standalone row jobs use scoped native threads,
-with at most eight participants. This overhead matters for cheap updates.
-The schedule's Tokio handle controls system-level parallelism.
+one worker for the query. WebAssembly always runs rows on the caller.
+
+Tokio system batches, owned CPU jobs and borrowed row tasks share a
+nonblocking helper budget. For an explicit limit, construct
+`ComputeBudget::new(std::num::NonZeroUsize::new(4).unwrap())` and call
+`budget.run(|| schedule.run(&mut world))`. Clones share their helper
+allowance. A four-participant limit makes three helpers available, plus
+the caller. A concurrent caller always keeps its own thread. A separate
+budget creates a separate allowance. Ordinary application I/O, renderer
+work and external Tokio tasks do not consume these permits.
+
+The native process shares one lazy Rayon Core pool for borrowed row slices.
+The caller participates and at most seven additional workers persist across
+frames. To pay initialization cost on a loading screen call
+`xrack_ecs::warm_up_row_pool()`. A single-core host or pool creation failure
+uses the caller alone. The schedule's Tokio handle controls system-level
+jobs. Row jobs can borrow the packed columns until their scope returns.
+Avoid blocking on another row inside a callback.
+
+The default minimum batch size is 4,096 candidates. Below 8,192 the query
+stays on the caller. For uneven work, tune the minimum and allow more than
+one task per participant. Sorted candidate indices divide the work even
+when all active entities are clustered at the start of a column.
+
+```rust
+let policy = xrack_ecs::BatchingStrategy::default()
+    .min_batch_size(1024)
+    .batches_per_thread(2);
+schedule.par_each_with::<(Write<Pose>, Read<Motion>)>(
+    "integrate", &[], policy, |_, (mut pose, motion), _| pose.integrate(motion),
+);
+```
+
+Enable `set_profiling(true)` and inspect `SystemTiming::row_batches` for
+the number of scheduled slices. A worker can process several slices.
+The engine and Studio append the same count as `row_batches` in
+`systems.csv`. The engine's `batch` column identifies a group of systems
+scheduled together.
+See the [row benchmark](../benchmarks/runtime/ecs_rows.rs) for serial,
+parallel, clustered and change-filtered examples.
 
 Use `bazel run --config=fast-ui //crates/xrack-game:bench -- --schedule`
 to compare a 100,000-row scan with a 2,000-row driver and to compare a
@@ -551,7 +649,16 @@ The [Ironwood room](../examples/ironwood/room.rs) checkpoints every 32 steps. It
 
 Use [SceneFrame](../crates/xrack-game/src/lib.rs) to transfer a complete projection. `extract` reads `Instance3D<K>` and optional `AnimationState`. `project` accepts a visibility predicate and a custom pose mapping. Ironwood consumes those rows directly in its presentation code.
 
-For native scene objects, register a `Prefab3D<T>` per key on a UI-owned `SceneBridge<K, T>`. Apply complete frames with `sync` or call `sync_world` next to the simulation. The latter skips an unchanged world. Only membership changes to the projected instance or animation columns, world replacement or cache invalidation require a full projection. Writes to unrelated simulation columns do not trigger row scans. For a complete frame, `sync` compares the entire ordered sequence of entity handles and prefab keys before updating bindings in place. Equal counts alone cannot establish identity.
+For native scene objects, register a `Prefab3D<T>` per key on a UI-owned `SceneBridge<K, T>`. Apply complete frames with `sync` or call `sync_world` next to the simulation. The latter skips an unchanged world. The change iterator skips unmodified 64-row pages. Each column also retains its last 256 removals. The bridge reconciles a removal against the live generation before retiring a binding. A foreign world, expired history or explicit invalidation requires a complete projection. Writes to unrelated simulation columns do not trigger row scans. For a complete frame, `sync` compares the entire ordered sequence of entity handles and prefab keys before updating bindings in place. Equal counts alone cannot establish identity.
+
+For transfer between threads, capture
+`SceneDelta::<Key>::extract(&world, bridge.revision())` with the renderer's
+last acknowledged cursor. `bridge.sync_delta(&delta)` returns `None` for a
+patch with a different base. Request another delta from the actual cursor
+instead of applying patches out of order. Pass `None` to request a full
+projection. The native `RenderWorld` also patches optional style, animation
+and global transform removals. Changes to visible membership, asset identity
+or model membership can still require rebuilding render slots.
 
 Removing a projected entity, switching its prefab key or filtering it out retires its node and descendants. Keep authoritative gameplay physics separate from a visibility-filtered projection. Attach only scene-owned handles to `node_mut(id)` using `own_body` or `own_joint`. `read_dynamic_pose` copies a dynamic body's rigid transform into a matching entity after physics advances. Apply visual scale on the prefab child. Advance animation with a clip name on fixed steps, then convert frames to seconds for the presentation layer.
 

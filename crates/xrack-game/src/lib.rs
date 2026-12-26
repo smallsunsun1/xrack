@@ -149,6 +149,74 @@ impl<K: Copy + Send + Sync + 'static> SceneFrame<K> {
     }
 }
 
+/// An owned transfer between simulation and renderer. A missing base means
+/// this is a complete snapshot. A patch is valid for exactly one revision.
+pub struct SceneDelta<K> {
+    base: Option<Revision>,
+    revision: Revision,
+    frame: SceneFrame<K>,
+    removed: Vec<Entity>,
+}
+
+impl<K: Copy + Send + Sync + 'static> SceneDelta<K> {
+    pub fn extract(world: &World, base: Option<Revision>) -> Self {
+        let revision = world.revision();
+        if let Some(prev) = base
+            && let Some(gone) = world.removed_since::<Instance3D<K>>(prev)
+            && let Some(detached) = world.removed_since::<AnimationState>(prev)
+        {
+            let mut ids: Vec<_> = world
+                .changed::<Instance3D<K>>(prev)
+                .map(|(id, _)| id)
+                .chain(world.changed::<AnimationState>(prev).map(|(id, _)| id))
+                .chain(detached)
+                .chain(gone)
+                .collect();
+            ids.sort_unstable();
+            ids.dedup();
+            let model = world.lookup::<Instance3D<K>>();
+            let animation = world.lookup::<AnimationState>();
+            let mut rows = Vec::with_capacity(ids.len());
+            let mut removed = Vec::new();
+            for entity in ids {
+                match model(entity) {
+                    Some(&instance) => rows.push(SceneRow {
+                        entity,
+                        instance,
+                        animation: animation(entity).copied(),
+                    }),
+                    None => removed.push(entity),
+                }
+            }
+            Self {
+                base,
+                revision,
+                frame: SceneFrame { rows },
+                removed,
+            }
+        } else {
+            Self {
+                base: None,
+                revision,
+                frame: SceneFrame::extract(world),
+                removed: Vec::new(),
+            }
+        }
+    }
+    pub fn is_full(&self) -> bool {
+        self.base.is_none()
+    }
+    pub fn revision(&self) -> Revision {
+        self.revision
+    }
+    pub fn rows(&self) -> &[SceneRow<K>] {
+        self.frame.rows()
+    }
+    pub fn removed(&self) -> &[Entity] {
+        &self.removed
+    }
+}
+
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct SyncStats {
     pub spawned: usize,
@@ -166,7 +234,8 @@ struct Binding<K> {
 
 pub struct SceneBridge<K, T> {
     prefabs: BTreeMap<K, Rc<Prefab3D<T>>>,
-    nodes: HashMap<Entity, Binding<K>>,
+    nodes: HashMap<Entity, usize>,
+    bindings: Vec<(Entity, Binding<K>)>,
     graph: GameWorld3D<T>,
     synced: Option<Revision>,
 }
@@ -175,6 +244,7 @@ impl<K, T> Default for SceneBridge<K, T> {
         Self {
             prefabs: BTreeMap::new(),
             nodes: HashMap::new(),
+            bindings: Vec::new(),
             graph: GameWorld3D::default(),
             synced: None,
         }
@@ -192,30 +262,72 @@ impl<K: Copy + Ord + Send + Sync + 'static, T> SceneBridge<K, T> {
         &self.graph
     }
     pub fn node(&self, id: Entity) -> Option<&GameObject3D<T>> {
-        self.graph.get(self.nodes.get(&id)?.node)
+        self.graph.get(self.bindings[*self.nodes.get(&id)?].1.node)
     }
     pub fn node_mut(&mut self, id: Entity) -> Option<&mut GameObject3D<T>> {
         self.synced = None;
-        self.graph.get_mut(self.nodes.get(&id)?.node)
+        self.graph
+            .get_mut(self.bindings[*self.nodes.get(&id)?].1.node)
     }
     pub fn animation(&self, id: Entity) -> Option<AnimationState> {
-        self.nodes.get(&id)?.animation
+        self.bindings[*self.nodes.get(&id)?].1.animation
     }
 
-    /// For a colocated simulation, scan only the projection columns that
-    /// received writes. Reconcile membership changes and world replacement
-    /// with a complete projection.
+    pub fn revision(&self) -> Option<Revision> {
+        self.synced
+    }
+    /// Reject a dropped or out-of-order patch before touching any binding.
+    /// On rejection request another delta using the bridge's actual cursor.
+    pub fn sync_delta(&mut self, delta: &SceneDelta<K>) -> Option<SyncStats> {
+        let stats = if delta.is_full() {
+            self.sync(&delta.frame)
+        } else {
+            if delta.base != self.synced {
+                return None;
+            }
+            let mut stats = SyncStats::default();
+            for id in &delta.removed {
+                self.retire(*id, &mut stats);
+            }
+            for row in delta.rows() {
+                self.apply(row, false, &mut stats);
+            }
+            stats
+        };
+        self.synced = (stats.missing_prefabs == 0).then_some(delta.revision);
+        Some(stats)
+    }
+
+    fn retire(&mut self, id: Entity, stats: &mut SyncStats) {
+        if let Some(index) = self.nodes.remove(&id) {
+            let (_, old) = self.bindings.swap_remove(index);
+            if let Some((moved, _)) = self.bindings.get(index) {
+                self.nodes.insert(*moved, index);
+            }
+            self.graph.despawn(old.node);
+            stats.removed += 1;
+        }
+    }
+
+    /// Colocated hosts borrow changed rows directly. A world replacement
+    /// or a gap in the bounded removal history requires a complete snapshot.
     pub fn sync_world(&mut self, world: &World) -> SyncStats {
         let now = world.revision();
         if self.synced == Some(now) {
             return SyncStats::default();
         }
         let stats = if let Some(previous) = self.synced
-            && !world.membership_changed::<Instance3D<K>>(previous)
-            && !world.membership_changed::<AnimationState>(previous)
+            && let Some(removed) = world.removed_since::<Instance3D<K>>(previous)
+            && let Some(detached) = world.removed_since::<AnimationState>(previous)
         {
             let mut stats = SyncStats::default();
+            let instance = world.lookup::<Instance3D<K>>();
             let animation = world.lookup::<AnimationState>();
+            for id in removed {
+                if instance(id).is_none() {
+                    self.retire(id, &mut stats);
+                }
+            }
             for (entity, &instance) in world.changed::<Instance3D<K>>(previous) {
                 self.apply(
                     &SceneRow {
@@ -227,10 +339,26 @@ impl<K: Copy + Ord + Send + Sync + 'static, T> SceneBridge<K, T> {
                     &mut stats,
                 );
             }
-            for (id, &state) in world.changed::<AnimationState>(previous) {
-                if let Some(binding) = self.nodes.get_mut(&id)
-                    && binding.animation != Some(state)
+            for id in detached {
+                if animation(id).is_none()
+                    && let Some(&index) = self.nodes.get(&id)
+                    && self.bindings[index].1.animation.take().is_some()
                 {
+                    stats.updated += 1;
+                }
+            }
+            // In a full animation tick both columns usually have the same
+            // order. Check identity before using the contiguous binding.
+            for (ordinal, (id, &state)) in world.changed::<AnimationState>(previous).enumerate() {
+                let index = if self.bindings.get(ordinal).is_some_and(|b| b.0 == id) {
+                    ordinal
+                } else if let Some(&index) = self.nodes.get(&id) {
+                    index
+                } else {
+                    continue;
+                };
+                let binding = &mut self.bindings[index].1;
+                if binding.animation != Some(state) {
                     binding.animation = Some(state);
                     stats.updated += 1;
                 }
@@ -247,21 +375,23 @@ impl<K: Copy + Ord + Send + Sync + 'static, T> SceneBridge<K, T> {
         let key = row.instance.prefab;
         let Some(prefab) = self.prefabs.get(&key) else {
             stats.missing_prefabs += 1;
-            if let Some(old) = self.nodes.remove(&id) {
-                self.graph.despawn(old.node);
-                stats.removed += 1;
-            }
+            self.retire(id, stats);
             return;
         };
-        let binding = self.nodes.entry(id).or_insert_with(|| {
+        let index = *self.nodes.entry(id).or_insert_with(|| {
             stats.spawned += 1;
-            Binding {
-                key,
-                node: self.graph.spawn(prefab.clone()),
-                animation: row.animation,
-                seen: false,
-            }
+            self.bindings.push((
+                id,
+                Binding {
+                    key,
+                    node: self.graph.spawn(prefab.clone()),
+                    animation: row.animation,
+                    seen: false,
+                },
+            ));
+            self.bindings.len() - 1
         });
+        let binding = &mut self.bindings[index].1;
         if binding.key != key {
             self.graph.despawn(binding.node);
             stats.removed += 1;
@@ -303,12 +433,12 @@ impl<K: Copy + Ord + Send + Sync + 'static, T> SceneBridge<K, T> {
         // each prefab, searching by entity or marking nodes for removal.
         if self.nodes.len() == frame.rows().len()
             && self
-                .nodes
+                .bindings
                 .iter()
                 .zip(frame.rows())
-                .all(|((&id, b), row)| id == row.entity && b.key == row.instance.prefab)
+                .all(|((id, b), row)| *id == row.entity && b.key == row.instance.prefab)
         {
-            for (binding, row) in self.nodes.values_mut().zip(frame.rows()) {
+            for ((_, binding), row) in self.bindings.iter_mut().zip(frame.rows()) {
                 Self::update_node(&mut self.graph, binding, row, &mut stats);
             }
             return stats;
@@ -316,15 +446,16 @@ impl<K: Copy + Ord + Send + Sync + 'static, T> SceneBridge<K, T> {
         for row in frame.rows() {
             self.apply(row, true, &mut stats);
         }
-        self.nodes.retain(|_, binding| {
+        let mut i = 0;
+        while i < self.bindings.len() {
+            let (id, binding) = &mut self.bindings[i];
             if std::mem::take(&mut binding.seen) {
-                true
+                i += 1;
             } else {
-                self.graph.despawn(binding.node);
-                stats.removed += 1;
-                false
+                let id = *id;
+                self.retire(id, &mut stats);
             }
-        });
+        }
         stats
     }
 }

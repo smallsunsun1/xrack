@@ -5,6 +5,26 @@ load("//bazel:xrack.bzl", "xr_ui_library")
 
 package(default_visibility = ["//tests:__pkg__"])
 
+rust_binary(
+    name = "ecs_rows",
+    srcs = ["runtime/ecs_rows.rs"],
+    edition = "2024",
+    tags = ["manual"],
+    deps = ["//crates/xrack-ecs:xrack_ecs"],
+)
+
+rust_binary(
+    name = "scene_delta",
+    srcs = ["runtime/scene_delta.rs"],
+    edition = "2024",
+    tags = ["manual"],
+    deps = [
+        "//crates/xrack-ecs:xrack_ecs",
+        "//crates/xrack-game:xrack_game",
+        "//crates/xrack-runtime:xrack_runtime",
+    ],
+)
+
 # Charts
 xr_ui_library(
     name = "canvas_benchmark_ui",

@@ -1,6 +1,7 @@
 struct Pose { position: point3d, orientation: quaternion3d, scale: vector3d, color: color }
 struct Group {
     id: string, mesh: string, instance-table: instancetable3d,
+    instance-start-index: int, instance-count-override: int,
     x: float, y: float, z: float, yaw: float, pitch: float, roll: float,
     scale-x: float, scale-y: float, scale-z: float, color: color,
 }
@@ -21,8 +22,10 @@ export component Traffic inherits Window {
     in property <bool> covered: true;
     in property <bool> textured: false;
     in property <bool> wide: false;
+    in property <int> first: 0;
+    in property <int> copies: 1000;
     private property <int> ticks: 0;
-    private property <instancetable3d> fleet;
+    in-out property <instancetable3d> fleet;
     public function populate() {
         let mut rows: [Pose] = [];
         for i in 1000 {
@@ -45,6 +48,7 @@ export component Traffic inherits Window {
     private pure function band(asset: string, offset: float) -> Group {
         Group {
             id: asset, mesh: asset, instance-table: root.fleet,
+            instance-start-index: root.first, instance-count-override: root.copies,
             x: 1.25 * Math.sin(root.ticks * 0.17 + offset), y: offset, z: 0,
             yaw: 0, pitch: 0, roll: 0,
             scale-x: 1, scale-y: 1, scale-z: 1, color: #fff,

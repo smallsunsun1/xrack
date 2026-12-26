@@ -221,7 +221,25 @@ fn ecs_to_gpu_sparse_frames_unified_hit_order_and_resource_release() -> TestResu
         .export(&mut frames, &mut systems, &mut commands)?;
     assert!(runtime.history.slowest_cpu().is_some());
     assert_eq!(runtime.history.samples().len(), 7);
-    assert!(String::from_utf8_lossy(&systems).contains("inspect"));
+    let frame_csv = String::from_utf8_lossy(&frames);
+    let header = frame_csv.lines().next().unwrap();
+    assert!(header.ends_with("resident_gpu_row_bytes"));
+    assert!(
+        frame_csv
+            .lines()
+            .skip(1)
+            .all(|line| line.split(',').count() == header.split(',').count())
+    );
+    let csv = String::from_utf8_lossy(&systems);
+    assert!(
+        csv.lines()
+            .next()
+            .is_some_and(|header| header.ends_with(",row_batches"))
+    );
+    assert!(
+        csv.lines()
+            .any(|row| row.contains("inspect") && row.ends_with(",0"))
+    );
     assert_eq!(String::from_utf8_lossy(&frames).lines().count(), 8);
     if let Some(path) = std::env::var_os("IRONWOOD_CAPTURE") {
         let folder = std::path::PathBuf::from(path);
@@ -245,7 +263,7 @@ fn ecs_to_gpu_sparse_frames_unified_hit_order_and_resource_release() -> TestResu
     edit.write_csv(&mut csv)?;
     let contents = String::from_utf8(csv)?;
     assert_eq!(contents.lines().count(), 3);
-    assert!(contents.lines().all(|s| s.split(',').count() == 41));
+    assert!(contents.lines().all(|s| s.split(',').count() == 52));
     if let Some(path) = std::env::var_os("IRONWOOD_CAPTURE") {
         std::fs::write(
             std::path::PathBuf::from(path).join("engine-sparse.csv"),
@@ -257,7 +275,9 @@ fn ecs_to_gpu_sparse_frames_unified_hit_order_and_resource_release() -> TestResu
     assert_eq!(end.render.released, 1);
     assert_eq!(renderer.world_texture_usage().resident_bytes, 0);
     assert!(runtime.render.extensions().is_empty());
-    runtime.shutdown()?;
+    runtime.shutdown_with_renderer(&mut renderer)?;
+    runtime.shutdown_with_renderer(&mut renderer)?;
+    assert_eq!(renderer.scene_draw_stats().resident_table_slots, 0);
     assert!(runtime.advance(DT).is_err());
     Ok(())
 }
@@ -3879,5 +3899,72 @@ fn linked_occupancy_matches_ordered_gpu_merge_across_device_sized_chunks() -> Te
             last = Some(actual);
         }
     }
+    Ok(())
+}
+
+#[test]
+fn optional_component_removals_patch_only_the_affected_actor() -> TestResult {
+    let mut app = GameApp::new(DT)?;
+    let mut render = xrack::engine::RenderWorld::default();
+    register(&mut render, "engine/delta", 64)?;
+    let ids: Vec<_> = (0..48)
+        .map(|_| {
+            app.world.spawn((
+                model(),
+                RenderStyle {
+                    tint: [0.2, 0.4, 0.8],
+                    ..Default::default()
+                },
+                xrack::game::AnimationState::new("walk"),
+            ))
+        })
+        .collect();
+    render.extract(&app.world, app.time(), 1., MemoryLimits::default())?;
+    let slot = render.slot(ids[6]);
+    assert_eq!(
+        render.projected_actor(ids[5]).unwrap().tint,
+        [0.2, 0.4, 0.8]
+    );
+    app.world.remove::<RenderStyle>(ids[5]);
+    app.world.remove::<xrack::game::AnimationState>(ids[5]);
+    let diff = render.extract(&app.world, app.time(), 1., MemoryLimits::default())?;
+    assert!(!diff.reconciled);
+    assert_eq!(diff.inspected, 1);
+    assert_eq!(diff.updated, 1);
+    assert_eq!(render.projected_actor(ids[5]).unwrap().tint, [1.; 3]);
+    assert_eq!(render.slot(ids[6]), slot);
+    let before = render.projected_actor(ids[5]).unwrap().position;
+    render.invalidate();
+    render.extract(&app.world, app.time(), 1., MemoryLimits::default())?;
+    assert_eq!(render.projected_actor(ids[5]).unwrap().position, before);
+    assert_eq!(render.projected_actor(ids[5]).unwrap().tint, [1.; 3]);
+    Ok(())
+}
+
+#[test]
+fn renderer_emits_gpu_release_only_when_its_last_owner_retires() -> TestResult {
+    use xrack::assets::{AssetDatabase, AssetEvent, AssetServer};
+    let mut db = AssetDatabase::default();
+    db.register("box", "box".into(), Default::default())?;
+    let mut assets = AssetServer::new(db, 1024, 1);
+    let key = assets.key("box").unwrap();
+    let graph = assets.load_graph(&key, |_, _| Ok(((), 4)))?;
+    let token = assets.gpu_lease(graph.handle()).unwrap();
+    let mut reader = assets.subscribe();
+    let mut view = xrack::engine::RenderWorld::default();
+    register(&mut view, "release/lease", 2)?;
+    view.keep_resident(7, token.clone())?;
+    let mut app = GameApp::new(DT)?;
+    let id = app.world.spawn((model(),));
+    view.extract(&app.world, app.time(), 1., MemoryLimits::default())?;
+    assert!(view.unregister(7).is_err());
+    assert!(reader.next().is_none());
+    app.world.despawn(id);
+    view.extract(&app.world, app.time(), 1., MemoryLimits::default())?;
+    view.unregister(7)?;
+    assert!(reader.next().is_none());
+    drop(token);
+    assert!(matches!(reader.next(),Some(AssetEvent::GpuReleased(h)) if h.key()=="box"));
+    assert!(reader.next().is_none());
     Ok(())
 }

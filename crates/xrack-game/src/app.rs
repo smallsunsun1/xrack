@@ -54,6 +54,9 @@ pub trait GameModule: Plugin + Default {
     /// Stable project identifier. Never use a filesystem path or Rust type ID on disk.
     const ID: &'static str;
     const VERSION: u32 = 1;
+    /// Inclusive range of supported native game host contracts. This is
+    /// independent of the module's data version and Studio IPC protocol.
+    const HOST_API: (u32, u32) = (1, 1);
     fn components() -> Vec<crate::components::Declaration> {
         Vec::new()
     }
@@ -281,7 +284,7 @@ impl Plugin for AnimationPlugin {
         plan.system(
             "xrack.animation",
             &[],
-            System::each::<(Write<crate::AnimationState>, Read<Playback>)>(
+            System::par_each::<(Write<crate::AnimationState>, Read<Playback>)>(
                 |_, (mut state, player), _| {
                     if !player.paused {
                         state.advance(player.clip);

@@ -1,5 +1,6 @@
 //! Reproducible Studio snapshots use the same .xr root, simulated ticks and
 //! GPU pipeline as the desktop host. No editor preferences are written.
+mod profile;
 mod sequence;
 #[cfg(test)]
 mod tests;
@@ -75,6 +76,9 @@ pub(super) struct Options {
     /// Include trace.jsonl with actor state and events for intervening steps.
     #[arg(long, requires = "frames")]
     trace: bool,
+    /// Export a local frame inspector with ECS, GPU upload and timing data.
+    #[arg(long, requires = "frames")]
+    profile: bool,
     /// Export a sequence with numbered PNGs and a timing manifest.
     #[arg(long,value_parser=clap::value_parser!(u32).range(1..=36001))]
     frames: Option<u32>,

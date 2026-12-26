@@ -288,6 +288,9 @@ impl<K: Eq, T: Send + 'static> AssetPool<K, T> {
     /// Publish completed assets only on the caller's thread. Expired jobs are
     /// discarded silently and never reattach to a replacement scene.
     pub fn poll(&mut self) -> Vec<(K, String)> {
+        self.poll_ready(|_| {})
+    }
+    pub(crate) fn poll_ready(&mut self, mut ready: impl FnMut(&K)) -> Vec<(K, String)> {
         let mut errors = Vec::new();
         for _ in 0..self.entries.len() {
             let Some(mut item) = self.entries.pop_front() else {
@@ -297,7 +300,10 @@ impl<K: Eq, T: Send + 'static> AssetPool<K, T> {
                 match rx.try_recv() {
                     Err(TryRecvError::Empty) => {}
                     _ if !owner.is_alive() => continue,
-                    Ok(Ok(asset)) => item.entry = Entry::Ready(Rc::new(asset)),
+                    Ok(Ok(asset)) => {
+                        item.entry = Entry::Ready(Rc::new(asset));
+                        ready(&item.key);
+                    }
                     Ok(Err(error)) => {
                         errors.push((item.key, error));
                         continue;

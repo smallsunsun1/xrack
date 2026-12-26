@@ -336,6 +336,17 @@ impl<H: GameHost, S: WorldStage> GameRuntime<H, S> {
         }
         Ok((result, sample))
     }
+    /// Shut down a world whose desktop renderer will be reused for the
+    /// next level. Call between frames. A failed drain leaves the renderer
+    /// intact so the host can retry. A repeated shutdown is a no-op.
+    pub fn shutdown_with_renderer(&mut self, renderer: &mut Renderer) -> Result<(), GameError> {
+        if !self.closed {
+            self.shutdown()?;
+            renderer.trim_scene_instances();
+        }
+        Ok(())
+    }
+
     /// Explicitly release scene subscriptions and owned device and cell
     /// handles. The host can still inspect persistent ECS data afterwards.
     pub fn shutdown(&mut self) -> Result<(), GameError> {

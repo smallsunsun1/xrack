@@ -118,6 +118,7 @@ struct Asset {
     batches: Vec<BatchState>,
     lighting: Frame,
     light_group: Option<String>,
+    residency: Option<crate::assets::GpuLease>,
 }
 
 /// Sendable copy of the settings that affect ECS to instance conversion.
@@ -405,6 +406,7 @@ impl RenderWorld {
                 factory: Box::new(factory),
                 batches: vec![],
                 light_group: None,
+                residency: None,
                 lighting: Frame {
                     ambient: [1.; 3],
                     ..Default::default()
@@ -418,6 +420,20 @@ impl RenderWorld {
         if let Some(asset) = self.assets.get_mut(&key) {
             asset.rules.minimum_radius = radius;
         }
+    }
+    /// Tie a revision's residency token to its render registration. Clearing
+    /// the render world or retiring the asset releases its token.
+    pub fn keep_resident(
+        &mut self,
+        key: u32,
+        token: crate::assets::GpuLease,
+    ) -> Result<(), String> {
+        let asset = self.assets.get_mut(&key).ok_or("unknown render asset")?;
+        if asset.residency.is_some() {
+            return Err("asset already has a residency token".into());
+        }
+        asset.residency = Some(token);
+        Ok(())
     }
     pub fn unregister(&mut self, key: u32) -> Result<(), String> {
         let asset = self.assets.get(&key).ok_or("unknown render asset")?;
@@ -570,9 +586,9 @@ impl RenderWorld {
                 || last.tick > time.tick
                 || (last.tick == time.tick && fraction == 1. && alpha < 1.)
         }) || w.membership_changed::<Model>(cursor)
-            || w.membership_changed::<RenderStyle>(cursor)
-            || w.membership_changed::<GlobalTransform>(cursor)
-            || w.membership_changed::<AnimationState>(cursor)
+            || w.removed_since::<RenderStyle>(cursor).is_none()
+            || w.removed_since::<GlobalTransform>(cursor).is_none()
+            || w.removed_since::<AnimationState>(cursor).is_none()
         {
             return self.reconcile(w, time, alpha, budget);
         }
@@ -600,6 +616,7 @@ impl RenderWorld {
                 .motion
                 .key
                 .is_some_and(|(rev, _, serial)| rev == cursor && serial == self.generation)
+            && !w.membership_changed::<GlobalTransform>(cursor)
             && !w.component_changed::<Model>(cursor)
             && !w.component_changed::<RenderStyle>(cursor)
             && !w.component_changed::<AnimationState>(cursor)
@@ -663,6 +680,11 @@ impl RenderWorld {
                 ($t:ty) => {
                     if w.component_changed::<$t>(cursor) {
                         dirty.extend(w.changed::<$t>(cursor).map(|(id, _)| id));
+                        if w.membership_changed::<$t>(cursor)
+                            && let Some(gone) = w.removed_since::<$t>(cursor)
+                        {
+                            dirty.extend(gone);
+                        }
                     }
                 };
             }

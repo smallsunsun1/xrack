@@ -262,7 +262,7 @@ impl Plugin for Movement {
         plan.system(
             "studio.motion",
             &[],
-            System::each::<(Write<LocalTransform>, Read<Motion>, Optional<Vitals>)>(
+            System::par_each::<(Write<LocalTransform>, Read<Motion>, Optional<Vitals>)>(
                 |_, (mut t, m, life), _| {
                     if life.is_some_and(|v| !v.alive()) {
                         return;
@@ -318,7 +318,7 @@ impl Plugin for Movement {
         plan.system(
             "studio.destination",
             &["studio.behavior"],
-            System::each::<(
+            System::par_each::<(
                 Write<LocalTransform>,
                 Read<Destination>,
                 Optional<Vitals>,

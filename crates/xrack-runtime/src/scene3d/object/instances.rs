@@ -70,6 +70,29 @@ impl SceneObject {
     }
 
     #[doc(hidden)]
+    pub fn instance_edits(&self) -> Option<(u64, u64, &[std::ops::Range<usize>])> {
+        self.surface_instances
+            .as_ref()?
+            .parent
+            .as_ref()?
+            .table
+            .edits()
+    }
+
+    #[doc(hidden)]
+    pub fn local_rows_at(&self, ordinal: usize) -> Option<[[f32; 4]; 3]> {
+        Some(
+            self.surface_instances
+                .as_ref()?
+                .parent
+                .as_ref()?
+                .table
+                .transform(ordinal)?
+                .rows(),
+        )
+    }
+
+    #[doc(hidden)]
     pub fn local_instance_rows(&self) -> Option<[[f32; 4]; 3]> {
         let parent = self.surface_instances.as_ref()?.parent.as_ref()?;
         Some(

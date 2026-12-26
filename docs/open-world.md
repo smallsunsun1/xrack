@@ -4,6 +4,15 @@ Use the [headless workload](../crates/xrack-game/world_bench.rs) for a complete 
 
 For GPU-driven virtual textures, light volumes and crowds use [hardware world batches](gpu-world.md). For networked simulation, revisioned shared scenes and conflict recovery see [live sessions](live-sessions.md).
 
+When reusing a dedicated renderer across worlds, call
+`runtime.shutdown_with_renderer(&mut renderer)` between frames. The stage
+first drains and releases its ECS and streaming state. A successful shutdown
+then releases the renderer's instance cache. A failed drain leaves it intact.
+For a renderer shared by multiple active worlds, use `shutdown()` and let
+the host choose when to trim. Frame CSV exports append cumulative resident
+table counters and current CPU/GPU row byte gauges. Uncaptured graphics
+fields remain empty.
+
 ## Plan an edit and build distant instances
 
 `edit-cell --plan` reads the indexed scene directory, expands dependencies in both directions and reports selected cells, required neighbors, page count, object count and encoded page bytes. The same selection logic enforces `--max-page-bytes` before loading page objects. The limit excludes shared metadata, decoded model memory and GPU allocations.
@@ -131,6 +140,22 @@ Use a permanent namespace for each authored map. `PersistentId::authored(namespa
 7. Extract a view separately from authoritative simulation. A view change can retire a renderer proxy while the persistent object remains active.
 
 `WorldPosition` uses 128-meter XZ cells with signed integer coordinates and local meters. Subtract the integer origin before casting for rendering. `rebase` updates managed roots and invalidates their interpolation history. Shift external systems such as static collision geometry, roads, cameras and nonpartition entities in the same host transaction. Partition actors must be independent ECS roots. Keep visual children on scene-owned proxies. The current catalog and component records stay in memory. The launch and cache budgets cover the requested resources, independently of that catalog.
+
+### Predict ahead and consume scheduled updates
+
+Use `Regions::prefetch_ahead(source, [1, 0], 2, 16)` to request at most
+16 predicted cells up to two cells ahead. The direction is normalized
+against the larger axis. Use a zero direction to clear the prediction.
+`StreamingSource::lookahead` returns the same ordered frontier for custom
+hosts. The existing byte and worker budgets still apply. Speculation
+cannot activate a cell or wake an actor.
+
+`FrameReport::steps` contains only roots granted this tick, ordered by
+deadline, tier and persistent ID. Use the supplied elapsed tick count
+for reduced and background updates. `due_by_tier` reports demand before
+the update cap. Selection partitions a capped prefix before sorting it.
+Root movement collection consults the transform change cursor and falls
+back to a full validation on membership, identity or hierarchy changes.
 
 ## Coupled streaming
 

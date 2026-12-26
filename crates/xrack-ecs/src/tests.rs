@@ -811,66 +811,69 @@ fn prefabs_support_nested_reparent_and_atomic_cycle_rejection() {
 #[cfg(not(target_family = "wasm"))]
 #[test]
 fn tokio_pool_reuses_the_host_and_recovers_after_shutdown() {
-    use std::sync::{Arc, Mutex};
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .max_blocking_threads(1)
-        .build()
-        .unwrap();
-    let host = rt.handle().clone();
-    let visits = Arc::new(Mutex::new(vec![]));
-    let mut w = World::new();
-    let id = w.spawn((Position(1), Speed(1)));
-    let mut schedule = Schedule::new();
-    schedule.set_execution(Execution::Parallel);
-    schedule.set_profiling(true);
-    let expected = host.id();
-    let caller = std::thread::current().id();
-    let (signal, arrived) = std::sync::mpsc::channel();
-    let arrived = Mutex::new(arrived);
-    let multiple = std::thread::available_parallelism().is_ok_and(|n| n.get() > 1);
-    schedule.each::<(Write<Position>,)>("lead", &[], move |_, (mut p,), _| {
-        assert_eq!(tokio::runtime::Handle::current().id(), expected);
-        if p.0 <= 2 && multiple {
-            arrived
-                .lock()
-                .unwrap()
-                .recv_timeout(std::time::Duration::from_secs(5))
-                .unwrap();
+    // This test asserts exact concurrency. Other test threads may own the shared budget.
+    ComputeBudget::new(std::num::NonZeroUsize::MAX).run(|| {
+        use std::sync::{Arc, Mutex};
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap();
+        let host = rt.handle().clone();
+        let visits = Arc::new(Mutex::new(vec![]));
+        let mut w = World::new();
+        let id = w.spawn((Position(1), Speed(1)));
+        let mut schedule = Schedule::new();
+        schedule.set_execution(Execution::Parallel);
+        schedule.set_profiling(true);
+        let expected = host.id();
+        let caller = std::thread::current().id();
+        let (signal, arrived) = std::sync::mpsc::channel();
+        let arrived = Mutex::new(arrived);
+        let multiple = std::thread::available_parallelism().is_ok_and(|n| n.get() > 1);
+        schedule.each::<(Write<Position>,)>("lead", &[], move |_, (mut p,), _| {
+            assert_eq!(tokio::runtime::Handle::current().id(), expected);
+            if p.0 <= 2 && multiple {
+                arrived
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(std::time::Duration::from_secs(5))
+                    .unwrap();
+            }
+            p.0 += 1;
+        });
+        let log = visits.clone();
+        schedule.each::<(Write<Speed>,)>("second", &[], move |_, (mut v,), _| {
+            assert_eq!(tokio::runtime::Handle::current().id(), expected);
+            log.lock().unwrap().push(std::thread::current().id());
+            if v.0 <= 2 {
+                signal.send(()).unwrap();
+            }
+            v.0 += 1;
+        });
+        rt.block_on(async { schedule.run(&mut w).unwrap() });
+        schedule.set_runtime(Some(host.clone()));
+        schedule.run(&mut w).unwrap();
+        assert!(schedule.timings().iter().all(|s| s.rows == Some(1)));
+        // Occupy the only blocking slot. An unstarted sibling must be runnable
+        // by the caller, including inside the runtime itself.
+        let (mut schedule, mut w) = rt
+            .block_on(host.spawn_blocking(move || {
+                schedule.run(&mut w).unwrap();
+                (schedule, w)
+            }))
+            .unwrap();
+        drop(rt);
+        schedule.run(&mut w).unwrap();
+        let visits = visits.lock().unwrap();
+        assert_eq!(visits.len(), 4);
+        if multiple {
+            assert_ne!(visits[0], caller);
+            assert_eq!(visits[0], visits[1]);
         }
-        p.0 += 1;
+        assert_eq!(visits[3], caller);
+        assert_eq!(w.get::<Speed>(id), Some(&Speed(5)));
+        assert_eq!(w.get::<Position>(id), Some(&Position(5)));
     });
-    let log = visits.clone();
-    schedule.each::<(Write<Speed>,)>("second", &[], move |_, (mut v,), _| {
-        assert_eq!(tokio::runtime::Handle::current().id(), expected);
-        log.lock().unwrap().push(std::thread::current().id());
-        if v.0 <= 2 {
-            signal.send(()).unwrap();
-        }
-        v.0 += 1;
-    });
-    rt.block_on(async { schedule.run(&mut w).unwrap() });
-    schedule.set_runtime(Some(host.clone()));
-    schedule.run(&mut w).unwrap();
-    assert!(schedule.timings().iter().all(|s| s.rows == Some(1)));
-    // Occupy the only blocking slot. An unstarted sibling must be runnable
-    // by the caller, including inside the runtime itself.
-    let (mut schedule, mut w) = rt
-        .block_on(host.spawn_blocking(move || {
-            schedule.run(&mut w).unwrap();
-            (schedule, w)
-        }))
-        .unwrap();
-    drop(rt);
-    schedule.run(&mut w).unwrap();
-    let visits = visits.lock().unwrap();
-    assert_eq!(visits.len(), 4);
-    if multiple {
-        assert_ne!(visits[0], caller);
-        assert_eq!(visits[0], visits[1]);
-    }
-    assert_eq!(visits[3], caller);
-    assert_eq!(w.get::<Speed>(id), Some(&Speed(5)));
-    assert_eq!(w.get::<Position>(id), Some(&Position(5)));
 }
 
 #[test]
@@ -1831,4 +1834,461 @@ fn parallel_sparse_driver_preserves_boundaries_in_unsorted_storage() {
             i as i32 + i32::from(moving)
         );
     }
+}
+
+#[test]
+fn row_pool_reuses_workers_and_skips_small_and_nested_work() {
+    // This test asserts exact concurrency. Other test threads may own the shared budget.
+    ComputeBudget::new(std::num::NonZeroUsize::MAX).run(|| {
+        use std::sync::{Arc, Mutex};
+        let width = warm_up_row_pool();
+        let caller = std::thread::current().id();
+        let workers = Arc::new(Mutex::new(std::collections::HashSet::new()));
+        let mut w = World::new();
+        for n in 0..64 {
+            w.spawn((Position(n), Speed(0)));
+        }
+        let mut schedule = Schedule::new();
+        schedule.set_execution(Execution::Parallel);
+        schedule.set_profiling(true);
+        let seen = workers.clone();
+        schedule.par_each_with::<(Write<Position>,)>(
+            "work",
+            &[],
+            BatchingStrategy::default()
+                .min_batch_size(4)
+                .batches_per_thread(2),
+            move |_, (mut p,), _| {
+                let thread = std::thread::current();
+                if thread.id() != caller {
+                    assert!(thread.name().is_some_and(|n| n.starts_with("xrack-rows-")));
+                    seen.lock().unwrap().insert(thread.id());
+                }
+                p.0 += 1;
+            },
+        );
+        for _ in 0..16 {
+            schedule.run(&mut w).unwrap();
+        }
+        let n = workers.lock().unwrap().len();
+        assert!(n < width);
+        if width > 1 {
+            assert!(n > 0);
+            assert!(schedule.timings()[0].row_batches > 1);
+        }
+        // Disjoint systems run side by side. Do not launch another level of row tasks.
+        schedule.par_each_with::<(Write<Speed>,)>(
+            "other",
+            &[],
+            BatchingStrategy::default().min_batch_size(1),
+            |_, (mut s,), _| s.0 += 1,
+        );
+        schedule.run(&mut w).unwrap();
+        assert!(schedule.timings().iter().all(|t| t.row_batches == 1));
+        let mut small = Schedule::new();
+        small.set_execution(Execution::Parallel);
+        small.set_profiling(true);
+        small.par_each::<(Write<Speed>,)>("small", &[], move |_, _, _| {
+            assert_eq!(std::thread::current().id(), caller)
+        });
+        small.run(&mut w).unwrap();
+        assert_eq!(small.timings()[0].row_batches, 1);
+    });
+}
+
+#[test]
+fn failed_row_jobs_preserve_writes_discard_commands_and_allow_retry() {
+    let mut world = World::new();
+    let ids: Vec<_> = (0..80).map(|n| world.spawn((Position(n),))).collect();
+    let first = ids[0];
+    let since = world.revision();
+    let mut schedule = Schedule::new();
+    schedule.set_execution(Execution::Parallel);
+    schedule.par_each_with::<(Write<Position>,)>(
+        "interrupt",
+        &[],
+        BatchingStrategy::default().min_batch_size(10),
+        move |id, (mut p,), commands| {
+            commands.spawn((Speed(1),));
+            p.0 += 1;
+            if id == first && p.0 == 1 {
+                panic!("test worker failure");
+            }
+        },
+    );
+    let error = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| schedule.run(&mut world)));
+    assert!(error.is_err());
+    assert!(world.changed::<Position>(since).any(|(id, _)| id == first));
+    assert_eq!(world.query::<Speed>().count(), 0);
+    schedule.run(&mut world).unwrap();
+    assert_eq!(world.query::<Speed>().count(), 80);
+}
+
+#[test]
+fn change_terms_match_new_rows_replacements_and_sparse_intersections() {
+    let mut w = World::new();
+    let ids: Vec<_> = (0..100).map(|n| w.spawn((Position(n),))).collect();
+    for i in [80, 55, 2] {
+        w.insert(ids[i], Speed(1)).unwrap();
+    }
+    let since = w.revision();
+    w.insert(ids[80], Speed(2)).unwrap();
+    w.remove::<Speed>(ids[2]);
+    w.insert(ids[2], Speed(3)).unwrap();
+    w.get_mut::<Position>(ids[55]).unwrap().0 += 1;
+    w.get_mut::<Position>(ids[2]).unwrap().0 += 1;
+    let mut seen = Vec::new();
+    w.for_each_read_since::<(Read<Position>, Changed<Speed>)>(since, |id, _| seen.push(id))
+        .unwrap();
+    assert_eq!(seen, [ids[2], ids[80]]);
+    assert_eq!(
+        w.for_each_read_since::<(Added<Speed>,)>(since, |id, _| assert_eq!(id, ids[2]))
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        w.for_each_read_since::<(Changed<Position>, Changed<Speed>)>(since, |id, _| assert_eq!(
+            id,
+            ids[2]
+        ))
+        .unwrap(),
+        1
+    );
+    let unchanged = w.revision();
+    assert_eq!(
+        w.for_each_since::<(Write<Position>, Changed<Speed>)>(unchanged, |_, _| unreachable!())
+            .unwrap(),
+        0
+    );
+    assert!(!w.component_changed::<Position>(unchanged));
+    assert!(w.query_plan::<(Write<Speed>, Changed<Speed>)>().is_err());
+    let other = World::new();
+    assert_eq!(
+        w.for_each_read_since::<(Added<Speed>,)>(other.revision(), |_, _| {})
+            .unwrap(),
+        3
+    );
+}
+
+#[test]
+fn observers_keep_independent_cursors_in_system_and_row_batches() {
+    for mode in [Execution::Serial, Execution::Parallel] {
+        let mut w = World::new();
+        let ids: Vec<_> = (0..128)
+            .map(|_| w.spawn((Position(0), Speed(1), Life(0))))
+            .collect();
+        let mut plan = Schedule::new();
+        plan.set_execution(mode);
+        plan.set_profiling(true);
+        plan.par_each_with::<(Write<Position>, Changed<Speed>)>(
+            "one",
+            &[],
+            BatchingStrategy::default().min_batch_size(4),
+            |_, (mut p, s), _| p.0 += s.0,
+        );
+        plan.each::<(Write<Life>, Changed<Speed>)>("two", &[], |_, (mut l, s), _| l.0 += s.0);
+        plan.run(&mut w).unwrap();
+        plan.run(&mut w).unwrap();
+        assert!(plan.timings().iter().all(|t| t.rows == Some(0)));
+        w.get_mut::<Speed>(ids[8]).unwrap().0 = 2;
+        plan.run(&mut w).unwrap();
+        assert!(plan.timings().iter().all(|t| t.rows == Some(1)));
+        assert_eq!(w.get::<Life>(ids[8]).unwrap().0, 3);
+        assert_eq!(w.get::<Position>(ids[8]).unwrap().0, 3);
+        let mut next = w.recycle();
+        next.spawn((Position(0), Speed(1), Life(0)));
+        plan.run(&mut next).unwrap();
+        assert!(plan.timings().iter().all(|t| t.rows == Some(1)));
+    }
+}
+
+#[test]
+fn skipped_change_queries_keep_their_cursor_until_a_successful_dispatch() {
+    let mut world = World::new();
+    let id = world.spawn((Position(0), Speed(1)));
+    let mut plan = Schedule::new();
+    plan.set_execution(Execution::Parallel);
+    plan.system(
+        "observer",
+        &[],
+        System::par_each::<(Write<Position>, Changed<Speed>)>(|_, (mut p, s), _| p.0 += s.0)
+            .run_if(|w| w.resource::<Count>().is_none()),
+    );
+    plan.run(&mut world).unwrap();
+    world.insert_resource(Count(0));
+    world.get_mut::<Speed>(id).unwrap().0 = 7;
+    plan.run(&mut world).unwrap();
+    world.remove_resource::<Count>();
+    plan.run(&mut world).unwrap();
+    plan.run(&mut world).unwrap();
+    assert_eq!(world.get::<Position>(id).unwrap().0, 8);
+}
+
+#[test]
+fn resource_conditions_do_not_invalidate_component_queries() {
+    #[derive(Resource)]
+    struct Other;
+    let mut world = World::new();
+    let mut s = Schedule::new();
+    s.set_profiling(true);
+    s.system(
+        "counter",
+        &[],
+        System::read(|_, _| {}).run_if_resource_changed::<Count>(),
+    );
+    let mut check = |world: &mut World, ran: bool| {
+        s.run(world).unwrap();
+        assert_eq!(!s.timings()[0].skipped, ran);
+    };
+    let cursor = world.revision();
+    check(&mut world, true);
+    let r = world.resource_revision();
+    assert!(world.resource_mut::<Count>().is_none());
+    world.insert_resource(Other);
+    assert!(!world.resource_changed::<Count>(r));
+    check(&mut world, false);
+    assert!(world.set_resource_if_neq(Count(1)));
+    check(&mut world, true);
+    assert!(!world.set_resource_if_neq(Count(1)));
+    check(&mut world, false);
+    world.resource_mut::<Count>().unwrap().0 += 1;
+    check(&mut world, true);
+    world.remove_resource::<Count>();
+    check(&mut world, true);
+    check(&mut world, false);
+    assert_eq!(cursor, world.revision());
+    check(&mut world.recycle(), true);
+}
+
+#[test]
+fn parallel_dirty_rows_split_by_match_count_and_keep_lead_order() {
+    // This test asserts exact concurrency. Other test threads may own the shared budget.
+    ComputeBudget::new(std::num::NonZeroUsize::MAX).run(|| {
+        let mut world = World::new();
+        let ids: Vec<_> = (0..1024).map(|i| world.spawn((Position(i),))).collect();
+        for &id in ids.iter().rev() {
+            world.insert(id, Speed(0)).unwrap();
+        }
+        let mut plan = Schedule::new();
+        plan.set_execution(Execution::Parallel);
+        plan.set_profiling(true);
+        plan.par_each_with::<(Write<Position>, Changed<Speed>)>(
+            "changed",
+            &[],
+            BatchingStrategy::default()
+                .min_batch_size(4)
+                .batches_per_thread(2),
+            |_, (mut p, s), c| {
+                if s.0 != 0 {
+                    c.spawn((Life(p.0),));
+                }
+                p.0 += s.0;
+            },
+        );
+        plan.run(&mut world).unwrap();
+        for &id in ids.iter().take(64) {
+            world.get_mut::<Speed>(id).unwrap().0 = 1;
+        }
+        let since = world.revision();
+        plan.run(&mut world).unwrap();
+        assert_eq!(world.changed::<Position>(since).count(), 64);
+        assert!(world.query::<Life>().map(|(_, l)| l.0).eq(0..64));
+        let width = warm_up_row_pool();
+        assert_eq!(
+            plan.timings()[0].row_batches,
+            if width == 1 { 1 } else { width * 2 }
+        );
+        plan.run(&mut world).unwrap();
+        assert_eq!(plan.timings()[0].row_batches, 0);
+        // Every input changed. Reuse the packed join even with reversed input storage.
+        for &id in ids.iter() {
+            world.get_mut::<Speed>(id).unwrap().0 = 0;
+        }
+        plan.run(&mut world).unwrap();
+        assert_eq!(plan.timings()[0].rows, Some(ids.len()));
+    });
+}
+
+#[test]
+fn packed_groups_preserve_entities_stamps_and_sparse_fallback() {
+    use std::any::TypeId;
+    let mut world = World::new();
+    let ids: Vec<_> = (0..600).map(|i| world.spawn((Position(i),))).collect();
+    for i in (0..ids.len()).rev() {
+        if i % 3 != 1 {
+            world.insert(ids[i], Speed(i as i32)).unwrap();
+        }
+        if i % 5 == 0 {
+            world.insert(ids[i], Life(4)).unwrap();
+        }
+    }
+    let since = world.revision();
+    world.get_mut::<Speed>(ids[15]).unwrap().0 = 42;
+    let order: Vec<_> = world.entities().collect();
+    let life: Vec<_> = world.query::<Life>().map(|(id, _)| id).collect();
+    let stats = world.pack_archetypes(&[TypeId::of::<Life>()]);
+    assert_eq!(stats.archetypes, 2);
+    assert_eq!(stats.sparse_columns, 1);
+    assert_eq!(order, world.entities().collect::<Vec<_>>());
+    assert!(world.query::<Life>().map(|(id, _)| id).eq(life));
+    assert!(world.dense_pairs::<Position, Life>().is_none());
+    assert_eq!(
+        world
+            .dense_pairs::<Position, Speed>()
+            .unwrap()
+            .map(|(ids, _, _)| ids.len())
+            .sum::<usize>(),
+        400
+    );
+    assert_eq!(
+        world
+            .changed::<Speed>(since)
+            .map(|(id, _)| id)
+            .collect::<Vec<_>>(),
+        [ids[15]]
+    );
+    assert_eq!(world.added::<Speed>(since).count(), 0);
+    for (id, p, v) in world.join::<Position, Speed>() {
+        assert_eq!(world.get::<Speed>(id), Some(v));
+        assert_eq!(ids[p.0 as usize], id);
+    }
+    world.remove::<Life>(ids[0]);
+    assert!(world.dense_pairs::<Position, Speed>().is_some());
+    world.remove::<Speed>(ids[0]);
+    assert!(world.dense_pairs::<Position, Speed>().is_none());
+    assert_eq!(world.join::<Position, Speed>().count(), 399);
+    world.pack_archetypes(&[]);
+    assert_eq!(world.join::<Position, Speed>().count(), 399);
+}
+
+#[test]
+fn two_writes_cover_multiple_archetypes_and_sparse_permutations() {
+    let mut world = World::new();
+    let ids: Vec<_> = (0..300).map(|i| world.spawn((Position(i),))).collect();
+    for i in (0..300).rev() {
+        if i % 3 != 0 {
+            world.insert(ids[i], Speed(0)).unwrap();
+        }
+        if i % 5 == 0 {
+            world.insert(ids[i], Life(1)).unwrap();
+        }
+    }
+    let budget = ComputeBudget::new(std::num::NonZeroUsize::MAX);
+    let mut plan = Schedule::new();
+    plan.set_profiling(true);
+    plan.set_execution(Execution::Parallel);
+    plan.par_each_with::<(Write<Position>, Write<Speed>, Optional<Life>)>(
+        "pair",
+        &[],
+        BatchingStrategy::default().min_batch_size(8),
+        |_, (mut p, mut s, life), _| {
+            p.0 += 1;
+            if life.is_some() {
+                s.0 += 1;
+            }
+        },
+    );
+    for dense in [false, true] {
+        if dense {
+            world.pack_archetypes(&[]);
+        }
+        let rev = world.revision();
+        budget.run(|| plan.run(&mut world)).unwrap();
+        assert_eq!(world.changed::<Position>(rev).count(), 200);
+        assert_eq!(world.changed::<Speed>(rev).count(), 40);
+        assert_eq!(plan.timings()[0].rows, Some(200));
+        if dense && budget.participants() > 1 {
+            assert!(plan.timings()[0].row_batches > 2);
+        } else {
+            assert_eq!(plan.timings()[0].row_batches, 1);
+        }
+    }
+    for (i, &id) in ids.iter().enumerate() {
+        assert_eq!(
+            world.get::<Position>(id).unwrap().0,
+            i as i32 + if i % 3 == 0 { 0 } else { 2 }
+        );
+        if let Some(s) = world.get::<Speed>(id) {
+            assert_eq!(s.0, if i % 5 == 0 { 2 } else { 0 });
+        }
+    }
+}
+
+#[test]
+fn change_pages_keep_swap_writes_and_report_lost_removals() {
+    let mut world = World::new();
+    let ids: Vec<_> = (0..520)
+        .map(|i| world.spawn((Position(i), Speed(0))))
+        .collect();
+    let since = world.revision();
+    world.get_pair_mut::<Position, Speed>(ids[519]).unwrap().0.0 = 55;
+    world.get_two_mut::<Position>(ids[130], ids[70]).unwrap();
+    world.remove::<Position>(ids[0]);
+    assert_eq!(
+        world
+            .changed::<Position>(since)
+            .map(|(id, _)| id)
+            .collect::<Vec<_>>(),
+        [ids[519], ids[70], ids[130]]
+    );
+    assert_eq!(
+        world
+            .removed_since::<Position>(since)
+            .unwrap()
+            .collect::<Vec<_>>(),
+        [ids[0]]
+    );
+    for &id in &ids[1..300] {
+        world.despawn(id);
+    }
+    assert!(world.removed_since::<Position>(since).is_none());
+    let now = world.revision();
+    assert_eq!(world.removed_since::<Position>(now).unwrap().count(), 0);
+    assert!(world.recycle().removed_since::<Position>(now).is_none());
+}
+
+#[test]
+fn indexed_edits_following_bulk_jobs_do_not_hide_prior_writes() {
+    let mut w = World::new();
+    let ids: Vec<_> = (0..1024)
+        .map(|i| w.spawn((Position(i), Speed(1))))
+        .collect();
+    let rev = w.revision();
+    w.for_each::<(Write<Position>,)>(|id, (mut p,)| {
+        if id == ids[127] {
+            p.0 = 100;
+        }
+    })
+    .unwrap();
+    w.get_mut::<Position>(ids[900]).unwrap().0 = 1;
+    assert!(
+        w.changed::<Position>(rev)
+            .map(|(id, _)| id)
+            .eq([ids[127], ids[900]])
+    );
+    let rev = w.revision();
+    w.get_mut::<Speed>(ids[4]).unwrap().0 = 5;
+    w.for_each_since::<(Write<Position>, Changed<Speed>)>(rev, |_, (mut p, s)| p.0 += s.0)
+        .unwrap();
+    assert!(w.changed::<Position>(rev).map(|(id, _)| id).eq([ids[4]]));
+}
+
+#[test]
+fn slot_fast_path_rechecks_identity_through_swaps_and_repacking() {
+    let mut w = World::new();
+    let a = w.spawn((Position(1),));
+    let b = w.spawn((Position(2),));
+    let c = w.spawn((Position(3),));
+    assert!(w.despawn(c));
+    let reused = w.spawn((Position(4),));
+    assert_eq!(c.slot, reused.slot);
+    assert!(w.get::<Position>(c).is_none());
+    assert_eq!(w.get::<Position>(reused), Some(&Position(4)));
+    assert!(w.despawn(a));
+    assert_eq!(w.get::<Position>(reused), Some(&Position(4)));
+    let d = w.spawn((Position(5), Speed(2)));
+    w.pack_archetypes(&[]);
+    assert_eq!(w.get::<Position>(d), Some(&Position(5)));
+    assert_eq!(w.get::<Position>(b), Some(&Position(2)));
+    assert!(w.get::<Position>(a).is_none());
 }

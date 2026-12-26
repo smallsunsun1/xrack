@@ -579,6 +579,26 @@ ending on the last step. See `installed-replay.json` for the selected steps
 and image digests. The final images, `replay-audio.wav` and
 `replay-trace.jsonl` stay in the output directory.
 
+### Inspect a captured sequence
+
+Add `--profile` to a Studio `snapshot --frames` export. Use a fresh destination
+and open `profile.html` beside the numbered PNGs. The viewer works locally
+without a server. Scrub to a frame or select the slowest capture or largest
+instance upload. Use the tick to correlate it with `trace.jsonl`.
+
+```sh
+"$editor" snapshot --project Field.xrgame --view play --frames 24 --stride 3 \
+  --profile --trace --output field-profile
+```
+
+`profile.jsonl` contains one numeric row per captured image. Simulation
+time includes intervening ticks. Capture time includes rendering,
+readback and PNG encoding, excluding file writes. Neither metric reports
+monitor presentation. ECS bytes count inline storage capacity. The row
+cache byte fields are gauges, while instance uploads and residency counters
+are frame deltas. The profile and images are published together only
+after a successful export.
+
 ## Render scene audio
 
 Use the same exported content that the portable player opens. The command

@@ -78,6 +78,10 @@ impl Options {
             track,
             trace,
         };
+        let mut profile = self
+            .profile
+            .then(|| super::profile::Timeline::new(staging.path()))
+            .transpose()?;
         let mut gpu = renderer()?;
         let weak = ui.as_weak();
         let mut preview = PreviewScene::new(Box::new(ui));
@@ -88,8 +92,14 @@ impl Options {
         let mut size = [0, 0];
         let mut png = Vec::new();
         for frame in 0..count {
-            streams.advance_to(&mut scene, first + frame * self.stride)?;
+            let tick = first + frame * self.stride;
+            let started = self.profile.then(std::time::Instant::now);
+            streams.advance_to(&mut scene, tick)?;
+            let advanced = self.profile.then(std::time::Instant::now);
             let next = export_frame(&mut preview, &mut gpu, self.scale, &mut png)?;
+            if let (Some(timeline), Some(start), Some(draw)) = (&mut profile, started, advanced) {
+                timeline.push(source, &gpu, tick, draw - start, draw.elapsed())?;
+            }
             if frame != 0 && size != next {
                 return Err(io::Error::other("Viewport size changed during capture"));
             }
@@ -112,6 +122,11 @@ impl Options {
             writer.flush()?;
             manifest["trace"] =
                 serde_json::json!({"file":"trace.jsonl","first_tick":start,"steps":last-start+1});
+        }
+        if let Some(timeline) = profile {
+            timeline.write(staging.path())?;
+            manifest["profile"] =
+                serde_json::json!({"file":"profile.jsonl","viewer":"profile.html","frames":count});
         }
         fs::write(
             staging.path().join("manifest.json"),

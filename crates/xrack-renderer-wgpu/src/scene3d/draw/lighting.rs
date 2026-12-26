@@ -382,6 +382,7 @@ impl<'a> Passes<'_, 'a> {
         });
 
         stats.lightmap_uploads = scene.lightmaps.uploads;
+        stats.resident_shadow_fits = scene.shadows.gpu_fits;
         stats.shared_shadow_ranges = scene.shadows.partition_reuses;
 
         Shading {

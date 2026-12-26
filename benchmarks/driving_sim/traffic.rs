@@ -83,11 +83,64 @@ fn view(mut scene: Node) -> Node {
     root.children.push(view);
     root
 }
+use xrack_runtime::scene3d::{InstancePool3D, InstanceTableRow};
+use xrack_runtime::{Point3D, Quaternion3D, Vector3D};
+
+fn pose(slot: usize, offset: f64) -> InstanceTableRow {
+    InstanceTableRow {
+        position: Point3D::new(
+            ((slot % 125) as f64 - 62.) * 3.2 + offset,
+            ((slot / 125) as f64 - 3.5) * 2.8,
+            0.,
+        ),
+        orientation: Some(Quaternion3D::from_euler(Vector3D::new(29., -24., 0.))),
+        scale: Vector3D::new(0.55, 0.55, 0.55),
+        ..Default::default()
+    }
+}
+fn fleet() -> InstancePool3D {
+    let mut pool = InstancePool3D::default();
+    for slot in 0..1000 {
+        assert!(pool.insert(pose(slot, 0.)).is_some());
+    }
+    pool
+}
+// Deterministic non-adjacent swaps and pose changes replicated across ten meshes.
+fn edit(pool: &mut InstancePool3D, frame: u32) -> Result<(), &'static str> {
+    let start = (frame as usize * 337 + 19) % 990;
+    let offset = if frame.is_multiple_of(2) { 0.8 } else { -0.8 };
+    // The third write repeats the second write from two ticks ago
+    // (1 - 2 * 337 = 317 mod 990). A steady stream must skip that no-op.
+    for index in [start, start + 1, (start + 317) % 990] {
+        let key = pool.handle(index).ok_or("missing vehicle")?;
+        if !pool.update(key, pose(index, offset)) {
+            return Err("invalid pose");
+        }
+    }
+    let slot = (start + 541) % 990;
+    let last = pool.handle(999).ok_or("missing tail")?;
+    if !pool.remove(pool.handle(slot).ok_or("missing removal")?)
+        || pool.index(last) != Some(slot)
+        || pool.insert(pose(999, -offset)).is_none()
+    {
+        return Err("vehicle swap failed");
+    }
+    Ok(())
+}
+
 enum App {
     Native(traffic_ui::Traffic),
     Dynamic(xrack_interpreter::Instance),
 }
 impl App {
+    fn publish(&mut self, pool: &mut InstancePool3D) -> Result<(), Box<dyn std::error::Error>> {
+        let table = pool.snapshot();
+        match self {
+            Self::Native(app) => app.set_fleet(table),
+            Self::Dynamic(app) => app.set("fleet", Value::InstanceTable3D(table))?,
+        }
+        Ok(())
+    }
     fn wide(&mut self, enabled: bool) -> Result<(), Box<dyn std::error::Error>> {
         match self {
             App::Native(app) => app.set_wide(enabled),
@@ -103,6 +156,19 @@ impl App {
         Ok(())
     }
 
+    fn range(&mut self, first: i64, copies: i64) -> Result<(), Box<dyn std::error::Error>> {
+        match self {
+            Self::Native(app) => {
+                app.set_first(first);
+                app.set_copies(copies);
+            }
+            Self::Dynamic(app) => {
+                app.set("first", Value::Int(first))?;
+                app.set("copies", Value::Int(copies))?;
+            }
+        }
+        Ok(())
+    }
     fn reset(&mut self, covered: bool) -> Result<(), Box<dyn std::error::Error>> {
         match self {
             App::Native(app) => {
@@ -135,6 +201,20 @@ impl App {
         })
     }
 }
+fn highlight(scene: &mut Node, index: usize) {
+    let viewport = &mut scene.children[0];
+    let Some(Value::SceneObjects(model)) = viewport.properties.get("model") else {
+        panic!("missing model")
+    };
+    let id = model
+        .table_projection()
+        .and_then(|layout| layout.runs().nth(index))
+        .map(|(_, _, head)| head.id.clone())
+        .unwrap_or_default();
+    assert!(!id.is_empty());
+    viewport.set_property("selected-object", Value::from(id));
+}
+
 fn counts(renderer: &Renderer) -> Result<Vec<u32>, Box<dyn std::error::Error>> {
     let buffer = renderer
         .copy_material_commands()
@@ -177,6 +257,24 @@ struct Options {
     /// Use ten material slots and two sampler modes on the first fleet.
     #[arg(long)]
     wide: bool,
+    /// Swap a non-tail vehicle and issue three pose writes per fleet.
+    #[arg(long)]
+    churn: bool,
+    /// Begin at 10,000 vehicles and append one row per mesh per frame.
+    #[arg(long,conflicts_with_all=["resize","churn"])]
+    grow: bool,
+    /// Measure isolated publication with prior snapshots still live.
+    #[arg(long)]
+    snapshot_only: bool,
+    /// Include directional shadow fitting and depth draws.
+    #[arg(long)]
+    shadows: bool,
+    /// Select a different vehicle model on every update.
+    #[arg(long)]
+    select: bool,
+    /// Shrink, shift and regrow all ten table windows after a full seed.
+    #[arg(long)]
+    resize: bool,
     /// Refine visible instances against a current-frame depth pyramid.
     #[arg(long)]
     hiz: bool,
@@ -217,6 +315,27 @@ fn interpreted() -> Result<App, Box<dyn std::error::Error>> {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     use clap::Parser;
     let options = Options::parse();
+    if options.snapshot_only {
+        let mut pool = fleet();
+        let mut history = [pool.snapshot(), pool.snapshot()];
+        for _ in 0..2 {
+            let mut times = Vec::with_capacity(20000);
+            for i in 0..20000 {
+                edit(&mut pool, i)?;
+                let start = Instant::now();
+                let snapshot = std::hint::black_box(pool.snapshot());
+                times.push(start.elapsed().as_nanos());
+                history[i as usize % 2] = snapshot;
+            }
+            times.sort_unstable();
+            println!(
+                "publish_ns={} publish_p95_ns={}",
+                times[10000], times[19000]
+            );
+        }
+        std::hint::black_box(history);
+        return Ok(());
+    }
     if let Some(path) = &options.dump_dir {
         std::fs::create_dir_all(path)?;
     }
@@ -228,6 +347,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     app.textured(options.textured || options.wide)?;
     app.wide(options.wide)?;
     app.reset(!options.open)?;
+    let mut pool = options.churn.then(fleet);
+    if let Some(pool) = &mut pool {
+        app.publish(pool)?;
+    }
     let (mut renderer, _device) = HeadlessRendererStartup::start().finish(&app.scene(false)?)?;
     if options.reference {
         renderer.use_reference_batches()?;
@@ -249,6 +372,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let n = if verify { 12u32 } else { 80 };
     for warm in [true, false] {
+        if options.grow {
+            pool = Some(fleet());
+            app.range(0, 2000)?;
+        }
         let mut cpu = Vec::new();
         let mut scene_cpu = Vec::new();
         let mut hashes = Vec::new();
@@ -259,7 +386,31 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         for i in 0..n + 2 {
             let scene = if i < n {
                 let a = Instant::now();
+                if let Some(pool) = &mut pool {
+                    if options.grow {
+                        if i != 0 {
+                            pool.insert(pose(1000 + i as usize - 1, 0.))
+                                .ok_or("failed to append vehicle")?;
+                        }
+                    } else {
+                        edit(pool, i + if warm { 0 } else { n })?;
+                    }
+                    app.publish(pool)?;
+                }
+                if options.resize {
+                    let (first, copies) =
+                        [(0, 1000), (0, 999), (7, 985), (0, 900), (15, 985), (0, 999)]
+                            [i as usize % 6];
+                    app.range(first, copies)?;
+                }
                 let mut scene = view(app.scene(true)?);
+                if options.select {
+                    highlight(&mut scene, i as usize % 10);
+                }
+                if options.shadows {
+                    scene.children[0].set_property("shadows", true.into());
+                    scene.children[0].set_property("shadow-map-size", Value::Int(512));
+                }
                 if options.hiz {
                     scene.children[0]
                         .properties
@@ -337,6 +488,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 stats.resident_table_runs - baseline.resident_table_runs,
                 stats.resident_table_rows - baseline.resident_table_rows,
                 expanded,
+            );
+            println!(
+                "selected_views={} inactive={} shared_views={} seeds={} evictions={}",
+                stats.resident_selected_views - baseline.resident_selected_views,
+                stats.resident_inactive_rows - baseline.resident_inactive_rows,
+                stats.resident_shared_views - baseline.resident_shared_views,
+                stats.resident_table_seeds - baseline.resident_table_seeds,
+                stats.resident_table_evictions - baseline.resident_table_evictions,
+            );
+            println!(
+                "layouts={} cpu_row_bytes={} gpu_row_bytes={} patch_rows={} patch_ranges={} growths={} migrated={} gpu_fits={}",
+                stats.resident_table_slots,
+                stats.resident_table_cpu_bytes,
+                stats.resident_table_gpu_bytes,
+                stats.resident_patch_rows - baseline.resident_patch_rows,
+                stats.resident_patch_ranges - baseline.resident_patch_ranges,
+                stats.resident_growths - baseline.resident_growths,
+                stats.resident_migrated_bytes - baseline.resident_migrated_bytes,
+                stats.resident_shadow_fits - baseline.resident_shadow_fits
             );
             println!(
                 "palette={} palette_uploads={} mdi={} grouped={}",
@@ -539,7 +709,7 @@ fn indexed_base_maps_match_individual_material_bindings() -> Result<(), Box<dyn 
             let before = renderer.scene_draw_stats();
             let actual = renderer.snapshot(frame, 3840, 2160, 2., &input)?;
             let after = renderer.scene_draw_stats();
-            let steady = !matches!(step, 0 | 3 | 6);
+            let steady = !matches!(step, 0 | 3);
             if renderer.device.adapter_info().backend == wgpu::Backend::Metal
                 && renderer.device.features().contains(wgpu::Features::INDIRECT_FIRST_INSTANCE
                     | wgpu::Features::TEXTURE_BINDING_ARRAY
@@ -648,6 +818,435 @@ fn resident_poses_match_live_depth_ao_and_casters() -> Result<(), Box<dyn std::e
             assert!(
                 reference.as_ref() == Some(&actual),
                 "pose or pass visibility mismatch at step {step}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn resident_selection_and_windows_keep_logical_identity() -> Result<(), Box<dyn std::error::Error>>
+{
+    let mut aot = App::Native(traffic_ui::Traffic::new());
+    let mut dynamic = interpreted()?;
+    aot.reset(true)?;
+    dynamic.reset(true)?;
+    let (main, device) = HeadlessRendererStartup::start().finish(&aot.scene(false)?)?;
+    let mut renderers = [main, Renderer::with_device(device.clone())?];
+    let mut reference = Renderer::with_device(device.clone())?;
+    reference.use_reference_batches()?;
+    // Inline Scene3D.prepare literals intentionally omit temporary row keys.
+    // Mount a keyed marker so selection by persistent reference is exercised
+    // alongside selection by authored ID, even when table sizes change.
+    let marker =
+        xrack_runtime::scene3d::model_nodes(&xrack_runtime::VecModel::from(vec![()]), |()| {
+            xrack_runtime::scene3d::SceneNodeDefinition {
+                id: "marker".into(),
+                instancing_lod_range: [0., -1.],
+                instancing_lod_factor: -1.,
+                instance_count_override: -1,
+                receives_shadow: true,
+                casts_shadow: true,
+                mesh: "primitive:box",
+                position: [0., 0., 12.],
+                color: xrack_runtime::Color(0xf78420ff),
+                scale: [18., 18., 1.],
+                visible: true,
+                opacity: 1.,
+                layers: xrack_runtime::scene3d::MAIN_LAYER,
+                ..Default::default()
+            }
+            .prepare(|_| None, true)
+        });
+    let scenes = xrack_runtime::scene3d::SceneProjectionCache::new();
+    let mut control = Renderer::with_device(device)?;
+    control.use_reference_batches()?;
+    let input = Interaction::default();
+    for (step, (first, copies)) in [
+        (0, 1000),
+        (0, 999),
+        (3, 997),
+        (8, 971),
+        (0, 1000),
+        (0, 1000),
+        (0, 999),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut prior = None;
+        for (app, renderer) in [&mut aot, &mut dynamic].into_iter().zip(&mut renderers) {
+            app.range(first, copies)?;
+            let mut scene = view(app.scene(true)?);
+            let viewport = &mut scene.children[0];
+            viewport.set_property("width", xrack_runtime::Length(960.).into());
+            viewport.set_property("height", xrack_runtime::Length(540.).into());
+            let Some(Value::SceneObjects(model)) = viewport.properties.get("model").cloned() else {
+                panic!("missing model")
+            };
+            let model = scenes.combine_scenes(&model, &marker);
+            viewport.set_property("model", Value::SceneObjects(model.clone()));
+            let unselected = scene.clone();
+            if step == 2 || step == 4 {
+                let reference = marker.node_reference(0);
+                assert!(!reference.is_empty());
+                scene.children[0]
+                    .set_property("selected-nodes", Value::StringList(vec![reference]));
+            } else if step != 5 {
+                highlight(&mut scene, step);
+            }
+            let before = renderer.scene_draw_stats();
+            let pixels = renderer.snapshot(&scene, 960, 540, 1., &input)?.rgba;
+            let after = renderer.scene_draw_stats();
+            if step > 0 && renderer.device.adapter_info().backend == wgpu::Backend::Metal {
+                assert_eq!(
+                    after.resident_table_views - before.resident_table_views,
+                    1,
+                    "step {step}"
+                );
+                assert_eq!(
+                    after.resident_selected_views - before.resident_selected_views,
+                    u64::from(step != 5)
+                );
+                assert_eq!(
+                    after.resident_inactive_rows - before.resident_inactive_rows,
+                    10 * (1000 - copies as u64)
+                );
+                assert!(
+                    !model.geometry_materialized(),
+                    "step {step} forced CPU expansion"
+                );
+                if step >= 2 {
+                    assert_eq!(
+                        after.gpu_local_transform_bytes,
+                        before.gpu_local_transform_bytes
+                    );
+                }
+            }
+            let rows = counts(renderer).map_err(|e| {
+                format!(
+                    "{e} at step {step} seeds={} views={} culled={}",
+                    after.resident_table_seeds,
+                    after.resident_table_views,
+                    after.distance_filtered_instances
+                )
+            })?;
+            if let Some((image, expected_rows)) = &prior {
+                assert!(&pixels == image, "backend disagreement at step {step}");
+                assert_eq!(&rows, expected_rows);
+            } else {
+                let expected = reference.snapshot(&scene, 960, 540, 1., &input)?.rgba;
+                assert!(
+                    pixels == expected,
+                    "selection or window mismatch at step {step}"
+                );
+                assert_eq!(rows, counts(&reference)?);
+            }
+            if step != 5 {
+                let base = control.snapshot(&unselected, 960, 540, 1., &input)?.rgba;
+                assert!(
+                    pixels != base,
+                    "selection did not change the image at step {step}"
+                );
+            }
+            assert_eq!(model.objects().len(), copies as usize * 10 + 5);
+            assert_eq!(
+                model.objects()[0].instance_order().unwrap().ordinal,
+                first as u32
+            );
+            if step == 6 {
+                if renderer.device.adapter_info().backend == wgpu::Backend::Metal {
+                    assert!(
+                        after.resident_table_gpu_bytes > 0 && after.resident_table_cpu_bytes > 0
+                    );
+                }
+                renderer.trim_render_caches();
+                let trimmed = renderer.scene_draw_stats();
+                assert_eq!(
+                    (
+                        trimmed.resident_table_slots,
+                        trimmed.resident_table_cpu_bytes,
+                        trimmed.resident_table_gpu_bytes
+                    ),
+                    (0, 0, 0)
+                );
+                let fresh = renderer.snapshot(&scene, 960, 540, 1., &input)?.rgba;
+                assert!(fresh == pixels);
+            }
+            prior = Some((pixels, rows));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn resident_views_share_only_matching_poses() -> Result<(), Box<dyn std::error::Error>> {
+    let mut aot = App::Native(traffic_ui::Traffic::new());
+    let mut dynamic = interpreted()?;
+    for app in [&mut aot, &mut dynamic] {
+        app.reset(true)?;
+        let (mut renderer, device) = HeadlessRendererStartup::start().finish(&app.scene(false)?)?;
+        let mut reference = Renderer::with_device(device)?;
+        reference.use_reference_batches()?;
+        let input = Interaction::default();
+        for (step, distinct) in [false, false, true, true, false, true]
+            .into_iter()
+            .enumerate()
+        {
+            let mut scene = view(app.scene(true)?);
+            let viewport = &mut scene.children[0];
+            viewport.set_property("width", xrack_runtime::Length(640.).into());
+            viewport.set_property("height", xrack_runtime::Length(360.).into());
+            let mut right = viewport.clone();
+            right.set_property("x", xrack_runtime::Length(640.).into());
+            // Also change the second frustum while sharing the first
+            // viewport's pose. The output buffers must stay view-local.
+            let orbit = step >= 4;
+            if orbit {
+                right.set_property("camera", Value::String(String::new()));
+                right.set_property("camera-orthographic-height", Value::Float(164.));
+                right.set_property("camera-distance", Value::Float(450.));
+                right.set_property("camera-yaw", Value::Float(17.));
+            }
+            scene.children.push(right);
+            if distinct {
+                let Some(Value::SceneObjects(model)) = scene.children[1].properties.get("model")
+                else {
+                    panic!("missing model")
+                };
+                let id = model
+                    .table_projection()
+                    .unwrap()
+                    .runs()
+                    .next()
+                    .unwrap()
+                    .2
+                    .id
+                    .clone();
+                scene.children[1].set_property("selected-object", Value::String(id));
+            }
+            let before = renderer.scene_draw_stats();
+            let image = renderer.snapshot(&scene, 1280, 360, 1., &input)?.rgba;
+            let after = renderer.scene_draw_stats();
+            let expected = reference.snapshot(&scene, 1280, 360, 1., &input)?.rgba;
+            assert!(image == expected, "overwritten viewport at step {step}");
+            let differs = image
+                .chunks_exact(1280 * 4)
+                .any(|row| row[..640 * 4] != row[640 * 4..]);
+            assert_eq!(
+                differs,
+                distinct || orbit,
+                "expected two independent views at step {step}"
+            );
+            if step >= 1
+                && step != 2
+                && renderer.device.adapter_info().backend == wgpu::Backend::Metal
+            {
+                assert_eq!(
+                    after.resident_table_views - before.resident_table_views,
+                    2,
+                    "step {step}"
+                );
+                assert_eq!(
+                    after.resident_shared_views - before.resident_shared_views,
+                    u64::from(!distinct),
+                    "step {step}"
+                );
+                assert_eq!(
+                    after.gpu_parent_dispatches - before.gpu_parent_dispatches,
+                    if distinct { 2 } else { 1 }
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn pool_edits_shadows_and_budget_match_fresh_geometry() -> Result<(), Box<dyn std::error::Error>> {
+    let mut aot = App::Native(traffic_ui::Traffic::new());
+    let mut dynamic = interpreted()?;
+    aot.reset(false)?;
+    dynamic.reset(false)?;
+    let (first, device) = HeadlessRendererStartup::start().finish(&aot.scene(false)?)?;
+    let mut drawers = [first, Renderer::with_device(device.clone())?];
+    let mut full = Renderer::with_device(device)?;
+    full.use_reference_batches()?;
+    let mut pool = fleet();
+    let mut missing = None;
+    let input = Interaction::default();
+    for step in 0..11 {
+        match step {
+            0 => {}
+            4 => {
+                let key = pool.handle(135).unwrap();
+                assert!(pool.remove(key));
+                missing = Some(key);
+            }
+            5 => {
+                assert!(pool.insert(pose(999, 1.)).is_some());
+                assert_eq!(pool.index(missing.unwrap()), None);
+            }
+            6 => {
+                // Skip a published version. A patch alone would miss its edits.
+                edit(&mut pool, 99)?;
+                let _ = pool.snapshot();
+                edit(&mut pool, step)?;
+            }
+            _ => edit(&mut pool, step)?,
+        }
+        let mut reference = None;
+        for (app, renderer) in [&mut aot, &mut dynamic].into_iter().zip(&mut drawers) {
+            app.publish(&mut pool)?;
+            let shadow = (3..=7).contains(&step);
+            let (start, count) = if step == 3 { (10, 960) } else { (0, 1000) };
+            app.range(start, count)?;
+            let mut scene = view(app.scene(true)?);
+            if step == 2 || step == 7 {
+                highlight(&mut scene, 1);
+            }
+            let viewport = &mut scene.children[0];
+            viewport.set_property("width", xrack_runtime::Length(640.).into());
+            viewport.set_property("height", xrack_runtime::Length(360.).into());
+            viewport.set_property("shadows", shadow.into());
+            viewport.set_property("shadow-map-size", Value::Int(256));
+            let before = renderer.scene_draw_stats();
+            let image = renderer.snapshot(&scene, 640, 360, 1., &input)?.rgba;
+            let after = renderer.scene_draw_stats();
+            let metal = renderer.device.adapter_info().backend == wgpu::Backend::Metal;
+            if metal && (1..=7).contains(&step) {
+                let Some(Value::SceneObjects(model)) = scene.children[0].properties.get("model")
+                else {
+                    panic!()
+                };
+                assert!(!model.geometry_materialized(), "expanded at {step}");
+                assert_eq!(
+                    after.resident_table_views - before.resident_table_views,
+                    1,
+                    "step {step}"
+                );
+                if (2..=5).contains(&step) || step == 7 {
+                    let (rows, ranges) = match step {
+                        3 => (4, 3), // redundant write
+                        4 | 5 => (1, 1),
+                        _ => (5, 4),
+                    };
+                    assert_eq!(
+                        after.resident_patch_rows - before.resident_patch_rows,
+                        rows,
+                        "step {step}"
+                    );
+                    assert_eq!(
+                        after.gpu_local_transform_bytes - before.gpu_local_transform_bytes,
+                        rows * 48
+                    );
+                    assert_eq!(
+                        after.resident_patch_ranges - before.resident_patch_ranges,
+                        ranges
+                    );
+                }
+                if step == 6 {
+                    assert!(
+                        after.gpu_local_transform_bytes - before.gpu_local_transform_bytes >= 48000
+                    );
+                }
+            }
+            let expected = if let Some(pixels) = &reference {
+                pixels
+            } else {
+                reference.insert(full.snapshot(&scene, 640, 360, 1., &input)?.rgba)
+            };
+            assert!(&image == expected, "pool mismatch at {step}");
+            if step == 7 {
+                renderer.set_scene_instance_budget(1);
+            }
+            if (7..=8).contains(&step) {
+                let stats = renderer.scene_draw_stats();
+                assert_eq!(stats.resident_table_slots, 0);
+                assert_eq!(stats.resident_table_gpu_bytes, 0);
+            }
+            if step == 8 {
+                renderer.set_scene_instance_budget(8 * 1024 * 1024);
+            }
+            if step == 10 && metal {
+                assert!(after.resident_table_views > before.resident_table_views);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn resident_growth_preserves_slots_shadow_and_picking() -> Result<(), Box<dyn std::error::Error>> {
+    let mut aot = App::Native(traffic_ui::Traffic::new());
+    let mut dynamic = interpreted()?;
+    aot.reset(false)?;
+    dynamic.reset(false)?;
+    let (first, device) = HeadlessRendererStartup::start().finish(&aot.scene(false)?)?;
+    let mut drawers = [first, Renderer::with_device(device.clone())?];
+    let mut reference = Renderer::with_device(device)?;
+    reference.use_reference_batches()?;
+    let mut pool = fleet();
+    let stable = pool.handle(12).unwrap();
+    let mut len = 1000usize;
+    let input = Interaction::default();
+    for (step, target) in [1000, 1001, 1002, 1152, 1153, 1130, 1180]
+        .into_iter()
+        .enumerate()
+    {
+        while len < target {
+            pool.insert(pose(len, 0.25)).unwrap();
+            len += 1;
+        }
+        while len > target {
+            assert!(pool.remove(pool.handle(len - 1).unwrap()));
+            len -= 1;
+        }
+        assert_eq!(pool.index(stable), Some(12));
+        let mut expected = None;
+        for (app, renderer) in [&mut aot, &mut dynamic].into_iter().zip(&mut drawers) {
+            app.publish(&mut pool)?;
+            app.range(0, 2000)?;
+            let mut scene = view(app.scene(true)?);
+            let shadow = step >= 2;
+            if step == 1 || step == 4 {
+                highlight(&mut scene, 2);
+            }
+            let view = &mut scene.children[0];
+            view.set_property("shadows", shadow.into());
+            view.set_property("shadow-map-size", Value::Int(256));
+            view.set_property("width", xrack_runtime::Length(640.).into());
+            view.set_property("height", xrack_runtime::Length(360.).into());
+            let before = renderer.scene_draw_stats();
+            let image = renderer.snapshot(&scene, 640, 360, 1., &input)?.rgba;
+            let after = renderer.scene_draw_stats();
+            let Some(Value::SceneObjects(model)) = scene.children[0].properties.get("model") else {
+                panic!()
+            };
+            if step > 0 && renderer.device.adapter_info().backend == wgpu::Backend::Metal {
+                assert!(!model.geometry_materialized(), "full expansion at {step}");
+                assert_eq!(
+                    after.resident_growths - before.resident_growths,
+                    u64::from(step == 1 || step == 4)
+                );
+                if step == 1 || step == 4 {
+                    assert!(after.resident_migrated_bytes > before.resident_migrated_bytes);
+                }
+                if shadow {
+                    assert!(after.resident_shadow_fits > before.resident_shadow_fits);
+                }
+            }
+            assert_eq!(model.objects().len(), 10 * len + 4);
+            assert_eq!(
+                model.objects()[len - 1].instance_order().unwrap().ordinal,
+                len as u32 - 1
+            );
+            if expected.is_none() {
+                expected = Some(reference.snapshot(&scene, 640, 360, 1., &input)?.rgba);
+            }
+            assert!(
+                Some(&image) == expected.as_ref(),
+                "mismatch at growth step {step}"
             );
         }
     }

@@ -290,7 +290,7 @@ impl VertexTransfers {
             let supported = supported || indirect::supported(device, bytes.len() as u64);
             supported
         } {
-            usage |= wgpu::BufferUsages::STORAGE;
+            usage |= wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC;
         }
         let output = if stage_uploads && let Some(size) = wgpu::BufferSize::new(bytes.len() as u64)
         {
@@ -404,7 +404,7 @@ pub(super) struct InstanceBuffers {
     picks: pick::Picker,
     sparse: sparse::Sparse,
     materials: materials::Cache,
-    tables: Option<parent::Tables>,
+    tables: VecDeque<parent::Tables>,
     visibility: VecDeque<VisibilityQuery>,
     color_plans: VecDeque<Arc<ColorPlan>>,
     transfers: VertexTransfers,
@@ -438,7 +438,7 @@ impl InstanceBuffers {
             picks: pick::Picker::default(),
             sparse: sparse::Sparse::default(),
             materials: materials::Cache::default(),
-            tables: None,
+            tables: VecDeque::new(),
             visibility: VecDeque::new(),
             color_plans: VecDeque::new(),
             transfers: VertexTransfers {
@@ -469,10 +469,10 @@ impl InstanceBuffers {
     }
 
     pub fn begin_frame(&mut self) {
-        self.transfers.parents.used = false;
+        self.transfers.parents.used = 0;
         self.sparse.used = false;
         self.materials.last = None;
-        self.frustum.used = false;
+        self.frustum.used = 0;
         self.mixed.begin_frame();
         self.transfers.protected.clear();
     }
@@ -498,7 +498,9 @@ impl InstanceBuffers {
         self.cancel_visibility();
         self.sparse.invalidate();
         self.materials.last = None;
-        self.tables = None;
+        // A cancelled encoder may contain unpublished local-matrix edits.
+        self.transfers.parents.invalidate_local();
+        self.tables.clear();
         self.sets.clear();
         self.visibility.clear();
         self.color_plans.clear();
@@ -507,6 +509,7 @@ impl InstanceBuffers {
 
     pub fn record_transfer_stats(&self, stats: &mut super::SceneDrawStats) {
         self.sparse.publish(stats);
+        self.publish_table_memory(stats);
         stats.gpu_instance_compactions = self.compactor.dispatches;
         stats.gpu_compacted_instances = self.compactor.rows;
         stats.gpu_compaction_mask_bytes = self.compactor.bytes;
@@ -689,12 +692,12 @@ impl InstanceBuffers {
         let stamp = camera.clip_rows().map(|row| row.map(f32::to_bits));
         {
             self.hit = false;
-            if !self.frustum.used
+            if self.frustum.used == 0
                 && let Some((old, plan)) = &self.recorded
                 && *old == stamp
                 && plan.source.as_ptr() == Arc::as_ptr(set)
             {
-                self.frustum.used = true;
+                self.frustum.used = 1;
                 self.hit = true;
                 return Some(plan.clone());
             }
@@ -1394,6 +1397,11 @@ struct InstanceVertex {
 fn lightmap_words(lightmap: Option<InstanceLightmap>) -> [f32; 8] {
     lightmap.map_or([0.0; 8], |lightmap| lightmap.words)
 }
+
+// Bit 31 is reserved for inactive GPU slots. Nested instance ordinals
+// occupy at most 24 bits and start at bit 3. LOD coverage ends at bit 23.
+const _: () = assert!(MAX_MESH_INSTANCES <= 4096);
+const _: () = assert!(xrack_runtime::scene3d::MAX_SCENE_NODES < 1 << 28);
 
 impl InstanceVertex {
     fn from_object(object: &SceneObject, selected: &InstanceSelection) -> Self {

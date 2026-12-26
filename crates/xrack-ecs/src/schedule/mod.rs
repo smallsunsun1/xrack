@@ -95,8 +95,21 @@ impl std::error::Error for ScheduleError {}
 
 type Writer = dyn FnMut(&mut World, &mut Commands) + Send + Sync;
 type Reader = dyn Fn(&World, &mut Commands) + Send + Sync;
-type Visit = dyn Fn(Columns<'_>, &mut Commands, bool) -> usize + Send + Sync;
-type Condition = dyn Fn(&World, Revision) -> bool + Send + Sync;
+type Visit = dyn Fn(Columns<'_>, &mut Commands, bool) -> (usize, usize) + Send + Sync;
+#[derive(Default, Clone, Copy)]
+struct Cursor {
+    components: Revision,
+    resources: crate::ResourceRevision,
+}
+impl Cursor {
+    fn capture(world: &World) -> Self {
+        Self {
+            components: world.revision(),
+            resources: world.resource_revision(),
+        }
+    }
+}
+type Condition = dyn Fn(&World, Cursor) -> bool + Send + Sync;
 
 enum Operation {
     Write(Box<Writer>),
@@ -173,6 +186,9 @@ pub struct SystemTiming {
     pub batch: usize,
     pub skipped: bool,
     pub rows: Option<usize>,
+    /// Number of row batches dispatched, including the coordinating thread.
+    /// This is a work count, not a count of distinct OS threads.
+    pub row_batches: usize,
     pub commands: usize,
     pub elapsed: Duration,
 }
@@ -183,7 +199,7 @@ pub struct System {
     location: Location,
     operation: Operation,
     condition: Option<Box<Condition>>,
-    last_run: Revision,
+    last_run: Cursor,
 }
 impl System {
     pub fn in_stage(mut self, stage: Stage) -> Self {
@@ -199,7 +215,7 @@ impl System {
         Self {
             operation: Operation::Write(Box::new(run)),
             condition: None,
-            last_run: Revision::default(),
+            last_run: Cursor::default(),
             location: Location::default(),
         }
     }
@@ -207,7 +223,7 @@ impl System {
         Self {
             operation: Operation::Read(Arc::new(run)),
             condition: None,
-            last_run: Revision::default(),
+            last_run: Cursor::default(),
             location: Location::default(),
         }
     }
@@ -231,15 +247,22 @@ impl System {
             operation: Operation::Query {
                 access: Q::with_access(<[Access]>::to_vec),
                 visit: Arc::new(move |columns, commands, _| {
-                    Q::visit(columns, |id, row| run(id, row, commands))
+                    let n = Q::visit(columns, |id, row| run(id, row, commands));
+                    (n, usize::from(n > 0))
                 }),
             },
             condition: None,
-            last_run: Revision::default(),
+            last_run: Cursor::default(),
             location: Location::default(),
         }
     }
     pub fn par_each<Q: query::ParallelQuery>(
+        run: impl for<'a> Fn(Entity, Q::Row<'a>, &mut Commands) + Send + Sync + 'static,
+    ) -> Self {
+        Self::par_each_with::<Q>(crate::BatchingStrategy::default(), run)
+    }
+    pub fn par_each_with<Q: query::ParallelQuery>(
+        strategy: crate::BatchingStrategy,
         run: impl for<'a> Fn(Entity, Q::Row<'a>, &mut Commands) + Send + Sync + 'static,
     ) -> Self {
         Self {
@@ -247,14 +270,15 @@ impl System {
                 access: Q::with_access(<[Access]>::to_vec),
                 visit: Arc::new(move |columns, commands, parallel| {
                     if parallel {
-                        Q::chunks(columns, commands, &run)
+                        Q::chunks(columns, commands, strategy, &run)
                     } else {
-                        Q::visit(columns, |id, row| run(id, row, commands))
+                        let n = Q::visit(columns, |id, row| run(id, row, commands));
+                        (n, usize::from(n > 0))
                     }
                 }),
             },
             condition: None,
-            last_run: Revision::default(),
+            last_run: Cursor::default(),
             location: Location::default(),
         }
     }
@@ -270,12 +294,17 @@ impl System {
     /// Skipping a node keeps its cursor. Direct writes by this system are
     /// included in its cursor, deferred commands publish later.
     pub fn run_if_changed<T: Component>(self) -> Self {
-        self.condition(World::component_changed::<T>)
+        self.condition(|w, c| w.component_changed::<T>(c.components))
+    }
+
+    /// Run initially and when this particular resource is written or removed.
+    pub fn run_if_resource_changed<T: Resource>(self) -> Self {
+        self.condition(|w, c| w.resource_changed::<T>(c.resources))
     }
 
     fn condition(
         mut self,
-        condition: impl Fn(&World, Revision) -> bool + Send + Sync + 'static,
+        condition: impl Fn(&World, Cursor) -> bool + Send + Sync + 'static,
     ) -> Self {
         self.condition = Some(match self.condition {
             Some(first) => {
@@ -303,20 +332,22 @@ impl System {
                 None
             }
             Operation::Query { access, visit } => Some(visit(
-                Columns::local(world, access.iter().any(Access::writes)),
+                Columns::local(
+                    world,
+                    access.iter().any(Access::writes),
+                    self.last_run.components,
+                ),
                 cmd,
                 parallel,
             )),
         };
-        if self.condition.is_some() {
-            self.last_run = world.revision();
-        }
+        self.last_run = Cursor::capture(world);
         Outcome::Ran(rows)
     }
 }
 enum Outcome {
     Skipped,
-    Ran(Option<usize>),
+    Ran(Option<(usize, usize)>),
 }
 
 struct Node {
@@ -458,6 +489,15 @@ impl Schedule {
         self.system(name, after, System::par_each::<Q>(run))
     }
 
+    pub fn par_each_with<Q: query::ParallelQuery>(
+        &mut self,
+        name: &'static str,
+        after: &[&'static str],
+        strategy: crate::BatchingStrategy,
+        run: impl for<'a> Fn(Entity, Q::Row<'a>, &mut Commands) + Send + Sync + 'static,
+    ) -> &mut Self {
+        self.system(name, after, System::par_each_with::<Q>(strategy, run))
+    }
     pub fn system(&mut self, name: &'static str, after: &[&'static str], run: System) -> &mut Self {
         self.invalidate();
         self.nodes.push(Node {

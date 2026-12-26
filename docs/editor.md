@@ -79,6 +79,13 @@ Opens `.tools/ir/counter.mlir` to see components outline, SSA jump and reference
 
 ### Live preview
 
+The interpreter preview host keeps a compiler session across edits. The
+session reuses syntax trees of unchanged inputs while resolving the current
+import graph, including unsaved editor buffers. A successful load stages
+the replacement until activation. Invalid edits keep the active component
+and its state. Semantic analysis, MLIR generation and validation still run
+for each submitted source snapshot.
+
 Builds a preview host in the repository `bazel build //crates/xrack-preview`, or installs a platform VSIX. Run **XRack: Open Live Preview** after opening `.xr` file. The host will read the current editing of the buffer zone and the imported files that are open, perform validation and optimization, and create components from the interpreter. You can click the button, or you can click the text box to enter or paste. Preview supports PNG, SVG, Nine Palace Images and GIF. Following the edit of the host and GPU renderer, an interactive image is left when the syntax error occurs. Expands the preview path that generates Rust when using controls, resources or operations that are not yet covered by the interpreter.
 
 A window with a `gamepad-changed` correction can receive the handle recognized by the browser as a standard map in the preview. Click on the preview panel to give it focus, and then click the pole or press the bottom button. A loss of focus, switch preview window or heat load releases the old input. When the layout is refreshed, the preview will maintain the short and release order already taken. You can use [Input Relay](../examples/beacon-relay/input-relay.xr) to verify movement, recording and key capture, or [Gap Runner](../examples/relay-outpost/gap-runner.xr) to verify a 3D jump.

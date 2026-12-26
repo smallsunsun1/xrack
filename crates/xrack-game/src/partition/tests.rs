@@ -347,3 +347,55 @@ fn async_journal_coalesces_snapshots_and_never_overwrites_a_newer_tick()
     std::fs::remove_dir_all(dir)?;
     Ok(())
 }
+
+#[test]
+fn predictive_frontier_and_capped_tiers_are_deterministic() -> io::Result<()> {
+    let near = StreamingSource::near([0, 0]);
+    let path = near.lookahead([1, 0], 2, 10)?;
+    assert_eq!(path[0], [4, 0]);
+    assert_eq!(path[7], [5, 0]);
+    assert!(near.lookahead([1, 0], 2, 129).is_err());
+    assert!(near.lookahead([0, 0], 3, 7)?.is_empty());
+    let edge = StreamingSource::near([i64::MAX, 0]);
+    assert!(edge.lookahead([1, 0], 1, 16)?.is_empty());
+    let mut p = WorldPartition::new("levels");
+    let mut w = World::new();
+    for n in 1..=12 {
+        p.insert(
+            PersistentId(n),
+            WorldPosition::new([if n > 6 { 3 } else { 0 }, 0], [0.; 3])?,
+            Default::default(),
+        )?;
+    }
+    let plan = p.plan(&[near])?;
+    let mut seen = BTreeSet::new();
+    let registry = Registry::default();
+    for tick in 1..=20 {
+        let report = p.advance(
+            &mut w,
+            &registry,
+            tick,
+            &plan,
+            SimulationBudget {
+                updates: 2,
+                periods: [1, 2, 4],
+                ..Default::default()
+            },
+            |_| true,
+        )?;
+        assert_eq!(report.updated, 2);
+        assert_eq!(report.steps.len(), 2);
+        if tick == 1 {
+            assert_eq!(report.due_by_tier, [6, 0, 0]);
+        }
+        for (key, id, step) in report.steps {
+            assert_eq!(w.get::<SimStep>(id), Some(&step));
+            if key.0 > 6 {
+                assert!(step.elapsed >= 4);
+            }
+            seen.insert(key);
+        }
+    }
+    assert_eq!(seen.len(), 12);
+    Ok(())
+}

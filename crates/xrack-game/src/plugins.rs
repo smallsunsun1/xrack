@@ -9,6 +9,34 @@ use std::{
     io,
 };
 
+/// Stable contract for statically linked game modules.
+pub const HOST_API: u32 = 1;
+
+pub(crate) fn check_host<M: GameModule>() -> io::Result<()> {
+    let (min, max) = M::HOST_API;
+    if min == 0 || !(min..=max).contains(&HOST_API) {
+        return Err(io::Error::other(format!(
+            "Module {} supports host APIs {min}..={max}, running {HOST_API}",
+            M::ID
+        )));
+    }
+    Ok(())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PluginChange {
+    pub id: String,
+    pub previous: Option<u32>,
+    pub proposed: Option<u32>,
+}
+
+/// A proposal only. Installing still requires an exact, validated lock.
+pub struct PluginUpgrade {
+    pub bundle: PluginBundle,
+    pub changes: Vec<PluginChange>,
+    pub order_changed: bool,
+}
+
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct PluginBundle {
@@ -72,6 +100,7 @@ impl PluginCatalog {
         &mut self,
         deps: Vec<ModuleRequirement>,
     ) -> io::Result<&mut Self> {
+        check_host::<M>()?;
         let mut check = deps.clone();
         check.push(ModuleRequirement {
             id: M::ID.to_owned(),
@@ -144,6 +173,40 @@ impl PluginCatalog {
         bundle.validate()?;
         Ok(bundle)
     }
+    /// Re-resolve the same roots and show the complete dependency change.
+    /// No module factory runs, and existing project data is never rewritten.
+    pub fn review_upgrade(&self, previous: &PluginBundle) -> io::Result<PluginUpgrade> {
+        previous.validate()?;
+        let roots: Vec<_> = previous.roots.iter().map(String::as_str).collect();
+        let bundle = self.resolve(&roots)?;
+        let mut versions = BTreeMap::<String, (Option<u32>, Option<u32>)>::new();
+        for m in previous.modules() {
+            versions.entry(m.id.clone()).or_default().0 = Some(m.version);
+        }
+        for m in bundle.modules() {
+            versions.entry(m.id.clone()).or_default().1 = Some(m.version);
+        }
+        let changes = versions
+            .into_iter()
+            .filter(|(_, (a, b))| a != b)
+            .map(|(id, (previous, proposed))| PluginChange {
+                id,
+                previous,
+                proposed,
+            })
+            .collect();
+        let order_changed = previous
+            .modules()
+            .iter()
+            .map(|m| &m.id)
+            .ne(bundle.modules().iter().map(|m| &m.id));
+        Ok(PluginUpgrade {
+            bundle,
+            changes,
+            order_changed,
+        })
+    }
+
     pub fn install(&self, game: Game, bundle: &PluginBundle) -> io::Result<Game> {
         bundle.validate()?;
         let requested: Vec<_> = bundle.roots.iter().map(String::as_str).collect();
@@ -184,6 +247,33 @@ mod tests {
             version: T::VERSION,
         }
     }
+    #[test]
+    fn upgrades_report_dependency_changes_without_replacing_the_lock() -> io::Result<()> {
+        let mut original = PluginCatalog::default();
+        original
+            .register::<A>(vec![])?
+            .register::<B>(vec![need::<A>()])?;
+        let mut previous = original.resolve(&[B::ID])?;
+        previous.modules[1].version = 2;
+        let mut next = PluginCatalog::default();
+        next.register::<C>(vec![])?
+            .register::<B>(vec![need::<C>()])?;
+        let proposal = next.review_upgrade(&previous)?;
+        assert!(proposal.order_changed);
+        assert_eq!(
+            proposal
+                .changes
+                .iter()
+                .map(|c| (c.previous, c.proposed))
+                .collect::<Vec<_>>(),
+            [(Some(1), None), (Some(2), Some(1)), (None, Some(1))]
+        );
+        assert!(next.install(Game::new("test")?, &previous).is_err());
+        next.install(Game::new("test")?, &proposal.bundle)?;
+        assert!(next.review_upgrade(&proposal.bundle)?.changes.is_empty());
+        Ok(())
+    }
+
     #[test]
     fn separate_hosts_share_a_lock_without_overwriting_files() -> io::Result<()> {
         let path = std::env::temp_dir().join(format!("xrack-modules-{}.json", std::process::id()));

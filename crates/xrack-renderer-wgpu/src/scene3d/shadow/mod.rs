@@ -11,7 +11,7 @@ use xrack_runtime::{
     scene3d::{
         DirectionalShadowSpace, MAX_SCENE_LIGHTS, Mesh3D, PointShadowProjection, SceneCamera,
         SceneLight, SceneObject, SceneVisibility, SectionPlanes, ShadowLight,
-        ShadowMapPrecision as Precision, shadow_clip_corners,
+        ShadowMapPrecision as Precision, TableProjection, shadow_clip_corners,
     },
 };
 
@@ -29,6 +29,7 @@ use super::{
     shadow_tiles::{MIN_SHADOW_SIZE, ShadowPage, ShadowTile, used_layers},
 };
 
+mod fit;
 mod receivers;
 
 pub(super) const MAX_SHADOW_MAPS: usize = 4;
@@ -118,6 +119,7 @@ pub(super) struct ShadowFrame<'a> {
 
 pub(super) struct ShadowAtlas {
     pub matrix_bytes: Vec<u8>,
+    pub device_fit: bool,
     matrices: std::cell::OnceCell<wgpu::Buffer>,
     pub depth: wgpu::TextureView,
     pub packed: wgpu::Buffer,
@@ -136,14 +138,24 @@ impl ShadowAtlas {
                     d,
                     "XRack 3D shadow projections",
                     &self.matrix_bytes,
-                    wgpu::BufferUsages::UNIFORM,
+                    if self.device_fit {
+                        wgpu::BufferUsages::UNIFORM
+                            | wgpu::BufferUsages::STORAGE
+                            | wgpu::BufferUsages::COPY_SRC
+                    } else {
+                        wgpu::BufferUsages::UNIFORM
+                    },
                 )
             })
             .clone()
     }
 }
 
+type LiveTables<'a> = (&'a Arc<TableProjection>, &'a Arc<TableProjection>);
+
 struct CachedAtlas {
+    // The same mesh templates can represent different GPU poses and windows.
+    tables: Option<(Weak<TableProjection>, Weak<TableProjection>)>,
     world_versions: Vec<u64>,
     detail_versions: Vec<u64>,
     shadow_focus: Option<[f32; 3]>,
@@ -389,11 +401,13 @@ pub(super) struct Shadows {
     pub sampler: wgpu::Sampler,
     pub passes: u64,
     pub partition_reuses: u64,
+    pub gpu_fits: u64,
     fit_bounds: u64,
     particle_draws: u64,
 }
 
 pub(super) struct ShadowRequest<'a> {
+    tables: Option<LiveTables<'a>>,
     path: &'a [usize],
     lights: LightSlots,
     objects: Option<&'a Arc<[SceneObject]>>,
@@ -421,7 +435,7 @@ impl<'a> ShadowRequest<'a> {
         lights: &[SceneLight],
         (camera, cascade_camera): (SceneCamera, SceneCamera),
         (path, debug): (&'a [usize], DebugSettings),
-        layer_filter: Option<&'a Arc<SceneVisibility>>,
+        (layer_filter, tables): (Option<&'a Arc<SceneVisibility>>, Option<LiveTables<'a>>),
         fog_receiver: Option<[[f32; 3]; 8]>,
     ) -> Option<Self> {
         if !node.boolean("shadows", false) {
@@ -466,6 +480,7 @@ impl<'a> ShadowRequest<'a> {
             return None;
         }
         Some(Self {
+            tables,
             path,
             lights,
             objects,
@@ -661,6 +676,7 @@ impl Shadows {
             }),
             passes: 0,
             partition_reuses: 0,
+            gpu_fits: 0,
             fit_bounds: 0,
             particle_draws: 0,
         }
@@ -679,6 +695,7 @@ impl Shadows {
     ) -> ShadowFrame<'_> {
         let worlds = extensions.map_or(&[][..], |e| e.world_casters.as_slice());
         let Some(ShadowRequest {
+            tables,
             path,
             lights,
             objects,
@@ -724,10 +741,18 @@ impl Shadows {
             casters.chain(particle_meshes),
             CaptureRenderables::All,
         );
+        let same_tables = |cached: &CachedAtlas| match (&cached.tables, tables) {
+            (None, None) => true,
+            (Some((a, b)), Some((now, seed))) => {
+                a.as_ptr() == Arc::as_ptr(now) && b.as_ptr() == Arc::as_ptr(seed)
+            }
+            _ => false,
+        };
         let demand = extensions.filter(|e| shadow_focus.is_some() && e.receiver_depth.is_some());
         if demand.is_none()
             && let Some(index) = self.cache.iter().position(|cached| {
-                cached.world_versions == world_versions
+                same_tables(cached)
+                    && cached.world_versions == world_versions
                     && cached.detail_versions == detail_versions
                     && cached.shadow_focus == shadow_focus
                     && cached.items == items
@@ -757,19 +782,35 @@ impl Shadows {
             u64::from(limit.max_storage_buffer_binding_size),
             formats,
         );
-        let mut plan = ShadowPlan::new(
-            (
-                objects.map_or(&[], |objects| objects.as_ref()),
-                model_batches,
-                worlds,
-            ),
-            layer_filter.map(Arc::as_ref),
-            lights,
-            sizes,
-            fog_receiver.as_ref(),
-            ranges,
-            sections,
-        );
+        let device_plan = tables
+            .filter(|_| {
+                model_batches.is_empty()
+                    && worlds.is_empty()
+                    && layer_filter.is_none()
+                    && fog_receiver.is_none()
+                    && sections.is_empty()
+                    && !debug.active()
+                    && geometry
+                        .instances
+                        .usage()
+                        .contains(wgpu::BufferUsages::STORAGE)
+            })
+            .and_then(|tables| fit::Dispatch::plan(tables, objects?, lights, sizes, ctx.device));
+        let mut plan = device_plan.unwrap_or_else(|| {
+            ShadowPlan::new(
+                (
+                    objects.map_or(&[], |objects| objects.as_ref()),
+                    model_batches,
+                    worlds,
+                ),
+                (layer_filter.map(Arc::as_ref), tables),
+                lights,
+                sizes,
+                fog_receiver.as_ref(),
+                ranges,
+                sections,
+            )
+        });
         self.fit_bounds = self.fit_bounds.saturating_add(plan.fit_bounds);
         let cascade_depths = plan.parameters;
         let cascade_ends = plan.cascade_ends;
@@ -807,7 +848,8 @@ impl Shadows {
                 }
             }
             let retain = self.cache.iter().position(|cached| {
-                cached.path == path
+                same_tables(cached)
+                    && cached.path == path
                     && cached.shader_constants == *geometry.shader_constants
                     && same_objects(
                         cached.objects.as_ref(),
@@ -834,6 +876,7 @@ impl Shadows {
                 .as_ref()
                 .filter(|entry| {
                     retain.is_none()
+                        && same_tables(entry)
                         && entry.path == path
                         && entry.shader_constants == *geometry.shader_constants
                 })
@@ -864,6 +907,7 @@ impl Shadows {
             None
         };
         self.cache.push_front(CachedAtlas {
+            tables: tables.map(|(live, seed)| (Arc::downgrade(live), Arc::downgrade(seed))),
             world_versions,
             detail_versions,
             shadow_focus,
@@ -962,6 +1006,10 @@ impl Shadows {
             image_bytes(tex.width(), tex.depth_or_array_layers(), formats.native)
         }) + compact.as_ref().map_or(0, wgpu::Buffer::size);
         let bindings = create_atlas(depth, packed, &plan, &addresses, bytes);
+        if let Some(fit) = &plan.fit {
+            fit.encode(ctx, geometry.instances, &bindings);
+            self.gpu_fits += u64::from(fit.lights);
+        }
         let mut layers = std::array::from_fn(|_| None);
         for shadow in plan.views {
             let index = shadow.key();
@@ -993,7 +1041,8 @@ impl Shadows {
                 .for_caster_ranks(mesh_ranks.chain(particle_ranks));
             let contents = shadow.contents(address, items, sections);
             let previous = prior[index].as_ref();
-            let unchanged = (!detail || reuse.same_detail)
+            let unchanged = plan.fit.is_none()
+                && (!detail || reuse.same_detail)
                 && (reuse.same_particles || shadow.particle_batches.is_empty())
                 && previous.is_some_and(|old| old.same_draw(&contents))
                 && reuse.check_casters.is_none_or(|(old, scoped)| {
@@ -1077,15 +1126,19 @@ impl Shadows {
                 array_layer_count: Some(1),
                 ..Default::default()
             });
-            let mut bytes = Vec::with_capacity(64 + super::SECTION_UNIFORM_BYTES);
-            append_floats(&mut bytes, shadow.rows.into_iter().flatten());
-            append_section_planes(&mut bytes, &sections, |plane| plane);
-            let camera = buffer(
-                ctx.device,
-                "XRack 3D light camera",
-                &bytes,
-                wgpu::BufferUsages::UNIFORM,
-            );
+            let camera = if bindings.device_fit {
+                bindings.matrices(ctx.device)
+            } else {
+                let mut bytes = Vec::with_capacity(64 + super::SECTION_UNIFORM_BYTES);
+                append_floats(&mut bytes, shadow.rows.into_iter().flatten());
+                append_section_planes(&mut bytes, &sections, |plane| plane);
+                buffer(
+                    ctx.device,
+                    "XRack 3D light camera",
+                    &bytes,
+                    wgpu::BufferUsages::UNIFORM,
+                )
+            };
             let casters = shadow
                 .particle_batches
                 .iter()
@@ -1097,7 +1150,16 @@ impl Shadows {
                 &camera,
                 detail,
             );
-            let globals = pipelines.camera_group(ctx.device, &camera, [tile.size; 2]);
+            let globals = if bindings.device_fit {
+                let range = wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    buffer: &camera,
+                    offset: (fit::CAMERA_BASE + fit::CAMERA_STRIDE * shadow.slot) as u64,
+                    size: wgpu::BufferSize::new(fit::CAMERA_STRIDE as u64),
+                });
+                pipelines.camera_slice(ctx.device, range, [tile.size; 2])
+            } else {
+                pipelines.camera_group(ctx.device, &camera, [tile.size; 2])
+            };
             let mut pass = crate::viewport_gpu_timing::render_pass(
                 ctx.encoder,
                 &wgpu::RenderPassDescriptor {
@@ -1288,12 +1350,24 @@ fn enclosing_box(corners: &Corners) -> Bounds {
 }
 
 struct ShadowCaster<'a> {
+    live: Option<(&'a SceneObject, usize)>,
     instance: (usize, &'a SceneObject),
     fit: usize,
 }
 
+impl ShadowCaster<'_> {
+    fn bounds(&self) -> Corners {
+        self.live.map_or_else(
+            || self.instance.1.bounds_corners(),
+            |(head, offset)| head.table_bounds(offset),
+        )
+    }
+}
+
 #[derive(Default)]
 struct ShadowFit<'a> {
+    // Whole runs suffice for unsplit, unfiltered directional lights.
+    direct: Option<Vec<Draw<'a>>>,
     points: Vec<[f32; 3]>,
     casting: Vec<bool>,
     casters: Vec<ShadowCaster<'a>>,
@@ -1321,9 +1395,62 @@ impl<'a> ShadowFit<'a> {
             {
                 fit.casting[group] = true;
                 fit.casters.push(ShadowCaster {
+                    live: None,
                     instance: (index, object),
                     fit: group,
                 });
+            }
+        }
+        fit
+    }
+
+    fn from_tables((live, seed): LiveTables<'a>, objects: &'a [SceneObject], simple: bool) -> Self {
+        let mut fit = Self {
+            direct: simple.then(Vec::new),
+            ..Default::default()
+        };
+        for ((_, count, head), (base, _, template)) in live.runs().zip(seed.runs()) {
+            let first = base
+                + head
+                    .table_parent()
+                    .zip(template.table_parent())
+                    .map_or(0, |(a, b)| (a.1 - b.1) as usize);
+            let casts = head.casts_shadow && head.mesh.has_auxiliary_depth();
+            // No per-instance filtering for simple lights. Split at mesh
+            // or winding boundaries, preserving the source slot order.
+            if casts && let Some(draws) = &mut fit.direct {
+                let mut start = first;
+                while start < first + count {
+                    let object = &objects[start];
+                    let mut end = start + 1;
+                    while end < first + count
+                        && objects[end].is_reflected() == object.is_reflected()
+                    {
+                        end += 1;
+                    }
+                    draws.push((object, start as u32..end as u32));
+                    start = end;
+                }
+            }
+            let envelope = head.instance_shadow_bounds().map(|bounds| {
+                let group = fit.add(box_corners(**bounds));
+                fit.casting[group] = casts;
+                group
+            });
+            if simple && envelope.is_some() {
+                continue;
+            }
+            for offset in 0..count {
+                let group = envelope.unwrap_or_else(|| fit.add(head.table_bounds(offset)));
+                fit.casting[group] = casts;
+                if casts && !simple {
+                    let index = first + offset;
+                    fit.casters.push(ShadowCaster {
+                        live: Some((head, offset)),
+                        instance: (index, &objects[index]),
+                        fit: group,
+                    });
+                }
             }
         }
         fit
@@ -1428,6 +1555,7 @@ mod page_tests {
 }
 
 struct ShadowPlan<'a> {
+    fit: Option<fit::Dispatch>,
     pages: [Option<Refinement>; MAX_SHADOW_VIEWS],
     keep_virtual_slots: bool,
     objects: &'a [SceneObject],
@@ -1444,6 +1572,7 @@ struct ShadowPlan<'a> {
 impl Default for ShadowPlan<'_> {
     fn default() -> Self {
         Self {
+            fit: None,
             pages: [None; MAX_SHADOW_VIEWS],
             keep_virtual_slots: false,
             objects: &[],
@@ -1466,7 +1595,7 @@ impl<'a> ShadowPlan<'a> {
             &[ModelParticleBatch],
             &[super::world::ShadowBatch],
         ),
-        layer_filter: Option<&SceneVisibility>,
+        (layer_filter, tables): (Option<&SceneVisibility>, Option<LiveTables<'a>>),
         lights: LightSlots,
         sizes: [u32; MAX_SHADOW_MAPS],
         fog_receiver: Option<&[[f32; 3]; 8]>,
@@ -1502,7 +1631,14 @@ impl<'a> ShadowPlan<'a> {
         {
             return Self::default();
         }
-        let mut fit = ShadowFit::new(included(), &sections);
+        let mut fit = if let Some(tables) = tables {
+            let simple = lights.iter().flatten().all(|light| {
+                matches!(light.source, ShadowLight::Directional(_)) && light.cascades.is_none()
+            });
+            ShadowFit::from_tables(tables, objects, simple)
+        } else {
+            ShadowFit::new(included(), &sections)
+        };
         {
             fit.ranges = ranges;
         }
@@ -1528,7 +1664,7 @@ impl<'a> ShadowPlan<'a> {
                 .map(|caster| {
                     let object = caster.instance.1;
                     if object.instance_shadow_bounds().is_some() {
-                        enclosing_box(&object.bounds_corners())
+                        enclosing_box(&caster.bounds())
                     } else {
                         fit_boxes[caster.fit]
                     }
@@ -1624,7 +1760,9 @@ impl<'a> ShadowPlan<'a> {
                     )
                 } else {
                     (
-                        fit.batches(fit.casters.iter().map(|caster| caster.instance)),
+                        fit.direct.clone().unwrap_or_else(|| {
+                            fit.batches(fit.casters.iter().map(|caster| caster.instance))
+                        }),
                         particles.iter().map(|particle| particle.batch).collect(),
                     )
                 };
@@ -1729,7 +1867,7 @@ impl<'a> ShadowPlan<'a> {
             .map(|caster| {
                 let object = caster.instance.1;
                 if object.instance_shadow_bounds().is_some() {
-                    space.bounds(&object.bounds_corners())
+                    space.bounds(&caster.bounds())
                 } else {
                     projected_fit[caster.fit]
                 }
@@ -2084,6 +2222,12 @@ fn create_atlas(
             .filter(|&&slot| slot != 0)
             .copied()
             .eq([1]);
+    if plan.fit.is_some() {
+        // The fit kernel writes both the receiver table and a separate,
+        // uniformly aligned depth camera for each light in this buffer.
+        debug_assert!(bytes.len() <= fit::CAMERA_BASE);
+        bytes.resize(fit::CAMERA_BASE + MAX_SHADOW_MAPS * fit::CAMERA_STRIDE, 0);
+    }
     ShadowAtlas {
         paged: plan.pages.iter().any(Option::is_some),
         single_layer,
@@ -2091,6 +2235,7 @@ fn create_atlas(
         packed,
         slots: plan.slots,
         bytes: allocated_bytes,
+        device_fit: plan.fit.is_some(),
         matrix_bytes: bytes,
         matrices: Default::default(),
     }

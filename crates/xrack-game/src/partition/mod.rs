@@ -93,6 +93,49 @@ pub struct StreamingSource {
     pub retain: u8,
 }
 impl StreamingSource {
+    /// Predict the cells beyond the current leading edge. Distances are
+    /// cell counts, not elapsed seconds. Speculative cells never wake roots.
+    pub fn lookahead(&self, direction: [i32; 2], steps: u8, limit: usize) -> io::Result<Vec<Cell>> {
+        if steps > 32
+            || limit > 128
+            || self.full > self.reduced
+            || self.reduced > self.background
+            || self.background > self.retain
+            || self.retain > 32
+        {
+            return Err(invalid("invalid streaming prediction"));
+        }
+        let mut result = Vec::new();
+        if direction == [0, 0] || limit == 0 {
+            return Ok(result);
+        }
+        let magnitude = direction[0].unsigned_abs().max(direction[1].unsigned_abs()) as f64;
+        let radius = i64::from(self.background);
+        let mut prior = self.center;
+        for step in 1..=steps {
+            let center = std::array::from_fn(|i| {
+                self.center[i].saturating_add(
+                    (f64::from(direction[i]) * f64::from(step) / magnitude).round() as i64,
+                )
+            });
+            let mut edge = Vec::new();
+            for x in center[0].saturating_sub(radius)..=center[0].saturating_add(radius) {
+                for z in center[1].saturating_sub(radius)..=center[1].saturating_add(radius) {
+                    let cell = [x, z];
+                    if distance(cell, prior) > self.background.into() {
+                        edge.push((x.abs_diff(center[0]) + z.abs_diff(center[1]), cell));
+                    }
+                }
+            }
+            edge.sort_unstable();
+            result.extend(edge.into_iter().take(limit - result.len()).map(|(_, c)| c));
+            if result.len() == limit {
+                break;
+            }
+            prior = center;
+        }
+        Ok(result)
+    }
     pub fn near(center: Cell) -> Self {
         Self {
             center,
@@ -206,6 +249,9 @@ pub struct FrameReport {
     pub waiting: usize,
     pub active: [usize; 3],
     pub updated: usize,
+    /// Actors selected this tick, ordered by deadline, tier and stable ID.
+    pub steps: Vec<(PersistentId, Entity, SimStep)>,
+    pub due_by_tier: [usize; 3],
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Resolution {
@@ -236,6 +282,7 @@ impl Record {
 /// Store mutable persistent gameplay fields in registered components.
 pub struct WorldPartition {
     source: String,
+    collected: Option<xrack_ecs::Revision>,
     resources: ComponentData,
     rows: BTreeMap<PersistentId, Record>,
     cells: BTreeMap<Cell, BTreeSet<PersistentId>>,
@@ -250,6 +297,7 @@ impl WorldPartition {
     pub fn new(source: impl Into<String>) -> Self {
         Self {
             source: source.into(),
+            collected: None,
             resources: Default::default(),
             rows: Default::default(),
             cells: Default::default(),
@@ -420,7 +468,34 @@ impl WorldPartition {
     ) -> io::Result<(usize, Vec<PersistentId>)> {
         let mut changes = Vec::new();
         let mut blocked = Vec::new();
-        for (&id, &e) in &self.live {
+        // Keep validation on structural changes. Otherwise inspect only
+        // roots written since the previous successful publication.
+        let moved = self
+            .collected
+            .filter(|&rev| {
+                !w.has_parent_links()
+                    && !w.component_changed::<PersistentId>(rev)
+                    && !w.membership_changed::<LocalTransform>(rev)
+            })
+            .map(|rev| {
+                let mut list = Vec::new();
+                for (e, _) in w.changed::<LocalTransform>(rev) {
+                    if let Some(&id) = w.get::<PersistentId>(e)
+                        && self.live.get(&id) == Some(&e)
+                    {
+                        list.push((id, e));
+                    }
+                }
+                list.sort_unstable();
+                list
+            });
+        let candidates = moved.iter().flatten().copied().chain(
+            self.live
+                .iter()
+                .take(if moved.is_none() { usize::MAX } else { 0 })
+                .map(|(&id, &e)| (id, e)),
+        );
+        for (id, e) in candidates {
             Self::check(w, e, id)?;
             let row = &self.rows[&id];
             let t = w
@@ -467,6 +542,7 @@ impl WorldPartition {
                 *v = Default::default();
             }
         }
+        self.collected = Some(w.revision());
         Ok((changes.len(), blocked))
     }
     pub fn rebase(&mut self, w: &mut World, origin: Cell) -> io::Result<()> {
@@ -610,23 +686,28 @@ impl WorldPartition {
             let period = u64::from(budget.periods[tier as usize]);
             if elapsed >= period {
                 // Oldest deadline first. IDs make equal deadlines deterministic.
+                result.due_by_tier[tier as usize] += 1;
                 due.push((row.last + period, tier, id, e, elapsed));
             }
         }
-        due.sort_unstable();
         result.deferred += due.len().saturating_sub(budget.updates);
-        for (_, tier, id, e, elapsed) in due.into_iter().take(budget.updates) {
+        if due.len() > budget.updates {
+            due.select_nth_unstable(budget.updates);
+            due.truncate(budget.updates);
+        }
+        due.sort_unstable();
+        result.steps.reserve(due.len());
+        for (_, tier, id, e, elapsed) in due {
             if let Some(row) = self.rows.get_mut(&id) {
                 row.last = tick;
             }
-            let _ = w.insert(
-                e,
-                SimStep {
-                    tier,
-                    tick,
-                    elapsed,
-                },
-            );
+            let step = SimStep {
+                tier,
+                tick,
+                elapsed,
+            };
+            let _ = w.insert(e, step);
+            result.steps.push((id, e, step));
             result.updated += 1;
         }
         Ok(result)

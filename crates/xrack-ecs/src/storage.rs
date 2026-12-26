@@ -1,8 +1,27 @@
 use super::{Component, ComponentInfo, Entity};
-use std::any::Any;
+use std::{any::Any, collections::VecDeque};
+
+pub(crate) const PAGE: usize = 64;
+const REMOVALS: usize = 256;
+
+// Only the coordinator updates page summaries. Per-row revisions remain
+// authoritative, including on panic and skipped mutable dereferences.
+#[derive(Default)]
+pub(crate) struct Page(u64);
+impl Page {
+    pub fn touch(&mut self, revision: u64) {
+        self.0 = revision;
+    }
+    fn newer(&self, since: u64) -> bool {
+        self.0 > since
+    }
+}
 
 pub(crate) trait Erased: Any + Send + Sync {
     fn entities(&self) -> &[Entity];
+    fn pack(&mut self, groups: &[Vec<Entity>]);
+    fn unpack(&mut self);
+    fn ticks(&self, kind: crate::query::Change) -> (u64, &[u64]);
     fn position(&self, id: Entity) -> Option<usize>;
     fn usage(&self) -> crate::ComponentUsage;
     fn recycle(&mut self);
@@ -14,10 +33,16 @@ pub(crate) trait Erased: Any + Send + Sync {
 // including the world and generation, even for read-only secondary joins.
 pub(crate) struct Column<T> {
     sparse: Vec<usize>,
+    slot_aligned: bool,
     pub ids: Vec<Entity>,
     pub data: Vec<T>,
     pub added: Vec<u64>,
     pub changed: Vec<u64>,
+    pub pages: Vec<Page>,
+    bulk: u64,
+    pub runs: Vec<crate::archetype::Run>,
+    removed: VecDeque<(u64, Entity)>,
+    lost_through: u64,
     // High water marks let readers skip unrelated simulation work. Empty
     // columns retain membership so removing the last row stays observable.
     pub membership: u64,
@@ -28,10 +53,16 @@ impl<T> Default for Column<T> {
     fn default() -> Self {
         Self {
             sparse: vec![],
+            slot_aligned: true,
             ids: vec![],
             data: vec![],
             added: vec![],
             changed: vec![],
+            pages: vec![],
+            bulk: 0,
+            runs: vec![],
+            removed: VecDeque::new(),
+            lost_through: 0,
             membership: 0,
             last_write: 0,
         }
@@ -40,7 +71,13 @@ impl<T> Default for Column<T> {
 
 impl<T> Column<T> {
     pub fn index(&self, id: Entity) -> Option<usize> {
-        let i = *self.sparse.get(id.slot)?;
+        // A common dense column maps slot to row directly. Keep the
+        // generation check and the sparse index for O(1) swap removal.
+        let i = if self.slot_aligned {
+            id.slot
+        } else {
+            *self.sparse.get(id.slot)?
+        };
         (self.ids.get(i) == Some(&id)).then_some(i)
     }
     pub fn get(&self, id: Entity) -> Option<&T> {
@@ -50,6 +87,7 @@ impl<T> Column<T> {
         let i = self.index(id)?;
         self.last_write = revision;
         self.changed[i] = revision;
+        self.pages[i / PAGE].touch(revision);
         Some(&mut self.data[i])
     }
     pub fn insert(&mut self, id: Entity, value: T, revision: u64) -> Option<T> {
@@ -59,6 +97,8 @@ impl<T> Column<T> {
         if id.slot >= self.sparse.len() {
             self.sparse.resize(id.slot + 1, usize::MAX);
         }
+        self.runs.clear();
+        self.slot_aligned &= id.slot == self.ids.len();
         self.sparse[id.slot] = self.ids.len();
         self.membership = revision;
         self.last_write = revision;
@@ -66,19 +106,72 @@ impl<T> Column<T> {
         self.data.push(value);
         self.added.push(revision);
         self.changed.push(revision);
+        let page = (self.ids.len() - 1) / PAGE;
+        if self.pages.len() == page {
+            self.pages.push(Page::default());
+        }
+        self.pages[page].touch(revision);
         None
     }
     pub fn remove(&mut self, id: Entity, revision: u64) -> Option<T> {
         let i = self.index(id)?;
         self.membership = revision;
+        self.runs.clear();
         self.sparse[id.slot] = usize::MAX;
         self.ids.swap_remove(i);
         self.added.swap_remove(i);
         self.changed.swap_remove(i);
+        if self.removed.len() == REMOVALS
+            && let Some((old, _)) = self.removed.pop_front()
+        {
+            self.lost_through = old;
+        }
+        self.removed.push_back((revision, id));
+        // A swap can move a still-unconsumed write across a page boundary.
+        self.pages[i / PAGE].touch(revision);
+        self.pages.truncate(self.ids.len().div_ceil(PAGE));
         if let Some(next) = self.ids.get(i) {
+            self.slot_aligned = false;
             self.sparse[next.slot] = i;
         }
         Some(self.data.swap_remove(i))
+    }
+    pub fn removals(&self, since: u64) -> Option<impl Iterator<Item = Entity> + '_> {
+        (since >= self.lost_through).then(|| {
+            self.removed
+                .iter()
+                .rev()
+                .take_while(move |(r, _)| *r > since)
+                .map(|(_, id)| *id)
+        })
+    }
+    // A dense query marks the column once instead of touching a shared
+    // page for each mutable dereference. For a sparse lead, mark just the
+    // candidate pages before handing out disjoint slices.
+    pub fn prepare_write(&mut self, revision: u64, selected: Option<&[usize]>) {
+        if let Some(indices) = selected {
+            for &i in indices {
+                self.pages[i / PAGE].touch(revision);
+            }
+        } else {
+            self.bulk = revision;
+        }
+    }
+    pub fn since(&self, since: u64, added: bool) -> impl Iterator<Item = (Entity, &T)> {
+        let stamps = if added { &self.added } else { &self.changed };
+        stamps
+            .chunks(PAGE)
+            .enumerate()
+            .filter(move |(i, _)| self.bulk > since || self.pages[*i].newer(since))
+            .flat_map(move |(i, part)| {
+                let start = i * PAGE;
+                let ids = &self.ids[start..start + part.len()];
+                let data = &self.data[start..start + part.len()];
+                part.iter()
+                    .enumerate()
+                    .filter(move |(_, stamp)| **stamp > since)
+                    .map(move |(j, _)| (ids[j], &data[j]))
+            })
     }
     pub fn iter(&self) -> impl Iterator<Item = (Entity, &T)> {
         self.ids.iter().copied().zip(&self.data)
@@ -89,6 +182,7 @@ impl<T> Column<T> {
         mut select: impl FnMut(Entity) -> Option<U> + 'a,
     ) -> impl Iterator<Item = (Entity, &'a mut T, U)> + 'a {
         let last = &mut self.last_write;
+        self.bulk = revision;
         self.ids
             .iter()
             .copied()
@@ -103,6 +197,47 @@ impl<T> Column<T> {
 }
 
 impl<T: Component> Erased for Column<T> {
+    fn ticks(&self, kind: crate::query::Change) -> (u64, &[u64]) {
+        match kind {
+            crate::query::Change::Written => (self.last_write, &self.changed),
+            crate::query::Change::Added => (self.membership, &self.added),
+        }
+    }
+    fn unpack(&mut self) {
+        self.runs.clear();
+    }
+    fn pack(&mut self, groups: &[Vec<Entity>]) {
+        self.runs.clear();
+        self.slot_aligned = false;
+        let mut next = 0;
+        for (group, ids) in groups.iter().enumerate() {
+            if self.index(ids[0]).is_none() {
+                continue;
+            }
+            self.runs.push(crate::archetype::Run {
+                group,
+                start: next,
+                len: ids.len(),
+            });
+            for &id in ids {
+                let src = self.sparse[id.slot];
+                if src != next {
+                    self.ids.swap(src, next);
+                    self.data.swap(src, next);
+                    self.added.swap(src, next);
+                    self.changed.swap(src, next);
+                    self.sparse[self.ids[src].slot] = src;
+                    self.sparse[id.slot] = next;
+                }
+                next += 1;
+            }
+        }
+        debug_assert_eq!(next, self.ids.len());
+        self.slot_aligned = self.ids.iter().enumerate().all(|(i, id)| id.slot == i);
+        for page in &mut self.pages {
+            page.touch(self.last_write);
+        }
+    }
     fn entities(&self) -> &[Entity] {
         &self.ids
     }
@@ -118,6 +253,9 @@ impl<T: Component> Erased for Column<T> {
             reserved_bytes: self.data.capacity().saturating_mul(size_of::<T>()),
             index_bytes: self.sparse.capacity() * size_of::<usize>()
                 + self.ids.capacity() * size_of::<Entity>()
+                + self.pages.capacity() * size_of::<Page>()
+                + self.runs.capacity() * size_of::<crate::archetype::Run>()
+                + self.removed.capacity() * size_of::<(u64, Entity)>()
                 + (self.added.capacity() + self.changed.capacity()) * size_of::<u64>(),
             last_write: self.last_write,
         }
@@ -126,8 +264,14 @@ impl<T: Component> Erased for Column<T> {
         self.data.clear();
         self.ids.clear();
         self.sparse.clear();
+        self.slot_aligned = true;
         self.added.clear();
         self.changed.clear();
+        self.pages.clear();
+        self.bulk = 0;
+        self.runs.clear();
+        self.removed.clear();
+        self.lost_through = 0;
         self.membership = 0;
         self.last_write = 0;
     }

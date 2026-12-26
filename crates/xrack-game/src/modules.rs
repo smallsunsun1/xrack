@@ -74,6 +74,7 @@ impl<H: GameHost> GameModules<H> {
         mut self,
         make: impl Fn() -> M + Send + Sync + 'static,
     ) -> io::Result<Self> {
+        crate::plugins::check_host::<M>()?;
         self.requirements.push(ModuleRequirement {
             id: M::ID.to_owned(),
             version: M::VERSION,

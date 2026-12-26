@@ -1177,7 +1177,10 @@ mod tests {
         let b = build(table.clone(), 12., 0);
         let before = a.table_projection().unwrap();
         assert!(before.matches_layout(b.table_projection().unwrap()));
-        assert!(!before.matches_layout(build(table, 12., 1).table_projection().unwrap()));
+        assert!(b.table_projection().unwrap().fits_within(before));
+        let shifted = build(table.clone(), 12., 1);
+        assert!(!before.matches_layout(shifted.table_projection().unwrap()));
+        assert!(!shifted.table_projection().unwrap().fits_within(before));
         assert!(!before.matches_layout(build(data(), 0., 0).table_projection().unwrap()));
         assert_eq!(b.material_input_objects().count(), 1);
         assert!(!b.geometry_materialized());

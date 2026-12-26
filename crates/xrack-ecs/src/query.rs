@@ -11,6 +11,17 @@ use std::{
 
 /// Require this component and borrow it immutably.
 pub struct Read<T>(PhantomData<fn() -> T>);
+/// Borrow only components written or inserted since this system last ran.
+pub struct Changed<T>(PhantomData<fn() -> T>);
+/// Borrow only newly inserted components. Replacing a value counts as a write.
+pub struct Added<T>(PhantomData<fn() -> T>);
+
+#[derive(Clone, Copy)]
+pub(crate) enum Change {
+    Added,
+    Written,
+}
+
 /// Require this component and allow a tracked mutable borrow.
 pub struct Write<T>(PhantomData<fn() -> T>);
 /// Read the component if present, without restricting the result set.
@@ -26,6 +37,21 @@ pub struct Mut<'a, T> {
     changed: &'a mut u64,
     last_write: &'a mut u64,
     revision: u64,
+}
+impl<'a, T> Mut<'a, T> {
+    pub(crate) fn tracked(
+        value: &'a mut T,
+        changed: &'a mut u64,
+        last_write: &'a mut u64,
+        revision: u64,
+    ) -> Self {
+        Self {
+            value,
+            changed,
+            last_write,
+            revision,
+        }
+    }
 }
 impl<T> Deref for Mut<'_, T> {
     type Target = T;
@@ -57,6 +83,7 @@ pub struct Access {
     name: &'static str,
     write: bool,
     required: bool,
+    change: Option<Change>,
 }
 
 impl Access {
@@ -80,11 +107,17 @@ impl<'a> Borrow<'a> {
         };
         column.downcast_ref()
     }
-    fn write<T: Component>(self) -> Option<&'a mut Column<T>> {
+    fn write<T: Component>(
+        self,
+        revision: u64,
+        selected: Option<&[usize]>,
+    ) -> Option<&'a mut Column<T>> {
         let Self::Write(c) = self else {
             unreachable!("write scheduled as read")
         };
-        (c as &mut dyn Any).downcast_mut()
+        let col = (c as &mut dyn Any).downcast_mut::<Column<T>>()?;
+        col.prepare_write(revision, selected);
+        Some(col)
     }
 }
 
@@ -132,7 +165,28 @@ impl Borrow<'_> {
 fn candidates<const N: usize>(
     access: &[Access],
     cols: &[Option<Borrow<'_>>; N],
+    since: u64,
 ) -> Option<Vec<usize>> {
+    if since != 0 && access.iter().any(|a| a.change.is_some()) {
+        // A fully rewritten input can use the normal packed join. Avoid
+        // allocating one index per entity on a mass update or map load.
+        let mut partial = false;
+        for (i, term) in access.iter().enumerate() {
+            if let Some(kind) = term.change {
+                let Some(col) = &cols[i] else {
+                    return Some(Vec::new());
+                };
+                let (last, ticks) = col.erased().ticks(kind);
+                if last <= since {
+                    return Some(Vec::new());
+                }
+                partial |= ticks.iter().any(|&tick| tick <= since);
+            }
+        }
+        if partial {
+            return Some(changed_positions(access, cols, since));
+        }
+    }
     if N == 1 {
         return None;
     }
@@ -159,10 +213,68 @@ fn candidates<const N: usize>(
     Some(positions)
 }
 
+// Scan the smallest required input and intersect revision filters
+// before taking mutable borrows or scheduling row batches.
+fn changed_positions<const N: usize>(
+    access: &[Access],
+    cols: &[Option<Borrow<'_>>; N],
+    since: u64,
+) -> Vec<usize> {
+    let mut driver = 0;
+    let mut cost = usize::MAX;
+    for (i, term) in access.iter().enumerate().filter(|(_, a)| a.required) {
+        let Some(col) = &cols[i] else {
+            return vec![];
+        };
+        let col = col.erased();
+        let len = col.entities().len();
+        if len < cost || (len == cost && term.change.is_some()) {
+            driver = i;
+            cost = len;
+        }
+    }
+    let (Some(lead), Some(source)) = (&cols[0], &cols[driver]) else {
+        return vec![];
+    };
+    let source = source.erased();
+    let mut positions = Vec::new();
+    let ticks = access[driver].change.map(|kind| source.ticks(kind).1);
+    for (i, &id) in source.entities().iter().enumerate() {
+        if ticks.is_some_and(|t| t[i] <= since) {
+            continue;
+        }
+        if let Some(pos) = if driver == 0 {
+            Some(i)
+        } else {
+            lead.erased().position(id)
+        } {
+            positions.push(pos);
+        }
+    }
+    for (i, term) in access.iter().enumerate() {
+        if i == driver {
+            continue;
+        }
+        if let Some(kind) = term.change
+            && let Some(col) = &cols[i]
+        {
+            let col = col.erased();
+            let ticks = col.ticks(kind).1;
+            let ids = lead.erased().entities();
+            positions.retain(|&p| col.position(ids[p]).is_some_and(|j| ticks[j] > since));
+        }
+    }
+    if driver != 0 && !positions.is_sorted() {
+        positions.sort_unstable();
+    }
+    positions
+}
+
 // Private constructors keep the split-column execution path inaccessible
 // outside this crate. The serial path uses a stack array, even for joins.
 pub struct Columns<'w> {
     source: Source<'w>,
+    since: u64,
     revision: u64,
 }
 enum Source<'a> {
@@ -171,13 +283,14 @@ enum Source<'a> {
     Split(&'a mut [Option<Loan>]),
 }
 impl<'w> Columns<'w> {
-    pub(crate) fn local(world: &'w mut World, writes: bool) -> Self {
+    pub(crate) fn local(world: &'w mut World, writes: bool, cursor: crate::Revision) -> Self {
         let revision = if writes {
             world.advance()
         } else {
             world.revision
         };
         Self {
+            since: cursor.for_world(world.id),
             source: Source::World(world),
             revision,
         }
@@ -215,7 +328,7 @@ pub(crate) fn validate(access: &[Access]) -> Result<bool, DuplicateComponent> {
 }
 
 /// Tuple of one to eight distinct component types. Start with Read<T> or
-/// Write<T>. Remaining terms may also be Optional<T>, With<T> or Without<T>.
+/// Write<T>, Changed<T> or Added<T>. Remaining terms may also be Optional<T>, With<T> or Without<T>.
 /// Rows follow the first term's packed order. Borrows end after each call.
 pub trait Query: Visit + 'static {
     type Row<'a>;
@@ -245,15 +358,21 @@ trait Fetch: Term {
     type View<'w>;
     const WRITE: bool;
     const REQUIRED: bool = true;
+    const CHANGE: Option<Change> = None;
     fn access() -> Access {
         Access {
             id: TypeId::of::<Self::Target>(),
             name: type_name::<Self::Target>(),
             write: Self::WRITE,
             required: Self::REQUIRED,
+            change: Self::CHANGE,
         }
     }
-    fn prepare(column: Option<Borrow<'_>>) -> Self::View<'_>;
+    fn prepare<'w>(
+        column: Option<Borrow<'w>>,
+        revision: u64,
+        selected: Option<&[usize]>,
+    ) -> Self::View<'w>;
     fn get<'a>(column: &'a mut Self::View<'_>, id: Entity, revision: u64)
     -> Option<Self::Item<'a>>;
 }
@@ -272,8 +391,12 @@ impl<T: Component> Fetch for Write<T> {
     type Target = T;
     type View<'w> = Option<&'w mut Column<T>>;
     const WRITE: bool = true;
-    fn prepare(column: Option<Borrow<'_>>) -> Self::View<'_> {
-        column?.write()
+    fn prepare<'w>(
+        column: Option<Borrow<'w>>,
+        revision: u64,
+        selected: Option<&[usize]>,
+    ) -> Self::View<'w> {
+        column?.write(revision, selected)
     }
     fn get<'a>(
         column: &'a mut Self::View<'_>,
@@ -309,7 +432,7 @@ impl<T: Component> Lead for Write<T> {
     }
 }
 macro_rules! read_term {
-    ($marker:ident, $required:expr, $item:ty, $value:ident => $result:expr) => {
+    ($marker:ident, $required:expr, $item:ty, $value:ident => $result:expr $(, $change:expr)?) => {
         impl<T: Component> Term for $marker<T> {
             type Item<'a> = $item;
         }
@@ -318,7 +441,8 @@ macro_rules! read_term {
             type View<'w> = Option<&'w Column<T>>;
             const WRITE: bool = false;
             const REQUIRED: bool = $required;
-            fn prepare(column: Option<Borrow<'_>>) -> Self::View<'_> {
+            $(const CHANGE: Option<Change> = Some($change);)?
+            fn prepare<'w>(column: Option<Borrow<'w>>, _:u64, _:Option<&[usize]>) -> Self::View<'w> {
                 column?.read()
             }
             fn get<'a>(
@@ -333,24 +457,34 @@ macro_rules! read_term {
     };
 }
 read_term!(Read, true, &'a T, v => v);
+read_term!(Changed, true, &'a T, v => v, Change::Written);
+read_term!(Added, true, &'a T, v => v, Change::Added);
 read_term!(Optional, false, Option<&'a T>, v => Some(v));
 read_term!(With, true, (), v => v.map(|_| ()));
 read_term!(Without, false, (), v => v.is_none().then_some(()));
-impl<T: Component> SharedTerm for Read<T> {}
+
 impl<T: Component> SharedTerm for Optional<T> {}
 impl<T: Component> SharedTerm for With<T> {}
 impl<T: Component> SharedTerm for Without<T> {}
 
-impl<T: Component> Lead for Read<T> {
-    fn at<'a>(
-        column: &'a mut Self::View<'_>,
-        i: usize,
-        _: u64,
-    ) -> Option<(Entity, Self::Item<'a>)> {
-        let column = column.as_ref()?;
-        Some((*column.ids.get(i)?, &column.data[i]))
-    }
+macro_rules! lead_read {
+    ($term:ident) => {
+        impl<T: Component> SharedTerm for $term<T> {}
+        impl<T: Component> Lead for $term<T> {
+            fn at<'a>(
+                column: &'a mut Self::View<'_>,
+                i: usize,
+                _: u64,
+            ) -> Option<(Entity, Self::Item<'a>)> {
+                let column = column.as_ref()?;
+                Some((*column.ids.get(i)?, &column.data[i]))
+            }
+        }
+    };
 }
+lead_read!(Read);
+lead_read!(Changed);
+lead_read!(Added);
 
 /// A parallel query owns one disjoint writable slice. Extra terms
 /// are shared reads or filters. No mutable reference escapes a row.
@@ -359,99 +493,55 @@ pub trait ParallelQuery: Query {
     fn chunks(
         columns: Columns<'_>,
         commands: &mut crate::Commands,
+        strategy: crate::BatchingStrategy,
         run: &(impl for<'a> Fn(Entity, Self::Row<'a>, &mut crate::Commands) + Sync),
-    ) -> usize;
+    ) -> (usize, usize);
 }
 
-fn parallel_rows<T: Component>(
-    column: &mut Column<T>,
-    positions: Option<&[usize]>,
-    revision: u64,
-    commands: &mut crate::Commands,
-    visit: impl Fn(Entity, Mut<'_, T>, &mut crate::Commands) -> bool + Sync,
-) -> usize {
-    let len = column.data.len();
-    let work = positions.map_or(len, <[usize]>::len);
-    if work == 0 {
-        return 0;
-    }
-    let workers = if cfg!(target_family = "wasm") || work <= 4096 {
-        1
-    } else {
-        std::thread::available_parallelism()
-            .map_or(1, |n| n.get())
-            .min(8)
-            .min(work.div_ceil(4096))
-    };
-    let chunk = len.div_ceil(workers);
-    let mut outputs: Vec<_> = (0..workers)
-        .map(|_| (0u64, crate::Commands::default(), 0usize))
-        .collect();
-    // Finish joining before restoring the column high-water mark, even if
-    // one callback panics. Never publish part of a failed command stream.
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        std::thread::scope(|scope| {
-            let mut tasks = column
-                .ids
-                .chunks(chunk)
-                .zip(column.data.chunks_mut(chunk))
-                .zip(column.changed.chunks_mut(chunk))
-                .zip(&mut outputs)
-                .enumerate()
-                .map(|(part, (((ids, data), changed), (last, buffer, count)))| {
-                    let visit = &visit;
-                    move || {
-                        let mut row = |id, value: &mut T, changed: &mut u64| {
-                            *count += usize::from(visit(
-                                id,
-                                Mut {
-                                    value,
-                                    changed,
-                                    last_write: last,
-                                    revision,
-                                },
-                                buffer,
-                            ));
-                        };
-                        if let Some(indices) = positions {
-                            // Each slice owns a disjoint interval of packed rows.
-                            // Search only its range in the sorted sparse driver.
-                            let offset = part * chunk;
-                            let start = indices.partition_point(|&i| i < offset);
-                            let end = indices.partition_point(|&i| i < offset + ids.len());
-                            for &index in &indices[start..end] {
-                                let i = index - offset;
-                                row(ids[i], &mut data[i], &mut changed[i]);
-                            }
-                        } else {
-                            for ((&id, value), stamp) in ids.iter().zip(data).zip(changed) {
-                                row(id, value, stamp);
-                            }
-                        }
+// Two disjoint mutable columns can share a packed row index when their
+// archetypes line up. On an ungrouped world, verify exact identity before
+// borrowing the slices. Arbitrary sparse permutations keep the serial join.
+macro_rules! pair_query {
+    ($($ty:ident:$field:ident),*) => {
+        impl<A:Component, B:Component, $($ty:SharedTerm,)*> ParallelQuery for (Write<A>,Write<B>,$($ty,)*)
+        where $(for<'w> $ty::View<'w>: Copy + Send + Sync,)* {
+            fn chunks(columns:Columns<'_>,commands:&mut crate::Commands,strategy:crate::BatchingStrategy,
+                run:&(impl for<'a> Fn(Entity,Self::Row<'a>,&mut crate::Commands)+Sync))->(usize,usize) {
+                let spans=match &columns.source {
+                    Source::World(w) if !Self::with_access(|a|a.iter().any(|t|t.change.is_some()))=>{
+                        w.column::<A>().zip(w.column::<B>()).and_then(|(a,b)| {
+                            if !strategy.worth_splitting(a.ids.len().min(b.ids.len())) {return None;}
+                            if let Some(spans)=crate::archetype::overlap(a,b) {return Some(spans.collect::<Vec<_>>());}
+                            (a.ids==b.ids).then(||vec![(0,0,a.ids.len())])
+                        })
                     }
-                });
-            let first = tasks.next();
-            for task in tasks {
-                scope.spawn(task);
+                    _=>None
+                };
+                let Some(spans)=spans else {
+                    let n=Self::visit(columns,|id,row|run(id,row,commands));
+                    return (n,usize::from(n>0));
+                };
+                let revision=columns.revision;
+                let [first,second,$($field,)*]=columns.take([TypeId::of::<A>(),TypeId::of::<B>(),$(TypeId::of::<$ty::Target>(),)*]);
+                let (Some(a),Some(b))=(first.and_then(|x|x.write::<A>(revision,None)),second.and_then(|x|x.write::<B>(revision,None))) else {return (0,0)};
+                $(let $field=$ty::prepare($field,revision,None);)*
+                crate::batch::pair((a,b),&spans,revision,strategy,commands,|id,x,y,buffer|{
+                    $(let mut $field=$field;)*
+                    $(let Some($field)=$ty::get(&mut $field,id,revision) else {return false};)*
+                    run(id,(x,y,$($field,)*),buffer);
+                    true
+                })
             }
-            if let Some(task) = first {
-                task();
-            }
-        })
-    }));
-    for (last, _, _) in &outputs {
-        column.last_write = column.last_write.max(*last);
-    }
-    if let Err(payload) = result {
-        std::panic::resume_unwind(payload);
-    }
-    let mut rows = 0;
-    for (_, mut buffer, count) in outputs {
-        commands.append(&mut buffer);
-        rows += count;
-    }
-    rows
+        }
+    };
 }
+pair_query!();
+pair_query!(C:c);
+pair_query!(C:c,D:d);
+pair_query!(C:c,D:d,E:e);
+pair_query!(C:c,D:d,E:e,F:f);
+pair_query!(C:c,D:d,E:e,F:f,G:g);
+pair_query!(C:c,D:d,E:e,F:f,G:g,H:h);
 
 macro_rules! query {
     ($($ty:ident:$field:ident),*) => {
@@ -460,15 +550,18 @@ macro_rules! query {
             fn chunks(
                 columns: Columns<'_>,
                 commands: &mut crate::Commands,
+                strategy: crate::BatchingStrategy,
                 run: &(impl for<'a> Fn(Entity, Self::Row<'a>, &mut crate::Commands) + Sync),
-            ) -> usize {
+            ) -> (usize, usize) {
+                let since = columns.since;
                 let revision = columns.revision;
                 let cols = columns.take([TypeId::of::<T>(), $(TypeId::of::<$ty::Target>(),)*]);
-                let selected = Self::with_access(|access| candidates(access, &cols));
+                let selected = Self::with_access(|access| candidates(access, &cols, since));
                 let [first, $($field,)*] = cols;
-                let Some(lead) = first.and_then(|c| c.write::<T>()) else { return 0 };
-                $(let $field = $ty::prepare($field);)*
-                parallel_rows(lead, selected.as_deref(), revision, commands, |id, first, buffer| {
+                let Some(lead) = first.and_then(|c| c.write::<T>(revision,selected.as_deref())) else { return (0,0) };
+                $(let $field = $ty::prepare($field,revision,None);)*
+                crate::batch::dispatch(lead, selected.as_deref(), strategy, commands, |id, value, changed, last_write, buffer| {
+                    let first = Mut { value, changed, last_write, revision };
                     $(let mut $field = $field;)*
                     $(let Some($field) = $ty::get(&mut $field, id, revision) else {
                         return false;
@@ -491,12 +584,13 @@ macro_rules! query {
                 columns: Columns<'_>,
                 mut visit: impl for<'a> FnMut(Entity, <Self as Query>::Row<'a>),
             ) -> usize {
+                let since = columns.since;
                 let revision = columns.revision;
                 let cols = columns.take([TypeId::of::<A::Target>(), $(TypeId::of::<$ty::Target>(),)*]);
-                let selected = Self::with_access(|access| candidates(access, &cols));
+                let selected = Self::with_access(|access| candidates(access, &cols, since));
                 let [first, $($field,)*] = cols;
-                $(let mut $field = $ty::prepare($field);)*
-                let mut lead = A::prepare(first);
+                $(let mut $field = $ty::prepare($field,revision,None);)*
+                let mut lead = A::prepare(first,revision,selected.as_deref());
                 let mut matches = 0;
                 let limit = selected.as_ref().map_or(usize::MAX, Vec::len);
                 for ordinal in 0..limit {
@@ -538,10 +632,20 @@ impl World {
         &self,
         visit: impl for<'a> FnMut(Entity, Q::Row<'a>),
     ) -> Result<usize, DuplicateComponent> {
+        self.for_each_read_since::<Q>(crate::Revision::default(), visit)
+    }
+
+    /// Use a caller-owned change cursor for an immutable query.
+    pub fn for_each_read_since<Q: ReadOnlyQuery>(
+        &self,
+        since: crate::Revision,
+        visit: impl for<'a> FnMut(Entity, Q::Row<'a>),
+    ) -> Result<usize, DuplicateComponent> {
         Q::with_access(validate)?;
         Ok(Q::visit(
             Columns {
                 source: Source::Shared(self),
+                since: since.for_world(self.id),
                 revision: self.revision,
             },
             visit,
@@ -554,8 +658,17 @@ impl World {
         &mut self,
         visit: impl for<'a> FnMut(Entity, Q::Row<'a>),
     ) -> Result<usize, DuplicateComponent> {
+        self.for_each_since::<Q>(crate::Revision::default(), visit)
+    }
+
+    /// Direct callers own their cursor. A foreign world starts a fresh scan.
+    pub fn for_each_since<Q: Query>(
+        &mut self,
+        since: crate::Revision,
+        visit: impl for<'a> FnMut(Entity, Q::Row<'a>),
+    ) -> Result<usize, DuplicateComponent> {
         let writes = Q::with_access(validate)?;
-        Ok(Q::visit(Columns::local(self, writes), visit))
+        Ok(Q::visit(Columns::local(self, writes, since), visit))
     }
 }
 
@@ -571,9 +684,10 @@ pub(crate) struct Partition {
     revision: u64,
 }
 impl Partition {
-    pub fn borrow(&mut self) -> Columns<'_> {
+    pub fn borrow(&mut self, since: u64) -> Columns<'_> {
         Columns {
             source: Source::Split(&mut self.slots),
+            since,
             revision: self.revision,
         }
     }

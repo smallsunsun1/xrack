@@ -440,8 +440,28 @@ pub struct SceneDrawStats {
     pub resident_pose_reuses: u64,
     /// Draws that validated the compact layout instead of scanning world rows.
     pub resident_table_views: u64,
+    /// Coalesced local-matrix transfers and rows, counted once per source.
+    pub resident_patch_ranges: u64,
+    pub resident_growths: u64,
+    pub resident_migrated_bytes: u64,
+    pub resident_shadow_fits: u64,
+    pub resident_patch_rows: u64,
     pub resident_table_rows: u64,
     pub resident_table_runs: u64,
+    /// Number of resident views with non-empty authored selection.
+    pub resident_selected_views: u64,
+    /// Number of reserved GPU rows skipped by the active table windows.
+    pub resident_inactive_rows: u64,
+    /// Views sharing an identical already-composed GPU pose.
+    pub resident_shared_views: u64,
+    /// Successful cold admissions and capacity evictions of draw layouts.
+    pub resident_table_seeds: u64,
+    pub resident_table_evictions: u64,
+    /// Gauges, not cumulative counters. Excludes shared mesh resources and
+    /// temporary visibility outputs.
+    pub resident_table_slots: u64,
+    pub resident_table_cpu_bytes: u64,
+    pub resident_table_gpu_bytes: u64,
     pub gpu_occlusion_views: u64,
     pub gpu_occluders: u64,
     /// Short opaque runs classified, compacted and counted in one compute pass.
@@ -724,6 +744,7 @@ impl SceneDrawStats {
 #[derive(Default)]
 pub(super) struct SceneRenderer {
     reference_batches: bool,
+    instance_budget: Option<u64>,
     pub(super) reconstruction: reconstruct::Reconstruction,
     #[cfg(all(xrg_experiment, xrg_live))]
     pub(crate) frame_controller: Option<Box<xrg_frame::Controller>>,
@@ -2301,6 +2322,27 @@ impl MeshCache {
 }
 
 impl crate::Renderer {
+    /// Drop cached instance rows between frames. Submitted commands retain
+    /// their buffers until completion. Mesh and texture caches stay warm.
+    pub fn trim_scene_instances(&mut self) {
+        let renderer = &mut self.scene3d;
+        if let Some(scene) = &mut renderer.scene {
+            scene.instances.trim_tables(&mut renderer.stats);
+            scene.depth_visibility = Default::default();
+        }
+    }
+
+    /// Limit retained instance, local transform and pose buffers in bytes.
+    /// This does not limit transient draws, driver heaps or in-flight frames.
+    /// Call between frames. Zero disables cross-frame table retention.
+    pub fn set_scene_instance_budget(&mut self, bytes: u64) {
+        let renderer = &mut self.scene3d;
+        renderer.instance_budget = Some(bytes);
+        if let Some(scene) = &mut renderer.scene {
+            scene.instances.enforce_budget(bytes, &mut renderer.stats);
+        }
+    }
+
     /// Compare with the nonresident submission path on a fresh renderer.
     /// The adapter, scene, clipping rules and shading remain identical.
     #[doc(hidden)]
@@ -2451,6 +2493,10 @@ impl SceneRenderer {
             self.postprocess.effects.projections.borrow().uploads;
         if let Some(scene) = &mut self.scene {
             self.stats.material_anisotropic_samplers = scene.meshes.materials.anisotropic_samplers;
+            scene.instances.enforce_budget(
+                self.instance_budget.unwrap_or(32 * 1024 * 1024),
+                &mut self.stats,
+            );
             scene.environment.finish_frame(submitted);
             scene.screen_sky.finish_frame(submitted);
             self.stats.procedural_sky_generations = scene.environment.sky_generations;

@@ -224,8 +224,6 @@ impl SceneRenderer {
             || !source.target.cubes.is_empty()
             || !source.target.panels.is_empty()
             || node.properties.contains_key("reflection-probes")
-            || node.text("selected-object").is_some_and(|s| !s.is_empty())
-            || !node.strings("selected-nodes").is_empty()
             || retained_view::Sampling::from_node(node).is_active()
             || particles::has_active_emitters(node)
             || [
@@ -244,7 +242,11 @@ impl SceneRenderer {
         let before = scene.instances.uploaded_bytes();
         let draw = scene.instances.resident_draw(
             (ctx.device, queue, ctx.encoder, &mut scene.uploads),
-            layout,
+            (
+                layout,
+                &source.selection(),
+                self.instance_budget.unwrap_or(32 * 1024 * 1024),
+            ),
             &mut scene.meshes,
             (camera, source.area.requested),
             (
@@ -296,9 +298,9 @@ impl SceneRenderer {
             .is_some_and(|e| e.has_mesh_draws());
         let table_draw = self.resident_tables(&source, &mut ctx, queue);
         let (geometry, lod_geometry) = match &table_draw {
-            // Light fitting and caster selection must see the current bounds
-            // even though the pose buffer is already resident on the GPU.
-            Some(draw) if !node.boolean("shadows", false) => (Some(draw.templates.clone()), None),
+            // The shadow pass fits the live table, retaining physical slot
+            // numbers for the seed geometry's draw commands.
+            Some(draw) => (Some(draw.templates.clone()), None),
             _ => source.geometry(capture_mesh_draws),
         };
         let selection = geometry.as_deref().or(lod_geometry.as_deref());

@@ -14,3 +14,6 @@ derive = ["dep:xrack-macros"]
 [dependencies]
 tokio = { workspace = true, features = ["rt"] }
 xrack-macros = { workspace = true, optional = true }
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+rayon-core.workspace = true

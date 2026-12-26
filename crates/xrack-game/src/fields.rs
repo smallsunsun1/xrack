@@ -17,26 +17,52 @@ impl<U> FieldBindings<U> {
         &mut self,
         entity: impl Fn(&RunningGame) -> Option<Entity> + 'static,
         read: impl Fn(&C) -> T + 'static,
+        write: impl FnMut(&mut U, Option<T>) + 'static,
+    ) {
+        self.project(
+            move |game| {
+                let id = entity(game);
+                (id, id.and_then(|id| game.app.world.row_revision::<C>(id)))
+            },
+            move |game, (id, _)| id.and_then(|id| game.app.world.get::<C>(id)).map(&read),
+            write,
+        );
+    }
+
+    /// Project a singleton resource without polling its fields every frame.
+    pub fn resource<R: xrack_ecs::Resource, T: PartialEq + Clone + 'static>(
+        &mut self,
+        read: impl Fn(&R) -> T + 'static,
+        write: impl FnMut(&mut U, Option<T>) + 'static,
+    ) {
+        self.project(
+            |game| game.app.world.resource_stamp::<R>(),
+            move |game, _| game.app.world.resource::<R>().map(&read),
+            write,
+        );
+    }
+
+    fn project<K: PartialEq + 'static, T: PartialEq + Clone + 'static>(
+        &mut self,
+        stamp: impl Fn(&RunningGame) -> K + 'static,
+        read: impl Fn(&RunningGame, &K) -> Option<T> + 'static,
         mut write: impl FnMut(&mut U, Option<T>) + 'static,
     ) {
         let mut prior = None;
         let mut output = None;
         self.0.push(Box::new(move |game, ui| {
-            let world = &game.app.world;
-            let id = entity(game);
-            let stamp = (id, id.and_then(|id| world.row_revision::<C>(id)));
-            if prior == Some(stamp) {
+            let key = stamp(game);
+            if prior.as_ref() == Some(&key) {
                 return false;
             }
-            let value = id.and_then(|id| world.get::<C>(id)).map(&read);
-            if output.as_ref() == Some(&value) {
-                prior = Some(stamp);
-                return false;
+            let value = read(game, &key);
+            let changed = output.as_ref() != Some(&value);
+            if changed {
+                write(ui, value.clone());
+                output = Some(value);
             }
-            write(ui, value.clone());
-            output = Some(value);
-            prior = Some(stamp);
-            true
+            prior = Some(key);
+            changed
         }));
     }
     pub fn first<C: Component, T: PartialEq + Clone + 'static>(

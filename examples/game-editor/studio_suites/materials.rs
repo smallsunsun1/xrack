@@ -346,12 +346,19 @@ fn forge_profiler_freezes_independently_and_exports_capture()
             .count(),
         17
     );
+    let systems = std::fs::read_to_string(exported.join("systems.csv"))?;
+    assert!(systems.lines().count() > 17);
     assert!(
-        std::fs::read_to_string(exported.join("systems.csv"))?
+        systems
             .lines()
-            .count()
-            > 17
+            .next()
+            .is_some_and(|header| header.ends_with(",row_batches"))
     );
+    assert!(systems.lines().skip(1).all(|row| {
+        row.rsplit(',')
+            .next()
+            .is_some_and(|b| b.parse::<usize>().is_ok())
+    }));
     assert_eq!(
         std::fs::read_to_string(exported.join("viewport.csv"))?
             .lines()

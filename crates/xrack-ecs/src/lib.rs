@@ -3,6 +3,12 @@
 #![forbid(unsafe_code)]
 
 extern crate self as xrack_ecs;
+mod archetype;
+pub use archetype::PackingStats;
+mod batch;
+mod budget;
+pub use batch::{BatchingStrategy, warm_up_row_pool};
+pub use budget::ComputeBudget;
 mod diagnostics;
 pub use diagnostics::{ComponentUsage, EventUsage, WorldUsage};
 mod events;
@@ -26,7 +32,8 @@ use storage::{Column, Erased};
 pub use events::EventReader;
 pub use hierarchy::{EntityPrefab, HierarchyError};
 pub use query::{
-    Mut, Optional, ParallelQuery, Query, QueryPlan, Read, ReadOnlyQuery, With, Without, Write,
+    Added, Changed, Mut, Optional, ParallelQuery, Query, QueryPlan, Read, ReadOnlyQuery, With,
+    Without, Write,
 };
 pub use reflect::{
     ArgumentList, CallResult, Callable, ComponentData, ComponentMigration,
@@ -85,10 +92,22 @@ pub struct Revision {
 }
 
 impl Revision {
+    fn for_world(self, world: u64) -> u64 {
+        if self.world == world { self.value } else { 0 }
+    }
+
     /// Revisions from distinct worlds cannot share any entity identities.
     pub fn same_world(self, other: Self) -> bool {
         self.world == other.world
     }
+}
+
+/// Resource edits use an independent clock so changing a score or time
+/// resource never invalidates component-only caches.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ResourceRevision {
+    world: u64,
+    value: u64,
 }
 
 #[derive(Default)]
@@ -112,6 +131,8 @@ pub struct World {
     columns: HashMap<TypeId, Box<dyn Erased>>,
     streams: HashMap<TypeId, Box<dyn events::Stream>>,
     resources: HashMap<TypeId, Box<dyn Any + Send + Sync>>,
+    resource_clock: u64,
+    resource_ticks: HashMap<TypeId, u64>,
 }
 
 impl Default for World {
@@ -133,6 +154,8 @@ impl Default for World {
             columns: HashMap::new(),
             streams: HashMap::new(),
             resources: HashMap::new(),
+            resource_clock: 0,
+            resource_ticks: HashMap::new(),
         }
     }
 }
@@ -343,6 +366,8 @@ impl World {
         column.last_write = revision;
         column.changed[i] = revision;
         column.changed[j] = revision;
+        column.pages[i / storage::PAGE].touch(revision);
+        column.pages[j / storage::PAGE].touch(revision);
         Some((a, b))
     }
     fn pair<A: Component, B: Component>(&mut self) -> Option<(&mut Column<A>, &mut Column<B>)> {
@@ -368,6 +393,8 @@ impl World {
         b.last_write = revision;
         a.changed[i] = revision;
         b.changed[j] = revision;
+        a.pages[i / storage::PAGE].touch(revision);
+        b.pages[j / storage::PAGE].touch(revision);
         Some((&mut a.data[i], &mut b.data[j]))
     }
     pub fn query<T: Component>(&self) -> impl Iterator<Item = (Entity, &T)> {
@@ -381,9 +408,23 @@ impl World {
             .map(|(id, data, ())| (id, data))
     }
     pub fn join<A: Component, B: Component>(&self) -> impl Iterator<Item = (Entity, &A, &B)> {
+        let runs = self.dense_pairs::<A, B>();
+        let sparse = runs.is_none();
         let second = self.column::<B>();
-        self.query::<A>()
-            .filter_map(move |(id, a)| Some((id, a, second?.get(id)?)))
+        let direct = runs.into_iter().flatten().flat_map(|(ids, a, b)| {
+            ids.iter()
+                .copied()
+                .zip(a)
+                .zip(b)
+                .map(|((id, a), b)| (id, a, b))
+        });
+        direct.chain(
+            self.column::<A>()
+                .filter(|_| sparse)
+                .into_iter()
+                .flat_map(Column::iter)
+                .filter_map(move |(id, a)| Some((id, a, second?.get(id)?))),
+        )
     }
     /// Mutate the primary column while reading another, disjoint column.
     /// Identical types have no valid rows.
@@ -412,6 +453,7 @@ impl World {
             if let Some(other) = b.get_mut(id, revision) {
                 a.last_write = revision;
                 a.changed[i] = revision;
+                a.pages[i / storage::PAGE].touch(revision);
                 visit(id, &mut a.data[i], other);
             }
         }
@@ -426,11 +468,7 @@ impl World {
         since: Revision,
         added: bool,
     ) -> impl Iterator<Item = (Entity, &T)> {
-        let value = if since.world == self.id {
-            since.value
-        } else {
-            0
-        };
+        let value = since.for_world(self.id);
         self.column::<T>()
             .filter(move |col| {
                 if added {
@@ -440,12 +478,23 @@ impl World {
                 }
             })
             .into_iter()
-            .flat_map(move |col| {
-                let ticks = if added { &col.added } else { &col.changed };
-                col.iter()
-                    .zip(ticks)
-                    .filter_map(move |(row, &tick)| (tick > value).then_some(row))
-            })
+            .flat_map(move |col| col.since(value, added))
+    }
+    /// Removed identities, newest first, including despawns. None means the
+    /// cursor is foreign or older than retained history. Reconcile in full.
+    /// A subsequent reinsertion may already be visible on the same entity.
+    pub fn removed_since<T: Component>(
+        &self,
+        since: Revision,
+    ) -> Option<impl Iterator<Item = Entity> + '_> {
+        if since.world != self.id {
+            return None;
+        }
+        let removed = self.column::<T>().map(|col| col.removals(since.value));
+        match removed {
+            Some(None) => None,
+            other => Some(other.flatten().into_iter().flatten()),
+        }
     }
     pub fn added<T: Component>(&self, since: Revision) -> impl Iterator<Item = (Entity, &T)> {
         self.since(since, true)
@@ -459,7 +508,44 @@ impl World {
         info.sort_by_key(|c| c.name);
         info
     }
+    pub fn resource_revision(&self) -> ResourceRevision {
+        ResourceRevision {
+            world: self.id,
+            value: self.resource_clock,
+        }
+    }
+    /// Last edit to a type, including removal. The stamp outlives the value.
+    pub fn resource_stamp<T: Resource>(&self) -> ResourceRevision {
+        ResourceRevision {
+            world: self.id,
+            value: self
+                .resource_ticks
+                .get(&TypeId::of::<T>())
+                .copied()
+                .unwrap_or(0),
+        }
+    }
+    pub fn resource_changed<T: Resource>(&self, since: ResourceRevision) -> bool {
+        since.world != self.id || self.resource_stamp::<T>().value > since.value
+    }
+    fn touch_resource<T: Resource>(&mut self) {
+        self.resource_clock = self
+            .resource_clock
+            .checked_add(1)
+            .unwrap_or_else(|| panic!("resource revision exhausted"));
+        self.resource_ticks
+            .insert(TypeId::of::<T>(), self.resource_clock);
+    }
+    /// Equality-based updates keep untouched resources out of downstream work.
+    pub fn set_resource_if_neq<T: Resource + PartialEq>(&mut self, value: T) -> bool {
+        if self.resource::<T>() == Some(&value) {
+            return false;
+        }
+        self.insert_resource(value);
+        true
+    }
     pub fn insert_resource<T: Resource>(&mut self, value: T) -> Option<T> {
+        self.touch_resource::<T>();
         self.resources
             .insert(TypeId::of::<T>(), Box::new(value))?
             .downcast::<T>()
@@ -469,15 +555,18 @@ impl World {
     pub fn resource<T: Resource>(&self) -> Option<&T> {
         self.resources.get(&TypeId::of::<T>())?.downcast_ref()
     }
+    /// Like get_mut, a successful mutable borrow counts as a write.
     pub fn resource_mut<T: Resource>(&mut self) -> Option<&mut T> {
+        if !self.resources.contains_key(&TypeId::of::<T>()) {
+            return None;
+        }
+        self.touch_resource::<T>();
         self.resources.get_mut(&TypeId::of::<T>())?.downcast_mut()
     }
     pub fn remove_resource<T: Resource>(&mut self) -> Option<T> {
-        self.resources
-            .remove(&TypeId::of::<T>())?
-            .downcast::<T>()
-            .ok()
-            .map(|item| *item)
+        let value = self.resources.remove(&TypeId::of::<T>())?;
+        self.touch_resource::<T>();
+        value.downcast::<T>().ok().map(|item| *item)
     }
 }
 

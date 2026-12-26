@@ -126,9 +126,9 @@ impl<K: Copy + Send + Sync + 'static> SceneIndex<K> {
             return;
         }
         let global = world.lookup::<GlobalTransform>();
-        if world.membership_changed::<Instance3D<K>>(cursor)
-            || world.membership_changed::<GlobalTransform>(cursor)
-        {
+        let retired = world.removed_since::<Instance3D<K>>(cursor);
+        let detached = world.removed_since::<GlobalTransform>(cursor);
+        if retired.is_none() || detached.is_none() {
             self.grid.cells.clear();
             self.grid.points.clear();
             let instances = world.query::<Instance3D<K>>();
@@ -144,6 +144,23 @@ impl<K: Copy + Send + Sync + 'static> SceneIndex<K> {
             }
         } else {
             let instances = world.lookup::<Instance3D<K>>();
+            for id in retired
+                .into_iter()
+                .flatten()
+                .chain(detached.into_iter().flatten())
+            {
+                match instances(id) {
+                    None => {
+                        self.grid.remove(id);
+                    }
+                    Some(obj) => {
+                        let p = global(id).map_or(obj.transform, |g| g.current).origin();
+                        if !self.grid.set(id, [p.x, p.z]) {
+                            self.grid.remove(id);
+                        }
+                    }
+                }
+            }
             for (id, obj) in world.changed::<Instance3D<K>>(cursor) {
                 if global(id).is_none() {
                     let p = obj.transform.origin();

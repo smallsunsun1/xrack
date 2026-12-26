@@ -577,6 +577,43 @@ fn ecs_field_changes_move_only_the_bound_hud_in_aot_and_interpreter() -> Result 
             assert_eq!(scene.children[0].float("camera-yaw"), Some(0.));
         }
     }
+    #[derive(xrack_ecs::Resource, PartialEq)]
+    struct Team {
+        score: i64,
+        streak: u32,
+    }
+    let mut team = xrack_game::FieldBindings::<(
+        frame_regions_ui::Regions,
+        xrack_interpreter::Instance,
+    )>::default();
+    team.resource(
+        |s: &Team| s.score,
+        |(native, preview), value| {
+            let value = value.unwrap_or_default();
+            native.set_step(value);
+            preview.set("step", Value::Int(value)).unwrap();
+        },
+    );
+    for (score, streak, writes) in [
+        (Some(3), 0, 1),
+        (Some(3), 1, 0),
+        (Some(3), 1, 0),
+        (Some(9), 1, 1),
+        (None, 1, 1),
+    ] {
+        if let Some(score) = score {
+            game.app.world.set_resource_if_neq(Team { score, streak });
+        } else {
+            game.app.world.remove_resource::<Team>();
+        }
+        assert_eq!(team.update(&game, &mut screens), writes);
+        for scene in [screens.0.render_shared(), screens.1.try_render()?] {
+            assert_eq!(
+                scene.children[1].length("x"),
+                Some((score.unwrap_or_default() * 3) as f32)
+            );
+        }
+    }
     Ok(())
 }
 

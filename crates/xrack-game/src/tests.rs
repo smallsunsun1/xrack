@@ -1920,3 +1920,79 @@ fn boarding_and_blocked_exit_preserve_the_reserved_seat() -> Result<(), GameErro
     assert!(app.world.has::<Grounding>(passenger));
     Ok(())
 }
+
+#[test]
+fn animation_plugin_batches_frames_but_preserves_paused_rows() -> Result<(), GameError> {
+    let mut app = GameApp::new(std::time::Duration::from_millis(20))?;
+    app.add_plugin(AnimationPlugin)?;
+    app.schedule.set_execution(xrack_ecs::Execution::Parallel);
+    app.schedule.set_profiling(true);
+    for n in 0..10000 {
+        app.world.spawn((
+            AnimationState::new("walk"),
+            Playback {
+                clip: "walk",
+                paused: n % 3 == 0,
+            },
+        ));
+    }
+    let before = app.world.revision();
+    xrack_ecs::ComputeBudget::new(std::num::NonZeroUsize::MAX).run(|| app.step())?;
+    let timing = app
+        .schedule
+        .timings()
+        .iter()
+        .find(|s| s.name == "xrack.animation")
+        .unwrap();
+    assert_eq!(timing.rows, Some(10000));
+    if xrack_ecs::warm_up_row_pool() > 1 {
+        assert!(timing.row_batches > 1);
+    }
+    assert_eq!(app.world.changed::<AnimationState>(before).count(), 6666);
+    for (_, state, playback) in app.world.join::<AnimationState, Playback>() {
+        assert_eq!(state.frame, u32::from(!playback.paused));
+    }
+    Ok(())
+}
+
+#[test]
+fn cross_thread_deltas_reject_gaps_and_recover_after_overflow() {
+    let mut world = World::new();
+    let ids: Vec<_> = (0..320)
+        .map(|_| {
+            world.spawn((
+                Instance3D {
+                    prefab: 1u8,
+                    transform: Transform3D::IDENTITY,
+                },
+                AnimationState::new("walk"),
+            ))
+        })
+        .collect();
+    let mut bridge = SceneBridge::default();
+    bridge.register(1u8, Rc::new(Prefab3D::new(())));
+    let initial = SceneDelta::extract(&world, None);
+    assert_eq!(bridge.sync_delta(&initial).unwrap().spawned, ids.len());
+    world.remove::<AnimationState>(ids[0]);
+    let skipped = SceneDelta::<u8>::extract(&world, bridge.revision());
+    assert!(!skipped.is_full());
+    assert_eq!(skipped.rows().len(), 1);
+    world.despawn(ids[1]);
+    let late = SceneDelta::<u8>::extract(&world, Some(skipped.revision()));
+    assert!(bridge.sync_delta(&late).is_none());
+    assert!(bridge.node(ids[1]).is_some());
+    let delta = SceneDelta::extract(&world, bridge.revision());
+    assert_eq!(delta.removed(), [ids[1]]);
+    assert_eq!(bridge.sync_delta(&delta).unwrap().removed, 1);
+    assert!(bridge.animation(ids[0]).is_none());
+    for &id in &ids[3..] {
+        world.despawn(id);
+    }
+    let snapshot = SceneDelta::<u8>::extract(&world, bridge.revision());
+    assert!(snapshot.is_full());
+    assert_eq!(bridge.sync_delta(&snapshot).unwrap().removed, 317);
+    assert!(bridge.node(ids[2]).is_some());
+    let mut view = crate::spatial::SceneIndex::<u8>::new(&world, 8.);
+    world.despawn(ids[2]);
+    assert_eq!(view.view(&world, [-1.; 2], [1.; 2]).rows().len(), 1);
+}

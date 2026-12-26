@@ -209,3 +209,66 @@ with arrival order breaking ties. Expired scene tokens and superseded
 versions cannot publish into a new mount. Two scenes requesting the
 same key share a successful load. If the first scene goes away, the
 second keeps its own loader until the old worker releases the reservation.
+
+### React to import results
+
+Subscribe before starting an import and keep the reader alive. Poll on the
+owning thread to commit asynchronous jobs. Each reader sees future events
+independently. Cache hits, cancelled workers and superseded imports do not
+emit a second completion.
+
+```rust
+use xrack::assets::AssetEvent;
+
+let mut changes = assets.subscribe();
+// Request imports and keep the scene scope alive across updates.
+assets.poll();
+for event in changes.by_ref() {
+    match event {
+        AssetEvent::Ready(handle) => attach(assets.get(&handle)),
+        AssetEvent::ReadyWithDependencies(handle) => publish_graph(handle),
+        AssetEvent::GpuReleased(handle) => retire_gpu_record(handle),
+        AssetEvent::Invalidated(new_revision) => schedule_reload(new_revision),
+        AssetEvent::Failed(handle, message) => report(handle.key(), message),
+        AssetEvent::Resync => reconcile_visible_assets(&mut assets),
+    }
+}
+```
+
+An invalidation carries the new revision. One call to
+`AssetServer::invalidate_many` issues a single event per affected key
+including indirect dependencies. Readers share the most recent 256 events.
+A reader that falls behind receives `Resync` and resumes at the live
+position. A handle identifies an import and does not keep its bytes alive.
+When the last reader drops, the event history is released.
+
+### Development reload and renderer lifetime
+
+`AssetServer::load_graph` imports dependencies in topological order, then
+publishes `ReadyWithDependencies`. The loader receives the source and
+previously imported values indexed by logical key. Keep the returned
+`AssetGraph` to pin the imports together. The graph and its root must fit
+the configured cache budget.
+
+```rust
+let live = assets.watch(&key, |source, _dependencies| {
+    let bytes = std::fs::read(&source.file)?;
+    let size = bytes.len().max(1);
+    Ok((bytes, size))
+})?;
+assets.poll();
+let current = live.snapshot();
+```
+
+Only explicitly watched graphs participate. `poll` checks local file
+contents on the caller at most four times per second. `poll_files` forces
+one check. A failed update keeps the last complete graph available for
+drawing. Reserve enough capacity for the old and new graphs to overlap.
+For large assets use explicit invalidation and workers outside the render
+loop. Dropping the last live subscription stops future checks for that graph.
+
+Obtain a token with `assets.gpu_lease(current.handle())`. Attach it after
+registration with `render.keep_resident(key, token)`. The final clone's drop
+sends one `GpuReleased` event per residency period. This tracks ownership
+of the renderer registration. The graphics driver can retire physical
+allocations later, after submitted commands finish.

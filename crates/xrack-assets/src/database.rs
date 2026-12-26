@@ -1,6 +1,6 @@
 //! Explicit logical keys survive a source move. Only relative paths are
 //! accepted in published manifests. Dependency sets include the main file.
-use crate::{AssetPool, AssetUsage};
+use crate::{AssetEvent, AssetEvents, AssetPool, AssetUsage, notifications::Publisher};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -194,6 +194,12 @@ impl AssetDatabase {
         &mut self,
         paths: impl IntoIterator<Item = &'a Path>,
     ) -> io::Result<usize> {
+        self.invalidate_keys(paths).map(|keys| keys.len())
+    }
+    fn invalidate_keys<'a>(
+        &mut self,
+        paths: impl IntoIterator<Item = &'a Path>,
+    ) -> io::Result<Vec<String>> {
         let keys: Vec<_> = self
             .affected_recursive(paths)
             .into_iter()
@@ -207,7 +213,7 @@ impl AssetDatabase {
                 s.revision += 1;
             }
         }
-        Ok(keys.len())
+        Ok(keys)
     }
     fn check(&self) -> io::Result<()> {
         if self.iter().any(|(key, s)| {
@@ -327,6 +333,8 @@ struct Pending<T> {
 }
 pub struct AssetServer<T> {
     pending: Vec<Pending<T>>,
+    pub(crate) events: Publisher<T>,
+    pub(crate) live: crate::live::Watches<T>,
 
     failures: BTreeMap<String, (u64, String)>,
     owner: std::sync::Arc<()>,
@@ -341,6 +349,8 @@ impl<T: Send + 'static> AssetServer<T> {
             cache: AssetPool::new(budget, workers),
             failures: Default::default(),
             pending: Vec::new(),
+            events: Publisher::default(),
+            live: Default::default(),
         }
     }
     pub fn set_runtime(&mut self, runtime: Option<tokio::runtime::Handle>) {
@@ -352,8 +362,32 @@ impl<T: Send + 'static> AssetServer<T> {
     pub fn usage(&self) -> AssetUsage {
         self.cache.usage()
     }
+    /// Subscribe to future imports and invalidations. Each reader advances
+    /// independently. Continue polling this server to publish worker results.
+    pub fn subscribe(&mut self) -> AssetEvents<T> {
+        self.events.subscribe()
+    }
     pub fn invalidate(&mut self, input: &Path) -> io::Result<usize> {
-        self.db.invalidate(input)
+        self.invalidate_many([input])
+    }
+    pub fn invalidate_many<'a>(
+        &mut self,
+        paths: impl IntoIterator<Item = &'a Path>,
+    ) -> io::Result<usize> {
+        let expired = self.db.invalidate_keys(paths)?;
+        for key in &expired {
+            self.failures.remove(key);
+            self.events.send(|| {
+                AssetEvent::Invalidated(AssetHandle {
+                    key: key.clone(),
+                    revision: self.db.0[key].revision,
+                    owner: self.owner.clone(),
+                    marker: PhantomData,
+                })
+            });
+        }
+        self.prune_pending();
+        Ok(expired.len())
     }
     pub fn key(&self, key: &str) -> Option<AssetKey<T>> {
         self.db.source(key)?;
@@ -482,8 +516,11 @@ impl<T: Send + 'static> AssetServer<T> {
         match &result {
             Ok(_) => {
                 self.failures.remove(&key.key);
+                self.events.send(|| AssetEvent::Ready(handle.clone()));
             }
             Err(err) => {
+                self.events
+                    .send(|| AssetEvent::Failed(handle.clone(), err.to_string()));
                 self.failures
                     .insert(key.key.clone(), (handle.revision, err.to_string()));
             }
@@ -526,8 +563,32 @@ impl<T: Send + 'static> AssetServer<T> {
     }
     pub fn poll(&mut self) -> Vec<(String, String)> {
         let mut errors = Vec::new();
-        for ((key, rev), err) in self.cache.poll() {
+        let imports = self.cache.poll_ready(|(key, rev)| {
+            if self.db.source(key).is_some_and(|s| s.revision == *rev) {
+                self.failures.remove(key);
+                self.events.send(|| {
+                    AssetEvent::Ready(AssetHandle {
+                        key: key.clone(),
+                        revision: *rev,
+                        owner: self.owner.clone(),
+                        marker: PhantomData,
+                    })
+                });
+            }
+        });
+        for ((key, rev), err) in imports {
             if self.db.source(&key).is_some_and(|s| s.revision == rev) {
+                self.events.send(|| {
+                    AssetEvent::Failed(
+                        AssetHandle {
+                            key: key.clone(),
+                            revision: rev,
+                            owner: self.owner.clone(),
+                            marker: PhantomData,
+                        },
+                        err.clone(),
+                    )
+                });
                 self.failures.insert(key.clone(), (rev, err.clone()));
                 errors.push((key, err));
             }
@@ -555,10 +616,15 @@ impl<T: Send + 'static> AssetServer<T> {
                 ..
             } = self.pending.remove(i);
             if let Err(err) = self.request(&handle.key, bytes, owner, load) {
+                self.events
+                    .send(|| AssetEvent::Failed(handle.clone(), err.clone()));
                 self.failures
                     .insert(handle.key.clone(), (handle.revision, err.clone()));
                 errors.push((handle.key, err));
             }
+        }
+        if self.live.due() {
+            errors.extend(self.poll_files());
         }
         errors
     }

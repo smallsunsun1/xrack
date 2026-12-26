@@ -82,7 +82,7 @@ impl FrameSample {
     pub fn csv_header(out: &mut impl Write) -> io::Result<()> {
         writeln!(
             out,
-            "frame,tick,steps,dropped_us,simulation_us,stream_us,extract_us,entities,visible,batches,updated,catalog,cells,waiting,blocked,failures,cpu_bytes,gpu_reserved_bytes,atlas_bytes,actor_upload_bytes,read_bytes,written_bytes,gpu_frame,gpu_ns,submit_us,transient_limit,transient_cached,transient_in_flight,transient_uncached,transient_peak,resource_frame,device_allocated,device_reserved,world_reservation,world_peak,world_refusals,gi_scratch,gi_scratch_saved,shared_light_frames,meshlet_vertices,unbinned_vertices"
+            "frame,tick,steps,dropped_us,simulation_us,stream_us,extract_us,entities,visible,batches,updated,catalog,cells,waiting,blocked,failures,cpu_bytes,gpu_reserved_bytes,atlas_bytes,actor_upload_bytes,read_bytes,written_bytes,gpu_frame,gpu_ns,submit_us,transient_limit,transient_cached,transient_in_flight,transient_uncached,transient_peak,resource_frame,device_allocated,device_reserved,world_reservation,world_peak,world_refusals,gi_scratch,gi_scratch_saved,shared_light_frames,meshlet_vertices,unbinned_vertices,resident_views_total,resident_runs_total,resident_rows_total,resident_selected_total,resident_inactive_total,resident_shared_total,resident_seeds_total,resident_evictions_total,resident_slots,resident_cpu_row_bytes,resident_gpu_row_bytes"
         )
     }
     pub fn write_csv(&self, out: &mut impl Write) -> io::Result<()> {
@@ -142,7 +142,7 @@ impl FrameSample {
                     .map(|g| g.batches.iter().map(|(_, _, stats)| field(stats)).sum()),
             )
         };
-        writeln!(
+        write!(
             out,
             ",{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
             self.submit
@@ -164,7 +164,27 @@ impl FrameSample {
             sum(|s| s.shared_light_frames),
             sum(|s| u64::from(s.meshlet_vertex_slots)),
             sum(|s| u64::from(s.meshlet_unbinned_slots))
-        )
+        )?;
+        if let Some(graphics) = &self.graphics {
+            let d = &graphics.draws;
+            writeln!(
+                out,
+                ",{},{},{},{},{},{},{},{},{},{},{}",
+                d.resident_table_views,
+                d.resident_table_runs,
+                d.resident_table_rows,
+                d.resident_selected_views,
+                d.resident_inactive_rows,
+                d.resident_shared_views,
+                d.resident_table_seeds,
+                d.resident_table_evictions,
+                d.resident_table_slots,
+                d.resident_table_cpu_bytes,
+                d.resident_table_gpu_bytes
+            )
+        } else {
+            writeln!(out, ",,,,,,,,,,,")
+        }
     }
 }
 
@@ -219,7 +239,7 @@ impl FrameHistory {
         FrameSample::csv_header(&mut frames)?;
         writeln!(
             ecs,
-            "frame,tick,system,stage,wave,batch,rows,commands,skipped,cpu_ns"
+            "frame,tick,system,stage,wave,batch,rows,commands,skipped,cpu_ns,row_batches"
         )?;
         writeln!(
             gpu,
@@ -232,7 +252,7 @@ impl FrameHistory {
             for row in &s.systems {
                 writeln!(
                     ecs,
-                    "{},{},{},{:?},{},{},{},{},{},{}",
+                    "{},{},{},{:?},{},{},{},{},{},{},{}",
                     s.frame,
                     s.time.tick,
                     quote(row.name),
@@ -242,7 +262,8 @@ impl FrameHistory {
                     row.rows.map(|n| n.to_string()).unwrap_or_default(),
                     row.commands,
                     row.skipped,
-                    row.elapsed.as_nanos()
+                    row.elapsed.as_nanos(),
+                    row.row_batches
                 )?;
             }
             if let Some(timing) = s

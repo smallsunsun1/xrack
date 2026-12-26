@@ -3,7 +3,7 @@ use crate::{executor, query::Partition};
 
 enum Work {
     Reader(Arc<Reader>, Arc<World>),
-    Query(Arc<Visit>, Partition),
+    Query(Arc<Visit>, Partition, u64),
 }
 struct Job {
     work: Work,
@@ -18,13 +18,18 @@ impl Job {
                 read(world, &mut self.commands);
                 None
             }
-            Work::Query(visit, part) => Some(visit(part.borrow(), &mut self.commands, false)),
+            Work::Query(visit, part, since) => {
+                Some(visit(part.borrow(*since), &mut self.commands, false))
+            }
         };
         if let (Some(sample), Some(start)) = (&mut self.sample, start) {
             sample.elapsed = start.elapsed();
             sample.started = Some(start);
             sample.worker = Some(std::thread::current().id());
-            sample.rows = rows;
+            if let Some((n, batches)) = rows {
+                sample.rows = Some(n);
+                sample.row_batches = batches;
+            }
             sample.commands = self.commands.0.len();
         }
     }
@@ -60,6 +65,7 @@ impl Schedule {
                         batch: batch_id,
                         skipped: false,
                         rows: None,
+                        row_batches: 0,
                         commands: 0,
                         elapsed: Duration::ZERO,
                     })
@@ -83,7 +89,9 @@ impl Schedule {
                                 else {
                                     unreachable!()
                                 };
-                                make(i, Work::Query(visit.clone(), part))
+                                let since =
+                                    self.nodes[i].run.last_run.components.for_world(world.id);
+                                make(i, Work::Query(visit.clone(), part, since))
                             })
                             .collect()
                     } else {
@@ -111,7 +119,7 @@ impl Schedule {
                         },
                     ) in indices.iter().zip(jobs)
                     {
-                        if let Work::Query(_, part) = work {
+                        if let Work::Query(_, part, _) = work {
                             parts.push(part);
                         }
                         if let Some(s) = sample {
@@ -135,6 +143,11 @@ impl Schedule {
                     }
                     if let Some(failure) = failure {
                         std::panic::resume_unwind(failure);
+                    }
+                    // Every query reads disjoint or shared inputs. Advance
+                    // only after the whole batch succeeds, before commands.
+                    for &i in indices {
+                        self.nodes[i].run.last_run = Cursor::capture(world);
                     }
                     continue;
                 }
@@ -170,7 +183,11 @@ impl Schedule {
                         t.commands = buffer.0.len().saturating_sub(before);
                         match outcome {
                             Outcome::Skipped => t.skipped = true,
-                            Outcome::Ran(rows) => t.rows = rows,
+                            Outcome::Ran(Some((rows, batches))) => {
+                                t.rows = Some(rows);
+                                t.row_batches = batches;
+                            }
+                            Outcome::Ran(None) => {}
                         }
                         if let Some(window) = &mut self.capture {
                             window.push(t)

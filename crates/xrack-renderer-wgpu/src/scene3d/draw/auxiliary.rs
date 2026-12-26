@@ -206,7 +206,7 @@ impl<'a> Lighting<'a> {
         stats.shadow_packed_passes = shadow.packed_passes;
         let guides = shadow.guides;
         let shadow = shadow.atlas;
-        let matrices = if shaded_replay {
+        let matrices = if shaded_replay && !shadow.device_fit {
             projections
                 .upload(
                     ctx.device,
@@ -249,7 +249,11 @@ impl Frame<'_> {
             light.lights.lights(),
             (camera, cascade_camera),
             (self.path, self.source.shadow_debug),
-            self.eligibility.native.as_ref(),
+            (
+                self.eligibility.native.as_ref(),
+                self.table_draw
+                    .and_then(|draw| Some((self.source.model?.table_projection()?, &draw.seed))),
+            ),
             if light.scattering.strength > 0.0 {
                 volumetric_fog::receiver_corners(&self.surroundings.fog_volumes)
             } else {

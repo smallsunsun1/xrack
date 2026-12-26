@@ -14,8 +14,12 @@ from publish_crates import BOOTSTRAP_CRATES
 
 VERSION = r"(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)"
 VSCODE = "crates/xrack-lsp/vscode"
-# The web launcher is a separate workspace with local XRack path dependencies.
-CARGO_LOCKS = (Path("Cargo.lock"), Path("examples/emberwatch/Cargo.lock"))
+# These separate workspaces resolve XRack through local paths.
+CARGO_LOCKS = (
+    Path("Cargo.lock"),
+    Path("examples/emberwatch/Cargo.lock"),
+    Path("examples/game-plugin/Cargo.lock"),
+)
 # Match release fields, not example application versions or historical notes.
 DEPENDENCY = r'(?m)^xrack(?:c)?(?:-[\w-]+)?\s*=\s*(?:\{[^}\n]*?\bversion\s*=\s*)?"=?'
 BAZEL = r'(?m)^\s*version\s*=\s*"'

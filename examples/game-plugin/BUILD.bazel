@@ -1,0 +1,24 @@
+load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
+
+rust_library(
+    name = "xrack_example_recharge",
+    srcs = ["src/lib.rs"],
+    crate_root = "src/lib.rs",
+    edition = "2024",
+    deps = [
+        "//crates/xrack-ecs:xrack_ecs",
+        "//crates/xrack-game:xrack_game",
+    ],
+)
+
+rust_test(
+    name = "host_test",
+    srcs = ["tests/host.rs"],
+    crate_root = "tests/host.rs",
+    edition = "2024",
+    deps = [
+        ":xrack_example_recharge",
+        "//crates/xrack-ecs:xrack_ecs",
+        "//crates/xrack-game:xrack_game",
+    ],
+)

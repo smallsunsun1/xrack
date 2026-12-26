@@ -61,6 +61,7 @@ class ReleaseVersionTest(unittest.TestCase):
                 "crates/xrack-game-editor/app/package_macos.sh",
                 "examples/game-editor/BUILD.bazel",
                 "examples/ironwood/BUILD.bazel",
+                "examples/game-plugin/Cargo.toml",
                 "bindings/python/BUILD.bazel",
                 "templates/native/Cargo.toml",
                 "templates/python/requirements.txt",
@@ -98,10 +99,15 @@ class ReleaseVersionTest(unittest.TestCase):
                 (root / "docs/testing/README.md").read_text(),
             )
             self.assertIn("## 0.13.0 release notes", notes)
+            plugin = (root / "examples/game-plugin/Cargo.toml").read_text()
+            self.assertIn(f'version = "={future}"', plugin)
+            self.assertIn('version = "0.1.0"', plugin)
             for lock in release.CARGO_LOCKS:
+                # The standalone native plugin needs only the game and ECS crates.
+                package = "xrack-game" if lock.parent.name == "game-plugin" else "xrack"
                 self.assertTrue(
                     any(
-                        s.startswith(f"{lock.as_posix()}: xrack ")
+                        s.startswith(f"{lock.as_posix()}: {package} ")
                         for s in release.lock_errors(root, future)
                     )
                 )

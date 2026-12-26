@@ -1478,6 +1478,9 @@ enum LoadMode<'a> {
 
 #[derive(Default)]
 struct Host {
+    // Resolve dependencies every time, but reuse unchanged syntax trees
+    // across successive editor snapshots in this host.
+    compiler: xrack_compiler::PreviewCompiler,
     debugger: Option<Rc<Debugger>>,
     active: Option<Preview>,
     pending: Option<Preview>,
@@ -1517,7 +1520,9 @@ impl Host {
     ) -> Result<(Reply, Vec<u8>), PreviewError> {
         self.pending = None;
         self.start_renderer();
-        let preview = xrack_compiler::prepare_preview(text, filename, buffers)
+        let preview = self
+            .compiler
+            .prepare(text, filename, buffers)
             .map_err(|error| failure(error.to_string()))?;
         self.stage_module(preview, filename, component, mode)
     }
@@ -4560,6 +4565,47 @@ export component Stepper inherits Window {
         assert_eq!(branch(&host), ["caption"]);
         activate(&mut host);
         assert_eq!(branch(&host), ["message"]);
+    }
+
+    #[test]
+    fn incremental_preview_observes_unsaved_imports_and_recovers_from_errors() {
+        let mut host = Host {
+            check: true,
+            ..Host::default()
+        };
+        let root = std::env::temp_dir().canonicalize().unwrap();
+        let main = root.join("main.xr");
+        let child = root.join("child.xr");
+        let text = r#"import { Child } from "child.xr";
+            export component Main inherits Window {
+                in-out property <int> offset: 0;
+                out property <int> result <- view.number + root.offset;
+                view := Child {}
+            }"#;
+        let reload = |host: &mut Host, source: &str| {
+            host.load(
+                main.to_str().unwrap(),
+                text,
+                BTreeMap::from([(child.clone(), source.to_owned())]),
+                Some("Main".into()),
+            )?;
+            host.request(Request::Activate {
+                scene_selection: None,
+            })
+        };
+        let active = |host: &Host| host.active.as_ref().unwrap().instance.clone();
+        let version =
+            r#"export component Child inherits Rectangle { out property <int> number: 1; }"#;
+        reload(&mut host, version).unwrap();
+        active(&host).set("offset", Value::Int(10)).unwrap();
+        assert_eq!(active(&host).get("result").unwrap(), Value::Int(11));
+        assert!(reload(&mut host, "export component Child {").is_err());
+        assert!(host.pending.is_none());
+        assert_eq!(active(&host).get("result").unwrap(), Value::Int(11));
+        reload(&mut host, &version.replace(": 1;", ": 2;")).unwrap();
+        assert_eq!(active(&host).get("result").unwrap(), Value::Int(12));
+        reload(&mut host, version).unwrap();
+        assert_eq!(active(&host).get("result").unwrap(), Value::Int(11));
     }
 
     #[test]

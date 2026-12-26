@@ -102,8 +102,26 @@ impl SceneObject {
 
     /// Corners of the transformed mesh bounds.
     pub fn bounds_corners(&self) -> [[f32; 3]; 8] {
+        self.bounds_at(self.transform_rows())
+    }
+
+    /// Exact bounds of one live row of a translated table, without cloning
+    /// a SceneObject or materializing a SceneGeometry.
+    #[doc(hidden)]
+    pub fn table_bounds(&self, offset: usize) -> [[f32; 3]; 8] {
+        if let Some((_, first, world)) = self.table_parent()
+            && let Some(mut pose) = self.local_rows_at(first as usize + offset)
+        {
+            for (row, parent) in pose.iter_mut().zip(world) {
+                row[3] += parent[3];
+            }
+            return self.bounds_at(pose);
+        }
+        self.bounds_corners()
+    }
+
+    fn bounds_at(&self, transform: [[f32; 4]; 3]) -> [[f32; 3]; 8] {
         let (min, max) = self.render_bounds();
-        let transform = self.transform_rows();
         std::array::from_fn(|corner| {
             let [x, y, z] = std::array::from_fn(|axis| {
                 if corner & (1 << axis) == 0 {

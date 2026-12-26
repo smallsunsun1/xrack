@@ -254,7 +254,10 @@ impl InstanceBuffers {
         set: &Arc<InstanceSet>,
         (objects, projection): (
             &[SceneObject],
-            Option<&xrack_runtime::scene3d::TableProjection>,
+            Option<(
+                &xrack_runtime::scene3d::TableProjection,
+                &xrack_runtime::scene3d::TableProjection,
+            )>,
         ),
         meshes: &mut MeshCache,
         (camera, size): (&SceneCamera, [u32; 2]),
@@ -292,7 +295,7 @@ impl InstanceBuffers {
             .iter()
             .filter_map(|&row| {
                 let object = match projection {
-                    Some(layout) => layout.ordinary(row)?,
+                    Some((layout, seed)) => layout.ordinary_in(seed, row)?,
                     None => &objects[row],
                 };
                 Screen::project(object, camera, size)
@@ -418,7 +421,7 @@ pub(in crate::scene3d) struct DepthVisibility {
 }
 impl DepthVisibility {
     pub(in crate::scene3d) fn begin_frame(&mut self) {
-        self.frustum.used = false;
+        self.frustum.used = 0;
         self.cache.last = None;
     }
 

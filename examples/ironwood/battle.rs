@@ -441,7 +441,7 @@ fn simulation_schedule() -> Schedule {
             })
             .in_set("retirement"),
         )
-        .each::<(Write<Status>, Write<Unit>)>("effects", &[], |_, (mut s, mut u), _| {
+        .par_each::<(Write<Status>, Write<Unit>)>("effects", &[], |_, (mut s, mut u), _| {
             s.buffs.advance(1, |_| {});
             s.tactic_cd = s.tactic_cd.saturating_sub(1);
             s.rescue = s.rescue.saturating_sub(1);
@@ -471,7 +471,7 @@ fn simulation_schedule() -> Schedule {
             s.stopped = s.stun > 0;
             s.stun = s.stun.saturating_sub(1);
         })
-        .each::<(Write<Unit>, Read<Status>)>("orders", &["effects"], |_, (mut u, s), _| {
+        .par_each::<(Write<Unit>, Read<Status>)>("orders", &["effects"], |_, (mut u, s), _| {
             if !s.stopped
                 && u.remaining == 0
                 && u.hp > 0
@@ -482,7 +482,7 @@ fn simulation_schedule() -> Schedule {
                 u.start(next);
             }
         })
-        .each::<(Write<Route>, Write<Unit>)>(
+        .par_each::<(Write<Route>, Write<Unit>)>(
             "routes",
             &["orders"],
             |_, (mut route, mut unit), _| {
@@ -492,7 +492,7 @@ fn simulation_schedule() -> Schedule {
                 }
             },
         )
-        .each::<(Write<Unit>, Read<Status>, Read<Pos>)>(
+        .par_each::<(Write<Unit>, Read<Status>, Read<Pos>)>(
             "training",
             &["effects"],
             |site, (mut u, s, &origin), out| {

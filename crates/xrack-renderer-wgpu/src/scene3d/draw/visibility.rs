@@ -410,18 +410,13 @@ impl Culling<'_> {
         let eligibility = &frame.eligibility;
         if let Some(draw) = frame.table_draw {
             return Selection {
-                selected: false,
+                selected: draw.selected,
                 instances: Some(draw.set.clone()),
                 gpu_plan: Some(draw.plan.clone()),
                 masks: self.visible_rows(scene, Some(&draw.set), frame, None, true),
             };
         }
-        let selected = InstanceSelection {
-            id: node.text("selected-object").unwrap_or_default().to_owned(),
-            rows: model.map_or_else(Vec::new, |model| {
-                model.resolve_nodes(node.strings("selected-nodes"))
-            }),
-        };
+        let selected = frame.source.selection();
         let previous_bytes = scene.instances.uploaded_bytes();
         let instances = self
             .objects
@@ -510,7 +505,9 @@ impl Culling<'_> {
             && let Some(layout) = model.and_then(|m| m.table_projection())
             && let Some(geometry) = frame.geometry
         {
-            scene.instances.remember_tables(layout, geometry, set);
+            scene
+                .instances
+                .remember_tables(layout, geometry, set, stats);
         }
         let masks = self.visible_rows(
             scene,

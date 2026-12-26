@@ -272,6 +272,21 @@ new file. The reader rejects symlinks and files above 64 KiB. Use an
 ordinary Cargo lockfile alongside the selection to pin source versions.
 See the generated Orbit project for a single-module example.
 
+### Review an extension upgrade
+
+The [standalone plugin](../examples/game-plugin/README.md) builds a
+two-component native module and exercises it from a separate host crate.
+`GameModule::HOST_API` is an inclusive range for the native registration
+contract. `GameModule::VERSION` covers the module schema. Cargo versions
+select the compiled code. These numbers are independent of the Studio
+authoring protocol.
+
+Call `catalog.review_upgrade(&old_lock)` to resolve the same roots against
+the trusted factories currently registered. Inspect `changes` and
+`order_changed` before writing the proposed bundle to a new location.
+Regular installation continues to require an exact lock. This explicit
+step does not migrate saved game data or download code.
+
 ## Bind an ECS field to a screen
 
 Implement this optional method on `GameScreen` to connect a field to an
@@ -283,6 +298,12 @@ fn bind_fields(fields: &mut xrack::game::FieldBindings<Self>) {
                  |ui, hp| ui.set_hp(hp.unwrap_or_default()));
 }
 ```
+
+For team scores, timers and other singletons, use
+`fields.resource(|s: &Team| s.score, |ui, score| ui.set_score(score.unwrap_or_default()))`.
+The projection reads the resource only when its revision changes. A change
+to another field leaves the UI setter alone. Removing the resource delivers
+`None` when the binding previously had a value.
 
 Use `fields.bind(|game| game.layer.entity(42), read, write)` to follow
 a stable map key. Bindings run after the screen's ordinary `present`

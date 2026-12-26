@@ -114,10 +114,14 @@ impl InstanceTableRow {
     }
 }
 
+mod pool;
+pub use pool::{InstanceHandle3D, InstancePool3D};
+
 /// An immutable table of decoded or procedurally generated placements.
 #[derive(Clone, Debug, Default)]
 pub struct InstanceTable3D {
     source: Option<InstanceSource>,
+    revision: Option<Arc<pool::Revision>>,
     // Shared by all windows over the same immutable backing storage.
     origin_bounds: Option<Arc<OnceLock<[[f32; 3]; 2]>>>,
     id: u64,
@@ -127,13 +131,36 @@ pub struct InstanceTable3D {
 
 #[derive(Debug)]
 struct SourceRows {
-    keys: Arc<[RowKey]>,
+    keys: Keys,
     indices: OnceLock<HashMap<RowKey, usize>>,
 }
 
+#[derive(Debug)]
+enum Keys {
+    Flat(Arc<[RowKey]>),
+    Pages(Arc<pool::Pages>),
+}
+impl Keys {
+    fn get(&self, i: usize) -> Option<&RowKey> {
+        match self {
+            Self::Flat(rows) => rows.get(i),
+            Self::Pages(p) => Some(&p.row(i)?.0),
+        }
+    }
+    fn len(&self) -> usize {
+        match self {
+            Self::Flat(rows) => rows.len(),
+            Self::Pages(p) => p.len,
+        }
+    }
+}
 impl PartialEq for SourceRows {
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.keys, &other.keys) || self.keys == other.keys
+        match (&self.keys, &other.keys) {
+            (Keys::Flat(a), Keys::Flat(b)) => Arc::ptr_eq(a, b) || a == b,
+            (Keys::Pages(a), Keys::Pages(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
     }
 }
 
@@ -141,11 +168,8 @@ impl SourceRows {
     fn index(&self, key: RowKey) -> Option<usize> {
         self.indices
             .get_or_init(|| {
-                self.keys
-                    .iter()
-                    .copied()
-                    .enumerate()
-                    .map(|(index, key)| (key, index))
+                (0..self.keys.len())
+                    .filter_map(|index| Some((*self.keys.get(index)?, index)))
                     .collect()
             })
             .get(&key)
@@ -161,11 +185,15 @@ pub struct SceneInstancePlacement(pub(super) SceneTransform);
 #[derive(Clone, Debug)]
 enum InstanceSource {
     Rows(Arc<[InstancePlacement]>),
+    Paged(Arc<pool::Pages>),
     Random(Arc<RandomInstances>),
 }
 
 impl PartialEq for InstanceTable3D {
     fn eq(&self, other: &Self) -> bool {
+        if self.revision.is_some() || other.revision.is_some() {
+            return self.id == other.id && self.rows == other.rows;
+        }
         self.rows == other.rows
             && match (&self.source, &other.source) {
                 (Some(InstanceSource::Rows(a)), Some(InstanceSource::Rows(b))) => {
@@ -188,11 +216,13 @@ impl InstanceTable3D {
     fn new(source: InstanceSource) -> Self {
         let count = match &source {
             InstanceSource::Rows(rows) => rows.len(),
+            InstanceSource::Paged(pages) => pages.len,
             InstanceSource::Random(random) => random.len(),
         };
         Self {
             origin_bounds: matches!(source, InstanceSource::Rows(_)).then(Arc::default),
             source: Some(source),
+            revision: None,
             id: crate::model::next_model_id(),
             rows: 0..count,
             source_rows: None,
@@ -267,7 +297,7 @@ impl InstanceTable3D {
         if placements.len() == count {
             Self {
                 source_rows: Some(Arc::new(SourceRows {
-                    keys: keys.into(),
+                    keys: Keys::Flat(keys.into()),
                     indices: OnceLock::new(),
                 })),
                 ..Self::new(InstanceSource::Rows(placements.into()))
@@ -360,6 +390,7 @@ impl InstanceTable3D {
     fn sample_source(&self, index: usize) -> Option<InstancePlacement> {
         match self.source.as_ref()? {
             InstanceSource::Rows(rows) => rows.get(index).copied(),
+            InstanceSource::Paged(pages) => Some(pages.row(index)?.1),
             InstanceSource::Random(random) if index < random.len() => random.sample(index),
             _ => None,
         }
@@ -372,6 +403,7 @@ impl InstanceTable3D {
     fn transform_source(&self, index: usize) -> Option<SceneTransform> {
         match self.source.as_ref()? {
             InstanceSource::Rows(rows) => Some(rows.get(index)?.transform),
+            InstanceSource::Paged(pages) => Some(pages.row(index)?.1.transform),
             InstanceSource::Random(random) if index < random.len() => random.transform(index),
             _ => None,
         }
@@ -482,7 +514,36 @@ pub(super) struct TableParent {
     pub deferred_basis: bool,
 }
 
+pub(super) enum DenseRows<'a> {
+    Flat(&'a [InstancePlacement]),
+    Paged(&'a pool::Pages, Range<usize>),
+}
+impl DenseRows<'_> {
+    pub(super) fn len(&self) -> usize {
+        match self {
+            Self::Flat(rows) => rows.len(),
+            Self::Paged(_, range) => range.len(),
+        }
+    }
+}
+impl std::ops::Index<usize> for DenseRows<'_> {
+    type Output = InstancePlacement;
+    fn index(&self, i: usize) -> &Self::Output {
+        match self {
+            Self::Flat(rows) => &rows[i],
+            Self::Paged(pages, range) => {
+                assert!(i < range.len());
+                pages.placement(range.start + i)
+            }
+        }
+    }
+}
 impl InstancePlacements {
+    pub(super) fn edits(&self) -> Option<(u64, u64, &[Range<usize>])> {
+        let rev = self.table.revision.as_ref()?;
+        Some((rev.lineage, rev.previous, &rev.ranges))
+    }
+
     pub(super) fn resource_id(&self) -> u64 {
         self.table.id
     }
@@ -517,22 +578,21 @@ impl InstancePlacements {
 
     /// Translation is monotone on each axis. Checking both extremes proves
     /// the same rounded origin bound as checking every translated point.
-    pub(super) fn translated_rows(&self, root: SceneTransform) -> Option<&[InstancePlacement]> {
-        let InstanceSource::Rows(all) = self.table.source.as_ref()? else {
-            return None;
-        };
-        let bounds = self.table.origin_bounds.as_ref()?.get_or_init(|| {
-            let mut min = [f32::INFINITY; 3];
-            let mut max = [f32::NEG_INFINITY; 3];
-            for row in all.iter() {
-                for axis in 0..3 {
-                    let v = row.transform.origin[axis];
-                    min[axis] = min[axis].min(v);
-                    max[axis] = max[axis].max(v);
-                }
+    pub(super) fn translated_rows(&self, root: SceneTransform) -> Option<DenseRows<'_>> {
+        let (bounds, rows) = match self.table.source.as_ref()? {
+            InstanceSource::Rows(all) => {
+                let bounds = self
+                    .table
+                    .origin_bounds
+                    .as_ref()?
+                    .get_or_init(|| pool::extrema(all.iter()));
+                (bounds, DenseRows::Flat(all.get(self.rows.clone())?))
             }
-            [min, max]
-        });
+            InstanceSource::Paged(pages) => {
+                (&pages.bounds, DenseRows::Paged(pages, self.rows.clone()))
+            }
+            InstanceSource::Random(_) => return None,
+        };
         // A slice can exclude the extremum. Let the ordinary expander decide
         // in that case. Never publish an incorrect count or truncate a table.
         for corner in bounds {
@@ -540,14 +600,7 @@ impl InstancePlacements {
             translated.origin += nalgebra::Vector3::from(*corner);
             translated.checked_origin()?;
         }
-        self.dense_rows()
-    }
-
-    pub(super) fn dense_rows(&self) -> Option<&[InstancePlacement]> {
-        let InstanceSource::Rows(rows) = self.table.source.as_ref()? else {
-            return None;
-        };
-        rows.get(self.rows.clone())
+        Some(rows)
     }
 
     pub(super) fn surface_instance_source(
@@ -556,11 +609,7 @@ impl InstancePlacements {
         uses_item_texture: bool,
         parent: Option<SceneTransform>,
     ) -> Option<SurfaceInstanceSource> {
-        let keys = self
-            .table
-            .source_rows
-            .as_ref()
-            .map(|source| source.keys.clone());
+        let keys = self.table.source_rows.clone();
         if keys.is_none() && parent.is_none() {
             return None;
         }
@@ -585,7 +634,7 @@ impl InstancePlacements {
 /// copy must not incur a second atomic reference update per instance.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct SurfaceInstanceSource {
-    keys: Option<Arc<[RowKey]>>,
+    keys: Option<Arc<SourceRows>>,
     pub(super) parent: Option<TableParent>,
     pub(super) nested: bool,
     pub(super) uses_item_texture: bool,
@@ -593,7 +642,7 @@ pub(super) struct SurfaceInstanceSource {
 
 impl SurfaceInstanceSource {
     pub(super) fn key(&self, index: u32) -> Option<RowKey> {
-        self.keys.as_ref()?.get(index as usize).copied()
+        self.keys.as_ref()?.keys.get(index as usize).copied()
     }
 }
 

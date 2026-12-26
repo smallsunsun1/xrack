@@ -57,7 +57,7 @@ struct Dense<'a> {
     part: SceneObject,
     source: Source,
     batch: &'a super::TableBatch,
-    samples: &'a [InstancePlacement],
+    samples: crate::scene3d::instance_table::DenseRows<'a>,
     row: u32,
 }
 enum Run<'a> {
@@ -213,7 +213,7 @@ pub struct TableProjection {
     count: usize,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct TableRun {
     start: usize,
     count: usize,
@@ -236,6 +236,97 @@ impl TableProjection {
                     && a.head.is_reflected() == b.head.is_reflected()
             })
     }
+    /// A GPU slot is keyed by source identity and absolute row, not by the
+    /// compacted index in this frame. Only contiguous subwindows of existing
+    /// runs can reuse the seed. New sources and changed materials reseed.
+    pub fn fits_within(&self, seed: &Self) -> bool {
+        self.runs.len() == seed.runs.len()
+            && self.runs.iter().zip(&seed.runs).all(|(now, old)| {
+                let fits = match (now.key, old.key) {
+                    (Some((id, first)), Some((base, offset))) => {
+                        (id == base
+                            || now
+                                .head
+                                .instance_edits()
+                                .zip(old.head.instance_edits())
+                                .is_some_and(|(a, b)| a.0 == b.0))
+                            && first >= offset
+                            && (first - offset) as usize + now.count <= old.count
+                    }
+                    (None, None) => now.head.is_reflected() == old.head.is_reflected(),
+                    _ => false,
+                };
+                fits && now.local == old.local
+            })
+    }
+
+    /// Allocate physical slots for a growing pool. The immutable templates
+    /// retain the render state and shader ordinals only. All active world
+    /// transforms will be composed from the live pool before drawing.
+    pub fn grown_seed(
+        &self,
+        seed: &Self,
+        geometry: &SceneGeometry,
+        limit: usize,
+    ) -> Option<(Arc<Self>, Arc<SceneGeometry>)> {
+        if self.runs.len() != seed.runs.len() || seed.count != geometry.len() {
+            return None;
+        }
+        let mut runs = Vec::with_capacity(seed.runs.len());
+        let mut count = 0usize;
+        for (now, old) in self.runs.iter().zip(&seed.runs) {
+            let mut run = old.clone();
+            run.start = count;
+            if now.count > old.count {
+                let (_, first) = now.key?;
+                let (_, base) = old.key?;
+                if base != first || now.head.instance_edits()?.0 != old.head.instance_edits()?.0 {
+                    return None;
+                }
+                let cap = crate::scene3d::MAX_MESH_INSTANCES.checked_sub(base as usize)?;
+                let next = old.count + old.count.div_ceil(8);
+                run.count = now.count.max(next.next_multiple_of(32)).min(cap);
+            }
+            count = count.checked_add(run.count)?;
+            runs.push(run);
+        }
+        let next = Self { count, runs };
+        if count <= seed.count || count > limit.min(MAX_NODES) || !self.fits_within(&next) {
+            return None;
+        }
+        let mut objects = Vec::with_capacity(count);
+        let mut inputs = Vec::with_capacity(next.runs.len());
+        let mut summary = super::GeometrySummary::empty();
+        for (old, run) in seed.runs.iter().zip(&next.runs) {
+            inputs.push(run.start as u32);
+            summary.include(&run.head, run.start..run.start + run.count);
+            objects.extend_from_slice(&geometry.objects()[old.start..old.start + old.count]);
+            for offset in old.count..run.count {
+                let mut slot = old.head.clone();
+                let ordinal = old.key?.1 + offset as u32;
+                slot.instance_order.as_mut()?.ordinal = ordinal;
+                slot.imported_placement.as_mut()?.1 = Some(ordinal);
+                objects.push(slot);
+            }
+        }
+        Some((
+            Arc::new(next),
+            SceneGeometry::from_summary(
+                objects.into(),
+                0,
+                None,
+                summary,
+                Some(inputs.into_boxed_slice()),
+            ),
+        ))
+    }
+
+    /// Loose siblings have a different compacted row after a table shrinks.
+    pub fn ordinary_in(&self, seed: &Self, row: usize) -> Option<&SceneObject> {
+        let index = seed.runs.binary_search_by_key(&row, |run| run.start).ok()?;
+        let run = self.runs.get(index)?;
+        run.key.is_none().then_some(&run.head)
+    }
     pub fn runs(&self) -> impl ExactSizeIterator<Item = (usize, usize, &SceneObject)> {
         self.runs
             .iter()
@@ -257,8 +348,8 @@ impl Expansion<'_> {
         for (end, run) in &self.runs {
             match run {
                 Run::Table(dense) => {
-                    // Blockers use a world-space box for each placement.
-                    if matches!(dense.part.mesh, super::Mesh3D::Box) || dense.batch.depth_sorting {
+                    // Instanced boxes are excluded from the loose blocker list.
+                    if dense.batch.depth_sorting {
                         return None;
                     }
                     let head = run.object(0);
@@ -278,7 +369,8 @@ impl Expansion<'_> {
                     for offset in 0..objects.len() {
                         let head = run.object(offset);
                         if head.instance_order().is_some()
-                            || !matches!(head.mesh, super::Mesh3D::Box)
+                            || head.skin_palette().is_some()
+                            || head.morph_weights().is_some()
                         {
                             return None;
                         }

@@ -14,6 +14,7 @@ def xrack_test_suites():
             "//crates/xrack-core:core_test",
             "//crates/xrack-ecs:ecs_test",
             "//crates/xrack-game:game_test",
+            "//examples/game-plugin:host_test",
             "//crates/xrack-game:room_load_test",
             "//crates/xrack-game:world_test",
             "//crates/xrack:streaming_test",
@@ -51,6 +52,7 @@ def xrack_test_suites():
         name = "ci_desktop_manual",
         tags = ["manual"],
         tests = [
+            "//bazel/allocator:allocator_test",
             "//bindings/python:live_test",
             "//bindings/python:window_test",
         ],

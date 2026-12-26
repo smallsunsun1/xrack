@@ -123,6 +123,18 @@ impl<L: RegionSource> Regions<L> {
         &self.static_roots
     }
     /// Warm the next route cells without making them visible or simulated.
+    /// Load ahead of a moving observer using only the stream's spare
+    /// capacity. The authoritative sources still control activation.
+    pub fn prefetch_ahead(
+        &mut self,
+        source: StreamingSource,
+        direction: [i32; 2],
+        steps: u8,
+        limit: usize,
+    ) -> Result<(), GameError> {
+        let cells = source.lookahead(direction, steps, limit).map_err(error)?;
+        self.set_prefetch(&cells)
+    }
     pub fn set_prefetch(&mut self, cells: &[Cell]) -> Result<(), GameError> {
         self.cache.set_prefetch(cells).map_err(error)
     }

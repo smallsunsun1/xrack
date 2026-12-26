@@ -251,6 +251,40 @@ payloads.
   the intermediate arrays of transformed objects. Explicit geometry queries
   still materialize a snapshot on demand. LOD, skins and authored collision
   geometry keep their existing preparation paths.
+* Rust applications can batch insertion, removal and motion with
+  `xrack_runtime::scene3d::InstancePool3D`. Publish a snapshot to an
+  `instancetable3d` input once per tick, as in the
+  [traffic benchmark](../benchmarks/driving_sim/traffic.rs). The same
+  table works with a generated setter or the interpreter's
+  `Value::InstanceTable3D`.
+
+  ```rust
+  use xrack_runtime::{Point3D, scene3d::{InstancePool3D, InstanceTableRow}};
+
+  let mut pool = InstancePool3D::default();
+  let vehicle = pool.insert(InstanceTableRow::default()).ok_or("invalid pose")?;
+  let moved = pool.update(vehicle, InstanceTableRow {
+      position: Point3D::new(12., 0., 3.),
+      ..Default::default()
+  });
+  assert!(moved);
+  app.set_fleet(pool.snapshot());
+  ```
+
+  Keep the handle for subsequent updates. Removing a vehicle moves the
+  last row into its slot, so a saved row index can refer to another vehicle.
+  Use `pool.index(handle)` to resolve the current slot. Old snapshots keep
+  their original keys. The pool accepts positive scales, white tint and
+  zero custom data. Use ordinary instance tables for other attributes.
+  A snapshot shares immutable pages of 32 placements, row keys and origin
+  bounds. An update rebuilds the touched pages and a small page directory.
+  Removing a tail row also refreshes the shortened page. A snapshot can
+  outlive subsequent edits to the same pool. An unchanged snapshot reuses
+  its table identity. The renderer
+  coalesces adjacent dirty rows and uploads 48 bytes per changed transform
+  once per shared source range, even across several meshes. Check
+  `resident_patch_rows` and `resident_patch_ranges`. Skipped versions
+  force a local matrix refresh before any new deltas can apply.
 * After a successful opaque GPU material pass, eligible translated tables
   can skip the final world-space array on subsequent frames. The runtime
   computes coordinate extrema once per immutable source. Translating both
@@ -260,15 +294,51 @@ payloads.
   counts and local mesh state. Current loose box transforms drive occlusion.
   The GPU composes absolute transforms again before culling. The seed
   geometry provides immutable draw metadata, never the current picking data.
-  The cache holds one layout with at most 64 runs. An incompatible selection,
-  view filter, ray tracing or changed layout can require full geometry.
+  Up to four recently used layouts, each with at most 64 runs, can be
+  retained. Mesh and material changes, new table identities, view filters
+  and ray tracing can still require a new seed or full geometry.
+* `selected-object` and `selected-nodes` are resolved against the live model.
+  Selection follows the authored object or node row, not an arbitrary
+  individual copy. The GPU changes the selection bit when composing the
+  absolute pose. Clearing a selection clears the bit on the next draw.
+* A table's `instance-start-index` and `instance-count-override` can move,
+  shrink and regrow inside the originally uploaded range. GPU slots keep
+  their absolute ordinals. Frustum and occlusion passes skip inactive slots
+  before counting draws. Bounds and picks use the current logical rows. The
+  full reserved range still consumes GPU memory and dispatch work. This
+  path requires at least 128 live rows per table and at least 3,072 rows
+  in the initial rigid draw set. A pool that grows at the same starting
+  index reserves at least the requested size or about 12.5% more slots,
+  rounded to a 32-row boundary within the table limit. Existing instance
+  data moves by device copies. The renderer rebuilds layout metadata
+  on a capacity change, then reuses the reserved slots. Monitor
+  `resident_growths` and `resident_migrated_bytes` for these events.
+  Migration bytes count device copies of destination instance rows
+  separately from host uploads. Replacing the source, changing the
+  material layout or exceeding device limits can still require a new seed.
+* Cameras with the same pose, live range and selection can reuse the same
+  composed vertex buffer. Visibility, depth and indirect outputs belong to
+  each view. Different highlights or poses in the same frame must not
+  overwrite a buffer still in use by a sibling view.
 * Camera depth, ambient occlusion and shadowed views can use the same
   resident rigid transforms. These passes use the frustum stream in place
-  of camera-only material occlusion. Shadow fitting also reads the current
-  CPU geometry so a caster outside the camera can still affect the image.
-  A shadowed frame may expand the scene even when `resident_table_views`
-  increments. Use `//benchmarks:traffic_gpu_test` to compare the sequence
-  of depth, AO and shadow settings against a fresh reference on both hosts.
+  of camera-only material occlusion. For an eligible set of uncascaded
+  directional lights the GPU projects live instances into light space
+  in tiles of up to 128 rows. A second compute pass reduces those bounds
+  and writes the projection used by depth and shading in the same command
+  stream. This includes off-camera casters and excludes unused capacity.
+  `resident_shadow_fits` counts projections encoded on the device.
+  Cascades, point and spot lights, authored shadow envelopes and fog
+  receiver bounds retain CPU fitting. Only a complete run may use
+  both partitions of a camera-compacted buffer. A partial range reads
+  the original instance stream. Debug and filtered passes may still expand
+  geometry. Compare both hosts with `//benchmarks:traffic_gpu_test`.
+* The renderer retains up to 32 MiB of instance rows, local transforms
+  and pose packets by default. Use `renderer.set_scene_instance_budget(bytes)`
+  between frames to adjust the cap. The renderer evicts the least recently
+  used layouts at frame boundaries. Zero disables retention. This budget
+  excludes textures, visibility outputs and in-flight frames. Memory
+  warnings that call `trim_render_caches()` also release this cache.
 * A stable table and a bounded number of independently moving rigid
   siblings can share one resident placement stream. Loose objects use an
   identity placement. The GPU reconstructs each world transform from the
@@ -289,6 +359,16 @@ payloads.
 `material_palette_binds`, `texture_palette_uploads`, `texture_palette_binds`,
 `resident_pose_reuses`, `gpu_parent_bytes`,
 `gpu_local_transform_bytes` and `instance_hiz_views` to check which work ran.
+`resident_table_slots`, `resident_table_cpu_bytes` and
+`resident_table_gpu_bytes` are current gauges. They cover cached row arrays,
+keys, and retained pose and instance buffers. They exclude mesh payloads,
+temporary visibility outputs and driver overhead. Shared arrays count once.
+`resident_selected_views`, `resident_shared_views`, `resident_inactive_rows`,
+`resident_table_seeds` and `resident_table_evictions` are cumulative.
+Call `Renderer::trim_scene_instances()` between frames to release instance
+caches independently of meshes and textures. The broader
+`trim_render_caches()` also trims instance caches.
+
 `resident_table_views` counts draws using the layout check. Compare
 `resident_table_runs` against `resident_table_rows` to see how many CPU
 descriptors represented the submitted rows. These counters do not prove

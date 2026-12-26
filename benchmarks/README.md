@@ -58,6 +58,28 @@ See [frame profiling](../docs/testing/profiling.md) for timing boundaries.
 | [Worlds](world/) | `//benchmarks:world_gpu_bench`, `//benchmarks:xrg_world_gpu_bench`, `//benchmarks:city_gpu_bench`, `//benchmarks:city_window` | Crowd, city and render graph workloads |
 | [MLIR](mlir/) | `//benchmarks:plan_bench` | Render graph planning |
 
+## Incremental scene projection
+
+`bazel run --config=fast-ui //benchmarks:scene_delta` updates a fixed
+100,000-entity world. Static, single, clustered, scattered, and full
+animation changes use the same bridge. The removal case drops and restores
+one animation component. The final case measures two writable columns.
+Initial packing is outside the repeated dispatch samples. The program
+verifies the projected state and the relation between both output columns.
+
+## ECS row scheduling
+
+Run `bazel run --config=fast-ui //benchmarks:ecs_rows` to compare serial
+and parallel dispatch for small, dense and clustered inputs. Each pair
+checks the complete output. The first dispatch column includes schedule
+validation. Only the first eligible dispatch in a process initializes the
+shared pool. The warmed columns use 41 batches after five warmups.
+
+Pass `-- --changes` to compare a full derived-component update with
+`Changed<Velocity>` for 0, 1, 1,000 and 100,000 modified inputs. The input
+writes occur outside the timer. These are CPU scheduling costs. To compare
+revisions, retain both optimized binaries and alternate the launch order.
+
 ## Run one case
 
 ```sh
@@ -162,12 +184,46 @@ bazel run -c opt //benchmarks:traffic_bench -- --gpu-timeline /tmp/traffic.csv
 bazel run -c opt //benchmarks:traffic_bench -- --reference --cpu
 bazel run -c opt //benchmarks:traffic_bench -- --cpu
 bazel run -c opt //benchmarks:traffic_bench -- --hiz --verify
+bazel run -c opt //benchmarks:traffic_bench -- --select --resize --verify
+bazel run -c opt //benchmarks:traffic_bench -- --select --resize --interpreter --verify
+bazel run -c opt //benchmarks:traffic_bench -- --select --resize --wide --cpu
 bazel run -c opt //benchmarks:traffic_bench -- --textured --verify
 bazel run -c opt //benchmarks:traffic_bench -- --textured --reference --verify
 bazel run -c opt //benchmarks:traffic_bench -- --textured --interpreter --verify
 bazel run -c opt //benchmarks:traffic_bench -- --wide --verify
 bazel run -c opt //benchmarks:traffic_bench -- --wide --reference --verify
 ```
+
+`--select` cycles through the ten authored vehicle groups. `--resize`
+changes the live window on the same immutable source between 900 and
+1,000 vehicles per group. It exercises absolute ordinals including
+nonzero offsets. With both options active the steady 12-frame verification
+run should report 12 selected views, 2,640 inactive slots in total and
+zero expanded frames on a supported adapter. The GPU test also compares
+independent selections in adjacent viewports with reference renders.
+
+Run `bazel run -c opt //benchmarks:traffic_bench -- --churn --verify`
+to delete a non-tail row, append a replacement and issue three pose
+writes per tick. The ten fleets share a table. One pose repeats after
+two ticks. The other two are adjacent. Including the swap and append,
+a warm tick changes four local matrices across three ranges (192 bytes). Check
+`patch_rows`, `patch_ranges`, `local_bytes` and `expanded_frames`.
+Add `--interpreter` to check the same input on MLIR. Add `--resize --shadows`
+for partial caster ranges or `--resize --select --wide` for indexed materials.
+Omit `--verify` to measure throughput and use a separate `--cpu` run
+for the submitting thread. The counts describe edits to a shared source,
+not independent updates to 10,000 different matrices.
+
+Use `--grow` to begin a fresh pool at 1,000 rows, add one placement per
+frame across ten meshes and finish an 80-frame run at 10,790 vehicles.
+A fresh source at the start of the measured run includes the initial
+seed and capacity growth in the timing. Combine it with `--shadows` to
+exercise both light cameras. `growths` counts buffer expansions and
+`migrated` counts instance bytes copied on the device. On a supported
+adapter `gpu_fits` counts two directional projections per resident frame.
+Use `--snapshot-only` for the Rust-side cost of publishing an edited
+pool while retaining two older snapshots. This isolates 20,000 timed
+publications after 20,000 warmups, excluding mutation and rendering.
 
 The painted variant supplies six distinct base maps per vehicle. Check
 `texture_tables` for binds and `texture_uploads` for newly created tables.

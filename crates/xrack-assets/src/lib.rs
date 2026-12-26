@@ -38,6 +38,14 @@ pub use pool::{AssetPool, AssetUsage, Preload};
 #[cfg(feature = "render")]
 pub use terrain::{TerrainCell, TerrainStream};
 #[cfg(feature = "render")]
+mod live;
+#[cfg(feature = "render")]
+pub use live::{AssetGraph, GpuLease, LiveAsset};
+#[cfg(feature = "render")]
+mod notifications;
+#[cfg(feature = "render")]
+pub use notifications::{AssetEvent, AssetEvents};
+#[cfg(feature = "render")]
 mod database;
 #[cfg(feature = "render")]
 pub use database::{AssetDatabase, AssetHandle, AssetKey, AssetServer, AssetSource, AssetStatus};

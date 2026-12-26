@@ -73,6 +73,7 @@ filegroup(
         "src/scene3d/scene.wgsl",
         "src/scene3d/scene_common.wgsl",
         "src/scene3d/shadow_compact.wgsl",
+        "src/scene3d/shadow/fit.wgsl",
         "src/scene3d/shadow/receivers.wgsl",
         "src/scene3d/material_color.wgsl",
         "src/scene3d/material_sampling.wgsl",

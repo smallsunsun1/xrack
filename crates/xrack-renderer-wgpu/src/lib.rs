@@ -1067,6 +1067,7 @@ impl Renderer {
         self.builtin_nodes = Default::default();
         self.row_layouts = Default::default();
         self.row_paint = Default::default();
+        self.trim_scene_instances();
         self.scene3d.transient_textures = Default::default();
         self.window_damage.trim();
         self.offscreen_alias = None;

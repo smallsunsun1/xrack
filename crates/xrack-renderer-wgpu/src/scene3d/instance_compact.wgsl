@@ -96,6 +96,8 @@ fn axis_bounds(i:u32,mid:vec3f,extent:vec3f)->vec2f{
     return vec2f(dot(row,vec4f(mid,1.)),radius);
 }
 fn in_view(index:u32,query:Run)->bool{
+    // Never send reserved rows outside the active table slice to a draw.
+    if (original[18u * index + 16u] & 0x80000000u) != 0u { return false; }
     let mid=0.5*query.low.xyz+0.5*query.high.xyz;
     let extent=0.5*query.high.xyz-0.5*query.low.xyz;
     let base=18u*index;
@@ -279,18 +281,27 @@ fn translate_rows(@builtin(global_invocation_id) id:vec3u) {
 }
 
 // Local affine rows remain immutable. A parent applies to a contiguous
-// output run. Never touch the per-row color, shader ID or lighting words.
+// output run. Only selection and the private inactive flag are mutable
+// in the metadata word. Preserve the shader ID, reflection and LOD bits.
 @group(0) @binding(7) var<storage,read> local_poses:array<vec4f>;
 fn parent_row(i:u32)->vec4f {
     return bitcast<vec4f>(vec4u(original[i],original[i+1u],original[i+2u],original[i+3u]));
 }
 @compute @workgroup_size(32)
 fn compose_parents(@builtin(global_invocation_id) id:vec3u) {
-    let translation=original[3]!=0u;
+    let translation=(original[3] & 1u)!=0u;
     let descriptor=id.y*select(16u,8u,translation);
     if id.x>=original[descriptor+2u] {return;}
     let src=(original[descriptor+1u]+id.x)*3u;
     let dest=(original[descriptor]+id.x)*18u;
+    let control = original[descriptor + 3u];
+    let first = (control >> 2u) & 0x3fffu;
+    let end = control >> 16u;
+    let active_row = id.x >= first && id.x < end;
+    let flag_offset = dest + 16u;
+    compacted[flag_offset] = (compacted[flag_offset] & 0x7ffffffeu)
+        | ((control >> 1u) & 1u) | select(0x80000000u, 0u, active_row);
+    if !active_row { return; }
     let x=local_poses[src];
     let y=local_poses[src+1u];
     let z=local_poses[src+2u];

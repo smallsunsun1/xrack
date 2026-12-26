@@ -145,6 +145,7 @@ fn sequence_uses_real_intervening_ticks_and_failed_replays_publish_nothing()
         ticks: None,
         audio: true,
         trace: true,
+        profile: true,
         frames: Some(3),
         stride: 2,
         replay: Some(replay.clone()),
@@ -159,6 +160,22 @@ fn sequence_uses_real_intervening_ticks_and_failed_replays_publish_nothing()
     assert_eq!(manifest["last_tick"], 6);
     assert_eq!(manifest["audio"]["frames"], 5760);
     assert_eq!(manifest["trace"]["steps"], 6);
+    assert_eq!(manifest["profile"]["frames"], 3);
+    let samples = String::from_utf8(read("profile.jsonl")?)
+        .unwrap()
+        .lines()
+        .map(serde_json::from_str::<serde_json::Value>)
+        .collect::<Result<Vec<_>, _>>()?;
+    assert_eq!(samples.len(), 3);
+    assert_eq!(samples[0]["tick"], 2);
+    assert_eq!(samples[2]["tick"], 6);
+    assert!(samples[1]["ecs_bytes"].as_u64().unwrap() > 0);
+    assert!(samples[1]["upload_bytes"].is_u64());
+    assert!(
+        String::from_utf8(read("profile.html")?)
+            .unwrap()
+            .contains("frame-")
+    );
     assert_eq!(read("audio.wav")?.len(), 44 + 5760 * 4);
     let rows = String::from_utf8(read("trace.jsonl")?)?
         .lines()

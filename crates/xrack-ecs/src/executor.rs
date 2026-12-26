@@ -37,7 +37,7 @@ pub(crate) fn runtime(explicit: Option<&Handle>) -> Option<Handle> {
         .map(|r| r.handle().clone())
 }
 
-fn width() -> usize {
+pub(crate) fn width() -> usize {
     static WIDTH: OnceLock<usize> = OnceLock::new();
     *WIDTH.get_or_init(|| std::thread::available_parallelism().map_or(1, usize::from))
 }
@@ -71,7 +71,8 @@ pub(crate) fn execute<T: Send + 'static>(
     jobs: Vec<T>,
     f: fn(&mut T),
 ) -> (Vec<T>, Option<Failure>) {
-    let size = jobs.len().div_ceil(width());
+    let permits = crate::budget::claim(jobs.len().saturating_sub(1));
+    let size = jobs.len().div_ceil(permits.helpers + 1).max(1);
     let mut pending = Vec::new();
     let mut input = jobs.into_iter();
     let mut batch = || Chunk {
@@ -87,12 +88,13 @@ pub(crate) fn execute<T: Send + 'static>(
         }
         let slot = Arc::new(Mutex::new(Some(next)));
         let worker = slot.clone();
+        let budget = permits.budget.clone();
         // A host hook or OS resource limit can prevent a spawn. The slot
         // remains available to the caller, so no column can be lost.
         let task = catch_unwind(AssertUnwindSafe(|| {
             handle.spawn_blocking(move || {
                 if let Some(job) = worker.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
-                    job.run(f);
+                    budget.run(|| job.run(f));
                 }
             })
         }));
@@ -148,7 +150,8 @@ fn execute_limited<T: Send + 'static>(
     f: fn(&mut T),
     workers: NonZeroUsize,
 ) -> (Vec<T>, Option<Failure>) {
-    let lanes = workers.get().min(width()).min(jobs.len()).max(1);
+    let permits = crate::budget::claim(workers.get().min(jobs.len()).saturating_sub(1));
+    let lanes = permits.helpers + 1;
     // Keep several pieces per lane for uneven jobs, but bound the number
     // of synchronization slots independently of the number of items.
     let size = jobs.len().div_ceil(lanes.saturating_mul(4)).max(1);
@@ -174,7 +177,8 @@ fn execute_limited<T: Send + 'static>(
         // A host hook or OS resource limit can prevent a spawn. The
         // coordinator still owns and joins every slot.
         match catch_unwind(AssertUnwindSafe(|| {
-            handle.spawn_blocking(move || worker.drain(f))
+            let budget = permits.budget.clone();
+            handle.spawn_blocking(move || budget.run(|| worker.drain(f)))
         })) {
             Ok(task) => pending.push(task),
             Err(error) => local.failure = local.failure.or(Some(error)),

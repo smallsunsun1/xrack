@@ -268,20 +268,24 @@ impl Capture {
         let mut systems = fs::File::create_new(dir.path().join("systems.csv"))?;
         let mut viewport = fs::File::create_new(dir.path().join("viewport.csv"))?;
         FrameSample::csv_header(&mut frames)?;
-        writeln!(systems, "frame,tick,system,cpu_ns,rows,commands,skipped")?;
+        writeln!(
+            systems,
+            "frame,tick,system,cpu_ns,rows,commands,skipped,row_batches"
+        )?;
         for sample in &self.cpu {
             sample.write_csv(&mut frames)?;
             for t in &sample.systems {
                 writeln!(
                     systems,
-                    "{},{},\"{}\",{},{},{},{}",
+                    "{},{},\"{}\",{},{},{},{},{}",
                     sample.frame,
                     sample.time.tick,
                     t.name.replace('"', "\"\""),
                     t.elapsed.as_nanos(),
                     t.rows.map(|n| n.to_string()).unwrap_or_default(),
                     t.commands,
-                    t.skipped
+                    t.skipped,
+                    t.row_batches
                 )?;
             }
         }
