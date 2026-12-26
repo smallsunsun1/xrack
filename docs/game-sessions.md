@@ -171,3 +171,41 @@ codesign --force --sign - --timestamp=none "$app"
 codesign --verify --strict "$app"
 "$app/Contents/MacOS/xrack-player" --check 120
 ```
+
+## Load, stage and retire a scene
+
+`Game::request_scene()` creates a unique request. Keep its `status()`
+to observe this mount across threads. `request.prepare(|| game.load(root,
+level))?` validates the map and installs components, resources and systems.
+It returns a `PreparedGame` in the ready phase. Only `activate()` exposes
+a running game. Drop a pending or staged load to cancel without replacing
+the current game. `Game::start` performs both operations immediately.
+Pausing preserves the world, scene identity and first-frame state.
+
+The native game window and connected viewport acknowledge a successful
+frame submission. A custom host calls `status.acknowledge_frame()` after
+its first successful draw. Headless logic can be active without a frame.
+`interactive()` requires an active scene and an acknowledged frame. This
+is separate from the actor `Ready` event and from display presentation
+timestamps. A receipt for a disposed mount cannot activate a later one.
+
+## Shared asset ownership
+
+The streamed player uses typed `AssetServer` level keys. Inspect
+`PlayerProject::asset_status(index)` for pending, ready, stale and failed
+loads, including the diagnostic string. Retrying a failed preload uses
+the current content. A project shares decoded meshes, sounds and images
+across overlapping levels using the input files and their content stamps.
+Live levels hold strong leases. Inactive cache entries own weak references.
+
+`AssetDatabase::dependency_order` resolves indirect dependencies first.
+`invalidate_many` expires all reachable revisions once. A stable
+`AssetKey<T>` resolves to the current `AssetHandle<T>` on the issuing
+server. Held values can outlive an invalidated handle. Use `load_now`
+for synchronous imports, `request` for direct jobs and `enqueue` for
+priority-based work. Call `poll` to dispatch queued jobs and collect
+completions. The queue accepts 256 entries. Higher priorities go first,
+with arrival order breaking ties. Expired scene tokens and superseded
+versions cannot publish into a new mount. Two scenes requesting the
+same key share a successful load. If the first scene goes away, the
+second keeps its own loader until the old worker releases the reservation.

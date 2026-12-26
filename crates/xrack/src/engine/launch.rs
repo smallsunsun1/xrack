@@ -40,14 +40,22 @@ pub fn run_game<C: GameScreen>(
             _ => return Err(io::Error::other(format!("Unexpected game option {option}"))),
         }
     }
-    let map = game.load(root, level.as_deref())?;
     if headless {
+        let map = game.load(root, level.as_deref())?;
         let live = game.headless(map, 60)?;
         println!("{}: {} ticks", game.id(), live.app.time().tick);
         return Ok(());
     }
-    let ui = game.start(map)?.bind_screen(create());
-    crate::run(ui).map_err(io::Error::other)
+    let game = game
+        .request_scene()
+        .prepare(|| game.load(root, level.as_deref()))?
+        .activate();
+    let status = game.app.scene_status();
+    let ui = game.bind_screen(create());
+    crate::platform::run_with_first_submission(ui, move || {
+        status.acknowledge_frame();
+    })
+    .map_err(io::Error::other)
 }
 
 #[cfg(feature = "studio")]
@@ -56,6 +64,8 @@ fn connected<C: GameScreen>(game: &Game, create: impl FnOnce() -> C) -> io::Resu
     use crate::game::studio::{self, FrameSize};
     let ui = create();
     let weak = ui.weak();
+    let mut fields = crate::game::FieldBindings::default();
+    C::bind_fields(&mut fields);
     let mut initial = Some(ui);
     let mut viewport = None;
     studio::serve_viewport(game, env!("CARGO_PKG_VERSION"), move |file, native| {
@@ -99,14 +109,18 @@ fn connected<C: GameScreen>(game: &Game, create: impl FnOnce() -> C) -> io::Resu
                     .upgrade()
                     .ok_or_else(|| io::Error::other("Game window detached"))?;
                 ui.present(live);
+                fields.update(live, &mut ui);
                 view.resize(raster.dimensions(), raster.scale())
                     .map_err(io::Error::other)?;
                 if let Some(index) = slot {
                     let Some(writer) = producer.as_mut() else {
-                        return Ok(view.snapshot().map_err(io::Error::other)?.rgba);
+                        let pixels = view.snapshot().map_err(io::Error::other)?.rgba;
+                        live.app.scene_status().acknowledge_frame();
+                        return Ok(pixels);
                     };
                     writer.resize(view.gpu().0, raster)?;
                     writer.draw_view(view, index)?;
+                    live.app.scene_status().acknowledge_frame();
                     return Ok(Vec::new());
                 }
                 let mut bytes = Vec::new();
@@ -114,6 +128,7 @@ fn connected<C: GameScreen>(game: &Game, create: impl FnOnce() -> C) -> io::Resu
                     .map_err(io::Error::other)?
                     .write_png(&mut bytes)
                     .map_err(io::Error::other)?;
+                live.app.scene_status().acknowledge_frame();
                 Ok(bytes)
             },
         ))

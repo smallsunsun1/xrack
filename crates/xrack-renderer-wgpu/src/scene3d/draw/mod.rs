@@ -206,6 +206,7 @@ impl SceneRenderer {
         let model = source.model?;
         if !self.indirect_instances
             || self.reference_batches
+            || ray::enabled()
             || !instances::batch_materials()
             || !camera.frustum_culling(node)
             || !camera.sections().is_empty()
@@ -228,9 +229,6 @@ impl SceneRenderer {
             || retained_view::Sampling::from_node(node).is_active()
             || particles::has_active_emitters(node)
             || [
-                "shadows",
-                "depth-prepass",
-                "ambient-occlusion",
                 "screen-space-reflections",
                 "screen-space-global-illumination",
                 "collision-debug",
@@ -249,6 +247,10 @@ impl SceneRenderer {
             layout,
             &mut scene.meshes,
             (camera, source.area.requested),
+            (
+                node.boolean("shadows", false),
+                node.boolean("depth-prepass", false) || node.boolean("ambient-occlusion", false),
+            ),
             &mut self.stats,
         )?;
         xrack_runtime::update_profile::upload(
@@ -294,8 +296,10 @@ impl SceneRenderer {
             .is_some_and(|e| e.has_mesh_draws());
         let table_draw = self.resident_tables(&source, &mut ctx, queue);
         let (geometry, lod_geometry) = match &table_draw {
-            Some(draw) => (Some(draw.templates.clone()), None),
-            None => source.geometry(capture_mesh_draws),
+            // Light fitting and caster selection must see the current bounds
+            // even though the pose buffer is already resident on the GPU.
+            Some(draw) if !node.boolean("shadows", false) => (Some(draw.templates.clone()), None),
+            _ => source.geometry(capture_mesh_draws),
         };
         let selection = geometry.as_deref().or(lod_geometry.as_deref());
 

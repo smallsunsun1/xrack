@@ -113,8 +113,92 @@ impl AssetDatabase {
         result.check()?;
         Ok(result)
     }
+    /// Include every importer reachable through a shared file. The visited
+    /// set also handles aliases, diamonds and cyclic source manifests.
+    pub fn affected_recursive<'a, 'p>(
+        &'a self,
+        paths: impl IntoIterator<Item = &'p Path>,
+    ) -> BTreeSet<&'a str> {
+        let graph = self.dependents();
+        let mut stack: Vec<_> = paths
+            .into_iter()
+            .filter_map(|path| graph.get(path))
+            .flatten()
+            .copied()
+            .collect();
+        let mut keys = BTreeSet::new();
+        while let Some(key) = stack.pop() {
+            if keys.insert(key)
+                && let Some(users) = graph.get(self.0[key].file.as_path())
+            {
+                stack.extend(users.iter().copied());
+            }
+        }
+        keys
+    }
+
+    /// Dependencies before their users, with deterministic order for siblings.
+    pub fn dependency_order(&self, key: &str) -> io::Result<Vec<String>> {
+        self.dependency_closure([key])
+    }
+    pub fn dependency_closure<'a>(
+        &self,
+        keys: impl IntoIterator<Item = &'a str>,
+    ) -> io::Result<Vec<String>> {
+        let mut files: BTreeMap<&Path, Vec<&str>> = BTreeMap::new();
+        for (id, s) in self.iter() {
+            files.entry(&s.file).or_default().push(id);
+        }
+        let mut stack = keys
+            .into_iter()
+            .map(|key| {
+                self.0
+                    .get_key_value(key)
+                    .map(|(name, _)| (name.as_str(), false))
+                    .ok_or_else(|| io::Error::other(format!("Missing scene input {key}")))
+            })
+            .collect::<io::Result<Vec<_>>>()?;
+        stack.reverse();
+        let (mut active, mut done) = (BTreeSet::new(), BTreeSet::new());
+        let mut order = Vec::new();
+        while let Some((id, leaving)) = stack.pop() {
+            if leaving {
+                active.remove(id);
+                done.insert(id);
+                order.push(id.to_owned());
+                continue;
+            }
+            if done.contains(id) {
+                continue;
+            }
+            if !active.insert(id) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("Asset dependency cycle at {id}"),
+                ));
+            }
+            stack.push((id, true));
+            let s = &self.0[id];
+            for input in s.inputs.iter().rev().filter(|p| **p != s.file) {
+                if let Some(deps) = files.get(input.as_path()) {
+                    stack.extend(deps.iter().rev().map(|&dep| (dep, false)));
+                }
+            }
+        }
+        Ok(order)
+    }
     pub fn invalidate(&mut self, path: &Path) -> io::Result<usize> {
-        let keys = self.affected(path).map(String::from).collect::<Vec<_>>();
+        self.invalidate_many([path])
+    }
+    pub fn invalidate_many<'a>(
+        &mut self,
+        paths: impl IntoIterator<Item = &'a Path>,
+    ) -> io::Result<usize> {
+        let keys: Vec<_> = self
+            .affected_recursive(paths)
+            .into_iter()
+            .map(String::from)
+            .collect();
         if keys.iter().any(|k| self.0[k].revision == u64::MAX) {
             return Err(invalid());
         }
@@ -204,7 +288,47 @@ impl<T> AssetHandle<T> {
         self.revision
     }
 }
+/// Stable, type-checked logical reference. A handle, by contrast, pins a revision number.
+#[derive(Debug)]
+pub struct AssetKey<T> {
+    key: String,
+    owner: std::sync::Arc<()>,
+    marker: PhantomData<fn() -> T>,
+}
+impl<T> Clone for AssetKey<T> {
+    fn clone(&self) -> Self {
+        Self {
+            key: self.key.clone(),
+            owner: self.owner.clone(),
+            marker: PhantomData,
+        }
+    }
+}
+impl<T> AssetKey<T> {
+    pub fn key(&self) -> &str {
+        &self.key
+    }
+}
+#[derive(Debug, PartialEq, Eq, Clone)]
+pub enum AssetStatus {
+    Cold,
+    Pending,
+    Ready,
+    Stale,
+    Failed(String),
+}
+
+struct Pending<T> {
+    priority: i32,
+    handle: AssetHandle<T>,
+    owner: SceneToken,
+    bytes: usize,
+    load: Box<dyn FnOnce(AssetSource, SceneToken) -> Result<T, String> + Send>,
+}
 pub struct AssetServer<T> {
+    pending: Vec<Pending<T>>,
+
+    failures: BTreeMap<String, (u64, String)>,
     owner: std::sync::Arc<()>,
     db: AssetDatabase,
     cache: AssetPool<(String, u64), T>,
@@ -215,6 +339,8 @@ impl<T: Send + 'static> AssetServer<T> {
             db,
             owner: std::sync::Arc::new(()),
             cache: AssetPool::new(budget, workers),
+            failures: Default::default(),
+            pending: Vec::new(),
         }
     }
     pub fn set_runtime(&mut self, runtime: Option<tokio::runtime::Handle>) {
@@ -229,6 +355,141 @@ impl<T: Send + 'static> AssetServer<T> {
     pub fn invalidate(&mut self, input: &Path) -> io::Result<usize> {
         self.db.invalidate(input)
     }
+    pub fn key(&self, key: &str) -> Option<AssetKey<T>> {
+        self.db.source(key)?;
+        Some(AssetKey {
+            key: key.into(),
+            owner: self.owner.clone(),
+            marker: PhantomData,
+        })
+    }
+    pub fn resolve(&self, key: &AssetKey<T>) -> Option<AssetHandle<T>> {
+        if !std::sync::Arc::ptr_eq(&key.owner, &self.owner) {
+            return None;
+        }
+        Some(AssetHandle {
+            key: key.key.clone(),
+            revision: self.db.source(&key.key)?.revision,
+            owner: self.owner.clone(),
+            marker: PhantomData,
+        })
+    }
+    pub fn status(&mut self, handle: &AssetHandle<T>) -> AssetStatus {
+        if !std::sync::Arc::ptr_eq(&handle.owner, &self.owner)
+            || self.db.source(&handle.key).map(|s| s.revision) != Some(handle.revision)
+        {
+            return AssetStatus::Stale;
+        }
+        if self.get(handle).is_some() {
+            return AssetStatus::Ready;
+        }
+        if self.cache.pending(&(handle.key.clone(), handle.revision))
+            || self.pending.iter().any(|p| {
+                p.handle.key == handle.key
+                    && p.handle.revision == handle.revision
+                    && p.owner.is_alive()
+            })
+        {
+            return AssetStatus::Pending;
+        }
+        if let Some((revision, message)) = self.failures.get(&handle.key)
+            && *revision == handle.revision
+        {
+            return AssetStatus::Failed(message.clone());
+        }
+        AssetStatus::Cold
+    }
+    pub fn trim(&mut self) {
+        self.cache.trim();
+    }
+    /// Stage a bounded request queue. Poll chooses higher priority first
+    /// and preserves arrival order for ties. Active jobs are never preempted.
+    pub fn enqueue(
+        &mut self,
+        key: &AssetKey<T>,
+        bytes: usize,
+        priority: i32,
+        owner: SceneToken,
+        load: impl FnOnce(AssetSource, SceneToken) -> Result<T, String> + Send + 'static,
+    ) -> Result<AssetHandle<T>, String> {
+        if !owner.is_alive() {
+            return Err("scene is no longer active".into());
+        }
+        let handle = self.resolve(key).ok_or("foreign asset key")?;
+        self.prune_pending();
+        if self.get(&handle).is_some()
+            || self
+                .cache
+                .pending_for(&(handle.key.clone(), handle.revision), &owner)
+        {
+            return Ok(handle);
+        }
+        if let Some(old) = self.pending.iter_mut().find(|p| {
+            p.handle.key == handle.key
+                && p.handle.revision == handle.revision
+                && p.owner.same_scope(&owner)
+        }) {
+            old.priority = old.priority.max(priority);
+            return Ok(handle);
+        }
+        if self.pending.len() >= 256 {
+            return Err("asset queue is full".into());
+        }
+        self.pending.push(Pending {
+            priority,
+            handle: handle.clone(),
+            owner,
+            bytes,
+            load: Box::new(load),
+        });
+        Ok(handle)
+    }
+    fn prune_pending(&mut self) {
+        self.pending.retain(|p| {
+            p.owner.is_alive()
+                && self
+                    .db
+                    .source(&p.handle.key)
+                    .is_some_and(|s| s.revision == p.handle.revision)
+        });
+    }
+    pub fn pending_count(&self) -> usize {
+        self.pending.len()
+    }
+
+    /// Existing strong leases survive invalidation. No old worker may
+    /// publish into a different revision of a logical key.
+    pub fn load_now(
+        &mut self,
+        key: &AssetKey<T>,
+        load: impl FnOnce(&AssetSource) -> io::Result<(T, usize)>,
+    ) -> io::Result<Rc<T>> {
+        let handle = self.resolve(key).ok_or_else(invalid)?;
+        if let Some(value) = self.get(&handle) {
+            return Ok(value);
+        }
+        if self.status(&handle) == AssetStatus::Pending {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "Asset load in progress",
+            ));
+        }
+        let result = load(&self.db.0[&key.key]).and_then(|(data, bytes)| {
+            self.cache
+                .insert((key.key.clone(), handle.revision), bytes, data)
+                .map_err(io::Error::other)
+        });
+        match &result {
+            Ok(_) => {
+                self.failures.remove(&key.key);
+            }
+            Err(err) => {
+                self.failures
+                    .insert(key.key.clone(), (handle.revision, err.to_string()));
+            }
+        }
+        result
+    }
     pub fn request(
         &mut self,
         key: &str,
@@ -238,10 +499,16 @@ impl<T: Send + 'static> AssetServer<T> {
     ) -> Result<AssetHandle<T>, String> {
         let source = self.db.source(key).ok_or("unknown asset")?.clone();
         let revision = source.revision;
+        // Keep the second mount's loader until the first one has either
+        // published a shareable result or released its reservation.
+        let slot = (key.to_owned(), revision);
+        if self.cache.pending(&slot) && !self.cache.pending_for(&slot, &owner) {
+            let stable = self.key(key).ok_or("unknown asset")?;
+            return self.enqueue(&stable, bytes, 0, owner, load);
+        }
         self.cache
-            .preload((key.into(), revision), bytes, owner, move |token| {
-                load(source, token)
-            })?;
+            .preload(slot, bytes, owner, move |token| load(source, token))?;
+        self.failures.remove(key);
         Ok(AssetHandle {
             key: key.into(),
             revision,
@@ -258,13 +525,42 @@ impl<T: Send + 'static> AssetServer<T> {
         self.cache.get(&(handle.key.clone(), handle.revision))
     }
     pub fn poll(&mut self) -> Vec<(String, String)> {
-        self.cache
-            .poll()
-            .into_iter()
-            .filter_map(|((key, revision), err)| {
-                (self.db.source(&key)?.revision == revision).then_some((key, err))
-            })
-            .collect()
+        let mut errors = Vec::new();
+        for ((key, rev), err) in self.cache.poll() {
+            if self.db.source(&key).is_some_and(|s| s.revision == rev) {
+                self.failures.insert(key.clone(), (rev, err.clone()));
+                errors.push((key, err));
+            }
+        }
+        self.prune_pending();
+        while self.cache.worker_available() && !self.pending.is_empty() {
+            let Some((i, _)) = self
+                .pending
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| {
+                    !self
+                        .cache
+                        .pending(&(p.handle.key.clone(), p.handle.revision))
+                })
+                .min_by_key(|(_, p)| std::cmp::Reverse(p.priority))
+            else {
+                break;
+            };
+            let Pending {
+                owner,
+                handle,
+                bytes,
+                load,
+                ..
+            } = self.pending.remove(i);
+            if let Err(err) = self.request(&handle.key, bytes, owner, load) {
+                self.failures
+                    .insert(handle.key.clone(), (handle.revision, err.clone()));
+                errors.push((handle.key, err));
+            }
+        }
+        errors
     }
 }
 
@@ -307,4 +603,127 @@ mod tests {
         assert!(db.manifest().is_err());
         Ok(())
     }
+}
+
+#[test]
+fn dependencies_reload_once_and_logical_keys_outlive_handles() -> io::Result<()> {
+    let mut db = AssetDatabase::default();
+    for (key, deps) in [
+        ("image", vec!["source"]),
+        ("mesh", vec!["image"]),
+        ("mat", vec!["image"]),
+        ("map", vec!["mat", "mesh"]),
+    ] {
+        db.register(
+            key,
+            key.into(),
+            deps.into_iter().map(PathBuf::from).collect(),
+        )?;
+    }
+    assert_eq!(db.dependency_order("map")?, ["image", "mat", "mesh", "map"]);
+    assert_eq!(
+        db.invalidate_many([Path::new("source"), Path::new("mat")])?,
+        4
+    );
+    assert_eq!(db.source("map").unwrap().revision, 2);
+    let mut server = AssetServer::<u32>::new(db.clone(), 32, 1);
+    let stable = server.key("map").unwrap();
+    let first = server.resolve(&stable).unwrap();
+    let old = server.load_now(&stable, |_| Ok((7, 4)))?;
+    assert_eq!(server.status(&first), AssetStatus::Ready);
+    server.invalidate(Path::new("source"))?;
+    assert_eq!(server.status(&first), AssetStatus::Stale);
+    let next = server.resolve(&stable).unwrap();
+    assert!(server.load_now(&stable, |_| Err(invalid())).is_err());
+    assert!(matches!(server.status(&next), AssetStatus::Failed(_)));
+    assert_eq!(*server.load_now(&stable, |_| Ok((8, 4)))?, 8);
+    assert_eq!(*old, 7);
+    db.register("image", "image".into(), BTreeSet::from(["map".into()]))?;
+    assert!(db.dependency_order("map").is_err());
+    assert!(
+        AssetServer::<u32>::new(db, 16, 1)
+            .resolve(&stable)
+            .is_none()
+    );
+    Ok(())
+}
+
+#[test]
+fn queued_assets_prioritize_live_requests_and_drop_stale_work()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut db = AssetDatabase::default();
+    for k in ["near", "far", "cancelled", "revised"] {
+        db.register(k, k.into(), Default::default())?;
+    }
+    let mut server = AssetServer::<u32>::new(db, 32, 1);
+    let scope = xrack_runtime::SceneScope::new();
+    let transient = xrack_runtime::SceneScope::new();
+    let (sender, rx) = std::sync::mpsc::channel();
+    for (k, priority) in [("far", 1), ("near", 20), ("cancelled", 30), ("revised", 40)] {
+        let owner = if k == "cancelled" {
+            transient.token()
+        } else {
+            scope.token()
+        };
+        let tx = sender.clone();
+        server.enqueue(&server.key(k).unwrap(), 4, priority, owner, move |_, _| {
+            let _ = tx.send(k);
+            Ok(1)
+        })?;
+    }
+    drop(transient);
+    server.invalidate(Path::new("revised"))?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        assert!(server.poll().is_empty());
+        if server.pending_count() == 0 && server.usage().loading_bytes == 0 {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+    assert_eq!(rx.try_iter().collect::<Vec<_>>(), ["near", "far"]);
+    Ok(())
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[test]
+fn shared_asset_survives_cancellation_of_first_mount() -> Result<(), Box<dyn std::error::Error>> {
+    use std::{
+        sync::mpsc,
+        time::{Duration, Instant},
+    };
+    use xrack_runtime::SceneScope;
+    let mut db = AssetDatabase::default();
+    db.register("mesh", "mesh".into(), Default::default())?;
+    for in_flight in [false, true] {
+        let mut server = AssetServer::<u32>::new(db.clone(), 32, 2);
+        let key = server.key("mesh").unwrap();
+        let first = SceneScope::new();
+        let next = SceneScope::new();
+        let (tx, rx) = mpsc::channel();
+        let timeout = Duration::from_secs(5);
+        server.enqueue(&key, 4, 1, first.token(), move |_, _| {
+            rx.recv_timeout(timeout).map_err(|e| e.to_string())?;
+            Ok(1)
+        })?;
+        if in_flight {
+            assert!(server.poll().is_empty());
+            assert_eq!(server.usage().loading_bytes, 4);
+            server.request("mesh", 4, next.token(), |_, _| Ok(2))?;
+            assert!(server.poll().is_empty());
+        }
+        let held = server.enqueue(&key, 4, 10, next.token(), |_, _| Ok(2))?;
+        assert_eq!(server.pending_count(), if in_flight { 1 } else { 2 });
+        drop(first);
+        let _ = tx.send(());
+        let deadline = Instant::now() + timeout;
+        while server.status(&held) == AssetStatus::Pending {
+            assert!(server.poll().is_empty());
+            assert!(Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        assert_eq!(server.get(&held).as_deref(), Some(&2));
+    }
+    Ok(())
 }

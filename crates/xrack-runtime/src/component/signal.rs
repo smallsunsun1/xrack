@@ -50,6 +50,12 @@ impl Drop for Connection {
 pub struct SceneToken(std::sync::Weak<()>);
 
 impl SceneToken {
+    /// Tokens from separate mounts must cancel independently, even when
+    /// both request the same logical asset.
+    pub fn same_scope(&self, other: &Self) -> bool {
+        self.0.ptr_eq(&other.0)
+    }
+
     pub fn is_alive(&self) -> bool {
         self.0.strong_count() > 0
     }

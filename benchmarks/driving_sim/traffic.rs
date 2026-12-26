@@ -573,3 +573,83 @@ fn indexed_base_maps_match_individual_material_bindings() -> Result<(), Box<dyn 
     }
     Ok(())
 }
+
+#[test]
+fn resident_poses_match_live_depth_ao_and_casters() -> Result<(), Box<dyn std::error::Error>> {
+    let mut aot = App::Native(traffic_ui::Traffic::new());
+    let mut dynamic = interpreted()?;
+    aot.reset(true)?;
+    dynamic.reset(true)?;
+    let (main, device) = HeadlessRendererStartup::start().finish(&aot.scene(false)?)?;
+    let mut drawers = [main, Renderer::with_device(device.clone())?];
+    let mut full = Renderer::with_device(device)?;
+    full.use_reference_batches()?;
+    for (step, (depth, ao, shadow)) in [
+        (false, false, false),
+        (true, false, false),
+        (false, true, false),
+        (false, false, true),
+        (true, true, true),
+        (true, false, false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut reference = None;
+        for (app, renderer) in [&mut aot, &mut dynamic].into_iter().zip(&mut drawers) {
+            let mut scene = view(app.scene(true)?);
+            let v = &mut scene.children[0];
+            for (k, val) in [
+                ("depth-prepass", depth),
+                ("ambient-occlusion", ao),
+                ("shadows", shadow),
+            ] {
+                v.set_property(k, val.into());
+            }
+            v.set_property("shadow-map-size", Value::Int(256));
+            v.set_property("ambient-intensity", Value::Float(0.4));
+            v.set_property("width", xrack_runtime::Length(640.).into());
+            v.set_property("height", xrack_runtime::Length(360.).into());
+            let before = renderer.scene_draw_stats();
+            let shadows_before = renderer.scene_shadow_passes();
+            let actual = renderer
+                .snapshot(&scene, 640, 360, 1., &Interaction::default())?
+                .rgba;
+            let after = renderer.scene_draw_stats();
+            if shadow {
+                assert!(
+                    renderer.scene_shadow_passes() > shadows_before,
+                    "shadow pass at step {step}"
+                );
+            }
+            if ao {
+                assert!(
+                    after.occlusion_pixels > before.occlusion_pixels,
+                    "AO pass at step {step}"
+                );
+            }
+            if step >= 2 && renderer.device.adapter_info().backend == wgpu::Backend::Metal {
+                assert_eq!(
+                    after.resident_table_views - before.resident_table_views,
+                    1,
+                    "step {step}"
+                );
+                assert_eq!(
+                    after.gpu_local_transform_bytes,
+                    before.gpu_local_transform_bytes
+                );
+            }
+            if reference.is_none() {
+                reference = Some(
+                    full.snapshot(&scene, 640, 360, 1., &Interaction::default())?
+                        .rgba,
+                );
+            }
+            assert!(
+                reference.as_ref() == Some(&actual),
+                "pose or pass visibility mismatch at step {step}"
+            );
+        }
+    }
+    Ok(())
+}

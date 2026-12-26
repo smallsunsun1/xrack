@@ -1,0 +1,29 @@
+load("@bazel_skylib//rules:copy_file.bzl", "copy_file")
+load("@rules_rust//rust:defs.bzl", "rust_test")
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
+copy_file(
+    name = "notice",
+    src = "LICENSE-mimalloc",
+    out = "mimalloc.txt",
+    tags = ["manual"],
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "native_probe",
+    testonly = True,
+    srcs = ["probe.cc"],
+    linkstatic = True,
+    tags = ["manual"],
+    deps = ["@mimalloc//:mimalloc-api"],
+)
+
+rust_test(
+    name = "allocator_test",
+    srcs = ["allocator_test.rs"],
+    edition = "2024",
+    link_deps = [":native_probe"],
+    malloc = "@mimalloc",
+    tags = ["manual"],
+)

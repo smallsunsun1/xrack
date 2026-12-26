@@ -101,6 +101,40 @@ Each function may span up to 1,000 lines, starting at the declaration and ending
 
 Build executables and tests that depend on native MLIR libraries using Bazel. Cargo can run the standalone parser tests. Generate the Rust parser as described above and set `XRACK_ANTLR_DIR` before running `cargo test -p xrack-parser --locked`.
 
+## Desktop tool allocator
+
+The Bazel targets for the LSP, interpreter preview and Studio (including
+Studio Dev and Studio Quick) set `malloc = "@mimalloc"` on every desktop
+platform. No allocator flag is required. The LSP and preview tests use
+the same allocator. Cargo applications retain control of their allocator.
+
+```sh
+bazel build //:studio //crates/xrack-lsp //crates/xrack-preview
+bazel test //bazel/allocator:allocator_test
+```
+
+The official BCR provider handles regular Rust, C and C++ heap allocations.
+Private arenas, memory mappings and GPU resources have independent allocation
+policies. On Windows, keep the allocator and redirect DLLs beside the
+executables when distributing them.
+
+The pinned rules_rust release only forwards `malloc` through its experimental
+`cc_common.link` path. That path names a single object and forces one Rust
+codegen unit. The local `rules_rust_malloc.patch` passes the allocator's
+native link inputs and runfiles through the normal rustc driver instead.
+This keeps Rust's allocator shims, parallel codegen and the project's LLVM
+linker. It does not turn the final link into an independent Bazel action.
+
+When updating rules_rust, check whether this patch is still needed. The
+following test checks real allocation ownership. Use the printed linker
+arguments to check that multiple codegen units reach the final link.
+
+```sh
+bazel test //bazel/allocator:allocator_test \
+  --@rules_rust//rust/settings:per_crate_rustc_flag=//bazel/allocator:allocator_test@-Ccodegen-units=8 \
+  --@rules_rust//rust/settings:per_crate_rustc_flag=//bazel/allocator:allocator_test@--print=link-args
+```
+
 ## Controlling example build outputs
 
 Use `bazel test --build_tests_only //...` for the standard test run. The VS Code **Bazel: Test workspace** task already passes this flag. It keeps the selected tests and their dependencies while skipping unrelated example programs. Plain `bazel test //...` also builds non-test targets matched by the wildcard. Omit the flag when a command intentionally requests both tests and artifacts.

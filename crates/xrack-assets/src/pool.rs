@@ -90,6 +90,12 @@ impl<K: Eq, T: Send + 'static> AssetPool<K, T> {
             .iter()
             .any(|item| &item.key == key && matches!(item.entry, Entry::Loading(..)))
     }
+    pub(crate) fn pending_for(&self, key: &K, owner: &SceneToken) -> bool {
+        self.entries.iter().any(|item| {
+            &item.key == key
+                && matches!(&item.entry, Entry::Loading(token, ..) if token.same_scope(owner))
+        })
+    }
     pub fn worker_available(&self) -> bool {
         self.available_workers() != 0
     }

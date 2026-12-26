@@ -462,6 +462,7 @@ rust_test(
         srcs = ["app/main.rs"],
         crate_root = "app/main.rs",
         edition = "2024",
+        malloc = "@mimalloc",
         crate_features = [] if suffix else select({
             ":use_launcher_values": ["aot_values"],
             "//conditions:default": [],
@@ -533,6 +534,7 @@ rust_binary(
     crate_root = "app/quick_main.rs",
     link_std_dylib = _PRELINK,
     edition = "2024",
+    malloc = "@mimalloc",
     # The launcher always relinks on panel changes. Compile its small
     # registration function here to avoid a separate dependent rustc action.
     compile_data = [":studio_ui_local_mounts.rs"],
@@ -551,8 +553,9 @@ sh_binary(
     args = [
         "$(rlocationpath :xrack-studio)",
         "$(rlocationpath //site:assets/xrack.png)",
+        "$(rlocationpath //bazel/allocator:notice)",
     ],
-    data = [":xrack-studio", "//site:assets/xrack.png"],
+    data = [":xrack-studio", "//site:assets/xrack.png", "//bazel/allocator:notice"],
     tags = ["manual"],
     target_compatible_with = ["@platforms//os:macos"],
 )

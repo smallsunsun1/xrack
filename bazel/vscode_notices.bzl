@@ -1,6 +1,7 @@
 """Expose the native third-party notices used by the VS Code package."""
 
 _NOTICES = {
+    "mimalloc.txt": Label("@mimalloc//:LICENSE"),
     "llvm.txt": Label("@llvm-project//llvm:LICENSE.TXT"),
     "mlir.txt": Label("@llvm-project//mlir:LICENSE.TXT"),
     "zlib-ng.md": Label("@@zlib-ng+//:LICENSE.md"),

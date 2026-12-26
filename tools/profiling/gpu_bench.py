@@ -65,6 +65,7 @@ def environment(args: argparse.Namespace, mode: str) -> dict[str, str]:
         XRACK_GPU_REQUIRE=require,
         XRACK_RAY_TRACING="query" if mode == "wave" else mode,
         XRACK_RT_STRIDE=str(args.stride),
+        XRACK_RT_REFIT="0" if args.no_refit else "1",
         XRACK_RT_WAVEFRONT="1" if mode == "wave" else "0",
         XRACK_GPU_REPORT="1",
         XRACK_ASYNC_PROGRAMS="1" if args.async_programs else "0",
@@ -393,6 +394,35 @@ def image_delta(a: bytes, b: bytes) -> dict[str, float]:
     return {"mae": total / len(a), "changed_pct": count * 400 / len(a), "peak": peak}
 
 
+def check_refit(current: Json, reference: Json) -> list[str]:
+    """Compare deterministic work for the animated reflection fixture."""
+    key = "reflection-compute"
+    if not reference.get("no_refit") or current.get("no_refit"):
+        raise ValueError("Refit requires a --no-refit baseline and an enabled run")
+    if fingerprint(current["adapter"]) != fingerprint(reference["adapter"]):
+        raise ValueError("Refit comparison requires the same adapter and driver")
+    before = reference["cases"][key]["rays"]
+    after = current["cases"][key]["rays"]
+    frames = before["frames"]
+    full = before["tree_upload_bytes"]
+    uploaded = after["tree_upload_bytes"]
+    if (
+        frames < 3
+        or frames != after["frames"]
+        or before["tlas_refits"] != 0
+        or full <= 0
+        or any(before[k] != after[k] for k in ("instances", "triangles", "active"))
+        or after["active"] != "compute"
+    ):
+        raise ValueError("Invalid compute BVH control or mismatched geometry")
+    current["cases"][key]["comparison"]["tree_upload_bytes_pct"] = 100 * (
+        uploaded / full - 1
+    )
+    if after["tlas_refits"] < frames // 2 or uploaded <= 0 or uploaded * 2 > full:
+        return [f"{key}: insufficient refits or BVH upload regression"]
+    return []
+
+
 def compare(
     current: Json,
     reference: Json,
@@ -440,6 +470,8 @@ def compare(
             new = case["resource_bytes"].get(category)
             if new is None or new > amount * (1 + args.memory_pct / 100):
                 errors.append(f"{key}: {category} memory regression or unavailable")
+    if args.check_refit:
+        errors.extend(check_refit(current, reference))
     return errors
 
 
@@ -569,6 +601,13 @@ def arguments() -> argparse.Namespace:
         action="store_true",
         help="Reject runs where compiler processes are observed at case boundaries",
     )
+    refit = p.add_mutually_exclusive_group()
+    refit.add_argument("--no-refit", action="store_true", help="Force BVH rebuilds")
+    refit.add_argument(
+        "--check-refit",
+        action="store_true",
+        help="Require compute reflection refits and at least 50% fewer BVH upload bytes",
+    )
     p.add_argument("--time-pct", type=float, default=20.0)
     p.add_argument("--memory-pct", type=float, default=10.0)
     p.add_argument("--pixel-pct", type=float, default=0.1)
@@ -576,6 +615,12 @@ def arguments() -> argparse.Namespace:
     args = p.parse_args()
     if args.frames < 2 or args.warmup < 1 or args.rounds < 1 or args.timeout < 1:
         p.error("Use positive warmup, rounds, timeout and at least two measured frames")
+    if args.check_refit and (
+        not args.baseline
+        or "reflection" not in args.scenes
+        or "compute" not in args.modes
+    ):
+        p.error("--check-refit requires --baseline and the reflection-compute case")
     if args.quality_only and not args.baseline:
         p.error("--quality-only requires a baseline")
     if any(
@@ -603,6 +648,8 @@ def main() -> int:
         "errors": [],
         "require": args.require,
         "quality_only": args.quality_only,
+        "no_refit": args.no_refit,
+        "check_refit": args.check_refit,
         "thresholds": {
             k: vars(args)[k] for k in ("time_pct", "memory_pct", "mae", "pixel_pct")
         },

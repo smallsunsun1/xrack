@@ -40,7 +40,7 @@ pub use terrain::{TerrainCell, TerrainStream};
 #[cfg(feature = "render")]
 mod database;
 #[cfg(feature = "render")]
-pub use database::{AssetDatabase, AssetHandle, AssetServer, AssetSource};
+pub use database::{AssetDatabase, AssetHandle, AssetKey, AssetServer, AssetSource, AssetStatus};
 
 #[cfg(feature = "render")]
 pub mod cook;

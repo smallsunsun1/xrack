@@ -1696,3 +1696,139 @@ fn migration_is_explicit_pure_and_scoped_to_older_versions() -> Result<(), EditE
     assert_eq!(w.get::<Health>(id).unwrap().hp, 81);
     Ok(())
 }
+
+#[test]
+fn sparse_driver_keeps_lead_order_and_tracks_filter_eligibility() {
+    let mut w = World::new();
+    let ids: Vec<_> = (0..128).map(|n| w.spawn((Position(n),))).collect();
+    for n in [91, 3, 60] {
+        w.insert(ids[n], Speed(2)).unwrap();
+    }
+    type Pair = (Write<Position>, With<Speed>, Optional<Named<i32>>);
+    let plan = w.query_plan::<Pair>().unwrap();
+    assert_eq!((plan.driver, plan.candidates), (1, 3));
+    let mut order = Vec::new();
+    w.for_each::<Pair>(|_, (mut p, (), _)| {
+        order.push(p.0);
+        p.0 += 1;
+    })
+    .unwrap();
+    assert_eq!(order, [3, 60, 91]);
+    assert_eq!(
+        w.query_plan::<(Read<Position>, Without<Speed>)>()
+            .unwrap()
+            .driver,
+        0
+    );
+    w.despawn(ids[3]);
+    let new = w.spawn((Position(3),));
+    assert_eq!(
+        w.for_each_read::<(Read<Position>, Read<Speed>)>(|id, _| assert_ne!(new, id))
+            .unwrap(),
+        2
+    );
+    assert_eq!(
+        w.query_plan::<(Read<Position>, Read<Named<i32>>)>()
+            .unwrap()
+            .candidates,
+        0
+    );
+}
+
+#[test]
+fn scheduler_moves_independent_queries_without_reordering_publication() {
+    let mut world = World::new();
+    let e = world.spawn((Position(1), Speed(2)));
+    let mut sched = Schedule::new();
+    sched.set_execution(Execution::Parallel);
+    sched
+        .each::<(Write<Position>,)>("a", &[], |_, (mut p,), c| {
+            p.0 += 1;
+            c.spawn((Position(7),));
+        })
+        .each::<(Read<Position>,)>("b", &[], |_, (p,), c| {
+            assert_eq!(p.0, 2);
+            c.spawn((Position(8),));
+        })
+        .each::<(Write<Speed>,)>("c", &[], |_, (mut v,), c| {
+            v.0 += 1;
+            c.spawn((Position(9),));
+        })
+        .each::<(Write<Position>, Read<Speed>)>("d", &[], |_, (mut p, v), _| p.0 += v.0);
+    let plan = sched.batches().unwrap();
+    assert_eq!(plan[0].systems, ["a", "c"]);
+    assert_eq!(plan[1].systems, ["b"]);
+    assert_eq!(plan[2].systems, ["d"]);
+    sched.run(&mut world).unwrap();
+    assert_eq!(world.get::<Position>(e).unwrap().0, 5);
+    assert_eq!(
+        world
+            .query::<Position>()
+            .map(|(_, p)| p.0)
+            .collect::<Vec<_>>(),
+        [5, 7, 8, 9]
+    );
+}
+
+#[test]
+fn row_chunks_preserve_order_filters_and_write_revisions() {
+    for mode in [Execution::Serial, Execution::Parallel] {
+        let mut w = World::new();
+        for n in 0..12345 {
+            w.spawn((Position(n), Speed(2)));
+        }
+        let since = w.revision();
+        let mut s = Schedule::new();
+        s.set_execution(mode);
+        s.par_each::<(Write<Position>, Read<Speed>, Without<Named<i32>>)>(
+            "move",
+            &[],
+            |_, (mut p, v, ()), c| {
+                if p.0 % 1000 == 0 {
+                    c.spawn((Position(p.0),));
+                }
+                if p.0 % 2 == 0 {
+                    p.0 += v.0;
+                }
+            },
+        );
+        s.run(&mut w).unwrap();
+        assert_eq!(w.changed::<Position>(since).count(), 6173 + 13);
+        assert_eq!(
+            w.query::<Position>()
+                .skip(12345)
+                .map(|(_, p)| p.0)
+                .collect::<Vec<_>>(),
+            (0..=12).map(|i| i * 1000).collect::<Vec<_>>()
+        );
+    }
+}
+
+#[test]
+fn parallel_sparse_driver_preserves_boundaries_in_unsorted_storage() {
+    let mut world = World::new();
+    let ids: Vec<_> = (0..40009).map(|i| world.spawn((Position(i),))).collect();
+    for i in (0..ids.len()).step_by(4).rev() {
+        world.insert(ids[i], Speed(1)).unwrap();
+    }
+    // The first and final regions deliberately contain no candidates.
+    for &id in &ids[..8] {
+        world.remove::<Speed>(id);
+    }
+    world.remove::<Speed>(*ids.last().unwrap());
+    type Moving = (Write<Position>, Read<Speed>);
+    assert_eq!(world.query_plan::<Moving>().unwrap().driver, 1);
+    let since = world.revision();
+    let mut schedule = Schedule::new();
+    schedule.set_execution(Execution::Parallel);
+    schedule.par_each::<Moving>("move", &[], |_, (mut p, speed), _| p.0 += speed.0);
+    schedule.run(&mut world).unwrap();
+    assert_eq!(world.changed::<Position>(since).count(), 10000);
+    for (i, &id) in ids.iter().enumerate() {
+        let moving = world.get::<Speed>(id).is_some();
+        assert_eq!(
+            world.get::<Position>(id).unwrap().0,
+            i as i32 + i32::from(moving)
+        );
+    }
+}

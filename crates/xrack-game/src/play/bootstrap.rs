@@ -110,13 +110,14 @@ impl SceneWorld {
             .map_err(|_| invalid("Invalid ground pose"))?;
         let host =
             PhysicsBridge::new(Vector3D::new(0., -9.81, 0.), STEP).map_err(io::Error::other)?;
-        let mut app = GameApp::resume_world(
+        let mut app = GameApp::assembling(
             restore.map(|(time, _)| time).unwrap_or(FixedTime {
                 tick: 0,
                 delta: STEP,
             }),
             host,
             world,
+            crate::lifecycle::Lifecycle::load(),
         )
         .map_err(io::Error::other)?;
         if app.world.resource::<SessionStats>().is_none() {
@@ -160,6 +161,7 @@ impl SceneWorld {
 
         sync::validate(&app.world, &layer)?;
         crate::navigation::traversal::validate(&app.world)?;
+        app.lifecycle.publish(app.paused());
         let mut groups = crate::groups::GroupIndex::default();
         groups
             .rebuild(&mut app.world, &scene, &layer)

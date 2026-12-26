@@ -9,15 +9,12 @@ impl GameScreen for OrbitView {
         self.as_weak()
     }
 
+    fn bind_fields(fields: &mut xrack::game::FieldBindings<Self>) {
+        fields.first(|o: &Orbit| o.angle, |ui, angle| ui.set_angle(angle.unwrap_or_default().into()));
+    }
+
     fn present(&mut self, game: &RunningGame) {
-        let angle = game
-            .app
-            .world
-            .query::<Orbit>()
-            .next()
-            .map_or(0, |(_, o)| o.angle);
         self.set_step_rate((1.0 / game.app.time().delta.as_secs_f64()).round().max(1.) as i64);
-        self.set_angle(angle.into());
         self.set_frame(game.app.time().tick as i64);
     }
 
@@ -28,11 +25,13 @@ impl GameScreen for OrbitView {
 }
 
 fn game() -> std::io::Result<Game> {
-    Game::new("@NAME@")?
+    let mut modules = xrack::game::PluginCatalog::default();
+    modules.register::<OrbitModule>(vec![])?;
+    let selection = modules.resolve(&["example.orbit"])?;
+    let base = Game::new("@NAME@")?
         .systems(xrack::game::Systems::Planar)
-        .standard_components()?
-        .module::<OrbitModule>()?
-        .archetype("orbiter", &["Orbit"])
+        .standard_components()?;
+    modules.install(base, &selection)?.archetype("orbiter", &["Orbit"])
 }
 
 #[cfg(not(any(target_family = "wasm", target_os = "android", target_os = "ios")))]

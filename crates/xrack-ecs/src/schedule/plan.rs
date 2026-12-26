@@ -136,9 +136,51 @@ impl Schedule {
         self.plan = Some(waves);
         Ok(())
     }
-    fn wave(&self, stage: Stage, order: Vec<usize>) -> Wave {
-        // Only group adjacent systems. A conflict is a serialization point,
-        // not a publication barrier. Conditions can inspect arbitrary columns.
+    // Explicit dependency edges already define publication waves. Within
+    // each unconditional query run, add registration-ordered RAW/WAR/WAW
+    // edges and schedule each node at its earliest compatible depth.
+    fn parallel_order(&self, order: &mut [usize]) {
+        let access = |id: usize| {
+            let system = &self.nodes[id].run;
+            if system.condition.is_some()
+                || self.set_index[id].is_some_and(|k| self.sets[k].condition.is_some())
+            {
+                return None;
+            }
+            match &system.operation {
+                Operation::Query { access, .. } => Some(access.as_slice()),
+                _ => None,
+            }
+        };
+        for run in order
+            .split_mut(|i| access(*i).is_none())
+            .filter(|r| r.len() > 2)
+        {
+            let mut layers: Vec<(usize, usize, &[Access])> = Vec::with_capacity(run.len());
+            for &id in run.iter() {
+                let Some(current) = access(id) else { continue };
+                let depth = layers
+                    .iter()
+                    .filter(|(_, _, previous)| {
+                        current
+                            .iter()
+                            .any(|a| previous.iter().any(|b| a.conflicts(*b)))
+                    })
+                    .map(|(depth, _, _)| depth + 1)
+                    .max()
+                    .unwrap_or(0);
+                layers.push((depth, id, current));
+            }
+            layers.sort_by_key(|(depth, _, _)| *depth);
+            for (dest, (_, id, _)) in run.iter_mut().zip(layers) {
+                *dest = id;
+            }
+        }
+    }
+    fn wave(&self, stage: Stage, mut order: Vec<usize>) -> Wave {
+        if self.execution == Execution::Parallel {
+            self.parallel_order(&mut order);
+        }
         let eligible = |index: usize| {
             let s = &self.nodes[order[index]].run;
             (self.execution == Execution::Parallel
@@ -182,6 +224,7 @@ impl Schedule {
             start = end;
         }
         Wave {
+            reordered: !order.is_sorted(),
             stage,
             order,
             batches,

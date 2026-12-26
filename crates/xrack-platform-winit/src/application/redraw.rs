@@ -866,6 +866,9 @@ impl<C: Component> Application<C> {
         #[cfg(not(target_os = "macos"))]
         let _ = feedback;
         let submitted_at = self.frame_profiler.is_some().then(Instant::now);
+        if let Some(notify) = self.first_submission.take() {
+            notify();
+        }
         if let Some(inspector) = profile {
             inspector.set_viewport_statistics(
                 state

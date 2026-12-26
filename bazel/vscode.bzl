@@ -40,6 +40,14 @@ _cargo_notices = aspect(
 
 def _vscode_package_impl(ctx):
     sources = []
+
+    # On Windows a Rust executable also publishes its DLLs. Both servers
+    # share the same allocator, so stage the LSP's copy of each DLL once.
+    lsp = ctx.attr.lsp[DefaultInfo].files_to_run.executable
+    preview = ctx.attr.preview[DefaultInfo].files_to_run.executable
+    for file in ctx.files.lsp:
+        if file.extension == "dll" and "mimalloc" in file.basename:
+            sources.append(("server/" + file.basename, file))
     extension_prefix = "crates/xrack-lsp/vscode/"
     for file in ctx.files.extension:
         relative = file.short_path if file.short_path.startswith("templates/") else file.short_path[len(extension_prefix):]
@@ -73,8 +81,8 @@ def _vscode_package_impl(ctx):
     args.add("--output", result)
     args.add("--platform", ctx.attr.platform)
     args.add("--compiler", ctx.file.compiler)
-    args.add("--lsp", ctx.file.lsp)
-    args.add("--preview", ctx.file.preview)
+    args.add("--lsp", lsp)
+    args.add("--preview", preview)
     args.add("--media", ctx.file.media)
     args.add("--workspace-manifest", ctx.file.workspace_manifest)
     args.add("--rust-toolchain", ctx.file.rust_toolchain)
@@ -96,8 +104,8 @@ def _vscode_package_impl(ctx):
             [source for _, source in sources] + cargo + ctx.files.fallback_notices + [
                 inventory,
                 ctx.file.compiler,
-                ctx.file.lsp,
-                ctx.file.preview,
+                lsp,
+                preview,
                 ctx.file.media,
                 ctx.file.workspace_manifest,
                 ctx.file.rust_toolchain,
@@ -116,8 +124,8 @@ vscode_package = rule(
     implementation = _vscode_package_impl,
     attrs = {
         "compiler": attr.label(mandatory = True, allow_single_file = True, aspects = [_cargo_notices]),
-        "lsp": attr.label(mandatory = True, allow_single_file = True, aspects = [_cargo_notices]),
-        "preview": attr.label(mandatory = True, allow_single_file = True, aspects = [_cargo_notices]),
+        "lsp": attr.label(mandatory = True, executable = True, cfg = "target", aspects = [_cargo_notices]),
+        "preview": attr.label(mandatory = True, executable = True, cfg = "target", aspects = [_cargo_notices]),
         "media": attr.label(mandatory = True, allow_single_file = True),
         "extension": attr.label_list(allow_files = True),
         "sdk": attr.label_list(allow_files = True),

@@ -1,0 +1,37 @@
+--- a/rust/private/rustc.bzl
++++ b/rust/private/rustc.bzl
+@@ -56,4 +56,5 @@
+     "parse_env_strings",
+     "relativize",
++    "transform_link_deps",
+ )
+
+@@ -1865,6 +1866,14 @@
+             experimental_use_cc_common_link = toolchain._experimental_use_cc_common_link
+
++    # Honor the binary's malloc provider on the normal rustc link path too.
++    # --emit=obj with a named output would force a single codegen unit.
++    malloc_deps = []
++    if not experimental_use_cc_common_link and hasattr(ctx.attr, "malloc") and (crate_info.type == "bin" or crate_info.is_test):
++        allocator = ctx.attr._custom_malloc or ctx.attr.malloc
++        if allocator[CcInfo].linking_context.linker_inputs:
++            malloc_deps = [allocator]
++
+     dep_info, build_info, linkstamps = collect_deps(
+-        deps = deps,
++        deps = transform_link_deps(malloc_deps) + deps,
+         proc_macro_deps = proc_macro_deps,
+         aliases = crate_info.aliases,
+@@ -2260,4 +2269,5 @@
+         getattr(ctx.attr, "deps", []),
+         getattr(ctx.attr, "link_deps", []),
++        malloc_deps,
+         getattr(ctx.attr, "data", []),
+         [crate_attr] if crate_attr else [],
+@@ -2271,5 +2281,5 @@
+         dep_dylib_files = [
+             library_to_link.dynamic_library
+-            for dep in getattr(ctx.attr, "deps", []) + getattr(ctx.attr, "link_deps", [])
++            for dep in getattr(ctx.attr, "deps", []) + getattr(ctx.attr, "link_deps", []) + malloc_deps
+             if CcInfo in dep
+             for linker_input in dep[CcInfo].linking_context.linker_inputs.to_list()

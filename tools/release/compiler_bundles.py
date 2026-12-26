@@ -23,6 +23,14 @@ def hosts():
     return sorted(path.parent.name for path in (ROOT / "bundles/compiler").glob("*/Cargo.toml"))
 
 
+def lsp_runtime_dlls(host: str) -> tuple[str, ...]:
+    """DLLs deployed beside the Windows language server and preview host."""
+    if not host.endswith("-pc-windows-msvc"):
+        return ()
+    redirect = "mimalloc-redirect-arm64.dll" if host.startswith("aarch64-") else "mimalloc-redirect.dll"
+    return ("mimalloc-override.dll", redirect)
+
+
 def crate_name(host):
     return f"xrackc-bin-{host}"
 

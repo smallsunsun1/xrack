@@ -243,6 +243,8 @@ pub struct SceneDrawStats {
     pub ray_gpu_poses: u64,
     pub ray_blas_refits: u64,
     pub ray_tlas_refits: u64,
+    pub ray_tree_upload_bytes: u64,
+    pub ray_updated_nodes: u64,
     pub ray_budget_skips: u64,
     /// Updated scene-captured reflection cubemaps.
     pub reflection_cubemap_updates: u64,

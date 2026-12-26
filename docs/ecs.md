@@ -341,7 +341,7 @@ fn main() -> Result<(), xrack_ecs::ScheduleError> {
 }
 ```
 
-[Queries](../crates/xrack-ecs/src/query.rs) accept tuples of one to eight distinct component types. The first term is a required `Read<T>` or `Write<T>`. Its packed column drives iteration. Each additional column is resolved once, then indexed by the full entity handle. A repeated type fails validation before execution. For a one-off query use `world.for_each::<Q>(...)` or `world.for_each_read::<Q>(...)`. The latter accepts only shared terms. Both return the number of matches or a duplicate-component error.
+[Queries](../crates/xrack-ecs/src/query.rs) accept tuples of one to eight distinct component types. The first term is a required `Read<T>` or `Write<T>`. Its packed column defines the callback order. A join can instead scan a smaller required column and sort its matching positions back into lead-column order. Each additional column is resolved once, then indexed by the full entity handle. A repeated type fails validation before execution. For a one-off query use `world.for_each::<Q>(...)` or `world.for_each_read::<Q>(...)`. The latter accepts only shared terms. Both return the number of matches or a duplicate-component error.
 
 | Term | Row value | Match rule |
 | --- | --- | --- |
@@ -353,12 +353,44 @@ fn main() -> Result<(), xrack_ecs::ScheduleError> {
 
 `Mut` records a write on mutable dereference. Inspecting a value through a shared borrow leaves the row unchanged. For comparable components, `set_if_neq` replaces the value only when it differs. A write-capable query can advance the global revision even if no row changes. Use `component_changed::<T>` to check a particular column.
 
+### Sparse joins and row parallelism
+
+`world.query_plan::<(Read<Position>, With<Enemy>)>()?` reports the
+zero-based driver column, lead row count and number of candidates. Only
+required terms can drive a join. A missing required column produces no
+matches. The planner revisits live counts on each run and keeps the lead
+scan unless a secondary column is at most one quarter as large. Row
+order remains stable across changes of driver and entity-slot recycling.
+
+Use row parallelism for expensive work on a single writable column.
+
+```rust
+schedule.set_execution(Execution::Parallel);
+schedule.par_each::<(Write<Position>, Read<Velocity>)>(
+    "move", &[], |_, (mut p, v), _| p.x += v.x,
+);
+```
+
+A parallel row query takes one leading write and up to seven shared
+terms. Its callback must be independent of other rows. Each chunk owns
+a disjoint mutable slice and a local command buffer. The coordinator
+joins them in packed order. A panic preserves direct writes and their
+change stamps, and discards unpublished commands. A serial schedule,
+a small column, or a query already running beside another system uses
+one worker for the query. Standalone row jobs use scoped native threads,
+with at most eight participants. This overhead matters for cheap updates.
+The schedule's Tokio handle controls system-level parallelism.
+
+Use `bazel run --config=fast-ui //crates/xrack-game:bench -- --schedule`
+to compare a 100,000-row scan with a 2,000-row driver and to compare a
+CPU-heavy system with identical serial and parallel outputs.
+
 ## Scheduling and events
 
 The [scheduler](../crates/xrack-ecs/src/schedule/mod.rs) validates names, dependencies, cycles and query access before invoking a system. Adding a system or changing execution mode invalidates the plan. `batches()` shows system names in execution order, grouped by zero-based wave number and eligibility for parallel execution.
 
 - Dependencies separate waves. Within a wave, direct writes are visible to later conflicting systems. Commands publish **only at the end of the wave**, in registration and then submission order. Use an explicit dependency to observe deferred changes.
-- Serial execution is the default. Parallel mode can run consecutive whole-world readers together. It can also run adjacent typed queries together when they share only read access. A writer excludes other accesses to its columns, including filters. A conflict starts a new batch in the same wave. The implementation borrows disjoint columns using safe Rust. Tokio workers handle parallel batches and the host participates in execution.
+- Serial execution is the default. In parallel mode the scheduler places unconditional typed queries at the earliest depth allowed by read/write conflicts. Independent queries can pass an unrelated conflict. Conditions, exclusive systems and whole-world access bound the search. Consecutive whole-world readers can share a batch. Each explicit dependency still waits for the preceding wave to publish its commands.
 - Systems with a whole-world writer, event cursor or `run_if` condition run individually. Chained predicates short-circuit in order. A skipped node still satisfies its graph dependencies. Use `System::read(...).run_if_changed::<Position>()` to refresh a cache on the first run, on world replacement and after position writes, additions or removals. Each system saves its own cursor after running. An additional false condition preserves pending changes. A panic can leave direct writes in place. Keep external side effects out of workers.
 
 [Events](../crates/xrack-ecs/src/events.rs) are typed Rust values local to one world. `world.send(event)` publishes immediately. `commands.send(event)` defers publication. Each `Schedule::on::<T>` subscriber has an independent reader. A subscriber may defer additional edits or events. Use `world.current_events::<T>()` for the current step's slice, such as the completed recruits in Ironwood.
@@ -399,7 +431,7 @@ Use **F7** in a local Ironwood match to sample live ECS steps. Profiling command
 
 ### Tokio execution
 
-The parallel path uses the Tokio blocking pool on native platforms. The selection order is an explicit `schedule.set_runtime(Some(handle))`, the currently entered Tokio runtime, then one lazily initialized process-wide runtime for standalone games. Pass `None` to remove the override. The standalone runtime uses only its blocking pool, capped by the available parallelism with a 120-second idle timeout. It provides no background reactor for application futures. Serial schedules create no runtime. WebAssembly falls back to serial execution.
+System-level parallelism uses the Tokio blocking pool on native platforms. The selection order is an explicit `schedule.set_runtime(Some(handle))`, the currently entered Tokio runtime, then one lazily initialized process-wide runtime for standalone games. Pass `None` to remove the override. The standalone runtime uses only its blocking pool, capped by the available parallelism with a 120-second idle timeout. It provides no background reactor for application futures. Serial schedules create no runtime. WebAssembly falls back to serial execution.
 
 `run` remains synchronous. The caller processes a chunk and can take pending work when workers are saturated or shutting down. Keep callbacks independent of other callbacks in the batch. For a responsive UI, move the owning simulation to a host worker and publish an immutable scene frame to the UI thread. Keep UI objects on their owning thread. Avoid blocking waits for work on the same runtime inside a system.
 

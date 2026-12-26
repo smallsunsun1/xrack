@@ -3140,6 +3140,7 @@ pub(crate) fn run_window<C: Component + 'static>(
         frame_profile,
         None,
         None,
+        None,
     )
 }
 
@@ -3150,6 +3151,7 @@ pub(crate) fn run_paced_window<C: Component + 'static>(
     frame_profile: crate::FrameProfileOptions,
     pacing: Option<crate::GameWindowOptions>,
     quality: Option<crate::RenderQuality>,
+    first_submission: Option<Box<dyn FnOnce()>>,
 ) -> Result<(), String> {
     crate::install_media_backend();
     let event_loop = event_loop()?;
@@ -3163,6 +3165,7 @@ pub(crate) fn run_paced_window<C: Component + 'static>(
         desktop.commands.frame_profile.clone(),
     );
     window.game_window = pacing;
+    window.first_submission = first_submission;
     window.render_quality = quality;
     #[cfg(target_os = "macos")]
     if pacing.is_some() && window.frame_presentation == crate::PresentationProfile::Disabled {

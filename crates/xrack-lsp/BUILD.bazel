@@ -24,6 +24,7 @@ rust_binary(
         "src/tests/*.rs",
     ]),
     edition = "2024",
+    malloc = "@mimalloc",
     visibility = ["//tools:__pkg__"],
     deps = [
         "//crates/xrack-assets:shader_api",
@@ -183,6 +184,7 @@ rust_test(
         "//crates/xrack:ui/animation_clips.xr",
     ],
     crate = ":xrack-lsp",
+    malloc = "@mimalloc",
 )
 
 alias(

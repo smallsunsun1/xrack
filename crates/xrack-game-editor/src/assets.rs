@@ -1,6 +1,11 @@
 //! The same declared asset loader is used for preview and remote playback.
 use super::invalid;
-use std::{collections::BTreeMap, fs, io, path::Path};
+use std::{
+    collections::BTreeMap,
+    fs, io,
+    path::Path,
+    sync::{Arc, Mutex, Weak},
+};
 use xrack_assets::AssetDatabase;
 use xrack_runtime::MeshAsset3D;
 pub type Sounds = BTreeMap<String, xrack_game::audio::SoundClip>;
@@ -95,8 +100,70 @@ pub fn models(db: &AssetDatabase) -> io::Result<BTreeMap<String, MeshAsset3D>> {
         .collect()
 }
 
+/// One library per immutable installed project. The index owns no decoded
+/// asset. Live and prefetched levels retain the exact inputs they imported.
+#[derive(Default)]
+pub(crate) struct SharedImports(Mutex<BTreeMap<ImportKey, Weak<Decoded>>>);
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct ImportKey {
+    kind: u8,
+    file: std::path::PathBuf,
+    inputs: Vec<(std::path::PathBuf, u64)>,
+}
+enum Decoded {
+    Mesh(MeshAsset3D),
+    Image(xrack_runtime::TextureData2D),
+    Sound(xrack_game::audio::SoundClip),
+}
+impl SharedImports {
+    fn import(
+        &self,
+        key: &str,
+        item: &xrack_assets::AssetSource,
+        cache_key: ImportKey,
+    ) -> io::Result<Arc<Decoded>> {
+        if let Some(existing) = self
+            .0
+            .lock()
+            .map_err(|_| invalid("Failed import cache"))?
+            .get(&cache_key)
+            .and_then(Weak::upgrade)
+        {
+            return Ok(existing);
+        }
+        let decoded = if sound_key(key) || image_key(key) {
+            if item.inputs.len() != 1 || !item.inputs.contains(&item.file) {
+                return Err(invalid("Missing texture or sound input"));
+            }
+            if sound_key(key) {
+                Decoded::Sound(sound(&item.file)?)
+            } else {
+                Decoded::Image(image(&item.file)?)
+            }
+        } else {
+            Decoded::Mesh(
+                xrack_scene_import::load_declared_mesh(
+                    &item.file,
+                    Default::default(),
+                    &item.inputs,
+                )
+                .map_err(io::Error::other)?
+                .asset,
+            )
+        };
+        let mut entries = self.0.lock().map_err(|_| invalid("Failed import cache"))?;
+        if let Some(existing) = entries.get(&cache_key).and_then(Weak::upgrade) {
+            return Ok(existing);
+        }
+        let value = Arc::new(decoded);
+        entries.insert(cache_key, Arc::downgrade(&value));
+        Ok(value)
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct Assets {
+    leases: Vec<Arc<Decoded>>,
     pub identity: u64,
     pub meshes: BTreeMap<String, MeshAsset3D>,
     pub images: Images,
@@ -120,6 +187,14 @@ impl Assets {
         db: &AssetDatabase,
         marks: crate::logic::SceneMarks,
     ) -> io::Result<Self> {
+        Self::from_shared(root, db, marks, &SharedImports::default())
+    }
+    pub(crate) fn from_shared(
+        root: &Path,
+        db: &AssetDatabase,
+        marks: crate::logic::SceneMarks,
+        imports: &SharedImports,
+    ) -> io::Result<Self> {
         // A map without a companion and a project with no declared assets
         // have the same inputs, including when replayed in another process.
         if db.iter().next().is_none() {
@@ -135,7 +210,7 @@ impl Assets {
         };
         let mut stamp = DefaultHasher::new();
         let root = root.canonicalize()?;
-        let mut seen = std::collections::BTreeSet::new();
+        let mut hashes = BTreeMap::new();
         let mut buffer = vec![0u8; 65536];
         for (name, item) in db.iter() {
             name.hash(&mut stamp);
@@ -147,9 +222,10 @@ impl Assets {
                 file.strip_prefix(&root)
                     .map_err(io::Error::other)?
                     .hash(&mut stamp);
-                if !seen.insert(file) {
+                if hashes.contains_key(file) {
                     continue;
                 }
+                let mut content = DefaultHasher::new();
                 let mut input = fs::File::open(file)?;
                 input.metadata()?.len().hash(&mut stamp);
                 loop {
@@ -158,16 +234,55 @@ impl Assets {
                         break;
                     }
                     stamp.write(&buffer[..n]);
+                    content.write(&buffer[..n]);
                 }
+                hashes.insert(file, content.finish());
             }
         }
-        Ok(Self {
+        let mut result = Self {
             identity: stamp.finish(),
-            meshes: models(db)?,
-            images: images(db)?,
-            sounds: sounds(db)?,
             marks,
-        })
+            ..Default::default()
+        };
+        let mut sound_size = 0usize;
+        imports
+            .0
+            .lock()
+            .map_err(|_| invalid("Failed import cache"))?
+            .retain(|_, lease| lease.strong_count() > 0);
+        for (key, item) in db.iter() {
+            let cache_key = ImportKey {
+                kind: if image_key(key) {
+                    1
+                } else if sound_key(key) {
+                    2
+                } else {
+                    0
+                },
+                file: item.file.clone(),
+                inputs: item
+                    .inputs
+                    .iter()
+                    .map(|path| (path.clone(), hashes[path]))
+                    .collect(),
+            };
+            let lease = imports.import(key, item, cache_key)?;
+            match &*lease {
+                Decoded::Mesh(mesh) => {
+                    result.meshes.insert(key.into(), mesh.clone());
+                }
+                Decoded::Image(image) => {
+                    result.images.insert(key.into(), image.clone());
+                }
+                Decoded::Sound(clip) => {
+                    sound_size = sound_size.saturating_add(clip.bytes());
+                    check_sound_memory(sound_size)?;
+                    result.sounds.insert(key.into(), clip.clone());
+                }
+            }
+            result.leases.push(lease);
+        }
+        Ok(result)
     }
 }
 
@@ -203,6 +318,21 @@ pub fn changed_sources(
             })
         {
             dirty.register(key, entry.file.clone(), entry.inputs.clone())?;
+        }
+    }
+    // A new alias of an existing file does not invalidate its peers.
+    // Only follow edges from a changed file to *other* primary files.
+    let mut paths: Vec<_> = dirty.iter().map(|(_, s)| s.file.clone()).collect();
+    let users = current.dependents();
+    while let Some(path) = paths.pop() {
+        for &key in users.get(path.as_path()).into_iter().flatten() {
+            if dirty.source(key).is_none()
+                && let Some(source) = current.source(key)
+                && source.file != path
+            {
+                dirty.register(key, source.file.clone(), source.inputs.clone())?;
+                paths.push(source.file.clone());
+            }
         }
     }
     Ok(dirty)

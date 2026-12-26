@@ -18,7 +18,7 @@ impl Job {
                 read(world, &mut self.commands);
                 None
             }
-            Work::Query(visit, part) => Some(visit(part.borrow(), &mut self.commands)),
+            Work::Query(visit, part) => Some(visit(part.borrow(), &mut self.commands, false)),
         };
         if let (Some(sample), Some(start)) = (&mut self.sample, start) {
             sample.elapsed = start.elapsed();
@@ -46,6 +46,7 @@ impl Schedule {
                 continue;
             }
             let mut commands = Commands::default();
+            let mut deferred = Vec::new();
             for (batch_id, batch) in wave.batches.iter().enumerate() {
                 let indices = &wave.order[batch.range.clone()];
                 let sample = |i: usize, name| {
@@ -101,11 +102,14 @@ impl Schedule {
                     };
                     let (jobs, failure) = executor::execute(&handle, jobs, Job::run);
                     let mut parts = Vec::new();
-                    for Job {
-                        work,
-                        commands: mut buffer,
-                        sample,
-                    } in jobs
+                    for (
+                        &index,
+                        Job {
+                            work,
+                            commands: mut buffer,
+                            sample,
+                        },
+                    ) in indices.iter().zip(jobs)
                     {
                         if let Work::Query(_, part) = work {
                             parts.push(part);
@@ -116,7 +120,11 @@ impl Schedule {
                             }
                             self.timings.push(s);
                         }
-                        commands.0.append(&mut buffer.0);
+                        if wave.reordered {
+                            deferred.push((index, buffer));
+                        } else {
+                            commands.append(&mut buffer);
+                        }
                     }
                     if let Some(split) = &batch.split {
                         split.restore(world, &mut parts);
@@ -134,7 +142,13 @@ impl Schedule {
                     let node = &mut self.nodes[i];
                     let mut timing = sample(i, node.name);
                     let start = timing.as_ref().map(|_| Instant::now());
-                    let before = commands.0.len();
+                    let mut local = Commands::default();
+                    let buffer = if wave.reordered {
+                        &mut local
+                    } else {
+                        &mut commands
+                    };
+                    let before = buffer.0.len();
                     let enabled = self.set_index[i].is_none_or(|k| {
                         *self.enabled[k].get_or_insert_with(|| {
                             self.sets[k]
@@ -144,7 +158,8 @@ impl Schedule {
                         })
                     });
                     let outcome = if enabled {
-                        node.run.run(world, &mut commands)
+                        node.run
+                            .run(world, buffer, self.execution == Execution::Parallel)
                     } else {
                         Outcome::Skipped
                     };
@@ -152,7 +167,7 @@ impl Schedule {
                         t.elapsed = start.elapsed();
                         t.started = Some(start);
                         t.worker = Some(std::thread::current().id());
-                        t.commands = commands.0.len().saturating_sub(before);
+                        t.commands = buffer.0.len().saturating_sub(before);
                         match outcome {
                             Outcome::Skipped => t.skipped = true,
                             Outcome::Ran(rows) => t.rows = rows,
@@ -162,7 +177,14 @@ impl Schedule {
                         }
                         self.timings.push(t);
                     }
+                    if wave.reordered {
+                        deferred.push((i, local));
+                    }
                 }
+            }
+            deferred.sort_unstable_by_key(|(index, _)| *index);
+            for (_, mut buffer) in deferred {
+                commands.append(&mut buffer);
             }
             commands.apply(world);
         }

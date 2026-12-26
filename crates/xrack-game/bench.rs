@@ -479,7 +479,95 @@ fn guards(count: usize) -> Result<(), xrack_game::GameError> {
     );
     Ok(())
 }
+fn schedule_costs() -> Result<(), xrack_game::GameError> {
+    #[derive(Component)]
+    struct Actor(u64);
+    #[derive(Component)]
+    struct Active;
+    let mut world = World::new();
+    for n in 0..100_000u64 {
+        let e = world.spawn((Actor(n),));
+        if n % 50 == 0 {
+            assert!(world.insert(e, Active).is_ok());
+        }
+    }
+    let plan = world
+        .query_plan::<(Read<Actor>, Read<Active>)>()
+        .map_err(|e| xrack_game::GameError::Host(e.0.into()))?;
+    assert_eq!(plan.candidates, 2000);
+    let mut dense = 0;
+    let baseline = sample(
+        || {
+            let contains = world.lookup::<Active>();
+            dense = world
+                .query::<Actor>()
+                .filter(|(id, _)| contains(*id).is_some())
+                .map(|(_, a)| a.0)
+                .sum::<u64>();
+            black_box(dense);
+        },
+        16,
+    );
+    let mut sparse = 0;
+    let selected = sample(
+        || {
+            sparse = 0;
+            assert!(
+                world
+                    .for_each_read::<(Read<Actor>, Read<Active>)>(|_, (a, _)| sparse += a.0)
+                    .is_ok()
+            );
+            black_box(sparse);
+        },
+        16,
+    );
+    assert_eq!(dense, sparse);
+    println!("entities,driver_rows,operation,p50_us,p95_us");
+    for (op, count, (p50, p95)) in [
+        ("lead", plan.lead_rows, baseline),
+        ("planned", plan.candidates, selected),
+    ] {
+        println!("100000,{count},{op},{p50:.3},{p95:.3}");
+    }
+    let mut sums = Vec::new();
+    for mode in [Execution::Serial, Execution::Parallel] {
+        let mut w = World::new();
+        for i in 0..100_000u64 {
+            w.spawn((Actor(i), Velocity((i + 1) as f64)));
+        }
+        let mut schedule = Schedule::new();
+        schedule.set_execution(mode);
+        schedule.par_each::<(Write<Actor>, Read<Velocity>)>(
+            "integrate",
+            &[],
+            |_, (mut a, v), _| {
+                let mut x = a.0;
+                for _ in 0..64 {
+                    x = x
+                        .wrapping_add(v.0 as u64)
+                        .rotate_left(17)
+                        .wrapping_mul(0x9e3779b1);
+                }
+                a.0 = x;
+            },
+        );
+        let (p50, p95) = sample(
+            || {
+                assert!(schedule.run(&mut w).is_ok());
+            },
+            1,
+        );
+        println!("100000,100000,{mode:?},{p50:.3},{p95:.3}");
+        sums.push(w.query::<Actor>().map(|(_, v)| v.0).collect::<Vec<_>>());
+    }
+    assert!(sums[0] == sums[1]);
+    Ok(())
+}
+
 fn main() -> Result<(), xrack_game::GameError> {
+    if std::env::args().nth(1).as_deref() == Some("--schedule") {
+        return schedule_costs();
+    }
     if std::env::args().nth(1).as_deref() == Some("--guards") {
         println!("guards,casts,p50_us,p95_us,p99_us,over_20ms");
         for n in [100, 1000, 3000] {

@@ -384,6 +384,7 @@ impl Renderer {
                 "raster":stats.last_raster_size,"samples":stats.last_sample_count,"color_draws":stats.color_draws},
             "rays":{"active":active,"frames":stats.ray_frames,"skipped":stats.ray_budget_skips,"instances":stats.ray_instances,
                 "triangles":stats.ray_triangles,"gpu_poses":stats.ray_gpu_poses,"mesh_builds":stats.ray_mesh_builds,
+                "tree_upload_bytes":stats.ray_tree_upload_bytes,"updated_nodes":stats.ray_updated_nodes,
                 "blas_refits":stats.ray_blas_refits,"tlas_refits":stats.ray_tlas_refits,"wave":queues>0},
             "memory":{"world_reserved":usage.world.reserved_bytes,"world_resident_textures":usage.textures.resident_bytes,
                 "scene_meshes":usage.scene_mesh_bytes,"scene_textures":usage.scene_texture_bytes,

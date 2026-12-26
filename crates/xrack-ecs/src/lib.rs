@@ -25,7 +25,9 @@ use storage::{Column, Erased};
 
 pub use events::EventReader;
 pub use hierarchy::{EntityPrefab, HierarchyError};
-pub use query::{Mut, Optional, Query, Read, ReadOnlyQuery, With, Without, Write};
+pub use query::{
+    Mut, Optional, ParallelQuery, Query, QueryPlan, Read, ReadOnlyQuery, With, Without, Write,
+};
 pub use reflect::{
     ArgumentList, CallResult, Callable, ComponentData, ComponentMigration,
     ComponentValidationError, EditError, FieldEdit, FieldKind, Fields, Inspection, Parameter,

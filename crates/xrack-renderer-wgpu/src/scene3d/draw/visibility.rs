@@ -487,11 +487,6 @@ impl Culling<'_> {
                 (self.view.culling_camera, self.view.raster_size),
                 stats,
             )?;
-            if let Some(layout) = model.and_then(|m| m.table_projection())
-                && let Some(geometry) = frame.geometry
-            {
-                scene.instances.remember_tables(layout, geometry, set);
-            }
             Some(plan)
         });
         let covered = sparse.is_none() && self.fully_inside(scene, ctx, queue, instances.as_ref());
@@ -502,6 +497,21 @@ impl Culling<'_> {
                 self.frustum(scene, ctx, queue, stats, instances.as_ref())
             }
         });
+        if gpu_plan.is_some()
+            && self.filter.is_none()
+            && self.gpu_culling()
+            && frame.extensions.is_none()
+            && frame.source.color_pass.is_none()
+            && self
+                .view
+                .culling_camera
+                .same_frustum(self.view.raster_camera)
+            && let Some(set) = instances.as_ref()
+            && let Some(layout) = model.and_then(|m| m.table_projection())
+            && let Some(geometry) = frame.geometry
+        {
+            scene.instances.remember_tables(layout, geometry, set);
+        }
         let masks = self.visible_rows(
             scene,
             instances.as_ref(),

@@ -47,6 +47,9 @@ impl Commands {
             world.insert_resource(value);
         })
     }
+    pub(crate) fn append(&mut self, other: &mut Self) {
+        self.0.append(&mut other.0);
+    }
     pub fn apply(&mut self, world: &mut World) {
         for edit in self.0.drain(..) {
             edit(world)
@@ -58,7 +61,7 @@ impl Commands {
 pub enum Execution {
     #[default]
     Serial,
-    /// Run consecutive whole-world readers or compatible column queries in
+    /// Run adjacent whole-world readers or independent typed queries in
     /// parallel. Whole-world writers remain exclusive. Publication is ordered.
     Parallel,
 }
@@ -92,7 +95,7 @@ impl std::error::Error for ScheduleError {}
 
 type Writer = dyn FnMut(&mut World, &mut Commands) + Send + Sync;
 type Reader = dyn Fn(&World, &mut Commands) + Send + Sync;
-type Visit = dyn Fn(Columns<'_>, &mut Commands) -> usize + Send + Sync;
+type Visit = dyn Fn(Columns<'_>, &mut Commands, bool) -> usize + Send + Sync;
 type Condition = dyn Fn(&World, Revision) -> bool + Send + Sync;
 
 enum Operation {
@@ -227,7 +230,7 @@ impl System {
         Self {
             operation: Operation::Query {
                 access: Q::with_access(<[Access]>::to_vec),
-                visit: Arc::new(move |columns, commands| {
+                visit: Arc::new(move |columns, commands, _| {
                     Q::visit(columns, |id, row| run(id, row, commands))
                 }),
             },
@@ -236,6 +239,26 @@ impl System {
             location: Location::default(),
         }
     }
+    pub fn par_each<Q: query::ParallelQuery>(
+        run: impl for<'a> Fn(Entity, Q::Row<'a>, &mut Commands) + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            operation: Operation::Query {
+                access: Q::with_access(<[Access]>::to_vec),
+                visit: Arc::new(move |columns, commands, parallel| {
+                    if parallel {
+                        Q::chunks(columns, commands, &run)
+                    } else {
+                        Q::visit(columns, |id, row| run(id, row, commands))
+                    }
+                }),
+            },
+            condition: None,
+            last_run: Revision::default(),
+            location: Location::default(),
+        }
+    }
+
     /// Predicates see all previous direct writes and earlier waves' commands.
     /// Chained conditions short-circuit. A skipped node still satisfies edges.
     pub fn run_if(self, condition: impl Fn(&World) -> bool + Send + Sync + 'static) -> Self {
@@ -262,7 +285,7 @@ impl System {
         });
         self
     }
-    fn run(&mut self, world: &mut World, cmd: &mut Commands) -> Outcome {
+    fn run(&mut self, world: &mut World, cmd: &mut Commands, parallel: bool) -> Outcome {
         if self
             .condition
             .as_ref()
@@ -282,6 +305,7 @@ impl System {
             Operation::Query { access, visit } => Some(visit(
                 Columns::local(world, access.iter().any(Access::writes)),
                 cmd,
+                parallel,
             )),
         };
         if self.condition.is_some() {
@@ -302,6 +326,7 @@ struct Node {
 }
 
 struct Wave {
+    reordered: bool,
     stage: Stage,
     order: Vec<usize>,
     batches: Vec<Batch>,
@@ -422,6 +447,17 @@ impl Schedule {
     ) -> &mut Self {
         self.system(name, after, System::each::<Q>(run))
     }
+    /// One writable packed column plus up to seven shared terms. The
+    /// callback may run concurrently. Its deferred edits keep row order.
+    pub fn par_each<Q: query::ParallelQuery>(
+        &mut self,
+        name: &'static str,
+        after: &[&'static str],
+        run: impl for<'a> Fn(Entity, Q::Row<'a>, &mut Commands) + Send + Sync + 'static,
+    ) -> &mut Self {
+        self.system(name, after, System::par_each::<Q>(run))
+    }
+
     pub fn system(&mut self, name: &'static str, after: &[&'static str], run: System) -> &mut Self {
         self.invalidate();
         self.nodes.push(Node {

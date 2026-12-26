@@ -89,6 +89,7 @@ impl GameHost for () {
 }
 
 pub struct GameApp<H = ()> {
+    pub(crate) lifecycle: crate::lifecycle::Lifecycle,
     pub world: World,
     pub schedule: Schedule,
     pub host: H,
@@ -104,6 +105,7 @@ impl GameApp {
     /// clock, schedule and transform cache, including interpolation history.
     pub fn attach_host<H: GameHost>(self, host: H) -> GameApp<H> {
         GameApp {
+            lifecycle: self.lifecycle,
             world: self.world,
             schedule: self.schedule,
             host,
@@ -133,13 +135,29 @@ impl<H: GameHost> GameApp<H> {
             world,
         )
     }
-    pub fn resume_world(time: FixedTime, host: H, mut world: World) -> Result<Self, GameError> {
+    pub fn scene_status(&self) -> crate::SceneStatus {
+        self.lifecycle.status()
+    }
+
+    pub fn resume_world(time: FixedTime, host: H, world: World) -> Result<Self, GameError> {
+        let app = Self::assembling(time, host, world, crate::lifecycle::Lifecycle::load())?;
+        app.lifecycle.publish(false);
+        Ok(app)
+    }
+    pub(crate) fn assembling(
+        time: FixedTime,
+        host: H,
+        mut world: World,
+        lifecycle: crate::lifecycle::Lifecycle,
+    ) -> Result<Self, GameError> {
         let step = time.delta;
         if step.is_zero() {
             return Err(GameError::InvalidStep);
         }
         world.insert_resource(time);
+        lifecycle.transition(crate::ScenePhase::Instantiated);
         Ok(Self {
+            lifecycle,
             world,
             schedule: Schedule::new(),
             host,
@@ -162,6 +180,7 @@ impl<H: GameHost> GameApp<H> {
         self.max_steps = max.max(1);
     }
     pub fn pause(&mut self, paused: bool) {
+        self.lifecycle.pause(paused);
         self.paused = paused;
     }
     pub fn paused(&self) -> bool {

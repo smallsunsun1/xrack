@@ -101,6 +101,7 @@ pub(super) struct OcclusionFrame {
 }
 
 pub(super) struct OcclusionSource<'a> {
+    pub projection: Option<&'a Arc<xrack_runtime::scene3d::TableProjection>>,
     pub scissor: Option<[f64; 4]>,
     pub instances: &'a Arc<InstanceSet>,
     pub visibility: Option<&'a Arc<SceneVisibility>>,
@@ -158,6 +159,9 @@ fn same_depth_inputs(
 }
 
 struct Entry {
+    // A resident buffer is rewritten in place. Its address and the template
+    // objects alone cannot establish that we rendered the same poses.
+    projection: Option<Weak<xrack_runtime::scene3d::TableProjection>>,
     source: Weak<InstanceSet>,
     objects: Arc<[SceneObject]>,
     visibility: Option<Arc<SceneVisibility>>,
@@ -253,6 +257,11 @@ impl AmbientOcclusion {
         let items = depth_item_versions(source.items, meshes, source.renderables);
         let hit = self.entries.iter().position(|entry| {
             entry.size == size
+                && match (&entry.projection, source.projection) {
+                    (Some(last), Some(current)) => last.as_ptr() == Arc::as_ptr(current),
+                    (None, None) => true,
+                    _ => false,
+                }
                 && entry.items == items
                 && entry.renderables == source.renderables
                 && entry.shader_constants == *source.shader_constants
@@ -310,6 +319,7 @@ impl AmbientOcclusion {
                 |entry| (entry.depth, entry.map),
             );
             Entry {
+                projection: source.projection.map(Arc::downgrade),
                 source: Arc::downgrade(source.instances),
                 objects: source.objects.clone(),
                 visibility: source.visibility.cloned(),

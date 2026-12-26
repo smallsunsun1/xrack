@@ -149,6 +149,31 @@ weights and reuse counts, so it can introduce bias. Changing lighting or
 geometry can still cause temporal errors. Use `restir_gi=true` in the
 trace log to verify activation and compare against ordinary one-bounce GI.
 
+## Incremental compute BVH
+
+When mesh identities and the top-level topology are stable, the compute
+backend keeps the immutable mesh-node tail and the GPU tree buffer. It
+compares the previous instance bounds using the original row indices.
+Only affected leaves and ancestors with changed bounds propagate upward.
+The upload merges nearby node ranges and caps the number of writes at 16.
+A different mesh set or a rebuilt tree uses a complete upload. A second
+unsubmitted view uses independent storage.
+
+`gpu_report()["rays"]` includes `tree_upload_bytes` and `updated_nodes`.
+They count compute BVH node payload and changed top-level nodes. Instance
+records, native acceleration structures and face data are separate.
+Use the moving reflection scene and compare with `XRACK_RT_REFIT=0` at
+the same frame index. A stationary scene may never exercise a refit.
+
+For a paired CI check, run `tools/profiling/gpu_bench.py` with
+`--scenes shadow,reflection,indirect,lod --modes off,compute` and two
+fresh output folders. Pass `--no-refit` for the control. On the second
+run, pass `--baseline <control-folder> --quality-only --check-refit`.
+This checks image drift across all cases and requires the moving reflection
+fixture to refit at least half its frames and halve BVH upload bytes on
+the same adapter. Shared runners record timings without gating on jitter.
+Use the normal timing and memory comparison on an idle, pinned device.
+
 ## Validation
 
 See [headless GPU validation](benchmarks/gpu.md) for adapter selection, strict probes and cross-build regression gates.

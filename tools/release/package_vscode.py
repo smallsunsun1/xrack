@@ -15,7 +15,7 @@ import sys
 import xml.etree.ElementTree as ET
 import zipfile
 
-from compiler_bundles import ROOT, workspace_version
+from compiler_bundles import ROOT, lsp_runtime_dlls, workspace_version
 import media_bundles
 
 TARGETS = {
@@ -94,6 +94,9 @@ def verify_vsix(package, extension, target):
         media = archive.getinfo("extension/server/" + media_bundles.library_name(host))
         if not media.file_size:
             raise ValueError(f"{package}: empty media library")
+        for dll in lsp_runtime_dlls(host):
+            if not archive.getinfo("extension/server/" + dll).file_size:
+                raise ValueError(f"{package}: empty allocator DLL {dll}")
         for name in ("xrackc", *SERVER_NAMES):
             binary = archive.getinfo("extension/server/" + name + suffix)
             mode = binary.external_attr >> 16
@@ -219,6 +222,11 @@ def smoke_test(package: Path, directory: Path, suffix: str, media_sample: Path) 
         media = next(name for name in archive.namelist()
                      if name.startswith("extension/server/") and "xrack_media_ffmpeg." in name)
         archive.extract(media, directory)
+        if suffix:
+            for name in archive.namelist():
+                folder, _, filename = name.rpartition("/")
+                if folder == "extension/server" and "mimalloc" in filename and filename.endswith(".dll"):
+                    archive.extract(name, directory)
     compiler.chmod(0o755)
     lsp.chmod(0o755)
     preview.chmod(0o755)

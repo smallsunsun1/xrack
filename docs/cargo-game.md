@@ -241,3 +241,54 @@ Use a fresh report path. Only `--install --device ID` authorizes installation or
 ## Verify a consumer
 
 Build Studio and the matching compiler as above. With a GPU available, run `python3 tools/release/test_cargo_game.py` from the checkout. It creates a temporary external Cargo project, tests a moved asset, validates embedded levels, exercises the connected GPU viewport and checkpoint transfer, then moves the project away and runs the packaged player from another directory.
+
+## Ship a set of native game plugins
+
+Publish plugin code as a Cargo library implementing `GameModule`. The host
+chooses its dependencies at build time. A `PluginBundle` is a portable JSON
+selection of exact module IDs and integer schema versions. It never loads
+a library, fetches a package or runs a path supplied by a project.
+
+```rust
+use xrack::game::{Game, PluginBundle, PluginCatalog, scenes::ModuleRequirement};
+
+let mut catalog = PluginCatalog::default();
+catalog.register::<Inventory>(vec![])?;
+catalog.register::<Trading>(vec![ModuleRequirement {
+    id: "shop.inventory".into(), version: 1,
+}])?;
+let selection = catalog.resolve(&["shop.trading"])?;
+selection.write(std::path::Path::new("shop.modules.json"))?;
+
+// At the receiving host, register the same trusted modules first.
+let lock = PluginBundle::read(std::path::Path::new("shop.modules.json"))?;
+let game = catalog.install(Game::new("market")?, &lock)?;
+```
+
+Dependencies install before users, once even for diamonds. A missing or
+duplicate module, a cycle, a version difference or an edited installation
+order fails validation before factory installation. The writer creates a
+new file. The reader rejects symlinks and files above 64 KiB. Use an
+ordinary Cargo lockfile alongside the selection to pin source versions.
+See the generated Orbit project for a single-module example.
+
+## Bind an ECS field to a screen
+
+Implement this optional method on `GameScreen` to connect a field to an
+ordinary generated input property, for example `in property <int> hp: 0;`.
+
+```rust
+fn bind_fields(fields: &mut xrack::game::FieldBindings<Self>) {
+    fields.first(|health: &Health| health.current,
+                 |ui, hp| ui.set_hp(hp.unwrap_or_default()));
+}
+```
+
+Use `fields.bind(|game| game.layer.entity(42), read, write)` to follow
+a stable map key. Bindings run after the screen's ordinary `present`
+method, initially and after each presentation update. Avoid assigning
+the same property from both places. An unchanged row skips projection.
+A changed row only invokes a setter when its selected value differs.
+Disappearance produces `None`. Replacing a world or reusing a slot
+rechecks the entity generation. Keep simulation data on the world side
+and UI setters on the owner thread.

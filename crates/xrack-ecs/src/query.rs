@@ -56,11 +56,15 @@ pub struct Access {
     id: TypeId,
     name: &'static str,
     write: bool,
+    required: bool,
 }
 
 impl Access {
     pub(crate) fn writes(&self) -> bool {
         self.write
+    }
+    pub(crate) fn conflicts(self, other: Self) -> bool {
+        self.id == other.id && (self.write || other.write)
     }
 }
 
@@ -82,6 +86,77 @@ impl<'a> Borrow<'a> {
         };
         (c as &mut dyn Any).downcast_mut()
     }
+}
+
+/// Candidate counts before applying filters. A sparse driver is mapped
+/// back to the lead column so existing callbacks keep packed order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct QueryPlan {
+    pub driver: usize,
+    pub lead_rows: usize,
+    pub candidates: usize,
+}
+impl QueryPlan {
+    fn choose(access: &[Access], len: impl Fn(usize) -> usize) -> Self {
+        let lead_rows = len(0);
+        let mut plan = Self {
+            driver: 0,
+            lead_rows,
+            candidates: lead_rows,
+        };
+        for (i, a) in access.iter().enumerate().skip(1) {
+            if a.required {
+                let n = len(i);
+                if n < plan.candidates {
+                    plan.driver = i;
+                    plan.candidates = n;
+                }
+            }
+        }
+        // Sorting a nearly dense match costs more than a linear join.
+        if plan.candidates > 0 && plan.candidates > lead_rows / 4 {
+            plan.driver = 0;
+            plan.candidates = lead_rows;
+        }
+        plan
+    }
+}
+impl Borrow<'_> {
+    fn erased(&self) -> &dyn Erased {
+        match self {
+            Self::Read(c) => *c,
+            Self::Write(c) => &**c,
+        }
+    }
+}
+fn candidates<const N: usize>(
+    access: &[Access],
+    cols: &[Option<Borrow<'_>>; N],
+) -> Option<Vec<usize>> {
+    if N == 1 {
+        return None;
+    }
+    let plan = QueryPlan::choose(access, |i| {
+        cols[i].as_ref().map_or(0, |c| c.erased().entities().len())
+    });
+    if plan.candidates == 0 {
+        return Some(Vec::new());
+    }
+    if plan.driver == 0 {
+        return None;
+    }
+    let lead = cols[0].as_ref()?.erased();
+    let mut positions: Vec<_> = cols[plan.driver]
+        .as_ref()?
+        .erased()
+        .entities()
+        .iter()
+        .filter_map(|&id| lead.position(id))
+        .collect();
+    if !positions.is_sorted() {
+        positions.sort_unstable();
+    }
+    Some(positions)
 }
 
 // Private constructors keep the split-column execution path inaccessible
@@ -169,11 +244,13 @@ trait Fetch: Term {
     type Target: Component;
     type View<'w>;
     const WRITE: bool;
+    const REQUIRED: bool = true;
     fn access() -> Access {
         Access {
             id: TypeId::of::<Self::Target>(),
             name: type_name::<Self::Target>(),
             write: Self::WRITE,
+            required: Self::REQUIRED,
         }
     }
     fn prepare(column: Option<Borrow<'_>>) -> Self::View<'_>;
@@ -232,7 +309,7 @@ impl<T: Component> Lead for Write<T> {
     }
 }
 macro_rules! read_term {
-    ($marker:ident, $item:ty, $value:ident => $result:expr) => {
+    ($marker:ident, $required:expr, $item:ty, $value:ident => $result:expr) => {
         impl<T: Component> Term for $marker<T> {
             type Item<'a> = $item;
         }
@@ -240,6 +317,7 @@ macro_rules! read_term {
             type Target = T;
             type View<'w> = Option<&'w Column<T>>;
             const WRITE: bool = false;
+            const REQUIRED: bool = $required;
             fn prepare(column: Option<Borrow<'_>>) -> Self::View<'_> {
                 column?.read()
             }
@@ -254,10 +332,10 @@ macro_rules! read_term {
         }
     };
 }
-read_term!(Read, &'a T, v => v);
-read_term!(Optional, Option<&'a T>, v => Some(v));
-read_term!(With, (), v => v.map(|_| ()));
-read_term!(Without, (), v => v.is_none().then_some(()));
+read_term!(Read, true, &'a T, v => v);
+read_term!(Optional, false, Option<&'a T>, v => Some(v));
+read_term!(With, true, (), v => v.map(|_| ()));
+read_term!(Without, false, (), v => v.is_none().then_some(()));
 impl<T: Component> SharedTerm for Read<T> {}
 impl<T: Component> SharedTerm for Optional<T> {}
 impl<T: Component> SharedTerm for With<T> {}
@@ -274,8 +352,133 @@ impl<T: Component> Lead for Read<T> {
     }
 }
 
+/// A parallel query owns one disjoint writable slice. Extra terms
+/// are shared reads or filters. No mutable reference escapes a row.
+pub trait ParallelQuery: Query {
+    #[doc(hidden)]
+    fn chunks(
+        columns: Columns<'_>,
+        commands: &mut crate::Commands,
+        run: &(impl for<'a> Fn(Entity, Self::Row<'a>, &mut crate::Commands) + Sync),
+    ) -> usize;
+}
+
+fn parallel_rows<T: Component>(
+    column: &mut Column<T>,
+    positions: Option<&[usize]>,
+    revision: u64,
+    commands: &mut crate::Commands,
+    visit: impl Fn(Entity, Mut<'_, T>, &mut crate::Commands) -> bool + Sync,
+) -> usize {
+    let len = column.data.len();
+    let work = positions.map_or(len, <[usize]>::len);
+    if work == 0 {
+        return 0;
+    }
+    let workers = if cfg!(target_family = "wasm") || work <= 4096 {
+        1
+    } else {
+        std::thread::available_parallelism()
+            .map_or(1, |n| n.get())
+            .min(8)
+            .min(work.div_ceil(4096))
+    };
+    let chunk = len.div_ceil(workers);
+    let mut outputs: Vec<_> = (0..workers)
+        .map(|_| (0u64, crate::Commands::default(), 0usize))
+        .collect();
+    // Finish joining before restoring the column high-water mark, even if
+    // one callback panics. Never publish part of a failed command stream.
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        std::thread::scope(|scope| {
+            let mut tasks = column
+                .ids
+                .chunks(chunk)
+                .zip(column.data.chunks_mut(chunk))
+                .zip(column.changed.chunks_mut(chunk))
+                .zip(&mut outputs)
+                .enumerate()
+                .map(|(part, (((ids, data), changed), (last, buffer, count)))| {
+                    let visit = &visit;
+                    move || {
+                        let mut row = |id, value: &mut T, changed: &mut u64| {
+                            *count += usize::from(visit(
+                                id,
+                                Mut {
+                                    value,
+                                    changed,
+                                    last_write: last,
+                                    revision,
+                                },
+                                buffer,
+                            ));
+                        };
+                        if let Some(indices) = positions {
+                            // Each slice owns a disjoint interval of packed rows.
+                            // Search only its range in the sorted sparse driver.
+                            let offset = part * chunk;
+                            let start = indices.partition_point(|&i| i < offset);
+                            let end = indices.partition_point(|&i| i < offset + ids.len());
+                            for &index in &indices[start..end] {
+                                let i = index - offset;
+                                row(ids[i], &mut data[i], &mut changed[i]);
+                            }
+                        } else {
+                            for ((&id, value), stamp) in ids.iter().zip(data).zip(changed) {
+                                row(id, value, stamp);
+                            }
+                        }
+                    }
+                });
+            let first = tasks.next();
+            for task in tasks {
+                scope.spawn(task);
+            }
+            if let Some(task) = first {
+                task();
+            }
+        })
+    }));
+    for (last, _, _) in &outputs {
+        column.last_write = column.last_write.max(*last);
+    }
+    if let Err(payload) = result {
+        std::panic::resume_unwind(payload);
+    }
+    let mut rows = 0;
+    for (_, mut buffer, count) in outputs {
+        commands.append(&mut buffer);
+        rows += count;
+    }
+    rows
+}
+
 macro_rules! query {
     ($($ty:ident:$field:ident),*) => {
+        impl<T: Component, $($ty: SharedTerm,)*> ParallelQuery for (Write<T>, $($ty,)*)
+        where $(for<'w> $ty::View<'w>: Copy + Send + Sync,)* {
+            fn chunks(
+                columns: Columns<'_>,
+                commands: &mut crate::Commands,
+                run: &(impl for<'a> Fn(Entity, Self::Row<'a>, &mut crate::Commands) + Sync),
+            ) -> usize {
+                let revision = columns.revision;
+                let cols = columns.take([TypeId::of::<T>(), $(TypeId::of::<$ty::Target>(),)*]);
+                let selected = Self::with_access(|access| candidates(access, &cols));
+                let [first, $($field,)*] = cols;
+                let Some(lead) = first.and_then(|c| c.write::<T>()) else { return 0 };
+                $(let $field = $ty::prepare($field);)*
+                parallel_rows(lead, selected.as_deref(), revision, commands, |id, first, buffer| {
+                    $(let mut $field = $field;)*
+                    $(let Some($field) = $ty::get(&mut $field, id, revision) else {
+                        return false;
+                    };)*
+                    run(id, (first, $($field,)*), buffer);
+                    true
+                })
+            }
+        }
+
         impl<A: Lead + SharedTerm, $($ty: SharedTerm,)*> ReadOnlyQuery for (A, $($ty,)*) {}
         impl<A: Lead, $($ty: Fetch,)*> Query for (A, $($ty,)*) {
             type Row<'a> = (A::Item<'a>, $($ty::Item<'a>,)*);
@@ -289,15 +492,16 @@ macro_rules! query {
                 mut visit: impl for<'a> FnMut(Entity, <Self as Query>::Row<'a>),
             ) -> usize {
                 let revision = columns.revision;
-                let [first, $($field,)*] = columns.take([
-                    TypeId::of::<A::Target>(), $(TypeId::of::<$ty::Target>(),)*
-                ]);
+                let cols = columns.take([TypeId::of::<A::Target>(), $(TypeId::of::<$ty::Target>(),)*]);
+                let selected = Self::with_access(|access| candidates(access, &cols));
+                let [first, $($field,)*] = cols;
                 $(let mut $field = $ty::prepare($field);)*
                 let mut lead = A::prepare(first);
-                let mut index = 0;
                 let mut matches = 0;
-                while let Some((id, a)) = A::at(&mut lead, index, revision) {
-                    index += 1;
+                let limit = selected.as_ref().map_or(usize::MAX, Vec::len);
+                for ordinal in 0..limit {
+                    let index = selected.as_ref().map_or(ordinal, |v| v[ordinal]);
+                    let Some((id, a)) = A::at(&mut lead, index, revision) else { break };
                     $(let Some($field) = $ty::get(&mut $field, id, revision) else {
                         continue;
                     };)*
@@ -319,6 +523,16 @@ query!(B:b,C:c,D:d,E:e,F:f,G:g);
 query!(B:b,C:c,D:d,E:e,F:f,G:g,H:h);
 
 impl World {
+    pub fn query_plan<Q: Query>(&self) -> Result<QueryPlan, DuplicateComponent> {
+        Q::with_access(|access| {
+            validate(access)?;
+            Ok(QueryPlan::choose(access, |i| {
+                self.columns
+                    .get(&access[i].id)
+                    .map_or(0, |c| c.entities().len())
+            }))
+        })
+    }
     /// Visit a tuple using shared access, including inside Schedule::read.
     pub fn for_each_read<Q: ReadOnlyQuery>(
         &self,

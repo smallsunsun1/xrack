@@ -30,6 +30,8 @@ class GpuLab(unittest.TestCase):
             time_pct=10.0,
             memory_pct=10.0,
             quality_only=False,
+            check_refit=False,
+            no_refit=False,
             require="query",
             stride=2,
             async_programs=False,
@@ -125,6 +127,43 @@ class GpuLab(unittest.TestCase):
         with self.assertRaises(ValueError):
             lab.verify_backend("metal", "wave", report)
         lab.verify_backend("metal", "query", report)
+
+    def test_compute_refit_requires_work_and_a_matching_full_upload(self) -> None:
+        self.options.no_refit = True
+        self.assertEqual(
+            lab.environment(self.options, "compute")["XRACK_RT_REFIT"], "0"
+        )
+        self.options.no_refit = False
+        self.assertEqual(
+            lab.environment(self.options, "compute")["XRACK_RT_REFIT"], "1"
+        )
+        key = "reflection-compute"
+        for report in (self.current, self.baseline):
+            report["cases"][key] = {
+                "comparison": {},
+                "rays": dict(
+                    active="compute",
+                    frames=8,
+                    tlas_refits=0,
+                    instances=24,
+                    triangles=1024,
+                    tree_upload_bytes=800,
+                ),
+            }
+        with self.assertRaises(ValueError):
+            lab.check_refit(self.current, self.baseline)
+        self.baseline["no_refit"] = True
+        rays = self.current["cases"][key]["rays"]
+        rays["tree_upload_bytes"] = 100
+        self.assertTrue(lab.check_refit(self.current, self.baseline))
+        rays["tlas_refits"] = 7
+        self.assertFalse(lab.check_refit(self.current, self.baseline))
+        for n in (0, 401):
+            rays["tree_upload_bytes"] = n
+            self.assertTrue(lab.check_refit(self.current, self.baseline))
+        rays["triangles"] = 13
+        with self.assertRaises(ValueError):
+            lab.check_refit(self.current, self.baseline)
 
     def test_clean_environment_and_mode_selection(self) -> None:
         with patch.dict(

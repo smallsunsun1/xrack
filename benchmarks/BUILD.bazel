@@ -212,6 +212,8 @@ rust_test(
     compile_data = ["gpu/regions.xr"],
     deps = [
         "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-ecs:xrack_ecs",
+        "//crates/xrack-game:xrack_game",
         "//crates/xrack-interpreter:xrack_interpreter",
     ],
     tags = [

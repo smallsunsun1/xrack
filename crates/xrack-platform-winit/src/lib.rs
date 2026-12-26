@@ -1546,6 +1546,7 @@ struct Application<C> {
     input_batch_started_at: Option<Instant>,
     profile_input_at: Option<Instant>,
     game_window: Option<GameWindowOptions>,
+    first_submission: Option<Box<dyn FnOnce()>>,
     game_budget: Option<GameGpuBudget>,
     game_budget_frames: u32,
     render_quality: Option<RenderQuality>,
@@ -1666,6 +1667,7 @@ impl<C: Component> Application<C> {
             input_batch_started_at: None,
             profile_input_at: None,
             game_window: None,
+            first_submission: None,
             game_budget: None,
             game_budget_frames: 0,
             render_quality: None,
@@ -1733,6 +1735,23 @@ pub fn run<C: Component + 'static>(component: C) -> Result<(), String> {
     run_with_frame_profile(component, FrameProfileOptions::default())
 }
 
+/// Report the first successful draw handed to a native surface. This
+/// marks submission rather than a display-compositor presentation receipt.
+pub fn run_with_first_submission<C: Component + 'static>(
+    component: C,
+    notify: impl FnOnce() + 'static,
+) -> Result<(), String> {
+    desktop::run_paced_window(
+        component,
+        None,
+        None,
+        FrameProfileOptions::default(),
+        None,
+        None,
+        Some(Box::new(notify)),
+    )
+}
+
 /// Run a game with bounded presentation latency. The optional animation
 /// limit is independent of fixed-step simulation. Input still wakes the host.
 pub fn run_game_window<C: Component + 'static>(
@@ -1758,6 +1777,7 @@ pub fn run_game_window_with_quality<C: Component + 'static>(
         profile,
         Some(options.validate()?),
         quality,
+        None,
     )
 }
 

@@ -73,7 +73,7 @@ impl PlayerProject {
         let (assets, stream) = if streaming {
             (
                 Rc::new(Assets::default()),
-                Some(stream::Levels::open(&root)?),
+                Some(stream::Levels::open(&root, &catalog)?),
             )
         } else {
             (Rc::new(Assets::load(&root)?), None)

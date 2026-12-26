@@ -532,6 +532,54 @@ fn retained_tile_cells_invalidate_on_live_model_and_uv_edits() -> Result {
     Ok(())
 }
 
+#[test]
+fn ecs_field_changes_move_only_the_bound_hud_in_aot_and_interpreter() -> Result {
+    use xrack_runtime::Component;
+    #[derive(xrack_ecs::Component)]
+    struct Score {
+        hud: i64,
+        unused: i64,
+    }
+    let ready = xrack_compiler::prepare_preview(
+        include_str!("regions.xr"),
+        "regions.xr",
+        Default::default(),
+    )?;
+    let dynamic = xrack_interpreter::Program::from_module(&ready.module)?.create("Regions")?;
+    let mut screens = (frame_regions_ui::Regions::new(), dynamic);
+    let mut game = xrack_game::Game::new("field-test")?
+        .start(xrack_game::map::WorldMap::new([8, 8], [16, 16])?)?;
+    let id = game.app.world.spawn((Score { hud: 1, unused: 5 },));
+    let mut fields = xrack_game::FieldBindings::<(
+        frame_regions_ui::Regions,
+        xrack_interpreter::Instance,
+    )>::default();
+    fields.first(
+        |s: &Score| s.hud,
+        |(native, preview), value| {
+            let value = value.unwrap_or_default();
+            native.set_step(value);
+            preview.set("step", Value::Int(value)).unwrap();
+        },
+    );
+    for (step, writes, x) in [(0, 1, 3.), (1, 0, 3.), (2, 1, 21.), (3, 1, 0.), (4, 0, 0.)] {
+        match step {
+            1 => game.app.world.get_mut::<Score>(id).unwrap().unused = 6,
+            2 => game.app.world.get_mut::<Score>(id).unwrap().hud = 7,
+            3 => {
+                game.app.world.despawn(id);
+            }
+            _ => {}
+        }
+        assert_eq!(fields.update(&game, &mut screens), writes);
+        for scene in [screens.0.render_shared(), screens.1.try_render()?] {
+            assert_eq!(scene.children[1].length("x"), Some(x));
+            assert_eq!(scene.children[0].float("camera-yaw"), Some(0.));
+        }
+    }
+    Ok(())
+}
+
 fn main() -> Result {
     let options = std::env::args().skip(1).collect::<Vec<_>>();
     if options.iter().any(|s| s == "--window") {

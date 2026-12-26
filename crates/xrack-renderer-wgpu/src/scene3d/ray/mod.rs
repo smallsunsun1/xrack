@@ -409,6 +409,8 @@ impl View {
         stats.ray_gpu_poses += self.scene.skinned as u64;
         stats.ray_blas_refits += self.scene.refits as u64;
         stats.ray_tlas_refits += u64::from(self.scene.top_refit);
+        stats.ray_tree_upload_bytes += self.scene.tree_upload_bytes;
+        stats.ray_updated_nodes += self.scene.updated_nodes;
         stats.ray_budget_skips += self.scene.dropped as u64;
         let pipeline = self.pipelines[usize::from(multi)]
             .get_or_insert_with(|| Programs::new(d, multi, query));

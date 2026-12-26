@@ -15,7 +15,7 @@ import tempfile
 import tomllib
 from typing import Any
 
-from compiler_bundles import hosts
+from compiler_bundles import hosts, lsp_runtime_dlls
 from native_packaging import (
     BAZEL_OPTIONS,
     ROOT,
@@ -141,7 +141,11 @@ def stage_sdk(sdk: Path, bazel_bin: Path, external: Path, target: str) -> None:
         sdk,
         f"bin/{layout.compiler}",
     )
-    copy(bazel_bin / "crates/xrack-lsp" / layout.lsp, sdk, f"bin/{layout.lsp}")
+    lsp = bazel_bin / "crates/xrack-lsp" / layout.lsp
+    copy(lsp, sdk, f"bin/{layout.lsp}")
+    for dll in lsp_runtime_dlls(target):
+        copy(lsp.parent / dll, sdk, f"bin/{dll}")
+    copy(bazel_bin / "bazel/allocator/mimalloc.txt", sdk, "licenses/mimalloc.txt")
     if output(compiler, "--version").split()[-1] != version():
         raise RuntimeError("The packaged compiler differs from the workspace version")
 
@@ -320,6 +324,7 @@ def build(output_dir: Path, window: bool) -> None:
             *options,
             "//:xrackc",
             "//crates/xrack-lsp",
+            "//bazel/allocator:notice",
             "//bindings/c:xrack_cpp_runtime",
         ),
         cwd=ROOT,

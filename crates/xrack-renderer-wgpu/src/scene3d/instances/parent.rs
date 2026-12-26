@@ -418,6 +418,11 @@ impl InstanceBuffers {
             || layout.row_count() != geometry.len()
             || !std::ptr::eq(set.source.as_ptr(), Arc::as_ptr(geometry.objects()))
             || !geometry.allows_table_reuse()
+            || set.draw_ranges().iter().any(|range| {
+                !geometry.objects()[range.start as usize]
+                    .instance_lods()
+                    .is_empty()
+            })
             || layout
                 .runs()
                 .any(|(start, _, head)| &geometry.objects()[start] != head)
@@ -438,6 +443,7 @@ impl InstanceBuffers {
         layout: &TableProjection,
         meshes: &mut super::super::MeshCache,
         (camera, size): (&super::SceneCamera, [u32; 2]),
+        (casters, depth_consumer): (bool, bool),
         stats: &mut super::super::SceneDrawStats,
     ) -> Option<TableDraw> {
         let resident = self.tables.as_mut()?;
@@ -501,15 +507,32 @@ impl InstanceBuffers {
         // Buffer identity is stable, but every pose was replaced. Reuse the
         // immutable batch descriptors, never the preceding visibility result.
         self.recorded = None;
-        self.retain_shadow_rows(false);
-        let plan = self.material_plan(
-            (device, queue, encoder, uploads),
-            &set,
-            (templates.objects(), Some(layout)),
-            meshes,
-            (camera, size),
-            stats,
-        )?;
+        // A camera-only occlusion list is insufficient for depth, AO or
+        // off-camera shadow casters. Use the common rigid frustum stream
+        // and preserve its full caster tail when a light needs it.
+        self.retain_shadow_rows(casters);
+        let plan = if casters || depth_consumer {
+            let plan = self.frustum_plan(
+                (device, queue, encoder, uploads),
+                &set,
+                templates.objects(),
+                meshes,
+                camera,
+                stats,
+            )?;
+            stats.gpu_frustum_candidates += layout.row_count() as u64;
+            stats.gpu_frustum_batches += set.draw_ranges().len() as u64;
+            plan
+        } else {
+            self.material_plan(
+                (device, queue, encoder, uploads),
+                &set,
+                (templates.objects(), Some(layout)),
+                meshes,
+                (camera, size),
+                stats,
+            )?
+        };
         self.recorded = None;
         stats.resident_table_views += 1;
         stats.resident_table_rows += layout.row_count() as u64;

@@ -261,7 +261,14 @@ payloads.
   The GPU composes absolute transforms again before culling. The seed
   geometry provides immutable draw metadata, never the current picking data.
   The cache holds one layout with at most 64 runs. An incompatible selection,
-  depth prepass, view filter or changed layout can require full geometry.
+  view filter, ray tracing or changed layout can require full geometry.
+* Camera depth, ambient occlusion and shadowed views can use the same
+  resident rigid transforms. These passes use the frustum stream in place
+  of camera-only material occlusion. Shadow fitting also reads the current
+  CPU geometry so a caster outside the camera can still affect the image.
+  A shadowed frame may expand the scene even when `resident_table_views`
+  increments. Use `//benchmarks:traffic_gpu_test` to compare the sequence
+  of depth, AO and shadow settings against a fresh reference on both hosts.
 * A stable table and a bounded number of independently moving rigid
   siblings can share one resident placement stream. Loose objects use an
   identity placement. The GPU reconstructs each world transform from the

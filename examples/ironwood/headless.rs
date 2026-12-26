@@ -34,6 +34,9 @@ use std::{io, path::PathBuf};
 
 #[derive(Parser)]
 struct Options {
+    /// Drive serial and parallel skirmishes with the same inputs and compare every tick.
+    #[arg(long,conflicts_with_all=["record","replay","project","map_file","map","opening","bot","house","opponent","room_host","room_join","duel_host","join","export_map"])]
+    soak: bool,
     /// Host a shared-army room, e.g. 127.0.0.1:43172. You lead the west.
     #[arg(long, conflicts_with_all=["room_join","duel_host","join","bot","map_file","record","replay","opening","export_map"])]
     room_host: Option<std::net::SocketAddr>,
@@ -90,6 +93,9 @@ struct Options {
 
 fn main() -> io::Result<()> {
     let options = Options::parse();
+    if options.soak {
+        return soak(options.ticks.unwrap_or(72_000), options.seed.unwrap_or(1));
+    }
     use skirmish::{Arena, Bot};
     let arena = if options.map.as_deref() == Some("forest") {
         Arena::Forest
@@ -475,4 +481,84 @@ impl Audit {
         }
         actions
     }
+}
+
+fn soak(ticks: u32, seed: u64) -> io::Result<()> {
+    use skirmish::{Arena, Bot};
+    if ticks == 0 {
+        return Err(io::Error::other("Expected positive soak duration"));
+    }
+    let mut done = 0u32;
+    let mut games = 0u32;
+    let mut peak_entities = 0usize;
+    let mut peak_buffers = 0usize;
+    let mut max_step_us = 0u128;
+    let mut checksum = 0u64;
+    let started = std::time::Instant::now();
+    while done < ticks {
+        let arena = if games % 2 == 0 {
+            Arena::Ford
+        } else {
+            Arena::Forest
+        };
+        let current = seed.wrapping_add(u64::from(games));
+        let create = || Battle::skirmish(current, arena, Bot::Normal);
+        let mut serial = create();
+        let mut parallel = create();
+        parallel
+            .simulation
+            .set_execution(xrack_ecs::Execution::Parallel);
+        let audit = Audit::default();
+        for _ in 0..(ticks - done).min(7200) {
+            let step = std::time::Instant::now();
+            for event in audit.orders(&mut serial, "march") {
+                event.apply(&mut parallel);
+            }
+            let prior = serial.tick;
+            serial.step();
+            parallel.step();
+            let digest = duel::Duel::battle_digest(&serial);
+            if serial.tick != prior + 1
+                || serial.tick != parallel.tick
+                || serial.result != parallel.result
+                || serial.world.len() != parallel.world.len()
+                || digest != duel::Duel::battle_digest(&parallel)
+            {
+                return Err(io::Error::other(format!(
+                    "Simulation divergence or stall, seed {current}, tick {prior}"
+                )));
+            }
+            checksum = checksum.rotate_left(7) ^ digest;
+            max_step_us = max_step_us.max(step.elapsed().as_micros());
+            done += 1;
+            if done % 100 == 0 || done == ticks || !serial.result.is_empty() {
+                let usage = serial.world.storage_usage();
+                peak_entities = peak_entities.max(usage.entities);
+                peak_buffers = peak_buffers.max(usage.buffer_bytes());
+                if usage.buffer_bytes() > 128 * 1024 * 1024
+                    || usage.entities > 100_000
+                    || usage.current_events() > 100_000
+                {
+                    return Err(io::Error::other(format!(
+                        "Storage limit exceeded, seed {current}, tick {}",
+                        serial.tick
+                    )));
+                }
+            }
+            if !serial.result.is_empty() {
+                break;
+            }
+        }
+        games += 1;
+    }
+    println!(
+        "soak_ticks={done} games={games} seed={seed} digest={checksum:016x} peak_entities={peak_entities} peak_ecs_bytes={peak_buffers} max_pair_us={max_step_us} elapsed_ms={}",
+        started.elapsed().as_millis()
+    );
+    Ok(())
+}
+
+#[test]
+fn deterministic_soak_exercises_authored_orders() -> io::Result<()> {
+    soak(400, 17)
 }

@@ -34,7 +34,7 @@ fn inverse(m: Rows) -> Option<Rows> {
     });
     rows.iter().flatten().all(|x| x.is_finite()).then_some(rows)
 }
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct Bounds {
     lo: V,
     hi: V,
@@ -118,11 +118,21 @@ struct Hierarchy {
     order: Vec<usize>,
     nodes: Vec<Node>,
     age: u8,
+    dirty: Vec<bool>,
 }
 impl Hierarchy {
     // Keep leaf membership while the triangle or instance count is stable.
     // A periodic rebuild limits degradation after large pose changes.
     fn arrange<T: Bounded + Clone>(&mut self, items: &mut [T], allow: bool) -> bool {
+        self.arrange_changed(items, allow, None)
+    }
+
+    fn arrange_changed<T: Bounded + Clone>(
+        &mut self,
+        items: &mut [T],
+        allow: bool,
+        previous: Option<&[T]>,
+    ) -> bool {
         if items.is_empty() {
             *self = Self::default();
             return false;
@@ -143,35 +153,70 @@ impl Hierarchy {
         for (v, &idx) in items.iter_mut().zip(&self.order) {
             v.clone_from(&source[idx]);
         }
+        self.dirty.clear();
         if reuse {
+            self.dirty.resize(self.nodes.len(), false);
             self.age += 1;
+            let old = previous.filter(|old| old.len() == items.len());
             // Both children have already been refitted in reverse preorder.
             for i in (0..self.nodes.len()).rev() {
                 let node = self.nodes[i];
                 let mut b = Bounds::empty();
                 if node.count != 0 {
-                    for v in &items[node.start as usize..(node.start + node.count) as usize] {
+                    let span = node.start as usize..(node.start + node.count) as usize;
+                    if old.is_some_and(|old| {
+                        span.clone().all(|slot| {
+                            let source_row = self.order[slot];
+                            old[source_row].bounds() == items[slot].bounds()
+                        })
+                    }) {
+                        continue;
+                    }
+                    for v in &items[span] {
                         let a = v.bounds();
                         b.add(a.lo);
                         b.add(a.hi);
                     }
                 } else {
                     let left = self.nodes[i + 1];
-                    let right = self.nodes[if left.count == 0 {
+                    let right = if left.count == 0 {
                         left.start as usize
                     } else {
                         i + 2
-                    }];
+                    };
+                    if !self.dirty[i + 1] && !self.dirty[right] {
+                        continue;
+                    }
+                    let right = self.nodes[right];
                     b = left.bounds;
                     b.add(right.bounds.lo);
                     b.add(right.bounds.hi);
                 }
-                self.nodes[i].bounds = b;
+                if node.bounds != b {
+                    self.dirty[i] = true;
+                    self.nodes[i].bounds = b;
+                }
             }
         }
         reuse
     }
 }
+// Bound driver calls on scattered edits. Never overwrite the shared BLAS tail.
+fn dirty_ranges(mask: &[bool]) -> Vec<std::ops::Range<usize>> {
+    let mut spans: Vec<std::ops::Range<usize>> = Vec::new();
+    for (i, _) in mask.iter().enumerate().filter(|(_, v)| **v) {
+        let full = spans.len() == 16;
+        if let Some(last) = spans.last_mut()
+            && (full || i <= last.end + 2)
+        {
+            last.end = i + 1;
+        } else {
+            spans.push(i..i + 1);
+        }
+    }
+    spans
+}
+
 fn words(out: &mut Vec<u8>, v: impl IntoIterator<Item = u32>) {
     out.extend(v.into_iter().flat_map(u32::to_le_bytes));
 }
@@ -299,6 +344,8 @@ pub(super) struct Scene {
     pub skinned: usize,
     pub refits: usize,
     pub top_refit: bool,
+    pub tree_upload_bytes: u64,
+    pub updated_nodes: u64,
     hierarchy: Hierarchy,
     skin: skin::Pipeline,
     #[cfg(target_vendor = "apple")]
@@ -401,6 +448,8 @@ impl Scene {
         self.skinned = 0;
         self.refits = 0;
         self.top_refit = false;
+        self.tree_upload_bytes = 0;
+        self.updated_nodes = 0;
         let mut prep = None;
         let mut jobs = Vec::<skin::Job>::new();
         self.changed = true;
@@ -595,19 +644,34 @@ impl Scene {
         self.changed = !unchanged;
         let mut ordered = instances.clone();
         if !query {
-            self.top_refit = self
-                .hierarchy
-                .arrange(&mut ordered, super::settings().refit);
+            self.top_refit = self.hierarchy.arrange_changed(
+                &mut ordered,
+                super::settings().refit,
+                Some(&self.instances),
+            );
         }
-        let mut tree = Vec::new();
-        append_nodes(&mut tree, &self.hierarchy.nodes, 0, 0);
         let roots = self.hierarchy.nodes.len() as u32;
-        let mut offsets = Vec::new();
+        // The renderer resets this scene on a second view in the same
+        // submission. Only a previous, submitted tree may be updated.
+        let reuse_tree = (!query && same && self.top_refit)
+            .then(|| self.gpu.as_ref())
+            .flatten()
+            .filter(|b| b.roots == roots && b.top.is_none())
+            .map(|b| b.tree.clone());
+        let mut tree = Vec::new();
+        if reuse_tree.is_none() && !query {
+            append_nodes(&mut tree, &self.hierarchy.nodes, 0, 0);
+        }
+        let mut offsets = Vec::with_capacity(meshes.len());
         let mut base = 0;
+        let mut next = roots;
         for m in &meshes {
-            let start = (tree.len() / 32) as u32;
-            append_nodes(&mut tree, &m.hierarchy.nodes, start, base);
-            offsets.push([base, start, (tree.len() / 32) as u32]);
+            let start = next;
+            if !query && reuse_tree.is_none() {
+                append_nodes(&mut tree, &m.hierarchy.nodes, start, base);
+            }
+            next += m.hierarchy.nodes.len() as u32;
+            offsets.push([base, start, next]);
             base += m.count as u32;
         }
         // Reordering the host list must not change the referenced BLAS of
@@ -782,8 +846,26 @@ impl Scene {
         }
         let tree = if query {
             faces.clone()
+        } else if let Some(old) = reuse_tree {
+            let nodes = &self.hierarchy.nodes;
+            let dirty = &self.hierarchy.dirty;
+            self.updated_nodes = dirty.iter().filter(|x| **x).count() as u64;
+            for span in dirty_ranges(dirty) {
+                tree.clear();
+                let offset = span.start as u64 * 32;
+                append_nodes(&mut tree, &nodes[span], 0, 0);
+                queue.write_buffer(&old, offset, &tree);
+                self.tree_upload_bytes += tree.len() as u64;
+            }
+            old
         } else {
-            storage(d, "Ray BVH", &tree)
+            self.tree_upload_bytes = tree.len() as u64;
+            self.updated_nodes = u64::from(roots);
+            d.create_buffer_init(&w::util::BufferInitDescriptor {
+                label: Some("Ray BVH"),
+                contents: &tree,
+                usage: w::BufferUsages::STORAGE | w::BufferUsages::COPY_DST,
+            })
         };
         self.gpu = Some(Buffers {
             top,
@@ -927,6 +1009,35 @@ mod tests {
         assert_eq!(transform(local, transform(w, p)), p);
         assert!(inverse([[0.; 4]; 3]).is_none());
     }
+    #[test]
+    fn sparse_refit_updates_only_changed_leaves_and_ancestors() {
+        let data: Vec<Face> = (0..1024).map(|i| ([[i as f32; 3]; 3], [0.; 4])).collect();
+        let mut h = Hierarchy::default();
+        h.arrange(&mut data.clone(), true);
+        let mut moved = data.clone();
+        moved[0].0[1][0] = -20.;
+        let mut full = h.clone();
+        full.arrange(&mut moved.clone(), true);
+        h.arrange_changed(&mut moved.clone(), true, Some(&data));
+        assert!(h.dirty[0] && h.dirty.iter().filter(|x| **x).count() < 20);
+        assert!(
+            h.nodes
+                .iter()
+                .zip(&full.nodes)
+                .all(|(a, b)| a.bounds == b.bounds)
+        );
+        h.arrange_changed(&mut moved.clone(), true, Some(&moved));
+        assert!(dirty_ranges(&h.dirty).is_empty());
+        let scattered: Vec<_> = (0..500).map(|n| n % 5 == 0).collect();
+        let ranges = dirty_ranges(&scattered);
+        assert!(
+            ranges.len() <= 16
+                && (0..500)
+                    .step_by(5)
+                    .all(|i| ranges.iter().any(|r| r.contains(&i)))
+        );
+    }
+
     #[test]
     fn refit_preserves_escape_links_and_follows_moving_leaves() {
         let mut h = Hierarchy::default();

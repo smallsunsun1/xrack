@@ -352,13 +352,35 @@ impl Game {
         self.modules = self.modules.plugin(make);
         self
     }
+    pub fn request_scene(&self) -> crate::lifecycle::SceneRequest<'_> {
+        crate::lifecycle::SceneRequest {
+            game: self,
+            lifecycle: crate::lifecycle::Lifecycle::requested(),
+        }
+    }
     pub fn start(&self, map: WorldMap) -> io::Result<RunningGame> {
+        Ok(self.request_scene().prepare(|| Ok(map))?.activate())
+    }
+    pub(crate) fn prepare_requested(
+        &self,
+        map: WorldMap,
+        loading: crate::lifecycle::Lifecycle,
+    ) -> io::Result<crate::lifecycle::PreparedGame> {
         map.validate_components(self.modules.registry())?;
         let (world, layer) = map.instantiate_world(self.modules.registry())?;
         self.prepare(
             map,
             layer,
-            GameApp::from_world(self.step, (), world).map_err(io::Error::other)?,
+            GameApp::assembling(
+                crate::FixedTime {
+                    tick: 0,
+                    delta: self.step,
+                },
+                (),
+                world,
+                loading,
+            )
+            .map_err(io::Error::other)?,
             None,
         )
     }
@@ -368,7 +390,7 @@ impl Game {
         layer: ObjectLayer,
         mut app: GameApp,
         saved: Option<&xrack_ecs::ComponentData>,
-    ) -> io::Result<RunningGame> {
+    ) -> io::Result<crate::lifecycle::PreparedGame> {
         let phase = if saved.is_some() {
             crate::components::Activation::Restore
         } else {
@@ -400,7 +422,12 @@ impl Game {
         }
         app.schedule.validate().map_err(io::Error::other)?;
         app.propagate();
-        Ok(RunningGame { app, layer, map })
+        app.lifecycle.transition(crate::ScenePhase::Ready);
+        Ok(crate::lifecycle::PreparedGame(RunningGame {
+            app,
+            layer,
+            map,
+        }))
     }
     pub fn checkpoint(&self, live: &RunningGame) -> io::Result<SceneSave> {
         let mut snapshot = SceneSave::capture(
@@ -421,9 +448,16 @@ impl Game {
         self.prepare(
             map.clone(),
             data.layer,
-            GameApp::resume_world(data.time, (), data.world).map_err(io::Error::other)?,
+            GameApp::assembling(
+                data.time,
+                (),
+                data.world,
+                crate::lifecycle::Lifecycle::load(),
+            )
+            .map_err(io::Error::other)?,
             Some(&data.resources),
         )
+        .map(crate::lifecycle::PreparedGame::activate)
     }
     pub fn headless(&self, map: WorldMap, ticks: u64) -> io::Result<RunningGame> {
         let mut live = self.start(map)?;
@@ -448,6 +482,8 @@ use xrack_runtime::{Component, WeakComponent};
 pub trait GameScreen: Component + Sized + 'static {
     fn weak(&self) -> WeakComponent<Self>;
     fn present(&mut self, game: &RunningGame);
+    /// Optional typed field updates, installed once per screen.
+    fn bind_fields(_fields: &mut crate::FieldBindings<Self>) {}
     /// Install the standalone fixed clock. Studio advances the same world explicitly.
     fn on_step(&mut self, step: impl Fn() + 'static);
 }
@@ -456,7 +492,11 @@ impl RunningGame {
     pub fn bind_screen<C: GameScreen>(self, mut ui: C) -> C {
         let live = RefCell::new(self);
 
+        let mut fields = crate::FieldBindings::default();
+        C::bind_fields(&mut fields);
         ui.present(&live.borrow());
+        fields.update(&live.borrow(), &mut ui);
+        let fields = RefCell::new(fields);
         let weak = ui.weak();
         ui.on_step(move || {
             let Some(mut screen) = weak.upgrade() else {
@@ -474,6 +514,7 @@ impl RunningGame {
                 return;
             }
             screen.present(&live);
+            fields.borrow_mut().update(&live, &mut screen);
         });
 
         ui

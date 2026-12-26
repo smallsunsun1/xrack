@@ -342,6 +342,9 @@ impl Poses {
     ) -> Option<OcclusionSource<'a>> {
         let view = &frame.view;
         Some(OcclusionSource {
+            projection: frame
+                .table_draw
+                .and_then(|_| frame.source.model?.table_projection()),
             scissor: frame
                 .source
                 .viewport

@@ -1,14 +1,15 @@
 #!/bin/bash
 # Build a relocatable, locally signed development app from Bazel runfiles.
 set -euo pipefail
-if [[ $# != 3 || -z $3 ]]; then
+if [[ $# != 4 || -z $4 ]]; then
     echo "Usage: bazel run //crates/xrack-game-editor:package_macos -- OUTPUT_DIRECTORY" >&2
     exit 2
 fi
 runfiles="${RUNFILES_DIR:-$0.runfiles}"
 binary="$runfiles/$1"
 logo="$runfiles/$2"
-out="$3"
+notice="$runfiles/$3"
+out="$4"
 if [[ "$out" != /* ]]; then
     out="${BUILD_WORKING_DIRECTORY:?Missing launch directory}/$out"
 fi
@@ -24,6 +25,7 @@ app="$stage/XRack Studio.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$stage/Studio.iconset"
 cp -L "$binary" "$app/Contents/MacOS/xrack-studio"
 chmod u+w "$app/Contents/MacOS/xrack-studio"
+cp -L "$notice" "$app/Contents/Resources/mimalloc.txt"
 cp -L "$logo" "$stage/Studio.iconset/icon_256x256.png"
 cp -L "$logo" "$stage/Studio.iconset/icon_128x128@2x.png"
 /usr/bin/iconutil -c icns "$stage/Studio.iconset" -o "$app/Contents/Resources/Studio.icns"

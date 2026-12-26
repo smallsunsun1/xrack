@@ -285,8 +285,10 @@ impl Duel {
         value
     }
     pub fn digest(&self) -> u64 {
+        Self::battle_digest(&self.game)
+    }
+    pub(crate) fn battle_digest(b: &Battle) -> u64 {
         // Stable ordered samples, independent of the process-local entity IDs.
-        let b = &self.game;
         let mut hash = 0xcbf29ce484222325u64;
         let mut add = |v: u64| {
             hash = (hash ^ v).wrapping_mul(0x100000001b3);

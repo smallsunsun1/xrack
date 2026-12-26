@@ -40,6 +40,7 @@ rust_binary(
         "//conditions:default": [],
     }),
     edition = "2024",
+    malloc = "@mimalloc",
     version = "0.16.0",
     visibility = ["//visibility:public"],
     deps = [
@@ -63,4 +64,5 @@ rust_test(
     name = "preview_test",
     size = "small",
     crate = ":xrack-preview",
+    malloc = "@mimalloc",
 )

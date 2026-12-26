@@ -347,13 +347,31 @@ jobs:
             --test_env=WGPU_BACKEND --test_env=RUST_TEST_THREADS=1 //benchmarks:frame_regions_gpu_test
           bazel run --lockfile_mode=error //benchmarks:frame_regions_bench -- --check-work \
             > "$RUNNER_TEMP/render-baseline.jsonl"
+      - name: Verify repeated 3D workloads on the selected backend
+        if: hashFiles('benchmarks/gpu/gpu_bench.rs') != '' && (runner.os == 'macOS' || matrix.os == 'ubuntu-24.04' || (github.event_name == 'workflow_dispatch' && inputs.spatial-gpu))
+        shell: bash
+        run: |
+          case "$RUNNER_OS" in
+            macOS) backend=metal ;;
+            Windows) backend=dx12 ;;
+            Linux) backend=vulkan ;;
+            *) exit 1 ;;
+          esac
+          bazel build --lockfile_mode=error //benchmarks:gpu_bench
+          args=(--backend "$backend" --require any --scenes shadow,reflection,indirect,lod --modes off,compute --warmup 3 --frames 8)
+          python3 tools/profiling/gpu_bench.py "${args[@]}" --no-refit --output "$RUNNER_TEMP/scene-baseline"
+          python3 tools/profiling/gpu_bench.py "${args[@]}" --output "$RUNNER_TEMP/scene-repeat" \
+            --quality-only --check-refit --baseline "$RUNNER_TEMP/scene-baseline"
       - name: Archive adapter-specific frame measurements
         if: always() && hashFiles('benchmarks/gpu/regions.rs') != '' && (runner.os == 'macOS' || matrix.os == 'ubuntu-24.04' || (github.event_name == 'workflow_dispatch' && inputs.spatial-gpu))
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: render-baseline-${{ matrix.target }}
           if-no-files-found: ignore
-          path: ${{ runner.temp }}/render-baseline.jsonl
+          path: |
+            ${{ runner.temp }}/render-baseline.jsonl
+            ${{ runner.temp }}/scene-baseline
+            ${{ runner.temp }}/scene-repeat
       - name: Archive UI performance and build trace
         if: runner.os == 'macOS' && always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
@@ -596,6 +614,19 @@ jobs:
           cache-save: false
       - name: Install desktop libraries and software Vulkan
         run: bash tools/release/install_ci_linux_deps.sh libvulkan1 mesa-vulkan-drivers fonts-dejavu-core fonts-noto-cjk
+      - name: Compare one hour of serial and parallel Ironwood simulation
+        if: contains(matrix.suite, 'ci_playthrough')
+        shell: bash
+        run: |
+          bazel run --config=fast-ui --lockfile_mode=error //examples/ironwood:simulate -- \
+            --soak --ticks 72000 --seed 17 | tee "$RUNNER_TEMP/ironwood-soak.log"
+      - name: Keep the deterministic run report
+        if: always() && contains(matrix.suite, 'ci_playthrough')
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: ironwood-soak
+          path: ${{ runner.temp }}/ironwood-soak.log
+          if-no-files-found: ignore
       - name: Run scheduled suites
         env:
           SUITES: ${{ matrix.suite }}
