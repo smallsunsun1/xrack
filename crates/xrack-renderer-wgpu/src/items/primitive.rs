@@ -914,6 +914,8 @@ impl Renderer {
                     inputs,
                     (Sampling::default(), false),
                 );
+                self.viewport_textures
+                    .observe_cache(effect_owner, result.as_ref());
                 self.scene3d.stats.viewport_cache_allocations = self.viewport_textures.allocations;
                 result
             } else {
@@ -1277,6 +1279,10 @@ impl Renderer {
                 },
                 (sampling, extension_redraw),
             );
+            if automatic {
+                self.viewport_textures
+                    .observe_cache(effect_owner, target.as_ref());
+            }
             self.scene3d.stats.viewport_cache_allocations = self.viewport_textures.allocations;
             target
         } else {

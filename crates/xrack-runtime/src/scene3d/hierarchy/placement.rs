@@ -99,7 +99,7 @@ impl SceneTransform {
         local.checked_origin()
     }
 
-    pub(super) fn checked_origin(self) -> Option<Self> {
+    pub(in crate::scene3d) fn checked_origin(self) -> Option<Self> {
         self.origin
             .iter()
             .all(|v| v.abs() <= 1_000_000.)

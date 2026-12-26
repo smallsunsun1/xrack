@@ -148,6 +148,27 @@ def vehicle(folder: Path, name: str) -> int:
         palette,
         [stripe(i) for i in range(len(parts))],
     )
+    if name == "coupe":
+        # Split four existing parts on triangle boundaries. Geometry and
+        # primitive order remain identical, but every slot is independently sampled.
+        wide: list[list[tuple[Point, Point]]] = []
+        colors: list[Point] = []
+        for index, (triangles, color) in enumerate(zip(parts, palette)):
+            if index < 4:
+                split = len(triangles) // 6 * 3
+                wide.extend([triangles[:split], triangles[split:]])
+                colors.extend([color, color])
+            else:
+                wide.append(triangles)
+                colors.append(color)
+        write_mesh(
+            folder / "coupe-wide.glb",
+            name,
+            wide,
+            colors,
+            [stripe(i) for i in range(10)],
+            mixed_filters=True,
+        )
     return write_mesh(folder / f"{name}.glb", name, parts, palette)
 
 

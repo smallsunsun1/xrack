@@ -5083,7 +5083,11 @@ For an eligible opaque inline view, XRack copies just its window rectangle
 on the GPU before drawing later siblings. Restoring that rectangle preserves
 the original raster position, color format and draw order. The copy stays
 internal and does not publish a new effective offscreen texture size.
-This requires both copy directions on the window target. The native host
+Repeated misses due to changing upstream textures temporarily pause optional
+retention. A successful reuse resets that backoff. Explicit caching and
+rate-limited views keep their own schedules.
+
+Inline retention requires both copy directions on the window target. The native host
 requests them when an eligible direct view is declared at startup. If the
 surface does not support copying, inline rendering continues normally.
 Direct full-screen underlay aliases, feedback and antialiasing histories

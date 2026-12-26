@@ -180,6 +180,8 @@ pub struct StreamUploads {
     pub copied_vertex_bytes: u64,
     /// Glyphs encoded with two corners rather than six vertices.
     pub compact_glyphs: u64,
+    /// Nearest-sampled color images encoded as two-corner instances.
+    pub compact_color_quads: u64,
     /// Bytes used to initialize immutable scrolling glyph pages.
     pub scroll_page_bytes: u64,
     /// Instances drawn from an existing viewport page, excluding creation.
@@ -3427,6 +3429,7 @@ enum DrawProgram {
     Paint,
     AtlasInstances,
     GlyphInstances,
+    ColorInstances,
     ColorQuads,
     MaskLayer,
     DisplayImage,
@@ -3575,7 +3578,10 @@ impl PipelineState {
         let quad_attributes =
             wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4];
         let atlas_instances = *program == DrawProgram::AtlasInstances;
-        let glyph_instances = *program == DrawProgram::GlyphInstances;
+        let glyph_instances = matches!(
+            program,
+            DrawProgram::GlyphInstances | DrawProgram::ColorInstances
+        );
         let mesh_attributes = wgpu::vertex_attr_array![0=>Float32x2,1=>Float32x2,2=>Float32x2];
         let matrix_attributes = wgpu::vertex_attr_array![3=>Float32x4,4=>Float32x4];
         let frozen = *program == DrawProgram::FrozenFills;
@@ -3615,8 +3621,15 @@ impl PipelineState {
             (true, true) if indexed => "fs_indexed_clip_mask",
             (false, false) if frozen => "fs_frozen",
             (false, false) if atlas_instances => "fs_atlas_instances",
-            (false, false) if glyph_instances => "fs_glyph_strip",
-            (false, false) if *program == DrawProgram::ColorQuads => "fs_color_quads",
+            (false, false) if *program == DrawProgram::GlyphInstances => "fs_glyph_strip",
+            (false, false)
+                if matches!(
+                    program,
+                    DrawProgram::ColorQuads | DrawProgram::ColorInstances
+                ) =>
+            {
+                "fs_color_quads"
+            }
             (false, false) if *program == DrawProgram::MaskLayer => "fs_mask_layer",
             (false, false) if *program == DrawProgram::DisplayImage => "fs_display_image",
             (false, false) => "fs_main",
@@ -4986,6 +4999,8 @@ impl CommandToPipelineAndBindGroupMapper {
             .is_some_and(|b| b.color_base.is_some())
         {
             DrawProgram::FrozenFills
+        } else if params.glyph_instances && params.glyph_texture_type == 2 {
+            DrawProgram::ColorInstances
         } else if params.glyph_instances {
             DrawProgram::GlyphInstances
         } else if params.atlas_instances {
@@ -5466,7 +5481,11 @@ impl WGPURenderer {
                     if params.glyph_instances
                         && let Some((_, count)) = command.triangles_verts
                     {
-                        self.uploads.compact_glyphs += (count / 2) as u64;
+                        if params.glyph_texture_type == 2 {
+                            self.uploads.compact_color_quads += (count / 2) as u64;
+                        } else {
+                            self.uploads.compact_glyphs += (count / 2) as u64;
+                        }
                     }
                     triangles(
                         &command,

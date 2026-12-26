@@ -236,18 +236,32 @@ payloads.
   vertex with conflicting material IDs, mismatched pipeline states, custom
   programs or an unsupported indirect base instance keeps individual draws.
   A backend can expand a multi-draw into multiple native commands.
-* On devices supporting non-uniform texture indexing, 2–8 compatible opaque
-  parts can also share one texture descriptor array. The slot selects a base
-  image and a material factor. All images must use the same sampler, UV0
-  without transforms and no additional maps. Vertex colors, custom channels,
-  live item textures and unsupported material variants retain individual draws.
-  The eight-slot table is local to a mesh. It is not a global texture heap.
+* On devices supporting non-uniform resource indexing, compatible opaque
+  parts can share parallel arrays of base textures and samplers. A slot
+  selects both resources and its own material factor. The capacity is the
+  smaller of half the total descriptor budget and the sampler budget,
+  capped at 64 and requiring
+  at least eight slots. A mesh can mix nearest and linear filtering. It
+  still needs UV0 without transforms and no additional maps. Vertex colors,
+  custom channels, live item textures and unsupported variants retain
+  individual draws. Each descriptor table belongs to one mesh.
 * Rigid models composed exclusively of large static instance tables (at
   least 128 placements each) keep their source templates and local transforms.
   Combining those models can expand the final viewport directly, skipping
   the intermediate arrays of transformed objects. Explicit geometry queries
   still materialize a snapshot on demand. LOD, skins and authored collision
   geometry keep their existing preparation paths.
+* After a successful opaque GPU material pass, eligible translated tables
+  can skip the final world-space array on subsequent frames. The runtime
+  computes coordinate extrema once per immutable source. Translating both
+  corners proves all row origins are in range. A conservative failure,
+  including a slice whose source exceeds the limit, preserves the filtered
+  expansion path. A layout check compares source identities, slice offsets,
+  counts and local mesh state. Current loose box transforms drive occlusion.
+  The GPU composes absolute transforms again before culling. The seed
+  geometry provides immutable draw metadata, never the current picking data.
+  The cache holds one layout with at most 64 runs. An incompatible selection,
+  depth prepass, view filter or changed layout can require full geometry.
 * A stable table and a bounded number of independently moving rigid
   siblings can share one resident placement stream. Loose objects use an
   identity placement. The GPU reconstructs each world transform from the
@@ -268,6 +282,11 @@ payloads.
 `material_palette_binds`, `texture_palette_uploads`, `texture_palette_binds`,
 `resident_pose_reuses`, `gpu_parent_bytes`,
 `gpu_local_transform_bytes` and `instance_hiz_views` to check which work ran.
+`resident_table_views` counts draws using the layout check. Compare
+`resident_table_runs` against `resident_table_rows` to see how many CPU
+descriptors represented the submitted rows. These counters do not prove
+that other consumers skipped materialization. The traffic benchmark also
+checks the current model's geometry after every submit.
 
 The implementation targets rigid indirect batches of at least 3,072
 instances with compatible opaque triangle materials. The layout is bounded

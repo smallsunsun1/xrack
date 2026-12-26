@@ -252,17 +252,17 @@ impl Palette {
         use xrack_runtime::scene3d::MeshIndexElements;
         let indices = kind.draw_indices()?;
         let textures = if let Some(layout) = textures {
-            let (_, sampler) = mesh.parts.first()?.material.indexed_base.as_ref()?;
+            let mut samplers = Vec::new();
             let mut views = Vec::new();
             for p in &mesh.parts {
                 let (view, s) = p.material.indexed_base.as_ref()?;
-                if s != sampler {
-                    return None;
-                }
+                samplers.push(s);
                 views.push(view);
             }
             // No partially-bound descriptor feature is required.
-            views.resize(super::TEXTURE_SLOTS as usize, views[0]);
+            let slots = super::texture_slots(&device.limits()) as usize;
+            views.resize(slots, views[0]);
+            samplers.resize(slots, samplers[0]);
             Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("Resident base texture palette"),
                 layout,
@@ -273,7 +273,7 @@ impl Palette {
                     },
                     wgpu::BindGroupEntry {
                         binding: 1,
-                        resource: wgpu::BindingResource::Sampler(sampler),
+                        resource: wgpu::BindingResource::SamplerArray(&samplers),
                     },
                 ],
             }))
@@ -402,7 +402,7 @@ impl MeshBuffer {
         let textured = surface.texture_maps;
         if textured
             && (pipelines.texture_palette.is_none()
-                || self.parts.len() > super::TEXTURE_SLOTS as usize)
+                || self.parts.len() > super::texture_slots(&device.limits()) as usize)
         {
             return false;
         }

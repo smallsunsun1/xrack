@@ -20,6 +20,7 @@ export component Traffic inherits Window {
     height <- root.uhd ? 1080px : 550px;
     in property <bool> covered: true;
     in property <bool> textured: false;
+    in property <bool> wide: false;
     private property <int> ticks: 0;
     private property <instancetable3d> fleet;
     public function populate() {
@@ -61,7 +62,7 @@ export component Traffic inherits Window {
         root.deck("c", 50, 18), root.deck("d", 150, -18),
     ]);
     private property <scenemodel3d> models <- Scene3D.prepare([
-        root.band(root.textured ? @mesh-url("coupe-paint.glb") : @mesh-url("coupe.glb"), -100.8),
+        root.band(root.wide ? @mesh-url("coupe-wide.glb") : root.textured ? @mesh-url("coupe-paint.glb") : @mesh-url("coupe.glb"), -100.8),
         root.band(root.textured ? @mesh-url("wagon-paint.glb") : @mesh-url("wagon.glb"), -78.4),
         root.band(root.textured ? @mesh-url("taxi-paint.glb") : @mesh-url("taxi.glb"), -56.0),
         root.band(root.textured ? @mesh-url("pickup-paint.glb") : @mesh-url("pickup.glb"), -33.6),

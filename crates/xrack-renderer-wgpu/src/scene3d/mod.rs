@@ -223,7 +223,14 @@ pub(super) use supersampling::texture_extent;
 const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const INSTANCE_STRIDE: u64 = 72;
-pub(super) const TEXTURE_SLOTS: u32 = 8;
+// Limited by the 64 entries in the compact material uniform. Keep images
+// and samplers in parallel descriptor arrays so Metal can inherit both.
+pub(super) fn texture_slots(limits: &wgpu::Limits) -> u32 {
+    // Samplers count against both the combined and sampler-only budgets.
+    (limits.max_binding_array_elements_per_shader_stage / 2)
+        .min(limits.max_binding_array_sampler_elements_per_shader_stage)
+        .min(64)
+}
 
 /// Cumulative counters for SceneView3D color passes on this renderer.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -429,6 +436,10 @@ pub struct SceneDrawStats {
     pub multi_draw_calls: u64,
     pub multi_draw_commands: u64,
     pub resident_pose_reuses: u64,
+    /// Draws that validated the compact layout instead of scanning world rows.
+    pub resident_table_views: u64,
+    pub resident_table_rows: u64,
+    pub resident_table_runs: u64,
     pub gpu_occlusion_views: u64,
     pub gpu_occluders: u64,
     /// Short opaque runs classified, compacted and counted in one compute pass.

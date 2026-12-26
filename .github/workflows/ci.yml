@@ -338,6 +338,22 @@ jobs:
           bazel test --lockfile_mode=error --test_output=errors \
             --test_arg=--ignored --test_arg=benchmark_transform_binding //benchmarks:compiler_benchmark
           bazel build --lockfile_mode=error //benchmarks:drawing_benchmark //benchmarks:paint_nodes_benchmark
+      - name: Check dynamic frame work and record rendering baselines
+        if: hashFiles('benchmarks/gpu/regions.rs') != '' && (runner.os == 'macOS' || matrix.os == 'ubuntu-24.04' || (github.event_name == 'workflow_dispatch' && inputs.spatial-gpu))
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == Linux ]]; then export WGPU_BACKEND=vulkan; fi
+          bazel test --lockfile_mode=error --test_output=errors --nocache_test_results \
+            --test_env=WGPU_BACKEND --test_env=RUST_TEST_THREADS=1 //benchmarks:frame_regions_gpu_test
+          bazel run --lockfile_mode=error //benchmarks:frame_regions_bench -- --check-work \
+            > "$RUNNER_TEMP/render-baseline.jsonl"
+      - name: Archive adapter-specific frame measurements
+        if: always() && hashFiles('benchmarks/gpu/regions.rs') != '' && (runner.os == 'macOS' || matrix.os == 'ubuntu-24.04' || (github.event_name == 'workflow_dispatch' && inputs.spatial-gpu))
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: render-baseline-${{ matrix.target }}
+          if-no-files-found: ignore
+          path: ${{ runner.temp }}/render-baseline.jsonl
       - name: Archive UI performance and build trace
         if: runner.os == 'macOS' && always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a

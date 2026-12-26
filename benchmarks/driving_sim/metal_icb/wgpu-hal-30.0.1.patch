@@ -9,7 +9,7 @@
 --- a/src/metal/mod.rs
 +++ b/src/metal/mod.rs
 @@ -783,4 +783,11 @@
- 
+
              for cmd_buffer in command_buffers {
 +                // wgpu-core 30 records each render pass separately. Commit
 +                // after its validation/transit buffer, before any actual draws.
@@ -44,12 +44,12 @@
 +++ b/src/metal/device.rs
 @@ -1391,4 +1391,5 @@
                  conv::map_primitive_topology(desc.primitive.topology);
- 
+
 +            let mut icb = false;
              let vs_info;
              let ts_info;
 @@ -1404,4 +1405,9 @@
- 
+
                      let descriptor = MTLRenderPipelineDescriptor::new();
 +                    if matches!(vertex_stage.entry_point,
 +                        "vertex_palette" | "vertex_palette_packed" | "vertex_textured_palette") {
@@ -81,7 +81,7 @@
                  MetalGenericRenderPipelineDescriptor::Mesh(d) => self
                      .shared
 @@ -1769,4 +1784,5 @@
- 
+
              Ok(super::RenderPipeline {
 +                icb,
                  raw,
@@ -110,13 +110,13 @@
          let had_command_buffer = self.raw_cmd_buf.is_some();
          // Clear the Option first so the underlying `metal::CommandBuffer` is
 @@ -568,4 +579,5 @@
- 
+
          Ok(super::CommandBuffer {
 +            icb_setup: self.state.icb_setup.take(),
              raw: self.raw_cmd_buf.take().unwrap(),
              queue_shared: Arc::clone(&self.queue_shared),
 @@ -1083,4 +1095,7 @@
- 
+
      unsafe fn end_render_pass(&mut self) {
 +        if let Some(encoder) = self.state.icb_compute.take() {
 +            encoder.endEncoding();
@@ -124,7 +124,7 @@
          self.state.render.take().unwrap().endEncoding();
      }
 @@ -1274,4 +1289,5 @@
- 
+
      unsafe fn set_render_pipeline(&mut self, pipeline: &super::RenderPipeline) {
 +        self.state.icb_enabled = pipeline.icb;
          self.state.raw_primitive_type = pipeline.raw_primitive_type;

@@ -13,6 +13,7 @@ struct Entry {
     texture: wgpu::Texture,
     size: [u32; 2],
     render_format: wgpu::TextureFormat,
+    last_use: u64,
 }
 
 impl Entry {
@@ -44,6 +45,7 @@ struct Submitted {
 /// sampled by the outer canvas after rendering a nested layer into it.
 #[derive(Default)]
 pub(crate) struct TransientTextures {
+    frame: u64,
     available: Vec<Entry>,
     active: Vec<Entry>,
     submitted: VecDeque<Submitted>,
@@ -79,10 +81,23 @@ impl TransientTextures {
         self.trim(0);
     }
     fn trim(&mut self, extra: u64) {
+        // If the incoming target cannot possibly fit alongside active
+        // leases, keep the idle working set and use a one-shot allocation.
+        if extra != 0 && self.resident_bytes.saturating_add(extra) > self.limit() {
+            let idle = self.available.iter().map(Entry::bytes).sum::<u64>();
+            if (self.resident_bytes - idle).saturating_add(extra) > self.limit() {
+                return;
+            }
+        }
         while (self.resident_count == MAX_TEXTURES && extra != 0
             || self.resident_bytes.saturating_add(extra) > self.limit())
-            && let Some(evicted) = self.available.pop()
+            && let Some((index, _)) = self
+                .available
+                .iter()
+                .enumerate()
+                .max_by_key(|(_, entry)| self.frame.wrapping_sub(entry.last_use))
         {
+            let evicted = self.available.swap_remove(index);
             self.resident_count -= 1;
             self.resident_bytes -= evicted.bytes();
             self.evictions += 1;
@@ -99,20 +114,21 @@ impl TransientTextures {
         self.resident_bytes.saturating_add(self.uncached)
     }
     pub(crate) fn begin_frame(&mut self) {
+        self.frame = self.frame.wrapping_add(1);
         self.retire();
         self.trim(0);
     }
     fn retire(&mut self) {
-        while self
-            .submitted
-            .front()
-            .is_some_and(|batch| batch.finished.load(Ordering::Acquire))
-        {
-            if let Some(mut batch) = self.submitted.pop_front() {
-                self.uncached -= batch.uncached;
-                self.available.append(&mut batch.textures);
+        // An independently submitted window job can finish ahead of an
+        // earlier batch still waiting on a worker. Each owns its own fence.
+        self.submitted.retain_mut(|batch| {
+            if !batch.finished.load(Ordering::Acquire) {
+                return true;
             }
-        }
+            self.uncached -= batch.uncached;
+            self.available.append(&mut batch.textures);
+            false
+        });
     }
 
     pub(crate) fn acquire(
@@ -134,7 +150,8 @@ impl TransientTextures {
             .iter()
             .position(|entry| entry.size == size && entry.render_format == render_format)
         {
-            let entry = self.available.swap_remove(index);
+            let mut entry = self.available.swap_remove(index);
+            entry.last_use = self.frame;
             let texture = entry.texture.clone();
             self.active.push(entry);
             self.reuses += 1;
@@ -154,6 +171,7 @@ impl TransientTextures {
             self.resident_bytes += bytes;
             self.active.push(Entry {
                 texture: attachment.clone(),
+                last_use: self.frame,
                 size,
                 render_format,
             });
@@ -186,6 +204,41 @@ impl TransientTextures {
         });
         Some(signal)
     }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn independent_fences_retain_the_hot_attachment_under_pressure()
+-> Result<(), Box<dyn std::error::Error>> {
+    let gpu = pollster::block_on(crate::RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut pool = TransientTextures::default();
+    pool.set_limit(2048);
+    pool.begin_frame();
+    let (slow, _) = pool.acquire(&gpu.device, [16, 16]);
+    let slow_done = pool.take_retirement().unwrap();
+    pool.begin_frame();
+    let (hot, _) = pool.acquire(&gpu.device, [32, 8]);
+    let fast_done = pool.take_retirement().unwrap();
+    fast_done.store(true, Ordering::Release);
+    pool.begin_frame();
+    assert_eq!(pool.usage().in_flight_bytes, 1024);
+    // A transient too large to fit with the slow frame must not flush hot.
+    let (_, reused) = pool.acquire(&gpu.device, [16, 24]);
+    assert!(!reused);
+    assert_eq!(pool.usage().idle_bytes, 1024);
+    assert_eq!(pool.acquire(&gpu.device, [32, 8]), (hot.clone(), true));
+    let done = pool.take_retirement().unwrap();
+    slow_done.store(true, Ordering::Release);
+    done.store(true, Ordering::Release);
+    pool.begin_frame();
+    assert_eq!(pool.usage().uncached_bytes, 0);
+    pool.trim_idle(1024);
+    assert_eq!(pool.acquire(&gpu.device, [32, 8]), (hot, true));
+    assert_ne!(pool.acquire(&gpu.device, [16, 16]).0, slow);
+    Ok(())
 }
 
 pub(crate) fn create_render_texture(

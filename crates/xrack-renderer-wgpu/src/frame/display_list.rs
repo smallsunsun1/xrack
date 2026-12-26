@@ -3715,7 +3715,7 @@ impl Renderer {
         true
     }
 
-    fn prepare_image_quad(
+    pub(crate) fn prepare_image_quad(
         &mut self,
         item: &Primitive<'_>,
         clip: Rect,
@@ -4229,6 +4229,12 @@ impl Renderer {
 /// Batches emitted by the renderer's display lists, accumulated since creation.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct DisplayBatchStats {
+    /// Pixel-aligned sprite quads retained after validating the source lease.
+    pub reused_sprite_quads: u64,
+    /// Tile quads reused for an unchanged viewport and data revision.
+    pub reused_tile_quads: u64,
+    /// Sprite quads rebuilt when their item or geometry changed.
+    pub prepared_sprite_quads: u64,
     /// Mixed scopes in which every material run was replayed.
     pub mixed_replays: u64,
     /// Retained source-image and glyph batches drawn independently.

@@ -88,6 +88,13 @@ enum App {
     Dynamic(xrack_interpreter::Instance),
 }
 impl App {
+    fn wide(&mut self, enabled: bool) -> Result<(), Box<dyn std::error::Error>> {
+        match self {
+            App::Native(app) => app.set_wide(enabled),
+            App::Dynamic(app) => app.set("wide", Value::Bool(enabled))?,
+        }
+        Ok(())
+    }
     fn textured(&mut self, enabled: bool) -> Result<(), Box<dyn std::error::Error>> {
         match self {
             App::Native(app) => app.set_textured(enabled),
@@ -167,6 +174,9 @@ struct Options {
     /// Use six different base maps per vehicle.
     #[arg(long)]
     textured: bool,
+    /// Use ten material slots and two sampler modes on the first fleet.
+    #[arg(long)]
+    wide: bool,
     /// Refine visible instances against a current-frame depth pyramid.
     #[arg(long)]
     hiz: bool,
@@ -215,7 +225,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         App::Native(traffic_ui::Traffic::new())
     };
-    app.textured(options.textured)?;
+    app.textured(options.textured || options.wide)?;
+    app.wide(options.wide)?;
     app.reset(!options.open)?;
     let (mut renderer, _device) = HeadlessRendererStartup::start().finish(&app.scene(false)?)?;
     if options.reference {
@@ -241,6 +252,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let mut cpu = Vec::new();
         let mut scene_cpu = Vec::new();
         let mut hashes = Vec::new();
+        let mut expanded = 0;
         let mut times = Vec::new();
         let baseline = renderer.scene_draw_stats();
         let start = Instant::now();
@@ -290,6 +302,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 } else {
                     queue.submit(&mut renderer, &scene, 2., &input, i)?;
                 }
+                if let Some(Value::SceneObjects(model)) = scene.children[0].properties.get("model")
+                {
+                    expanded += u32::from(model.geometry_materialized());
+                }
             }
         }
         let dt = start.elapsed();
@@ -311,6 +327,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 std::fs::write(path, csv)?;
             }
+            println!(
+                "slots={} table_views={} table_runs={} table_rows={} expanded_frames={}",
+                renderer
+                    .device
+                    .limits()
+                    .max_binding_array_sampler_elements_per_shader_stage,
+                stats.resident_table_views - baseline.resident_table_views,
+                stats.resident_table_runs - baseline.resident_table_runs,
+                stats.resident_table_rows - baseline.resident_table_rows,
+                expanded,
+            );
             println!(
                 "palette={} palette_uploads={} mdi={} grouped={}",
                 stats.material_palette_binds - baseline.material_palette_binds,
@@ -497,29 +524,51 @@ fn indexed_base_maps_match_individual_material_bindings() -> Result<(), Box<dyn 
     let mut reference = Renderer::with_device(device)?;
     reference.use_reference_batches()?;
     let input = Interaction::default();
-    for step in 0..3 {
+    // Switching to a different slot layout must invalidate the retained
+    // packet, including when the original mesh becomes active again.
+    for (step, wide) in [false, false, false, true, true, true, false, false]
+        .into_iter()
+        .enumerate()
+    {
+        native.wide(wide)?;
+        dynamic.wide(wide)?;
         let scene = view(native.scene(true)?);
-        let expected = reference.snapshot(&scene, 3840, 2160, 2., &input)?;
         let runtime = view(dynamic.scene(true)?);
+        let mut expected_pixels = None;
         for (renderer, frame) in [(&mut aot, &scene), (&mut interpreter, &runtime)] {
             let before = renderer.scene_draw_stats();
             let actual = renderer.snapshot(frame, 3840, 2160, 2., &input)?;
-            assert!(
-                actual.rgba == expected.rgba,
-                "texture slot mismatch at step {step}"
-            );
             let after = renderer.scene_draw_stats();
+            let steady = !matches!(step, 0 | 3 | 6);
             if renderer.device.adapter_info().backend == wgpu::Backend::Metal
                 && renderer.device.features().contains(wgpu::Features::INDIRECT_FIRST_INSTANCE
                     | wgpu::Features::TEXTURE_BINDING_ARRAY
                     | wgpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING)
-                && renderer.device.limits().max_binding_array_elements_per_shader_stage >= 8
+                && renderer.device.limits().max_binding_array_elements_per_shader_stage >= 20
+                && renderer.device.limits().max_binding_array_sampler_elements_per_shader_stage >= 10
             {
                 assert_eq!(after.texture_palette_binds - before.texture_palette_binds, 10);
-                if step > 0 {
+                assert_eq!(after.multi_draw_commands - before.multi_draw_commands, if wide {64} else {60});
+                if steady {
                     assert_eq!(after.texture_palette_uploads, before.texture_palette_uploads);
+                    assert_eq!(after.resident_table_views - before.resident_table_views, 1);
+                    assert_eq!(after.resident_table_rows - before.resident_table_rows, 10_004);
+                    assert_eq!(after.resident_table_runs - before.resident_table_runs, 14);
+                    let Some(Value::SceneObjects(model)) = frame.children[0].properties.get("model") else {
+                        panic!("missing scene model");
+                    };
+                    assert!(!model.geometry_materialized(), "expanded the final geometry at step {step}");
+                } else {
+                    assert_eq!(after.resident_table_views, before.resident_table_views);
                 }
             }
+            if expected_pixels.is_none() {
+                expected_pixels = Some(reference.snapshot(&scene, 3840, 2160, 2., &input)?.rgba);
+            }
+            assert!(
+                expected_pixels.as_ref() == Some(&actual.rgba),
+                "texture slot mismatch at step {step}"
+            );
         }
     }
     Ok(())

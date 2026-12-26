@@ -7,6 +7,25 @@ use xrack_runtime::{ImagePixels, Node, TileGrid, tile_map_cell_size};
 // Bound temporary quad and vertex buffers even when the viewport displays a large map.
 const MAX_BATCH_TILES: usize = 4096;
 
+// The viewport can be much smaller than the authored map. Retain at most
+// one bounded run of visible cells, never the source model or its texture.
+pub(super) struct Batch {
+    pub(super) frame: u64,
+    input: Input,
+    quads: Vec<Quad>,
+    swapped: Vec<bool>,
+}
+
+#[derive(PartialEq)]
+struct Input {
+    node: xrack_runtime::SharedNodeIdentity,
+    // Models can mutate without replacing the node. Include both revisions.
+    stamps: [Option<(u64, u64)>; 2],
+    key: Key,
+    bounds: Rect,
+    clip: Rect,
+}
+
 impl Renderer {
     pub(crate) fn paint_tile_map(
         &mut self,
@@ -71,6 +90,35 @@ impl Renderer {
             alpha_mask: false,
             keep_recent: image.keeps_recent_texture(),
         };
+        let cells = rows.len().saturating_mul(columns.len());
+        let input = (64..=MAX_BATCH_TILES).contains(&cells).then(|| Input {
+            node: node.snapshot_identity(),
+            key,
+            bounds,
+            clip,
+            stamps: ["tiles", "tile-transforms"].map(|name| match node.properties.get(name) {
+                Some(xrack_runtime::Value::IntModel(model)) => Some(model.edit_stamp()),
+                _ => None,
+            }),
+        });
+        if let Some(input) = &input
+            && let Some(mut cached) = self.images.tiles.take()
+            && &cached.input == input
+        {
+            let texture = self.images.texture(
+                &mut self.canvas,
+                key,
+                bytes,
+                &mut None,
+                size,
+                Colorize::Original,
+            )?;
+            self.draw_image_batch_with_uv_axes(texture, &cached.quads, &cached.swapped);
+            self.display_batch_stats.reused_tile_quads += cached.quads.len() as u64;
+            cached.frame = self.images.image_frame;
+            self.images.tiles = Some(cached);
+            return Ok(());
+        }
         let mut texture = None;
         let mut batch = Vec::new();
         let mut swapped = Vec::new();
@@ -133,7 +181,8 @@ impl Renderer {
                         Colorize::Original,
                     )?);
                 }
-                if batch.len() == MAX_BATCH_TILES
+                if input.is_none()
+                    && batch.len() == MAX_BATCH_TILES
                     && let Some(texture) = texture
                 {
                     self.draw_image_batch_with_uv_axes(texture, &batch, &swapped);
@@ -146,6 +195,14 @@ impl Renderer {
             && let Some(texture) = texture
         {
             self.draw_image_batch_with_uv_axes(texture, &batch, &swapped);
+            if let Some(input) = input {
+                self.images.tiles = Some(Batch {
+                    frame: self.images.image_frame,
+                    input,
+                    quads: batch,
+                    swapped,
+                });
+            }
         }
         Ok(())
     }

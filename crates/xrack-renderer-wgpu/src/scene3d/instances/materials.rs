@@ -252,7 +252,10 @@ impl InstanceBuffers {
         &mut self,
         (device, queue, encoder, uploads): InstanceGpu<'_>,
         set: &Arc<InstanceSet>,
-        objects: &[SceneObject],
+        (objects, projection): (
+            &[SceneObject],
+            Option<&xrack_runtime::scene3d::TableProjection>,
+        ),
         meshes: &mut MeshCache,
         (camera, size): (&SceneCamera, [u32; 2]),
         stats: &mut SceneDrawStats,
@@ -287,7 +290,13 @@ impl InstanceBuffers {
         let mut occluders: Vec<_> = layout
             .boxes
             .iter()
-            .filter_map(|&row| Screen::project(&objects[row], camera, size))
+            .filter_map(|&row| {
+                let object = match projection {
+                    Some(layout) => layout.ordinary(row)?,
+                    None => &objects[row],
+                };
+                Screen::project(object, camera, size)
+            })
             .collect();
         occluders.sort_unstable_by(|a, b| b.area().total_cmp(&a.area()));
         occluders.truncate(MAX_OCCLUDERS);

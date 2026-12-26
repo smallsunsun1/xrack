@@ -55,7 +55,14 @@ impl InstanceBuffers {
         objects: &Arc<[SceneObject]>,
         selected: &InstanceSelection,
     ) -> Option<Arc<InstanceSet>> {
-        let old = self.sets.front()?;
+        // A CPU pass following a resident draw needs a fresh mirror. Its
+        // previous GPU transforms no longer equal the original CPU vertices.
+        let promoted = self.sets.is_empty() && self.tables.as_ref().is_some_and(|t| t.promoted);
+        let old = if promoted {
+            &self.tables.as_ref()?.set
+        } else {
+            self.sets.front()?
+        };
         if old.vertices.len() != objects.len()
             || !old.rigid_stream()
             || old.selected != *selected
@@ -79,7 +86,7 @@ impl InstanceBuffers {
         let mut vertices = std::mem::take(&mut self.transfers.parents.spare);
         vertices.clear();
         vertices.reserve(objects.len());
-        let groups = groups(objects, old, selected, &mut vertices)?;
+        let groups = groups(objects, old, selected, &mut vertices, promoted)?;
         let (buffer, _) =
             self.transfers
                 .move_tables(device, (encoder, uploads), old, groups, objects)?;
@@ -96,6 +103,9 @@ impl InstanceBuffers {
             frustum_queried: OnceLock::new(),
             buffer,
         });
+        if promoted {
+            self.tables = None;
+        }
         if let Some(old) = self.sets.pop_front().and_then(Arc::into_inner) {
             self.transfers.parents.spare = old.vertices;
         }
@@ -110,6 +120,7 @@ fn groups(
     old: &InstanceSet,
     selected: &InstanceSelection,
     vertices: &mut Vec<InstanceVertex>,
+    force_pose: bool,
 ) -> Option<Vec<Group>> {
     let mut groups = Vec::new();
     let mut start = 0;
@@ -134,7 +145,7 @@ fn groups(
                 return None;
             }
             vertices.push(b);
-            if a.transform != b.transform {
+            if force_pose || a.transform != b.transform {
                 groups.push(Group {
                     table: Table {
                         id: None,
@@ -171,7 +182,7 @@ fn groups(
             {
                 return None;
             }
-            edits += usize::from(a.transform != b.transform);
+            edits += usize::from(force_pose || a.transform != b.transform);
             end += 1;
         }
         if edits > 0 {
@@ -372,5 +383,141 @@ impl VertexTransfers {
         state.bytes += descriptors.len() as u64;
         self.patches += 1;
         Some((old.buffer.clone(), Upload::Patched))
+    }
+}
+
+use super::{ColorPlan, InstanceGpu};
+use xrack_runtime::scene3d::{SceneGeometry, TableProjection};
+
+/// A previous successful opaque GPU pass proves the immutable vertex layout.
+/// On promotion its buffer leaves the ordinary CPU-mirror cache. Never use
+/// the seed's poses for picking, bounds, visibility or incremental uploads.
+pub(super) struct Tables {
+    layout: Arc<TableProjection>,
+    templates: Arc<SceneGeometry>,
+    set: Arc<InstanceSet>,
+    promoted: bool,
+}
+
+pub(in crate::scene3d) struct TableDraw {
+    pub templates: Arc<SceneGeometry>,
+    pub set: Arc<InstanceSet>,
+    pub plan: Arc<ColorPlan>,
+}
+
+impl InstanceBuffers {
+    pub(in crate::scene3d) fn remember_tables(
+        &mut self,
+        layout: &Arc<TableProjection>,
+        geometry: &Arc<SceneGeometry>,
+        set: &Arc<InstanceSet>,
+    ) {
+        if self.reference
+            || !set.selected.is_empty()
+            || !set.supports_gpu_frustum()
+            || layout.row_count() != geometry.len()
+            || !std::ptr::eq(set.source.as_ptr(), Arc::as_ptr(geometry.objects()))
+            || !geometry.allows_table_reuse()
+            || layout
+                .runs()
+                .any(|(start, _, head)| &geometry.objects()[start] != head)
+        {
+            return;
+        }
+        self.tables = Some(Tables {
+            layout: layout.clone(),
+            templates: geometry.clone(),
+            set: set.clone(),
+            promoted: false,
+        });
+    }
+
+    pub(in crate::scene3d) fn resident_draw(
+        &mut self,
+        (device, queue, encoder, uploads): InstanceGpu<'_>,
+        layout: &TableProjection,
+        meshes: &mut super::super::MeshCache,
+        (camera, size): (&super::SceneCamera, [u32; 2]),
+        stats: &mut super::super::SceneDrawStats,
+    ) -> Option<TableDraw> {
+        let resident = self.tables.as_mut()?;
+        if self.reference
+            || self.transfers.protected.contains(&resident.set.buffer)
+            || !layout.matches_layout(&resident.layout)
+            || resident
+                .templates
+                .layer_visibility(camera.layer_mask())
+                .is_some()
+            || resident.set.buffer.size() > device.limits().max_storage_buffer_binding_size
+        {
+            return None;
+        }
+        let set = resident.set.clone();
+        let templates = resident.templates.clone();
+        if !resident.promoted {
+            if !self.sets.front().is_some_and(|s| Arc::ptr_eq(s, &set)) {
+                self.tables = None;
+                return None;
+            }
+            self.sets.retain(|s| s.buffer != set.buffer);
+            resident.promoted = true;
+        }
+        let mut groups = Vec::with_capacity(layout.runs().len());
+        for (start, count, head) in layout.runs() {
+            let (table, world) = if let Some((id, first, world)) = head.table_parent() {
+                (
+                    Table {
+                        id: Some(id),
+                        first,
+                        count: count as u32,
+                    },
+                    world,
+                )
+            } else {
+                (
+                    Table {
+                        id: None,
+                        first: 0,
+                        count: 1,
+                    },
+                    head.transform_rows(),
+                )
+            };
+            groups.push(Group {
+                table,
+                start,
+                world,
+            });
+        }
+        self.transfers.move_tables(
+            device,
+            (encoder, uploads),
+            &set,
+            groups,
+            templates.objects(),
+        )?;
+        self.transfers.use_buffer(&set.buffer);
+        self.uploads += 1;
+        // Buffer identity is stable, but every pose was replaced. Reuse the
+        // immutable batch descriptors, never the preceding visibility result.
+        self.recorded = None;
+        self.retain_shadow_rows(false);
+        let plan = self.material_plan(
+            (device, queue, encoder, uploads),
+            &set,
+            (templates.objects(), Some(layout)),
+            meshes,
+            (camera, size),
+            stats,
+        )?;
+        self.recorded = None;
+        stats.resident_table_views += 1;
+        stats.resident_table_rows += layout.row_count() as u64;
+        stats.resident_table_runs += layout.runs().len() as u64;
+        Some(TableDraw {
+            templates,
+            set,
+            plan,
+        })
     }
 }

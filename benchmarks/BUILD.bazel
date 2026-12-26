@@ -72,7 +72,7 @@ rust_test(
 )
 
 # Driving sim
-_TRAFFIC_MESHES = ["traffic/" + vehicle + suffix + ".glb" for suffix in [
+_TRAFFIC_MESHES = ["traffic/coupe-wide.glb"] + ["traffic/" + vehicle + suffix + ".glb" for suffix in [
     "",
     "-paint",
 ] for vehicle in [

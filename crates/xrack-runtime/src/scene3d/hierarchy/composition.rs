@@ -78,6 +78,7 @@ impl PartGeometry {
 pub(super) struct SceneComposition {
     parts: Box<[ScenePart]>,
     primary: OnceLock<Arc<SceneGeometry>>,
+    projected: OnceLock<Option<Arc<super::TableProjection>>>,
     lod_group_count: usize,
     has_lods: bool,
     pub(super) has_subtree_lods: bool,
@@ -268,6 +269,44 @@ impl SceneComposition {
         SceneGeometry::with_lod_nodes(objects, lod_objects, lod_nodes)
     }
 
+    pub(super) fn is_expanded(&self) -> bool {
+        self.primary.get().is_some()
+    }
+
+    pub(super) fn projection(&self) -> Option<&Arc<super::TableProjection>> {
+        self.projected
+            .get_or_init(|| {
+                if self.has_lods
+                    || self.has_parent_section
+                    || self.parts.len() > 64
+                    || self.parts.iter().any(|p| p.inspection_parent.is_some())
+                    || !self
+                        .parts
+                        .iter()
+                        .any(|p| matches!(p.model.geometry, ModelGeometry::Tables(_)))
+                {
+                    return None;
+                }
+                self.dense_tables()?.projection()
+            })
+            .as_ref()
+    }
+
+    fn dense_tables(&self) -> Option<super::table_stream::Expansion<'_>> {
+        let mut output = super::table_stream::Expansion::default();
+        for part in &self.parts {
+            match &part.model.geometry {
+                ModelGeometry::Tables(t) => output.extend(t, part.row_offset, part.scope_offset)?,
+                _ => output.ordinary(
+                    part.model.primary_geometry().objects(),
+                    part.row_offset,
+                    part.scope_offset,
+                )?,
+            }
+        }
+        Some(output)
+    }
+
     pub(super) fn primary_geometry(&self) -> &Arc<SceneGeometry> {
         self.primary.get_or_init(|| {
             if !self.has_lods
@@ -287,6 +326,9 @@ impl SceneComposition {
                     })
                     .sum::<usize>();
                 if capacity <= MAX_NODES {
+                    if let Some(geometry) = self.dense_tables().and_then(|output| output.finish()) {
+                        return geometry;
+                    }
                     let mut objects = Vec::with_capacity(capacity);
                     for part in &self.parts {
                         match &part.model.geometry {
@@ -996,6 +1038,7 @@ impl SceneModel {
                 lod_group_count,
                 has_lods,
                 has_subtree_lods,
+                projected: OnceLock::new(),
                 preload_count: OnceLock::new(),
                 has_colliders,
                 has_loaded_physics,
@@ -1098,6 +1141,53 @@ mod tests {
     }
 
     #[test]
+    fn projection_reuses_only_immutable_local_rows_and_preserves_cpu_queries() {
+        let data = || {
+            crate::InstanceTable3D::from_rows((0..129).map(|n| {
+                [
+                    [1., 0., 0., n as f32],
+                    [0., 1., 0., 0.],
+                    [0., 0., 1., 0.],
+                    [1.; 4],
+                    [0.; 4],
+                ]
+            }))
+            .unwrap()
+        };
+        let table = data();
+        let build = |table, x, first| {
+            let node = SceneNodeDefinition {
+                id: "fleet".into(),
+                mesh: "primitive:sphere",
+                instance_table: table,
+                instance_count_override: 128,
+                instance_start_index: first,
+                position: [x, 0., 0.],
+                scale: [1.; 3],
+                visible: true,
+                opacity: 1.,
+                layers: crate::scene3d::MAIN_LAYER,
+                ..Default::default()
+            }
+            .prepare(|_| None, true)
+            .unwrap();
+            super::super::prepare_spatial_nodes(vec![node], None)
+        };
+        let a = build(table.clone(), 0., 0);
+        let b = build(table.clone(), 12., 0);
+        let before = a.table_projection().unwrap();
+        assert!(before.matches_layout(b.table_projection().unwrap()));
+        assert!(!before.matches_layout(build(table, 12., 1).table_projection().unwrap()));
+        assert!(!before.matches_layout(build(data(), 0., 0).table_projection().unwrap()));
+        assert_eq!(b.material_input_objects().count(), 1);
+        assert!(!b.geometry_materialized());
+        assert_eq!(b.objects()[127].transform_rows()[0][3], 139.);
+        assert!(b.geometry_materialized());
+        assert!(!a.geometry_materialized());
+        assert_eq!(a.objects()[127].transform_rows()[0][3], 127.);
+    }
+
+    #[test]
     fn composing_large_tables_expands_only_the_final_geometry() {
         let table = crate::InstanceTable3D::from_rows((0..128).map(|n| {
             [
@@ -1131,18 +1221,60 @@ mod tests {
         let both = SceneModel::combine(&a, &b);
         let geometry = both.objects();
         assert_eq!(geometry.len(), 256);
+        assert_eq!(both.material_input_objects().count(), 2);
+        let mut reference = Vec::new();
         for part in &both.composition().unwrap().parts {
             let ModelGeometry::Tables(source) = &part.model.geometry else {
                 panic!("expected a deferred table");
             };
             assert!(source.expanded.get().is_none());
+            source.append_to(&mut reference, part.row_offset, part.scope_offset);
             let start = part.row_offset as usize * 128;
             let eager = part
                 .objects(part.model.primary_geometry())
                 .collect::<Vec<_>>();
             assert_eq!(&geometry[start..start + 128], eager);
         }
+        assert_eq!(geometry.as_ref(), reference);
         assert!(Arc::ptr_eq(geometry, both.objects()));
+    }
+
+    #[test]
+    fn translated_instance_origins_out_of_range_use_filtered_expansion() {
+        let table = crate::InstanceTable3D::from_rows((0..129).map(|row| {
+            [
+                [1., 0., 0., if row == 7 { 999_999. } else { row as f32 }],
+                [0., 1., 0., 0.],
+                [0., 0., 1., 0.],
+                [1.; 4],
+                [0.; 4],
+            ]
+        }))
+        .unwrap();
+        let node = SceneNodeDefinition {
+            id: "edge".into(),
+            mesh: "primitive:box",
+            instance_table: table,
+            instance_count_override: -1,
+            position: [8., 0., 0.],
+            scale: [1.; 3],
+            visible: true,
+            opacity: 1.,
+            layers: crate::scene3d::MAIN_LAYER,
+            ..Default::default()
+        }
+        .prepare(|_| None, true)
+        .unwrap();
+        let model = super::super::prepare_spatial_nodes(vec![node], None);
+        let ModelGeometry::Tables(t) = &model.geometry else {
+            panic!("deferred table expected")
+        };
+        assert!(super::super::table_stream::Expansion::tables(t).is_none());
+        let mut reference = Vec::new();
+        t.append_to(&mut reference, 0, 0);
+        assert_eq!(reference.len(), 128);
+        assert_eq!(model.objects().as_ref(), reference);
+        assert_eq!(model.objects()[7].instance_order().unwrap().ordinal, 8);
     }
 
     #[test]

@@ -313,8 +313,13 @@ impl Slot {
             refitted = index.refit(&geometry.objects, &changed)?;
             Some(index)
         });
-        let next =
-            SceneGeometry::from_summary(std::mem::take(&mut geometry.objects), 0, None, summary);
+        let next = SceneGeometry::from_summary(
+            std::mem::take(&mut geometry.objects),
+            0,
+            None,
+            summary,
+            None,
+        );
         if let Some(index) = index {
             let _ = next.visibility.set(Some(index));
         }

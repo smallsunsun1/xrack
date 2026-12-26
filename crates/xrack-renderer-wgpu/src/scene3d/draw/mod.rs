@@ -132,6 +132,7 @@ struct ColorTargets<'a> {
 /// All cameras and source geometry are borrowed from the draw stack. The
 /// recorder consumes the extension frame once, after the last color pass.
 struct Frame<'a> {
+    table_draw: Option<&'a instances::TableDraw>,
     source: &'a setup::Source<'a>,
     view: View<'a>,
     path: &'a [usize],
@@ -191,6 +192,73 @@ impl Passes<'_, '_> {
 }
 
 impl SceneRenderer {
+    // Only an unfiltered, ordinary opaque pass may consume a template
+    // geometry. All CPU consumers continue to query the current SceneModel.
+    fn resident_tables(
+        &mut self,
+        source: &setup::Source<'_>,
+        ctx: &mut GpuPaintContext<'_>,
+        queue: &wgpu::Queue,
+    ) -> Option<instances::TableDraw> {
+        let viewport = source.viewport?;
+        let camera = source.camera.as_ref()?;
+        let node = source.node;
+        let model = source.model?;
+        if !self.indirect_instances
+            || self.reference_batches
+            || !instances::batch_materials()
+            || !camera.frustum_culling(node)
+            || !camera.sections().is_empty()
+            || viewport.inline.is_some()
+            || viewport.sample.is_some()
+            || !source.extensions().is_empty()
+            || source.depth.disabled
+            || source.depth.stencil.is_some()
+            || source.pipeline != CapturePipelineState::default()
+            || source.area.region != CaptureRegion::Full
+            || source.diagnostic.active()
+            || source.shadow_debug.active()
+            || viewport_models(node).is_some()
+            || model.has_spatial_reflections()
+            || !source.target.cubes.is_empty()
+            || !source.target.panels.is_empty()
+            || node.properties.contains_key("reflection-probes")
+            || node.text("selected-object").is_some_and(|s| !s.is_empty())
+            || !node.strings("selected-nodes").is_empty()
+            || retained_view::Sampling::from_node(node).is_active()
+            || particles::has_active_emitters(node)
+            || [
+                "shadows",
+                "depth-prepass",
+                "ambient-occlusion",
+                "screen-space-reflections",
+                "screen-space-global-illumination",
+                "collision-debug",
+                "debug-wireframe",
+            ]
+            .iter()
+            .any(|name| node.boolean(name, false))
+        {
+            return None;
+        }
+        let scene = self.scene.as_mut()?;
+        let layout = model.table_projection()?;
+        let before = scene.instances.uploaded_bytes();
+        let draw = scene.instances.resident_draw(
+            (ctx.device, queue, ctx.encoder, &mut scene.uploads),
+            layout,
+            &mut scene.meshes,
+            (camera, source.area.requested),
+            &mut self.stats,
+        )?;
+        xrack_runtime::update_profile::upload(
+            "instance-upload",
+            node.element_id().unwrap_or("<unnamed>"),
+            scene.instances.uploaded_bytes().saturating_sub(before) as usize,
+        );
+        Some(draw)
+    }
+
     pub(super) fn draw_target(
         &mut self,
         node: &Node,
@@ -224,7 +292,11 @@ impl SceneRenderer {
         let capture_mesh_draws = capture_extensions
             .as_ref()
             .is_some_and(|e| e.has_mesh_draws());
-        let (geometry, lod_geometry) = source.geometry(capture_mesh_draws);
+        let table_draw = self.resident_tables(&source, &mut ctx, queue);
+        let (geometry, lod_geometry) = match &table_draw {
+            Some(draw) => (Some(draw.templates.clone()), None),
+            None => source.geometry(capture_mesh_draws),
+        };
         let selection = geometry.as_deref().or(lod_geometry.as_deref());
 
         let objects = geometry
@@ -327,6 +399,7 @@ impl SceneRenderer {
             ctx,
             queue,
             Frame {
+                table_draw: table_draw.as_ref(),
                 source: &source,
                 view,
                 path,

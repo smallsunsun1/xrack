@@ -408,6 +408,14 @@ impl Culling<'_> {
         let node = self.node;
         let model = frame.source.model;
         let eligibility = &frame.eligibility;
+        if let Some(draw) = frame.table_draw {
+            return Selection {
+                selected: false,
+                instances: Some(draw.set.clone()),
+                gpu_plan: Some(draw.plan.clone()),
+                masks: self.visible_rows(scene, Some(&draw.set), frame, None, true),
+            };
+        }
         let selected = InstanceSelection {
             id: node.text("selected-object").unwrap_or_default().to_owned(),
             rows: model.map_or_else(Vec::new, |model| {
@@ -470,14 +478,21 @@ impl Culling<'_> {
             {
                 return None;
             }
-            scene.instances.material_plan(
+            let set = instances.as_ref()?;
+            let plan = scene.instances.material_plan(
                 (ctx.device, queue, ctx.encoder, &mut scene.uploads),
-                instances.as_ref()?,
-                self.objects?,
+                set,
+                (self.objects?, None),
                 &mut scene.meshes,
                 (self.view.culling_camera, self.view.raster_size),
                 stats,
-            )
+            )?;
+            if let Some(layout) = model.and_then(|m| m.table_projection())
+                && let Some(geometry) = frame.geometry
+            {
+                scene.instances.remember_tables(layout, geometry, set);
+            }
+            Some(plan)
         });
         let covered = sparse.is_none() && self.fully_inside(scene, ctx, queue, instances.as_ref());
         let gpu_plan = sparse.or_else(|| {

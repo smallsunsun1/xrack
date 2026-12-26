@@ -1,8 +1,8 @@
 // Only appended when the adapter supports non-uniform sampled texture
-// indexing. All slots use one compatible sampler. UV0 travels in the unused
+// indexing. Samplers and textures use the same slot. UV0 travels in the unused
 // vertex-color varying on this opaque, white-vertex pipeline.
-@group(3) @binding(0) var base_images: binding_array<texture_2d<f32>,8>;
-@group(3) @binding(1) var base_filter: sampler;
+@group(3) @binding(0) var base_images: binding_array<texture_2d<f32>, SLOT_COUNT>;
+@group(3) @binding(1) var base_filters: binding_array<sampler, SLOT_COUNT>;
 
 @vertex
 fn vertex_textured_palette(vertex:CompactVertex, @location(2) slot:u32,
@@ -19,7 +19,7 @@ fn vertex_textured_palette(vertex:CompactVertex, @location(2) slot:u32,
 fn fragment_textured_palette(vertex:CompactVertexOut,
                              @builtin(front_facing) front:bool) -> @location(0) vec4f {
     let slot=vertex.section_rank;
-    let texel=textureSample(base_images[slot],base_filter,vertex.color.xy);
+    let texel=textureSample(base_images[slot], base_filters[slot], vertex.color.xy);
     let surface=palette[slot];
     var sample=vertex;
     sample.tint=vec4f((surface.base.rgb*texel.rgb)*vertex.tint.rgb,vertex.tint.a);

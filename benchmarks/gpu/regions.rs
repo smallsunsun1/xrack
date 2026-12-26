@@ -54,7 +54,7 @@ fn target(renderer: &Renderer) -> wgpu::Texture {
     target
 }
 
-fn run(device: RenderDevice, name: &str) -> Result {
+fn run(device: RenderDevice, name: &str, check: bool) -> Result {
     let mut renderer = Renderer::with_device(device)?;
     let mut app = frame_regions_ui::Regions::new();
     app.set_direct(name.starts_with("inline"));
@@ -71,11 +71,17 @@ fn run(device: RenderDevice, name: &str) -> Result {
     let mut last = None;
     let mut projections = 0;
     let mut hits = 0;
+    let mut reused = 0;
+    let mut prepared_quads = 0;
+    let mut color_instances = 0;
+    let mut vertex_bytes = 0;
     let mut inline = 0;
     let mut draws = 0;
     let mut pixels = Vec::new();
     for tick in 0..WARM + FRAMES {
         let before = renderer.scene_draw_stats();
+        let previous_batch = renderer.display_batch_stats();
+        let uploads = renderer.stream_uploads();
         let start = Instant::now();
         if name == "sprites" {
             for (i, sprite) in root.children.iter_mut().enumerate().step_by(40) {
@@ -115,6 +121,14 @@ fn run(device: RenderDevice, name: &str) -> Result {
             projections += u32::from(frame.preparation() == FramePreparation::Reprojected);
             let after = renderer.scene_draw_stats();
             hits += after.viewport_cache_hits - before.viewport_cache_hits;
+            let batch = renderer.display_batch_stats();
+            let updated = renderer.stream_uploads();
+            color_instances += updated.compact_color_quads - uploads.compact_color_quads;
+            vertex_bytes += updated.mapped_vertex_bytes + updated.copied_vertex_bytes
+                - uploads.mapped_vertex_bytes
+                - uploads.copied_vertex_bytes;
+            reused += batch.reused_sprite_quads - previous_batch.reused_sprite_quads;
+            prepared_quads += batch.prepared_sprite_quads - previous_batch.prepared_sprite_quads;
             inline += after.viewport_inline_renders - before.viewport_inline_renders;
             draws += after.color_draws - before.color_draws;
             if (tick - WARM) % 39 == 0 {
@@ -133,13 +147,37 @@ fn run(device: RenderDevice, name: &str) -> Result {
     {
         return Err("Expected distinct frames and live camera draws".into());
     }
+    if check {
+        let count = u64::from(FRAMES);
+        // Gate deterministic work, not timing noise on shared runners.
+        let expected = match name {
+            "sprites" => {
+                reused == 780 * count && prepared_quads == 20 * count && projections == FRAMES
+            }
+            "hud" | "inline-hud" => hits == count && draws == 0,
+            "moving" | "inline-moving" => hits == 0 && draws >= count,
+            _ => false,
+        };
+        if !expected {
+            return Err(format!("{name}: unexpected work, prepared {prepared_quads}, reused {reused}, projections {projections}, hits {hits}, draws {draws}").into());
+        }
+    }
+    let adapter = renderer.adapter.get_info();
     let times = samples.map(|mut v| {
         v.sort_unstable();
         [v[v.len() / 2], v[v.len() * 95 / 100]]
     });
     println!(
         "{}",
-        json!({"name":name,"frames":FRAMES,"ns_p50_p95":times,"pixels":pixels,"projections":projections,"hits":hits,"draws":draws,"inline":inline})
+        json!({
+            "name":name,"frames":FRAMES,"warmup":WARM,"size":[640,360],
+            "adapter":adapter.name,"backend":format!("{:?}",adapter.backend),
+            "device_type":format!("{:?}",adapter.device_type),"driver":adapter.driver,
+            "driver_info":adapter.driver_info,"os":std::env::consts::OS,"arch":std::env::consts::ARCH,
+            "ns_p50_p95":times,"pixels":pixels,"projections":projections,"hits":hits,"draws":draws,
+            "inline":inline,"reused_sprites":reused,"prepared_sprites":prepared_quads,
+            "compact_color_quads":color_instances,"vertex_bytes":vertex_bytes
+        })
     );
     Ok(())
 }
@@ -332,6 +370,7 @@ fn moving_sprites_with_alpha_and_overlap_match_the_uncached_frame() -> Result {
     let mut window = Renderer::with_device(gpu.clone())?;
     window.set_window_damage_forced(true);
     let mut oracle = Renderer::with_device(gpu)?;
+    oracle.set_display_batching_enabled(false);
     let presented = target(&window);
     let expected = target(&oracle);
     let mut scene = sprites(frame_regions_ui::Regions::new().render());
@@ -370,6 +409,129 @@ fn moving_sprites_with_alpha_and_overlap_match_the_uncached_frame() -> Result {
     Ok(())
 }
 
+#[test]
+fn sprite_cache_checks_order_source_and_frame_edits() -> Result {
+    let gpu = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut renderer = Renderer::with_device(gpu.clone())?;
+    let mut oracle = Renderer::with_device(gpu)?;
+    oracle.set_display_batching_enabled(false);
+    let (actual, reference) = (target(&renderer), target(&oracle));
+    let mut root = sprites(frame_regions_ui::Regions::new().render());
+    root.children.truncate(128);
+    let size = Size::new(640., 360.);
+    let input = Interaction::default();
+    let original = root.children[80].clone();
+    for step in 0..8 {
+        match step {
+            1 => {
+                root.children[80].set_property("x", Length(3.).into());
+            }
+            2 => {
+                root.children[80].set_property("flip-x", true.into());
+            }
+            3 => {
+                root.children[80].set_property("frame-columns", Value::Int(2));
+                root.children[80].set_property("frame-index", Value::Int(1));
+            }
+            4 => {
+                root.children.swap(0, 80);
+            }
+            5 => {
+                root.children[110].set_property(
+                    "source",
+                    Value::Image(Image::Embedded {
+                        format: ImageFormat::Rgba8,
+                        size: [1, 1],
+                        bytes: &[255, 0, 0, 128],
+                    }),
+                );
+            }
+            6 => {
+                root.children[110] = original.clone();
+            }
+            7 => {
+                root.children[108].set_property("opacity", Value::Float(0.5));
+            }
+            _ => {}
+        }
+        let placed = renderer.layout(&root, size);
+        let before = renderer.display_batch_stats();
+        renderer.draw_with_layout(&root, &placed, &actual, 1., &input)?;
+        let after = renderer.display_batch_stats();
+        oracle.draw_with_layout(&root, &placed, &reference, 1., &input)?;
+        if (1..4).contains(&step) {
+            assert!(after.reused_sprite_quads >= before.reused_sprite_quads + 126);
+        }
+        if step == 5 || step == 7 {
+            assert_eq!(before.reused_sprite_quads, after.reused_sprite_quads);
+        }
+        assert!(
+            gpu_readback::read_texture(&renderer, &actual)?
+                == gpu_readback::read_texture(&oracle, &reference)?,
+            "sprite edit {step}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn retained_tile_cells_invalidate_on_live_model_and_uv_edits() -> Result {
+    let gpu = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut renderer = Renderer::with_device(gpu.clone())?;
+    let mut reference = Renderer::with_device(gpu)?;
+    let (shown, expected) = (target(&renderer), target(&reference));
+    let mut root = sprites(frame_regions_ui::Regions::new().render());
+    let source = root.children[0].properties.get("source").unwrap().clone();
+    let cells = xrack_runtime::VecModel::from(vec![0i64; 200]);
+    let transforms = xrack_runtime::VecModel::from(vec![0i64; 200]);
+    let mut node = Node::new(ItemKind::TileMap2D, None);
+    node.set_property("source", source);
+    node.set_property("map-columns", Value::Int(20));
+    node.set_property("tiles", Value::IntModel(cells.clone()));
+    node.set_property("tile-transforms", Value::IntModel(transforms.clone()));
+    root.children = vec![node];
+    let mut last = None;
+    for step in 0..7 {
+        match step {
+            2 => {
+                assert!(transforms.set_row(18, 5));
+            }
+            4 => {
+                assert!(cells.set_row(27, -1));
+            }
+            6 => {
+                root.children[0].set_property("x", Length(5.).into());
+            }
+            _ => {}
+        }
+        let size = Size::new(640., 360.);
+        let layout = renderer.layout(&root, size);
+        let before = renderer.display_batch_stats().reused_tile_quads;
+        renderer.draw_with_layout(&root, &layout, &shown, 1., &Interaction::default())?;
+        let reused = renderer.display_batch_stats().reused_tile_quads - before;
+        assert_eq!(reused > 0, step % 2 == 1, "step {step}");
+        let mut cold = root.clone();
+        cold.children[0].set_property(
+            "tiles",
+            Value::IntList((0..200).map(|i| cells.row(i).unwrap()).collect()),
+        );
+        reference.draw_with_layout(&cold, &layout, &expected, 1., &Interaction::default())?;
+        let pixels = gpu_readback::read_texture(&renderer, &shown)?;
+        assert!(pixels == gpu_readback::read_texture(&reference, &expected)?);
+        if let Some(previous) = last {
+            assert_eq!(pixels == previous, step % 2 == 1);
+        }
+        last = Some(pixels);
+    }
+    Ok(())
+}
+
 fn main() -> Result {
     let options = std::env::args().skip(1).collect::<Vec<_>>();
     if options.iter().any(|s| s == "--window") {
@@ -393,13 +555,16 @@ fn main() -> Result {
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
         None,
     ))?;
-    let scenarios: &[&str] = if options.iter().any(|s| s == "--direct") {
+    let check = options.iter().any(|s| s == "--check-work");
+    let scenarios: &[&str] = if check {
+        &["sprites", "hud", "moving", "inline-hud", "inline-moving"]
+    } else if options.iter().any(|s| s == "--direct") {
         &["inline-hud", "inline-moving"]
     } else {
         &["sprites", "hud", "moving"]
     };
     for &name in scenarios {
-        run(gpu.clone(), name)?;
+        run(gpu.clone(), name, check)?;
     }
     Ok(())
 }

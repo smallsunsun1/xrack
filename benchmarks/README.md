@@ -16,6 +16,20 @@ GPU wait includes synchronization. These measurements exclude presentation.
 Run `bazel test --config=fast-ui //benchmarks:frame_regions_gpu_test` for
 byte comparisons against independent, uncached draws.
 
+Use `--check-work` to run all five cases and check the expected work.
+The sparse sprite case refreshes 20 of 800 quads in each measured frame.
+The report separates `reused_sprites` (CPU preparation) from
+`compact_color_quads` (two-corner GPU instances when supported).
+`vertex_bytes` reports dynamic vertex uploads, not texture or driver memory.
+A changing frame must produce different pixel hashes. Compare hashes only
+for identical inputs on the same device, driver and backend.
+
+The compiler workflow retains a `render-baseline-<target>` JSONL artifact
+on macOS and Linux x64, and on the other runners for explicit hardware GPU
+dispatches. The regular Linux job uses software Vulkan. Inspect the recorded
+adapter type before comparing runs. Timings on shared hosts are diagnostic.
+The work counters and separate pixel tests are regression checks.
+
 Pass `--direct` to measure inline views with a moving HUD and then a moving
 camera. The JSON includes the number of inline renders and retained hits.
 For a real Metal window, the following benchmark exits after 180 animation
@@ -151,6 +165,8 @@ bazel run -c opt //benchmarks:traffic_bench -- --hiz --verify
 bazel run -c opt //benchmarks:traffic_bench -- --textured --verify
 bazel run -c opt //benchmarks:traffic_bench -- --textured --reference --verify
 bazel run -c opt //benchmarks:traffic_bench -- --textured --interpreter --verify
+bazel run -c opt //benchmarks:traffic_bench -- --wide --verify
+bazel run -c opt //benchmarks:traffic_bench -- --wide --reference --verify
 ```
 
 The painted variant supplies six distinct base maps per vehicle. Check
@@ -158,6 +174,14 @@ The painted variant supplies six distinct base maps per vehicle. Check
 After warm-up, compatible adapters bind ten tables per frame and create
 none. Compare the same painted assets with `--textured --reference`.
 That comparison includes batching and residency as well as texture indexing.
+
+`--wide` splits the first vehicle mesh into ten material slots with alternating
+nearest and linear samplers. The triangle count and primitive order are unchanged.
+A capable device should report ten texture-table binds and 64 grouped commands
+per frame. Check `slots` for negotiated capacity. After warm-up the ordinary
+opaque workload should report 14 runs representing 10,004 rows per frame,
+including the four moving decks. `expanded_frames` should stay zero. An explicit
+CPU query on the current model can still build its full geometry lazily.
 
 Use a compute-capable adapter with indirect drawing for the explicit GPU
 regression. Each timed run warms up 80 frames and measures another 80.
@@ -179,3 +203,37 @@ and, on the material path, the last frame's actual indirect counts. Add
 `--dump-dir /absolute/path` to write twelve raw RGBA8 images (about 380 MiB).
 Keep timing, timestamp capture and readback runs separate. Hardware timestamp
 queries are required for `--gpu-timeline`.
+
+### Native Metal indirect commands (experiment)
+
+On Apple silicon, run the same workload with a private copy of Bazel's
+pinned wgpu-hal 30.0.1 repository. The launcher applies a version-specific
+patch under `.tools/metal-icb/` and passes the override to this invocation
+only. It leaves the Cargo dependency and the normal Bazel build unchanged.
+
+```sh
+python3 benchmarks/driving_sim/metal_icb/run.py --verify
+python3 benchmarks/driving_sim/metal_icb/run.py --interpreter --verify
+python3 benchmarks/driving_sim/metal_icb/run.py --textured --verify
+python3 benchmarks/driving_sim/metal_icb/run.py --require-icb --wide --verify
+python3 benchmarks/driving_sim/metal_icb/run.py --require-icb --wide --interpreter --verify
+python3 benchmarks/driving_sim/metal_icb/run.py --cpu
+```
+
+The compute encoder reads wgpu's validated indexed arguments after the
+validation and transition commands. It records one native indirect command
+per part. The render pass inherits the original pipeline and bindings.
+The pool reuses command storage only after GPU completion. This experiment
+relies on the pinned wgpu-core pass ordering and the three palette entry
+points. Recheck both before updating the patch.
+
+For the covered, untextured verification run, expect `metal_icb_batches=240`,
+`metal_icb_draws=1440` and `metal_icb_errors=0`. These completion counters
+include warm-up. The ten-slot variant has 1,536 part commands including
+warm-up. `--require-icb` checks the measured multi-draw and native completion
+counts and fails on missing commands, GPU errors or any pipeline fallback.
+No native count means the experiment did not run.
+A driver can reject an ICB-capable fragment shader with a texture array.
+In that case `metal_icb_pipeline_fallback=1` records the retry with the
+ordinary wgpu pipeline. Compare the image hashes with the matching
+standard run. Keep fallback results separate from native ICB results.

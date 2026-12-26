@@ -26,6 +26,7 @@ type InstanceGpu<'a> = (
 mod indirect;
 pub(super) mod materials;
 mod parent;
+pub(super) use parent::TableDraw;
 pub(crate) mod pick;
 mod sparse;
 pub(super) fn batch_materials() -> bool {
@@ -403,6 +404,7 @@ pub(super) struct InstanceBuffers {
     picks: pick::Picker,
     sparse: sparse::Sparse,
     materials: materials::Cache,
+    tables: Option<parent::Tables>,
     visibility: VecDeque<VisibilityQuery>,
     color_plans: VecDeque<Arc<ColorPlan>>,
     transfers: VertexTransfers,
@@ -436,6 +438,7 @@ impl InstanceBuffers {
             picks: pick::Picker::default(),
             sparse: sparse::Sparse::default(),
             materials: materials::Cache::default(),
+            tables: None,
             visibility: VecDeque::new(),
             color_plans: VecDeque::new(),
             transfers: VertexTransfers {
@@ -495,6 +498,7 @@ impl InstanceBuffers {
         self.cancel_visibility();
         self.sparse.invalidate();
         self.materials.last = None;
+        self.tables = None;
         self.sets.clear();
         self.visibility.clear();
         self.color_plans.clear();

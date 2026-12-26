@@ -1510,7 +1510,7 @@ fn texture_tables(device: &wgpu::Device) -> bool {
     device.features().contains(
         wgpu::Features::TEXTURE_BINDING_ARRAY
             | wgpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING,
-    ) && device.limits().max_binding_array_elements_per_shader_stage >= super::TEXTURE_SLOTS
+    ) && super::texture_slots(&device.limits()) >= 8
 }
 
 fn compact_mesh_shader(device: &wgpu::Device) -> wgpu::ShaderModule {
@@ -1533,7 +1533,10 @@ fn compact_mesh_shader(device: &wgpu::Device) -> wgpu::ShaderModule {
                 "enable wgpu_binding_array;\n",
                 source,
                 "\n",
-                include_str!("../texture_palette.wgsl"),
+                &include_str!("../texture_palette.wgsl").replace(
+                    "SLOT_COUNT",
+                    &super::texture_slots(&device.limits()).to_string(),
+                ),
             ]
             .concat(),
         )
@@ -1791,13 +1794,13 @@ impl Pipelines {
                             view_dimension: wgpu::TextureViewDimension::D2,
                             multisampled: false,
                         },
-                        count: std::num::NonZeroU32::new(super::TEXTURE_SLOTS),
+                        count: std::num::NonZeroU32::new(super::texture_slots(&device.limits())),
                     },
                     wgpu::BindGroupLayoutEntry {
                         binding: 1,
                         visibility: wgpu::ShaderStages::FRAGMENT,
                         ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                        count: None,
+                        count: std::num::NonZeroU32::new(super::texture_slots(&device.limits())),
                     },
                 ],
             })

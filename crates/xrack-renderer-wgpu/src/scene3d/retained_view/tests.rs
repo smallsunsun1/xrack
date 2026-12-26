@@ -2,6 +2,32 @@ use super::*;
 use std::time::Duration;
 
 #[test]
+fn automatic_cache_backs_off_only_after_submitted_misses_and_recovers() {
+    let mut policy = Admission::default();
+    policy.pending = Some(false);
+    policy.finish(true);
+    assert_eq!(policy.skip, 0);
+    policy.pending = Some(false);
+    policy.finish(false);
+    assert_eq!(policy.skip, 0);
+    for expected in [2, 4, 8, 16, 16] {
+        policy.pending = Some(false);
+        policy.finish(true);
+        assert_eq!(policy.skip, expected);
+        for _ in 0..expected {
+            policy.finish(true);
+        }
+        assert_eq!(policy.skip, 0);
+    }
+    policy.pending = Some(true);
+    policy.finish(true);
+    assert_eq!(policy.misses, 0);
+    policy.pending = Some(false);
+    policy.finish(true);
+    assert_eq!(policy.skip, 0);
+}
+
+#[test]
 fn independently_due_views_publish_the_last_change_and_do_not_hold_resizes()
 -> Result<(), Box<dyn std::error::Error>> {
     let gpu = pollster::block_on(crate::RenderDevice::request(

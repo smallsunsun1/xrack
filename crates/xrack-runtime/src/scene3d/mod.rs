@@ -103,8 +103,8 @@ pub use crate::scene3d::fog::{
 pub use crate::scene3d::hierarchy::{
     FragmentPlacementRow, SceneCollisionShape, SceneGeometry, SceneGeometryInput,
     SceneInspectionCollider, SceneInspectionSource, SceneLodFade, SceneModel, SceneNodeDefinition,
-    ScenePreloadCursor, ScenePreloadStep, SpatialGeometry, model_cameras, model_nodes,
-    prepare_collision_shapes, record_cameras, record_objects, record_scene_geometry,
+    ScenePreloadCursor, ScenePreloadStep, SpatialGeometry, TableProjection, model_cameras,
+    model_nodes, prepare_collision_shapes, record_cameras, record_objects, record_scene_geometry,
 };
 use crate::scene3d::hierarchy::{NO_MESH_NODE, SceneTransform};
 pub use crate::scene3d::instance_table::{

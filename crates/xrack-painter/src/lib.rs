@@ -2576,7 +2576,21 @@ where
         let transform = self.state().transform;
         let mut paint = Paint::color(Color::white()).flavor;
         paint.mul_alpha(self.state().alpha);
-        if self.renderer.accepts_quads() {
+        // A pair of opposite corners fully specifies a non-transposed,
+        // axis-aligned sprite. Preserve the existing diagonal and blend order.
+        let [xx, xy, yx, yy, _, _] = transform.0;
+        let compact = quads.len() >= 64
+            && self.current_render_target == RenderTarget::Screen
+            && xy == 0.
+            && yx == 0.
+            && xx > 0.
+            && yy > 0.
+            && self.renderer.accepts_glyph_instances()
+            && !swapped.iter().any(|v| *v)
+            && self
+                .image_info(image)
+                .is_ok_and(|info| info.flags() == ImageFlags::NEAREST);
+        if self.renderer.accepts_quads() || compact {
             return self.record_quads(
                 QuadBatch {
                     quads: quads.to_vec(),
@@ -2585,7 +2599,7 @@ where
                 },
                 &paint,
                 GlyphTexture::ColorTexture(image),
-                false,
+                compact,
             );
         }
         let verts = Self::quad_vertices(quads, swapped, transform);

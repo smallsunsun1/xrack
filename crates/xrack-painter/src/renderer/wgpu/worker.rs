@@ -55,6 +55,7 @@ pub(super) struct Stats {
     mapped: AtomicU64,
     copied: AtomicU64,
     compact: AtomicU64,
+    color_quads: AtomicU64,
     scroll_page: AtomicU64,
     scroll_glyphs: AtomicU64,
 }
@@ -180,6 +181,10 @@ impl RenderBackend {
             .stats
             .compact
             .store(backend.uploads.compact_glyphs, Ordering::Relaxed);
+        frame
+            .stats
+            .color_quads
+            .store(backend.uploads.compact_color_quads, Ordering::Relaxed);
         frame
             .stats
             .scroll_page
@@ -333,6 +338,7 @@ impl Worker {
             mapped_vertex_bytes: self.stats.mapped.load(Ordering::Relaxed),
             copied_vertex_bytes: self.stats.copied.load(Ordering::Relaxed),
             compact_glyphs: self.stats.compact.load(Ordering::Relaxed),
+            compact_color_quads: self.stats.color_quads.load(Ordering::Relaxed),
             scroll_page_bytes: self.stats.scroll_page.load(Ordering::Relaxed),
             scroll_glyphs: self.stats.scroll_glyphs.load(Ordering::Relaxed),
         }

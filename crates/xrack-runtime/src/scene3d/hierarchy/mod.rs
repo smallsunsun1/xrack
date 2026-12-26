@@ -9,6 +9,8 @@ mod repeat;
 mod retained;
 pub(super) use retained::RetainedHierarchy;
 mod subtree_lod;
+mod table_stream;
+pub use table_stream::TableProjection;
 
 use super::spatial::{PhysicsDeclarations, SpatialParticleSystem};
 use composition::SceneComposition;
@@ -950,18 +952,8 @@ impl SceneNode {
             .into_iter()
             .filter_map(|object| {
                 let part = object.relative_to(root)?;
-                let nested = part
-                    .imported_placement()
-                    .is_some_and(|(_, instance)| instance.is_some());
                 let direct = part.identity_placement();
-                let parent = (rigid_table
-                    && direct
-                    && part.skin_palette().is_none()
-                    && part.morph_weights().is_none())
-                .then_some(root);
-                let identity = table
-                    .surface_instance_source(nested, part.mesh.uses_base_items(), parent)
-                    .map(Arc::new);
+                let identity = table_stream::identity(&part, &table, rigid_table && direct, root);
                 Some((part, identity, direct))
             })
             .collect();
@@ -997,22 +989,16 @@ impl SceneNode {
             } else {
                 part.clone().with_parent_transform(sample.transform)?
             };
-            let (node, inner) = part.imported_placement().unwrap_or((NO_MESH_NODE, None));
-            let ordinal = inner.map_or(index, |inner| {
-                index * super::MAX_MESH_INSTANCES as u32 + inner
-            });
-            object.imported_placement = Some((node, Some(ordinal)));
-            object.surface_instances.clone_from(identity);
-            object.instance_order = Some(InstanceOrder {
-                group: [row, NO_MESH_NODE],
-                ordinal: index,
-                group_origin: mount.world.origin.into(),
-                origin: sample.transform.origin.into(),
+            table_stream::stamp(
+                &mut object,
+                identity,
+                row,
+                mount.world,
                 depth_sorting,
-            });
-            object.instance_shadow_bounds.clone_from(&shadow_bounds);
-            object.color = sample.tint.apply(object.color);
-            object.instance_data = sample.data.or(object.instance_data);
+                &shadow_bounds,
+                index,
+                sample,
+            );
             Some(object)
         };
         if let [part] = parts.as_slice() {
@@ -1451,6 +1437,9 @@ struct ImportAttachments<'a> {
 #[derive(Debug)]
 pub struct SceneGeometry {
     stream: OnceLock<retained::Stream>,
+    // Only dependency discovery may skip repeated rows. Rendering,
+    // picking and collision still see every object in its original order.
+    material_inputs: Option<Box<[u32]>>,
     objects: Arc<[SceneObject]>,
     model_blends: Vec<u32>,
     material_probe_rows: Vec<u32>,
@@ -1591,6 +1580,7 @@ impl CaptureRoots {
 
 type DistanceSelections = VecDeque<([f32; 3], Arc<SceneVisibility>)>;
 
+#[derive(Default)]
 struct GeometrySummary {
     model_blends: Vec<u32>,
     material_probe_rows: Vec<u32>,
@@ -1599,6 +1589,31 @@ struct GeometrySummary {
     distance_lods: Vec<usize>,
     has_section_caps: bool,
     lod_fade: bool,
+}
+
+impl GeometrySummary {
+    fn empty() -> Self {
+        Self {
+            shared_layers: u64::MAX,
+            ..Default::default()
+        }
+    }
+
+    fn include(&mut self, object: &SceneObject, indices: Range<usize>) {
+        self.shared_layers &= object.layers;
+        self.raster_size = self.raster_size.max(object.mesh.raster_size());
+        self.lod_fade |= object.lod_coverage != 0;
+        self.has_section_caps |= object.section_source.is_some();
+        if object.has_instancing_lod_range() {
+            self.distance_lods.extend(indices.clone());
+        }
+        if object.mesh.model_blend().is_some() {
+            self.model_blends.extend(indices.clone().map(|i| i as u32));
+        }
+        if object.mesh.has_material_probe() {
+            self.material_probe_rows.extend(indices.map(|i| i as u32));
+        }
+    }
 }
 
 impl SceneGeometry {
@@ -1611,42 +1626,11 @@ impl SceneGeometry {
         lod_objects: usize,
         lod_nodes: Option<Arc<LodSceneNodes>>,
     ) -> Arc<Self> {
-        let mut shared_layers = u64::MAX;
-        let mut raster_size = 0.0_f32;
-        let mut distance_lods = Vec::new();
-        let mut model_blends = Vec::new();
-        let mut material_probe_rows = Vec::new();
-        let mut lod_fade = false;
-        let mut has_section_caps = false;
+        let mut summary = GeometrySummary::empty();
         for (index, object) in objects.iter().enumerate() {
-            shared_layers &= object.layers;
-            raster_size = raster_size.max(object.mesh.raster_size());
-            lod_fade |= object.lod_coverage != 0;
-            has_section_caps |= object.section_source.is_some();
-            if object.has_instancing_lod_range() {
-                distance_lods.push(index);
-            }
-            if object.mesh.model_blend().is_some() {
-                model_blends.push(index as u32);
-            }
-            if object.mesh.has_material_probe() {
-                material_probe_rows.push(index as u32);
-            }
+            summary.include(object, index..index + 1);
         }
-        Self::from_summary(
-            objects,
-            lod_objects,
-            lod_nodes,
-            GeometrySummary {
-                model_blends,
-                material_probe_rows,
-                shared_layers,
-                raster_size,
-                distance_lods,
-                has_section_caps,
-                lod_fade,
-            },
-        )
+        Self::from_summary(objects, lod_objects, lod_nodes, summary, None)
     }
 
     fn from_summary(
@@ -1654,6 +1638,7 @@ impl SceneGeometry {
         lod_objects: usize,
         lod_nodes: Option<Arc<LodSceneNodes>>,
         summary: GeometrySummary,
+        material_inputs: Option<Box<[u32]>>,
     ) -> Arc<Self> {
         let GeometrySummary {
             model_blends,
@@ -1666,6 +1651,7 @@ impl SceneGeometry {
         } = summary;
         Arc::new(Self {
             objects,
+            material_inputs,
             model_blends,
             material_probe_rows,
             visibility: OnceLock::new(),
@@ -1788,6 +1774,15 @@ impl SceneGeometry {
         self.lod_nodes.as_ref().map_or(Some(0), |nodes| {
             nodes.coverage.get(usize::from(rank)).copied().flatten()
         })
+    }
+
+    #[doc(hidden)]
+    pub fn allows_table_reuse(&self) -> bool {
+        self.distance_lods.is_empty()
+            && self.model_blends.is_empty()
+            && self.material_probe_rows.is_empty()
+            && !self.lod_fade
+            && !self.has_section_caps
     }
 
     pub fn material_probe_rows(&self) -> &[u32] {
@@ -3036,6 +3031,7 @@ struct TableBatch {
 
 #[derive(Debug)]
 struct TableScene {
+    projected: OnceLock<Option<Arc<TableProjection>>>,
     batches: Vec<TableBatch>,
     expanded: OnceLock<Arc<SceneGeometry>>,
 }
@@ -3062,6 +3058,9 @@ impl TableScene {
     }
     fn geometry(&self) -> &Arc<SceneGeometry> {
         self.expanded.get_or_init(|| {
+            if let Some(geometry) = table_stream::Expansion::tables(self) {
+                return geometry;
+            }
             let mut objects = Vec::with_capacity(self.capacity());
             self.append_to(&mut objects, 0, 0);
             SceneGeometry::new(objects, 0)
@@ -3990,6 +3989,62 @@ impl SceneModel {
         self.primary_geometry().objects()
     }
 
+    #[doc(hidden)]
+    pub fn table_projection(&self) -> Option<&Arc<TableProjection>> {
+        if self.has_decals()
+            || self.has_spatial_sections()
+            || self.has_spatial_particles()
+            || self.has_subtree_lods()
+            || !self.lod_groups.is_empty()
+        {
+            return None;
+        }
+        match &self.geometry {
+            ModelGeometry::Prepared(_) => None,
+            ModelGeometry::Tables(table) => table
+                .projected
+                .get_or_init(|| {
+                    let mut expansion = table_stream::Expansion::default();
+                    expansion.extend(table, 0, 0)?;
+                    expansion.projection()
+                })
+                .as_ref(),
+            ModelGeometry::Composed(parts) => parts.projection(),
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn geometry_materialized(&self) -> bool {
+        match &self.geometry {
+            ModelGeometry::Prepared(_) => true,
+            ModelGeometry::Tables(table) => table.expanded.get().is_some(),
+            ModelGeometry::Composed(parts) => parts.is_expanded(),
+        }
+    }
+
+    /// One representative per immutable mesh run, for texture and capture
+    /// dependency queries only. Never use this iterator for instance counts.
+    #[doc(hidden)]
+    pub fn material_input_objects(&self) -> impl Iterator<Item = &SceneObject> {
+        let tables = self.table_projection();
+        let fallback = tables.is_none().then(|| self.primary_geometry());
+        tables
+            .into_iter()
+            .flat_map(|p| p.inputs())
+            .chain(fallback.into_iter().flat_map(|geometry| {
+                let count = geometry
+                    .material_inputs
+                    .as_ref()
+                    .map_or(geometry.objects.len(), |rows| rows.len());
+                (0..count).map(move |i| {
+                    let row = geometry
+                        .material_inputs
+                        .as_ref()
+                        .map_or(i, |rows| rows[i] as usize);
+                    &geometry.objects[row]
+                })
+            }))
+    }
     #[doc(hidden)]
     pub fn inspection_object(&self, row: u32) -> Option<&SceneObject> {
         self.objects()
@@ -6690,6 +6745,7 @@ fn prepare_nodes(
     SceneModel {
         geometry: match deferred {
             Some(batches) => ModelGeometry::Tables(TableScene {
+                projected: OnceLock::new(),
                 batches,
                 expanded: OnceLock::new(),
             }),

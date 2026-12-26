@@ -504,6 +504,7 @@ pub struct Renderer {
     display_batch_stats: DisplayBatchStats,
     row_paint: display_list::RowPaintCache,
     mixed_trees: frame::mixed_tree::Cache,
+    sprites: frame::sprites::Cache,
     custom_encoder: Option<wgpu::CommandEncoder>,
     shader_effects: shader_effect::ShaderEffects,
     overlap_viewports: bool,
@@ -601,10 +602,11 @@ impl RenderDevice {
             | wgpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING;
         let texture_tables = !browser_gl
             && features.contains(texture_table_features)
-            && supported_limits.max_binding_array_elements_per_shader_stage
-                >= scene3d::TEXTURE_SLOTS;
+            && scene3d::texture_slots(&supported_limits) >= 8;
         if texture_tables {
-            required_limits.max_binding_array_elements_per_shader_stage = scene3d::TEXTURE_SLOTS;
+            let slots = scene3d::texture_slots(&supported_limits);
+            required_limits.max_binding_array_elements_per_shader_stage = 2 * slots;
+            required_limits.max_binding_array_sampler_elements_per_shader_stage = slots;
         }
         let scroll_immediates = features.contains(wgpu::Features::IMMEDIATES)
             && supported_limits.max_immediate_size >= layer_compositor::IMAGE_MOTION_BYTES;
@@ -982,6 +984,7 @@ impl Renderer {
             display_batch_stats: DisplayBatchStats::default(),
             row_paint: Default::default(),
             mixed_trees: Default::default(),
+            sprites: Default::default(),
             custom_encoder: None,
             shader_effects: Default::default(),
             overlap_viewports,
@@ -1051,6 +1054,7 @@ impl Renderer {
         self.submit_opacity_atlas();
         self.retained_layers.trim(&mut self.canvas);
         self.images.trim(&mut self.canvas);
+        self.sprites = Default::default();
         self.scroll_images = Default::default();
         self.canvas_tiles.trim(&mut self.canvas);
         Self::trim_shared_image_cache();
@@ -2067,6 +2071,7 @@ impl Renderer {
             self.render_graph.synchronize(scene);
         }
         self.mixed_trees.begin_frame(canvas_changed);
+        self.sprites.begin_frame(canvas_changed);
         self.row_paint.begin_frame();
         if self.cache_opaque_layers || self.inspect_scene {
             self.scene_changes = self.render_scene.synchronize(scene, self.scene_generation);
@@ -3399,6 +3404,19 @@ impl Renderer {
         };
         // Keep offscreen cache captures complete during a window repaint.
         let damage = frame.damage.filter(|_| !self.using_capture_canvas());
+        if batch_images
+            && damage.is_none()
+            && !self.using_capture_canvas()
+            && matches!(
+                node.kind,
+                ItemKind::Window | ItemKind::Rectangle | ItemKind::Camera2D
+            )
+            && child_range.start == 0
+            && child_range.end >= layout.paint_entry_count()
+            && self.paint_sprite_group(node, layout, batch_clip, transform, scale)?
+        {
+            return Ok(());
+        }
         let mut display = DisplayList::new(self, batch_clip, scale);
         if batch_list_rows
             && let Some(first) = node.children.first().and_then(|row| row.children.first())

@@ -8,6 +8,7 @@ pub(crate) mod offscreen;
 pub(crate) mod render_graph;
 pub(crate) mod retained_geometry;
 pub(crate) mod retained_layers;
+pub(crate) mod sprites;
 #[cfg(xrg_experiment)]
 pub(crate) mod submission;
 pub(crate) mod transform;

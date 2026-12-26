@@ -118,6 +118,8 @@ impl InstanceTableRow {
 #[derive(Clone, Debug, Default)]
 pub struct InstanceTable3D {
     source: Option<InstanceSource>,
+    // Shared by all windows over the same immutable backing storage.
+    origin_bounds: Option<Arc<OnceLock<[[f32; 3]; 2]>>>,
     id: u64,
     rows: Range<usize>,
     source_rows: Option<Arc<SourceRows>>,
@@ -189,6 +191,7 @@ impl InstanceTable3D {
             InstanceSource::Random(random) => random.len(),
         };
         Self {
+            origin_bounds: matches!(source, InstanceSource::Rows(_)).then(Arc::default),
             source: Some(source),
             id: crate::model::next_model_id(),
             rows: 0..count,
@@ -512,6 +515,41 @@ impl InstancePlacements {
         self.table.sample_source(index)
     }
 
+    /// Translation is monotone on each axis. Checking both extremes proves
+    /// the same rounded origin bound as checking every translated point.
+    pub(super) fn translated_rows(&self, root: SceneTransform) -> Option<&[InstancePlacement]> {
+        let InstanceSource::Rows(all) = self.table.source.as_ref()? else {
+            return None;
+        };
+        let bounds = self.table.origin_bounds.as_ref()?.get_or_init(|| {
+            let mut min = [f32::INFINITY; 3];
+            let mut max = [f32::NEG_INFINITY; 3];
+            for row in all.iter() {
+                for axis in 0..3 {
+                    let v = row.transform.origin[axis];
+                    min[axis] = min[axis].min(v);
+                    max[axis] = max[axis].max(v);
+                }
+            }
+            [min, max]
+        });
+        // A slice can exclude the extremum. Let the ordinary expander decide
+        // in that case. Never publish an incorrect count or truncate a table.
+        for corner in bounds {
+            let mut translated = root;
+            translated.origin += nalgebra::Vector3::from(*corner);
+            translated.checked_origin()?;
+        }
+        self.dense_rows()
+    }
+
+    pub(super) fn dense_rows(&self) -> Option<&[InstancePlacement]> {
+        let InstanceSource::Rows(rows) = self.table.source.as_ref()? else {
+            return None;
+        };
+        rows.get(self.rows.clone())
+    }
+
     pub(super) fn surface_instance_source(
         &self,
         nested: bool,
@@ -563,6 +601,30 @@ impl SurfaceInstanceSource {
 mod tests {
     use super::*;
     use crate::scene3d::projection::SceneProjectionCache;
+
+    #[test]
+    fn shared_extrema_prove_translated_table_bounds_without_hiding_overflow() {
+        let table = InstanceTable3D::from_rows([-999_994., 0., 999_996.].into_iter().map(|x| {
+            [
+                [1., 0., 0., x],
+                [0., 1., 0., 0.],
+                [0., 0., 1., 0.],
+                [1.; 4],
+                [0.; 4],
+            ]
+        }))
+        .unwrap();
+        let all =
+            InstancePlacements::new(table.clone(), None, InstanceRange::default(), 3).unwrap();
+        let mut root = SceneTransform::identity();
+        root.origin.x = 4.;
+        assert_eq!(all.translated_rows(root).unwrap().len(), 3);
+        assert!(table.origin_bounds.as_ref().unwrap().get().is_some());
+        root.origin.x = 5.;
+        assert!(all.translated_rows(root).is_none());
+        root.origin.x = -7.;
+        assert!(all.translated_rows(root).is_none());
+    }
 
     #[test]
     fn projected_tables_use_record_row_keys_even_when_placements_are_identical() {

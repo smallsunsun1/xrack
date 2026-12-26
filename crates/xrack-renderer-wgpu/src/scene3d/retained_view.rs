@@ -623,6 +623,40 @@ struct Observation {
     settings: Vec<(&'static str, Value)>,
     frame: u64,
     repeats: u8,
+    admission: Admission,
+}
+
+// Stable bindings can still miss because a capture or external texture
+// changes every frame. Sample the real lookup result before allocating
+// repeatedly. Explicit caching and scheduled views bypass this policy.
+#[derive(Default)]
+struct Admission {
+    misses: u8,
+    skip: u8,
+    pending: Option<bool>,
+}
+
+impl Admission {
+    fn finish(&mut self, submitted: bool) {
+        let pending = self.pending.take();
+        if !submitted {
+            return;
+        }
+        self.skip = self.skip.saturating_sub(1);
+        match pending {
+            Some(true) => {
+                self.misses = 0;
+                self.skip = 0;
+            }
+            Some(false) => {
+                self.misses = self.misses.saturating_add(1).min(5);
+                if self.misses > 1 {
+                    self.skip = 1 << (self.misses - 1);
+                }
+            }
+            None => {}
+        }
+    }
 }
 
 #[derive(Default)]
@@ -729,7 +763,7 @@ impl ViewportTextures {
                 old.node = node.snapshot_identity();
                 old.size = size;
             }
-            if old.repeats < 2 {
+            if old.repeats < 2 || old.admission.skip != 0 {
                 return false;
             }
             return self.automatic_limit.is_none_or(|limit| {
@@ -756,6 +790,7 @@ impl ViewportTextures {
                 .collect(),
             frame,
             repeats: 0,
+            admission: Admission::default(),
         });
         false
     }
@@ -809,7 +844,22 @@ impl ViewportTextures {
         });
     }
 
+    pub(crate) fn observe_cache(
+        &mut self,
+        owner: super::effect_history::Owner<'_>,
+        result: Option<&ViewTexture>,
+    ) {
+        if let Some(observation) = self.observations.iter_mut().find(|o| {
+            o.path == owner.path && o.generation == owner.generation && o.scope == owner.scope
+        }) {
+            observation.admission.pending = Some(matches!(result, Some(ViewTexture::Ready(_))));
+        }
+    }
+
     pub(crate) fn finish_frame(&mut self, submitted: bool) {
+        for o in &mut self.observations {
+            o.admission.finish(submitted);
+        }
         if submitted {
             for entry in &mut self.entries {
                 entry.committed = true;

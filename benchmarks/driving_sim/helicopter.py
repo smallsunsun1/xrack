@@ -81,6 +81,8 @@ def write_mesh(
     parts: list[list[tuple[Point, Point]]],
     palette: list[Point],
     images: list[bytes] | None = None,
+    *,
+    mixed_filters: bool = False,
 ) -> int:
     blob = bytearray()
     views: list[dict[str, int]] = []
@@ -152,13 +154,15 @@ def write_mesh(
         doc["images"] = []
         doc["textures"] = []
         doc["samplers"] = [dict(magFilter=9728, minFilter=9728)]
+        if mixed_filters:
+            doc["samplers"].append(dict(magFilter=9729, minFilter=9729))
         for i, image in enumerate(images):
             doc["images"].append(dict(bufferView=len(views), mimeType="image/png"))
             views.append(dict(buffer=0, byteOffset=len(blob), byteLength=len(image)))
             blob.extend(image)
             while len(blob) % 4:
                 blob.append(0)
-            doc["textures"].append(dict(source=i, sampler=0))
+            doc["textures"].append(dict(source=i, sampler=i % len(doc["samplers"])))
             doc["materials"][i]["pbrMetallicRoughness"]["baseColorTexture"] = dict(
                 index=i
             )
