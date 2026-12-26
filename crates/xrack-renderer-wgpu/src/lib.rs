@@ -4267,7 +4267,7 @@ impl PixelReadback {
                 timeout: Some(timeout),
             })
         };
-        // Cold shader compilation on a software Vulkan device can outlast the
+        // Cold shader compilation on WARP or software Vulkan can outlast the
         // normal readback deadline. Keep the same submission and only query
         // adapter details on timeout. Explicit caller deadlines stay separate.
         if let Err(error) = poll(budget) {
@@ -4275,7 +4275,7 @@ impl PixelReadback {
                 return Err(error.to_string());
             }
             let info = device.adapter_info();
-            if info.backend != wgpu::Backend::Vulkan || info.device_type != wgpu::DeviceType::Cpu {
+            if !gpu::extended_readback(info.backend, info.device_type) {
                 return Err(error.to_string());
             }
             budget = Duration::from_secs(120);

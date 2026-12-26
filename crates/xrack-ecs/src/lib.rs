@@ -4,7 +4,7 @@
 
 extern crate self as xrack_ecs;
 mod archetype;
-pub use archetype::PackingStats;
+pub use archetype::{MigrationStats, PackingStats};
 mod batch;
 mod budget;
 pub use batch::{BatchingStrategy, warm_up_row_pool};
@@ -119,6 +119,8 @@ struct Slot {
 
 /// Packed columns for bulk work, plus a live list for order-sensitive logic.
 pub struct World {
+    layout: Option<Box<archetype::Layout>>,
+    auto_packing: bool,
     id: u64,
     generation: u64,
     revision: u64,
@@ -142,6 +144,8 @@ impl Default for World {
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
             .unwrap_or_else(|_| panic!("world IDs exhausted"));
         Self {
+            layout: None,
+            auto_packing: true,
             id,
             generation: 0,
             revision: 0,
@@ -255,6 +259,9 @@ impl World {
         if !self.contains(id) {
             return false;
         }
+        if let Some(layout) = &mut self.layout {
+            layout.retire(id);
+        }
         self.hierarchy.remove(id);
         let slot = std::mem::take(&mut self.slots[id.slot]);
         if let Some(i) = slot.prev {
@@ -283,6 +290,7 @@ impl World {
             column.recycle();
         }
         Self {
+            auto_packing: self.auto_packing,
             slots: self.slots,
             columns: self.columns,
             ..Self::new()
@@ -313,6 +321,9 @@ impl World {
         };
         let previous = column.insert(id, value, revision);
         if previous.is_none() {
+            if let Some(layout) = &mut self.layout {
+                layout.edit(id, TypeId::of::<T>());
+            }
             self.structure = revision;
         }
         Ok(previous)
@@ -321,6 +332,9 @@ impl World {
         self.get::<T>(id)?;
         let revision = self.advance();
         self.structure = revision;
+        if let Some(layout) = &mut self.layout {
+            layout.edit(id, TypeId::of::<T>());
+        }
         self.column_mut::<T>()?.remove(id, revision)
     }
     pub fn get<T: Component>(&self, id: Entity) -> Option<&T> {

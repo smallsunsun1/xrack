@@ -67,6 +67,15 @@ one animation component. The final case measures two writable columns.
 Initial packing is outside the repeated dispatch samples. The program
 verifies the projected state and the relation between both output columns.
 
+## Automatic ECS migration
+
+Run `bazel run --config=fast-ui //benchmarks:ecs_rows -- --migration`.
+One input column starts in reverse order. Each run updates three writable
+columns over 100,000 actors. The first dispatch measures setup separately.
+The steady cases remove and restore zero, one or 100 components on alternating
+ticks and include those edits in the sample. The driver compares all three
+output columns by entity identity after serial and parallel runs.
+
 ## ECS row scheduling
 
 Run `bazel run --config=fast-ui //benchmarks:ecs_rows` to compare serial
@@ -218,9 +227,11 @@ Use `--grow` to begin a fresh pool at 1,000 rows, add one placement per
 frame across ten meshes and finish an 80-frame run at 10,790 vehicles.
 A fresh source at the start of the measured run includes the initial
 seed and capacity growth in the timing. Combine it with `--shadows` to
-exercise both light cameras. `growths` counts buffer expansions and
-`migrated` counts instance bytes copied on the device. On a supported
-adapter `gpu_fits` counts two directional projections per resident frame.
+exercise both light cameras. Add `--gpu-fit` to opt into GPU fitting.
+`growths` counts buffer expansions and `migrated` counts instance bytes
+copied on the device. With GPU fitting on a supported adapter `gpu_fits`
+counts two directional projections per resident frame. Compare both
+modes using the same geometry and shadow map size.
 Use `--snapshot-only` for the Rust-side cost of publishing an edited
 pool while retaining two older snapshots. This isolates 20,000 timed
 publications after 20,000 warmups, excluding mutation and rendering.

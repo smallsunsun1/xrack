@@ -745,6 +745,7 @@ impl SceneDrawStats {
 pub(super) struct SceneRenderer {
     reference_batches: bool,
     instance_budget: Option<u64>,
+    gpu_shadow_fitting: bool,
     pub(super) reconstruction: reconstruct::Reconstruction,
     #[cfg(all(xrg_experiment, xrg_live))]
     pub(crate) frame_controller: Option<Box<xrg_frame::Controller>>,
@@ -2329,6 +2330,18 @@ impl crate::Renderer {
         if let Some(scene) = &mut renderer.scene {
             scene.instances.trim_tables(&mut renderer.stats);
             scene.depth_visibility = Default::default();
+        }
+    }
+
+    /// Opt into same-frame GPU fitting of simple directional shadow maps.
+    /// Call between frames. Unsupported scenes keep CPU fitting. The default
+    /// avoids a compute-to-depth dependency on GPU-limited renderers.
+    pub fn set_gpu_shadow_fitting(&mut self, enabled: bool) {
+        if self.scene3d.gpu_shadow_fitting != enabled {
+            self.scene3d.gpu_shadow_fitting = enabled;
+            if let Some(scene) = &mut self.scene3d.scene {
+                scene.shadows.discard_recorded_layers();
+            }
         }
     }
 

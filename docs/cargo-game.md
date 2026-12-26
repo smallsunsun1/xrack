@@ -274,8 +274,13 @@ See the generated Orbit project for a single-module example.
 
 ### Review an extension upgrade
 
-The [standalone plugin](../examples/game-plugin/README.md) builds a
-two-component native module and exercises it from a separate host crate.
+The [standalone example](../examples/game-plugin/README.md) packages two
+independent libraries. Its third crate consumes both. Declare required
+module IDs and exact schemas with `GameModule::REQUIRES`. The catalog
+resolves them automatically, and direct hosts must install them in order.
+List the same requirements in `package.metadata.xrack.requires` for
+offline inspection. Use `tools/release/game_plugins.py` to pack, verify
+and unpack a set of standard Cargo archives.
 `GameModule::HOST_API` is an inclusive range for the native registration
 contract. `GameModule::VERSION` covers the module schema. Cargo versions
 select the compiled code. These numbers are independent of the Studio

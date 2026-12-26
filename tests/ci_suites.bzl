@@ -15,6 +15,7 @@ def xrack_test_suites():
             "//crates/xrack-ecs:ecs_test",
             "//crates/xrack-game:game_test",
             "//examples/game-plugin:host_test",
+            "//examples/game-plugin:consumer_test",
             "//crates/xrack-game:room_load_test",
             "//crates/xrack-game:world_test",
             "//crates/xrack:streaming_test",

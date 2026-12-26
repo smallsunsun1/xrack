@@ -40,7 +40,7 @@ pub use terrain::{TerrainCell, TerrainStream};
 #[cfg(feature = "render")]
 mod live;
 #[cfg(feature = "render")]
-pub use live::{AssetGraph, GpuLease, LiveAsset};
+pub use live::{AssetGraph, GpuLease, GpuOutcome, GpuSubmission, LiveAsset};
 #[cfg(feature = "render")]
 mod notifications;
 #[cfg(feature = "render")]

@@ -239,6 +239,7 @@ impl SceneRenderer {
         }
         let scene = self.scene.as_mut()?;
         let layout = model.table_projection()?;
+        scene.shadows.gpu_fitting = self.gpu_shadow_fitting;
         let before = scene.instances.uploaded_bytes();
         let draw = scene.instances.resident_draw(
             (ctx.device, queue, ctx.encoder, &mut scene.uploads),

@@ -1,0 +1,19 @@
+[package]
+name = "meter-example"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "A native XRack monitor for the recharge module"
+repository = "https://github.com/smallsunsun1/xrack"
+include = ["src/**"]
+
+[package.metadata.xrack]
+module = "example.meter"
+api = 1
+schema = 1
+requires = { "example.recharge" = 1 }
+
+[dependencies]
+xrack-game = { path = "../../../crates/xrack-game", version = "=0.16.0" }
+xrack-ecs = { path = "../../../crates/xrack-ecs", version = "=0.16.0" }
+recharge = { package = "recharge-example", path = "..", version = "=0.1.0" }

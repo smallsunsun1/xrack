@@ -104,7 +104,76 @@ fn project(dirty: usize, filtered: bool) -> Result<Vec<u64>, ScheduleError> {
     Ok(world.query::<Position>().map(|(_, p)| p.0).collect())
 }
 
+#[derive(Component)]
+struct Energy(u64);
+fn migration(mode: Execution) -> Result<Vec<(u64, u64, u64)>, ScheduleError> {
+    let mut w = World::new();
+    w.set_auto_packing(mode == Execution::Parallel);
+    let ids: Vec<_> = (0..100000u64)
+        .map(|i| w.spawn((Position(i), Velocity(i + 2))))
+        .collect();
+    for &id in ids.iter().rev() {
+        assert!(w.insert(id, Energy(1)).is_ok());
+    }
+    let mut plan = Schedule::new();
+    plan.set_execution(mode);
+    plan.par_each::<(Write<Position>, Write<Velocity>, Write<Energy>)>(
+        "integrate",
+        &[],
+        |_, (mut p, mut v, mut e), _| {
+            let mut x = p.0;
+            for _ in 0..32 {
+                x = x.wrapping_add(v.0).rotate_left(13).wrapping_mul(12345671);
+            }
+            p.0 = x;
+            v.0 = v.0.wrapping_add(1);
+            e.0 = e.0.wrapping_add(x);
+        },
+    );
+    let start = Instant::now();
+    plan.run(&mut w)?;
+    let cold = start.elapsed().as_secs_f64() * 1e6;
+    for edits in [0, 1, 100] {
+        let mut times = Vec::new();
+        for i in 0..36 {
+            let at = Instant::now();
+            for &id in &ids[..edits] {
+                if i % 2 == 0 {
+                    w.remove::<Energy>(id);
+                } else {
+                    assert!(w.insert(id, Energy(1)).is_ok());
+                }
+            }
+            plan.run(black_box(&mut w))?;
+            let t = at.elapsed().as_secs_f64() * 1e6;
+            if i >= 5 {
+                times.push(t);
+            }
+        }
+        times.sort_by(f64::total_cmp);
+        println!(
+            "{mode:?},{edits},{cold:.3},{:.3},{:.3}",
+            times[15], times[29]
+        );
+    }
+    Ok(ids
+        .into_iter()
+        .map(|id| {
+            (
+                w.get::<Position>(id).map_or(0, |x| x.0),
+                w.get::<Velocity>(id).map_or(0, |x| x.0),
+                w.get::<Energy>(id).map_or(0, |x| x.0),
+            )
+        })
+        .collect())
+}
 fn main() -> Result<(), ScheduleError> {
+    if std::env::args().any(|v| v == "--migration") {
+        println!("execution,edits,first_us,p50_us,p95_us");
+        let serial = migration(Execution::Serial)?;
+        assert!(serial == migration(Execution::Parallel)?);
+        return Ok(());
+    }
     if std::env::args().any(|v| v == "--changes") {
         println!("rows,dirty,filtered,p50_us,p95_us");
         for dirty in [0, 1, 1000, 100000] {

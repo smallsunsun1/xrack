@@ -116,6 +116,16 @@ fn ecs_to_gpu_sparse_frames_unified_hit_order_and_resource_release() -> TestResu
     ))?;
     let mut runtime = GameRuntime::new(GameApp::new(DT)?);
     register(&mut runtime.render, "engine/sparse", 2)?;
+    use xrack::assets::{AssetDatabase, AssetEvent, AssetServer, GpuOutcome};
+    let mut db = AssetDatabase::default();
+    db.register("sparse", "sparse".into(), Default::default())?;
+    let mut assets = AssetServer::new(db, 32, 1);
+    let key = assets.key("sparse").unwrap();
+    let mesh = assets.load_graph(&key, |_, _| Ok(((), 1)))?;
+    let lease = assets.gpu_lease(mesh.handle()).unwrap();
+    let residency = lease.residency();
+    runtime.render.keep_resident(7, lease)?;
+    let mut events = assets.subscribe();
     runtime.set_profiling(true);
     let parent = runtime.app.world.spawn((LocalTransform::at(0., 0., 0.),));
     let id = runtime.app.world.spawn((
@@ -278,6 +288,13 @@ fn ecs_to_gpu_sparse_frames_unified_hit_order_and_resource_release() -> TestResu
     runtime.shutdown_with_renderer(&mut renderer)?;
     runtime.shutdown_with_renderer(&mut renderer)?;
     assert_eq!(renderer.scene_draw_stats().resident_table_slots, 0);
+    assert!(matches!(events.next(),Some(AssetEvent::GpuReleased(h)) if h.key()=="sparse"));
+    renderer.device.poll(wgpu::PollType::wait_indefinitely())?;
+    assert_eq!(assets.poll_gpu(), 1);
+    assert!(
+        matches!(events.next(),Some(AssetEvent::GpuRetired{residency:id,outcome:GpuOutcome::Completed,..}) if id==residency)
+    );
+    assert!(events.next().is_none());
     assert!(runtime.advance(DT).is_err());
     Ok(())
 }

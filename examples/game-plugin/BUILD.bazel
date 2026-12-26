@@ -22,3 +22,30 @@ rust_test(
         "//crates/xrack-game:xrack_game",
     ],
 )
+
+rust_library(
+    name = "meter_example",
+    srcs = ["meter/src/lib.rs"],
+    aliases = {":xrack_example_recharge": "recharge"},
+    crate_root = "meter/src/lib.rs",
+    edition = "2024",
+    deps = [
+        ":xrack_example_recharge",
+        "//crates/xrack-ecs:xrack_ecs",
+        "//crates/xrack-game:xrack_game",
+    ],
+)
+
+rust_test(
+    name = "consumer_test",
+    srcs = ["consumer/src/main.rs"],
+    aliases = {":xrack_example_recharge": "recharge"},
+    crate_root = "consumer/src/main.rs",
+    edition = "2024",
+    deps = [
+        ":meter_example",
+        ":xrack_example_recharge",
+        "//crates/xrack-ecs:xrack_ecs",
+        "//crates/xrack-game:xrack_game",
+    ],
+)

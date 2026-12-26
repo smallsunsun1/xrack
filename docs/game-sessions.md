@@ -228,6 +228,8 @@ for event in changes.by_ref() {
         AssetEvent::Ready(handle) => attach(assets.get(&handle)),
         AssetEvent::ReadyWithDependencies(handle) => publish_graph(handle),
         AssetEvent::GpuReleased(handle) => retire_gpu_record(handle),
+        AssetEvent::GpuRetired { handle, residency, outcome } =>
+            record_completion(handle, residency, outcome),
         AssetEvent::Invalidated(new_revision) => schedule_reload(new_revision),
         AssetEvent::Failed(handle, message) => report(handle.key(), message),
         AssetEvent::Resync => reconcile_visible_assets(&mut assets),
@@ -272,3 +274,26 @@ registration with `render.keep_resident(key, token)`. The final clone's drop
 sends one `GpuReleased` event per residency period. This tracks ownership
 of the renderer registration. The graphics driver can retire physical
 allocations later, after submitted commands finish.
+
+### GPU queue completion
+
+`GpuReleased` fires when the last lease drops. A second event,
+`GpuRetired`, reports the outcome of the submitted work tracked for
+that residency. Record `lease.residency()` before handing the lease to
+the renderer. A new lease for the same revision can coexist with an old
+submission still in flight. The two periods have different IDs.
+
+`GameRuntime::frame` registers a queue callback for active leased batches
+after calling the host's submit closure, including a partial submission
+followed by an error. A custom host calls
+`render.track_submission(&renderer)` after the last submission. For
+another backend, hold a ticket from `lease.track_submission()` and call
+`ticket.complete()` from its completion callback. Only the ticket crosses
+threads. Dropping an outstanding ticket records `GpuOutcome::Abandoned`.
+
+Keep the device or event loop progressing so the queue can deliver its
+callbacks. Call `assets.poll_gpu()` or `assets.poll()` on the owner thread.
+The server reports `GpuOutcome::Completed` only after every tracked callback
+has completed and the last owner has released the lease. An unused lease
+only emits `GpuReleased`. These events do not measure physical memory
+reclamation or presentation time.

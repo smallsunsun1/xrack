@@ -98,9 +98,23 @@ pub struct PluginCatalog(BTreeMap<String, Factory>);
 impl PluginCatalog {
     pub fn register<M: GameModule>(
         &mut self,
-        deps: Vec<ModuleRequirement>,
+        mut deps: Vec<ModuleRequirement>,
     ) -> io::Result<&mut Self> {
         check_host::<M>()?;
+        for &(id, version) in M::REQUIRES {
+            if let Some(dep) = deps.iter().find(|dep| dep.id == id) {
+                if dep.version != version {
+                    return Err(io::Error::other(format!(
+                        "Incompatible requirement for {id}"
+                    )));
+                }
+            } else {
+                deps.push(ModuleRequirement {
+                    id: id.into(),
+                    version,
+                });
+            }
+        }
         let mut check = deps.clone();
         check.push(ModuleRequirement {
             id: M::ID.to_owned(),

@@ -96,7 +96,7 @@ pub fn warm_up_row_pool() -> usize {
     1
 }
 
-struct Rows<'a, T> {
+pub(crate) struct Rows<'a, T> {
     ids: &'a [Entity],
     data: &'a mut [T],
     stamps: &'a mut [u64],
@@ -105,14 +105,16 @@ struct Rows<'a, T> {
 }
 
 impl<T> Rows<'_, T> {
-    fn len(&self) -> usize {
+    pub fn id(&self, index: usize) -> Entity {
+        self.ids[index]
+    }
+    pub fn len(&self) -> usize {
         self.indices.map_or(self.data.len(), <[usize]>::len)
     }
 
     // Cut at a candidate boundary even when all matches are clustered at
     // one end of the packed column. Slices never overlap and stay ordered.
-    #[cfg(not(target_family = "wasm"))]
-    fn split(self, n: usize) -> (Self, Self) {
+    pub fn split(self, n: usize) -> (Self, Self) {
         let (cut, left, right) = match self.indices {
             None => (n, None, None),
             Some(indices) => {
@@ -230,104 +232,103 @@ pub(crate) fn dispatch<T: Component>(
 // The packed slices use independent offsets because each signature may
 // have unrelated neighbours in the other component's storage.
 impl<'a, T> Rows<'a, T> {
-    fn range(col: &'a mut Column<T>, start: usize, len: usize) -> Self {
-        Self {
-            ids: &col.ids[start..start + len],
-            data: &mut col.data[start..start + len],
-            stamps: &mut col.changed[start..start + len],
-            indices: None,
-            offset: start,
-        }
+    pub fn range(col: &'a mut Column<T>, start: usize, len: usize) -> (Self, &'a mut u64) {
+        (
+            Self {
+                ids: &col.ids[start..start + len],
+                data: &mut col.data[start..start + len],
+                stamps: &mut col.changed[start..start + len],
+                indices: None,
+                offset: start,
+            },
+            &mut col.last_write,
+        )
     }
-    fn tracked<'b>(&'b mut self, i: usize, stamp: &'b mut u64, revision: u64) -> crate::Mut<'b, T> {
+    pub fn tracked<'b>(
+        &'b mut self,
+        i: usize,
+        stamp: &'b mut u64,
+        revision: u64,
+    ) -> crate::Mut<'b, T> {
         crate::Mut::tracked(&mut self.data[i], &mut self.stamps[i], stamp, revision)
     }
 }
 
-#[derive(Default)]
-struct PairResult {
-    first: u64,
-    second: u64,
-    count: usize,
-    commands: Commands,
+pub(crate) struct BatchResult<const N: usize> {
+    pub stamps: [u64; N],
+    pub count: usize,
+    pub commands: Commands,
 }
-
-pub(crate) fn pair<A: Component, B: Component>(
-    (a, b): (&mut Column<A>, &mut Column<B>),
-    spans: &[(usize, usize, usize)],
-    revision: u64,
-    strategy: BatchingStrategy,
-    commands: &mut Commands,
-    visit: impl Fn(Entity, crate::Mut<'_, A>, crate::Mut<'_, B>, &mut Commands) -> bool + Sync,
-) -> (usize, usize) {
-    let mut matches = 0;
-    let mut batches = 0;
-    #[cfg(target_family = "wasm")]
-    let _ = strategy;
-    for &(i, j, len) in spans {
-        if len == 0 {
-            continue;
-        }
-        let left = Rows::range(a, i, len);
-        let right = Rows::range(b, j, len);
-        let apply = |mut x: Rows<'_, A>, mut y: Rows<'_, B>, output: &mut PairResult| {
-            for n in 0..x.len() {
-                let id = x.ids[n];
-                debug_assert_eq!(id, y.ids[n]);
-                let first = x.tracked(n, &mut output.first, revision);
-                let second = y.tracked(n, &mut output.second, revision);
-                output.count += usize::from(visit(id, first, second, &mut output.commands));
-            }
-        };
-        let mut single = [PairResult::default()];
-        #[cfg(not(target_family = "wasm"))]
-        let mut many;
-        let outputs = &mut single[..];
-        #[cfg(not(target_family = "wasm"))]
-        let parallel = parallelism(strategy, len);
-        #[cfg(not(target_family = "wasm"))]
-        let outputs = if let Some((_, _, count)) = &parallel {
-            many = (0..*count)
-                .map(|_| PairResult::default())
-                .collect::<Vec<_>>();
-            &mut many[..]
-        } else {
-            outputs
-        };
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            #[cfg(not(target_family = "wasm"))]
-            if let Some((pool, permit, count)) = parallel {
-                let apply = &apply;
-                let budget = &permit.budget;
-                return pool.in_place_scope(|scope| {
-                    let (owner, workers) =
-                        outputs.split_last_mut().unwrap_or_else(|| unreachable!());
-                    let (mut x, mut y) = (left, right);
-                    for (part, out) in workers.iter_mut().enumerate() {
-                        let n = x.len().div_ceil(count - part);
-                        let (first, tx) = x.split(n);
-                        let (second, ty) = y.split(n);
-                        x = tx;
-                        y = ty;
-                        scope.spawn(move |_| budget.run(|| apply(first, second, out)));
-                    }
-                    apply(x, y, owner);
-                });
-            }
-            apply(left, right, &mut outputs[0]);
-        }));
-        batches += outputs.len();
-        for out in outputs.iter() {
-            a.last_write = a.last_write.max(out.first);
-            b.last_write = b.last_write.max(out.second);
-        }
-        if let Err(payload) = result {
-            std::panic::resume_unwind(payload);
-        }
-        for out in outputs {
-            matches += out.count;
-            commands.append(&mut out.commands);
+impl<const N: usize> Default for BatchResult<N> {
+    fn default() -> Self {
+        Self {
+            stamps: [0; N],
+            count: 0,
+            commands: Commands::default(),
         }
     }
-    (matches, batches)
+}
+
+pub(crate) fn packed<R: Send, const N: usize>(
+    rows: R,
+    len: usize,
+    mut stamps: [&mut u64; N],
+    strategy: BatchingStrategy,
+    commands: &mut Commands,
+    split: impl Fn(R, usize) -> (R, R),
+    apply: impl Fn(R, &mut BatchResult<N>) + Sync,
+) -> (usize, usize) {
+    let mut single = [BatchResult::default()];
+    let outputs = &mut single[..];
+    #[cfg(target_family = "wasm")]
+    let _ = (len, strategy, split);
+    #[cfg(not(target_family = "wasm"))]
+    let parallel = parallelism(strategy, len);
+    #[cfg(not(target_family = "wasm"))]
+    let mut many;
+    #[cfg(not(target_family = "wasm"))]
+    let outputs = if let Some((_, _, count)) = &parallel {
+        many = (0..*count)
+            .map(|_| BatchResult::default())
+            .collect::<Vec<_>>();
+        &mut many[..]
+    } else {
+        outputs
+    };
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        #[cfg(not(target_family = "wasm"))]
+        if let Some((pool, permit, count)) = parallel {
+            let apply = &apply;
+            let budget = &permit.budget;
+            return pool.in_place_scope(|scope| {
+                let (owner, workers) = outputs.split_last_mut().unwrap_or_else(|| unreachable!());
+                let mut rest = rows;
+                let mut left = len;
+                for (part, out) in workers.iter_mut().enumerate() {
+                    let n = left.div_ceil(count - part);
+                    let (job, tail) = split(rest, n);
+                    rest = tail;
+                    left -= n;
+                    scope.spawn(move |_| budget.run(|| apply(job, out)));
+                }
+                apply(rest, owner);
+            });
+        }
+        apply(rows, &mut outputs[0]);
+    }));
+    for out in outputs.iter() {
+        for (column, stamp) in stamps.iter_mut().zip(out.stamps) {
+            **column = (**column).max(stamp);
+        }
+    }
+    if let Err(payload) = result {
+        std::panic::resume_unwind(payload);
+    }
+    let batches = outputs.len();
+    let mut matched = 0;
+    for output in outputs {
+        matched += output.count;
+        commands.append(&mut output.commands);
+    }
+    (matched, batches)
 }

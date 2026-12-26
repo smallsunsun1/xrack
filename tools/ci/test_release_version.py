@@ -62,6 +62,8 @@ class ReleaseVersionTest(unittest.TestCase):
                 "examples/game-editor/BUILD.bazel",
                 "examples/ironwood/BUILD.bazel",
                 "examples/game-plugin/Cargo.toml",
+                "examples/game-plugin/meter/Cargo.toml",
+                "examples/game-plugin/consumer/Cargo.toml",
                 "bindings/python/BUILD.bazel",
                 "templates/native/Cargo.toml",
                 "templates/python/requirements.txt",

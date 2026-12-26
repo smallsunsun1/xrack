@@ -116,6 +116,7 @@ enum Operation {
     Read(Arc<Reader>),
     Query {
         access: Vec<Access>,
+        batching: Option<crate::BatchingStrategy>,
         visit: Arc<Visit>,
     },
 }
@@ -246,6 +247,7 @@ impl System {
         Self {
             operation: Operation::Query {
                 access: Q::with_access(<[Access]>::to_vec),
+                batching: None,
                 visit: Arc::new(move |columns, commands, _| {
                     let n = Q::visit(columns, |id, row| run(id, row, commands));
                     (n, usize::from(n > 0))
@@ -268,6 +270,7 @@ impl System {
         Self {
             operation: Operation::Query {
                 access: Q::with_access(<[Access]>::to_vec),
+                batching: Some(strategy),
                 visit: Arc::new(move |columns, commands, parallel| {
                     if parallel {
                         Q::chunks(columns, commands, strategy, &run)
@@ -331,7 +334,7 @@ impl System {
                 f(world, cmd);
                 None
             }
-            Operation::Query { access, visit } => Some(visit(
+            Operation::Query { access, visit, .. } => Some(visit(
                 Columns::local(
                     world,
                     access.iter().any(Access::writes),

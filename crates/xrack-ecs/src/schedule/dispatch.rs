@@ -43,12 +43,23 @@ impl Schedule {
     ) -> Result<(), ScheduleError> {
         self.validate()?;
         self.enabled.fill(None);
+        world.flush_archetypes();
         if self.profiling {
             self.timings.retain(|t| stage.is_some_and(|s| s != t.stage));
         }
         for (wave_id, wave) in self.plan.iter().flatten().enumerate() {
             if stage.is_some_and(|s| s != wave.stage) {
                 continue;
+            }
+            for &index in &wave.order {
+                if let Operation::Query {
+                    access,
+                    batching: Some(strategy),
+                    ..
+                } = &self.nodes[index].run.operation
+                {
+                    world.prepare_columns(access, *strategy);
+                }
             }
             let mut commands = Commands::default();
             let mut deferred = Vec::new();
@@ -204,6 +215,7 @@ impl Schedule {
                 commands.append(&mut buffer);
             }
             commands.apply(world);
+            world.flush_archetypes();
         }
         Ok(())
     }

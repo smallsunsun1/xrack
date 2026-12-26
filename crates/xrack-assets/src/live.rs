@@ -7,6 +7,10 @@ use std::{
     io::{self, Read},
     path::{Path, PathBuf},
     rc::{Rc, Weak},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -42,19 +46,65 @@ impl<T> LiveAsset<T> {
     }
 }
 
-struct Release(Option<Box<dyn FnOnce()>>);
-impl Drop for Release {
+/// One token for one submitted use. Only this small, thread-safe object
+/// crosses into the queue callback. Dropping it does not mean success.
+#[must_use]
+pub struct GpuSubmission(Option<Arc<AtomicBool>>);
+impl GpuSubmission {
+    pub fn complete(mut self) {
+        self.0.take();
+    }
+}
+impl Drop for GpuSubmission {
     fn drop(&mut self) {
-        if let Some(f) = self.0.take() {
-            f();
+        if let Some(signal) = self.0.take() {
+            signal.store(true, Ordering::Release);
         }
     }
 }
-/// Dropping the last clone reports logical GPU ownership release. Backend
-/// memory can remain live until submitted GPU work completes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GpuOutcome {
+    Completed,
+    Abandoned,
+}
+
+struct Retirement<T> {
+    handle: AssetHandle<T>,
+    residency: u64,
+    abandoned: Arc<AtomicBool>,
+}
+
+type Notify = Box<dyn FnOnce(Option<Arc<AtomicBool>>)>;
+struct Release {
+    id: u64,
+    notify: Option<Notify>,
+    uses: RefCell<Option<Arc<AtomicBool>>>,
+}
+impl Drop for Release {
+    fn drop(&mut self) {
+        if let Some(f) = self.notify.take() {
+            f(self.uses.take());
+        }
+    }
+}
+/// All owners of one import revision share one residency until final drop.
 #[derive(Clone)]
 pub struct GpuLease {
-    _release: Rc<Release>,
+    release: Rc<Release>,
+}
+impl GpuLease {
+    pub fn residency(&self) -> u64 {
+        self.release.id
+    }
+    /// Create a receipt after submission and complete it from the backend
+    /// callback. No asset or renderer object needs to cross threads.
+    pub fn track_submission(&self) -> GpuSubmission {
+        let mut uses = self.release.uses.borrow_mut();
+        GpuSubmission(Some(
+            uses.get_or_insert_with(|| Arc::new(AtomicBool::new(false)))
+                .clone(),
+        ))
+    }
 }
 
 pub(crate) struct Watches<T> {
@@ -62,6 +112,8 @@ pub(crate) struct Watches<T> {
     files: BTreeMap<PathBuf, Option<u64>>,
     last: Option<Instant>,
     gpu: BTreeMap<(String, u64), Weak<Release>>,
+    next_gpu: u64,
+    retired: Rc<RefCell<Vec<Retirement<T>>>>,
 }
 impl<T> Default for Watches<T> {
     fn default() -> Self {
@@ -70,6 +122,8 @@ impl<T> Default for Watches<T> {
             files: BTreeMap::new(),
             last: None,
             gpu: BTreeMap::new(),
+            next_gpu: 0,
+            retired: Rc::default(),
         }
     }
 }
@@ -216,16 +270,60 @@ impl<T: Send + 'static> AssetServer<T> {
         }
         let slot = (handle.key().to_owned(), handle.revision());
         if let Some(token) = self.live.gpu.get(&slot).and_then(Weak::upgrade) {
-            return Some(GpuLease { _release: token });
+            return Some(GpuLease { release: token });
         }
         self.live.gpu.retain(|_, x| x.strong_count() != 0);
         let events = self.events.clone();
         let h = handle.clone();
-        let token = Rc::new(Release(Some(Box::new(move || {
-            events.send(|| AssetEvent::GpuReleased(h))
-        }))));
+        self.live.next_gpu = self.live.next_gpu.checked_add(1)?;
+        let id = self.live.next_gpu;
+        let retired = Rc::downgrade(&self.live.retired);
+        let token = Rc::new(Release {
+            id,
+            uses: RefCell::new(None),
+            notify: Some(Box::new(move |uses| {
+                events.send(|| AssetEvent::GpuReleased(h.clone()));
+                if let Some(abandoned) = uses
+                    && let Some(retired) = retired.upgrade()
+                {
+                    retired.borrow_mut().push(Retirement {
+                        handle: h,
+                        residency: id,
+                        abandoned,
+                    });
+                }
+            })),
+        });
         self.live.gpu.insert(slot, Rc::downgrade(&token));
-        Some(GpuLease { _release: token })
+        Some(GpuLease { release: token })
+    }
+
+    /// Publish on the owning thread. There is one record per released
+    /// residency, regardless of frame count or the number of queues.
+    pub fn poll_gpu(&mut self) -> usize {
+        let mut pending = self.live.retired.borrow_mut();
+        let before = pending.len();
+        pending.retain_mut(|r| {
+            // Exclusive access also synchronizes with the last callback.
+            let Some(signal) = Arc::get_mut(&mut r.abandoned) else {
+                return true;
+            };
+            let outcome = if *signal.get_mut() {
+                GpuOutcome::Abandoned
+            } else {
+                GpuOutcome::Completed
+            };
+            self.events.send(|| AssetEvent::GpuRetired {
+                handle: r.handle.clone(),
+                residency: r.residency,
+                outcome,
+            });
+            false
+        });
+        before - pending.len()
+    }
+    pub fn pending_gpu_retirements(&self) -> usize {
+        self.live.retired.borrow().len()
     }
 }
 
@@ -233,6 +331,49 @@ impl<T: Send + 'static> AssetServer<T> {
 mod tests {
     use super::*;
     use crate::AssetDatabase;
+    #[test]
+    fn queue_receipts_wait_for_all_owners_and_distinguish_abandonment() -> io::Result<()> {
+        let mut db = AssetDatabase::default();
+        db.register("mesh", "mesh".into(), Default::default())?;
+        let mut server = AssetServer::new(db, 64, 1);
+        let key = server.key("mesh").unwrap();
+        let graph = server.load_graph(&key, |_, _| Ok(((), 1)))?;
+        let mut events = server.subscribe();
+        let old = server.gpu_lease(graph.handle()).unwrap();
+        let id = old.residency();
+        let first = old.track_submission();
+        let second = old.track_submission();
+        let other = old.clone();
+        drop(old);
+        first.complete();
+        assert_eq!(server.poll_gpu(), 0);
+        assert!(events.next().is_none());
+        drop(other);
+        assert!(matches!(events.next(), Some(AssetEvent::GpuReleased(_))));
+        assert_eq!(server.pending_gpu_retirements(), 1);
+        assert_eq!(server.poll_gpu(), 0);
+        let next = server.gpu_lease(graph.handle()).unwrap();
+        let new = next.residency();
+        assert_ne!(id, new);
+        drop(next.track_submission());
+        drop(next);
+        server.poll();
+        assert!(matches!(events.next(), Some(AssetEvent::GpuReleased(_))));
+        assert!(
+            matches!(events.next(),Some(AssetEvent::GpuRetired{residency,outcome:GpuOutcome::Abandoned,..}) if residency==new)
+        );
+        std::thread::spawn(move || second.complete())
+            .join()
+            .unwrap();
+        assert_eq!(server.poll_gpu(), 1);
+        assert!(
+            matches!(events.next(),Some(AssetEvent::GpuRetired{residency,outcome:GpuOutcome::Completed,..}) if residency==id)
+        );
+        assert_eq!(server.poll_gpu(), 0);
+        assert!(events.next().is_none());
+        Ok(())
+    }
+
     #[test]
     fn changed_sidecars_replace_complete_graphs_and_retain_the_last_good_frame() -> io::Result<()> {
         let root = std::env::temp_dir().join(format!(

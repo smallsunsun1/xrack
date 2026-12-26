@@ -43,6 +43,12 @@ pub struct GpuCapabilities {
     pub device_limits: Option<w::Limits>,
 }
 
+// Cold software pipelines can take longer than the normal screenshot
+// budget. Caller-supplied deadlines are independent of this policy.
+pub(crate) fn extended_readback(backend: w::Backend, ty: w::DeviceType) -> bool {
+    ty == w::DeviceType::Cpu && matches!(backend, w::Backend::Vulkan | w::Backend::Dx12)
+}
+
 fn physical(ty: w::DeviceType) -> bool {
     matches!(
         ty,
@@ -314,6 +320,22 @@ impl GpuSelection {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn software_readback_allows_warp_and_vulkan_only() {
+        for backend in [w::Backend::Dx12, w::Backend::Vulkan] {
+            assert!(extended_readback(backend, w::DeviceType::Cpu));
+            for ty in [
+                w::DeviceType::DiscreteGpu,
+                w::DeviceType::IntegratedGpu,
+                w::DeviceType::VirtualGpu,
+                w::DeviceType::Other,
+            ] {
+                assert!(!extended_readback(backend, ty));
+            }
+        }
+        assert!(!extended_readback(w::Backend::Metal, w::DeviceType::Cpu));
+    }
+
     #[test]
     fn selectors_are_unambiguous() {
         let names = [

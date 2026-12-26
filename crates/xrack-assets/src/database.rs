@@ -562,6 +562,7 @@ impl<T: Send + 'static> AssetServer<T> {
         self.cache.get(&(handle.key.clone(), handle.revision))
     }
     pub fn poll(&mut self) -> Vec<(String, String)> {
+        self.poll_gpu();
         let mut errors = Vec::new();
         let imports = self.cache.poll_ready(|(key, rev)| {
             if self.db.source(key).is_some_and(|s| s.revision == *rev) {

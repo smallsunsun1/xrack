@@ -1,0 +1,11 @@
+[package]
+name = "battery-consumer"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+xrack-game = { path = "../../../crates/xrack-game", version = "=0.16.0" }
+xrack-ecs = { path = "../../../crates/xrack-ecs", version = "=0.16.0" }
+recharge = { package = "recharge-example", path = "..", version = "=0.1.0" }
+meter-example = { path = "../meter", version = "=0.1.0" }

@@ -75,6 +75,18 @@ impl<H: GameHost> GameModules<H> {
         make: impl Fn() -> M + Send + Sync + 'static,
     ) -> io::Result<Self> {
         crate::plugins::check_host::<M>()?;
+        for &(id, version) in M::REQUIRES {
+            if !self
+                .requirements
+                .iter()
+                .any(|m| m.id == id && m.version == version)
+            {
+                return Err(io::Error::other(format!(
+                    "Module {} needs {id} version {version} before installation",
+                    M::ID
+                )));
+            }
+        }
         self.requirements.push(ModuleRequirement {
             id: M::ID.to_owned(),
             version: M::VERSION,

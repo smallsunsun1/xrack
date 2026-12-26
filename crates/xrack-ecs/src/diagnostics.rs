@@ -26,6 +26,7 @@ pub struct WorldUsage {
     pub entities: usize,
     pub slots: usize,
     pub slot_bytes: usize,
+    pub archetype_index_bytes: usize,
     pub resource_count: usize,
     pub resource_bytes: usize,
     pub components: Vec<ComponentUsage>,
@@ -34,6 +35,7 @@ pub struct WorldUsage {
 impl WorldUsage {
     pub fn buffer_bytes(&self) -> usize {
         self.slot_bytes
+            + self.archetype_index_bytes
             + self.resource_bytes
             + self
                 .components
@@ -64,6 +66,7 @@ impl World {
             slots: self.slots.len(),
             slot_bytes: self.slots.capacity() * size_of::<Slot>()
                 + self.free.capacity() * size_of::<usize>(),
+            archetype_index_bytes: self.layout.as_ref().map_or(0, |l| l.index_bytes()),
             resource_count: self.resources.len(),
             resource_bytes: self.resources.values().map(|r| size_of_val(&**r)).sum(),
             components,

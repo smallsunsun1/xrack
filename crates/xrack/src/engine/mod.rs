@@ -315,7 +315,10 @@ impl<H: GameHost, S: WorldStage> GameRuntime<H, S> {
             .saturating_sub(sample.memory.atlas_bytes);
         renderer.set_transient_cache_limit(spare);
         let at = Instant::now();
-        let result = submit(renderer, self.render.extensions()).map_err(GameError::Host)?;
+        let submitted = submit(renderer, self.render.extensions());
+        // Even a failing host can already have submitted part of the frame.
+        self.render.track_submission(renderer);
+        let result = submitted.map_err(GameError::Host)?;
         sample.submit = Some(at.elapsed());
         sample.capture_graphics(renderer, &self.render);
         if let Some(detail) = &mut self.detail

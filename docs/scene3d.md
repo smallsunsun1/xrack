@@ -322,8 +322,12 @@ payloads.
   overwrite a buffer still in use by a sibling view.
 * Camera depth, ambient occlusion and shadowed views can use the same
   resident rigid transforms. These passes use the frustum stream in place
-  of camera-only material occlusion. For an eligible set of uncascaded
-  directional lights the GPU projects live instances into light space
+  of camera-only material occlusion. The default fits light ranges on the
+  CPU using live poses. Between frames, call
+  `renderer.set_gpu_shadow_fitting(true)` to move range calculation for
+  eligible uncascaded directional lights to the GPU. Measure both modes
+  on each target. On M1 Max the compute path reduced submitting-thread
+  time but also reduced throughput. The GPU projects live instances into light space
   in tiles of up to 128 rows. A second compute pass reduces those bounds
   and writes the projection used by depth and shading in the same command
   stream. This includes off-camera casters and excludes unused capacity.

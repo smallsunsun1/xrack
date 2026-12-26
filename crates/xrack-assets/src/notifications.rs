@@ -16,6 +16,13 @@ pub enum AssetEvent<T> {
     ReadyWithDependencies(AssetHandle<T>),
     /// The last renderer lease for this revision was dropped.
     GpuReleased(AssetHandle<T>),
+    /// All tracked queue callbacks have completed or have been abandoned.
+    /// Physical memory reclamation is controlled by the driver.
+    GpuRetired {
+        handle: AssetHandle<T>,
+        residency: u64,
+        outcome: crate::GpuOutcome,
+    },
     /// The new revision must be loaded. Old strong leases remain usable.
     Invalidated(AssetHandle<T>),
     Failed(AssetHandle<T>, String),
@@ -28,6 +35,15 @@ impl<T> Clone for AssetEvent<T> {
             Self::Ready(h) => Self::Ready(h.clone()),
             Self::ReadyWithDependencies(h) => Self::ReadyWithDependencies(h.clone()),
             Self::GpuReleased(h) => Self::GpuReleased(h.clone()),
+            Self::GpuRetired {
+                handle,
+                residency,
+                outcome,
+            } => Self::GpuRetired {
+                handle: handle.clone(),
+                residency: *residency,
+                outcome: *outcome,
+            },
             Self::Invalidated(h) => Self::Invalidated(h.clone()),
             Self::Failed(h, err) => Self::Failed(h.clone(), err.clone()),
             Self::Resync => Self::Resync,

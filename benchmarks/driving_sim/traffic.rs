@@ -269,6 +269,9 @@ struct Options {
     /// Include directional shadow fitting and depth draws.
     #[arg(long)]
     shadows: bool,
+    /// Fit directional shadow ranges on the GPU instead of the submitting thread.
+    #[arg(long, requires = "shadows")]
+    gpu_fit: bool,
     /// Select a different vehicle model on every update.
     #[arg(long)]
     select: bool,
@@ -352,6 +355,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         app.publish(pool)?;
     }
     let (mut renderer, _device) = HeadlessRendererStartup::start().finish(&app.scene(false)?)?;
+    renderer.set_gpu_shadow_fitting(options.gpu_fit);
     if options.reference {
         renderer.use_reference_batches()?;
     }
@@ -1209,6 +1213,8 @@ fn resident_growth_preserves_slots_shadow_and_picking() -> Result<(), Box<dyn st
             app.range(0, 2000)?;
             let mut scene = view(app.scene(true)?);
             let shadow = step >= 2;
+            let gpu_fit = shadow && step != 5;
+            renderer.set_gpu_shadow_fitting(gpu_fit);
             if step == 1 || step == 4 {
                 highlight(&mut scene, 2);
             }
@@ -1232,9 +1238,10 @@ fn resident_growth_preserves_slots_shadow_and_picking() -> Result<(), Box<dyn st
                 if step == 1 || step == 4 {
                     assert!(after.resident_migrated_bytes > before.resident_migrated_bytes);
                 }
-                if shadow {
-                    assert!(after.resident_shadow_fits > before.resident_shadow_fits);
-                }
+                assert_eq!(
+                    after.resident_shadow_fits > before.resident_shadow_fits,
+                    gpu_fit
+                );
             }
             assert_eq!(model.objects().len(), 10 * len + 4);
             assert_eq!(

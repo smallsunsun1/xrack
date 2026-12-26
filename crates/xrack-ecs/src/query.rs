@@ -79,7 +79,7 @@ impl<T: PartialEq> Mut<'_, T> {
 
 #[derive(Clone, Copy)]
 pub struct Access {
-    id: TypeId,
+    pub(crate) id: TypeId,
     name: &'static str,
     write: bool,
     required: bool,
@@ -486,7 +486,7 @@ lead_read!(Read);
 lead_read!(Changed);
 lead_read!(Added);
 
-/// A parallel query owns one disjoint writable slice. Extra terms
+/// A parallel query owns disjoint slices of one to eight writable columns. Extra terms
 /// are shared reads or filters. No mutable reference escapes a row.
 pub trait ParallelQuery: Query {
     #[doc(hidden)]
@@ -498,50 +498,134 @@ pub trait ParallelQuery: Query {
     ) -> (usize, usize);
 }
 
-// Two disjoint mutable columns can share a packed row index when their
-// archetypes line up. On an ungrouped world, verify exact identity before
-// borrowing the slices. Arbitrary sparse permutations keep the serial join.
-macro_rules! pair_query {
-    ($($ty:ident:$field:ident),*) => {
-        impl<A:Component, B:Component, $($ty:SharedTerm,)*> ParallelQuery for (Write<A>,Write<B>,$($ty,)*)
-        where $(for<'w> $ty::View<'w>: Copy + Send + Sync,)* {
-            fn chunks(columns:Columns<'_>,commands:&mut crate::Commands,strategy:crate::BatchingStrategy,
-                run:&(impl for<'a> Fn(Entity,Self::Row<'a>,&mut crate::Commands)+Sync))->(usize,usize) {
-                let spans=match &columns.source {
-                    Source::World(w) if !Self::with_access(|a|a.iter().any(|t|t.change.is_some()))=>{
-                        w.column::<A>().zip(w.column::<B>()).and_then(|(a,b)| {
-                            if !strategy.worth_splitting(a.ids.len().min(b.ids.len())) {return None;}
-                            if let Some(spans)=crate::archetype::overlap(a,b) {return Some(spans.collect::<Vec<_>>());}
-                            (a.ids==b.ids).then(||vec![(0,0,a.ids.len())])
-                        })
-                    }
-                    _=>None
-                };
-                let Some(spans)=spans else {
+struct Span {
+    offsets: [usize; 8],
+    len: usize,
+}
+
+// Match by group identity, not by equal column sizes. A non-packed
+// column is safe to zip only after verifying the complete entity order.
+fn write_spans(
+    columns: &Columns<'_>,
+    terms: &[Access],
+    strategy: crate::BatchingStrategy,
+) -> Option<Vec<Span>> {
+    let Source::World(world) = &columns.source else {
+        return None;
+    };
+    if terms.iter().any(|t| t.change.is_some()) {
+        return None;
+    }
+    let writes = terms.iter().take_while(|t| t.write);
+    let first = world.columns.get(&terms[0].id)?;
+    if !strategy.worth_splitting(first.entities().len()) {
+        return None;
+    }
+    let mut others = Vec::with_capacity(terms.len() - 1);
+    for term in writes.skip(1) {
+        let col = world.columns.get(&term.id)?;
+        if !strategy.worth_splitting(col.entities().len()) {
+            return None;
+        }
+        others.push(col.as_ref());
+    }
+    if first.runs().is_empty() || others.iter().any(|c| c.runs().is_empty()) {
+        return others
+            .iter()
+            .all(|c| c.entities() == first.entities())
+            .then(|| {
+                vec![Span {
+                    offsets: [0; 8],
+                    len: first.entities().len(),
+                }]
+            });
+    }
+    let mut spans = Vec::new();
+    'group: for left in first.runs() {
+        let mut offsets = [0; 8];
+        offsets[0] = left.start;
+        for (i, c) in others.iter().enumerate() {
+            let runs = c.runs();
+            let Ok(idx) = runs.binary_search_by_key(&left.group, |r| r.group) else {
+                continue 'group;
+            };
+            debug_assert_eq!(runs[idx].len, left.len);
+            offsets[i + 1] = runs[idx].start;
+        }
+        spans.push(Span {
+            offsets,
+            len: left.len,
+        });
+    }
+    Some(spans)
+}
+
+// Each expansion only describes how to borrow and split a tuple. Pool
+// admission, panic recovery and command publication are shared by all arities.
+macro_rules! multi_write {
+    ([$(($ty:ident $v:ident $tail:ident $idx:tt))*] $(($shared:ident $read:ident $unused:ident $index:tt))*) => {
+        impl<$($ty:Component,)* $($shared:SharedTerm,)*> ParallelQuery for ($(Write<$ty>,)* $($shared,)*)
+        where $(for<'w> $shared::View<'w>: Copy + Send + Sync,)* {
+            fn chunks(
+                columns:Columns<'_>, commands:&mut crate::Commands,
+                strategy:crate::BatchingStrategy,
+                run:&(impl for<'a> Fn(Entity,Self::Row<'a>,&mut crate::Commands)+Sync),
+            )->(usize,usize) {
+                let Some(spans)=Self::with_access(|terms|write_spans(&columns,terms,strategy)) else {
                     let n=Self::visit(columns,|id,row|run(id,row,commands));
                     return (n,usize::from(n>0));
                 };
                 let revision=columns.revision;
-                let [first,second,$($field,)*]=columns.take([TypeId::of::<A>(),TypeId::of::<B>(),$(TypeId::of::<$ty::Target>(),)*]);
-                let (Some(a),Some(b))=(first.and_then(|x|x.write::<A>(revision,None)),second.and_then(|x|x.write::<B>(revision,None))) else {return (0,0)};
-                $(let $field=$ty::prepare($field,revision,None);)*
-                crate::batch::pair((a,b),&spans,revision,strategy,commands,|id,x,y,buffer|{
-                    $(let mut $field=$field;)*
-                    $(let Some($field)=$ty::get(&mut $field,id,revision) else {return false};)*
-                    run(id,(x,y,$($field,)*),buffer);
-                    true
-                })
+                let [$($v,)* $($read,)*]=columns.take([
+                    $(TypeId::of::<$ty>(),)* $(TypeId::of::<$shared::Target>(),)*
+                ]);
+                $(let Some($v)=$v.and_then(|x|x.write::<$ty>(revision,None)) else {return (0,0)};)*
+                $(let $read=$shared::prepare($read,revision,None);)*
+                let mut totals=(0,0);
+                for span in spans {
+                    $(let ($v,$tail)=crate::batch::Rows::range($v,span.offsets[$idx],span.len);)*
+                    let (matched,batches)=crate::batch::packed(
+                        ($($v,)*),span.len,[$($tail,)*],strategy,commands,
+                        |($($v,)*) ,n| {
+                            $(let ($v,$tail)=$v.split(n);)*
+                            (($($v,)*),($($tail,)*))
+                        },
+                        |($(mut $v,)*),out| {
+                            let [$($tail,)*]=&mut out.stamps;
+                            let rows=($(&$v,)*).0;
+                            let len=rows.len();
+                            for i in 0..len {
+                                let id=($(&$v,)*).0.id(i);
+                                $(let mut $read=$read;)*
+                                $(let Some($read)=$shared::get(&mut $read,id,revision) else {continue;};)*
+                                run(id,($($v.tracked(i,$tail,revision),)* $($read,)*),&mut out.commands);
+                                out.count+=1;
+                            }
+                        });
+                    totals.0+=matched;
+                    totals.1+=batches;
+                }
+                totals
             }
         }
-    };
+    }
 }
-pair_query!();
-pair_query!(C:c);
-pair_query!(C:c,D:d);
-pair_query!(C:c,D:d,E:e);
-pair_query!(C:c,D:d,E:e,F:f);
-pair_query!(C:c,D:d,E:e,F:f,G:g);
-pair_query!(C:c,D:d,E:e,F:f,G:g,H:h);
+// Emit all writable prefixes for each tuple, sharing the one-write fast path.
+macro_rules! prefixes {
+    ([$($done:tt)*] $next:tt $($rest:tt)*) => {
+        multi_write!([$($done)* $next] $($rest)*);
+        prefixes!([$($done)* $next] $($rest)*);
+    };
+    ([$($done:tt)*]) => {};
+}
+macro_rules! tuples {
+    ([$first:tt $($done:tt)*] $next:tt $($rest:tt)*) => {
+        prefixes!([$first] $($done)* $next);
+        tuples!([$first $($done)* $next] $($rest)*);
+    };
+    ([$($done:tt)*]) => {};
+}
+tuples!([(A a ta 0)] (B b tb 1) (C c tc 2) (D d td 3) (E e te 4) (F f tf 5) (G g tg 6) (H h th 7));
 
 macro_rules! query {
     ($($ty:ident:$field:ident),*) => {

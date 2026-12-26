@@ -19,7 +19,12 @@ impl Page {
 
 pub(crate) trait Erased: Any + Send + Sync {
     fn entities(&self) -> &[Entity];
-    fn pack(&mut self, groups: &[Vec<Entity>]);
+    fn pack(
+        &mut self,
+        groups: &[Vec<Entity>],
+        edits: Option<&std::collections::BTreeSet<(usize, usize)>>,
+    ) -> usize;
+    fn runs(&self) -> &[crate::archetype::Run];
     fn unpack(&mut self);
     fn ticks(&self, kind: crate::query::Change) -> (u64, &[u64]);
     fn position(&self, id: Entity) -> Option<usize>;
@@ -40,7 +45,10 @@ pub(crate) struct Column<T> {
     pub changed: Vec<u64>,
     pub pages: Vec<Page>,
     bulk: u64,
-    pub runs: Vec<crate::archetype::Run>,
+    runs: Vec<crate::archetype::Run>,
+    runs_valid: bool,
+    // Rows above this watermark may have participated in swap removal.
+    tail: usize,
     removed: VecDeque<(u64, Entity)>,
     lost_through: u64,
     // High water marks let readers skip unrelated simulation work. Empty
@@ -61,6 +69,8 @@ impl<T> Default for Column<T> {
             pages: vec![],
             bulk: 0,
             runs: vec![],
+            runs_valid: false,
+            tail: usize::MAX,
             removed: VecDeque::new(),
             lost_through: 0,
             membership: 0,
@@ -70,6 +80,24 @@ impl<T> Default for Column<T> {
 }
 
 impl<T> Column<T> {
+    pub(crate) fn runs(&self) -> &[crate::archetype::Run] {
+        if self.runs_valid { &self.runs } else { &[] }
+    }
+    fn place(&mut self, id: Entity, next: usize) {
+        let src = self.sparse[id.slot];
+        if src == next {
+            return;
+        }
+        self.slot_aligned = false;
+        self.ids.swap(src, next);
+        self.data.swap(src, next);
+        self.added.swap(src, next);
+        self.changed.swap(src, next);
+        self.sparse[self.ids[src].slot] = src;
+        self.sparse[id.slot] = next;
+        self.pages[src / PAGE].touch(self.last_write);
+        self.pages[next / PAGE].touch(self.last_write);
+    }
     pub fn index(&self, id: Entity) -> Option<usize> {
         // A common dense column maps slot to row directly. Keep the
         // generation check and the sparse index for O(1) swap removal.
@@ -97,7 +125,7 @@ impl<T> Column<T> {
         if id.slot >= self.sparse.len() {
             self.sparse.resize(id.slot + 1, usize::MAX);
         }
-        self.runs.clear();
+        self.runs_valid = false;
         self.slot_aligned &= id.slot == self.ids.len();
         self.sparse[id.slot] = self.ids.len();
         self.membership = revision;
@@ -116,7 +144,8 @@ impl<T> Column<T> {
     pub fn remove(&mut self, id: Entity, revision: u64) -> Option<T> {
         let i = self.index(id)?;
         self.membership = revision;
-        self.runs.clear();
+        self.runs_valid = false;
+        self.tail = self.tail.min(self.ids.len() - 1);
         self.sparse[id.slot] = usize::MAX;
         self.ids.swap_remove(i);
         self.added.swap_remove(i);
@@ -203,40 +232,60 @@ impl<T: Component> Erased for Column<T> {
             crate::query::Change::Added => (self.membership, &self.added),
         }
     }
-    fn unpack(&mut self) {
-        self.runs.clear();
+    fn runs(&self) -> &[crate::archetype::Run] {
+        self.runs()
     }
-    fn pack(&mut self, groups: &[Vec<Entity>]) {
-        self.runs.clear();
-        self.slot_aligned = false;
-        let mut next = 0;
+    fn unpack(&mut self) {
+        self.runs_valid = false;
+    }
+    fn pack(
+        &mut self,
+        groups: &[Vec<Entity>],
+        edits: Option<&std::collections::BTreeSet<(usize, usize)>>,
+    ) -> usize {
+        let old = std::mem::take(&mut self.runs);
+        self.runs.reserve(old.len());
+        let mut start = 0;
+        let mut inspected = 0;
         for (group, ids) in groups.iter().enumerate() {
-            if self.index(ids[0]).is_none() {
+            if ids.is_empty() || self.index(ids[0]).is_none() {
                 continue;
             }
             self.runs.push(crate::archetype::Run {
                 group,
-                start: next,
+                start,
                 len: ids.len(),
             });
-            for &id in ids {
-                let src = self.sparse[id.slot];
-                if src != next {
-                    self.ids.swap(src, next);
-                    self.data.swap(src, next);
-                    self.added.swap(src, next);
-                    self.changed.swap(src, next);
-                    self.sparse[self.ids[src].slot] = src;
-                    self.sparse[id.slot] = next;
+            let mut prefix = 0;
+            if let Some(edits) = edits
+                && let Ok(idx) = old.binary_search_by_key(&group, |r| r.group)
+                && old[idx].start == start
+            {
+                // Below both the old and new tail, only the recorded
+                // group holes can have changed. A shifted run has no such prefix.
+                prefix = old[idx]
+                    .len
+                    .min(ids.len())
+                    .min(self.tail.saturating_sub(start));
+                for &(_, row) in edits.range((group, 0)..(group, prefix)) {
+                    self.place(ids[row], start + row);
+                    inspected += 1;
                 }
-                next += 1;
             }
+            for (offset, &id) in ids[prefix..].iter().enumerate() {
+                self.place(id, start + prefix + offset);
+            }
+            inspected += ids.len() - prefix;
+            debug_assert_eq!(&self.ids[start..start + ids.len()], ids);
+            start += ids.len();
         }
-        debug_assert_eq!(next, self.ids.len());
-        self.slot_aligned = self.ids.iter().enumerate().all(|(i, id)| id.slot == i);
-        for page in &mut self.pages {
-            page.touch(self.last_write);
+        debug_assert_eq!(start, self.ids.len());
+        if edits.is_none() {
+            self.slot_aligned = self.ids.iter().enumerate().all(|(i, id)| id.slot == i);
         }
+        self.tail = usize::MAX;
+        self.runs_valid = true;
+        inspected
     }
     fn entities(&self) -> &[Entity] {
         &self.ids
@@ -270,6 +319,8 @@ impl<T: Component> Erased for Column<T> {
         self.pages.clear();
         self.bulk = 0;
         self.runs.clear();
+        self.runs_valid = false;
+        self.tail = usize::MAX;
         self.removed.clear();
         self.lost_through = 0;
         self.membership = 0;

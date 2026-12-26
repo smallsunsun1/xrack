@@ -56,6 +56,7 @@ def patterns(root: Path) -> dict[Path, list[str]]:
         "crates/*/Cargo.toml",
         "bundles/*/*/Cargo.toml",
         "examples/*/Cargo.toml",
+        "examples/game-plugin/*/Cargo.toml",
         "templates/*/Cargo.toml",
     ):
         for file in sorted(root.glob(glob)):

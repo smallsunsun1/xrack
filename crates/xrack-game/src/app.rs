@@ -57,6 +57,9 @@ pub trait GameModule: Plugin + Default {
     /// Inclusive range of supported native game host contracts. This is
     /// independent of the module's data version and Studio IPC protocol.
     const HOST_API: (u32, u32) = (1, 1);
+    /// Required module identities and exact data schemas. These are
+    /// resolved before this factory is installed, including direct hosts.
+    const REQUIRES: &'static [(&'static str, u32)] = &[];
     fn components() -> Vec<crate::components::Declaration> {
         Vec::new()
     }

@@ -2188,6 +2188,8 @@ fn two_writes_cover_multiple_archetypes_and_sparse_permutations() {
             }
         },
     );
+    // Exercise the manual sparse fallback as well as an explicit pack.
+    world.set_auto_packing(false);
     for dense in [false, true] {
         if dense {
             world.pack_archetypes(&[]);
@@ -2291,4 +2293,292 @@ fn slot_fast_path_rechecks_identity_through_swaps_and_repacking() {
     assert_eq!(w.get::<Position>(d), Some(&Position(5)));
     assert_eq!(w.get::<Position>(b), Some(&Position(2)));
     assert!(w.get::<Position>(a).is_none());
+}
+
+#[test]
+fn automatic_migration_coalesces_commands_and_reused_slots() {
+    let mut world = World::new();
+    let ids: Vec<_> = (0..160).map(|i| world.spawn((Position(i),))).collect();
+    for &id in ids.iter().rev() {
+        world.insert(id, Speed(1)).unwrap();
+    }
+    let victim = ids[11];
+    let mut plan = Schedule::new();
+    plan.set_execution(Execution::Parallel);
+    plan.par_each_with::<(Write<Position>, Write<Speed>)>(
+        "motion",
+        &[],
+        BatchingStrategy::default().min_batch_size(8),
+        move |id, (mut p, mut v), out| {
+            p.0 += v.0;
+            v.0 += 1;
+            if id == victim {
+                out.remove::<Speed>(id);
+            }
+        },
+    );
+    plan.run(&mut world).unwrap();
+    assert!(world.storage_usage().archetype_index_bytes > 0);
+    assert_eq!(
+        world
+            .dense_pairs::<Position, Speed>()
+            .unwrap()
+            .map(|(ids, _, _)| ids.len())
+            .sum::<usize>(),
+        159
+    );
+    world.insert(victim, Speed(2)).unwrap();
+    world.insert(victim, Speed(3)).unwrap();
+    assert_eq!(world.flush_archetypes().entities, 1);
+    world.remove::<Speed>(victim);
+    world.insert(victim, Speed(4)).unwrap();
+    assert_eq!(world.flush_archetypes().entities, 0);
+    assert_eq!(world.join::<Position, Speed>().count(), 160);
+    world.despawn(victim);
+    let replacement = world.spawn((Speed(1), Position(0)));
+    assert_eq!(replacement.slot, victim.slot);
+    plan.run(&mut world).unwrap();
+    assert_eq!(world.get::<Position>(replacement).unwrap().0, 1);
+    assert!(world.get::<Position>(victim).is_none());
+    for (id, x, y) in world.join::<Position, Speed>() {
+        assert_eq!(
+            (Some(x), Some(y)),
+            (world.get::<Position>(id), world.get::<Speed>(id))
+        );
+    }
+    world.insert(replacement, Life(4)).unwrap();
+    assert_eq!(world.flush_archetypes().columns, 0);
+    assert!(world.dense_pairs::<Position, Life>().is_none());
+}
+
+#[test]
+fn migrations_match_sparse_reference_across_structural_churn() {
+    let mut w = World::new();
+    let mut ids: Vec<_> = (0..137).map(|i| w.spawn((Position(i),))).collect();
+    w.pack_archetypes(&[]);
+    for round in 0..80 {
+        for j in 0..19 {
+            let n = (round * 23 + j * 7) % ids.len();
+            let id = ids[n];
+            match (round + j) % 6 {
+                0 => {
+                    w.despawn(id);
+                    ids[n] = w.spawn((Position(n as i32),));
+                }
+                1 => {
+                    w.remove::<Speed>(id);
+                }
+                2 => {
+                    w.insert(id, Life(1)).unwrap();
+                }
+                3 => {
+                    w.remove::<Life>(id);
+                }
+                _ => {
+                    w.insert(id, Speed(n as i32)).unwrap();
+                }
+            }
+        }
+        let rev = w.revision();
+        w.flush_archetypes();
+        assert_eq!(w.revision(), rev);
+        let mut matches = 0;
+        for (id, p, s) in w.join::<Position, Speed>() {
+            assert_eq!(p.0, s.0);
+            assert_eq!(ids[p.0 as usize], id);
+            matches += 1;
+        }
+        assert_eq!(
+            matches,
+            ids.iter()
+                .filter(|&&id| w.get::<Speed>(id).is_some())
+                .count()
+        );
+    }
+}
+
+#[derive(Component)]
+struct Lane<const N: usize>(i32);
+
+#[test]
+fn eight_writers_preserve_command_order_and_per_column_stamps() {
+    type All = (
+        Write<Lane<1>>,
+        Write<Lane<2>>,
+        Write<Lane<3>>,
+        Write<Lane<4>>,
+        Write<Lane<5>>,
+        Write<Lane<6>>,
+        Write<Lane<7>>,
+        Write<Lane<8>>,
+    );
+    let mut world = World::new();
+    for n in 0..263 {
+        world.spawn((
+            Lane::<1>(n),
+            Lane::<2>(0),
+            Lane::<3>(0),
+            Lane::<4>(0),
+            Lane::<5>(0),
+            Lane::<6>(0),
+            Lane::<7>(0),
+            Lane::<8>(0),
+        ));
+    }
+    let mut s = Schedule::new();
+    s.set_execution(Execution::Parallel);
+    s.set_profiling(true);
+    s.par_each_with::<All>(
+        "eight",
+        &[],
+        BatchingStrategy::default().min_batch_size(4),
+        |_, (a, mut b, mut c, mut d, mut e, mut f, mut g, mut h), out| {
+            b.0 = a.0 + 1;
+            c.0 = b.0 + 1;
+            d.0 = c.0 + 1;
+            e.0 = d.0 + 1;
+            f.0 = e.0 + 1;
+            g.0 = f.0 + 1;
+            h.0 = g.0 + 1;
+            out.spawn((Position(h.0),));
+        },
+    );
+    let rev = world.revision();
+    let budget = ComputeBudget::new(std::num::NonZeroUsize::MAX);
+    budget.run(|| s.run(&mut world)).unwrap();
+    assert!(world.query::<Position>().map(|(_, p)| p.0).eq(7..270));
+    assert_eq!(world.changed::<Lane<1>>(rev).count(), 0);
+    assert_eq!(world.changed::<Lane<8>>(rev).count(), 263);
+    if budget.participants() > 1 {
+        assert!(s.timings()[0].row_batches > 1);
+    }
+}
+
+#[test]
+fn three_writes_with_shared_terms_recover_after_panic() {
+    let mut w = World::new();
+    for n in 0..149 {
+        w.spawn((Position(n), Speed(1), Life(0), Lane::<1>(2)));
+    }
+    let mut s = Schedule::new();
+    s.set_execution(Execution::Parallel);
+    let rev = w.revision();
+    s.par_each_with::<(Write<Position>, Write<Speed>, Write<Life>, Read<Lane<1>>)>(
+        "recover",
+        &[],
+        BatchingStrategy::default().min_batch_size(3),
+        |_, (mut p, mut speed, mut life, coef), out| {
+            p.0 += 1;
+            speed.0 += coef.0;
+            life.0 += speed.0;
+            out.spawn((Lane::<2>(1),));
+            if p.0 == 1 {
+                panic!("injected error");
+            }
+        },
+    );
+    assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.run(&mut w))).is_err());
+    assert_eq!(w.query::<Lane<2>>().count(), 0);
+    assert!(w.changed::<Position>(rev).count() > 0);
+    assert!(w.changed::<Life>(rev).count() > 0);
+    assert!(w.changed::<Speed>(rev).count() > 0);
+    s.run(&mut w).unwrap();
+    assert_eq!(w.query::<Lane<2>>().count(), 149);
+}
+
+#[test]
+fn isolated_migration_skips_the_unchanged_prefix() {
+    let mut w = World::new();
+    let ids: Vec<_> = (0..10000)
+        .map(|v| w.spawn((Position(v), Speed(v), Life(v))))
+        .collect();
+    w.pack_archetypes(&[]);
+    let cursor = w.revision();
+    w.remove::<Life>(ids[37]);
+    let report = w.flush_archetypes();
+    assert_eq!(report.entities, 1);
+    assert!(report.inspected_rows <= 6, "{report:?}");
+    assert_eq!(w.changed::<Speed>(cursor).count(), 0);
+    assert_eq!(w.join::<Position, Life>().count(), 9999);
+    w.insert(ids[37], Life(37)).unwrap();
+    let report = w.flush_archetypes();
+    assert!(report.inspected_rows <= 6, "{report:?}");
+    assert_eq!(w.join::<Position, Life>().count(), 10000);
+}
+
+#[test]
+fn migration_fuzz_matches_generation_checked_lookups_and_never_duplicates() {
+    let mut w = World::new();
+    let mut ids: Vec<_> = (0..211).map(|i| w.spawn((Position(i), Speed(i)))).collect();
+    w.pack_archetypes(&[]);
+    let mut seed = 137u64;
+    let mut next = || {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+        (seed >> 32) as usize
+    };
+    for _ in 0..360 {
+        for _ in 0..(1 + next() % 40) {
+            let i = next() % ids.len();
+            let id = ids[i];
+            let n = i as i32;
+            match next() % 9 {
+                0 => {
+                    w.despawn(id);
+                    ids[i] = w.spawn((Position(n),));
+                }
+                1 => {
+                    w.remove::<Position>(id);
+                }
+                2 => {
+                    w.insert(id, Position(n)).unwrap();
+                }
+                3 => {
+                    w.remove::<Speed>(id);
+                }
+                4 => {
+                    w.insert(id, Speed(n)).unwrap();
+                }
+                5 => {
+                    w.remove::<Life>(id);
+                }
+                6 => {
+                    w.insert(id, Life(n)).unwrap();
+                }
+                7 => {
+                    w.remove::<Position>(id);
+                    w.insert(id, Position(n)).unwrap();
+                }
+                _ => {
+                    w.remove::<Speed>(id);
+                    w.insert(id, Speed(n)).unwrap();
+                }
+            }
+        }
+        w.flush_archetypes();
+        for &id in &ids {
+            for value in [
+                w.get::<Position>(id).map(|v| v.0),
+                w.get::<Speed>(id).map(|v| v.0),
+                w.get::<Life>(id).map(|v| v.0),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                assert_eq!(ids[value as usize], id);
+            }
+        }
+        let observed = w
+            .join::<Position, Speed>()
+            .map(|(id, x, y)| {
+                assert_eq!(x.0, y.0);
+                id
+            })
+            .collect::<Vec<_>>();
+        let expected = w
+            .query::<Position>()
+            .filter(|(id, _)| w.get::<Speed>(*id).is_some())
+            .map(|(id, _)| id)
+            .collect::<Vec<_>>();
+        assert_eq!(observed, expected);
+    }
 }

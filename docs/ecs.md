@@ -397,15 +397,29 @@ matches. The planner revisits live counts on each run and keeps the lead
 scan unless a secondary column is at most one quarter as large. Row
 order remains stable across changes of driver and entity-slot recycling.
 
-For stable populations, call `world.pack_archetypes(&[TypeId::of::<Temporary>()])`
-at a loading boundary. Import `std::any::TypeId` for that call. Entities
-with identical dense component sets are grouped in first-seen order. Listed
-volatile types stay sparse. Component values have a single owner. Repacking
-changes packed query order, never creation order, IDs or change stamps.
-`dense_pairs::<A, B>()` exposes matching contiguous slices and `join` uses
-them automatically. Adding or removing a component invalidates the affected
-column's ranges. The sparse path remains available until the next explicit
-pack. Avoid repacking every tick.
+Large native `par_each` systems with multiple leading writes automatically
+group the participating columns by component signature. The query's batch
+size controls eligibility. The scheduler also prepares the same layout for
+serial runs of these systems. Structural commands are coalesced at wave
+boundaries. The next query sees a consistent set of columns, including after
+a remove and reinsert or entity-slot reuse.
+
+A structural change first invalidates the affected physical ranges. Until
+the next scheduler boundary, ordinary lookups and sparse joins remain valid.
+Call `world.flush_archetypes()` to publish edits outside a schedule. Its
+`MigrationStats` records reclassified entities, realigned columns and row
+positions inspected. Unmoved runs can keep their existing prefix. A shifted
+run may still need a linear pass. Adding more dense column types can also
+require a complete layout build. Budget for this during loading.
+
+For explicit control, use `world.pack_archetypes(&[TypeId::of::<Temporary>()])`
+with `std::any::TypeId`. Listed volatile types stay sparse during subsequent
+migrations. Use `world.set_auto_packing(false)` before scheduling to opt out.
+Packing can change the packed row order. Entity IDs, creation order and
+component write stamps are preserved. Use `world.entities()` when creation
+order matters. `dense_pairs::<A, B>()` exposes matching contiguous slices.
+`join` uses them automatically. The diagnostic `archetype_index_bytes`
+includes the retained row and signature indices.
 
 Use row parallelism for expensive work on independent rows.
 
@@ -416,11 +430,14 @@ schedule.par_each::<(Write<Position>, Read<Velocity>)>(
 );
 ```
 
-A parallel row query accepts one or two leading writes followed by shared
-terms, up to eight terms total. Its callback must be independent of other rows.
-Two writes use disjoint contiguous runs when columns are packed, or an exact
-identity match when their entire row orders agree. Permuted sparse writes
-and two-write queries with revision filters take the ordinary serial join.
+Place all writes first. A tuple accepts one to eight writable columns with
+up to eight total terms including shared reads and filters. Callbacks must
+be independent of other rows. Mutable ranges must share an archetype or
+have identical entity order. Permuted sparse writes and multi-write queries
+with revision filters keep the safe serial join. A small run can execute
+serially even in a large world.
+See [the meter module](../examples/game-plugin/meter/src/lib.rs) for a
+three-write, two-read example.
 
 ```rust
 schedule.par_each::<(Write<Energy>, Write<Shield>)>(
@@ -433,8 +450,7 @@ schedule.par_each::<(Write<Energy>, Write<Shield>)>(
 );
 ```
 
- Each chunk owns
-a disjoint mutable slice and a local command buffer. The coordinator
+Each chunk owns disjoint mutable slices and a local command buffer. The coordinator
 joins them in packed order. A panic preserves direct writes and their
 change stamps, and discards unpublished commands. A serial schedule,
 a small column, or a query already running beside another system uses

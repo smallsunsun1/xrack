@@ -118,7 +118,6 @@ struct Asset {
     batches: Vec<BatchState>,
     lighting: Frame,
     light_group: Option<String>,
-    residency: Option<crate::assets::GpuLease>,
 }
 
 /// Sendable copy of the settings that affect ECS to instance conversion.
@@ -359,6 +358,7 @@ fn project<'a>(
 #[derive(Default)]
 pub struct RenderWorld {
     assets: BTreeMap<u32, Asset>,
+    leases: BTreeMap<u32, crate::assets::GpuLease>,
     locations: HashMap<Entity, RenderSlot>,
     cursor: Option<Revision>,
     layer_mask: Option<u64>,
@@ -406,7 +406,6 @@ impl RenderWorld {
                 factory: Box::new(factory),
                 batches: vec![],
                 light_group: None,
-                residency: None,
                 lighting: Frame {
                     ambient: [1.; 3],
                     ..Default::default()
@@ -428,19 +427,46 @@ impl RenderWorld {
         key: u32,
         token: crate::assets::GpuLease,
     ) -> Result<(), String> {
-        let asset = self.assets.get_mut(&key).ok_or("unknown render asset")?;
-        if asset.residency.is_some() {
-            return Err("asset already has a residency token".into());
+        if !self.assets.contains_key(&key) {
+            return Err("unknown render asset".into());
         }
-        asset.residency = Some(token);
+        let std::collections::btree_map::Entry::Vacant(slot) = self.leases.entry(key) else {
+            return Err("asset already has a residency token".into());
+        };
+        slot.insert(token);
         Ok(())
     }
+    /// Register a single callback for all active, leased draw batches.
+    /// Custom submitters call this after handing the last command buffer
+    /// of the frame to this queue. GameRuntime::frame does it automatically.
+    pub fn track_submission(&self, renderer: &Renderer) -> usize {
+        if self.leases.is_empty() {
+            return 0;
+        }
+        let receipts: Vec<_> = self
+            .leases
+            .iter()
+            .filter(|(id, _)| self.assets.get(id).is_some_and(|a| !a.batches.is_empty()))
+            .map(|(_, lease)| lease.track_submission())
+            .collect();
+        let count = receipts.len();
+        if count != 0 {
+            renderer.queue.on_submitted_work_done(move || {
+                for receipt in receipts {
+                    receipt.complete();
+                }
+            });
+        }
+        count
+    }
+
     pub fn unregister(&mut self, key: u32) -> Result<(), String> {
         let asset = self.assets.get(&key).ok_or("unknown render asset")?;
         if !asset.batches.is_empty() {
             return Err("asset still has live instances".into());
         }
         self.assets.remove(&key);
+        self.leases.remove(&key);
         Ok(())
     }
     /// Configure shared occupancy before the asset has any live shards.
@@ -534,6 +560,7 @@ impl RenderWorld {
     }
     pub fn clear(&mut self) {
         self.assets.clear();
+        self.leases.clear();
         self.locations.clear();
         self.cursor = None;
         self.generation = self.generation.wrapping_add(1);

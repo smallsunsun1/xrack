@@ -402,6 +402,7 @@ pub(super) struct Shadows {
     pub passes: u64,
     pub partition_reuses: u64,
     pub gpu_fits: u64,
+    pub(super) gpu_fitting: bool,
     fit_bounds: u64,
     particle_draws: u64,
 }
@@ -677,6 +678,7 @@ impl Shadows {
             passes: 0,
             partition_reuses: 0,
             gpu_fits: 0,
+            gpu_fitting: false,
             fit_bounds: 0,
             particle_draws: 0,
         }
@@ -784,7 +786,8 @@ impl Shadows {
         );
         let device_plan = tables
             .filter(|_| {
-                model_batches.is_empty()
+                self.gpu_fitting
+                    && model_batches.is_empty()
                     && worlds.is_empty()
                     && layer_filter.is_none()
                     && fog_receiver.is_none()
