@@ -53,12 +53,10 @@ impl Schedule {
             }
             for &index in &wave.order {
                 if let Operation::Query {
-                    access,
-                    batching: Some(strategy),
-                    ..
+                    access, batching, ..
                 } = &self.nodes[index].run.operation
                 {
-                    world.prepare_columns(access, *strategy);
+                    world.prepare_columns(access, Some(batching.unwrap_or_default()));
                 }
             }
             let mut commands = Commands::default();
@@ -81,7 +79,51 @@ impl Schedule {
                         elapsed: Duration::ZERO,
                     })
                 };
+                if batch.complementary {
+                    let [a, b] = indices else { unreachable!() };
+                    let [left, right] = [a, b].map(|&i| {
+                        let Operation::Query {
+                            access,
+                            kernel: Some(kernel),
+                            ..
+                        } = &self.nodes[i].run.operation
+                        else {
+                            unreachable!()
+                        };
+                        (access.as_slice(), kernel)
+                    });
+                    if let Some(outputs) = crate::disjoint::execute(
+                        world,
+                        left,
+                        right,
+                        self.runtime.as_ref(),
+                        self.profiling,
+                    ) {
+                        for (&i, mut out) in indices.iter().zip(outputs) {
+                            if let Some(mut timing) = sample(i, self.nodes[i].name) {
+                                timing.started = out.started;
+                                timing.worker = out.worker;
+                                timing.elapsed = out.elapsed;
+                                timing.commands = out.commands.0.len();
+                                timing.rows = Some(out.count);
+                                timing.row_batches = out.parts;
+                                if let Some(window) = &mut self.capture {
+                                    window.push(timing);
+                                }
+                                self.timings.push(timing);
+                            }
+                            self.nodes[i].run.last_run = Cursor::capture(world);
+                            if wave.reordered {
+                                deferred.push((i, out.commands));
+                            } else {
+                                commands.append(&mut out.commands);
+                            }
+                        }
+                        continue;
+                    }
+                }
                 if indices.len() > 1
+                    && !batch.complementary
                     && let Some(handle) = executor::runtime(self.runtime.as_ref())
                 {
                     let _entered = handle.enter();

@@ -114,6 +114,10 @@ impl InstanceTableRow {
     }
 }
 
+mod chunks;
+mod streaming;
+pub use chunks::InstanceChunks3D;
+pub use streaming::{ChunkRequest3D, ChunkSpec3D, InstanceStream3D, StreamBudget3D, StreamFrame3D};
 mod pool;
 pub use pool::{InstanceHandle3D, InstancePool3D};
 

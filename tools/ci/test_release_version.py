@@ -105,8 +105,10 @@ class ReleaseVersionTest(unittest.TestCase):
             self.assertIn(f'version = "={future}"', plugin)
             self.assertIn('version = "0.1.0"', plugin)
             for lock in release.CARGO_LOCKS:
-                # The standalone native plugin needs only the game and ECS crates.
-                package = "xrack-game" if lock.parent.name == "game-plugin" else "xrack"
+                package = {
+                    "game-plugin": "xrack-game",
+                    "bevy": "xrack-ecs",
+                }.get(lock.parent.name, "xrack")
                 self.assertTrue(
                     any(
                         s.startswith(f"{lock.as_posix()}: {package} ")

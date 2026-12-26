@@ -10,10 +10,15 @@ mod budget;
 pub use batch::{BatchingStrategy, warm_up_row_pool};
 pub use budget::ComputeBudget;
 mod diagnostics;
+mod disjoint;
 pub use diagnostics::{ComponentUsage, EventUsage, WorldUsage};
 mod events;
 mod executor;
 pub use executor::{run_batch, run_batch_with_limit};
+mod filter;
+pub use filter::{Not, Or, QueryFilter};
+mod params;
+pub use params::{Local, QuerySet, Res, ResMut, SystemParam};
 mod hierarchy;
 mod query;
 mod reflect;
@@ -639,3 +644,6 @@ bundle!(A:0,B:1,C:2,D:3,E:4,F:5,G:6,H:7);
 
 #[cfg(all(test, feature = "derive"))]
 mod tests;
+
+#[cfg(all(test, feature = "derive"))]
+mod query_tests;

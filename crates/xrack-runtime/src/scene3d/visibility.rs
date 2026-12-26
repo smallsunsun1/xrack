@@ -67,13 +67,28 @@ impl Plane {
     }
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Frustum {
     planes: [Plane; MAX_PLANES],
     count: usize,
 }
 
 impl Frustum {
+    /// Conservative union of the view translated along a prediction
+    /// vector, expanded by a world-space retention margin.
+    pub(super) fn swept(&self, delta: [f32; 3], margin: f32) -> Self {
+        let mut result = self.clone();
+        for plane in &mut result.planes[..self.count] {
+            let [x, y, z, _] = plane.coefficients;
+            let motion =
+                x * f64::from(delta[0]) + y * f64::from(delta[1]) + z * f64::from(delta[2]);
+            let extra = (-motion).max(0.) + f64::from(margin) * (x * x + y * y + z * z).sqrt();
+            plane.coefficients[3] += extra;
+            plane.uncertainty[3] += extra;
+        }
+        result
+    }
+
     pub(crate) fn with_scoped_planes(&self, sections: &super::SectionPlanes, rank: u16) -> Self {
         let mut result = Self {
             planes: self.planes,
@@ -402,10 +417,21 @@ impl RefitLinks {
 
 impl VisibilityIndex {
     pub(super) fn refit(&mut self, objects: &[SceneObject], changed: &[u32]) -> Option<usize> {
+        self.refit_bounds(objects.len(), changed, |i| {
+            objects.get(i).map(SceneObject::world_bounds)
+        })
+    }
+
+    pub(super) fn refit_bounds(
+        &mut self,
+        len: usize,
+        changed: &[u32],
+        mut get: impl FnMut(usize) -> Option<Bounds3D>,
+    ) -> Option<usize> {
         if changed.is_empty() {
             return Some(0);
         }
-        if objects.len() != self.objects.len() || changed.len() > objects.len() / 4 {
+        if len != self.objects.len() || changed.len() > len / 4 {
             return None;
         }
         let links = self.links.get_or_init(|| RefitLinks::new(self.tree()));
@@ -413,7 +439,7 @@ impl VisibilityIndex {
         let mut touched = Vec::new();
         for &row in changed {
             let index = row as usize;
-            let bounds = objects.get(index)?.world_bounds();
+            let bounds = get(index)?;
             if !bounds.is_finite() {
                 return None;
             }
@@ -450,7 +476,7 @@ impl VisibilityIndex {
             .get_mut()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(old) = view {
-            if old.pending.len() + changed.len() > objects.len() / 4 {
+            if old.pending.len() + changed.len() > len / 4 {
                 *view = None;
             } else {
                 old.pending.extend_from_slice(changed);
@@ -491,7 +517,10 @@ impl VisibilityIndex {
     }
 
     pub fn new(objects: &[SceneObject]) -> Option<Self> {
-        let bounds: Box<[_]> = objects.iter().map(SceneObject::world_bounds).collect();
+        Self::from_bounds(objects.iter().map(SceneObject::world_bounds).collect())
+    }
+
+    pub(super) fn from_bounds(bounds: Box<[Bounds3D]>) -> Option<Self> {
         if !bounds.iter().all(|bounds| bounds.is_finite()) {
             return None;
         }

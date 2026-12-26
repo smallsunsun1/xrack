@@ -160,6 +160,8 @@ that describe its behavior, then start a separate Play world.
 | [CharacterBody3D](https://docs.godotengine.org/en/stable/classes/class_characterbody3d.html) | [CharacterMotor and CharacterController3D](#choose-a-controller) | Select one owner for desired velocity. Inspect support and resolved velocity after the physics step. |
 | [TileMapLayer](https://docs.godotengine.org/en/stable/classes/class_tilemaplayer.html) | [Animated tile maps](#animated-tile-maps-and-sprites) and [platform cells](#platform-movement) | Keep the visible tiles and the collision rules independently editable. |
 | [SpriteFrames](https://docs.godotengine.org/en/stable/classes/class_spriteframes.html) and [AnimatedSprite2D](https://docs.godotengine.org/en/stable/classes/class_animatedsprite2d.html) | [Flipbook and frame markers](#frame-timing-and-markers) | Durations are integer simulation steps. Use a named marker to trigger a sound or enable a sensor. |
+| [Visibility ranges](https://docs.godotengine.org/en/stable/tutorials/3d/visibility_ranges.html) and [background loading](https://docs.godotengine.org/en/stable/tutorials/io/background_loading.html) | [Predictive chunk streaming](scene3d.md#predictive-streaming) | Select a swept view, reserve estimated bytes and keep an exit margin. The host supplies background file I/O. The margin operates on chunk bounds. |
+| [MultiMesh](https://docs.godotengine.org/en/stable/tutorials/performance/using_multimesh.html) and [mesh LOD](https://docs.godotengine.org/en/stable/tutorials/3d/mesh_lod.html) | [Instance pools and GPU detail selection](scene3d.md#instanced-mesh-detail-and-uploads) | Use stable handles for mutable rows and choose automatic simplification at import. Validate the result with the traffic GPU test. |
 | [Offline movies](https://docs.godotengine.org/en/stable/tutorials/animation/creating_movies.html) | [Replay and capture](game-readiness.md#export-a-replay-with-synchronized-audio) | One checked simulation produces numbered GPU images, stereo PCM and an optional event trace. |
 
 For a small interaction, start with [the gate](../examples/game-editor/samples/gate.xr).
@@ -768,6 +770,26 @@ and otherwise searches the terrain grid. The return value excludes the
 current point and ends at the requested destination. A blocked target
 returns `None`. Test narrow paths with the intended radius. The passability
 overlay represents the base surfaces alone.
+
+### Preserving sprite phase across animation variants
+
+A runner changing equipment mid-stride can use
+`Flipbook::switch_preserving_frame("ArmoredRun")` to keep the logical
+frame and its fractional progress even if the replacement uses different
+cell numbers or durations. A missing frame or clip leaves the player
+unchanged. A successful change clears the old clip queue and preserves
+the play/pause state.
+
+`frame_progress()` follows the authored frame direction, decreasing on
+reverse playback. `set_frame_and_progress(index, fraction)` seeks without
+replaying earlier markers. Fractions must be finite and within 0 to 1.
+Positions use hundredths of a tick. At a frame boundary the cursor stops
+at the last representable position inside the requested frame. Ping-pong
+preserves its return leg for interior frames.
+
+These Rust methods complement the existing actor callbacks. See
+[Godot AnimatedSprite2D](https://docs.godotengine.org/en/stable/classes/class_animatedsprite2d.html)
+for the corresponding frame and progress controls.
 
 ### Frame timing and markers
 

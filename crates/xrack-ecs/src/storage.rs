@@ -22,9 +22,10 @@ pub(crate) trait Erased: Any + Send + Sync {
     fn pack(
         &mut self,
         groups: &[Vec<Entity>],
-        edits: Option<&std::collections::BTreeSet<(usize, usize)>>,
+        repair: Option<&crate::archetype::Repair<'_>>,
     ) -> usize;
     fn runs(&self) -> &[crate::archetype::Run];
+    fn prior_runs(&self) -> &[crate::archetype::Run];
     fn unpack(&mut self);
     fn ticks(&self, kind: crate::query::Change) -> (u64, &[u64]);
     fn position(&self, id: Entity) -> Option<usize>;
@@ -235,13 +236,16 @@ impl<T: Component> Erased for Column<T> {
     fn runs(&self) -> &[crate::archetype::Run] {
         self.runs()
     }
+    fn prior_runs(&self) -> &[crate::archetype::Run] {
+        &self.runs
+    }
     fn unpack(&mut self) {
         self.runs_valid = false;
     }
     fn pack(
         &mut self,
         groups: &[Vec<Entity>],
-        edits: Option<&std::collections::BTreeSet<(usize, usize)>>,
+        repair: Option<&crate::archetype::Repair<'_>>,
     ) -> usize {
         let old = std::mem::take(&mut self.runs);
         self.runs.reserve(old.len());
@@ -251,36 +255,62 @@ impl<T: Component> Erased for Column<T> {
             if ids.is_empty() || self.index(ids[0]).is_none() {
                 continue;
             }
-            self.runs.push(crate::archetype::Run {
+            let run = crate::archetype::Run {
                 group,
                 start,
                 len: ids.len(),
-            });
-            let mut prefix = 0;
-            if let Some(edits) = edits
+                origin: repair.map_or(0, |plan| plan.origins[group]),
+            };
+            self.runs.push(run);
+            if let Some(plan) = repair
                 && let Ok(idx) = old.binary_search_by_key(&group, |r| r.group)
-                && old[idx].start == start
             {
-                // Below both the old and new tail, only the recorded
-                // group holes can have changed. A shifted run has no such prefix.
-                prefix = old[idx]
-                    .len
-                    .min(ids.len())
-                    .min(self.tail.saturating_sub(start));
-                for &(_, row) in edits.range((group, 0)..(group, prefix)) {
-                    self.place(ids[row], start + row);
-                    inspected += 1;
+                let before = old[idx];
+                // Both cyclic mappings are linear between these boundaries.
+                // A stable interval only needs its explicit holes repaired.
+                let mut cuts = [
+                    0,
+                    run.origin,
+                    before.origin.min(run.len),
+                    before.len.min(run.len),
+                    run.len,
+                ];
+                cuts.sort_unstable();
+                for segment in cuts.windows(2) {
+                    let (lo, hi) = (segment[0], segment[1]);
+                    if lo == hi {
+                        continue;
+                    }
+                    let at = run.physical(lo);
+                    let stable = if lo < before.len && before.physical(lo) == at {
+                        (hi - lo).min(self.tail.saturating_sub(at))
+                    } else {
+                        0
+                    };
+                    for &(_, row) in plan.edits.range((group, lo)..(group, lo + stable)) {
+                        self.place(ids[row], at + (row - lo));
+                        inspected += 1;
+                    }
+                    for (n, &id) in ids[lo + stable..hi].iter().enumerate() {
+                        self.place(id, at + stable + n);
+                    }
+                    inspected += hi - lo - stable;
                 }
+            } else {
+                for (i, &id) in ids.iter().enumerate() {
+                    self.place(id, run.physical(i));
+                }
+                inspected += ids.len();
             }
-            for (offset, &id) in ids[prefix..].iter().enumerate() {
-                self.place(id, start + prefix + offset);
-            }
-            inspected += ids.len() - prefix;
-            debug_assert_eq!(&self.ids[start..start + ids.len()], ids);
+            debug_assert!(
+                self.ids[start..start + ids.len()]
+                    .iter()
+                    .eq(ids[run.origin..].iter().chain(&ids[..run.origin]))
+            );
             start += ids.len();
         }
         debug_assert_eq!(start, self.ids.len());
-        if edits.is_none() {
+        if repair.is_none() {
             self.slot_aligned = self.ids.iter().enumerate().all(|(i, id)| id.slot == i);
         }
         self.tail = usize::MAX;

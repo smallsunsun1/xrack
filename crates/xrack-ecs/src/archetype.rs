@@ -17,8 +17,26 @@ pub struct PackingStats {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Run {
     pub group: usize,
+    // The logical row occupying the first physical slot. All columns
+    // participating in this group share the same rotation.
+    pub origin: usize,
     pub start: usize,
     pub len: usize,
+}
+
+impl Run {
+    pub fn physical(self, row: usize) -> usize {
+        self.start
+            + if row >= self.origin {
+                row - self.origin
+            } else {
+                self.len - self.origin + row
+            }
+    }
+}
+pub(crate) struct Repair<'a> {
+    pub edits: &'a BTreeSet<(usize, usize)>,
+    pub origins: Vec<usize>,
 }
 
 #[derive(Default)]
@@ -55,6 +73,45 @@ impl Layout {
                 .keys()
                 .map(|k| k.capacity() * size_of::<TypeId>())
                 .sum::<usize>()
+    }
+    // If all component ranges slide by the same amount, rotate the
+    // group's logical mapping to keep the overlap at its old addresses.
+    // Otherwise preserve the common order and realign only shifted runs.
+    fn origins(&self, columns: &HashMap<TypeId, Box<dyn crate::Erased>>) -> Vec<usize> {
+        let mut starts = HashMap::<TypeId, usize>::new();
+        let mut result = vec![0; self.groups.len()];
+        for (group, ids) in self.groups.iter().enumerate() {
+            if ids.is_empty() {
+                continue;
+            }
+            let mut previous = 0;
+            let mut shift = None;
+            let mut aligned = true;
+            for &key in &self.keys[group] {
+                let start = starts.entry(key).or_default();
+                let runs = columns[&key].prior_runs();
+                if let Ok(i) = runs.binary_search_by_key(&group, |r| r.group) {
+                    let old = runs[i];
+                    previous = old.origin;
+                    let delta = *start as isize - old.start as isize;
+                    if let Some(first) = shift {
+                        aligned &= first == delta;
+                    } else {
+                        shift = Some(delta);
+                    }
+                } else {
+                    aligned = false;
+                }
+                *start += ids.len();
+            }
+            let delta = if aligned {
+                shift.unwrap_or_default()
+            } else {
+                0
+            };
+            result[group] = (previous as isize + delta).rem_euclid(ids.len() as isize) as usize;
+        }
+        result
     }
     fn dense(&self, key: TypeId) -> bool {
         self.automatic
@@ -213,41 +270,41 @@ impl World {
         self.auto_packing = enabled;
         if !enabled {
             self.layout = None;
+            for column in self.columns.values_mut() {
+                column.unpack();
+            }
         }
     }
     pub(crate) fn prepare_columns(
         &mut self,
         access: &[crate::query::Access],
-        strategy: crate::BatchingStrategy,
+        strategy: Option<crate::BatchingStrategy>,
     ) {
-        if !self.auto_packing || !strategy.worth_splitting(self.len()) {
+        if !self.auto_packing || access.len() < 2 || access.iter().any(|a| a.change.is_some()) {
             return;
         }
-        let mut writes = access.iter().filter(|a| a.writes());
-        if writes.clone().nth(1).is_none() {
-            return;
-        }
-        if let Some(existing) = self.layout.as_ref() {
-            let Some(active) = existing.automatic.as_ref() else {
+        if let Some(strategy) = strategy {
+            let Some(lead) = self.columns.get(&access[0].id) else {
                 return;
             };
-            if writes.clone().all(|a| active.contains(&a.id)) {
+            if !strategy.worth_splitting(lead.entities().len()) {
                 return;
             }
         }
-        if !writes.all(|a| {
-            self.columns
-                .get(&a.id)
-                .is_some_and(|c| strategy.worth_splitting(c.entities().len()))
-        }) {
-            return;
+        if let Some(existing) = self.layout.as_ref() {
+            let Some(active) = &existing.automatic else {
+                return;
+            };
+            if access.iter().all(|a| active.contains(&a.id)) {
+                return;
+            }
         }
         let mut active = self
             .layout
             .as_ref()
             .and_then(|l| l.automatic.clone())
             .unwrap_or_default();
-        active.extend(access.iter().filter(|a| a.writes()).map(|a| a.id));
+        active.extend(access.iter().map(|a| a.id));
         self.build_layout(Layout {
             automatic: Some(active),
             ..Default::default()
@@ -294,6 +351,10 @@ impl World {
             }
             stats.entities += 1;
         }
+        let repair = Repair {
+            edits: &edits,
+            origins: layout.origins(&self.columns),
+        };
         stats.columns = layout.dirty.len();
         stats.archetypes = layout.signatures.len();
         for id in &layout.dirty {
@@ -303,7 +364,7 @@ impl World {
         }
         for id in std::mem::take(&mut layout.dirty) {
             if let Some(col) = self.columns.get_mut(&id) {
-                stats.inspected_rows += col.pack(&layout.groups, Some(&edits));
+                stats.inspected_rows += col.pack(&layout.groups, Some(&repair));
             }
         }
         stats

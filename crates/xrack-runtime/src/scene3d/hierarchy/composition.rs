@@ -273,10 +273,23 @@ impl SceneComposition {
         self.primary.get().is_some()
     }
 
+    pub(super) fn uses_primary_tables(&self, camera: &SceneCamera, fade: SceneLodFade) -> bool {
+        !self.has_lods
+            || self
+                .parts
+                .iter()
+                .all(|part| part.model.uses_primary_tables(camera, fade))
+    }
     pub(super) fn projection(&self) -> Option<&Arc<super::TableProjection>> {
         self.projected
             .get_or_init(|| {
-                if self.has_lods
+                if (self.has_lods
+                    && self.parts.iter().any(|p| {
+                        p.model.has_subtree_lods()
+                            || (!p.model.lod_groups.is_empty()
+                                && !matches!(p.model.geometry, ModelGeometry::Tables(_)))
+                            || p.model.composition().is_some_and(|c| c.has_lods)
+                    }))
                     || self.has_parent_section
                     || self.parts.len() > 64
                     || self.parts.iter().any(|p| p.inspection_parent.is_some())

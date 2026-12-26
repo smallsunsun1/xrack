@@ -108,7 +108,9 @@ pub use crate::scene3d::hierarchy::{
 };
 use crate::scene3d::hierarchy::{NO_MESH_NODE, SceneTransform};
 pub use crate::scene3d::instance_table::{
-    InstanceHandle3D, InstancePool3D, InstanceTable3D, InstanceTableRow, SceneInstancePlacement,
+    ChunkRequest3D, ChunkSpec3D, InstanceChunks3D, InstanceHandle3D, InstancePool3D,
+    InstanceStream3D, InstanceTable3D, InstanceTableRow, SceneInstancePlacement, StreamBudget3D,
+    StreamFrame3D,
 };
 pub use crate::scene3d::lighting::{
     DirectionalShadowSpace, ImportedLightOverride, LightBakeMode, LightFalloff, MAX_SCENE_LIGHTS,

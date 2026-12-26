@@ -67,6 +67,22 @@ one animation component. The final case measures two writable columns.
 Initial packing is outside the repeated dispatch samples. The program
 verifies the projected state and the relation between both output columns.
 
+## ECS query and conflict costs
+
+Run `bazel run --config=fast-ui //benchmarks:ecs_queries` to measure
+100,000 entities. The first world contains 40,000 soldiers, 40,000
+buildings and 20,000 obstacles. Only the soldiers have a velocity. The
+driver checks the same sum with sparse and packed queries and times
+adding and removing velocity on 100 buildings per iteration. A separate
+world splits health updates evenly between players and nonplayers.
+The first dispatch includes planning and layout creation. The warmed
+columns use 31 measurements after five warmups. Every health value is
+checked by creation order afterwards. These are CPU times in microseconds.
+
+A [separate Cargo workspace](runtime/bevy/README.md) runs the same
+workload with Bevy ECS and XRack under one Rust release profile.
+The Bevy dependencies are only used by this comparison.
+
 ## Automatic ECS migration
 
 Run `bazel run --config=fast-ui //benchmarks:ecs_rows -- --migration`.
@@ -235,6 +251,35 @@ modes using the same geometry and shadow map size.
 Use `--snapshot-only` for the Rust-side cost of publishing an edited
 pool while retaining two older snapshots. This isolates 20,000 timed
 publications after 20,000 warmups, excluding mutation and rendering.
+
+Use `--switch` to alternate two independent mutable pools every two ticks.
+After warmup each pool's five changed matrices cost 240 bytes per frame.
+Use `--lod` to mix five auto-simplified vehicles with five ordinary meshes
+and four boxes. One oversized copy keeps the main mesh available. Read
+`lod_bins` alongside the indirect counts from `--verify`. Compare with
+`--lod --reference` for the same detail selection without palette draws.
+On eligible adapters the warm `--lod --verify` run should record 12
+`table_views`, 12 `lod_plan_hits` and zero `expanded_frames`. The plan
+contains static mesh and material commands. Visibility and counts still
+run every frame. Add `--resize` to exclude the largest row periodically
+and exercise group-level fallback, or `--select` to change highlights
+without rebuilding the mesh plan. Add `--interpreter` to repeat the
+same path directly from MLIR.
+
+```sh
+bazel run -c opt //benchmarks:traffic_bench -- --lod --verify
+bazel run -c opt //benchmarks:traffic_bench -- --lod --resize --verify --interpreter
+bazel run -c opt //benchmarks:traffic_bench -- --lod --cpu
+```
+
+The GPU suite also predicts the next chunk from the real traffic camera,
+completes requests for two chunks and shrinks the working set to one.
+See [camera-driven streaming](../docs/scene3d.md#predictive-streaming).
+
+Use `--churn --resize --shadows` with and without `--gpu-fit` to measure
+the two projection paths. `deferred` counts shadowed views with a separate
+camera visibility stream. Add `--open` for a control with no active
+occluders. Record `--gpu-timeline FILE` separately from throughput.
 
 The painted variant supplies six distinct base maps per vehicle. Check
 `texture_tables` for binds and `texture_uploads` for newly created tables.

@@ -341,7 +341,7 @@ fn main() -> Result<(), xrack_ecs::ScheduleError> {
 }
 ```
 
-[Queries](../crates/xrack-ecs/src/query.rs) accept tuples of one to eight distinct component types. The first term is a required `Read<T>`, `Write<T>`, `Changed<T>` or `Added<T>`. Its packed column defines the callback order. A join can instead scan a smaller required column and sort its matching positions back into lead-column order. Each additional column is resolved once, then indexed by the full entity handle. A repeated type fails validation before execution. For a one-off query use `world.for_each::<Q>(...)` or `world.for_each_read::<Q>(...)`. The latter accepts only shared terms. Both return the number of matches or a duplicate-component error.
+[Queries](../crates/xrack-ecs/src/query/mod.rs) accept tuples of one to eight distinct component types. The first term is a required `Read<T>`, `Write<T>`, `Changed<T>` or `Added<T>`. Its packed column defines the callback order. A join can instead scan a smaller required column and sort its matching positions back into lead-column order. Each additional column is resolved once, then indexed by the full entity handle. A repeated type fails validation before execution. For a one-off query use `world.for_each::<Q>(...)` or `world.for_each_read::<Q>(...)`. The latter accepts only shared terms. Both return the number of matches or a duplicate-component error.
 
 | Term | Row value | Match rule |
 | --- | --- | --- |
@@ -388,6 +388,52 @@ Resources have a separate clock. Use `world.resource_revision()` with
 `resource_mut` borrow counts as a write. `set_resource_if_neq` suppresses
 equal values. A resource update does not advance the component cursor.
 
+### Composing filters and borrowing multiple queries
+
+Use a tuple for intersection, `Or<(A, B)>` for alternatives and `Not<F>`
+for negation. A filter can inspect the same component a query writes.
+Mutable filtered traversals select matching lead positions before the
+first write. A separate revision filter in the data tuple intersects that
+selection. `Changed<T>` includes additions. A missing component fails both
+`Changed<T>` and `Added<T>`.
+
+```rust
+use xrack_ecs::{Added, Changed, Not, Or, With, Without, Write};
+
+type VisibleChange = (Or<(Added<Selected>, Changed<Health>)>, Not<With<Hidden>>);
+world.for_each_filtered_since::<(Write<Label>,), VisibleChange>(
+    cursor, |id, (mut label,)| label.mark_dirty(id),
+)?;
+```
+
+`System::each_filtered` owns a cursor. A skipped invocation preserves it.
+`System::query_set` scopes multiple traversals to one callback. For typed
+resource injection, use `System::params` with up to eight entries. Missing
+resources skip the entire system. A successful `ResMut` injection advances
+the resource stamp. Registering the same resource twice is an error.
+`Local<T>` is initialized once per system and persists between runs.
+
+```rust
+type Inputs = (Res<Limit>, ResMut<Report>, Local<u32>);
+let update = System::params::<Inputs>(|(limit, report, ticks), queries, _| {
+    *ticks += 1;
+    let updated = queries.filtered::<(Write<Battery>,), With<Reserve>>(
+        |_, (mut battery,)| battery.0 = limit.0.min(battery.0 + 1),
+    );
+    if let Ok(rows) = updated { report.changed = rows; }
+    let mut total = 0;
+    let read = queries.read::<(Read<Battery>,)>(|_, (b,)| total += b.0);
+    if read.is_ok() { report.total = total; }
+})?;
+schedule.system("report", &[], update);
+```
+
+Each callback finishes borrowing its rows before the next query begins.
+Overlapping accesses are therefore allowed in sequence. Resource and
+query-set systems run exclusively. Use deferred commands for structural
+edits. See [the external host test](../examples/game-plugin/tests/host.rs)
+and [resource injection](../crates/xrack-ecs/src/params.rs).
+
 ### Sparse joins and row parallelism
 
 `world.query_plan::<(Read<Position>, With<Enemy>)>()?` reports the
@@ -397,19 +443,42 @@ matches. The planner revisits live counts on each run and keeps the lead
 scan unless a secondary column is at most one quarter as large. Row
 order remains stable across changes of driver and entity-slot recycling.
 
-Large native `par_each` systems with multiple leading writes automatically
-group the participating columns by component signature. The query's batch
-size controls eligibility. The scheduler also prepares the same layout for
-serial runs of these systems. Structural commands are coalesced at wave
-boundaries. The next query sees a consistent set of columns, including after
-a remove and reinsert or entity-slot reuse.
+On native targets the scheduler automatically prepares large ordinary
+`each` queries as well as `par_each` queries. This includes all-read
+tuples and systems with a single write. The default threshold is 8,192
+rows in the leading column. A custom batching strategy changes the
+threshold. The same layout is prepared for serial runs of these systems.
+Revision filters keep their own selection path. Structural commands are
+coalesced at wave boundaries, including after removal, reinsertion or
+entity-slot reuse.
+
+For example, soldiers have position, velocity and health. Buildings have
+position and health. Obstacles have only position. The following direct
+query visits the ranges where both position and velocity are present.
+
+```rust
+type Moving = (Read<Position>, Read<Velocity>);
+let plan = world.prepare_query::<Moving>()?;
+let count = world.for_each_read::<Moving>(|id, (position, velocity)| {
+    inspect_motion(id, position, velocity);
+})?;
+```
+
+`prepare_query` can build the initial layout at load time. A shared
+`for_each_read` reuses published ranges without changing the world.
+`query_plan` reports a snapshot of the current strategy. When
+`dense_runs` is `Some(n)`, the engine walks n matching runs and indexes
+each column using its own offset. Missing optional terms yield `None`.
+A sparse or invalidated input keeps the ordinary join available.
+See [range selection](../crates/xrack-ecs/src/query/plan.rs).
 
 A structural change first invalidates the affected physical ranges. Until
 the next scheduler boundary, ordinary lookups and sparse joins remain valid.
 Call `world.flush_archetypes()` to publish edits outside a schedule. Its
 `MigrationStats` records reclassified entities, realigned columns and row
-positions inspected. Unmoved runs can keep their existing prefix. A shifted
-run may still need a linear pass. Adding more dense column types can also
+positions inspected. Unmoved runs can keep their existing prefix. When all columns of a run shift by the same amount, the layout
+rotates their common row mapping. The overlap stays in place. Divergent
+offsets or table membership changes can still require a linear pass. Adding more dense column types can also
 require a complete layout build. Budget for this during loading.
 
 For explicit control, use `world.pack_archetypes(&[TypeId::of::<Temporary>()])`
@@ -455,6 +524,35 @@ joins them in packed order. A panic preserves direct writes and their
 change stamps, and discards unpublished commands. A serial schedule,
 a small column, or a query already running beside another system uses
 one worker for the query. WebAssembly always runs rows on the caller.
+
+### Parallel systems sharing one component
+
+```rust
+schedule.set_execution(Execution::Parallel);
+schedule.each::<(Write<Health>, With<Player>)>(
+    "players", &[], |_, (mut h, ()), _| h.0 += 2,
+);
+schedule.each::<(Write<Health>, Without<Player>)>(
+    "others", &[], |_, (mut h, ()), _| h.0 -= 1,
+);
+```
+
+The planner can pair adjacent unconditional queries with the same leading
+column and opposing presence tests on the same marker. At least one
+system writes the lead. Other terms must be shared and cannot use revision
+filters. Before dispatch, the scheduler verifies nonoverlap of the actual
+published ranges and partitions the column into disjoint mutable slices.
+Each side preserves its own packed order. Deferred commands publish in
+registration order. The runtime uses the shared row pool and needs one
+available helper. Missing ranges, sparse layouts or an exhausted budget
+fall back to ordinary execution. The planned batch is an opportunity to
+overlap, not a promise of two threads. Inspect `SystemTiming::worker`.
+
+Unrelated markers, optional components, general boolean filters, multiple
+writes, conditions and explicit dependencies do not establish this proof.
+See [the scoped executor](../crates/xrack-ecs/src/disjoint.rs).
+
+### Shared CPU budget
 
 Tokio system batches, owned CPU jobs and borrowed row tasks share a
 nonblocking helper budget. For an explicit limit, construct

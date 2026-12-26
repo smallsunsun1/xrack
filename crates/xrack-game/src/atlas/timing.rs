@@ -189,6 +189,21 @@ impl<'a> Timeline<'a> {
         (logical, self.strip.first.saturating_add(logical))
     }
 
+    fn frame_span(&self, index: u16, returning: bool) -> (u64, u64, bool) {
+        let start = self.start(index);
+        let end = self.start(index.saturating_add(1));
+        let back = returning
+            && self.mode == Playback::PingPong
+            && index > 0
+            && index + 1 < self.strip.frames;
+        let first = if back {
+            (2 * self.forward).saturating_sub(self.last_ticks + end)
+        } else {
+            start
+        };
+        (first, end.saturating_sub(start).max(1), back)
+    }
+
     fn start(&self, index: u16) -> u64 {
         let mut t = u64::from(index) * self.default_ticks();
         for key in self.keys.iter().take_while(|k| k.index < index) {
@@ -294,6 +309,84 @@ impl Flipbook {
             self.playing = !finished;
         }
         Ok(())
+    }
+
+    /// Fraction of the current logical frame, measured in authored order.
+    /// Reverse playback and the return leg of a ping-pong clip count down.
+    pub fn frame_progress(&self) -> f64 {
+        let clock = Timeline::new(self);
+        if self.completed {
+            return if self.speed < 0 { 0. } else { 1. };
+        }
+        let index = clock.sample(self.elapsed).0;
+        let (first, length, back) =
+            clock.frame_span(index, clock.position(self.elapsed) >= clock.forward);
+        let at = clock
+            .position(self.elapsed)
+            .saturating_sub(first)
+            .min(length - 1);
+        let reverse = self.speed < 0;
+        let ticks = if reverse { length - at - 1 } else { at };
+        let fraction =
+            (ticks * 100 + u64::from(self.subtick.min(99))) as f64 / (length * 100) as f64;
+        if back ^ reverse {
+            1. - fraction
+        } else {
+            fraction
+        }
+    }
+
+    /// Set phase silently, preserving the current ping-pong leg where possible.
+    /// The cursor has hundredth-tick precision. Clamp the boundary immediately
+    /// before leaving a frame so that the requested cell remains selected.
+    pub fn set_frame_and_progress(&mut self, index: u16, progress: f64) -> io::Result<()> {
+        let clock = Timeline::new(self);
+        let back = clock.position(self.elapsed) >= clock.forward;
+        self.set_phase(index, progress, back)
+    }
+
+    fn set_phase(&mut self, index: u16, progress: f64, returning: bool) -> io::Result<()> {
+        let clock = Timeline::new(self);
+        if index >= clock.strip.frames || !(0.0..=1.0).contains(&progress) {
+            return Err(invalid("Invalid sprite frame or progress"));
+        }
+        let (start, length, back) = clock.frame_span(index, returning);
+        let reverse = self.speed < 0;
+        let phase = if back ^ reverse {
+            1. - progress
+        } else {
+            progress
+        };
+        let units = ((phase * (length * 100) as f64).round() as u64).min(length * 100 - 1);
+        self.elapsed = start
+            + if reverse {
+                length - 1 - units / 100
+            } else {
+                units / 100
+            };
+        self.subtick = (units % 100) as u8;
+        self.pending_start = false;
+        self.completed = false;
+        Ok(())
+    }
+
+    /// Switch an animation variant without restarting the visible stride.
+    /// Missing clips or frames leave the entire player and queue unchanged.
+    pub fn switch_preserving_frame(&mut self, name: &str) -> io::Result<bool> {
+        if self.active == name {
+            return Ok(false);
+        }
+        let clock = Timeline::new(self);
+        let mut next = self.clone();
+        next.play_clip(name, true)?;
+        next.set_phase(
+            self.logical_frame(),
+            self.frame_progress(),
+            clock.position(self.elapsed) >= clock.forward,
+        )?;
+        next.playing = self.playing;
+        *self = next;
+        Ok(true)
     }
 
     /// Scrubbing is silent. A subsequent step only reports new crossings.

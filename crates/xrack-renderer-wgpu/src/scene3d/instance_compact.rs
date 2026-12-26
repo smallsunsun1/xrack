@@ -174,6 +174,7 @@ impl ResidentCamera {
 pub(super) struct Frustum {
     kernels: [Option<wgpu::ComputePipeline>; 6],
     pub used: usize,
+    pub deferred: Option<Vec<VisibilityPass>>,
     resident: Slot,
     second: Option<Box<Slot>>,
 }
@@ -185,6 +186,44 @@ struct Slot {
     screens: Option<(Vec<u8>, wgpu::Buffer)>,
     bindings: [Option<Bindings>; 6],
 }
+// Retain just the immutable handles needed to dispatch camera work after
+// recording independent shadow depth. No implicit queue submit or CPU wait.
+pub(super) struct VisibilityPass {
+    kernel: wgpu::ComputePipeline,
+    bindings: wgpu::BindGroup,
+    groups: u32,
+    label: &'static str,
+}
+impl VisibilityPass {
+    pub fn encode(&self, encoder: &mut wgpu::CommandEncoder) {
+        dispatch(
+            encoder,
+            self.label,
+            &self.kernel,
+            &self.bindings,
+            self.groups,
+        );
+    }
+}
+fn dispatch(
+    encoder: &mut wgpu::CommandEncoder,
+    label: &'static str,
+    kernel: &wgpu::ComputePipeline,
+    group: &wgpu::BindGroup,
+    n: u32,
+) {
+    let mut pass = crate::viewport_gpu_timing::compute_pass(
+        encoder,
+        &wgpu::ComputePassDescriptor {
+            label: Some(label),
+            timestamp_writes: None,
+        },
+    );
+    pass.set_pipeline(kernel);
+    pass.set_bind_group(0, group, &[]);
+    pass.dispatch_workgroups(n, 1, 1);
+}
+
 struct Bindings {
     buffers: Vec<wgpu::Buffer>,
     group: wgpu::BindGroup,
@@ -547,16 +586,16 @@ impl Frustum {
                 });
             }
             let group = &cached.as_ref()?.group;
-            let mut pass = crate::viewport_gpu_timing::compute_pass(
-                encoder,
-                &wgpu::ComputePassDescriptor {
-                    label: Some(label),
-                    timestamp_writes: None,
-                },
-            );
-            pass.set_pipeline(kernel);
-            pass.set_bind_group(0, group, &[]);
-            pass.dispatch_workgroups(n, 1, 1);
+            if let Some(jobs) = &mut self.deferred {
+                jobs.push(VisibilityPass {
+                    kernel: kernel.clone(),
+                    bindings: group.clone(),
+                    groups: n,
+                    label,
+                });
+            } else {
+                dispatch(encoder, label, kernel, group, n);
+            }
         }
         Some((
             vertices.clone(),

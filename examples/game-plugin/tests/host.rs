@@ -39,3 +39,54 @@ fn incompatible_plugin_fails_before_installation() -> std::io::Result<()> {
     assert!(Game::new("future")?.module::<Future>().is_err());
     Ok(())
 }
+
+#[test]
+fn host_injects_resources_and_updates_overlapping_queries() -> Result<(), Box<dyn std::error::Error>>
+{
+    use xrack_ecs::{Component, Local, Or, Read, Res, ResMut, Resource, System, With, Write};
+    #[derive(Component)]
+    struct Standby;
+    #[derive(Resource)]
+    struct Limit(u32);
+    #[derive(Resource, Default)]
+    struct Report {
+        ticks: u32,
+        changed: usize,
+        total: u32,
+    }
+    let mut world = World::new();
+    let full = world.spawn((Battery(99), Reserve(3)));
+    let spare = world.spawn((Battery(30), Standby));
+    world.spawn((Battery(50),));
+    world.insert_resource(Limit(100));
+    world.insert_resource(Report::default());
+    let mut plan = Schedule::new();
+    plan.system(
+        "host",
+        &[],
+        System::params::<(Res<Limit>, ResMut<Report>, Local<u32>)>(
+            |(limit, report, tick), queries, _| {
+                *tick += 1;
+                report.ticks = *tick;
+                report.changed = queries
+                    .filtered::<(Write<Battery>,), With<Reserve>>(|_, (mut b,)| {
+                        b.0 = limit.0.min(b.0 + 1)
+                    })
+                    .unwrap();
+                report.total = 0;
+                queries
+                    .filtered::<(Read<Battery>,), Or<(With<Reserve>, With<Standby>)>>(|_, (b,)| {
+                        report.total += b.0
+                    })
+                    .unwrap();
+            },
+        )?,
+    );
+    plan.run(&mut world)?;
+    plan.run(&mut world)?;
+    let state = world.resource::<Report>().unwrap();
+    assert_eq!((state.ticks, state.changed, state.total), (2, 1, 130));
+    assert_eq!(world.get::<Battery>(full).unwrap().0, 100);
+    assert_eq!(world.get::<Battery>(spare).unwrap().0, 30);
+    Ok(())
+}

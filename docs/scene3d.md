@@ -56,6 +56,112 @@ export component BoxDemo inherits Window {
 - **2D and 3D synthesis**. A window can be used `render-mode: "underlay"` or `"overlay"` to select a drawing layer for a relatively ordinary content. It also uses the visual output as the texture of other elements.
 - **Physics and particles**. `Physics3D` Provides world, joints and space queries. `particle-emitters` and `particle-affectors` describe the launcher and the influencer, respectively, and can set tails, models and light for particles.
 
+## Streaming placement chunks
+
+Use `xrack_runtime::scene3d::InstanceChunks3D` when different areas of a
+world change or unload independently. Keep one `InstancePool3D` per area
+and choose a stable `u64` key for each area. The index holds immutable
+snapshots. Publish only changed pools.
+
+```rust
+use xrack_runtime::scene3d::{InstanceChunks3D, InstancePool3D, InstanceTableRow};
+
+let mut chunks = InstanceChunks3D::default();
+let mut block = InstancePool3D::default();
+let car = block.insert(InstanceTableRow::default()).ok_or("invalid pose")?;
+let origin = xrack_runtime::Point3D::new(990., 0., 0.);
+assert!(chunks.publish(17, origin, block.snapshot(), 4.0));
+
+// Mount each chunk at its world-space origin. Placements remain local.
+for (key, position, table) in chunks.visible(&camera) {
+    upload_visible_chunk(key, position, table);
+}
+
+block.remove(car);
+chunks.publish(17, origin, block.snapshot(), 4.0); // An empty chunk unloads.
+```
+
+Here `upload_visible_chunk` is an application callback that supplies the
+table to an `instancetable3d` property. The radius must cover the largest
+distance from any instance origin to its mesh, including scale and motion.
+Sliced or non-pool inputs and invalid radii are rejected. The result is a
+conservative list of whole chunks in key order. The GPU can still cull
+individual rows. Include additional areas for off-camera shadow casters or
+simulation. Use the index directly for explicit lifetime management, or
+use the camera-driven stream below to choose the working set.
+
+Chunk insertion and removal invalidate the top-level BVH, rebuilt lazily
+at the next query. Changing bounds within an existing large set refits the
+affected leaf and its ancestors. Updates within unchanged bounds only
+replace the snapshot. `index_work()` reports cumulative rebuilds and
+refitted nodes. Removing a chunk leaves previous snapshots valid.
+
+### Predictive streaming
+
+`InstanceStream3D` indexes a catalog of `ChunkSpec3D` records. Give each
+record a unique integer key, a world-space origin, conservative world
+`bounds`, a mesh radius, and an estimated byte cost for the full chunk.
+The estimate should include the local matrices and all destination meshes
+that share those rows. This controls admission of snapshots. The renderer
+still owns its [instance buffer budget](#instanced-mesh-detail-and-uploads).
+
+```rust
+use xrack_runtime::{Bounds3D, Point3D, scene3d::{
+    ChunkSpec3D, InstanceStream3D, StreamBudget3D,
+}};
+
+let catalog = (0..100).map(|key| {
+    let x = key as f64 * 500.;
+    ChunkSpec3D {
+        key, origin: Point3D::new(x, 0., 0.),
+        bounds: Bounds3D::new(
+            Point3D::new(x - 205., -120., -6.),
+            Point3D::new(x + 205., 120., 6.),
+        ),
+        radius: 5., bytes: 800_000,
+    }
+});
+let mut stream = InstanceStream3D::new(catalog).ok_or("invalid catalog")?;
+let budget = StreamBudget3D { bytes: 1_600_000, max_in_flight: 2, margin: 20. };
+```
+
+Keep the stream between frames. For a camera moving at 100 world units per
+second along X and a half-second lookahead, use `[50., 0., 0.]` for the
+predicted translation. Here the application provides a Tokio runtime,
+`read_pool` and `mount`.
+
+```rust
+let frame = stream.update(&camera, [50., 0., 0.], budget).ok_or("invalid motion")?;
+for request in frame.requests {
+    runtime.spawn_blocking(move || {
+        if !request.cancelled() {
+            if let Ok(mut pool) = read_pool(request.key) {
+                request.complete(pool.snapshot());
+            }
+        }
+    });
+}
+for (key, origin, table) in frame.visible {
+    mount(key, origin, table);
+}
+```
+
+A subsequent update drains completed requests without blocking. Visible
+chunks take priority over predicted chunks, then chunks retained by the
+exit margin. Ties use distance and key. Lower the byte budget to evict
+lower-priority entries. Remove old mounts on eviction or when they leave
+the visible list. Retain the same component and table identities when
+the key stays visible. The application can query `ready()` for prefetched
+chunks or choose a separate interest volume for physics and shadows.
+
+A dropped request reports failure. Failed chunks may retry on a later
+update. Stale completions cannot replace a newer generation. Cancelled
+workers still consume a concurrency slot until they return their request.
+Rejecting an out-of-bounds snapshot protects the spatial index from
+incorrect catalog data. An idle host should schedule another update when
+a worker finishes. See the dual-host stream test in
+[traffic.rs](../benchmarks/driving_sim/traffic.rs).
+
 ## Instanced mesh detail and uploads
 
 Use `@mesh-url("vehicle.glb", auto-lod)` on a model with an `instance-table`.
@@ -73,6 +179,18 @@ the error budget. A regular mesh URL keeps the original geometry.
   This path uses extra scratch space proportional to rows times levels.
   `gpu_lod_batches` counts submitted bins, including empty ones. Indirect
   draw count does not reveal the number of triangles that reached the GPU.
+* A view may mix automatic levels with ordinary rigid meshes. A fixed mesh
+  gets one bin with no size test. Each automatic level binds its own mesh
+  and matching material range. Eligible indexed meshes can use palette
+  multi-draw even when another level has a different number of parts.
+  Eligible rigid translated tables keep the primary placement stream on
+  the GPU while the camera still selects the primary mesh at group level.
+  Repeated views with the same seed and projection reuse the LOD draw
+  template. The GPU still classifies and counts live instances per view.
+  Check `resident_lod_plan_hits`, `resident_table_views` and
+  `gpu_lod_batches` together. Group bounds, fades and camera-dependent
+  fallback decisions remain on the CPU. Enabling automatic
+  simplification can change individual pixels.
 * Manual factors, authored distance levels, fading, skinning, morphs and
   unsupported streams keep their corresponding CPU paths. Shadow passes
   that require the complete caster list do not use per-copy GPU bins.
@@ -321,8 +439,14 @@ payloads.
   each view. Different highlights or poses in the same frame must not
   overwrite a buffer still in use by a sibling view.
 * Camera depth, ambient occlusion and shadowed views can use the same
-  resident rigid transforms. These passes use the frustum stream in place
-  of camera-only material occlusion. The default fits light ranges on the
+  resident rigid transforms. With opaque material occluders and no early
+  depth consumer, the shadow pass reads the unpermuted source. Camera
+  classification, scan and gather are recorded after shadow depth and
+  before the color pass. This lets the GPU schedule independent work
+  without another queue submission. `deferred_visibility_views` counts
+  this ordering. It does not measure hardware overlap. Early depth, AO
+  and views without suitable occluders keep the common frustum stream.
+  The default fits light ranges on the
   CPU using live poses. Between frames, call
   `renderer.set_gpu_shadow_fitting(true)` to move range calculation for
   eligible uncascaded directional lights to the GPU. Measure both modes
@@ -337,6 +461,10 @@ payloads.
   both partitions of a camera-compacted buffer. A partial range reads
   the original instance stream. Debug and filtered passes may still expand
   geometry. Compare both hosts with `//benchmarks:traffic_gpu_test`.
+* Each retained pool layout owns its local matrix revision and associated
+  pose bindings. Returning to an unchanged chunk preserves its patch base.
+  Missing an intermediate revision still requires refreshing the source.
+  The cache budget includes all retained local buffers and pose packets.
 * The renderer retains up to 32 MiB of instance rows, local transforms
   and pose packets by default. Use `renderer.set_scene_instance_budget(bytes)`
   between frames to adjust the cap. The renderer evicts the least recently

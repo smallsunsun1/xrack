@@ -363,7 +363,9 @@ impl MeshBuffer {
             || self.index.is_none()
             || !instances::batch_materials()
             || !pass.allows_multi_draw()
-            || !commands.lod_meshes.is_empty()
+            // A LOD command uses that level's mesh and its own material
+            // span. Reject mismatched dispatches before looking up the palette.
+            || (!commands.lod_meshes.is_empty() && commands.lod_meshes.get(ordinal)!=Some(kind))
             || !output.no_sections
         {
             return false;

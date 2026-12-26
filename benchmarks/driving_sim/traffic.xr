@@ -22,6 +22,7 @@ export component Traffic inherits Window {
     in property <bool> covered: true;
     in property <bool> textured: false;
     in property <bool> wide: false;
+    in property <bool> adaptive: false;
     in property <int> first: 0;
     in property <int> copies: 1000;
     private property <int> ticks: 0;
@@ -32,7 +33,7 @@ export component Traffic inherits Window {
             Model.append(rows, Pose {
                 position: Point3D.new((i % 125 - 62) * 3.2, (Math.floor(i / 125) - 3.5) * 2.8, 0),
                 orientation: Quaternion3D.from-euler(Vector3D.new(29, -24, 0)),
-                scale: Vector3D.new(0.55, 0.55, 0.55), color: #ffffff,
+                scale: root.adaptive && i == 0 ? Vector3D.new(20,20,20) : Vector3D.new(0.55, 0.55, 0.55), color: #ffffff,
             });
         }
         root.fleet = Scene3D.instance-table(rows);
@@ -66,11 +67,11 @@ export component Traffic inherits Window {
         root.deck("c", 50, 18), root.deck("d", 150, -18),
     ]);
     private property <scenemodel3d> models <- Scene3D.prepare([
-        root.band(root.wide ? @mesh-url("coupe-wide.glb") : root.textured ? @mesh-url("coupe-paint.glb") : @mesh-url("coupe.glb"), -100.8),
-        root.band(root.textured ? @mesh-url("wagon-paint.glb") : @mesh-url("wagon.glb"), -78.4),
-        root.band(root.textured ? @mesh-url("taxi-paint.glb") : @mesh-url("taxi.glb"), -56.0),
-        root.band(root.textured ? @mesh-url("pickup-paint.glb") : @mesh-url("pickup.glb"), -33.6),
-        root.band(root.textured ? @mesh-url("bus-paint.glb") : @mesh-url("bus.glb"), -11.2),
+        root.band(root.wide ? @mesh-url("coupe-wide.glb") : root.textured ? @mesh-url("coupe-paint.glb") : root.adaptive ? @mesh-url("coupe.glb", auto-lod) : @mesh-url("coupe.glb"), -100.8),
+        root.band(root.textured ? @mesh-url("wagon-paint.glb") : root.adaptive ? @mesh-url("wagon.glb", auto-lod) : @mesh-url("wagon.glb"), -78.4),
+        root.band(root.textured ? @mesh-url("taxi-paint.glb") : root.adaptive ? @mesh-url("taxi.glb", auto-lod) : @mesh-url("taxi.glb"), -56.0),
+        root.band(root.textured ? @mesh-url("pickup-paint.glb") : root.adaptive ? @mesh-url("pickup.glb", auto-lod) : @mesh-url("pickup.glb"), -33.6),
+        root.band(root.textured ? @mesh-url("bus-paint.glb") : root.adaptive ? @mesh-url("bus.glb", auto-lod) : @mesh-url("bus.glb"), -11.2),
         root.band(root.textured ? @mesh-url("minivan-paint.glb") : @mesh-url("minivan.glb"), 11.2),
         root.band(root.textured ? @mesh-url("tanker-paint.glb") : @mesh-url("tanker.glb"), 33.6),
         root.band(root.textured ? @mesh-url("freight-paint.glb") : @mesh-url("freight.glb"), 56.0),

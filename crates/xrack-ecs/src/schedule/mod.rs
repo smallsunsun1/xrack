@@ -117,6 +117,7 @@ enum Operation {
     Query {
         access: Vec<Access>,
         batching: Option<crate::BatchingStrategy>,
+        kernel: Option<crate::disjoint::Kernel>,
         visit: Arc<Visit>,
     },
 }
@@ -244,8 +245,10 @@ impl System {
     pub fn each<Q: Query>(
         run: impl for<'a> Fn(Entity, Q::Row<'a>, &mut Commands) + Send + Sync + 'static,
     ) -> Self {
+        let run = Arc::new(run);
         Self {
             operation: Operation::Query {
+                kernel: Q::row_kernel(run.clone()),
                 access: Q::with_access(<[Access]>::to_vec),
                 batching: None,
                 visit: Arc::new(move |columns, commands, _| {
@@ -267,13 +270,15 @@ impl System {
         strategy: crate::BatchingStrategy,
         run: impl for<'a> Fn(Entity, Q::Row<'a>, &mut Commands) + Send + Sync + 'static,
     ) -> Self {
+        let run = Arc::new(run);
         Self {
             operation: Operation::Query {
+                kernel: Q::row_kernel(run.clone()),
                 access: Q::with_access(<[Access]>::to_vec),
                 batching: Some(strategy),
                 visit: Arc::new(move |columns, commands, parallel| {
                     if parallel {
-                        Q::chunks(columns, commands, strategy, &run)
+                        Q::chunks(columns, commands, strategy, run.as_ref())
                     } else {
                         let n = Q::visit(columns, |id, row| run(id, row, commands));
                         (n, usize::from(n > 0))
@@ -368,6 +373,7 @@ struct Wave {
 struct Batch {
     range: std::ops::Range<usize>,
     split: Option<Split>,
+    complementary: bool,
 }
 
 /// An ordered group of systems eligible to execute together. The zero-based
@@ -481,7 +487,7 @@ impl Schedule {
     ) -> &mut Self {
         self.system(name, after, System::each::<Q>(run))
     }
-    /// One writable packed column plus up to seven shared terms. The
+    /// One or more writable columns followed by optional shared terms. The
     /// callback may run concurrently. Its deferred edits keep row order.
     pub fn par_each<Q: query::ParallelQuery>(
         &mut self,

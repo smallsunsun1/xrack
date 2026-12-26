@@ -304,6 +304,9 @@ impl InstanceBuffers {
         occluders.sort_unstable_by(|a, b| b.area().total_cmp(&a.area()));
         occluders.truncate(MAX_OCCLUDERS);
         if occluders.is_empty() {
+            if self.frustum.deferred.is_some() {
+                return None;
+            }
             if layout.candidates as usize == objects.len() {
                 return None;
             }

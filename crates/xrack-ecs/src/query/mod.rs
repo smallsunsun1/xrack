@@ -9,6 +9,13 @@ use std::{
     sync::Arc,
 };
 
+mod plan;
+mod split;
+pub(crate) use plan::Span;
+use plan::{candidates, table_spans, write_spans};
+use split::Loan;
+pub(crate) use split::{Partition, Split};
+
 /// Require this component and borrow it immutably.
 pub struct Read<T>(PhantomData<fn() -> T>);
 /// Borrow only components written or inserted since this system last ran.
@@ -83,7 +90,8 @@ pub struct Access {
     name: &'static str,
     write: bool,
     required: bool,
-    change: Option<Change>,
+    pub(crate) change: Option<Change>,
+    pub(crate) presence: Option<bool>,
 }
 
 impl Access {
@@ -128,6 +136,8 @@ pub struct QueryPlan {
     pub driver: usize,
     pub lead_rows: usize,
     pub candidates: usize,
+    /// Number of contiguous matching ranges, or None for sparse execution.
+    pub dense_runs: Option<usize>,
 }
 impl QueryPlan {
     fn choose(access: &[Access], len: impl Fn(usize) -> usize) -> Self {
@@ -136,6 +146,7 @@ impl QueryPlan {
             driver: 0,
             lead_rows,
             candidates: lead_rows,
+            dense_runs: None,
         };
         for (i, a) in access.iter().enumerate().skip(1) {
             if a.required {
@@ -162,114 +173,6 @@ impl Borrow<'_> {
         }
     }
 }
-fn candidates<const N: usize>(
-    access: &[Access],
-    cols: &[Option<Borrow<'_>>; N],
-    since: u64,
-) -> Option<Vec<usize>> {
-    if since != 0 && access.iter().any(|a| a.change.is_some()) {
-        // A fully rewritten input can use the normal packed join. Avoid
-        // allocating one index per entity on a mass update or map load.
-        let mut partial = false;
-        for (i, term) in access.iter().enumerate() {
-            if let Some(kind) = term.change {
-                let Some(col) = &cols[i] else {
-                    return Some(Vec::new());
-                };
-                let (last, ticks) = col.erased().ticks(kind);
-                if last <= since {
-                    return Some(Vec::new());
-                }
-                partial |= ticks.iter().any(|&tick| tick <= since);
-            }
-        }
-        if partial {
-            return Some(changed_positions(access, cols, since));
-        }
-    }
-    if N == 1 {
-        return None;
-    }
-    let plan = QueryPlan::choose(access, |i| {
-        cols[i].as_ref().map_or(0, |c| c.erased().entities().len())
-    });
-    if plan.candidates == 0 {
-        return Some(Vec::new());
-    }
-    if plan.driver == 0 {
-        return None;
-    }
-    let lead = cols[0].as_ref()?.erased();
-    let mut positions: Vec<_> = cols[plan.driver]
-        .as_ref()?
-        .erased()
-        .entities()
-        .iter()
-        .filter_map(|&id| lead.position(id))
-        .collect();
-    if !positions.is_sorted() {
-        positions.sort_unstable();
-    }
-    Some(positions)
-}
-
-// Scan the smallest required input and intersect revision filters
-// before taking mutable borrows or scheduling row batches.
-fn changed_positions<const N: usize>(
-    access: &[Access],
-    cols: &[Option<Borrow<'_>>; N],
-    since: u64,
-) -> Vec<usize> {
-    let mut driver = 0;
-    let mut cost = usize::MAX;
-    for (i, term) in access.iter().enumerate().filter(|(_, a)| a.required) {
-        let Some(col) = &cols[i] else {
-            return vec![];
-        };
-        let col = col.erased();
-        let len = col.entities().len();
-        if len < cost || (len == cost && term.change.is_some()) {
-            driver = i;
-            cost = len;
-        }
-    }
-    let (Some(lead), Some(source)) = (&cols[0], &cols[driver]) else {
-        return vec![];
-    };
-    let source = source.erased();
-    let mut positions = Vec::new();
-    let ticks = access[driver].change.map(|kind| source.ticks(kind).1);
-    for (i, &id) in source.entities().iter().enumerate() {
-        if ticks.is_some_and(|t| t[i] <= since) {
-            continue;
-        }
-        if let Some(pos) = if driver == 0 {
-            Some(i)
-        } else {
-            lead.erased().position(id)
-        } {
-            positions.push(pos);
-        }
-    }
-    for (i, term) in access.iter().enumerate() {
-        if i == driver {
-            continue;
-        }
-        if let Some(kind) = term.change
-            && let Some(col) = &cols[i]
-        {
-            let col = col.erased();
-            let ticks = col.ticks(kind).1;
-            let ids = lead.erased().entities();
-            positions.retain(|&p| col.position(ids[p]).is_some_and(|j| ticks[j] > since));
-        }
-    }
-    if driver != 0 && !positions.is_sorted() {
-        positions.sort_unstable();
-    }
-    positions
-}
-
 // Private constructors keep the split-column execution path inaccessible
 // outside this crate. The serial path uses a stack array, even for joins.
 pub struct Columns<'w> {
@@ -342,8 +245,25 @@ trait SharedTerm: Fetch {}
 // directly; the remaining columns use their sparse index once per row.
 pub trait Visit {
     fn with_access<R>(visit: impl FnOnce(&[Access]) -> R) -> R;
+    fn row_kernel<F>(run: Arc<F>) -> Option<crate::disjoint::Kernel>
+    where
+        Self: Query,
+        F: for<'a> Fn(Entity, <Self as Query>::Row<'a>, &mut crate::Commands)
+            + Send
+            + Sync
+            + 'static;
     fn visit(
         columns: Columns<'_>,
+        visit: impl for<'a> FnMut(Entity, <Self as Query>::Row<'a>),
+    ) -> usize
+    where
+        Self: Query,
+    {
+        Self::visit_selected(columns, None, visit)
+    }
+    fn visit_selected(
+        columns: Columns<'_>,
+        selection: Option<Vec<usize>>,
         visit: impl for<'a> FnMut(Entity, <Self as Query>::Row<'a>),
     ) -> usize
     where
@@ -359,6 +279,7 @@ trait Fetch: Term {
     const WRITE: bool;
     const REQUIRED: bool = true;
     const CHANGE: Option<Change> = None;
+    const PRESENCE: Option<bool> = None;
     fn access() -> Access {
         Access {
             id: TypeId::of::<Self::Target>(),
@@ -366,6 +287,7 @@ trait Fetch: Term {
             write: Self::WRITE,
             required: Self::REQUIRED,
             change: Self::CHANGE,
+            presence: Self::PRESENCE,
         }
     }
     fn prepare<'w>(
@@ -373,10 +295,16 @@ trait Fetch: Term {
         revision: u64,
         selected: Option<&[usize]>,
     ) -> Self::View<'w>;
+    fn dense<'a>(
+        column: &'a mut Self::View<'_>,
+        index: Option<usize>,
+        revision: u64,
+    ) -> Option<Self::Item<'a>>;
     fn get<'a>(column: &'a mut Self::View<'_>, id: Entity, revision: u64)
     -> Option<Self::Item<'a>>;
 }
 trait Lead: Fetch {
+    fn from_slice(value: Mut<'_, Self::Target>) -> Self::Item<'_>;
     fn at<'a>(
         column: &'a mut Self::View<'_>,
         index: usize,
@@ -398,6 +326,13 @@ impl<T: Component> Fetch for Write<T> {
     ) -> Self::View<'w> {
         column?.write(revision, selected)
     }
+    fn dense<'a>(
+        column: &'a mut Self::View<'_>,
+        index: Option<usize>,
+        revision: u64,
+    ) -> Option<Self::Item<'a>> {
+        Self::at(column, index?, revision).map(|(_, item)| item)
+    }
     fn get<'a>(
         column: &'a mut Self::View<'_>,
         id: Entity,
@@ -414,6 +349,9 @@ impl<T: Component> Fetch for Write<T> {
     }
 }
 impl<T: Component> Lead for Write<T> {
+    fn from_slice(value: Mut<'_, T>) -> Self::Item<'_> {
+        value
+    }
     fn at<'a>(
         column: &'a mut Self::View<'_>,
         i: usize,
@@ -432,7 +370,7 @@ impl<T: Component> Lead for Write<T> {
     }
 }
 macro_rules! read_term {
-    ($marker:ident, $required:expr, $item:ty, $value:ident => $result:expr $(, $change:expr)?) => {
+    ($marker:ident, $required:expr, $item:ty, $value:ident => $result:expr $(, $change:expr)? $(; $presence:expr)?) => {
         impl<T: Component> Term for $marker<T> {
             type Item<'a> = $item;
         }
@@ -442,6 +380,11 @@ macro_rules! read_term {
             const WRITE: bool = false;
             const REQUIRED: bool = $required;
             $(const CHANGE: Option<Change> = Some($change);)?
+            $(const PRESENCE: Option<bool> = Some($presence);)?
+            fn dense<'a>(column:&'a mut Self::View<'_>, index:Option<usize>, _:u64)->Option<Self::Item<'a>> {
+                let $value=column.and_then(|c|index.map(|i|&c.data[i]));
+                $result
+            }
             fn prepare<'w>(column: Option<Borrow<'w>>, _:u64, _:Option<&[usize]>) -> Self::View<'w> {
                 column?.read()
             }
@@ -460,8 +403,8 @@ read_term!(Read, true, &'a T, v => v);
 read_term!(Changed, true, &'a T, v => v, Change::Written);
 read_term!(Added, true, &'a T, v => v, Change::Added);
 read_term!(Optional, false, Option<&'a T>, v => Some(v));
-read_term!(With, true, (), v => v.map(|_| ()));
-read_term!(Without, false, (), v => v.is_none().then_some(()));
+read_term!(With, true, (), v => v.map(|_| ()); true);
+read_term!(Without, false, (), v => v.is_none().then_some(()); false);
 
 impl<T: Component> SharedTerm for Optional<T> {}
 impl<T: Component> SharedTerm for With<T> {}
@@ -471,6 +414,9 @@ macro_rules! lead_read {
     ($term:ident) => {
         impl<T: Component> SharedTerm for $term<T> {}
         impl<T: Component> Lead for $term<T> {
+            fn from_slice(value: Mut<'_, T>) -> Self::Item<'_> {
+                value.value
+            }
             fn at<'a>(
                 column: &'a mut Self::View<'_>,
                 i: usize,
@@ -496,68 +442,6 @@ pub trait ParallelQuery: Query {
         strategy: crate::BatchingStrategy,
         run: &(impl for<'a> Fn(Entity, Self::Row<'a>, &mut crate::Commands) + Sync),
     ) -> (usize, usize);
-}
-
-struct Span {
-    offsets: [usize; 8],
-    len: usize,
-}
-
-// Match by group identity, not by equal column sizes. A non-packed
-// column is safe to zip only after verifying the complete entity order.
-fn write_spans(
-    columns: &Columns<'_>,
-    terms: &[Access],
-    strategy: crate::BatchingStrategy,
-) -> Option<Vec<Span>> {
-    let Source::World(world) = &columns.source else {
-        return None;
-    };
-    if terms.iter().any(|t| t.change.is_some()) {
-        return None;
-    }
-    let writes = terms.iter().take_while(|t| t.write);
-    let first = world.columns.get(&terms[0].id)?;
-    if !strategy.worth_splitting(first.entities().len()) {
-        return None;
-    }
-    let mut others = Vec::with_capacity(terms.len() - 1);
-    for term in writes.skip(1) {
-        let col = world.columns.get(&term.id)?;
-        if !strategy.worth_splitting(col.entities().len()) {
-            return None;
-        }
-        others.push(col.as_ref());
-    }
-    if first.runs().is_empty() || others.iter().any(|c| c.runs().is_empty()) {
-        return others
-            .iter()
-            .all(|c| c.entities() == first.entities())
-            .then(|| {
-                vec![Span {
-                    offsets: [0; 8],
-                    len: first.entities().len(),
-                }]
-            });
-    }
-    let mut spans = Vec::new();
-    'group: for left in first.runs() {
-        let mut offsets = [0; 8];
-        offsets[0] = left.start;
-        for (i, c) in others.iter().enumerate() {
-            let runs = c.runs();
-            let Ok(idx) = runs.binary_search_by_key(&left.group, |r| r.group) else {
-                continue 'group;
-            };
-            debug_assert_eq!(runs[idx].len, left.len);
-            offsets[i + 1] = runs[idx].start;
-        }
-        spans.push(Span {
-            offsets,
-            len: left.len,
-        });
-    }
-    Some(spans)
 }
 
 // Each expansion only describes how to borrow and split a tuple. Pool
@@ -640,10 +524,40 @@ macro_rules! query {
                 let since = columns.since;
                 let revision = columns.revision;
                 let cols = columns.take([TypeId::of::<T>(), $(TypeId::of::<$ty::Target>(),)*]);
-                let selected = Self::with_access(|access| candidates(access, &cols, since));
+                let packed=Self::with_access(|terms|plan::borrowed_spans(terms,&cols));
+                let selected = if packed.is_none() {
+                    Self::with_access(|access| candidates(access, &cols, since))
+                } else {None};
                 let [first, $($field,)*] = cols;
                 let Some(lead) = first.and_then(|c| c.write::<T>(revision,selected.as_deref())) else { return (0,0) };
                 $(let $field = $ty::prepare($field,revision,None);)*
+                if let Some(spans)=packed {
+                    let mut total=(0,0);
+                    for span in spans {
+                        let (slice,stamp)=crate::batch::Rows::range(lead,span.offsets[0],span.len);
+                        let (count,batches)=crate::batch::packed(
+                            slice,span.len,[stamp],strategy,commands,crate::batch::Rows::split,
+                            |mut part,out|{
+                                for i in 0..part.len(){
+                                    let id=part.id(i);
+                                    let mut offsets=span.offsets[1..].iter();
+                                    $(let mut $field=$field;)*
+                                    $(
+                                        let offset=*offsets.next().unwrap_or_else(||unreachable!());
+                                        let index=(offset!=usize::MAX).then(||offset+part.start()-span.offsets[0]+i);
+                                        let Some($field)=$ty::dense(&mut $field,index,revision) else {continue;};
+                                    )*
+                                    let _=&mut offsets;
+                                    let first=part.tracked(i,&mut out.stamps[0],revision);
+                                    run(id,(first,$($field,)*),&mut out.commands);
+                                    out.count+=1;
+                                }
+                            });
+                        total.0+=count;
+                        total.1+=batches;
+                    }
+                    return total;
+                }
                 crate::batch::dispatch(lead, selected.as_deref(), strategy, commands, |id, value, changed, last_write, buffer| {
                     let first = Mut { value, changed, last_write, revision };
                     $(let mut $field = $field;)*
@@ -664,18 +578,75 @@ macro_rules! query {
             fn with_access<R>(visit: impl FnOnce(&[Access]) -> R) -> R {
                 visit(&[A::access(), $($ty::access(),)*])
             }
-            fn visit(
+            fn row_kernel<Callback>(run:Arc<Callback>)->Option<crate::disjoint::Kernel>
+            where Callback:for<'a> Fn(Entity,<Self as Query>::Row<'a>,&mut crate::Commands)+Send+Sync+'static {
+                if !Self::with_access(crate::disjoint::eligible) {return None;}
+                Some(crate::disjoint::Kernel::new::<A::Target>(move |world, mut part,output|{
+                    let revision=output.revision;
+                    $(let mut $field=$ty::prepare(
+                        world.columns.get(&TypeId::of::<$ty::Target>()).map(|c|Borrow::Read(c.as_ref())),
+                        revision,None,
+                    );)*
+                    for i in 0..part.ids.len() {
+                        let id=part.ids[i];
+                        let mut offsets=part.offsets[1..].iter();
+                        $(
+                            let offset=*offsets.next().unwrap_or_else(||unreachable!());
+                            let index=(offset!=usize::MAX).then(||offset+i);
+                            let Some($field)=$ty::dense(&mut $field,index,revision) else {continue;};
+                        )*
+                        let _=(&world,&mut offsets);
+                        let first=A::from_slice(part.tracked(i,&mut output.stamp,revision));
+                        run(id,(first,$($field,)*),&mut output.commands);
+                        output.count+=1;
+                    }
+                }))
+            }
+            fn visit_selected(
                 columns: Columns<'_>,
+                selection:Option<Vec<usize>>,
                 mut visit: impl for<'a> FnMut(Entity, <Self as Query>::Row<'a>),
             ) -> usize {
                 let since = columns.since;
                 let revision = columns.revision;
                 let cols = columns.take([TypeId::of::<A::Target>(), $(TypeId::of::<$ty::Target>(),)*]);
-                let selected = Self::with_access(|access| candidates(access, &cols, since));
+                let packed = if selection.is_none() {
+                    Self::with_access(|terms|plan::borrowed_spans(terms,&cols))
+                } else {None};
+                let selected = if let Some(mut positions)=selection {
+                    // A data term may itself be a revision filter. Intersect
+                    // only in that case. Remaining terms are checked by get().
+                    if since!=0 && Self::with_access(|terms|terms.iter().any(|a|a.change.is_some()))
+                        && let Some(other)=Self::with_access(|terms|candidates(terms,&cols,since)) {
+                        let mut ord=0;
+                        positions.retain(|p|{
+                            while other.get(ord).is_some_and(|n|n<p) {ord+=1;}
+                            other.get(ord)==Some(p)
+                        });
+                    }
+                    Some(positions)
+                } else if packed.is_some() {None} else {Self::with_access(|access| candidates(access, &cols, since))};
                 let [first, $($field,)*] = cols;
                 $(let mut $field = $ty::prepare($field,revision,None);)*
                 let mut lead = A::prepare(first,revision,selected.as_deref());
                 let mut matches = 0;
+                if let Some(runs)=packed {
+                    for range in runs {
+                        for row in 0..range.len {
+                            let Some((id,a))=A::at(&mut lead,range.offsets[0]+row,revision) else {break;};
+                            let mut offsets=range.offsets[1..].iter();
+                            $(
+                                let offset=*offsets.next().unwrap_or_else(||unreachable!());
+                                let index=(offset!=usize::MAX).then(||offset+row);
+                                let Some($field)=$ty::dense(&mut $field,index,revision) else {continue;};
+                            )*
+                            let _=&mut offsets;
+                            matches+=1;
+                            visit(id,(a,$($field,)*));
+                        }
+                    }
+                    return matches;
+                }
                 let limit = selected.as_ref().map_or(usize::MAX, Vec::len);
                 for ordinal in 0..limit {
                     let index = selected.as_ref().map_or(ordinal, |v| v[ordinal]);
@@ -701,9 +672,35 @@ query!(B:b,C:c,D:d,E:e,F:f,G:g);
 query!(B:b,C:c,D:d,E:e,F:f,G:g,H:h);
 
 impl World {
+    pub(crate) fn query_spans(&self, terms: &[Access]) -> Option<Vec<Span>> {
+        let cols: Vec<_> = terms
+            .iter()
+            .map(|a| self.columns.get(&a.id).map(|c| c.as_ref()))
+            .collect();
+        table_spans(terms, &cols)
+    }
+
+    /// Prepare a reusable table layout for direct queries outside a schedule.
+    pub fn prepare_query<Q: Query>(&mut self) -> Result<QueryPlan, DuplicateComponent> {
+        Q::with_access(validate)?;
+        self.flush_archetypes();
+        Q::with_access(|a| self.prepare_columns(a, None));
+        self.query_plan::<Q>()
+    }
     pub fn query_plan<Q: Query>(&self) -> Result<QueryPlan, DuplicateComponent> {
         Q::with_access(|access| {
             validate(access)?;
+            if self.layout.is_some()
+                && access.len() > 1
+                && let Some(spans) = self.query_spans(access)
+            {
+                return Ok(QueryPlan {
+                    driver: 0,
+                    lead_rows: self.columns[&access[0].id].entities().len(),
+                    candidates: spans.iter().map(|s| s.len).sum(),
+                    dense_runs: Some(spans.len()),
+                });
+            }
             Ok(QueryPlan::choose(access, |i| {
                 self.columns
                     .get(&access[i].id)
@@ -753,118 +750,5 @@ impl World {
     ) -> Result<usize, DuplicateComponent> {
         let writes = Q::with_access(validate)?;
         Ok(Q::visit(Columns::local(self, writes, since), visit))
-    }
-}
-
-// Tokio workers require owned inputs. Transfer the existing boxes, never
-// the components themselves. Only shared readers need reference counting.
-// The coordinator restores every column before propagating a worker panic.
-enum Loan {
-    Unique(Box<dyn Erased>),
-    Shared(Arc<Box<dyn Erased>>),
-}
-pub(crate) struct Partition {
-    slots: Vec<Option<Loan>>,
-    revision: u64,
-}
-impl Partition {
-    pub fn borrow(&mut self, since: u64) -> Columns<'_> {
-        Columns {
-            source: Source::Split(&mut self.slots),
-            since,
-            revision: self.revision,
-        }
-    }
-}
-
-enum Uses {
-    Writer(usize, usize),
-    Readers(Vec<(usize, usize)>),
-}
-#[derive(Default)]
-pub(crate) struct Split {
-    columns: HashMap<TypeId, Uses>,
-    layouts: Vec<(usize, bool)>,
-}
-impl Split {
-    pub fn push(&mut self, access: &[Access]) -> bool {
-        if access.iter().any(|a| {
-            self.columns
-                .get(&a.id)
-                .is_some_and(|c| a.write || matches!(c, Uses::Writer(..)))
-        }) {
-            return false;
-        }
-        let index = self.layouts.len();
-        self.layouts
-            .push((access.len(), access.iter().any(|a| a.write)));
-        for (slot, a) in access.iter().enumerate() {
-            if a.write {
-                self.columns.insert(a.id, Uses::Writer(index, slot));
-            } else if let Uses::Readers(users) = self
-                .columns
-                .entry(a.id)
-                .or_insert_with(|| Uses::Readers(Vec::new()))
-            {
-                users.push((index, slot));
-            }
-        }
-        true
-    }
-    pub fn take(&self, world: &mut World) -> Vec<Partition> {
-        let mut parts: Vec<_> = self
-            .layouts
-            .iter()
-            .map(|&(width, writes)| Partition {
-                slots: (0..width).map(|_| None).collect(),
-                revision: if writes {
-                    world.advance()
-                } else {
-                    world.revision
-                },
-            })
-            .collect();
-        for (id, users) in &self.columns {
-            let Some(column) = world.columns.remove(id) else {
-                continue;
-            };
-            match users {
-                Uses::Writer(i, j) => parts[*i].slots[*j] = Some(Loan::Unique(column)),
-                Uses::Readers(readers) => {
-                    let shared = Arc::new(column);
-                    for &(i, j) in readers {
-                        parts[i].slots[j] = Some(Loan::Shared(shared.clone()));
-                    }
-                }
-            }
-        }
-        parts
-    }
-
-    pub fn restore(&self, world: &mut World, parts: &mut [Partition]) {
-        for (&id, users) in &self.columns {
-            let value = match users {
-                Uses::Writer(i, j) => match parts[*i].slots[*j].take() {
-                    Some(Loan::Unique(column)) => Some(column),
-                    None => None,
-                    _ => unreachable!(),
-                },
-                Uses::Readers(readers) => {
-                    let mut value = None;
-                    for &(i, j) in readers {
-                        if let Some(Loan::Shared(column)) = parts[i].slots[j].take() {
-                            // Exactly the final owner returns the original box.
-                            if let Some(column) = Arc::into_inner(column) {
-                                value = Some(column);
-                            }
-                        }
-                    }
-                    value
-                }
-            };
-            if let Some(value) = value {
-                world.columns.insert(id, value);
-            }
-        }
     }
 }

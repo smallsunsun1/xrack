@@ -25,6 +25,14 @@ rust_binary(
     ],
 )
 
+rust_binary(
+    name = "ecs_queries",
+    srcs = ["runtime/ecs_queries.rs"],
+    edition = "2024",
+    tags = ["manual"],
+    deps = ["//crates/xrack-ecs:xrack_ecs"],
+)
+
 # Charts
 xr_ui_library(
     name = "canvas_benchmark_ui",

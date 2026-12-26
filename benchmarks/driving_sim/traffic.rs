@@ -141,6 +141,13 @@ impl App {
         }
         Ok(())
     }
+    fn adaptive(&mut self, enabled: bool) -> Result<(), Box<dyn std::error::Error>> {
+        match self {
+            App::Native(app) => app.set_adaptive(enabled),
+            App::Dynamic(app) => app.set("adaptive", Value::Bool(enabled))?,
+        }
+        Ok(())
+    }
     fn wide(&mut self, enabled: bool) -> Result<(), Box<dyn std::error::Error>> {
         match self {
             App::Native(app) => app.set_wide(enabled),
@@ -260,6 +267,12 @@ struct Options {
     /// Swap a non-tail vehicle and issue three pose writes per fleet.
     #[arg(long)]
     churn: bool,
+    /// Alternate two independent pools after two seed frames each.
+    #[arg(long,conflicts_with_all=["churn","grow","lod"])]
+    switch: bool,
+    /// Mix auto-simplified vehicle tables with ordinary vehicles and boxes.
+    #[arg(long,conflicts_with_all=["churn","grow","textured","wide"])]
+    lod: bool,
     /// Begin at 10,000 vehicles and append one row per mesh per frame.
     #[arg(long,conflicts_with_all=["resize","churn"])]
     grow: bool,
@@ -349,7 +362,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     app.textured(options.textured || options.wide)?;
     app.wide(options.wide)?;
+    app.adaptive(options.lod)?;
     app.reset(!options.open)?;
+    let mut chunks = options.switch.then(|| [fleet(), fleet()]);
     let mut pool = options.churn.then(fleet);
     if let Some(pool) = &mut pool {
         app.publish(pool)?;
@@ -390,6 +405,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         for i in 0..n + 2 {
             let scene = if i < n {
                 let a = Instant::now();
+                if let Some(chunks) = &mut chunks {
+                    let tick = i + if warm { 0 } else { n };
+                    let slot = (tick as usize / 2) % 2;
+                    let pool = &mut chunks[slot];
+                    edit(pool, tick)?;
+                    app.publish(pool)?;
+                }
                 if let Some(pool) = &mut pool {
                     if options.grow {
                         if i != 0 {
@@ -469,7 +491,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         assert_eq!(stats.last_raster_size, [3840, 2160]);
         assert_eq!(stats.last_sample_count, 4);
         if !warm {
-            if verify && stats.gpu_material_commands > baseline.gpu_material_commands {
+            if verify
+                && (stats.gpu_material_commands > baseline.gpu_material_commands
+                    || stats.gpu_lod_batches > baseline.gpu_lod_batches)
+            {
                 counts(&renderer)?;
             }
             if let (Some(capture), Some(path)) = (&capture, &options.gpu_timeline) {
@@ -483,7 +508,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 std::fs::write(path, csv)?;
             }
             println!(
-                "slots={} table_views={} table_runs={} table_rows={} expanded_frames={}",
+                "lod_plan_hits={} deferred={} lod_bins={} slots={} table_views={} table_runs={} table_rows={} expanded_frames={}",
+                stats.resident_lod_plan_hits - baseline.resident_lod_plan_hits,
+                stats.deferred_visibility_views - baseline.deferred_visibility_views,
+                stats.gpu_lod_batches - baseline.gpu_lod_batches,
                 renderer
                     .device
                     .limits()
@@ -1256,6 +1284,230 @@ fn resident_growth_preserves_slots_shadow_and_picking() -> Result<(), Box<dyn st
                 "mismatch at growth step {step}"
             );
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn alternating_pools_retain_local_rows_and_camera_occlusion_is_independent()
+-> Result<(), Box<dyn std::error::Error>> {
+    use xrack_runtime::scene3d::InstanceChunks3D;
+    let mut aot = App::Native(traffic_ui::Traffic::new());
+    let mut interpreter = interpreted()?;
+    aot.reset(true)?;
+    interpreter.reset(true)?;
+    let (renderer, device) = HeadlessRendererStartup::start().finish(&aot.scene(false)?)?;
+    let mut drawers = [renderer, Renderer::with_device(device.clone())?];
+    let mut reference = Renderer::with_device(device)?;
+    reference.use_reference_batches()?;
+    let mut pools = [fleet(), fleet()];
+    let mut chunks = InstanceChunks3D::default();
+    for tick in 0..10u32 {
+        let slot = usize::from((tick / 2) % 2 != 0);
+        let pool = &mut pools[slot];
+        edit(pool, tick)?;
+        let id = slot as u64;
+        assert!(chunks.publish(id, Point3D::default(), pool.snapshot(), 4.0));
+        let table = chunks.get(id).unwrap();
+        let mut expected = None;
+        for (app, renderer) in [&mut aot, &mut interpreter].into_iter().zip(&mut drawers) {
+            match app {
+                App::Native(ui) => ui.set_fleet(table.clone()),
+                App::Dynamic(ui) => ui.set("fleet", Value::InstanceTable3D(table.clone()))?,
+            }
+            let mut scene = view(app.scene(true)?);
+            let fit = tick >= 4 && !tick.is_multiple_of(2);
+            renderer.set_gpu_shadow_fitting(fit);
+            let v = &mut scene.children[0];
+            v.set_property("width", xrack_runtime::Length(640.).into());
+            v.set_property("height", xrack_runtime::Length(360.).into());
+            v.set_property("shadows", Value::Bool(tick >= 4));
+            v.set_property("shadow-map-size", Value::Int(256));
+            let depth = tick == 9;
+            v.set_property("depth-prepass", Value::Bool(depth));
+            let before = renderer.scene_draw_stats();
+            let output = renderer
+                .snapshot(&scene, 640, 360, 1., &Interaction::default())?
+                .rgba;
+            let after = renderer.scene_draw_stats();
+            if tick >= 4 && renderer.device.adapter_info().backend == wgpu::Backend::Metal {
+                assert_eq!(
+                    after.gpu_local_transform_bytes - before.gpu_local_transform_bytes,
+                    240,
+                    "tick {tick}"
+                );
+                assert_eq!(after.resident_patch_rows - before.resident_patch_rows, 5);
+                assert_eq!(
+                    after.deferred_visibility_views - before.deferred_visibility_views,
+                    u64::from(!depth)
+                );
+                assert_eq!(
+                    after.resident_shadow_fits > before.resident_shadow_fits,
+                    fit
+                );
+                assert_eq!(after.resident_table_slots, 2);
+            }
+            if expected.is_none() {
+                expected = Some(
+                    reference
+                        .snapshot(&scene, 640, 360, 1., &Interaction::default())?
+                        .rgba,
+                );
+            }
+            assert!(expected.as_ref() == Some(&output), "chunk mismatch {tick}");
+            if tick == 9 {
+                renderer.set_scene_instance_budget(800000);
+                let stats = renderer.scene_draw_stats();
+                assert!(stats.resident_table_gpu_bytes <= 800000);
+                if renderer.device.adapter_info().backend == wgpu::Backend::Metal {
+                    assert_eq!(stats.resident_table_slots, 1);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn mixed_lod_uses_level_materials_and_keeps_ordinary_siblings()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut aot = App::Native(traffic_ui::Traffic::new());
+    let mut interpreter = interpreted()?;
+    for app in [&mut aot, &mut interpreter] {
+        app.adaptive(true)?;
+        app.reset(true)?;
+    }
+    let (renderer, device) = HeadlessRendererStartup::start().finish(&aot.scene(false)?)?;
+    let mut drawers = [renderer, Renderer::with_device(device.clone())?];
+    let mut independent = Renderer::with_device(device)?;
+    independent.use_reference_batches()?;
+    for step in 0..3 {
+        let mut expected = None;
+        for (app, renderer) in [&mut aot, &mut interpreter].into_iter().zip(&mut drawers) {
+            let scene = view(app.scene(true)?);
+            let before = renderer.scene_draw_stats();
+            let output = renderer
+                .snapshot(&scene, 3840, 2160, 2., &Interaction::default())?
+                .rgba;
+            let after = renderer.scene_draw_stats();
+            if renderer.device.adapter_info().backend == wgpu::Backend::Metal {
+                assert!(after.gpu_lod_batches - before.gpu_lod_batches > 11);
+                if step > 0 {
+                    let Some(Value::SceneObjects(model)) =
+                        scene.children[0].properties.get("model")
+                    else {
+                        panic!("missing fleet")
+                    };
+                    assert!(
+                        !model.geometry_materialized(),
+                        "expanded automatic LOD at {step}"
+                    );
+                    assert_eq!(after.resident_table_views - before.resident_table_views, 1);
+                    assert_eq!(
+                        after.resident_lod_plan_hits - before.resident_lod_plan_hits,
+                        1
+                    );
+                }
+                assert!(after.material_palette_binds > before.material_palette_binds);
+                let rows = counts(renderer)?;
+                assert!(rows.len() > 61);
+                assert!(rows.iter().any(|&n| n > 1));
+                assert!(rows.iter().any(|&n| n == 0));
+                assert_eq!(rows.last().copied(), Some(4));
+            }
+            if expected.is_none() {
+                let image = independent
+                    .snapshot(&scene, 3840, 2160, 2., &Interaction::default())?
+                    .rgba;
+                if renderer.device.adapter_info().backend == wgpu::Backend::Metal {
+                    assert_eq!(counts(renderer)?, counts(&independent)?);
+                }
+                expected = Some(image);
+            }
+            assert!(
+                expected.as_ref() == Some(&output),
+                "LOD palette mismatch at step {step}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn predicted_chunks_publish_to_both_hosts_and_expire_under_pressure()
+-> Result<(), Box<dyn std::error::Error>> {
+    use xrack_runtime::{
+        Bounds3D,
+        scene3d::{ChunkSpec3D, InstanceStream3D, SceneCamera, StreamBudget3D},
+    };
+    let mut aot = App::Native(traffic_ui::Traffic::new());
+    let mut dynamic = interpreted()?;
+    aot.reset(true)?;
+    dynamic.reset(true)?;
+    let (first, device) = HeadlessRendererStartup::start().finish(&aot.scene(false)?)?;
+    let mut renderers = [first, Renderer::with_device(device)?];
+    let mut expected = None;
+    for (app, renderer) in [&mut aot, &mut dynamic].into_iter().zip(&mut renderers) {
+        let root = view(app.scene(false)?);
+        let lens = SceneCamera::for_view(&root.children[0], [1920., 1080.])
+            .ok_or("missing traffic lens")?;
+        let catalog = (0..100).map(|key| {
+            let x = key as f64 * 500.;
+            ChunkSpec3D {
+                key,
+                origin: Point3D::new(x, 0., 0.),
+                radius: 5.,
+                bytes: 800_000,
+                bounds: Bounds3D::new(
+                    Point3D::new(x - 205., -120., -6.),
+                    Point3D::new(x + 205., 120., 6.),
+                ),
+            }
+        });
+        let mut stream = InstanceStream3D::new(catalog).ok_or("invalid traffic catalog")?;
+        let config = StreamBudget3D {
+            bytes: 1_600_000,
+            max_in_flight: 2,
+            margin: 20.,
+        };
+        let frame = stream.update(&lens, [500., 0., 0.], config).unwrap();
+        assert_eq!(
+            frame.requests.iter().map(|r| r.key).collect::<Vec<_>>(),
+            [0, 1]
+        );
+        assert!(frame.visible.is_empty());
+        for job in frame.requests {
+            job.complete(fleet().snapshot());
+        }
+        let mut frame = stream.update(&lens, [500., 0., 0.], config).unwrap();
+        assert_eq!(frame.visible.len(), 1);
+        assert!(stream.ready().get(1).is_some());
+        let (_, _, table) = frame.visible.pop().unwrap();
+        match app {
+            App::Native(ui) => ui.set_fleet(table),
+            App::Dynamic(ui) => ui.set("fleet", Value::InstanceTable3D(table))?,
+        }
+        let scene = view(app.scene(true)?);
+        let image = renderer
+            .snapshot(&scene, 960, 540, 1., &Interaction::default())?
+            .rgba;
+        if let Some(prior) = &expected {
+            assert!(&image == prior);
+        } else {
+            expected = Some(image);
+        }
+        let frame = stream
+            .update(
+                &lens,
+                [500., 0., 0.],
+                StreamBudget3D {
+                    bytes: 800_000,
+                    ..config
+                },
+            )
+            .unwrap();
+        assert_eq!(frame.evicted, [1]);
+        assert_eq!(frame.visible[0].0, 0);
     }
     Ok(())
 }

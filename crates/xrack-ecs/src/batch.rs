@@ -41,7 +41,7 @@ impl BatchingStrategy {
 }
 
 #[cfg(not(target_family = "wasm"))]
-fn pool() -> Option<&'static rayon_core::ThreadPool> {
+pub(crate) fn pool() -> Option<&'static rayon_core::ThreadPool> {
     static POOL: std::sync::OnceLock<Option<rayon_core::ThreadPool>> = std::sync::OnceLock::new();
     POOL.get_or_init(|| {
         let width = crate::executor::width().min(8);
@@ -105,6 +105,9 @@ pub(crate) struct Rows<'a, T> {
 }
 
 impl<T> Rows<'_, T> {
+    pub(crate) fn start(&self) -> usize {
+        self.offset
+    }
     pub fn id(&self, index: usize) -> Entity {
         self.ids[index]
     }

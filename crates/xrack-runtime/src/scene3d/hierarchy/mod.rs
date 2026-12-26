@@ -2120,6 +2120,32 @@ struct LodGroup {
     bounds: Bounds3D,
 }
 
+// A deferred LOD group still needs the exact CPU bounds for camera
+// selection, picking and the non-GPU path. Compute them directly from the
+// compact poses without constructing any per-instance SceneObjects.
+fn deferred_lod_bounds(batch: &TableBatch) -> Option<(Bounds3D, f64)> {
+    let [object] = batch.template.as_slice() else {
+        return None;
+    };
+    let root = batch.mount.root.unwrap_or(batch.mount.world);
+    if !root.translation_only() || !object.clone().relative_to(root)?.identity_placement() {
+        return None;
+    }
+    let samples = batch.table.translated_rows(root)?;
+    let (min, max) = object.render_bounds();
+    let local = Bounds3D { min, max };
+    let mut union = None;
+    let mut radius = 0.0_f64;
+    for i in 0..samples.len() {
+        let mut pose = samples[i].transform;
+        pose.origin += root.origin;
+        let bounds = local.transform(pose.rows());
+        radius = radius.max(LodProjection::Orthographic(1.).size(bounds));
+        union = Some(union.map_or(bounds, |old: Bounds3D| old.union(bounds)));
+    }
+    Some((union?, radius))
+}
+
 // Automatic simplification preserves the single rigid mesh's transforms, vertex
 // attributes and materials. Authored, multi-part, styled and deforming assets
 // still require the full pose/replacement path.
@@ -2129,11 +2155,12 @@ fn rigid_table_levels(
     levels: &[LodLevel],
     adaptive: bool,
     radius: f64,
+    deferred: bool,
 ) -> Option<f64> {
     let [mesh] = source.mesh.as_ref()?.geometry_meshes() else {
         return None;
     };
-    if rows.len() != source.placements.as_ref()?.len()
+    if (!deferred && rows.len() != source.placements.as_ref()?.len())
         || rows
             .iter()
             .any(|o| &o.mesh != mesh || o.skin_palette().is_some() || o.morph_weights().is_some())
@@ -3995,7 +4022,7 @@ impl SceneModel {
             || self.has_spatial_sections()
             || self.has_spatial_particles()
             || self.has_subtree_lods()
-            || !self.lod_groups.is_empty()
+            || (!self.lod_groups.is_empty() && !matches!(self.geometry, ModelGeometry::Tables(_)))
         {
             return None;
         }
@@ -4011,6 +4038,30 @@ impl SceneModel {
                 .as_ref(),
             ModelGeometry::Composed(parts) => parts.projection(),
         }
+    }
+
+    #[doc(hidden)]
+    pub fn uses_primary_tables(&self, camera: &SceneCamera, fade: SceneLodFade) -> bool {
+        if let Some(composition) = self.composition() {
+            return composition.uses_primary_tables(camera, fade);
+        }
+        if self.lod_groups.is_empty() {
+            return true;
+        }
+        if camera.instance_lod_projection().is_none() || fade.pixels != 0.0 {
+            return false;
+        }
+        let view = LodView {
+            projected: Some((camera.lod_projection(), 0.)),
+            eye: None,
+            distance_fade: 0.,
+            allow_subtree_fade: false,
+            bias: camera.lod_bias,
+            subtree_bias: camera.subtree_lod_bias,
+        };
+        self.lod_groups
+            .iter()
+            .all(|g| g.instance_radius.is_some() && matches!(g.select(&view), LodChoice::Single(0)))
     }
 
     #[doc(hidden)]
@@ -6511,8 +6562,11 @@ fn prepare_nodes(
     } else {
         HashMap::new()
     };
-    // Only defer fixed rigid tables. LOD, sockets, physics, controllers
-    // and mixed source lists may depend on actual expanded offsets here.
+    // Automatic rigid levels share one validated placement stream. Only
+    // these homogeneous batches can preserve physical offsets lazily.
+    let automatic_tables = nodes
+        .iter()
+        .any(|n| matches!(n.mesh, Some(MeshAsset::Lods(_))));
     let mut deferred = (renderables
         && !nodes.is_empty()
         && !has_subtree_lods
@@ -6524,8 +6578,10 @@ fn prepare_nodes(
             node.placements
                 .as_ref()
                 .is_some_and(|table| table.len() >= 128)
-                && matches!(&node.mesh, Some(MeshAsset::Static(mesh))
-                    if mesh.influences().is_none() && mesh.morph_geometry().is_none())
+                && matches!(match &node.mesh{
+                    Some(MeshAsset::Lods(levels)) if node.instancing_lod_factor.is_none() && node.lod_bias>0.=>Some(levels.primary()),
+                    other=>other.as_ref(),
+                }, Some(MeshAsset::Static(mesh)) if mesh.influences().is_none() && mesh.morph_geometry().is_none())
                 && node.model_blend.is_none()
                 && node.physics.is_none()
                 && node.collision_shapes.is_none()
@@ -6540,6 +6596,7 @@ fn prepare_nodes(
     // Preserve primary row order, including each replacement's position in it.
     let mut objects = Vec::new();
     let mut lod_groups = Vec::new();
+    let mut table_rows = 0usize;
     if renderables || track_imported_cameras {
         for (index, (mut node, pose)) in nodes.into_iter().zip(poses.iter().copied()).enumerate() {
             if let Pose::Ready(world) = pose
@@ -6621,10 +6678,11 @@ fn prepare_nodes(
                         &mut hidden_collider_budget,
                     ));
                 }
-                let candidate = mount
+                let mut candidate = mount
                     .filter(|_| !levels.is_empty())
                     .map(|mount| (node.clone(), mount, levels, automatic));
-                let start = objects.len();
+                let mut start = objects.len();
+                let before_batches = deferred.as_ref().map_or(0, Vec::len);
                 let cameras = named_camera_owners
                     .get(index)
                     .map(|&named| (&mut imported_cameras, named));
@@ -6641,7 +6699,63 @@ fn prepare_nodes(
                     node_frame,
                     (cache, deferred.as_mut()),
                 );
-                let end = objects.len();
+                let mut end = objects.len();
+                if automatic_tables
+                    && let Some(batches) = deferred.as_mut()
+                    && batches.len() > before_batches
+                {
+                    let batch = &mut batches[before_batches];
+                    let count = batch.table.len();
+                    // If any offset is uncertain, restore the ordinary expansion
+                    // in source order. Previously validated ranges remain valid.
+                    let metrics = if table_rows + count <= MAX_NODES {
+                        deferred_lod_bounds(batch)
+                    } else {
+                        None
+                    };
+                    let mut accepted = false;
+                    if let Some((bounds, radius)) = metrics {
+                        if let Some((source, mount, levels, true)) = candidate.as_mut() {
+                            levels.sort_by(|a, b| {
+                                a.threshold.cutoff(1.).total_cmp(&b.threshold.cutoff(1.))
+                            });
+                            levels.dedup_by(|a, b| a.threshold == b.threshold);
+                            if let Some(radius) = rigid_table_levels(
+                                &mut batch.template,
+                                source,
+                                levels,
+                                true,
+                                radius,
+                                true,
+                            ) {
+                                lod_groups.push(LodGroup {
+                                    range: table_rows..table_rows + count,
+                                    source: source.clone(),
+                                    mount: *mount,
+                                    levels: std::mem::take(levels),
+                                    instance_radius: Some(radius),
+                                    fixed_level: None,
+                                    morph_error_scale: 1.,
+                                    bounds,
+                                });
+                                accepted = true;
+                            }
+                        } else if candidate.is_none() {
+                            accepted = true;
+                        }
+                    }
+                    if accepted {
+                        table_rows += count;
+                        continue;
+                    }
+                    for (index, packet) in deferred.take().into_iter().flatten().enumerate() {
+                        if index == before_batches {
+                            start = objects.len();
+                        }
+                        SceneNode::expand_table(packet, &mut objects);
+                    }
+                    end = objects.len();
+                }
                 if let Some((mut source, mount, mut levels, automatic)) = candidate
                     && start < end
                 {
@@ -6703,6 +6817,7 @@ fn prepare_nodes(
                                 &levels,
                                 fixed_level.is_none(),
                                 radius,
+                                false,
                             )
                         })
                         .flatten();

@@ -398,7 +398,18 @@ fn shrinking_and_regrowing_instance_streams_only_patch_live_rows() {
     assert_eq!(changed_rows(old[..2].iter(), old.iter()), None);
 }
 
+// Static command templates depend on the seed and projection. Live
+// instance counts and visibility are recomputed by the GPU every view.
+struct LodCommands {
+    source: Weak<InstanceSet>,
+    projection: [f32; 3],
+    batches: super::instance_compact::Batches,
+    draws: Vec<ColorDraw>,
+    bins: Vec<Mesh3D>,
+}
+
 pub(super) struct InstanceBuffers {
+    lod_commands: Option<LodCommands>,
     pub(super) reference: bool,
     sets: VecDeque<Arc<InstanceSet>>,
     picks: pick::Picker,
@@ -439,6 +450,7 @@ impl InstanceBuffers {
             sparse: sparse::Sparse::default(),
             materials: materials::Cache::default(),
             tables: VecDeque::new(),
+            lod_commands: None,
             visibility: VecDeque::new(),
             color_plans: VecDeque::new(),
             transfers: VertexTransfers {
@@ -501,6 +513,7 @@ impl InstanceBuffers {
         // A cancelled encoder may contain unpublished local-matrix edits.
         self.transfers.parents.invalidate_local();
         self.tables.clear();
+        self.lod_commands = None;
         self.sets.clear();
         self.visibility.clear();
         self.color_plans.clear();
@@ -605,6 +618,67 @@ impl InstanceBuffers {
         if self.keep_casters || !set.supports_gpu_frustum() || projection[0] <= 0. {
             return None;
         }
+        let count = objects.len();
+        let cached = self.lod_commands.as_ref().is_some_and(|c| {
+            c.source.as_ptr() == Arc::as_ptr(set)
+                && std::ptr::eq(set.source.as_ptr(), objects as *const [SceneObject])
+                && c.projection == projection
+        });
+        if cached {
+            stats.resident_lod_plan_hits += 1;
+        } else {
+            self.lod_commands = Some(Self::build_lod_commands(
+                device, queue, set, objects, meshes, projection,
+            )?);
+        }
+        let commands = self.lod_commands.as_ref()?;
+        let (compact, mut indirect) = self.frustum.encode(
+            (device, encoder, uploads),
+            &set.buffer,
+            count as u32,
+            (camera.clip_rows(), false, None),
+            &commands.batches,
+            stats,
+        )?;
+        self.recorded = None;
+        self.hit = false;
+        indirect.lod_meshes = commands.bins.clone();
+        indirect.palette = !self.reference;
+        self.materials.last = Some(indirect.args.clone());
+        stats.gpu_lod_batches += commands.draws.len() as u64;
+        Some(Arc::new(ColorPlan {
+            source: Arc::downgrade(set),
+            visibility: Arc::new(SceneVisibility::all(count)),
+            include_blended: false,
+            allow_compaction: true,
+            probes: None,
+            lightmaps: false,
+            indirect: Some(indirect),
+            compact_lightmaps: None,
+            compact: Some(compact),
+            compact_data: None,
+            compact_rows: Vec::new(),
+            draws: commands.draws.clone(),
+        }))
+    }
+
+    fn build_lod_commands(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        set: &Arc<InstanceSet>,
+        objects: &[SceneObject],
+        meshes: &mut super::MeshCache,
+        projection: [f32; 3],
+    ) -> Option<LodCommands> {
+        // Ordinary opaque siblings use one unsplit bin. Do not allocate
+        // extended descriptors if no mesh actually has automatic levels.
+        if !set
+            .draw_ranges()
+            .iter()
+            .any(|r| !objects[r.start as usize].instance_lods().is_empty())
+        {
+            return None;
+        }
         let mut batches = super::instance_compact::Batches::default();
         batches.lod_bins = true;
         let mut draws = Vec::new();
@@ -614,10 +688,9 @@ impl InstanceBuffers {
             let rows = &objects[range.start as usize..range.end as usize];
             let first = &rows[0];
             let levels = first.instance_lods();
-            if levels.is_empty()
-                || rows.iter().any(|o| {
-                    !std::ptr::eq(o.instance_lods(), levels) && o.instance_lods() != levels
-                })
+            if rows
+                .iter()
+                .any(|o| !std::ptr::eq(o.instance_lods(), levels) && o.instance_lods() != levels)
             {
                 return None;
             }
@@ -635,7 +708,9 @@ impl InstanceBuffers {
                 }
                 let mesh = meshes.get(device, queue, kind);
                 batches.push(range, first, mesh, offset)?;
-                batches.lod([min, max], projection);
+                if !levels.is_empty() {
+                    batches.lod([min, max], projection);
+                }
                 let end = offset.checked_add(range.len() as u32)?;
                 draws.push(ColorDraw {
                     source: range.start,
@@ -649,32 +724,13 @@ impl InstanceBuffers {
         }
         let count = objects.len();
         batches.finish(count as u32);
-        let (compact, mut indirect) = self.frustum.encode(
-            (device, encoder, uploads),
-            &set.buffer,
-            count as u32,
-            (camera.clip_rows(), false, None),
-            &batches,
-            stats,
-        )?;
-        self.recorded = None;
-        self.hit = false;
-        indirect.lod_meshes = bins;
-        stats.gpu_lod_batches += draws.len() as u64;
-        Some(Arc::new(ColorPlan {
+        Some(LodCommands {
             source: Arc::downgrade(set),
-            visibility: Arc::new(SceneVisibility::all(count)),
-            include_blended: false,
-            allow_compaction: true,
-            probes: None,
-            lightmaps: false,
-            indirect: Some(indirect),
-            compact_lightmaps: None,
-            compact: Some(compact),
-            compact_data: None,
-            compact_rows: Vec::new(),
+            projection,
+            batches,
             draws,
-        }))
+            bins,
+        })
     }
 
     pub fn frustum_plan(
@@ -1915,6 +1971,11 @@ impl InstanceDrawPlan {
                 Some(range)
                     if instance_rigid
                         && objects[range.start as usize].mesh == object.mesh
+                        && (std::ptr::eq(
+                            objects[range.start as usize].instance_lods(),
+                            object.instance_lods(),
+                        ) || objects[range.start as usize].instance_lods()
+                            == object.instance_lods())
                         && objects[range.start as usize].is_reflected()
                             == object.is_reflected()
                         && view.is_none_or(|view| {

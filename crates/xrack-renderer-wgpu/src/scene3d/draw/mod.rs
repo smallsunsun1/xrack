@@ -239,6 +239,12 @@ impl SceneRenderer {
         }
         let scene = self.scene.as_mut()?;
         let layout = model.table_projection()?;
+        if !model.uses_primary_tables(
+            camera,
+            xrack_runtime::scene3d::SceneLodFade::from_node(node),
+        ) {
+            return None;
+        }
         scene.shadows.gpu_fitting = self.gpu_shadow_fitting;
         let before = scene.instances.uploaded_bytes();
         let draw = scene.instances.resident_draw(

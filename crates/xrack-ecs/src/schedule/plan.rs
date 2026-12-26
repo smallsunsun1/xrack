@@ -162,9 +162,10 @@ impl Schedule {
                 let depth = layers
                     .iter()
                     .filter(|(_, _, previous)| {
-                        current
-                            .iter()
-                            .any(|a| previous.iter().any(|b| a.conflicts(*b)))
+                        !crate::disjoint::complementary(current, previous)
+                            && current
+                                .iter()
+                                .any(|a| previous.iter().any(|b| a.conflicts(*b)))
                     })
                     .map(|(depth, _, _)| depth + 1)
                     .max()
@@ -193,6 +194,7 @@ impl Schedule {
         while start < order.len() {
             let mut end = start + 1;
             let mut split = None;
+            let mut complementary = false;
             match eligible(start) {
                 Some(Operation::Read(_)) => {
                     while end < order.len() && matches!(eligible(end), Some(Operation::Read(_))) {
@@ -207,11 +209,19 @@ impl Schedule {
                             break;
                         };
                         if !group.push(access) {
+                            if end == start + 1
+                                && let Some(Operation::Query { access: first, .. }) =
+                                    eligible(start)
+                                && crate::disjoint::complementary(first, access)
+                            {
+                                complementary = true;
+                                end += 1;
+                            }
                             break;
                         }
                         end += 1;
                     }
-                    if end > start + 1 {
+                    if !complementary && end > start + 1 {
                         split = Some(group);
                     }
                 }
@@ -220,6 +230,7 @@ impl Schedule {
             batches.push(Batch {
                 range: start..end,
                 split,
+                complementary,
             });
             start = end;
         }

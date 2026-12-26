@@ -76,7 +76,14 @@ impl InstanceBuffers {
         // previous GPU transforms no longer equal the original CPU vertices.
         let promoted = self.sets.is_empty() && self.tables.front().is_some_and(|t| t.promoted);
         let old = if promoted {
-            &self.tables.front()?.set
+            let front = self.tables.front()?;
+            // The generic CPU mirror path may consume an old static seed.
+            // A promoted pool owns a versioned local stream and must survive
+            // the first frame of a different pool, even for identical meshes.
+            if front.local.resident.is_some() {
+                return None;
+            }
+            &front.set
         } else {
             self.sets.front()?
         };
@@ -529,7 +536,29 @@ use xrack_runtime::scene3d::{SceneGeometry, TableProjection};
 /// A previous successful opaque GPU pass proves the immutable vertex layout.
 /// On promotion its buffer leaves the ordinary CPU-mirror cache. Never use
 /// the seed's poses for picking, bounds, visibility or incremental uploads.
+#[derive(Default)]
+struct LocalRows {
+    resident: Option<(Vec<Table>, wgpu::Buffer)>,
+    bindings: [Option<PoseBinding>; 2],
+}
+impl LocalRows {
+    fn exchange(&mut self, state: &mut Parents) {
+        std::mem::swap(&mut self.resident, &mut state.resident);
+        std::mem::swap(&mut self.bindings, &mut state.bindings);
+    }
+    fn bytes(&self) -> u64 {
+        self.resident.as_ref().map_or(0, |(_, b)| b.size())
+            + self
+                .bindings
+                .iter()
+                .flatten()
+                .map(|b| b.poses.size())
+                .sum::<u64>()
+    }
+}
+
 pub(super) struct Tables {
+    local: LocalRows,
     layout: Arc<TableProjection>,
     templates: Arc<SceneGeometry>,
     set: Arc<InstanceSet>,
@@ -539,6 +568,7 @@ pub(super) struct Tables {
 
 pub(in crate::scene3d) struct TableDraw {
     pub seed: Arc<TableProjection>,
+    pub after_shadows: Vec<super::super::instance_compact::VisibilityPass>,
     pub templates: Arc<SceneGeometry>,
     pub set: Arc<InstanceSet>,
     pub plan: Arc<ColorPlan>,
@@ -642,7 +672,14 @@ impl InstanceBuffers {
             );
             self.transfers.allocations += 1;
             self.sets.retain(|s| s.buffer != entry.set.buffer);
+            // Preserve the local buffer for device-side migration but
+            // release the old destination captured by the bind groups.
+            let local = LocalRows {
+                resident: entry.local.resident.take(),
+                ..Default::default()
+            };
             *entry = Tables {
+                local,
                 layout: seed,
                 templates,
                 set: Arc::new(set),
@@ -682,7 +719,7 @@ impl InstanceBuffers {
         stats.resident_table_gpu_bytes = self
             .tables
             .iter()
-            .map(|entry| entry.set.buffer.size())
+            .map(|entry| entry.set.buffer.size() + entry.local.bytes())
             .sum::<u64>()
             + parents
                 .resident
@@ -723,6 +760,7 @@ impl InstanceBuffers {
             }
             self.transfers.protected.clear();
             self.resident_batches = None;
+            self.lod_commands = None;
             self.frustum.trim();
             self.cancel_visibility();
             self.materials = Default::default();
@@ -759,11 +797,6 @@ impl InstanceBuffers {
             || layout.row_count() != geometry.len()
             || !std::ptr::eq(set.source.as_ptr(), Arc::as_ptr(geometry.objects()))
             || !geometry.allows_table_reuse()
-            || set.draw_ranges().iter().any(|range| {
-                !geometry.objects()[range.start as usize]
-                    .instance_lods()
-                    .is_empty()
-            })
             || layout
                 .runs()
                 .any(|(start, _, head)| &geometry.objects()[start] != head)
@@ -780,6 +813,7 @@ impl InstanceBuffers {
         }
         stats.resident_table_seeds += 1;
         self.tables.push_front(Tables {
+            local: LocalRows::default(),
             last: Vec::new(),
             layout: layout.clone(),
             templates: geometry.clone(),
@@ -797,6 +831,12 @@ impl InstanceBuffers {
         (casters, depth_consumer): (bool, bool),
         stats: &mut super::super::SceneDrawStats,
     ) -> Option<TableDraw> {
+        let adaptive = layout
+            .runs()
+            .any(|(_, _, head)| !head.instance_lods().is_empty());
+        if adaptive && (casters || depth_consumer) {
+            return None;
+        }
         if self.reference {
             return None;
         }
@@ -869,13 +909,23 @@ impl InstanceBuffers {
         }
         let shared = resident.last == groups;
         if !shared {
-            self.transfers.move_tables(
+            // Keep mutable pool revisions with the resident layout. Swapping
+            // worlds must not replace the previous chunk's dirty-row base.
+            let pooled = layout.runs().any(|(_, _, o)| o.instance_edits().is_some());
+            if pooled {
+                resident.local.exchange(&mut self.transfers.parents);
+            }
+            let moved = self.transfers.move_tables(
                 device,
                 (encoder, uploads),
                 &set,
                 &groups,
                 (templates.objects(), Some(layout)),
-            )?;
+            );
+            if pooled {
+                resident.local.exchange(&mut self.transfers.parents);
+            }
+            moved?;
             std::mem::swap(&mut resident.last, &mut groups);
             self.uploads += 1;
         }
@@ -884,11 +934,37 @@ impl InstanceBuffers {
         // Buffer identity is stable, but every pose was replaced. Reuse the
         // immutable batch descriptors, never the preceding visibility result.
         self.recorded = None;
-        // A camera-only occlusion list is insufficient for depth, AO or
-        // off-camera shadow casters. Use the common rigid frustum stream
-        // and preserve its full caster tail when a light needs it.
-        self.retain_shadow_rows(casters);
-        let plan = if casters || depth_consumer {
+        // Shadow depth reads the unpermuted source. Only the camera can
+        // use material occlusion. Early depth and AO must see visibility first.
+        let late = casters && !depth_consumer && set.plan.prepasses.iter().all(Vec::is_empty);
+        self.retain_shadow_rows(casters && !late);
+        self.frustum.deferred = late.then(|| Vec::with_capacity(3));
+        let visible = if adaptive {
+            Some(self.lod_plan(
+                (device, queue, encoder, uploads),
+                &set,
+                templates.objects(),
+                meshes,
+                camera,
+                stats,
+            )?)
+        } else if !depth_consumer && (!casters || late) {
+            self.material_plan(
+                (device, queue, encoder, uploads),
+                &set,
+                (templates.objects(), Some((layout, &seed))),
+                meshes,
+                (camera, size),
+                stats,
+            )
+        } else {
+            None
+        };
+        let after_shadows = self.frustum.deferred.take().unwrap_or_default();
+        let plan = visible.or_else(|| {
+            // Without a material occluder the ordinary frustum stream
+            // retains both partitions for the shadow draw.
+            self.retain_shadow_rows(casters);
             let plan = self.frustum_plan(
                 (device, queue, encoder, uploads),
                 &set,
@@ -899,17 +975,10 @@ impl InstanceBuffers {
             )?;
             stats.gpu_frustum_candidates += layout.row_count() as u64;
             stats.gpu_frustum_batches += set.draw_ranges().len() as u64;
-            plan
-        } else {
-            self.material_plan(
-                (device, queue, encoder, uploads),
-                &set,
-                (templates.objects(), Some((layout, &seed))),
-                meshes,
-                (camera, size),
-                stats,
-            )?
-        };
+            Some(plan)
+        });
+        let plan = plan?;
+        stats.deferred_visibility_views += u64::from(!after_shadows.is_empty());
         self.recorded = None;
         stats.resident_shared_views += u64::from(shared);
         stats.resident_selected_views += u64::from(!selection.is_empty());
@@ -919,6 +988,7 @@ impl InstanceBuffers {
         stats.resident_table_runs += layout.runs().len() as u64;
         Some(TableDraw {
             seed,
+            after_shadows,
             selected: !selection.is_empty(),
             templates,
             set,

@@ -238,13 +238,18 @@ impl<'a> Passes<'_, 'a> {
         }
         let sampler = scene.shadows.sampler.clone();
         let reuse = scene.planner.as_ref().is_some_and(|p| p.reuse);
+        let late = frame
+            .table_draw
+            .map_or(&[][..], |draw| draw.after_shadows.as_slice());
         let shadow = scene.shadows.prepare(
             ctx,
             queue,
             gpu.meshes,
             geometry,
             request,
-            color_plan.as_deref().filter(|_| keep_casters),
+            color_plan
+                .as_deref()
+                .filter(|_| keep_casters && late.is_empty()),
             if reuse && !capturing && known_inputs {
                 instances
                     .filter(|set| set.buffer_offsets().is_empty())
@@ -254,6 +259,9 @@ impl<'a> Passes<'_, 'a> {
             },
             extensions.as_ref(),
         );
+        for job in late {
+            job.encode(ctx.encoder);
+        }
         let direct_lighting = illumination.directional
             && environment.is_none()
             && probes.is_none()

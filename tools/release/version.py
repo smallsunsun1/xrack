@@ -19,6 +19,7 @@ CARGO_LOCKS = (
     Path("Cargo.lock"),
     Path("examples/emberwatch/Cargo.lock"),
     Path("examples/game-plugin/Cargo.lock"),
+    Path("benchmarks/runtime/bevy/Cargo.lock"),
 )
 # Match release fields, not example application versions or historical notes.
 DEPENDENCY = r'(?m)^xrack(?:c)?(?:-[\w-]+)?\s*=\s*(?:\{[^}\n]*?\bversion\s*=\s*)?"=?'

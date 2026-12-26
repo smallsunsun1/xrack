@@ -1,0 +1,21 @@
+[workspace]
+resolver = "2"
+
+[package]
+name = "ecs-query-comparison"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+bevy_ecs = { version = "=0.20.1", default-features = false, features = ["std", "multi_threaded"] }
+bevy_tasks = { version = "=0.20.1", features = ["multi_threaded"] }
+xrack-ecs = { path = "../../../crates/xrack-ecs" }
+
+[[bin]]
+name = "bevy-queries"
+path = "main.rs"
+
+[[bin]]
+name = "xrack-queries"
+path = "../ecs_queries.rs"

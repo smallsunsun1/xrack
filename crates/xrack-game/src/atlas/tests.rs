@@ -946,3 +946,45 @@ fn queued_clip_boundaries_are_bounded_and_keep_original_finish_names() -> io::Re
     assert!(sprite.playing && !sprite.completed);
     Ok(())
 }
+
+#[test]
+fn frame_progress_preserves_reverse_ping_pong_and_variant_phase() -> io::Result<()> {
+    for speed in [50, -50] {
+        let mut f = keyed_clip(Playback::PingPong, speed)?;
+        let mut variant = f.named("Attack").unwrap().clone();
+        variant.name = "Shield".into();
+        variant.set_key(
+            f.grid,
+            FrameKey {
+                index: 2,
+                ticks: 8,
+                cell: Some(6),
+                marker: "Block".into(),
+            },
+        )?;
+        f.define(None, variant)?;
+        f.set_frame_and_progress(2, 0.25)?;
+        assert_eq!(f.frame_progress(), 0.25);
+        f.playing = false;
+        assert!(f.switch_preserving_frame("Shield")?);
+        assert!(!f.playing);
+        assert_eq!(
+            (f.logical_frame(), f.frame(), f.frame_progress()),
+            (2, 6, 0.25)
+        );
+        let before = f.clone();
+        assert!(f.set_frame_and_progress(2, f64::NAN).is_err());
+        assert!(f.switch_preserving_frame("missing").is_err());
+        assert_eq!(before, f);
+        f.playing = true;
+        f.advance_with_markers(1, |_, _, _| panic!("a seek must not replay the marker"));
+        assert_eq!(f.frame_progress(), if speed > 0 { 0.3125 } else { 0.1875 });
+    }
+    let mut f = keyed_clip(Playback::PingPong, 100)?;
+    f.advance(10);
+    assert_eq!(f.logical_frame(), 2);
+    f.set_frame_and_progress(2, 0.75)?;
+    f.advance(1);
+    assert_eq!(f.frame_progress(), 0.5);
+    Ok(())
+}

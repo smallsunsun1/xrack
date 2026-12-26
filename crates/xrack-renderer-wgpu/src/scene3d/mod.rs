@@ -426,6 +426,7 @@ pub struct SceneDrawStats {
     pub gpu_frustum_batches: u64,
     /// Number of GPU-classified indirect geometry bins, including empty bins.
     pub gpu_lod_batches: u64,
+    pub resident_lod_plan_hits: u64,
     /// Candidate rows before GPU frustum tests. No visibility readback.
     pub gpu_frustum_candidates: u64,
     /// Candidate instance/part pairs classified by GPU material compaction.
@@ -445,6 +446,8 @@ pub struct SceneDrawStats {
     pub resident_growths: u64,
     pub resident_migrated_bytes: u64,
     pub resident_shadow_fits: u64,
+    /// Camera-only culling recorded after independent shadow depth.
+    pub deferred_visibility_views: u64,
     pub resident_patch_rows: u64,
     pub resident_table_rows: u64,
     pub resident_table_runs: u64,
