@@ -1,0 +1,87 @@
+name: Frozen XRack 0.16.0 browser device diagnostics
+
+on:
+  push:
+    branches: ['verify/xrack-0.16.0-f06558ca']
+    paths: ['.github/workflows/verify-frozen-gpu.yml']
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  web:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          fetch-depth: 0
+          ref: 'f06558ca9e0c145a53b84ef11cf228027fa0b3cc'
+          persist-credentials: false
+      - name: Verify the frozen source on main
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "f06558ca9e0c145a53b84ef11cf228027fa0b3cc"
+          git merge-base --is-ancestor HEAD origin/main
+          python3 tools/release/version.py check --tag v0.16.0
+      - name: Download the Linux host compiler
+        if: hashFiles('examples/web/build.sh') != ''
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          github-token: ${{ github.token }}
+          run-id: 51801275466
+          name: xrackc-ubuntu-24.04
+          path: .tools/dist
+      - name: Compare the shipped contract with two software WebGPU configurations
+        env:
+          XRACK_SOFTWARE_GPU: "1"
+          XRACK_WEB_ROUNDS: "0"
+          DEBUG: pw:browser
+        run: |
+          set -euo pipefail
+          mkdir -p .tools/web-compiler
+          tar -xzf .tools/dist/xrackc-*-x86_64-unknown-linux-gnu.tar.gz --strip-components=1 -C .tools/web-compiler
+          export XRACKC="$PWD/.tools/web-compiler/xrackc"
+          rustup target add wasm32-unknown-unknown
+          bash examples/web/build.sh contract
+          npm install --prefix .tools/web-tests --no-save --ignore-scripts playwright-core@1.62.1
+          export NODE_PATH="$PWD/.tools/web-tests/node_modules"
+          google-chrome --version
+          df -h /dev/shm .
+          free -h
+          python3 - <<'PY'
+          from pathlib import Path
+          src = Path("tests/web/test.cjs").read_text()
+          src = src.replace('page.setDefaultTimeout(90000);', '''page.setDefaultTimeout(15000);
+                  console.log("VERSION", browser.version());
+                  page.on("pageerror", e=>console.log("PAGE",e.stack));
+                  page.on("console", e=>console.log("CHROME",e.text().slice(0,600)));
+                  await page.addInitScript(()=>{
+                      const request = GPUAdapter.prototype.requestDevice;
+                      GPUAdapter.prototype.requestDevice = async function(...args) {
+                         console.warn("Adapter", JSON.stringify([this.info?.vendor,this.info?.description,this.info?.architecture]));
+                         const device = await request.apply(this,args);
+                         device.addEventListener("uncapturederror", e=>console.warn("GPU error", e.error.message));
+                         device.lost.then(info=>console.warn("GPU lost", info.reason, info.message));
+                         return device;
+                      };
+                      const create=GPUDevice.prototype.createBuffer;
+                      GPUDevice.prototype.createBuffer=function(desc) {
+                         try {return create.call(this,desc);}
+                         catch(e) {console.warn("Buffer",JSON.stringify(desc),String(e));throw e;}
+                      };
+                  });''')
+          Path("tests/web/device.cjs").write_text(src)
+          p = Path("examples/web/tests/browser.cjs")
+          p.write_text(p.read_text().replace("args: process.env.", 'args: process.env.XRACK_FLAGS ? JSON.parse(process.env.XRACK_FLAGS) : process.env.'))
+          PY
+          result=0
+          echo '::group::Default SwiftShader'
+          node tests/web/device.cjs || result=1
+          echo '::endgroup::'
+          echo '::group::Explicit software Vulkan'
+          XRACK_FLAGS='["--enable-unsafe-webgpu","--enable-unsafe-swiftshader","--use-angle=swiftshader","--use-vulkan=swiftshader","--enable-features=Vulkan"]' node tests/web/device.cjs || result=1
+          echo '::endgroup::'
+          exit "$result"
