@@ -106,13 +106,51 @@ fn run(map: &WorldMap) -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-**Scheduling.** A set holds a single session type. Choose `GameApp` for custom schedules, `RunningGame` for a prepared game, `SceneWorld` for authored scenes, `GameRuntime` for native extraction, or the editor's `play::Session` for scripted worlds. Each session follows its normal fixed-step path, including internal ECS parallelism. World updates run in mount order. Each consumes its own elapsed time at 1–400%, with an independent fractional remainder and catch-up limit. A failed step pauses that world and returns a per-world error. Handle it before resuming. Explicit `step(id)` advances a paused world once. Waiting during pause does not build a backlog.
+**Scheduling.** A set holds a single session type. Choose `GameApp` for custom schedules, `RunningGame` for a prepared game, `SceneWorld` for authored scenes, `GameRuntime` for native extraction, or the editor's `play::Session` for scripted worlds. Each session follows its normal fixed-step path, including internal ECS parallelism. The default `advance` runs whole worlds in mount order. Use `advance_parallel` for independent simulations with shared worker limits. Each consumes its own elapsed time at 1–400%, with an independent fractional remainder and catch-up limit. A failed step pauses that world and returns a per-world error. Handle it before resuming. Explicit `step(id)` advances a paused world once. Waiting during pause does not build a backlog.
 
 **AI.** `set_ai_enabled` controls autonomous Brain choices and target acquisition in one world. Pending casts and player orders continue. For custom decision systems, use `xrack_game::worlds::ai_enabled(world)`. Identical actor IDs, factions, groups and Blackboard data in another mount have no effect on target selection.
 
 **Messages.** Obtain a cloneable sender with `worlds.sender(id)?`. Send typed events with `send(event)`. They appear in `world.current_events::<T>()` after event rotation and before the next Input stage. Use `command(GameplayCommand::Notify { ... })` to reach scripted groups in a SceneWorld or Studio session. Gameplay commands are validated on the owning thread. Inspect `report.rejected` for invalid senders or actions. Payloads and group names never broadcast across worlds. To forward a message, explicitly pass the destination's sender to the source. An advance snapshots all due inboxes before any world runs, so forwarded work waits for the next host advance. Paused worlds retain their queues. Each inbox defaults to 256 messages and returns `PostError::Full` at capacity.
 
 **Lifetime.** Keep the mount's `token(id)` in background tasks and attach subscription guards or resource leases with `retain(id, guard)`. On unload, replacement or hibernation, old tokens expire, pending external work is discarded and late sends return `PostError::Closed`. A failed replacement preparation leaves the old world running. A successful replacement starts a new identity with fresh scheduling settings. Use `hibernate` and `wake` to preserve the clock, rate, pause and AI settings with a host-defined snapshot. Only committed state enters the snapshot. Restore the matching fixed step and tick, then reacquire senders, subscriptions and scene handles. See the [scripted-world tests](../examples/game-editor/gameplay_test/groups.rs).
+
+### Parallel worlds and GPU viewports
+
+Run the [four-world monitor](../examples/game-editor/world_views.rs) to animate four independent particle fields in the same window. Each panel has a separate clock, a pause button, a live instance count in the header total, and a GPU reservation readout.
+
+```sh
+bazel run //examples/game-editor:world_views -- --actors 10000 --workers 4
+bazel run //examples/game-editor:world_views -- --benchmark --actors 10000 --workers 4 --frames 120 --snapshot "$PWD/worlds.png" --csv "$PWD/worlds.csv"
+bazel test //examples/game-editor:world_views_test
+```
+
+**Simulation.** Supply a shared `xrack_ecs::ComputeBudget` to [WorldSet::advance_parallel](../crates/xrack-game/src/worlds/parallel.rs). It counts the calling thread. A single participant, one due world, or a platform without the worker pool uses serial execution. Input, PreUpdate, Update and the ECS Physics stage run on borrowed world data. After all workers join, the host advances each physics solver in mount order. PostUpdate and Extract run as another batch. Script callbacks, renderer handles and device work stay on the owner thread. World messages still enter only at a host boundary. Avoid communicating through global mutable data in systems. Each world can run several fixed steps, with a barrier between successive steps.
+
+**Rendering.** Create one [WorldViews](../crates/xrack/src/engine/views.rs) per display group. Attach one `RenderWorld` to each world and give the corresponding `SceneView3D` a unique element ID. Give each GPU batch a unique extension name. A budget is expressed in bytes. The atlas limit is included in the GPU limit. Scene reservations use the maximum batch capacity. Shared scratch memory, temporary render targets, driver overhead and per-frame texture upload limits remain device-wide. The combined allowance does not raise the renderer's device limit.
+
+```rust
+use xrack::engine::{SceneBudget, WorldViews};
+use xrack::ecs::ComputeBudget;
+use std::num::NonZeroUsize;
+
+let cpu = ComputeBudget::new(NonZeroUsize::new(4).unwrap_or(NonZeroUsize::MIN));
+let mut views = WorldViews::new(128 << 20);
+views.set_workers(Some(cpu.clone()));
+views.attach(&mut worlds, left, "left", left_renderer,
+    SceneBudget { gpu_bytes: 48 << 20, atlas_bytes: 8 << 20 })?;
+views.attach(&mut worlds, right, "right", right_renderer,
+    SceneBudget { gpu_bytes: 80 << 20, atlas_bytes: 16 << 20 })?;
+let simulation = worlds.advance_parallel(elapsed, &cpu);
+let (image, reports) = views.frame(&worlds, renderer, &ui, |r, scene| {
+    r.snapshot(scene, 1440, 920, 1., &Default::default())
+})?;
+```
+
+For custom submissions, `frame` binds each projection to a copy of the authored UI and calls the submitter once. For a normal game window, call `update` and bind `extensions(id)` to each view's string list. Refresh that list when shard membership changes. The [example layout](../examples/game-editor/world_views.xr) uses fixed populations and updates each view's revision from its simulation tick. The host that submits a custom frame owns its presentation receipts.
+
+Check each report independently. Rejected growth keeps the prior published rows, while other views can advance. Increase the quota with `set_budget` or reduce the population and try again. Unloading or replacing the world invalidates its view and releases its logical allowance. The renderer may retain shared allocations.
+
+**Benchmark interpretation.** The monitor warms up for 12 pairs, alternates execution order and compares complete RGBA images. The CSV separates fixed-step simulation, instance projection and the remaining offscreen render including synchronization and CPU readback. The total excludes image comparison and PNG encoding. Use native presentation telemetry to measure actual display cadence.
 
 ### Where a gameplay change belongs
 

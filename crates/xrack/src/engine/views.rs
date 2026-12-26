@@ -56,6 +56,7 @@ impl Drop for Release {
 
 pub struct WorldViews {
     total: u64,
+    workers: Option<crate::ecs::ComputeBudget>,
     views: BTreeMap<WorldId, View>,
 }
 impl WorldViews {
@@ -64,8 +65,13 @@ impl WorldViews {
     pub fn new(total_gpu_bytes: u64) -> Self {
         Self {
             total: total_gpu_bytes,
+            workers: None,
             views: BTreeMap::new(),
         }
+    }
+    /// Share this budget with WorldSet::advance_parallel to limit nested work.
+    pub fn set_workers(&mut self, workers: Option<crate::ecs::ComputeBudget>) {
+        self.workers = workers;
     }
     pub fn allocated_budget(&self) -> u64 {
         self.views
@@ -152,6 +158,16 @@ impl WorldViews {
     ) -> Result<BTreeMap<WorldId, SceneReport>, String> {
         self.project(set, None)
     }
+    pub fn statistics(
+        &self,
+        id: WorldId,
+    ) -> Vec<(u32, usize, crate::renderer::gpu_world::Statistics)> {
+        self.views
+            .get(&id)
+            .filter(|v| v.token.is_alive())
+            .map(|v| v.render.borrow().statistics())
+            .unwrap_or_default()
+    }
     pub fn extensions(&self, id: WorldId) -> Vec<String> {
         self.views
             .get(&id)
@@ -168,23 +184,45 @@ impl WorldViews {
         if self.views.keys().any(|&id| set.get(id).is_none()) {
             return Err("World view belongs to a different set".into());
         }
-        let mut reports = BTreeMap::new();
+        let mut views = Vec::new();
         for (&id, view) in &self.views {
             let session = set.get(id).ok_or("Missing mounted world")?;
             let mut render = view.render.borrow_mut();
             if let Some(device) = renderer {
                 render.configure_device(device);
             }
-            let extraction = render.extract(
+            views.push((
+                id,
+                view.budget,
+                render,
                 &session.app().world,
                 session.clock(),
-                1.,
-                view.budget.limits(),
-            );
+            ));
+        }
+        let mut prepared = self
+            .workers
+            .as_ref()
+            .filter(|pool| pool.participants() > 1 && views.len() > 1)
+            .map(|pool| {
+                let jobs = views
+                    .iter()
+                    .map(|(_, _, render, w, time)| render.work(w, *time))
+                    .collect();
+                super::render::parallel::prepare(jobs, pool).into_iter()
+            });
+        let mut reports = BTreeMap::new();
+        for (id, budget, mut render, world, time) in views {
+            let extraction = match &mut prepared {
+                Some(iter) => iter
+                    .next()
+                    .ok_or("Missing projection")?
+                    .and_then(|output| render.commit(world, time, budget.limits(), output)),
+                None => render.extract(world, time, 1., budget.limits()),
+            };
             reports.insert(
                 id,
                 SceneReport {
-                    budget: view.budget,
+                    budget,
                     reservation: render.reservation(),
                     extraction,
                 },

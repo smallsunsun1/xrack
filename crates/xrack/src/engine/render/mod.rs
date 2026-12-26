@@ -355,6 +355,71 @@ fn project<'a>(
             }),
     )))
 }
+pub(super) mod parallel;
+pub(super) struct Delta {
+    edits: Vec<(RenderSlot, Row, Option<Movement>)>,
+    inspected: usize,
+    translated: usize,
+}
+struct DeltaInput<'a> {
+    locations: &'a HashMap<Entity, RenderSlot>,
+    interpolating: &'a BTreeSet<Entity>,
+    layer_mask: Option<u64>,
+}
+impl DeltaInput<'_> {
+    fn gather<'a>(
+        &self,
+        w: &World,
+        time: FixedTime,
+        alpha: f64,
+        cursor: Revision,
+        sample_changed: bool,
+        lookup: impl Fn(u32) -> Option<&'a ProjectionRules>,
+    ) -> Result<Option<Delta>, String> {
+        let mut dirty = Vec::new();
+        if sample_changed {
+            dirty.extend(self.interpolating.iter().copied());
+        }
+        macro_rules! track {
+            ($t:ty) => {
+                if w.component_changed::<$t>(cursor) {
+                    dirty.extend(w.changed::<$t>(cursor).map(|(id, _)| id));
+                    if w.membership_changed::<$t>(cursor)
+                        && let Some(gone) = w.removed_since::<$t>(cursor)
+                    {
+                        dirty.extend(gone);
+                    }
+                }
+            };
+        }
+        track!(GlobalTransform);
+        track!(Model);
+        track!(RenderStyle);
+        track!(AnimationState);
+        dirty.sort_unstable();
+        dirty.dedup();
+        let inspected = dirty.len();
+        let mut edits = Vec::with_capacity(inspected);
+        for &id in &dirty {
+            let row = project(self.layer_mask, &lookup, w, id, time, alpha)?;
+            match (row, self.locations.get(&id).copied()) {
+                (None, None) => {}
+                (Some((key, r, moving)), Some(slot)) if key == slot.asset => {
+                    edits.push((slot, r, moving));
+                }
+                _ => return Ok(None),
+            }
+        }
+        edits.sort_unstable_by_key(|(slot, _, _)| (slot.asset, slot.batch, slot.row));
+
+        Ok(Some(Delta {
+            edits,
+            inspected,
+            translated: 0,
+        }))
+    }
+}
+
 #[derive(Default)]
 pub struct RenderWorld {
     assets: BTreeMap<u32, Asset>,
@@ -602,23 +667,9 @@ impl RenderWorld {
         if !(0.0..=1.0).contains(&alpha) {
             return Err("invalid render interpolation".into());
         }
-        let Some(cursor) = self.cursor else {
+        let Some(cursor) = self.incremental_cursor(w, time, alpha) else {
             return self.reconcile(w, time, alpha, budget);
         };
-        // Frame stepping may visit the committed endpoint and scrub back
-        // into the same interval. Endpoint publication retires moving rows.
-        // Rebuild the interval index on this infrequent reverse transition.
-        if self.last_sample.is_some_and(|(last, fraction)| {
-            last.delta != time.delta
-                || last.tick > time.tick
-                || (last.tick == time.tick && fraction == 1. && alpha < 1.)
-        }) || w.membership_changed::<Model>(cursor)
-            || w.removed_since::<RenderStyle>(cursor).is_none()
-            || w.removed_since::<GlobalTransform>(cursor).is_none()
-            || w.removed_since::<AnimationState>(cursor).is_none()
-        {
-            return self.reconcile(w, time, alpha, budget);
-        }
         let seconds = sample_seconds(time, alpha);
         let mut edits = Vec::new();
         let mut translated = 0;
@@ -699,49 +750,85 @@ impl RenderWorld {
                 edits.push((slot, row, kind));
             }
         } else {
-            let mut dirty = BTreeSet::new();
-            if sample_changed {
-                dirty.extend(self.interpolating.iter().copied());
-            }
-            macro_rules! track {
-                ($t:ty) => {
-                    if w.component_changed::<$t>(cursor) {
-                        dirty.extend(w.changed::<$t>(cursor).map(|(id, _)| id));
-                        if w.membership_changed::<$t>(cursor)
-                            && let Some(gone) = w.removed_since::<$t>(cursor)
-                        {
-                            dirty.extend(gone);
-                        }
-                    }
-                };
-            }
-            track!(GlobalTransform);
-            track!(Model);
-            track!(RenderStyle);
-            track!(AnimationState);
-            inspected = dirty.len();
-            edits.reserve(inspected);
-            for &id in &dirty {
-                let row = project(
-                    self.layer_mask,
-                    |k| self.assets.get(&k).map(|a| &a.rules),
-                    w,
-                    id,
-                    time,
-                    alpha,
-                )?;
-                match (row, self.slot(id)) {
-                    (None, None) => {}
-                    (Some((key, r, moving)), Some(slot)) if key == slot.asset => {
-                        let batch = &self.assets[&key].batches[slot.batch];
-                        batch.gpu.validate_instance(&r.actor, &r.binding, seconds)?;
-                        edits.push((slot, r, moving));
-                    }
-                    _ => return self.reconcile(w, time, alpha, budget),
-                }
-            }
-            edits.sort_unstable_by_key(|(slot, _, _)| (slot.asset, slot.batch, slot.row));
+            let Some(delta) =
+                self.delta_input()
+                    .gather(w, time, alpha, cursor, sample_changed, |k| {
+                        self.assets.get(&k).map(|a| &a.rules)
+                    })?
+            else {
+                return self.reconcile(w, time, alpha, budget);
+            };
+            return self.apply_delta(w, time, alpha, delta);
         }
+        self.commit_edits(
+            w,
+            time,
+            alpha,
+            Delta {
+                edits,
+                inspected,
+                translated,
+            },
+            cached,
+            advance,
+        )
+    }
+    fn delta_input(&self) -> DeltaInput<'_> {
+        DeltaInput {
+            locations: &self.locations,
+            interpolating: &self.interpolating,
+            layer_mask: self.layer_mask,
+        }
+    }
+    fn incremental_cursor(&self, w: &World, time: FixedTime, alpha: f64) -> Option<Revision> {
+        let cursor = self.cursor?;
+        // Frame stepping may visit the committed endpoint and scrub back
+        // into the same interval. Endpoint publication retires moving rows.
+        // Rebuild the interval index on this infrequent reverse transition.
+        if self.last_sample.is_some_and(|(last, fraction)| {
+            last.delta != time.delta
+                || last.tick > time.tick
+                || (last.tick == time.tick && fraction == 1. && alpha < 1.)
+        }) || w.membership_changed::<Model>(cursor)
+            || w.removed_since::<RenderStyle>(cursor).is_none()
+            || w.removed_since::<GlobalTransform>(cursor).is_none()
+            || w.removed_since::<AnimationState>(cursor).is_none()
+        {
+            return None;
+        }
+        Some(cursor)
+    }
+    fn apply_delta(
+        &mut self,
+        w: &World,
+        time: FixedTime,
+        alpha: f64,
+        delta: Delta,
+    ) -> Result<Extraction, String> {
+        let seconds = sample_seconds(time, alpha);
+        for (slot, row, _) in &delta.edits {
+            let batch = &self.assets[&slot.asset].batches[slot.batch];
+            batch
+                .gpu
+                .validate_instance(&row.actor, &row.binding, seconds)?;
+        }
+        self.commit_edits(w, time, alpha, delta, false, false)
+    }
+    fn commit_edits(
+        &mut self,
+        w: &World,
+        time: FixedTime,
+        alpha: f64,
+        delta: Delta,
+        cached: bool,
+        advance: bool,
+    ) -> Result<Extraction, String> {
+        let Delta {
+            edits,
+            inspected,
+            translated,
+        } = delta;
+        let seconds = sample_seconds(time, alpha);
         if !cached {
             self.motion.rows.clear();
             self.motion.key = None;

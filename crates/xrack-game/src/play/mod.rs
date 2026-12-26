@@ -34,6 +34,8 @@ pub(crate) mod tick;
 mod time;
 pub use domains::{LocalStep, TimeDomain, TimeMode};
 pub use tick::{SceneAccess, SceneHost, step_scene};
+#[doc(hidden)]
+pub use tick::{finish_scene, prepare_scene};
 pub use time::{Pacing, Realtime, SceneTime};
 mod differences;
 mod observation;

@@ -94,7 +94,11 @@ fn particle(kind: usize, i: usize, n: usize, t: f64) -> Transform3D {
         }
         _ => {
             let theta = x * 1.95 + t * 1.5 + (i % 2) as f64 * TAU / 2.;
-            let radial = if i % 4 == 0 { u } else { 0.9 + u * 0.22 };
+            let radial = if i.is_multiple_of(4) {
+                u
+            } else {
+                0.9 + u * 0.22
+            };
             [
                 x,
                 1.36 * radial * theta.sin() + (q - 0.5) * 0.10,
@@ -232,6 +236,8 @@ impl Monitor {
         })
     }
     fn advance(&mut self, delta: Duration, parallel: bool) -> Result<(), String> {
+        self.views
+            .set_workers(parallel.then(|| self.budget.clone()));
         let reports = if parallel {
             self.set.advance_parallel(delta, &self.budget)
         } else {
@@ -244,7 +250,7 @@ impl Monitor {
         }
         Ok(())
     }
-    fn labels(&self, ui: &mut dyn Component, live: bool) -> Result<(), String> {
+    fn labels(&self, ui: &mut dyn Component) -> Result<(), String> {
         ui.set_input_scalar(
             "summary",
             Value::String(format!(
@@ -263,20 +269,22 @@ impl Monitor {
                 &format!("memory{i}"),
                 Value::String(format!("GPU reservation    {mb:.2}  /  {} MiB", LIMITS[i])),
             );
-            if live {
-                ui.set_input_scalar(
-                    &format!("stream{i}"),
-                    Value::StringList(self.views.extensions(id)),
-                );
-            }
         }
         Ok(())
     }
-    fn prepare(&mut self, ui: &mut dyn Component, live: bool) -> Result<(), String> {
+    fn prepare(&mut self, ui: &mut dyn Component) -> Result<(), String> {
         for report in self.views.update(&self.set)?.into_values() {
             report.extraction?;
         }
-        self.labels(ui, live)
+        self.labels(ui)
+    }
+    fn bind_window(&self, ui: &mut WorldMonitor) {
+        // The demo uses a fixed-capacity shard per world. The registrations
+        // live for the whole window, only their instance rows change.
+        ui.set_stream0(self.views.extensions(self.ids[0]));
+        ui.set_stream1(self.views.extensions(self.ids[1]));
+        ui.set_stream2(self.views.extensions(self.ids[2]));
+        ui.set_stream3(self.views.extensions(self.ids[3]));
     }
     fn capture(&mut self, renderer: &mut Renderer, ui: &dyn Component) -> Result<Snapshot, String> {
         let (frame, reports) = self.views.frame(&self.set, renderer, ui, |r, scene| {
@@ -300,8 +308,10 @@ fn renderer() -> Result<Renderer, String> {
 fn window(args: Args) -> Result<(), String> {
     let mut ui = WorldMonitor::new();
     let mut monitor = Monitor::new("window", args.actors, args.workers)?;
-    monitor.prepare(&mut ui, true)?;
+    monitor.prepare(&mut ui)?;
+    monitor.bind_window(&mut ui);
     let owner = Rc::new(RefCell::new(monitor));
+    let recorded = owner.clone();
     let toggles = owner.clone();
     let _toggle = ui
         .toggle()
@@ -322,7 +332,7 @@ fn window(args: Args) -> Result<(), String> {
         let now = Instant::now();
         let elapsed = now.duration_since(last.replace(now));
         let mut m = owner.borrow_mut();
-        if let Err(e) = m.advance(elapsed, true).and_then(|_| m.prepare(ui, true)) {
+        if let Err(e) = m.advance(elapsed, true).and_then(|_| m.prepare(ui)) {
             *output.borrow_mut() = Some(e);
             ui.set_finished(true);
         }
@@ -332,9 +342,36 @@ fn window(args: Args) -> Result<(), String> {
         }
     });
     ui.set_live(true);
-    xrack::run(ui)?;
-    let result = failure.borrow_mut().take();
-    result.map_or(Ok(()), Err)
+    xrack::platform::run_game_window(
+        ui,
+        Default::default(),
+        xrack::FrameProfileOptions {
+            presentation: if args.close_after.is_some() {
+                xrack::PresentationProfile::PresentedAndGpu
+            } else {
+                Default::default()
+            },
+            ..Default::default()
+        },
+    )?;
+    if let Some(e) = failure.borrow_mut().take() {
+        return Err(e);
+    }
+    let monitor = recorded.borrow();
+    for (index, &id) in monitor.ids.iter().enumerate() {
+        let mut draws = 0;
+        for (_, _, stats) in monitor.views.statistics(id) {
+            if let Some(error) = stats.last_error {
+                return Err(error);
+            }
+            draws += stats.draws;
+        }
+        println!("world {index} GPU draws {draws}");
+        if args.close_after.is_some_and(|n| n > 2) && draws == 0 {
+            return Err(format!("Viewport {index} never drew"));
+        }
+    }
+    Ok(())
 }
 fn main() -> Result<(), String> {
     let args = Args::parse();
@@ -348,7 +385,7 @@ fn main() -> Result<(), String> {
     let mut ui = WorldMonitor::new();
     let mut renderer = renderer()?;
     demo.advance(DT, true)?;
-    demo.prepare(&mut ui, false)?;
+    demo.prepare(&mut ui)?;
     let frame = demo.capture(&mut renderer, &ui)?;
     if let Some(path) = &args.snapshot {
         frame.save_png(path)?;
@@ -396,13 +433,13 @@ fn benchmark(args: &Args) -> Result<(), String> {
     let mut different = 0u64;
     for i in 0..args.frames + WARMUP {
         let mut images = [None, None];
-        for mode in if i % 2 == 0 { [0, 1] } else { [1, 0] } {
+        for mode in if i.is_multiple_of(2) { [0, 1] } else { [1, 0] } {
             let demo = &mut monitors[mode];
             let ui = &mut screens[mode];
             let start = Instant::now();
             demo.advance(DT, mode == 1)?;
             let simulated = Instant::now();
-            demo.prepare(ui, false)?;
+            demo.prepare(ui)?;
             let prepared = Instant::now();
             let image = demo.capture(&mut renderer, ui)?;
             let end = Instant::now();
@@ -434,8 +471,10 @@ fn benchmark(args: &Args) -> Result<(), String> {
         if a.rgba != b.rgba {
             different += a
                 .rgba
-                .chunks_exact(4)
-                .zip(b.rgba.chunks_exact(4))
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(b.rgba.as_chunks::<4>().0.iter())
                 .filter(|(x, y)| x != y)
                 .count() as u64;
         }
@@ -471,4 +510,178 @@ fn benchmark(args: &Args) -> Result<(), String> {
         return Err("Serial/parallel pixels diverged".into());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    type Test = Result<(), Box<dyn std::error::Error>>;
+    fn region(frame: &Snapshot, i: usize) -> Vec<u8> {
+        let x = 29 + (i % 2) * 702;
+        let y = 142 + (i / 2) * 408;
+        frame
+            .rgba
+            .chunks_exact(frame.width as usize * 4)
+            .skip(y)
+            .take(288)
+            .flat_map(|row| row[x * 4..(x + 680) * 4].iter().copied())
+            .collect()
+    }
+
+    #[test]
+    fn all_views_render_and_pause_independently_in_both_backends() -> Test {
+        let doc = xrack_compiler::parse_document(
+            include_str!("world_views.xr"),
+            "world_views.xr",
+            Some(&[]),
+        )?;
+        let (module, _) =
+            xrack_compiler::prepare_runtime_module(&doc, "world_views.xr", Some(&[]))?;
+        let mut live = xrack_interpreter::Program::from_module(&module)?.create("WorldMonitor")?;
+        let mut native = WorldMonitor::new();
+        let mut gpu = renderer()?;
+        let mut demo = Monitor::new("parity", 2048, NonZeroUsize::new(4).unwrap())?;
+        let mut serial = Monitor::new("reference", 2048, NonZeroUsize::new(4).unwrap())?;
+        let mut before = None;
+        for pass in 0..2 {
+            if pass == 1 {
+                for m in [&mut serial, &mut demo] {
+                    m.set.pause(m.ids[1], true)?;
+                }
+            }
+            serial.advance(DT * 4, false)?;
+            demo.advance(DT * 4, true)?;
+            serial.prepare(&mut native)?;
+            let reference = serial.capture(&mut gpu, &native)?;
+            demo.prepare(&mut native)?;
+            demo.prepare(&mut live)?;
+            let current = demo.capture(&mut gpu, &native)?;
+            let script = demo.capture(&mut gpu, &live)?;
+            let mut window_ui = WorldMonitor::new();
+            demo.labels(&mut window_ui)?;
+            demo.bind_window(&mut window_ui);
+            let window = gpu.snapshot(
+                &window_ui.render_shared(),
+                1440,
+                920,
+                1.,
+                &Interaction::default(),
+            )?;
+            assert!(
+                window.rgba == current.rgba,
+                "native window did not bind the same GPU worlds"
+            );
+            assert!(reference.rgba == current.rgba, "ECS paths diverged");
+            assert!(script.rgba == current.rgba, "UI backends diverged");
+            for i in 0..4 {
+                let pixels = region(&current, i);
+                let unique = pixels
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .collect::<std::collections::BTreeSet<_>>();
+                assert!(unique.len() > 16, "blank viewport {i}");
+                if let Some(old) = &before {
+                    assert_eq!(region(old, i) == pixels, i == 1);
+                }
+            }
+            before = Some(current);
+        }
+        let a = Rc::new(std::cell::Cell::new(-1));
+        let b = Rc::new(std::cell::Cell::new(-1));
+        let p = a.clone();
+        let _sub = native.toggle().connect(move |&i| p.set(i));
+        let p = b.clone();
+        let _sub2 = live.connect("toggle", move |args| {
+            if let [Value::Int(i)] = args {
+                p.set(*i);
+            }
+        })?;
+        for i in 0..4 {
+            let id = format!("hold{i}");
+            native.dispatch(&id, "clicked");
+            live.dispatch(&id, "clicked");
+            assert_eq!((a.get(), b.get()), (i, i));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn rejected_growth_keeps_one_view_stable_and_unload_releases_budget() -> Test {
+        let mut gpu = renderer()?;
+        let mut app = WorldMonitor::new();
+        let mut demo = Monitor::new("admission", 512, NonZeroUsize::new(3).unwrap())?;
+        demo.advance(DT * 2, true)?;
+        demo.prepare(&mut app)?;
+        let before = demo.capture(&mut gpu, &app)?;
+        let id = demo.ids[0];
+        let prior = demo.views.reservation(id).unwrap();
+        let used = prior.atlas_bytes + prior.buffer_bytes;
+        let limits = SceneBudget {
+            gpu_bytes: used,
+            atlas_bytes: prior.atlas_bytes,
+        };
+        assert!(
+            demo.views
+                .set_budget(
+                    id,
+                    SceneBudget {
+                        gpu_bytes: used - 1,
+                        ..limits
+                    }
+                )
+                .is_err()
+        );
+        assert!(
+            demo.views
+                .set_budget(
+                    id,
+                    SceneBudget {
+                        gpu_bytes: 80 * MIB,
+                        ..limits
+                    }
+                )
+                .is_err()
+        );
+        demo.views.set_budget(id, limits)?;
+        demo.set.world_mut(id).unwrap().spawn((Model {
+            prefab: 1,
+            transform: Transform3D::IDENTITY,
+        },));
+        demo.advance(DT * 3, true)?;
+        demo.labels(&mut app)?;
+        let (image, reports) = demo.views.frame(&demo.set, &mut gpu, &app, |r, node| {
+            r.snapshot(node, 1440, 920, 1., &Interaction::default())
+        })?;
+        assert!(
+            reports[&id]
+                .extraction
+                .as_ref()
+                .unwrap_err()
+                .contains("budget")
+        );
+        assert_eq!(reports[&id].reservation, prior);
+        assert_eq!(demo.views.extensions(id).len(), 1);
+        assert!(region(&image, 0) == region(&before, 0));
+        for i in 1..4 {
+            assert!(reports[&demo.ids[i]].extraction.is_ok());
+            assert!(region(&image, i) != region(&before, i));
+        }
+        demo.views.set_budget(
+            id,
+            SceneBudget {
+                gpu_bytes: 16 * MIB,
+                atlas_bytes: MIB,
+            },
+        )?;
+        let recovered = demo.views.update(&demo.set)?;
+        assert_eq!(recovered[&id].extraction.as_ref().unwrap().visible, 513);
+        assert_eq!(demo.views.extensions(id).len(), 2);
+        let allocated = demo.views.allocated_budget();
+        demo.set.unload(id)?;
+        assert_eq!(demo.views.allocated_budget(), allocated - 16 * MIB);
+        assert!(demo.views.reservation(id).is_none());
+        assert!(demo.views.extensions(id).is_empty());
+        Ok(())
+    }
 }

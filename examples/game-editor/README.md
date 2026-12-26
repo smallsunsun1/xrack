@@ -505,6 +505,8 @@ To run the same arena twice with isolated AI, scripts, events and ECS schedules,
 bazel run //examples/game-editor:independent_worlds
 ```
 
+Run `bazel run //examples/game-editor:world_views -- --actors 10000 --workers 4` to display four GPU scenes together. Pause an individual panel and check that the other three keep advancing. See [parallel worlds and GPU viewports](../../docs/game-development.md#parallel-worlds-and-gpu-viewports) for the benchmark, budgets and readback tests.
+
 ### Independent physics spaces
 
 Use `PhysicsSpace` to let a group of bodies fall, collide or pause independently of the main arena. The component is available through the same registry as `TimeDomain`. A zero `owner` creates a new world. Its descendants inherit membership until another explicit space is encountered. A nonzero `owner` joins an existing owner using its stable object ID. This allows dynamic bodies to remain scene roots.

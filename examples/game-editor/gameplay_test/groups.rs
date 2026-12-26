@@ -624,3 +624,58 @@ fn two_generated_actors_observe_only_their_own_interpreted_world_messages() -> T
     );
     Ok(())
 }
+
+#[test]
+fn scripted_worlds_parallel_ecs_keeps_vm_and_render_extraction_on_the_host() -> Test {
+    use xrack_game::{GameSession, GameplayCommand, WorldSet};
+    let profile = studio::GameProfile::new()?;
+    let map = crew(&profile, SCRIPT)?;
+    let make = || -> Result<_, Box<dyn std::error::Error>> {
+        let mut set = WorldSet::new();
+        for rate in [100, 150, 50] {
+            let id = set.mount(profile.start(&map, Default::default())?)?;
+            set.set_rate(id, rate)?;
+        }
+        Ok(set)
+    };
+    let mut serial = make()?;
+    let mut parallel = make()?;
+    let pool = xrack_ecs::ComputeBudget::new(std::num::NonZeroUsize::new(3).unwrap());
+    let dt = serial
+        .get(serial.ids().next().unwrap())
+        .unwrap()
+        .clock()
+        .delta;
+    for step in 0..5 {
+        if step == 2 {
+            for worlds in [&serial, &parallel] {
+                let id = worlds.ids().nth(1).unwrap();
+                worlds.sender(id)?.command(GameplayCommand::Notify {
+                    sender: 1,
+                    group: "crew".into(),
+                    value: 7,
+                    delivery: Delivery::Forward,
+                })?;
+            }
+        }
+        let l = serial.advance(dt);
+        let r = parallel.advance_parallel(dt, &pool);
+        for (a, b) in serial.ids().zip(parallel.ids()) {
+            assert_eq!(l[&a].steps, r[&b].steps);
+            assert!(l[&a].error.is_none() && r[&b].error.is_none());
+            let x = serial.get(a).unwrap();
+            let y = parallel.get(b).unwrap();
+            assert_eq!(
+                x.checkpoint(&map)?.state_digest()?,
+                y.checkpoint(&map)?.state_digest()?
+            );
+            for actor in [1, 2] {
+                assert_eq!(x.actors.get(actor), y.actors.get(actor));
+            }
+            if let Some(last) = &y.sample {
+                assert_eq!(last.time, y.clock());
+            }
+        }
+    }
+    Ok(())
+}

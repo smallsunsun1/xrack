@@ -21,6 +21,37 @@ impl xrack_game::WorldSession for Session {
     }
 }
 
+impl xrack_game::worlds::ParallelSession for Session {
+    #[cfg(any(feature = "bazel_headless", target_arch = "wasm32"))]
+    type Boundary = Vec<xrack_game::navigation::SlideCollision>;
+    #[cfg(not(any(feature = "bazel_headless", target_arch = "wasm32")))]
+    type Boundary = (
+        Vec<xrack_game::navigation::SlideCollision>,
+        xrack::engine::RuntimeTick,
+    );
+
+    fn begin_tick(&mut self, _: FixedTime) -> Result<Self::Boundary, GameError> {
+        let (_next, slides) = scene_play::prepare_scene(self)?;
+        #[cfg(any(feature = "bazel_headless", target_arch = "wasm32"))]
+        return Ok(slides);
+        #[cfg(not(any(feature = "bazel_headless", target_arch = "wasm32")))]
+        Ok((slides, self.runtime.begin_world_tick(_next)?))
+    }
+    fn end_tick(&mut self, next: FixedTime, state: Self::Boundary) -> Result<(), GameError> {
+        #[cfg(not(any(feature = "bazel_headless", target_arch = "wasm32")))]
+        let slides = {
+            self.sample = Some(self.runtime.end_world_tick(state.1)?);
+            state.0
+        };
+        #[cfg(any(feature = "bazel_headless", target_arch = "wasm32"))]
+        let slides = state;
+        scene_play::finish_scene(self, next, slides)
+    }
+    fn abort_tick(&mut self) {
+        self.cancel_recording();
+        self.take_control();
+    }
+}
 impl xrack_game::GameSession for Session {
     fn clock(&self) -> FixedTime {
         self.runtime.app.time()

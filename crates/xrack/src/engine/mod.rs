@@ -102,6 +102,38 @@ impl WorldStage for () {
     }
 }
 
+/// Owner-thread frame bookkeeping, kept outside scoped ECS worker jobs.
+#[doc(hidden)]
+pub struct RuntimeTick {
+    start: Instant,
+    available: u64,
+    streaming: StreamMetrics,
+    load_time: Duration,
+}
+impl RuntimeTick {
+    fn prepare(
+        &mut self,
+        stage: &mut impl WorldStage,
+        world: &mut World,
+        time: FixedTime,
+    ) -> Result<(), GameError> {
+        let at = Instant::now();
+        stage.prepare(world, time, self.available)?;
+        self.streaming.merge(stage.streaming());
+        self.load_time += at.elapsed();
+        Ok(())
+    }
+}
+impl<H: GameHost, S: WorldStage> crate::game::worlds::ParallelSession for GameRuntime<H, S> {
+    type Boundary = RuntimeTick;
+    fn begin_tick(&mut self, next: FixedTime) -> Result<Self::Boundary, GameError> {
+        self.begin_world_tick(next)
+    }
+    fn end_tick(&mut self, _: FixedTime, frame: Self::Boundary) -> Result<(), GameError> {
+        self.end_world_tick(frame).map(drop)
+    }
+}
+
 pub struct GameRuntime<H = (), S = ()> {
     pub app: GameApp<H>,
     pub render: RenderWorld,
@@ -223,7 +255,7 @@ impl<H: GameHost, S: WorldStage> GameRuntime<H, S> {
         }
         Ok(sample)
     }
-    fn run(&mut self, elapsed: Option<Duration>) -> Result<FrameSample, GameError> {
+    fn frame_start(&mut self) -> Result<RuntimeTick, GameError> {
         if self.closed {
             return Err(GameError::Host("runtime has been shut down".into()));
         }
@@ -235,15 +267,38 @@ impl<H: GameHost, S: WorldStage> GameRuntime<H, S> {
             .limits
             .cpu_bytes
             .saturating_sub(self.render.reservation().source_bytes);
-        let mut streaming = StreamMetrics::default();
-        let mut load_time = Duration::ZERO;
-        let before = |world: &mut World, time: FixedTime| {
-            let begin = Instant::now();
-            self.stage.prepare(world, time, available)?;
-            streaming.merge(self.stage.streaming());
-            load_time += begin.elapsed();
-            Ok(())
-        };
+        Ok(RuntimeTick {
+            start,
+            available,
+            streaming: StreamMetrics::default(),
+            load_time: Duration::ZERO,
+        })
+    }
+    #[doc(hidden)]
+    pub fn begin_world_tick(&mut self, next: FixedTime) -> Result<RuntimeTick, GameError> {
+        let mut frame = self.frame_start()?;
+        frame.prepare(&mut self.stage, &mut self.app.world, next)?;
+        Ok(frame)
+    }
+    #[doc(hidden)]
+    pub fn end_world_tick(&mut self, frame: RuntimeTick) -> Result<FrameSample, GameError> {
+        let sample = self.finish_frame(
+            frame,
+            Advance {
+                steps: 1,
+                dropped: Duration::ZERO,
+                alpha: 1.,
+            },
+        )?;
+        if self.profiling {
+            self.history.push(&sample);
+        }
+        Ok(sample)
+    }
+    fn run(&mut self, elapsed: Option<Duration>) -> Result<FrameSample, GameError> {
+        let mut frame = self.frame_start()?;
+        let before =
+            |world: &mut World, time: FixedTime| frame.prepare(&mut self.stage, world, time);
         let step = if let Some(delta) = elapsed {
             self.app.advance_with(delta, before)?
         } else {
@@ -254,6 +309,19 @@ impl<H: GameHost, S: WorldStage> GameRuntime<H, S> {
                 alpha: 1.,
             }
         };
+        self.finish_frame(frame, step)
+    }
+    fn finish_frame(
+        &mut self,
+        frame: RuntimeTick,
+        step: Advance,
+    ) -> Result<FrameSample, GameError> {
+        let RuntimeTick {
+            start,
+            mut streaming,
+            mut load_time,
+            ..
+        } = frame;
         if step.steps > 0 {
             let finish = Instant::now();
             streaming.blocked += self.stage.complete(&mut self.app.world)?;

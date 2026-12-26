@@ -35,7 +35,7 @@ pub fn step_scene(host: &mut impl SceneHost) -> Result<(), GameError> {
     finish_scene(host, next, slides)
 }
 
-pub(crate) fn prepare_scene(
+pub fn prepare_scene(
     host: &mut impl SceneHost,
 ) -> Result<(FixedTime, Vec<crate::navigation::SlideCollision>), GameError> {
     let app = host.access().app;
@@ -79,7 +79,7 @@ pub(crate) fn prepare_scene(
     Ok((next, slides))
 }
 
-pub(crate) fn finish_scene(
+pub fn finish_scene(
     host: &mut impl SceneHost,
     next: FixedTime,
     slides: Vec<crate::navigation::SlideCollision>,

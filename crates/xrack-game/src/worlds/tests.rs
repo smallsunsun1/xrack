@@ -165,3 +165,101 @@ fn failures_and_shutdown_are_local_and_catchup_is_bounded() -> Test {
     assert_eq!(stops.load(Ordering::Relaxed), 2);
     Ok(())
 }
+
+#[test]
+fn parallel_waves_keep_hosts_on_owner_and_join_before_extract() -> Test {
+    use std::sync::{Mutex, atomic::AtomicBool};
+    use xrack_ecs::ComputeBudget;
+    let pool = ComputeBudget::new(NonZeroUsize::new(4).unwrap());
+    let caller = std::thread::current().id();
+    let worker_seen = Arc::new(AtomicBool::new(false));
+    struct LocalHost(std::rc::Rc<std::thread::ThreadId>);
+    impl GameHost for LocalHost {
+        fn physics(&mut self, w: &mut World, t: FixedTime) -> Result<(), GameError> {
+            assert_eq!(*self.0, std::thread::current().id());
+            assert_eq!(w.current_events::<i32>(), [t.tick as i32]);
+            w.send(t.tick);
+            Ok(())
+        }
+    }
+    let order = Arc::new(Mutex::new(Vec::new()));
+    let mut worlds = WorldSet::new();
+    for _ in 0..4 {
+        let mut app = GameApp::with_host(DT, LocalHost(std::rc::Rc::new(caller)))?;
+        let seen = worker_seen.clone();
+        app.schedule.system(
+            "produce",
+            &[],
+            System::write(move |w, _| {
+                if std::thread::current().id() != caller {
+                    seen.store(true, Ordering::Relaxed);
+                }
+                let tick = w.resource::<FixedTime>().unwrap().tick;
+                w.send(tick as i32);
+            }),
+        );
+        let log = order.clone();
+        app.schedule.system(
+            "observe",
+            &[],
+            System::write(move |w, _| {
+                let tick = w.resource::<FixedTime>().unwrap().tick;
+                assert_eq!(w.current_events::<u64>(), [tick]);
+                log.lock().unwrap().push((WorldId::of(w).unwrap(), tick));
+            })
+            .in_stage(Stage::Extract),
+        );
+        worlds.mount(app)?;
+    }
+    let reports = worlds.advance_parallel(DT * 3, &pool);
+    assert!(reports.values().all(|r| r.error.is_none() && r.steps == 3));
+    assert_eq!(order.lock().unwrap().len(), 12);
+    assert_eq!(pool.busy_helpers(), 0);
+    if pool.participants() > 1 && xrack_ecs::warm_up_row_pool() > 1 {
+        assert!(worker_seen.load(Ordering::Relaxed));
+    }
+    Ok(())
+}
+
+#[test]
+fn parallel_mail_barrier_and_host_failure_do_not_leak_between_worlds() -> Test {
+    let pool = xrack_ecs::ComputeBudget::new(NonZeroUsize::new(4).unwrap());
+    let mut worlds = WorldSet::new();
+    let stops = Arc::new(AtomicUsize::new(0));
+    let mut ids = Vec::new();
+    for fail in [false, true, false] {
+        let mut game = GameApp::with_host(
+            DT,
+            Host {
+                fail,
+                stops: stops.clone(),
+            },
+        )?;
+        game.schedule.system(
+            "relay",
+            &[],
+            System::write(|w, _| {
+                if let Some(peer) = w.resource::<Peer>() {
+                    peer.0.send(11i32).unwrap();
+                }
+            }),
+        );
+        ids.push(worlds.mount(game)?);
+    }
+    let tx = worlds.sender(ids[2])?;
+    worlds.world_mut(ids[0]).unwrap().insert_resource(Peer(tx));
+    let reports = worlds.advance_parallel(DT, &pool);
+    assert!(reports[&ids[1]].error.is_some());
+    assert_eq!(reports[&ids[2]].steps, 1);
+    assert!(
+        worlds
+            .world(ids[2])
+            .unwrap()
+            .current_events::<i32>()
+            .is_empty()
+    );
+    let reports = worlds.advance_parallel(DT, &pool);
+    assert_eq!(reports[&ids[1]].steps, 0);
+    assert_eq!(worlds.world(ids[2]).unwrap().current_events::<i32>(), [11]);
+    Ok(())
+}

@@ -1125,3 +1125,52 @@ fn independent_arenas_route_ai_targets_groups_and_restore_by_mount()
     assert_eq!(worlds.get(b).unwrap().clock().tick, 2);
     Ok(())
 }
+
+#[test]
+fn parallel_arena_steps_produce_the_same_checkpoints_and_cues()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::WorldSet;
+    let modules = modules()?;
+    let map = field_demo()?;
+    let make = || -> Result<_, Box<dyn std::error::Error>> {
+        let mut worlds = WorldSet::new();
+        for rate in [50, 100, 150, 250] {
+            let id = worlds.mount(SceneWorld::start(&map, &modules)?)?;
+            worlds.set_rate(id, rate)?;
+            worlds.sender(id)?.command(GameplayCommand::Slot {
+                actor: 1,
+                slot: 0,
+                target: 2,
+            })?;
+        }
+        Ok(worlds)
+    };
+    let (mut a, mut b) = (make()?, make()?);
+    let pool = xrack_ecs::ComputeBudget::new(std::num::NonZeroUsize::new(4).unwrap());
+    for elapsed in [STEP, STEP / 2, STEP * 3, STEP, STEP * 8, STEP / 2] {
+        let l = a.advance(elapsed);
+        let r = b.advance_parallel(elapsed, &pool);
+        for (left, right) in a.ids().zip(b.ids()) {
+            assert_eq!(
+                (l[&left].steps, l[&left].dropped),
+                (r[&right].steps, r[&right].dropped)
+            );
+            assert!(r[&right].error.is_none() && l[&left].error.is_none());
+            let (x, y) = (a.get(left).unwrap(), b.get(right).unwrap());
+            assert_eq!(
+                x.checkpoint(&map, &modules)?.encode()?,
+                y.checkpoint(&map, &modules)?.encode()?
+            );
+            let cues = |s: &SceneWorld| {
+                s.app
+                    .world
+                    .current_events::<SceneCue>()
+                    .iter()
+                    .map(|cue| cue.1)
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(cues(x), cues(y));
+        }
+    }
+    Ok(())
+}
