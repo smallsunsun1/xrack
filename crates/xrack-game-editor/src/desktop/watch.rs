@@ -102,6 +102,53 @@ impl Editor {
         Ok(())
     }
 }
+/// Accepted local inputs await an explicit project save. Changes remain
+/// relative to the existing project rather than becoming copied imports.
+#[derive(Default)]
+pub(super) struct WatchedInputs(BTreeMap<String, Stamps>);
+impl WatchedInputs {
+    pub fn verify(&self, remapped: &std::collections::BTreeSet<String>) -> io::Result<()> {
+        for (key, inputs) in &self.0 {
+            if !remapped.contains(key)
+                && inputs
+                    .iter()
+                    .any(|(path, seen)| seen.is_none() || stamp(path) != *seen)
+            {
+                return Err(super::invalid(
+                    "Watched assets changed again. Wait for a successful refresh before saving",
+                ));
+            }
+        }
+        Ok(())
+    }
+    pub fn update(
+        &self,
+        root: &Path,
+        db: &mut AssetDatabase,
+        remapped: &std::collections::BTreeSet<String>,
+    ) -> io::Result<()> {
+        self.verify(remapped)?;
+        for (key, inputs) in &self.0 {
+            if remapped.contains(key) {
+                continue;
+            }
+            let Some(prior) = db.source(key) else {
+                continue;
+            };
+            let relative = inputs
+                .keys()
+                .map(|p| {
+                    p.strip_prefix(root)
+                        .map(Path::to_owned)
+                        .map_err(io::Error::other)
+                })
+                .collect::<io::Result<_>>()?;
+            db.register(key, prior.file.clone(), relative)?;
+        }
+        Ok(())
+    }
+}
+
 struct Batch {
     observed: Stamps,
     result: io::Result<(Models, AssetDatabase)>,
@@ -314,6 +361,20 @@ impl Editor {
                 seen.append(&mut w.observed);
                 let graph = sources.dependents();
                 seen.retain(|p, _| graph.contains_key(p.as_path()));
+                if self.levels.directory.is_some() {
+                    for (key, source) in sources.iter() {
+                        if self.sources.source(key) == Some(source) {
+                            continue;
+                        }
+                        let revisions = source
+                            .inputs
+                            .iter()
+                            .map(|p| (p.clone(), seen.get(p).copied().flatten()))
+                            .collect();
+                        self.levels.watched.0.insert(key.into(), revisions);
+                        self.levels.imported = true;
+                    }
+                }
                 w.assets = seen;
             }
             self.sources = sources;

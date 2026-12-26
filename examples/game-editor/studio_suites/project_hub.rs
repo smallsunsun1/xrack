@@ -680,6 +680,7 @@ fn local_play_discovers_replaced_sidecars_and_recovers_without_restarting()
     let mtl = root.join("assets/replacement.mtl");
     let material = std::fs::read_to_string(root.join("assets/beacon.mtl"))?;
     let poll = |app: &mut Studio, failure: bool| {
+        let playing = app.get_playing();
         let start = std::time::Instant::now();
         loop {
             app.invoke_action("watch-tick".into());
@@ -692,7 +693,7 @@ fn local_play_discovers_replaced_sidecars_and_recovers_without_restarting()
             assert!(start.elapsed().as_secs() < 6, "{status}");
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        assert!(app.get_playing());
+        assert_eq!(app.get_playing(), playing);
     };
     std::fs::write(
         &obj,
@@ -706,5 +707,17 @@ fn local_play_discovers_replaced_sidecars_and_recovers_without_restarting()
     std::fs::write(&mtl, format!("{material}\n# fixed\n"))?;
     poll(&mut app, false);
     assert_eq!(std::fs::read(root.join("assets.json"))?, manifest);
+    app.invoke_action("stop".into());
+    std::fs::write(&mtl, format!("{material}\n# late save\n"))?;
+    app.invoke_action("save".into());
+    assert!(app.get_failed());
+    assert_eq!(std::fs::read(root.join("assets.json"))?, manifest);
+    poll(&mut app, false);
+    app.invoke_action("save".into());
+    assert!(!app.get_failed(), "{}", app.get_notice());
+    let saved = std::fs::read_to_string(root.join("assets.json"))?;
+    assert!(saved.contains("assets/replacement.mtl"));
+    assert!(!saved.contains("assets/beacon.mtl"));
+    studio::open_project(&root, false)?;
     Ok(())
 }

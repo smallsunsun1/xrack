@@ -583,7 +583,14 @@ impl Editor {
                 .iter()
                 .filter(|p| self.session.is_some() || !self.layer_tools.hidden.contains(&p.id))
                 .filter(|p| {
-                    if !cull || self.selected == Some(p.id) || self.selected_set.contains(&p.id) {
+                    if !cull
+                        || self.selected == Some(p.id)
+                        || self.selected_set.contains(&p.id)
+                        || self
+                            .session
+                            .as_ref()
+                            .is_some_and(|s| s.cinematic_track(p.id).is_some())
+                    {
                         return true;
                     }
                     let Some(data) = map.scene.components(p.id) else {
@@ -616,16 +623,20 @@ impl Editor {
                     region.contains(p.at) || self.drag.as_ref().is_some_and(|(id, _)| *id == p.id)
                 })
                 .filter(|p| {
-                    film_time
-                        .and_then(|at| {
+                    match &self.session {
+                        Some(session) => session
+                            .cinematic_track(p.id)
+                            .and_then(|(track, at)| track.placement(at)),
+                        None => film_time.and_then(|at| {
                             map.scene
                                 .cinematic
                                 .as_ref()?
                                 .actors
                                 .get(&p.id)?
                                 .placement(at)
-                        })
-                        .is_none_or(|v| v.visible)
+                        }),
+                    }
+                    .is_none_or(|v| v.visible)
                 })
                 .map(|p| (map, p, None))
                 .chain(
@@ -662,9 +673,15 @@ impl Editor {
                             }
                         })
                         .unwrap_or_else(|| play::position(map, p));
-                    let track = film_time.and_then(|at| {
-                        Some((map.scene.cinematic.as_ref()?.actors.get(&p.id)?, at))
-                    });
+                    let track = if let Some(session) = &self.session
+                        && static_entity.is_none()
+                    {
+                        session.cinematic_track(p.id)
+                    } else {
+                        film_time.and_then(|at| {
+                            Some((map.scene.cinematic.as_ref()?.actors.get(&p.id)?, at))
+                        })
+                    };
                     let channels = xrack_game::view::cinematic::Channels::sample(track);
                     let stage = track.and_then(|(track, at)| track.placement(at));
                     let [x, alt, z] = stage.map_or([x, alt, z], |s| s.position);

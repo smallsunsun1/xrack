@@ -476,6 +476,17 @@ pub use xrack_syntax::builtins::WindowGeometryProperty;
 
 /// The backend-independent interface implemented by generated UI components.
 pub trait Component {
+    /// Read a host-writable scalar on the root. Uses the same access rules as
+    /// the typed setter and never exposes private fields or output bindings.
+    fn input_scalar(&self, _name: &str) -> Option<Value> {
+        None
+    }
+    /// Route a dynamically selected input through the normal property setter.
+    /// Missing, protected or mismatched inputs return false without a write.
+    fn set_input_scalar(&mut self, _name: &str, _value: Value) -> bool {
+        false
+    }
+
     fn render(&self) -> Node;
 
     /// The public `scene` property of a component mounted by a Loader.
@@ -723,6 +734,12 @@ pub trait Component {
 }
 
 impl<T: Component + ?Sized> Component for Box<T> {
+    fn input_scalar(&self, name: &str) -> Option<Value> {
+        (**self).input_scalar(name)
+    }
+    fn set_input_scalar(&mut self, name: &str, value: Value) -> bool {
+        (**self).set_input_scalar(name, value)
+    }
     fn exported_scene3d(&self) -> Option<std::sync::Arc<scene3d::SceneModel>> {
         (**self).exported_scene3d()
     }

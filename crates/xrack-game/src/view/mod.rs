@@ -2,6 +2,7 @@
 //! world-space drags share the same basis in logical viewport pixels.
 pub mod cinematic;
 pub mod shots;
+pub mod ui_timeline;
 
 /// Fixed-step scene target for a 2D viewport. A value of 100 fills the
 /// viewport. Camera2D clamps the resulting centre to the level bounds.

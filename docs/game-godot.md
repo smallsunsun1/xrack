@@ -27,8 +27,10 @@ For a Godot team considering XRack, try [Watchtower](../examples/game-editor/acc
 
 ## Studio iteration checks
 
-- [Asset watching](../examples/game-editor/README.md#importing-and-locating-assets) refreshes local model dependencies, images and sounds, including in Play. Test a replaced material, a missing file and its recovery. Publishing a changed manifest remains a separate step.
-- [Terrain sets](../crates/xrack-game/src/atlas/mod.rs) group surfaces for eight-neighbor rules. Paint a diagonal gap, then fill it. Check both the frame and passability. The atlas supports one set ID per surface and explicit masks.
+- [HUD animation](../examples/game-editor/README.md#animate-a-project-hud) drives writable scalar inputs through the same host API in AOT and interpreter builds. The optional project timeline runs on the simulation clock. The camera uses scene time, and actor clips, properties and cues follow subtree time.
+
+- [Asset watching](../examples/game-editor/README.md#importing-and-locating-assets) refreshes local model dependencies, images and sounds, including in Play. Test a replaced material, a missing file and its recovery. Save explicitly to publish the updated dependency graph after preview.
+- [Terrain sets](../crates/xrack-game/src/atlas/mod.rs) group surfaces for eight-neighbor rules. Paint a diagonal gap, then fill it. Check both the frame and passability. The [pattern matcher](../crates/xrack-game/src/atlas/patterns.rs) can also distinguish adjacent surfaces and infer weighted variations from example cells. Author these advanced rules through Rust or scene data.
 
 ## Reproducible checks
 

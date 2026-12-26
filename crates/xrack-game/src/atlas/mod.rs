@@ -1,8 +1,10 @@
 //! Fixed-step, data-driven 2D artwork. The semantic terrain remains the
 //! source of truth for navigation, picking and 3D views.
 mod layer;
+mod patterns;
 pub(crate) use layer::merge_layers;
 pub use layer::{TileLayer, validate_layers};
+pub use patterns::{TerrainPattern, TileVariant};
 mod sprite;
 mod timing;
 pub use timing::{FrameKey, SpriteMarker};
@@ -125,6 +127,9 @@ impl Strip {
 #[serde(default, deny_unknown_fields)]
 pub struct Tile {
     pub fallback: Strip,
+    /// Ordered transition patterns take precedence over exact edge overrides.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub patterns: Vec<TerrainPattern>,
     /// Exact matches, in north/east/south/west bit order. Missing masks
     /// use the fallback strip. Zero denotes an isolated tile.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -217,6 +222,12 @@ impl TileSet {
         }
         for rule in &self.tiles {
             rule.fallback.validate(self.grid)?;
+            if rule.patterns.len() > 256 {
+                return Err(invalid("Too many terrain patterns"));
+            }
+            for pattern in &rule.patterns {
+                pattern.validate(self.grid)?;
+            }
             for (&mask, strip) in &rule.corners {
                 if mask < 16 {
                     return Err(invalid("Corner rule needs a diagonal"));
@@ -238,7 +249,8 @@ impl TileSet {
         [width, height]: [usize; 2],
         i: usize,
         surface: Surface,
-    ) -> u8 {
+        full: bool,
+    ) -> (u8, [Option<Surface>; 8]) {
         const DIR: [(isize, isize); 8] = [
             (0, -1),
             (1, 0),
@@ -250,13 +262,18 @@ impl TileSet {
             (-1, -1),
         ];
         let tile = &self.tiles[surface.palette_index()];
-        if tile.connections.is_empty() && tile.corners.is_empty() {
-            return 0;
+        let mut peers = [None; 8];
+        if !full && tile.connections.is_empty() && tile.corners.is_empty() {
+            return (0, peers);
         }
         let mut mask = 0;
         for (bit, &(dx, dy)) in DIR
             .iter()
-            .take(if tile.corners.is_empty() { 4 } else { 8 })
+            .take(if !full && tile.corners.is_empty() {
+                4
+            } else {
+                8
+            })
             .enumerate()
         {
             let Some(x) = (i % width).checked_add_signed(dx).filter(|&x| x < width) else {
@@ -266,6 +283,7 @@ impl TileSet {
                 continue;
             };
             let peer = cells[y * width + x];
+            peers[bit] = Some(peer);
             if peer == surface
                 || (tile.terrain_set != 0
                     && tile.terrain_set == self.tiles[peer.palette_index()].terrain_set)
@@ -273,7 +291,7 @@ impl TileSet {
                 mask |= 1 << bit;
             }
         }
-        mask
+        (mask, peers)
     }
 
     /// Resolve topology once per terrain edit. Animated ticks only resample
@@ -288,12 +306,22 @@ impl TileSet {
         let mut clips = Vec::new();
         for (i, &surface) in cells.iter().enumerate() {
             let rule = &self.tiles[surface.palette_index()];
-            let mask = self.neighbors(cells, [width, height], i, surface);
-            let strip = rule.strip(mask);
+            let (mask, peers) = self.neighbors(
+                cells,
+                [width, height],
+                i,
+                surface,
+                !rule.patterns.is_empty(),
+            );
+            let strip = rule
+                .patterns
+                .iter()
+                .find(|p| p.matches(mask, &peers))
+                .map_or_else(|| rule.strip(mask), |p| p.choose(i % width, i / width));
             frames.push(i64::from(strip.first));
             if strip.frames > 1 {
                 let group = *strips.entry(strip).or_insert_with(|| {
-                    // Six materials, each with a default and up to 256 masks.
+                    // At most 6 * (257 strips + 256 patterns * 16 variants).
                     let index = clips.len() as u16;
                     clips.push((strip, strip.first));
                     index

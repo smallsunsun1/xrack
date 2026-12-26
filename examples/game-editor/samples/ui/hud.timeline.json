@@ -1,0 +1,11 @@
+{
+  "reveal": {
+    "0":  { "curve": "Linear", "value": { "Length": 20 } },
+    "30": { "curve": "Linear", "value": { "Length": 120 } }
+  },
+  "accent-glow": {
+    "0":  { "curve": "Smooth", "value": { "Color": 1725610496 } },
+    "15": { "curve": "Smooth", "value": { "Color": 4294967295 } },
+    "30": { "curve": "Smooth", "value": { "Color": 1725610751 } }
+  }
+}

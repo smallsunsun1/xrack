@@ -130,8 +130,15 @@ impl Session {
         &self,
         id: u32,
     ) -> Option<(&xrack_game::view::cinematic::ActorTrack, f64)> {
-        let frame = self.cinematic_frame()?;
-        Some((self.scene.scene.cinematic.as_ref()?.actors.get(&id)?, frame))
+        let film = self.scene.scene.cinematic.as_ref()?;
+        let track = film.actors.get(&id)?;
+        let mut time = self.runtime.app.time();
+        time.tick = xrack_game::play::LocalStep::frame(
+            &self.runtime.app.world,
+            self.entity(id)?,
+            self.systems.time.film_tick(time.tick),
+        );
+        Some((track, film.frame_at(time.elapsed_ms())?))
     }
     pub fn cinematic_frame(&self) -> Option<f64> {
         let mut time = self.runtime.app.time();

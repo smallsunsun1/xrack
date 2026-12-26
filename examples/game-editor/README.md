@@ -448,7 +448,7 @@ Each scene has four bookmarks and one ten-second track at 30 frames per second, 
 
 Select an actor transform lane and click **Property track**. Cycle through yaw in degrees, scale in percent, light power in hundredths, radius in centimetres, and red, green, blue and alpha from 0 to 255. Enter an integer and set a key. Light channels require `SceneLight`. Each lane has its own interpolation and shares the actor mute switch. Delete its last key to restore the live value. These eight built-in channels affect presentation only. Use **Bind** to drive a [reflected component field](#reflected-properties-and-local-clocks) during simulation.
 
-Open **3D Edit → View → Sequencer**. The sequencer uses 30 frames per second. The camera, placement and clip lanes share a scene clock. Reflected fields follow their actor's clock during Play. It starts with ten seconds. Adjust the range in one-second increments up to ten minutes. Shortening the range fails if it would cut off a key. The timeline is stored in the scene and travels with export and packaging. The original **Camera track** remains a local camera sketch. **Import camera** copies that sketch into an empty scene camera track.
+Open **3D Edit → View → Sequencer**. The sequencer uses 30 frames per second. The camera follows scene time. During Play, each actor's transform, clip, event, scalar and reflected property tracks follow its local clock. It starts with ten seconds. Adjust the range in one-second increments up to ten minutes. Shortening the range fails if it would cut off a key. The timeline is stored in the scene and travels with export and packaging. The original **Camera track** remains a local camera sketch. **Import camera** copies that sketch into an empty scene camera track.
 
 - Choose the camera lane, orbit or move the camera and click **Set key**. Use **Smooth**, **Linear** or **Switch** for the outgoing interval. Projection changes cut between shots.
 - The strip under the lanes lists shots in camera-key order. Click a shot to seek to its first frame. In the camera inspector, enter its name and duration in frames, then choose **Apply**. Each shot ends one frame before the next key. The last includes the final frame. For instance, keys at 0 and 30 make the first shot 30 frames long.
@@ -493,7 +493,31 @@ fn inspect_midpoint(track: &ActorTrack, original: &Appearance) -> std::io::Resul
 
 Attach `TimeDomain` to a placed actor to control it and its descendants. Set `percent` to 50 for half speed, or toggle `paused` to retain the fractional remainder. A second inherited 50% domain advances once every four world steps. `Always` follows the world, `WhenParentPaused` advances only while its parent domain is paused, and `Disabled` stops processing. A slow clock skipping a pulse does not count as a pause. Saving a checkpoint preserves each domain's tick and remainder.
 
-Local clocks drive actor ticks, timers, flipbooks, animator updates, reflected field playback and participating movement and combat systems. Use `LocalStep::active(world, entity)` and `LocalStep::frame(world, entity, world_tick)` in custom systems. Global pause stops the fixed-step driver, including Always domains. Physics contacts, external signals and cinematic cues still use the shared world. A domain cannot accelerate past 100%.
+Local clocks drive actor ticks, timers, flipbooks, animator updates, reflected field playback and participating movement and combat systems. Use `LocalStep::active(world, entity)` and `LocalStep::frame(world, entity, world_tick)` in custom systems. Global pause stops the fixed-step driver, including Always domains. The shared physics simulation and external signals continue while a subtree is paused. Actor cues wait for a local frame crossing, even when the global camera keeps moving. A domain cannot accelerate past 100%.
+
+### Animate a project HUD
+
+The [sample HUD](samples/ui/hud.xr) draws a line below the menu title. [hud.timeline.json](samples/ui/hud.timeline.json) grows that line from 20 to 120 logical pixels over one second and changes its color. Put both files beside each other in `ui/` and keep the translations in `ui/i18n/`. When `play.json` names `ui/hud.xr`, Studio and the project player look for the optional sibling `ui/hud.timeline.json`. The sidecar is included in the interface export. Malformed tracks, unknown inputs and writes to game-owned fields such as `gold` fail project validation.
+
+Each track is named after an `in` or `in-out` scalar on the root component. The keys are frame numbers at 30 fps. Key values use the declared types `Int`, `Float`, `Length`, `Percent`, `Color`, `Bool` or `String`. Lengths are logical pixels, percentages are ratios, and colors are packed RGBA integers. Use `Cut` for strings and booleans. Numeric values and colors also support `Smooth` and `Linear`. Before the first key the input is untouched. After the last key it holds the final value. The HUD clock follows simulation time, including pause and checkpoint restore.
+
+An application can use the same API directly with generated Rust or an interpreter instance. The host controls playback and can seek in either direction.
+
+```rust
+use xrack_game::view::{CameraCurve, ui_timeline::UiTimeline};
+use xrack_runtime::{Component, Length, Value};
+
+fn animate_line(hud: &mut dyn Component) -> std::io::Result<()> {
+    let mut timeline = UiTimeline::default();
+    timeline.key("reveal", 0, Value::Length(Length(20.)), CameraCurve::Linear)?;
+    timeline.key("reveal", 30, Value::Length(Length(120.)), CameraCurve::Linear)?;
+    timeline.validate_for(hud)?;
+    timeline.seek(hud, 15.)?; // 70 logical pixels
+    Ok(())
+}
+```
+
+A seek checks the active inputs before changing them and skips equal values. A write uses the normal host setter and follows its binding semantics. Keep track targets distinct if several public properties alias the same storage.
 
 ### Importing and locating assets
 
@@ -501,7 +525,7 @@ In **Workbench → Assets**, select a model and choose **Analyze shared inputs**
 
 Local Studio projects watch assets by default. Toggle **Watch** in Files. A standalone scene requires opting in. Studio waits for two matching polls, follows reverse dependencies, and decodes affected models, PNG textures and sound clips on a worker. Replacing an OBJ material or a glTF buffer inside the project updates the dependency list, including during local Play. If a referenced file is missing, creating it in an existing directory retries the import. Failed or stale batches leave the previous assets in use. A successful sound replacement resets the local audio mixer.
 
-A live refresh updates the in-memory library. It does not publish changes to `assets.json`. Review changes before publishing or exporting. Studio defers external map and prefab refresh during Play. An unsaved map stays in the editor when its file changes on disk.
+A live refresh stages local input changes in memory. Stop Play and save the project to publish the new dependencies and fingerprints to `assets.json` in place. The original source paths remain intact. If a file changed again after the preview, save waits for a successful reimport. If another editor changed the manifest, the existing manifest lock rejects the save. Studio defers external map and prefab refresh during Play. An unsaved map stays in the editor when its file changes on disk.
 
 **Content browser → Import folder** scans subdirectories for OBJ, GLB, glTF,
 PNG and WAV. [Trusted converters](../../docs/game-workflows.md#import-an-animated-model) can add FBX, Blender and custom formats on the same cancellable worker. To limit the scan, select **Models**, **Images** or **Sounds**
@@ -538,6 +562,21 @@ A first edit uses the map's cell counts. On an existing height field, the brush 
 4. For an animated water or road tile, set **Frames** and **Ticks / frame**. Ticks run at 50 Hz. Five ticks per frame gives ten frames per second. **Play in 2D** makes the flat view the runtime presentation. Switch to **Play in 3D** to retain the tile editor and use a spatial viewport in the player.
 5. Choose a scene object in the Outliner, then **Actor sprite**. Select the runner PNG, set the grid to 3 × 2, the first frame to 0 and the length to 6. Select loop, once or ping pong. **Mirror** flips horizontally. Select **Follow** to create a `CameraTarget2D`. Choose a zoom from 100% to 800%. At 100% the camera covers the viewport and clamps to the map edges. In Play, **Full map** switches to an overview. The portable player calls this button **Map**.
 6. Choose **Apply**, close the panel and **Save all**. Use **Play** to run against a private game world. The image and animation phase survive a checkpoint. When several cameras are enabled, the highest priority wins. The lowest placement ID breaks ties. Adjust priority, offsets, sprite width, vertical anchor and draw layer through the component inspector.
+
+**Mixed terrain and weighted variants.** Use `Tile.patterns` from Rust or in a scene record for rules that need more information than a connection mask. The first matching pattern wins. Each rule may require connected bits, disconnected bits and specific neighboring surfaces. For example, this pattern on Grass draws one of two shore tiles when water lies to the north and a road lies to the east.
+
+```json
+{
+  "neighbors": { "1": "water", "2": "road" },
+  "variants": [
+    { "strip": { "first": 10 }, "weight": 3 },
+    { "strip": { "first": 11 }, "weight": 1 }
+  ],
+  "seed": 17
+}
+```
+
+The choice uses grid coordinates and the seed, so scrolling and animation do not reshuffle the artwork. The usual diagonal, edge and fallback rules still apply where no pattern matches. A pattern accepts up to 16 positive weights. To infer patterns, call `TileSet::learn_patterns(&terrain, Surface::Grass, &examples)` with one optional strip per cell in row-major order. It replaces that surface's patterns after validation and uses the example frequencies as weights. See the [round-trip test](../../crates/xrack-game/src/atlas/tests.rs).
 
 Use **Save preset** on the Tiles or Actor sprite tab to create a new
 `.xratlas` from the applied settings. In another level, import the same PNG

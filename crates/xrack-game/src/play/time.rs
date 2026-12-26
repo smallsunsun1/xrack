@@ -83,7 +83,11 @@ impl SceneTime {
     }
     pub(super) fn deliver(&mut self, w: &mut World, layer: &ObjectLayer) {
         for (id, code) in self.pending.drain(..) {
-            if let Some(e) = layer.entity(id).filter(|&e| w.contains(e)) {
+            // Global presentation pulses must not replay a local cue on resume.
+            if let Some(e) = layer
+                .entity(id)
+                .filter(|&e| w.contains(e) && !w.has::<LocalStep>(e))
+            {
                 w.send(SceneCue(e, code));
             }
         }

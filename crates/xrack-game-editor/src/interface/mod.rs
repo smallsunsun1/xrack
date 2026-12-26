@@ -22,6 +22,7 @@ pub struct ProjectInterface {
     stamps: BTreeMap<String, (u64, Option<std::time::SystemTime>)>,
     settings: Option<Arc<GameSettings>>,
     program: Option<Program>,
+    timeline: Option<Arc<xrack_game::view::ui_timeline::UiTimeline>>,
 }
 
 fn collect_ui(root: &Path, dir: &Path, files: &mut Vec<PathBuf>) -> io::Result<()> {
@@ -103,6 +104,15 @@ impl ProjectInterface {
         if self.files.is_empty() {
             return root.join(SETTINGS).try_exists();
         }
+        if let Some(hud) = self.settings.as_ref().and_then(|s| s.hud.as_ref())
+            && root
+                .join(hud)
+                .with_extension("timeline.json")
+                .try_exists()?
+                != self.timeline.is_some()
+        {
+            return Ok(true);
+        }
         for (name, bytes) in &self.files {
             let file = root.join(name);
             let Ok(stamp) = Self::stamp(&file) else {
@@ -119,6 +129,7 @@ impl ProjectInterface {
                 || name.ends_with(".xr")
                 || name.ends_with(".ftl")
                 || name.ends_with(".toml")
+                || name.ends_with(".timeline.json")
                 || name == SETTINGS)
                 && read(&file, bytes.len())?.as_slice() != bytes.as_ref()
             {
@@ -179,6 +190,7 @@ impl ProjectInterface {
         }
         let mut files: BTreeMap<_, Arc<[u8]>> =
             BTreeMap::from([(SETTINGS.to_string(), bytes.into())]);
+        let mut timeline = None;
         let program = if let Some(key) = &settings.hud {
             let path = Path::new(key);
             if !key.starts_with("ui/")
@@ -205,6 +217,7 @@ impl ProjectInterface {
                 .collect::<Vec<_>>();
             // Only the files in the project UI package are available for
             // compilation. Imports, translations and images relocate together.
+            let animation = entry.with_extension("timeline.json");
             let mut seen = BTreeSet::new();
             let mut budget: usize = 64 << 20;
             for file in &allowed {
@@ -214,6 +227,7 @@ impl ProjectInterface {
                 }
                 let limit = match file.extension().and_then(|s| s.to_str()) {
                     Some("xr" | "toml" | "ftl") => 1 << 20,
+                    Some("json") if file == &animation => 1 << 20,
                     Some(
                         "png" | "webp" | "jpg" | "jpeg" | "svg" | "ttf" | "otf" | "woff" | "woff2",
                     ) => 16 << 20,
@@ -221,6 +235,14 @@ impl ProjectInterface {
                 };
                 let bytes = read(file, limit.min(budget))?;
                 budget -= bytes.len();
+                if file == &animation {
+                    let tracks: xrack_game::view::ui_timeline::UiTimeline =
+                        serde_json::from_slice(&bytes)?;
+                    if tracks.inputs().any(|s| surface::field(s).is_some()) {
+                        return Err(invalid("HUD animation cannot override a game-owned field"));
+                    }
+                    timeline = Some(Arc::new(tracks));
+                }
                 files.insert(name, bytes.into());
             }
             let assets = files
@@ -247,7 +269,11 @@ impl ProjectInterface {
                 Some(&assets),
             )
             .map_err(io::Error::other)?;
-            surface::validate(&program.create("GameHud").map_err(io::Error::other)?)?;
+            let hud = program.create("GameHud").map_err(io::Error::other)?;
+            surface::validate(&hud)?;
+            if let Some(tracks) = &timeline {
+                tracks.validate_for(&hud)?;
+            }
             Some(program)
         } else {
             None
@@ -261,6 +287,7 @@ impl ProjectInterface {
                 .collect::<io::Result<_>>()?,
             files,
             settings: Some(settings),
+            timeline,
             program,
         })
     }

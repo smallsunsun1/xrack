@@ -323,6 +323,8 @@ macro_rules! __xr_forward_component_methods {
     };
     (@forward $this:ident, $access:ident) => {
         $crate::__xr_forward_component_methods!(@methods $this, $access;
+        [&] input_scalar(name: &::core::primitive::str) -> ::core::option::Option<$crate::__live_runtime::Value>;
+        [&mut] set_input_scalar(name: &::core::primitive::str,value: $crate::__live_runtime::Value) -> ::core::primitive::bool;
         [&mut] close_requested() -> ::core::primitive::bool;
         [&] accepts_gamepad() -> ::core::primitive::bool;
         [&mut] gamepad_changed(event: $crate::__live_runtime::GamepadEvent) -> ();

@@ -21,7 +21,7 @@ fn signature(name: &str) -> Option<&'static [ValueType]> {
         _ => return None,
     })
 }
-fn field(name: &str) -> Option<ValueType> {
+pub(super) fn field(name: &str) -> Option<ValueType> {
     use ValueType::*;
     Some(match name {
         "view-width" | "view-height" => Length,
@@ -66,6 +66,7 @@ pub struct Hud {
     slot: Rc<DynamicChildren>,
     id: i64,
     ui: Instance,
+    timeline: Option<std::sync::Arc<xrack_game::view::ui_timeline::UiTimeline>>,
     fields: BTreeSet<String>,
     locale: LocaleContext,
     _scope: SceneScope,
@@ -119,6 +120,7 @@ impl ProjectInterface {
             slot,
             id,
             ui,
+            timeline: self.timeline.clone(),
             fields,
             locale,
             _scope: scope,
@@ -141,7 +143,20 @@ impl Hud {
                 self.ui.set(key, v).map_err(io::Error::other)?;
             }
             Ok(())
-        })
+        })?;
+        if let Some(timeline) = &self.timeline {
+            let mut ui = self
+                .ui
+                .as_weak()
+                .upgrade()
+                .ok_or_else(|| invalid("HUD is no longer mounted"))?;
+            let ms = s.runtime.app.time().elapsed_ms();
+            timeline.seek(
+                &mut ui,
+                ms as f64 * f64::from(xrack_game::view::cinematic::FPS) / 1000.,
+            )?;
+        }
+        Ok(())
     }
 }
 

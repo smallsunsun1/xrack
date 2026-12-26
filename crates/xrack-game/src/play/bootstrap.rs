@@ -179,6 +179,12 @@ impl SceneWorld {
             .rebuild(&mut app.world, &scene, &layer)
             .map_err(|error| groups::explain_index_error(&app.world, error))?;
 
+        if restore.is_none()
+            && let Some(film) = &scene.scene.cinematic
+            && film.autoplay
+        {
+            film.apply_fields(reg.registry(), &mut app.world, |id| layer.entity(id), 0.)?;
+        }
         roster::refresh_handles(&mut app.world);
         Ok(Self {
             modules: std::sync::Arc::new(reg.clone()),

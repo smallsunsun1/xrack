@@ -1032,3 +1032,66 @@ fn diagonal_masks_fall_back_then_reconnect_across_a_terrain_set() -> io::Result<
     );
     Ok(())
 }
+
+#[test]
+fn mixed_shore_patterns_and_weighted_examples_survive_roundtrip() -> io::Result<()> {
+    let mut terrain = Terrain::sample([16, 8], 16, |_| 0, |_| Surface::Grass)?;
+    let mut set = TileSet::new(
+        "art/shore.xrtex".into(),
+        Grid {
+            columns: 8,
+            rows: 2,
+            ..Default::default()
+        },
+    )?;
+    let g = Surface::Grass.palette_index();
+    let strip = |first| Strip {
+        first,
+        ..Default::default()
+    };
+    let mut painted = vec![None; 128];
+    for (i, n) in [(17, 5), (18, 5), (19, 7)] {
+        painted[i] = Some(strip(n));
+    }
+    assert_eq!(set.learn_patterns(&terrain, Surface::Grass, &painted)?, 1);
+    assert_eq!(set.tiles[g].patterns[0].variants[0].weight, 2);
+    let before = set.clone();
+    painted[20] = Some(strip(99));
+    assert!(
+        set.learn_patterns(&terrain, Surface::Grass, &painted)
+            .is_err()
+    );
+    assert_eq!(set, before);
+    let a = set.resolve(&terrain)?;
+    assert!(a.frames().contains(&5) && a.frames().contains(&7));
+    assert_eq!(a.frames(), set.resolve(&terrain)?.frames());
+    terrain.paint_tiles(&[[1, 0]], Surface::Water, TileBrush::Stroke)?;
+    terrain.paint_tiles(&[[2, 1]], Surface::Road, TileBrush::Stroke)?;
+    set.tiles[g].patterns.insert(
+        0,
+        TerrainPattern {
+            neighbors: [(1, Surface::Water), (2, Surface::Road)].into(),
+            variants: vec![TileVariant {
+                strip: Strip {
+                    first: 10,
+                    frames: 2,
+                    ticks: 1,
+                },
+                weight: 1,
+            }],
+            ..Default::default()
+        },
+    );
+    let mut map = WorldMap::new([16, 8], [16, 16])?;
+    map.scene.terrain = Some(terrain.clone());
+    map.scene.tileset = Some(set.clone());
+    let map = WorldMap::from_scene(&map.to_scene()?)?;
+    let mut plan = map.scene.tileset.unwrap().resolve(&terrain)?;
+    assert_eq!(plan.frames()[17], 10);
+    assert_eq!(plan.frames()[100], a.frames()[100]);
+    assert!(plan.sample(1));
+    assert_eq!(plan.frames()[17], 11);
+    set.tiles[g].patterns[0].variants[0].weight = 0;
+    assert!(set.resolve(&terrain).is_err());
+    Ok(())
+}

@@ -1105,3 +1105,107 @@ fn studio_kit_checks_dependencies_and_refuses_local_edits_on_upgrade() -> io::Re
     assert_eq!(read(&first)?, edited);
     Ok(())
 }
+
+#[test]
+fn scrub_hud_inputs_in_generated_and_interpreted_components()
+-> Result<(), Box<dyn std::error::Error>> {
+    use xrack_game::view::{
+        CameraCurve::{Cut, Linear, Smooth},
+        ui_timeline::UiTimeline,
+    };
+    use xrack_runtime::Length;
+    let path = "examples/game-editor/samples/ui/hud.xr";
+    let mut preview = xrack_compiler::prepare_preview(
+        include_str!("../samples/ui/hud.xr"),
+        path,
+        Default::default(),
+    )?;
+    let catalog = preview.take_translation_catalog();
+    let (program, _) = xrack_interpreter::Program::from_module_with_file_resources(
+        &preview.module,
+        path,
+        catalog,
+    )?;
+    let mut live = program.create("GameHud")?;
+    let mut native = game_hud_ui::GameHud::new();
+    let mut timeline = UiTimeline::default();
+    timeline.capture(&native, "view-width", 0, Linear)?;
+    timeline.key("view-width", 30, Value::Length(Length(960.)), Linear)?;
+    timeline.key("gold", 0, Value::Int(20), Smooth)?;
+    timeline.key("gold", 30, Value::Int(100), Linear)?;
+    timeline.key("paused", 0, Value::Bool(false), Cut)?;
+    timeline.key("paused", 30, Value::Bool(true), Cut)?;
+    timeline.key("level", 0, Value::String("camp".into()), Cut)?;
+    timeline.key("level", 30, Value::String("ridge".into()), Cut)?;
+    assert!(
+        timeline
+            .key("paused", 30, Value::Bool(true), Linear)
+            .is_err()
+    );
+    assert!(timeline.key("gold", 15, Value::Float(0.5), Linear).is_err());
+    for ui in [
+        &mut native as &mut dyn Component,
+        &mut live as &mut dyn Component,
+    ] {
+        assert!(ui.input_scalar("bag").is_none());
+        assert!(ui.input_scalar("offer-ids").is_none());
+        assert!(!ui.set_input_scalar("bag", Value::Bool(true)));
+        assert!(!ui.set_input_scalar("gold", Value::Bool(true)));
+        for (at, width, gold, paused, label) in [
+            (7.5, 780., 33, false, "camp"),
+            (30., 960., 100, true, "ridge"),
+            (15., 840., 60, false, "camp"),
+        ] {
+            timeline.seek(ui, at)?;
+            assert_eq!(ui.input_scalar("gold"), Some(Value::Int(gold)));
+            assert_eq!(ui.input_scalar("paused"), Some(Value::Bool(paused)));
+            assert_eq!(ui.input_scalar("level"), Some(Value::String(label.into())));
+            assert_eq!(ui.render().length("width"), Some(width));
+            assert_eq!(timeline.seek(ui, at)?, 0);
+        }
+        let mut broken = timeline.clone();
+        broken.key("z-missing", 0, Value::Int(1), Cut)?;
+        assert!(broken.seek(ui, 30.).is_err());
+        assert_eq!(ui.input_scalar("gold"), Some(Value::Int(60)));
+    }
+    Ok(())
+}
+
+#[test]
+fn project_hud_timeline_loads_exports_and_tracks_simulation_time()
+-> Result<(), Box<dyn std::error::Error>> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().join("hud-motion");
+    setup(&root, false)?;
+    let file = root.join("ui/hud.timeline.json");
+    for invalid in [
+        r#"{"gold":{"0":{"curve":"Linear","value":{"Int":1}}}}"#,
+        r#"{"missing":{"20":{"curve":"Linear","value":{"Length":12}}}}"#,
+        r#"{"reveal":{"30":{"curve":"Linear","value":{"Bool":true}}}}"#,
+    ] {
+        fs::write(&file, invalid)?;
+        assert!(PlayerProject::open(&root, GameProfile::new()?).is_err());
+    }
+    let data = include_str!("../samples/ui/hud.timeline.json");
+    fs::write(&file, data)?;
+    let project = PlayerProject::open(&root, GameProfile::new()?)?;
+    let export = tmp.path().join("copy");
+    fs::create_dir(&export)?;
+    project.interface().export(&export)?;
+    assert_eq!(
+        fs::read_to_string(export.join("ui/hud.timeline.json"))?,
+        data
+    );
+    let (app, _scope) = studio::open_project(&root, false)?;
+    let mut ui = UiDriver::headless(app, Size::new(1200., 740.));
+    ui.update(|app| app.invoke_action("play".into()));
+    assert!(
+        ui.component().get_project_hud(),
+        "{}",
+        ui.component().get_notice()
+    );
+    assert_eq!(ui.node("title-accent").length("width"), Some(20.));
+    ui.update(|app| app.invoke_action("step".into()));
+    assert_eq!(ui.node("title-accent").length("width"), Some(22.));
+    Ok(())
+}

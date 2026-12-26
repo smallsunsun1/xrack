@@ -529,14 +529,28 @@ pub(super) fn save_imports(
     original: &mut Vec<u8>,
     remapped: &std::collections::BTreeSet<String>,
 ) -> io::Result<AssetDatabase> {
+    save_project_imports(root, sources, original, remapped, &Default::default())
+}
+
+pub(super) fn save_project_imports(
+    root: &Path,
+    sources: &AssetDatabase,
+    original: &mut Vec<u8>,
+    remapped: &std::collections::BTreeSet<String>,
+    watched: &super::watch::WatchedInputs,
+) -> io::Result<AssetDatabase> {
     use io::Write;
     let path = root.join("assets.json");
     let mut guard = ManifestLock::acquire(&path, original)?;
     let mut db = AssetDatabase::from_manifest(original)?;
+    watched.update(root, &mut db, remapped)?;
     let folder = destination(&root.join("import"), "models")?;
     let rel = folder.strip_prefix(root).map_err(io::Error::other)?;
     let copies = plan(sources, &mut db, rel, remapped)?;
-    fs::create_dir(&folder)?;
+    let copy = !copies.is_empty();
+    if copy {
+        fs::create_dir(&folder)?;
+    }
     let result = (|| {
         copy_assets(root, copies)?;
         let resolved = db.resolve(root)?;
@@ -544,17 +558,16 @@ pub(super) fn save_imports(
         images(&resolved)?;
         sounds(&resolved)?;
         let bytes = super::fingerprints::manifest(root, &db)?;
-        let tmp = folder.join("pending.json");
-        let mut file = fs::File::create_new(&tmp)?;
+        let mut file = tempfile::NamedTempFile::new_in(root)?;
         file.write_all(&bytes)?;
-        file.sync_all()?;
-        drop(file);
+        file.as_file().sync_all()?;
+        watched.verify(remapped)?;
         guard.verify(&path, original)?;
-        fs::rename(tmp, &path)?;
+        file.persist(&path).map_err(|e| e.error)?;
         *original = bytes;
         Ok(resolved)
     })();
-    if result.is_err() {
+    if copy && result.is_err() {
         let _ = fs::remove_dir_all(folder);
     }
     result

@@ -145,7 +145,7 @@ impl<'a> Generator<'a> {
         self.declare_control_reads(&mut parts)?;
         self.declare_geometry(&mut parts)?;
         self.declare_context(&mut parts, component, &allocate)?;
-        self.declare_properties(&mut parts, component)?;
+        let scalar_inputs = self.declare_properties(&mut parts, component)?;
         self.declare_control_bindings(&mut parts)?;
         self.declare_actions(&mut parts)?;
         self.declare_dialogs(&mut parts)?;
@@ -157,7 +157,8 @@ impl<'a> Generator<'a> {
 
         let instance_routes = self.declare_instances(&mut parts, &allocate)?;
         self.declare_callbacks(&mut parts, component)?;
-        let hooks = self.window_hooks(&mut parts, component, root)?;
+        let mut hooks = self.window_hooks(&mut parts, component, root)?;
+        hooks.extend(scalar_inputs);
         let (render, exclusive_dispatch) = self.declare_render(&mut parts, component, root)?;
         self.declare_virtual_rows(&mut parts)?;
         let (delegate_routes, table_routes) = self.declare_delegate_routes(&mut parts, root)?;

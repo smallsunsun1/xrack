@@ -92,11 +92,7 @@ impl FieldTrack {
             return Ok(Some(a.value.clone()));
         }
         self.validate_key(p, b)?;
-        let t = if a.curve == CameraCurve::Smooth {
-            t * t * (3. - 2. * t)
-        } else {
-            t
-        };
+        let t = a.curve.fraction(t);
         let x = a.value.parse::<f64>().map_err(io::Error::other)?;
         let y = b.value.parse::<f64>().map_err(io::Error::other)?;
         let n = x * (1. - t) + y * t;
@@ -108,6 +104,15 @@ impl FieldTrack {
     }
 }
 
+impl CameraCurve {
+    pub(super) fn fraction(self, t: f64) -> f64 {
+        match self {
+            Self::Cut => 0.,
+            Self::Linear => t,
+            Self::Smooth => t * t * (3. - 2. * t),
+        }
+    }
+}
 pub const FPS: u32 = 30;
 pub const MAX_FRAME: u32 = 18000;
 
@@ -365,7 +370,7 @@ impl Default for Cinematic {
         }
     }
 }
-fn span<T>(keys: &BTreeMap<u32, T>, at: f64) -> Option<(&T, &T, f64)> {
+pub(super) fn span<T>(keys: &BTreeMap<u32, T>, at: f64) -> Option<(&T, &T, f64)> {
     if !at.is_finite() || at < 0. {
         return None;
     }
@@ -384,11 +389,7 @@ impl ActorTrack {
             return None;
         }
         let (a, b, t) = span(self.properties.get(&key)?, frame)?;
-        let t = match a.curve {
-            CameraCurve::Cut => 0.,
-            CameraCurve::Linear => t,
-            CameraCurve::Smooth => t * t * (3. - 2. * t),
-        };
+        let t = a.curve.fraction(t);
         Some(f64::from(a.value) * (1. - t) + f64::from(b.value) * t)
     }
     pub fn placement(&self, at: f64) -> Option<PlacementSample> {
@@ -396,11 +397,7 @@ impl ActorTrack {
             return None;
         }
         let (a, b, t) = span(&self.poses, at)?;
-        let t = match a.curve {
-            CameraCurve::Cut => 0.,
-            CameraCurve::Linear => t,
-            CameraCurve::Smooth => t * t * (3. - 2. * t),
-        };
+        let t = a.curve.fraction(t);
         let yaw = (f64::from(b.yaw) - f64::from(a.yaw) + 180.).rem_euclid(360.) - 180.;
         Some(PlacementSample {
             position: std::array::from_fn(|i| {

@@ -1080,6 +1080,31 @@ impl Element {
 }
 
 impl Component for Instance {
+    fn input_scalar(&self, name: &str) -> Option<Value> {
+        let p = self.require_public(&Member::root(name), true).ok()?;
+        match p.ty {
+            ValueType::Bool
+            | ValueType::Int
+            | ValueType::Float
+            | ValueType::String
+            | ValueType::Color
+            | ValueType::Length
+            | ValueType::Percent => self.get(name).ok(),
+            _ => None,
+        }
+    }
+    fn set_input_scalar(&mut self, name: &str, value: Value) -> bool {
+        matches!(
+            value,
+            Value::Int(_)
+                | Value::Float(_)
+                | Value::Bool(_)
+                | Value::String(_)
+                | Value::Color(_)
+                | Value::Length(_)
+                | Value::Percent(_)
+        ) && self.set(name, value).is_ok()
+    }
     fn exported_scene3d(&self) -> Option<Arc<SceneModel>> {
         let member = Member::root("scene");
         if self

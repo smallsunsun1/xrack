@@ -779,3 +779,60 @@ fn local_clock_preserves_fraction_across_save_and_controls_children()
     assert!(game.app.world.get::<LocalStep>(child).is_none());
     Ok(())
 }
+
+#[test]
+fn local_cues_follow_the_same_clock_as_fields_without_resume_bursts()
+-> Result<(), Box<dyn std::error::Error>> {
+    let modules = modules()?;
+    let mut map = field_demo()?;
+    let film = map.scene.cinematic.as_mut().unwrap();
+    film.end = 1;
+    film.repeat = true;
+    let actor = film.actors.get_mut(&1).unwrap();
+    let keys = &mut actor.fields.get_mut(&0).unwrap().keys;
+    let end = keys.remove(&30).unwrap();
+    keys.insert(1, end);
+    keys.get_mut(&0).unwrap().value = "15".into();
+    let mut data = map.scene.components(1).unwrap().clone();
+    data.insert(
+        "TimeDomain".into(),
+        Inspection::collect(&TimeDomain {
+            percent: 50,
+            ..Default::default()
+        })
+        .stored,
+    );
+    map.set_components(1, data)?;
+    let mut game = SceneWorld::start(&map, &modules)?;
+    let hero = game.layer.entity(1).unwrap();
+    let events = |g: &SceneWorld| {
+        g.app
+            .world
+            .current_events::<SceneCue>()
+            .iter()
+            .map(|cue| cue.1)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(events(&game), [3]);
+    assert_eq!(game.app.world.get::<Appearance>(hero).unwrap().pitch, 15);
+    for _ in 0..3 {
+        game.step_checked()?;
+        assert!(events(&game).is_empty());
+    }
+    game.app.world.get_mut::<TimeDomain>(hero).unwrap().paused = true;
+    for _ in 0..8 {
+        game.step_checked()?;
+        assert!(events(&game).is_empty());
+    }
+    game.app.world.get_mut::<TimeDomain>(hero).unwrap().paused = false;
+    game.step_checked()?;
+    assert_eq!(events(&game), [7]);
+    assert_eq!(game.app.world.get::<Appearance>(hero).unwrap().pitch, 100);
+    for _ in 0..3 {
+        game.step_checked()?;
+        assert!(events(&game).is_empty());
+    }
+    game.step_checked()?;
+    assert_eq!(events(&game), [3]);
+    Ok(())
+}

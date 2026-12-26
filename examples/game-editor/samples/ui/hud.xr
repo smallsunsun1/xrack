@@ -25,6 +25,8 @@ export component GameHud inherits Rectangle {
     in property <length> view-height:480px;
     width <- root.view-width;height <- root.view-height;background:#00000000;
     in property <string> level;
+    in property <length> reveal:120px;
+    in property <color> accent-glow:#66daba;
     in property <int> gold;
     in property <int> health;
     in property <int> mana;
@@ -87,6 +89,12 @@ export component GameHud inherits Rectangle {
     if root.menu : Rectangle {
         width:100%;height:100%;background:#081725ed;
         TouchArea {width:100%;height:100%;}
+        title-accent := Rectangle {
+            x <- (root.view-width - root.reveal) / 2;
+            y <- root.view-height / 2 - 32px;
+            width <- root.reveal; height: 3px; border-radius: 1.5px;
+            background <- root.accent-glow;
+        }
         Text {width:100%;height:53px;y <- root.view-height/2 - 89px;color:#e7fbf9;
             horizontal-alignment:center;vertical-alignment:center;font-size:26px;font-weight:700;text <- @tr("title");}
         begin := HudButton {accent:true;x <- root.view-width/2 - 92px;y <- root.view-height/2 - 12px;width:184px;height:46px;

@@ -41,6 +41,7 @@ pub(super) struct Levels {
     pub directory: Option<PathBuf>,
     pub asset_manifest: Vec<u8>,
     pub imported: bool,
+    pub watched: watch::WatchedInputs,
     pub remapped: std::collections::BTreeSet<String>,
     pub pending: std::collections::BTreeSet<usize>,
     pub original: Option<Vec<u8>>,
@@ -123,6 +124,7 @@ impl Editor {
             asset_manifest: fs::read(root.join("assets.json"))?,
             directory: Some(root),
             imported: false,
+            watched: Default::default(),
             remapped: Default::default(),
             pending: Default::default(),
             original,
@@ -353,12 +355,14 @@ impl Editor {
             ));
         }
         if self.levels.imported {
-            self.sources = project::save_imports(
+            self.sources = project::save_project_imports(
                 root,
                 &self.sources,
                 &mut self.levels.asset_manifest,
                 &self.levels.remapped,
+                &self.levels.watched,
             )?;
+            self.levels.watched = Default::default();
             self.converted_sources.clear();
             self.levels.remapped.clear();
             self.levels.imported = false;

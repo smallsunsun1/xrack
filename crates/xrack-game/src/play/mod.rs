@@ -116,15 +116,32 @@ fn scene_cues(
     tick: u64,
     initial: bool,
 ) -> io::Result<()> {
-    if let Some(film) = &map.scene.cinematic {
-        let now = tick.saturating_mul(STEP.as_millis() as u64);
-        for (id, code) in film.cues_between(
-            (!initial).then(|| now.saturating_sub(STEP.as_millis() as u64)),
-            now,
-        )? {
-            if let Some(entity) = layer.entity(id).filter(|id| world.contains(*id)) {
-                world.send(SceneCue(entity, code));
-            }
+    let Some(film) = map.scene.cinematic.as_ref().filter(|f| f.autoplay) else {
+        return Ok(());
+    };
+    // One 20 ms step can cross at most one 30 fps cue boundary. Compare
+    // unwrapped frame numbers before reducing them to the repeat interval.
+    let number = |step: u64| {
+        u128::from(step) * STEP.as_millis() * u128::from(crate::view::cinematic::FPS) / 1000
+    };
+    let period = u128::from(film.end) + 1;
+    for (&id, track) in &film.actors {
+        if track.muted || track.cues.is_empty() {
+            continue;
+        }
+        let Some(entity) = layer.entity(id).filter(|e| world.contains(*e)) else {
+            continue;
+        };
+        if !initial && !LocalStep::active(world, entity) {
+            continue;
+        }
+        let current = LocalStep::frame(world, entity, tick);
+        let at = number(current);
+        if (!initial && number(current.saturating_sub(1)) == at) || (!film.repeat && at >= period) {
+            continue;
+        }
+        if let Some(&code) = track.cues.get(&((at % period) as u32)) {
+            world.send(SceneCue(entity, code));
         }
     }
     Ok(())
@@ -136,6 +153,11 @@ fn match_poses(world: &mut World, clock: FixedTime) -> Result<(), &'static str> 
         .map(|(e, _)| e)
         .collect::<Vec<_>>();
     for e in actors {
+        if !LocalStep::active(world, e) {
+            continue;
+        }
+        let mut clock = clock;
+        clock.tick = LocalStep::frame(world, e, clock.tick);
         let yaw = world.get::<Appearance>(e).map_or(0., |v| f64::from(v.yaw));
         crate::motion::update_matching(world, e, clock, yaw)?;
     }

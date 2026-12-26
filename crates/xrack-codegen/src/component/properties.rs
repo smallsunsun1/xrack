@@ -122,7 +122,9 @@ impl<'a> Generator<'a> {
         &self,
         parts: &mut ComponentParts,
         component: OperationRef<'a>,
-    ) -> Result<(), String> {
+    ) -> Result<TokenStream, String> {
+        let mut reads = TokenStream::new();
+        let mut writes = TokenStream::new();
         let link = &self.link;
         let ComponentParts {
             fields,
@@ -299,6 +301,24 @@ impl<'a> Generator<'a> {
             }
             if writable {
                 let setter = format_ident!("set_{}", rust_name(property_name));
+                let variant = match value_type {
+                    Type::Bool => Some(quote!(Bool)),
+                    Type::Int => Some(quote!(Int)),
+                    Type::Float => Some(quote!(Float)),
+                    Type::String => Some(quote!(String)),
+                    Type::Color => Some(quote!(Color)),
+                    Type::Length => Some(quote!(Length)),
+                    Type::Percent => Some(quote!(Percent)),
+                    _ => None,
+                };
+                if let Some(variant) = variant {
+                    reads.extend(quote! {
+                        #property_name => ::core::option::Option::Some(::xrack_runtime::Value::#variant(self.#getter())),
+                    });
+                    writes.extend(quote! {
+                        (#property_name, ::xrack_runtime::Value::#variant(value)) => self.#setter(value),
+                    });
+                }
                 let reset = format_ident!("reset_{}", rust_name(property_name));
                 input_fields.extend(quote! {
                     #link #field: ::core::option::Option<::xrack_runtime::InputProperty<#rust_type>>,
@@ -327,6 +347,17 @@ impl<'a> Generator<'a> {
             }
         }
 
-        Ok(())
+        if reads.is_empty() {
+            return Ok(TokenStream::new());
+        }
+        Ok(quote! {
+            fn input_scalar(&self, name:&::core::primitive::str)->::core::option::Option<::xrack_runtime::Value>{
+                match name {#reads _=>::core::option::Option::None}
+            }
+            fn set_input_scalar(&mut self,name:&::core::primitive::str,value: ::xrack_runtime::Value)->::core::primitive::bool{
+                match (name,value) {#writes _=>return false}
+                true
+            }
+        })
     }
 }
