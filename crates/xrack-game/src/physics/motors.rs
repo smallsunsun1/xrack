@@ -329,7 +329,11 @@ impl PhysicsBridge {
     pub(super) fn motors(&mut self, w: &mut World) -> Result<(), GameError> {
         let p = &self.physics;
         self.characters.retain(|&e, c| {
-            if w.has::<CharacterMotor>(e) && w.has::<LocalTransform>(e) && !w.has::<Rider>(e) {
+            if super::spaces::owner(w, e) == self.space
+                && w.has::<CharacterMotor>(e)
+                && w.has::<LocalTransform>(e)
+                && !w.has::<Rider>(e)
+            {
                 true
             } else {
                 p.remove(c.handle);
@@ -356,7 +360,14 @@ impl PhysicsBridge {
             .ordered::<Tires>()
             .map(|(e, t)| (e, *t))
             .collect::<BTreeMap<_, _>>();
-        for (e, v) in w.query_mut::<Vehicle>() {
+        let vehicles = w
+            .query::<Vehicle>()
+            .filter_map(|(e, _)| (super::spaces::owner(w, e) == self.space).then_some(e))
+            .collect::<Vec<_>>();
+        for e in vehicles {
+            let Some(v) = w.get_mut::<Vehicle>(e) else {
+                continue;
+            };
             let b = self
                 .bodies
                 .get(&e)
@@ -391,6 +402,9 @@ impl PhysicsBridge {
         };
         let mut clear = Vec::new();
         for (e, m) in w.ordered::<CharacterMotor>() {
+            if super::spaces::owner(w, e) != self.space {
+                continue;
+            }
             if w.has::<Rider>(e) {
                 continue;
             }

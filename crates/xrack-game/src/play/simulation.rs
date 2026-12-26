@@ -160,7 +160,8 @@ impl SceneSystems {
                 .query::<Appearance>()
                 .filter_map(|(e, _)| {
                     let at = LocalStep::frame(world, e, frame);
-                    (LocalStep::active(world, e) && at.is_multiple_of(per_second))
+                    (at / per_second
+                        > at.saturating_sub(u64::from(LocalStep::count(world, e))) / per_second)
                         .then_some((e, at))
                 })
                 .collect();

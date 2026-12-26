@@ -2,6 +2,8 @@
 //! sprite edit) in one undoable document transaction after checking inputs.
 mod clips;
 mod layers;
+mod patterns;
+pub(super) use patterns::PatternDraft;
 mod preset;
 mod timing;
 use super::{Editor, Studio, WorldMap, dimensions, invalid, terrain_mesh};
@@ -222,6 +224,9 @@ impl Editor {
         a: f64,
         b: f64,
     ) -> io::Result<bool> {
+        if matches!(verb, "atlas-close" | "atlas-tab" | "atlas-open") {
+            self.pattern_draft = None;
+        }
         if verb == "atlas-close" {
             self.clear_sprite_preview(ui);
             ui.set_atlas_open(false);
@@ -283,6 +288,17 @@ impl Editor {
             return Err(invalid("Reopen the atlas panel"));
         }
         let n = a as i64;
+        if let Some(action) = verb.strip_prefix("atlas-pattern-") {
+            return self.pattern_action(ui, f, action, n);
+        }
+        if f.advanced
+            && !matches!(
+                verb,
+                "atlas-pick" | "atlas-first" | "atlas-frames" | "atlas-ticks"
+            )
+        {
+            return Err(invalid("Apply the pattern or return to Tiles first"));
+        }
         if let Some(action) = verb.strip_prefix("atlas-frame-") {
             return self.frame_action(ui, &f, action, n);
         }

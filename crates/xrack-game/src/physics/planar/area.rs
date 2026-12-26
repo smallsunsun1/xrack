@@ -123,7 +123,10 @@ fn update(world: &mut World, next: &Space2D, emit: bool) {
             let last = next.previous(key, current);
             let back = last.map_or([0.; 2], |a| sub(a.center(), current.shape.center()));
             next.visit(current.shape, back, travel, |target, item| {
-                if !query.accepts(target, item) {
+                if crate::physics::spaces::owner(world, observer)
+                    != crate::physics::spaces::owner(world, target.entity)
+                    || !query.accepts(target, item)
+                {
                     return;
                 }
                 if current.shape.overlaps(item.shape) {

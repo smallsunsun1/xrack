@@ -454,3 +454,30 @@ fn subtree_ticks_keep_the_last_pose_between_steps_and_after_restore() -> Test {
     }
     Ok(())
 }
+
+#[test]
+fn accelerated_domain_executes_each_script_tick_once() -> Test {
+    let profile = studio::GameProfile::new()?;
+    let mut map = crew(
+        &profile,
+        r#"export component ActorLogic inherits Object {
+        private property <int> calls: 0;
+        signal tilt(pitch:int,roll:int);
+        public function tick(frame:int,hp:int) {root.calls+=1;root.tilt.emit(frame,root.calls);}
+    }"#,
+    )?;
+    let mut data = map.scene.components(2).unwrap().clone();
+    profile.attach_data(&mut data, "TimeDomain")?;
+    data.get_mut("TimeDomain")
+        .unwrap()
+        .insert("percent".into(), "250".into());
+    map.set_components(2, data)?;
+    let mut live = profile.start(&map, Default::default())?;
+    for frame in [2, 5, 7, 10] {
+        live.step()?;
+        for id in [1, 2] {
+            assert_eq!(live.actors.get(id).unwrap().tilt, Some((frame, frame + 1)));
+        }
+    }
+    Ok(())
+}

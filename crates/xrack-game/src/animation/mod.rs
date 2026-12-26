@@ -362,91 +362,103 @@ impl Plugin for AnimatorPlugin {
                 plans.refresh(world);
                 let actors: Vec<_> = world.ordered::<Animator>().map(|(id, _)| id).collect();
                 for id in actors {
-                    if !crate::play::LocalStep::active(world, id) {
-                        continue;
-                    }
-                    let Some(position) =
-                        world.get::<GlobalTransform>(id).map(|g| g.current.origin())
-                    else {
-                        continue;
-                    };
-                    let Some(settings) = world.get::<Animator>(id) else {
-                        continue;
-                    };
-                    let prior = world.get::<Player>(id);
-                    let initial = prior.is_none_or(|p| p.last_position.is_none());
-                    let mut player = prior.cloned().unwrap_or_default();
-                    let prior_state = player.state;
-                    let prior_request =
-                        world.get::<MotionPlayback>(id).copied().unwrap_or_default();
-                    let mut request = prior_request;
-                    let (directed, result) = plans.drive(world, id, &player, &mut request);
-                    let active = world.get::<crate::melee::Swing>(id).and_then(|s| {
-                        let track = world.get::<crate::melee::AttackSet>(id)?.get(s.slot)?;
-                        Some((s, track))
-                    });
-                    let restart = active.is_some_and(|(s, _)| s.started != player.attack_started);
-                    if let Some((s, track)) = active {
-                        player.attack_started = s.started;
-                        player.attack_clip.clone_from(&track.clip);
-                        player.attack_seconds = s.frame / f64::from(track.fps);
-                    } else {
-                        player.attack_clip.clear();
-                    }
-                    let view = if active.is_some() {
-                        None
-                    } else {
-                        plans.view(world, id)
-                    };
-                    let transition = player.advance(
-                        id,
-                        settings,
-                        FrameInput {
-                            position: [position.x, position.y, position.z],
-                            vitals: world.get::<Vitals>(id),
-                            restart,
-                        },
-                        view.map(|g| (g, directed)),
-                        |event| out.send(event),
-                    );
-                    // Resolve pose names only on entry. A missing optional state
-                    // leaves manual playback intact. A restored player resumes
-                    // its phase even when a one-shot has already finished.
-                    if let Some(sprite) = world.get::<crate::atlas::Flipbook>(id)
-                        && sprite.follow_pose
-                        && ((initial && sprite.active.is_empty())
-                            || restart
-                            || player.state != prior_state
-                            || transition.is_some())
-                        && let Some(clip) = view
-                            .and_then(|view| match &view.graph.node(player.node)?.kind {
-                                NodeKind::State { clip, .. } => sprite.named(clip),
-                                _ => None,
-                            })
-                            .or_else(|| active.and_then(|(_, t)| sprite.named(&t.clip)))
-                            .or_else(|| sprite.named(settings.clip(player.state)))
-                    {
-                        let name = clip.name.clone();
-                        let preserve = !initial && directed.is_some_and(|s| !s.reset);
-                        let restart = !initial || directed.is_some_and(|s| s.restart);
-                        if let Some(sprite) = world.get_mut::<crate::atlas::Flipbook>(id) {
-                            if preserve {
-                                let _ = sprite.switch_preserving_time(&name);
-                            } else {
-                                let _ = sprite.play_clip(&name, restart);
+                    let pulses = crate::play::LocalStep::count(world, id);
+                    for remaining in (1..=pulses).rev() {
+                        let Some(position) =
+                            world.get::<GlobalTransform>(id).map(|g| g.current.origin())
+                        else {
+                            continue;
+                        };
+                        let Some(settings) = world.get::<Animator>(id) else {
+                            continue;
+                        };
+                        let prior = world.get::<Player>(id);
+                        let initial = prior.is_none_or(|p| p.last_position.is_none());
+                        let mut player = prior.cloned().unwrap_or_default();
+                        // The simulation published one final pose for this host frame.
+                        // Interpolate its displacement so a second pulse doesn't
+                        // incorrectly transition a moving actor back to idle.
+                        let mut at = [position.x, position.y, position.z];
+                        if remaining > 1
+                            && let Some(last) = player.last_position
+                        {
+                            at = std::array::from_fn(|i| {
+                                last[i] + (at[i] - last[i]) / f64::from(remaining)
+                            });
+                        }
+                        let prior_state = player.state;
+                        let prior_request =
+                            world.get::<MotionPlayback>(id).copied().unwrap_or_default();
+                        let mut request = prior_request;
+                        let (directed, result) = plans.drive(world, id, &player, &mut request);
+                        let active = world.get::<crate::melee::Swing>(id).and_then(|s| {
+                            let track = world.get::<crate::melee::AttackSet>(id)?.get(s.slot)?;
+                            Some((s, track))
+                        });
+                        let restart =
+                            active.is_some_and(|(s, _)| s.started != player.attack_started);
+                        if let Some((s, track)) = active {
+                            player.attack_started = s.started;
+                            player.attack_clip.clone_from(&track.clip);
+                            player.attack_seconds = s.frame / f64::from(track.fps);
+                        } else {
+                            player.attack_clip.clear();
+                        }
+                        let view = if active.is_some() {
+                            None
+                        } else {
+                            plans.view(world, id)
+                        };
+                        let transition = player.advance(
+                            id,
+                            settings,
+                            FrameInput {
+                                position: at,
+                                vitals: world.get::<Vitals>(id),
+                                restart,
+                            },
+                            view.map(|g| (g, directed)),
+                            |event| out.send(event),
+                        );
+                        // Resolve pose names only on entry. A missing optional state
+                        // leaves manual playback intact. A restored player resumes
+                        // its phase even when a one-shot has already finished.
+                        if let Some(sprite) = world.get::<crate::atlas::Flipbook>(id)
+                            && sprite.follow_pose
+                            && ((initial && sprite.active.is_empty())
+                                || restart
+                                || player.state != prior_state
+                                || transition.is_some())
+                            && let Some(clip) = view
+                                .and_then(|view| match &view.graph.node(player.node)?.kind {
+                                    NodeKind::State { clip, .. } => sprite.named(clip),
+                                    _ => None,
+                                })
+                                .or_else(|| active.and_then(|(_, t)| sprite.named(&t.clip)))
+                                .or_else(|| sprite.named(settings.clip(player.state)))
+                        {
+                            let name = clip.name.clone();
+                            let preserve = !initial && directed.is_some_and(|s| !s.reset);
+                            let restart = !initial || directed.is_some_and(|s| s.restart);
+                            if let Some(sprite) = world.get_mut::<crate::atlas::Flipbook>(id) {
+                                if preserve {
+                                    let _ = sprite.switch_preserving_time(&name);
+                                } else {
+                                    let _ = sprite.play_clip(&name, restart);
+                                }
                             }
                         }
+                        if let Some(transition) = transition {
+                            out.send(transition);
+                        }
+                        if let Some(event) = result {
+                            out.send(event);
+                        }
+                        if request != prior_request {
+                            let _ = world.insert(id, request);
+                        }
+                        let _ = world.insert(id, player);
                     }
-                    if let Some(transition) = transition {
-                        out.send(transition);
-                    }
-                    if let Some(event) = result {
-                        out.send(event);
-                    }
-                    if request != prior_request {
-                        let _ = world.insert(id, request);
-                    }
-                    let _ = world.insert(id, player);
                 }
             })
             .in_stage(Stage::PostUpdate),

@@ -836,3 +836,196 @@ fn local_cues_follow_the_same_clock_as_fields_without_resume_bursts()
     assert_eq!(events(&game), [3]);
     Ok(())
 }
+
+#[test]
+fn fast_clock_composes_and_retains_remainder_and_ordered_cues()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut map = field_demo()?;
+    map.reparent(2, Some(1))?;
+    for (id, percent) in [(1, 250), (2, 150)] {
+        let mut data = map.scene.components(id).unwrap().clone();
+        data.insert(
+            "TimeDomain".into(),
+            Inspection::collect(&TimeDomain {
+                percent,
+                ..Default::default()
+            })
+            .stored,
+        );
+        data.insert(
+            "ActorTimer".into(),
+            Inspection::collect(&ActorTimer {
+                remaining: 100,
+                ..Default::default()
+            })
+            .stored,
+        );
+        map.set_components(id, data)?;
+    }
+    let film = map.scene.cinematic.as_mut().unwrap();
+    film.actors
+        .get_mut(&1)
+        .unwrap()
+        .cues
+        .extend([(2, 8), (3, 9), (4, 10)]);
+    let modules = modules()?;
+    let mut scene = SceneWorld::start(&map, &modules)?;
+    let count = |s: &SceneWorld, id| {
+        s.app
+            .world
+            .get::<ActorTimer>(s.layer.entity(id).unwrap())
+            .unwrap()
+            .remaining
+    };
+    scene.step_checked()?;
+    assert_eq!((count(&scene, 1), count(&scene, 2)), (98, 97));
+    let save = scene.checkpoint(&map, &modules)?;
+    let mut live = SceneWorld::restore(&map, &save, &modules)?;
+    live.step_checked()?;
+    assert_eq!((count(&live, 1), count(&live, 2)), (95, 93));
+    assert_eq!(
+        live.app
+            .world
+            .current_events::<SceneCue>()
+            .iter()
+            .map(|e| e.1)
+            .collect::<Vec<_>>(),
+        [8, 9]
+    );
+    let child = live.layer.entity(2).unwrap();
+    live.app.world.get_mut::<TimeDomain>(child).unwrap().percent = 400;
+    live.step_checked()?;
+    assert_eq!(LocalStep::count(&live.app.world, child), 8);
+    live.step_checked()?;
+    assert_eq!(LocalStep::count(&live.app.world, child), 8);
+    Ok(())
+}
+
+#[test]
+fn authored_spaces_restore_half_pulses_and_pause_separately()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::physics::PhysicsSpace;
+    let mut map = WorldMap::new([20, 20], [100; 2])?;
+    let space = map.place("arena", [100, 100])?;
+    let falling = map.place("orb", [300, 300])?;
+    let ordinary = map.place("orb", [300, 300])?;
+    map.set_components(
+        space,
+        [
+            (
+                "PhysicsSpace".into(),
+                Inspection::collect(&PhysicsSpace::default()).stored,
+            ),
+            (
+                "TimeDomain".into(),
+                Inspection::collect(&TimeDomain {
+                    percent: 150,
+                    ..Default::default()
+                })
+                .stored,
+            ),
+        ]
+        .into(),
+    )?;
+    let motion = Inspection::collect(&Motion {
+        gravity: true,
+        height: 8,
+        speed: 0,
+    })
+    .stored;
+    map.set_components(
+        falling,
+        [
+            (
+                "PhysicsSpace".into(),
+                Inspection::collect(&PhysicsSpace {
+                    owner: xrack_ecs::EntityRef::new(space),
+                    ..Default::default()
+                })
+                .stored,
+            ),
+            ("Motion".into(), motion.clone()),
+        ]
+        .into(),
+    )?;
+    map.set_components(ordinary, [("Motion".into(), motion)].into())?;
+    let map = WorldMap::from_scene(&map.to_scene()?)?;
+    let modules = modules()?;
+    let mut game = SceneWorld::start(&map, &modules)?;
+    let vy = |game: &SceneWorld, id| {
+        game.app
+            .world
+            .get::<Velocity>(game.layer.entity(id).unwrap())
+            .unwrap()
+            .linear
+            .y
+    };
+    game.step_checked()?;
+    assert_eq!(game.app.host.space_count(), 1);
+    assert_eq!(vy(&game, falling), vy(&game, ordinary));
+    let save = game.checkpoint(&map, &modules)?;
+    let mut copy = SceneWorld::restore(&map, &save, &modules)?;
+    for scene in [&mut game, &mut copy] {
+        scene.step_checked()?;
+    }
+    assert!((vy(&game, falling) - vy(&copy, falling)).abs() < 1e-6);
+    assert!((vy(&game, falling) - 1.5 * vy(&game, ordinary)).abs() < 0.001);
+    let clock = copy.layer.entity(space).unwrap();
+    copy.app.world.get_mut::<TimeDomain>(clock).unwrap().paused = true;
+    let paused = vy(&copy, falling);
+    let old = vy(&copy, ordinary);
+    copy.step_checked()?;
+    assert_eq!(vy(&copy, falling), paused);
+    assert!(vy(&copy, ordinary) < old);
+    Ok(())
+}
+
+#[test]
+fn fast_motion_keeps_the_travel_pose_across_multiple_local_steps()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::animation::{Animator, Player, Pose};
+    let mut map = arena()?;
+    let mut data = map.scene.components(1).unwrap().clone();
+    data.insert(
+        "Motion".into(),
+        Inspection::collect(&Motion {
+            speed: 1,
+            ..Default::default()
+        })
+        .stored,
+    );
+    data.insert(
+        "TimeDomain".into(),
+        Inspection::collect(&TimeDomain {
+            percent: 200,
+            ..Default::default()
+        })
+        .stored,
+    );
+    data.insert(
+        "Animator".into(),
+        Inspection::collect(&Animator::default()).stored,
+    );
+    map.set_components(1, data)?;
+    let mut game = SceneWorld::start(&map, &modules()?)?;
+    let id = game.layer.entity(1).unwrap();
+    let origin = |game: &SceneWorld| {
+        game.app
+            .world
+            .get::<LocalTransform>(id)
+            .unwrap()
+            .0
+            .origin()
+            .x
+    };
+    let start = origin(&game);
+    for _ in 0..3 {
+        game.step_checked()?;
+    }
+    assert!((origin(&game) - start - 0.12).abs() < 1e-6);
+    assert_eq!(
+        game.app.world.get::<Player>(id).unwrap().state,
+        Pose::Travel
+    );
+    Ok(())
+}

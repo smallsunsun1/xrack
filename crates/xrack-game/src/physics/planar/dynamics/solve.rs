@@ -24,6 +24,8 @@ impl Plane {
         &mut self,
         w: &mut World,
         step: Duration,
+        owner: Option<Entity>,
+        steps: u8,
     ) -> Result<(), GameError> {
         if self.bodies.is_empty() && w.query::<RigidBody2D>().next().is_none() {
             return Ok(());
@@ -33,7 +35,8 @@ impl Plane {
             PhysicsWorld3D::new(Vector3D::new(0., 1., 0.), step.as_secs_f64())
         });
         self.bodies.retain(|&entity, b| {
-            if w.has::<RigidBody2D>(entity)
+            if crate::physics::spaces::owner(w, entity) == owner
+                && w.has::<RigidBody2D>(entity)
                 && w.get::<Collider2D>(entity).is_some_and(|c| c.enabled)
             {
                 return true;
@@ -41,10 +44,16 @@ impl Plane {
             physics.remove(b.handle);
             false
         });
+        if steps == 0 {
+            return Ok(());
+        }
         let mut moves = Vec::new();
         let mut resets = Vec::new();
         let mut impulses = Vec::new();
         for (e, rigid) in w.ordered::<RigidBody2D>() {
+            if crate::physics::spaces::owner(w, e) != owner {
+                continue;
+            }
             let mut rigid = *rigid;
             let Some(c) = w.get::<Collider2D>(e).filter(|c| c.enabled) else {
                 continue;
@@ -214,54 +223,56 @@ impl Plane {
                 r.impulse_z = 0.;
             }
         }
-        if !physics.step() {
-            return Err(error("planar simulation failed"));
-        }
         let owners: BTreeMap<_, _> = self.bodies.iter().map(|(&e, v)| (v.handle, e)).collect();
-        let mut contacts = BTreeSet::new();
-        for (&e, b) in &mut self.bodies {
-            for handle in physics.contact_bodies(b.handle) {
-                if let Some(&other) = owners.get(&handle) {
-                    contacts.insert((e.min(other), e.max(other)));
+        for _ in 0..steps {
+            if !physics.step() {
+                return Err(error("planar simulation failed"));
+            }
+            let mut contacts = BTreeSet::new();
+            for (&e, b) in &mut self.bodies {
+                for handle in physics.contact_bodies(b.handle) {
+                    if let Some(&other) = owners.get(&handle) {
+                        contacts.insert((e.min(other), e.max(other)));
+                    }
                 }
+                if b.spec.rigid.kind != BodyKind2D::Dynamic {
+                    continue;
+                }
+                let mut position = physics.position(b.handle);
+                position.z = position.y;
+                position.y = b.pose.origin().y;
+                let spin = physics.orientation(b.handle);
+                let unit = Vector3D::new(1., 1., 1.);
+                let x = Transform3D::from_trs(position, spin, unit).basis_x();
+                let orientation =
+                    Quaternion3D::from_euler(Vector3D::new(0., -x.y.atan2(x.x).to_degrees(), 0.));
+                let pose = Transform3D::from_trs(position, orientation, unit);
+                let linear = physics.velocity(b.handle);
+                let angular = physics.angular_velocity(b.handle);
+                let velocity = Velocity {
+                    linear: Vector3D::new(linear.x, 0., linear.y),
+                    angular: Vector3D::new(0., -angular.z, 0.),
+                };
+                if pose != b.pose {
+                    w.insert(e, LocalTransform(pose))
+                        .map_err(|_| error("planar position write failed"))?;
+                    b.pose = pose;
+                }
+                if w.get::<Velocity>(e) != Some(&velocity) {
+                    w.insert(e, velocity)
+                        .map_err(|_| error("planar velocity write failed"))?;
+                }
+                b.velocity = velocity;
             }
-            if b.spec.rigid.kind != BodyKind2D::Dynamic {
-                continue;
+            for &(a, b) in self.touching.symmetric_difference(&contacts) {
+                w.send(Contact {
+                    a,
+                    b,
+                    touching: contacts.contains(&(a, b)),
+                });
             }
-            let mut position = physics.position(b.handle);
-            position.z = position.y;
-            position.y = b.pose.origin().y;
-            let spin = physics.orientation(b.handle);
-            let unit = Vector3D::new(1., 1., 1.);
-            let x = Transform3D::from_trs(position, spin, unit).basis_x();
-            let orientation =
-                Quaternion3D::from_euler(Vector3D::new(0., -x.y.atan2(x.x).to_degrees(), 0.));
-            let pose = Transform3D::from_trs(position, orientation, unit);
-            let linear = physics.velocity(b.handle);
-            let angular = physics.angular_velocity(b.handle);
-            let velocity = Velocity {
-                linear: Vector3D::new(linear.x, 0., linear.y),
-                angular: Vector3D::new(0., -angular.z, 0.),
-            };
-            if pose != b.pose {
-                w.insert(e, LocalTransform(pose))
-                    .map_err(|_| error("planar position write failed"))?;
-                b.pose = pose;
-            }
-            if w.get::<Velocity>(e) != Some(&velocity) {
-                w.insert(e, velocity)
-                    .map_err(|_| error("planar velocity write failed"))?;
-            }
-            b.velocity = velocity;
+            self.touching = contacts;
         }
-        for &(a, b) in self.touching.symmetric_difference(&contacts) {
-            w.send(Contact {
-                a,
-                b,
-                touching: contacts.contains(&(a, b)),
-            });
-        }
-        self.touching = contacts;
         if self.bodies.is_empty() {
             self.solver = None
         }

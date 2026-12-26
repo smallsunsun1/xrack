@@ -3,6 +3,8 @@ import { Tool } from "controls.xr";
 export struct AtlasForm {
     key:string, pixels:image, w:int, h:int, cols:int, rows:int, gap:int, margin:int,
     first:int, frames:int, ticks:int, mask:int, terrain-set:int, assigned:bool, flat:bool, sprite:bool,
+    advanced:bool, pattern:int, pattern-count:int, variant:int, variant-count:int, weight:int, seed:int,
+    north:int, east:int, south:int, west:int, ne:int, se:int, sw:int, nw:int,
     mode:int, mirror:bool, actor:int, surface:int, level:int, follow:bool, zoom:int,
     art:bool, slot:int, original:string, version:int, order:int, layer-count:int, bits:int,
     above:bool, shown:bool, locked:bool, opacity:int,
@@ -51,6 +53,11 @@ export component AtlasPanel inherits Rectangle {
     private property <int> turn <- Math.max(1,2*root.duration - 2);
     private property <int> step <- Math.floor(root.phase / Math.max(1,root.form.ticks));
     private property <int> index <- root.form.mode==2 ? root.duration - 1 - Math.abs((root.step%root.turn) - root.duration + 1) : root.form.mode==1 ? Math.min(root.duration - 1,root.step) : root.step%root.duration;
+    pure function constraint-label(code:int)->string {
+        code==0 ? @tr("pattern-any") : code==1 ? @tr("pattern-link") : code==2 ? @tr("pattern-gap") :
+        code==3 ? @tr("atlas-grass") : code==4 ? @tr("atlas-soil") : code==5 ? @tr("atlas-rock") :
+        code==6 ? @tr("atlas-road") : code==7 ? @tr("atlas-water") : @tr("atlas-bridge")
+    }
     private property <string> material <- root.form.surface==0?@tr("atlas-grass"):root.form.surface==1?@tr("atlas-soil"):root.form.surface==2?@tr("atlas-rock"):root.form.surface==3?@tr("atlas-road"):root.form.surface==4?@tr("atlas-water"):@tr("atlas-bridge");
     width:720px;height:480px;background:#111a26;visible <- root.opened;
     TouchArea {width:100%;height:100%;accepted-buttons:[primary,secondary,middle];}
@@ -66,10 +73,10 @@ export component AtlasPanel inherits Rectangle {
     atlas-art := Tool {x:358px;y:9px;width:108px;title <- @tr("art-layers");active <- root.form.art;run=>{root.change("atlas-tab",2);}}
     atlas-import := Tool {x:479px;y:9px;width:121px;title <- @tr("atlas-import");run=>{root.change("atlas-import",0);}}
     atlas-close := Tool {x:609px;y:9px;width:95px;title <- @tr("close");run=>{root.change("atlas-close",0);}}
-    atlas-back := Tool {x:16px;y:64px;width:34px;title:"‹";description <- @tr("previous-3");run=>{root.change("atlas-image",-1);}}
+    atlas-back := Tool {visible <- !root.form.advanced;x:16px;y:64px;width:34px;title:"‹";description <- @tr("previous-3");run=>{root.change("atlas-image",-1);}}
     Text {x:58px;y:71px;width:335px;height:24px;color:#c9d8e9;font-size:13px;max-lines:1;overflow:elide;
         text <- root.form.key=="" ? @tr("atlas-empty") : root.form.key;}
-    atlas-next := Tool {x:400px;y:64px;width:34px;title:"›";description <- @tr("next-2");run=>{root.change("atlas-image",1);}}
+    atlas-next := Tool {visible <- !root.form.advanced;x:400px;y:64px;width:34px;title:"›";description <- @tr("next-2");run=>{root.change("atlas-image",1);}}
     Rectangle {x:16px;y:109px;width:418px;height:256px;border-radius:6px;background:#080e16;clip:true;
         Text {visible <- root.form.key=="";x:39px;y:109px;width:340px;height:44px;text <- @tr("atlas-help");wrap:word-wrap;horizontal-alignment:center;color:#91afc7;font-size:13px;}
         Rectangle {visible <- root.form.w>0;x <- (418px - root.art-w)/2;y <- (256px - root.art-h)/2;width <- root.art-w;height <- root.art-h;
@@ -114,7 +121,7 @@ export component AtlasPanel inherits Rectangle {
     frame-length := AtlasField {visible <- !root.form.art;x:324px;y:380px;label <- @tr("atlas-ticks");number <- root.form.ticks;low:1;high:65535;edit(n)=>{root.phase=0;root.change("atlas-ticks",n);}}
     art-turn := Tool {visible <- root.form.art; x:207px;y:397px;width:110px;title <- @tr("art-turn");run=>{root.change("atlas-layer-rotate",0);}}
     art-flip := Tool {visible <- root.form.art; x:324px;y:397px;width:110px;title <- @tr("atlas-mirror");run=>{root.change("atlas-layer-flip",0);}}
-    Rectangle {x:450px;y:61px;width:254px;height:382px;background:#172231;border-radius:7px;
+    Rectangle {visible <- !root.form.advanced;x:450px;y:61px;width:254px;height:382px;background:#172231;border-radius:7px;
         Text {x:12px;y:10px;width:232px;height:18px;color:#c6deef;font-size:13px;
             text <- root.fit ? @tr("atlas-size",w:Math.floor(root.fw),h:Math.floor(root.fh)) : @tr("atlas-slice");}
         atlas-cols := AtlasField {x:12px;y:36px;label <- @tr("atlas-columns");number <- root.cols;low:1;edit(n)=>{root.change("atlas-cols",n);}}
@@ -133,9 +140,9 @@ export component AtlasPanel inherits Rectangle {
             atlas-se := Tool {x:71px;y:82px;width:52px;title <- @tr("atlas-se");active <- root.form.mask>=0 && root.form.mask%64>=32;run=>{root.change("atlas-edge",32);}}
             atlas-sw := Tool {x:131px;y:82px;width:52px;title <- @tr("atlas-sw");active <- root.form.mask>=0 && root.form.mask%128>=64;run=>{root.change("atlas-edge",64);}}
             atlas-nw := Tool {x:190px;y:82px;width:52px;title <- @tr("atlas-nw");active <- root.form.mask>=0 && root.form.mask%256>=128;run=>{root.change("atlas-edge",128);}}
-            atlas-flat := Tool {x:12px;y:121px;width:110px;title <- root.form.flat?@tr("atlas-play-flat"):@tr("atlas-play-depth");active <- root.form.flat;run=>{root.change("atlas-flat",0);}}
-            Text {x:128px;y:130px;width:34px;font-size:11px;color:#9eb4c8;text <- @tr("atlas-set");}
-            atlas-set := SpinBox {x:162px;y:121px;width:80px;height:33px;minimum:0;maximum:255;value <- root.form.terrain-set;accessible-name <- @tr("atlas-set-label");edited(n)=>{root.change("atlas-terrain-set",n);}}
+            atlas-flat := Tool {x:12px;y:121px;width:84px;label-size:11px;title <- root.form.flat?@tr("atlas-play-flat"):@tr("atlas-play-depth");active <- root.form.flat;run=>{root.change("atlas-flat",0);}}
+            atlas-pattern-open := Tool {x:100px;y:121px;width:70px;label-size:11px;title <- @tr("pattern-open");description <- @tr("pattern-help");run=>{root.change("atlas-pattern-open",0);}}
+            atlas-set := SpinBox {x:174px;y:121px;width:68px;height:33px;minimum:0;maximum:255;value <- root.form.terrain-set;accessible-name <- @tr("atlas-set-label");edited(n)=>{root.change("atlas-terrain-set",n);}}
         }
         Rectangle {visible <- root.form.library;y:166px;width:100%;height:158px;background:#00000000;
             clip-back := Tool {x:12px;y:3px;width:32px;title:"‹";description <- @tr("previous-3");run=>{root.phase=0;root.change("atlas-clip-page",-1);}}
@@ -173,6 +180,43 @@ export component AtlasPanel inherits Rectangle {
             run=>{root.change("atlas-remove",0);}}
         atlas-apply := Tool {x:124px;y:334px;width:118px;accent:true;title <- @tr("apply");
             visible <- root.valid && (!root.form.sprite || root.form.actor>0); run=>{root.change("atlas-apply",0);}}
+    }
+    Rectangle {visible <- root.form.advanced;x:450px;y:61px;width:254px;height:382px;background:#172231;border-radius:7px;
+        pattern-back := Tool {x:10px;y:8px;width:64px;height:28px;title <- @tr("pattern-back");label-size:12px;run=>{root.change("atlas-pattern-back",0);}}
+        Text {x:83px;y:14px;width:154px;text <- @tr("pattern-index",n:root.form.pattern+1,count:root.form.pattern-count);color:#c6deef;font-size:13px;}
+        pattern-prev := Tool {x:10px;y:42px;width:34px;height:28px;title:"‹";run=>{root.change("atlas-pattern-page",-1);}}
+        pattern-next := Tool {x:49px;y:42px;width:34px;height:28px;title:"›";run=>{root.change("atlas-pattern-page",1);}}
+        pattern-new := Tool {x:88px;y:42px;width:72px;height:28px;title <- @tr("pattern-new");label-size:12px;run=>{root.change("atlas-pattern-new",0);}}
+        pattern-up := Tool {x:165px;y:42px;width:36px;height:28px;title:"↑";description <- @tr("pattern-earlier");run=>{root.change("atlas-pattern-order",-1);}}
+        pattern-down := Tool {x:206px;y:42px;width:36px;height:28px;title:"↓";description <- @tr("pattern-later");run=>{root.change("atlas-pattern-order",1);}}
+        pattern-nw := Tool {x:10px;y:78px;width:75px;height:31px;label-size:12px;title <- root.constraint-label(root.form.nw);
+            description <- @tr("atlas-nw")+" · "+@tr("pattern-help");active <- root.form.nw!=0;run=>{root.change("atlas-pattern-side",128);}}
+        pattern-north := Tool {x:89px;y:78px;width:75px;height:31px;label-size:12px;title <- root.constraint-label(root.form.north);
+            description <- @tr("atlas-north")+" · "+@tr("pattern-help");active <- root.form.north!=0;run=>{root.change("atlas-pattern-side",1);}}
+        pattern-ne := Tool {x:168px;y:78px;width:75px;height:31px;label-size:12px;title <- root.constraint-label(root.form.ne);
+            description <- @tr("atlas-ne")+" · "+@tr("pattern-help");active <- root.form.ne!=0;run=>{root.change("atlas-pattern-side",16);}}
+        pattern-west := Tool {x:10px;y:113px;width:75px;height:31px;label-size:12px;title <- root.constraint-label(root.form.west);
+            description <- @tr("atlas-west")+" · "+@tr("pattern-help");active <- root.form.west!=0;run=>{root.change("atlas-pattern-side",8);}}
+        Rectangle {x:89px;y:113px;width:75px;height:31px;background:#205c59;border-radius:5px;
+            Text {width:100%;height:100%;horizontal-alignment:center;vertical-alignment:center;color:#bcf6df;font-size:12px;text <- root.material;}}
+        pattern-east := Tool {x:168px;y:113px;width:75px;height:31px;label-size:12px;title <- root.constraint-label(root.form.east);
+            description <- @tr("atlas-east")+" · "+@tr("pattern-help");active <- root.form.east!=0;run=>{root.change("atlas-pattern-side",2);}}
+        pattern-sw := Tool {x:10px;y:148px;width:75px;height:31px;label-size:12px;title <- root.constraint-label(root.form.sw);
+            description <- @tr("atlas-sw")+" · "+@tr("pattern-help");active <- root.form.sw!=0;run=>{root.change("atlas-pattern-side",64);}}
+        pattern-south := Tool {x:89px;y:148px;width:75px;height:31px;label-size:12px;title <- root.constraint-label(root.form.south);
+            description <- @tr("atlas-south")+" · "+@tr("pattern-help");active <- root.form.south!=0;run=>{root.change("atlas-pattern-side",4);}}
+        pattern-se := Tool {x:168px;y:148px;width:75px;height:31px;label-size:12px;title <- root.constraint-label(root.form.se);
+            description <- @tr("atlas-se")+" · "+@tr("pattern-help");active <- root.form.se!=0;run=>{root.change("atlas-pattern-side",32);}}
+        Text {x:11px;y:188px;width:233px;color:#c6deef;font-size:12px;text <- @tr("variant-index",n:root.form.variant+1,count:root.form.variant-count);}
+        variant-prev := Tool {x:10px;y:208px;width:34px;height:28px;title:"‹";run=>{root.change("atlas-pattern-variant",-1);}}
+        variant-next := Tool {x:49px;y:208px;width:34px;height:28px;title:"›";run=>{root.change("atlas-pattern-variant",1);}}
+        variant-add := Tool {x:88px;y:208px;width:72px;height:28px;title <- @tr("variant-add");label-size:11px;run=>{root.change("atlas-pattern-add",0);}}
+        variant-drop := Tool {x:165px;y:208px;width:77px;height:28px;title <- @tr("variant-drop");label-size:11px;danger:true;run=>{root.change("atlas-pattern-drop",0);}}
+        variant-weight := AtlasField {x:10px;y:244px;label <- @tr("variant-weight");number <- root.form.weight;low:1;high:4294967295;edit(n)=>{root.change("atlas-pattern-weight",n);}}
+        pattern-seed := AtlasField {x:132px;y:244px;label <- @tr("pattern-seed");number <- root.form.seed;high:4294967295;edit(n)=>{root.change("atlas-pattern-seed",n);}}
+        Text {x:11px;y:303px;width:230px;color:#91aabe;font-size:11px;text <- @tr("pattern-note");}
+        pattern-delete := Tool {visible <- root.form.pattern<root.form.pattern-count;x:10px;y:333px;width:103px;danger:true;title <- @tr("pattern-delete");label-size:12px;run=>{root.change("atlas-pattern-delete",0);}}
+        pattern-apply := Tool {x:120px;y:333px;width:122px;accent:true;title <- @tr("pattern-apply");label-size:12px;run=>{root.change("atlas-pattern-apply",0);}}
     }
     art-show := Tool {visible <- root.form.art;x:462px;y:445px;width:110px;height:29px;active <- root.form.shown;label-size:12px;
         title <- root.form.shown?@tr("art-shown"):@tr("art-hidden");run=>{root.change("atlas-layer-visible",0);}}

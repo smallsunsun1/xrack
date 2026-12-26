@@ -27,9 +27,15 @@ mod motors;
 pub(crate) mod planar;
 pub use planar::*;
 mod seats;
+mod spaces;
 pub use fracture::*;
 pub use motors::{CharacterMotor, Grounding, Tires, Vehicle, Wheel, WheelState};
 pub use seats::{Cabin, Rider, Seat, SeatChanged, validate_seats};
+pub use spaces::PhysicsSpace;
+pub(crate) use spaces::assign as assign_spaces;
+pub(crate) fn same_space(w: &World, a: Entity, b: Entity) -> bool {
+    spaces::owner(w, a) == spaces::owner(w, b)
+}
 
 /// Immutable prepared compound or mesh colliders override Body's proxy shape.
 /// Replacing this shared slice rebuilds the corresponding Rapier body.
@@ -100,6 +106,9 @@ struct Bound {
 /// One bridge per simulation. Dynamic bodies must be roots. Collider sizes
 /// are in world units. Put arbitrary visual scale on child entities.
 pub struct PhysicsBridge {
+    gravity: Vector3D,
+    space: Option<Entity>,
+    worlds: BTreeMap<Entity, PhysicsBridge>,
     plane: planar::Plane,
     physics: PhysicsWorld3D,
     simultaneous: bool,
@@ -122,6 +131,9 @@ impl PhysicsBridge {
         }
         let physics = PhysicsWorld3D::new(gravity, delta.as_secs_f64());
         Ok(Self {
+            gravity,
+            space: None,
+            worlds: BTreeMap::new(),
             physics,
             plane: Default::default(),
             simultaneous: false,
@@ -148,16 +160,26 @@ impl PhysicsBridge {
     }
 
     pub fn body_count(&self) -> usize {
-        self.bodies.len() + self.characters.len() + self.plane.counts().0
+        self.bodies.len()
+            + self.characters.len()
+            + self.plane.counts().0
+            + self.worlds.values().map(Self::body_count).sum::<usize>()
     }
     pub fn joint_count(&self) -> usize {
-        self.joints.len() + self.plane.counts().1
+        self.joints.len()
+            + self.plane.counts().1
+            + self.worlds.values().map(Self::joint_count).sum::<usize>()
     }
     pub fn planar_counts(&self) -> (usize, usize) {
-        self.plane.counts()
+        self.worlds.values().fold(self.plane.counts(), |(a, b), s| {
+            let (x, y) = s.plane.counts();
+            (a + x, b + y)
+        })
     }
     pub fn joint_2d(&self, entity: Entity) -> Option<ConstraintSample2D> {
-        self.plane.sample(entity)
+        self.plane
+            .sample(entity)
+            .or_else(|| self.worlds.values().find_map(|s| s.plane.sample(entity)))
     }
     fn create(
         &self,
@@ -207,7 +229,8 @@ impl PhysicsBridge {
 
     fn reconcile(&mut self, w: &World) -> Result<(), GameError> {
         self.bodies.retain(|&id, b| {
-            if w.get::<Body>(id) == Some(&b.spec)
+            if spaces::owner(w, id) == self.space
+                && w.get::<Body>(id) == Some(&b.spec)
                 && w.get::<Colliders>(id) == b.custom.as_ref()
                 && w.has::<GlobalTransform>(id)
             {
@@ -218,6 +241,9 @@ impl PhysicsBridge {
         });
         let mut targets = Vec::new();
         for (id, &spec) in w.ordered::<Body>() {
+            if spaces::owner(w, id) != self.space {
+                continue;
+            }
             let pose = w
                 .get::<GlobalTransform>(id)
                 .ok_or_else(|| error("body needs a local transform"))?
@@ -330,6 +356,7 @@ impl PhysicsBridge {
 }
 impl GameHost for PhysicsBridge {
     fn shutdown(&mut self) {
+        self.worlds.clear();
         self.plane = Default::default();
         self.physics.clear();
         self.characters.clear();
@@ -342,8 +369,28 @@ impl GameHost for PhysicsBridge {
         if time.delta != self.step {
             return Err(GameError::InvalidStep);
         }
+        self.advance_spaces(w, time)
+    }
+}
+
+impl PhysicsBridge {
+    fn simulate_space(
+        &mut self,
+        w: &mut World,
+        time: FixedTime,
+        steps: u8,
+    ) -> Result<(), GameError> {
         self.reconcile(w)?;
-        self.plane.step(w, time.delta)?;
+        self.plane.step(w, time.delta, self.space, steps)?;
+        if steps == 0 {
+            return Ok(());
+        }
+        for _ in 0..steps {
+            self.step_solver(w, time)?;
+        }
+        Ok(())
+    }
+    fn step_solver(&mut self, w: &mut World, time: FixedTime) -> Result<(), GameError> {
         self.motors(w)?;
         let stepped = match (self.simultaneous, self.character_worker_limit) {
             (false, _) => self.physics.step(),

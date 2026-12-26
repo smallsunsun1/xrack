@@ -179,6 +179,7 @@ struct Editor {
     audition: Option<xrack_media::StereoPreview>,
     sound_wave: std::cell::RefCell<sounds::Waveform>,
     board: crate::board::Board,
+    pattern_draft: Option<atlas::PatternDraft>,
     sprite_preview: Option<xrack_game::atlas::Flipbook>,
     #[cfg(not(feature = "studio_live"))]
     stamps: xrack_game::presentation::SceneRows<crate::studio_ui::ActorStamp, (usize, u32)>,
@@ -657,6 +658,7 @@ impl Editor {
             audition: None,
             sound_wave: Default::default(),
             board: Default::default(),
+            pattern_draft: None,
             sprite_preview: None,
             #[cfg(not(feature = "studio_live"))]
             stamps: Default::default(),

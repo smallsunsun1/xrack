@@ -102,6 +102,7 @@ impl Query2D {
 /// when attached to one actor. Broad phase candidates never determine ties.
 #[derive(xrack_ecs::Resource)]
 pub struct Space2D {
+    spaces: BTreeMap<Entity, Entity>,
     pub(super) entries: BTreeMap<CollisionObject, Entry>,
     pub(super) grid: SpatialGrid<CollisionObject>,
     pub(super) max_radius: f64,
@@ -123,6 +124,10 @@ impl Space2D {
     /// immediately, including direct inputs issued before the physics step.
     pub fn capture(w: &World) -> Self {
         let mut space = Self {
+            spaces: w
+                .query::<crate::physics::spaces::Member>()
+                .map(|(e, m)| (e, m.0))
+                .collect(),
             changes: super::index::Changes::initial(w),
             entries: BTreeMap::new(),
             grid: SpatialGrid::new(4.),
@@ -283,7 +288,8 @@ impl Space2D {
         mut f: impl FnMut(Hit2D),
     ) {
         self.visit(shape, delta, 0., |target, e| {
-            if query.accepts(target, e)
+            if query.exclude.and_then(|e| self.spaces.get(&e)) == self.spaces.get(&target.entity)
+                && query.accepts(target, e)
                 && accept(target)
                 && let Some(contact) = shape.cast(delta, e.shape)
                 && !(query.moving_layer.is_some()

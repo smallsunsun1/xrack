@@ -1907,6 +1907,48 @@ fn check_panels_and_scene_tools(
     assert_eq!(live.get("command")?, Value::String("atlas-open".into()));
     a.update(|app| app.set_atlas_open(true));
     b.update(|app| app.set("atlas-open", Value::Bool(true)).unwrap());
+    a.click("atlas-pattern-open");
+    b.click("atlas-pattern-open");
+    assert_eq!(a.component().get_command(), "atlas-pattern-open");
+    assert_eq!(
+        live.get("command")?,
+        Value::String("atlas-pattern-open".into())
+    );
+    let Value::Record(data) = live.get("atlas-form")? else {
+        panic!("missing atlas form")
+    };
+    let mut fields = data
+        .fields()
+        .map(|(k, v)| (k.to_owned(), v.clone()))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    fields.insert("advanced".into(), Value::Bool(true));
+    a.update(|app| {
+        app.set_atlas_form(studio_ui::AtlasForm {
+            advanced: true,
+            ..Default::default()
+        })
+    });
+    b.update(|app| {
+        app.set(
+            "atlas-form",
+            Value::Record(xrack_runtime::RecordValue::new("AtlasForm", fields)),
+        )
+        .unwrap()
+    });
+    for (button, action) in [
+        ("pattern-ne", "atlas-pattern-side"),
+        ("variant-add", "atlas-pattern-add"),
+        ("pattern-up", "atlas-pattern-order"),
+        ("pattern-apply", "atlas-pattern-apply"),
+        ("pattern-back", "atlas-pattern-back"),
+    ] {
+        a.click(button);
+        b.click(button);
+        assert_eq!(a.component().get_command(), action);
+        assert_eq!(live.get("command")?, Value::String(action.into()));
+    }
+    a.update(|app| app.set_atlas_form(Default::default()));
+    b.update(|app| app.set("atlas-form", Value::Record(data)).unwrap());
     for (id, command) in [
         ("atlas-n", "atlas-edge"),
         ("atlas-ne", "atlas-edge"),

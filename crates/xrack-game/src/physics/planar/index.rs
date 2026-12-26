@@ -58,7 +58,9 @@ impl Space2D {
         }
         // Removal and identity changes need reconciliation. Unrelated ECS
         // churn (e.g. damage or orders) does not invalidate the spatial grid.
-        if w.component_changed::<Placement>(cursor)
+        if w.component_changed::<crate::physics::spaces::Member>(cursor)
+            || w.membership_changed::<crate::physics::spaces::Member>(cursor)
+            || w.component_changed::<Placement>(cursor)
             || w.membership_changed::<Collider2D>(cursor)
             || w.membership_changed::<TopDownController>(cursor)
             || w.membership_changed::<PlatformController2D>(cursor)

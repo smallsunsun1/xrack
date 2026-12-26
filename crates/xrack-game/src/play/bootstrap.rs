@@ -143,6 +143,7 @@ impl SceneWorld {
             app.world.insert_resource(roads);
             app.add_plugin(TransitPlugin).map_err(io::Error::other)?;
         }
+        crate::physics::assign_spaces(&mut app.world).map_err(io::Error::other)?;
         crate::Systems::Gameplay.install_with(
             &mut app,
             AuthoredSystems {

@@ -319,7 +319,7 @@ impl Binding {
     }
     fn invoke(
         &self,
-        tick: Option<(i64, i64)>,
+        tick: Option<(i64, i64, u8)>,
         events: &[Delivery],
         inputs: Frame,
     ) -> io::Result<(Output, Frame)> {
@@ -327,22 +327,24 @@ impl Binding {
     }
     fn run(
         &self,
-        tick: Option<(i64, i64)>,
+        tick: Option<(i64, i64, u8)>,
         events: &[Delivery],
         inputs: Frame,
         mut observe: impl FnMut(&str, &[Value]),
     ) -> io::Result<(Output, Frame)> {
         self.fields.replace(inputs);
         self.signals.set(Output::default());
-        if let Some((frame, hp)) = tick {
-            let args = [Value::Int(frame), Value::Int(hp)];
-            self.instance
-                .invoke("tick", &args)
-                .map_err(io::Error::other)?;
-            if let Some(e) = self.instance.take_error() {
-                return Err(io::Error::other(e));
+        if let Some((last, hp, count)) = tick {
+            for frame in last.saturating_sub(i64::from(count) - 1)..=last {
+                let args = [Value::Int(frame), Value::Int(hp)];
+                self.instance
+                    .invoke("tick", &args)
+                    .map_err(io::Error::other)?;
+                if let Some(e) = self.instance.take_error() {
+                    return Err(io::Error::other(e));
+                }
+                observe("tick", &args);
             }
-            observe("tick", &args);
         }
         for (name, args) in events {
             if self.events.iter().any(|e| e.port.name == *name) {
@@ -436,7 +438,11 @@ pub fn preview(
                 .map(i64::from)
                 .map_err(|_| invalid("Frame and health must be nonnegative integers"))
         };
-        binding.invoke(Some((number(&input[0])?, number(&input[1])?)), &[], values)?
+        binding.invoke(
+            Some((number(&input[0])?, number(&input[1])?, 1)),
+            &[],
+            values,
+        )?
     };
     let mut result = trace.take();
     result.entry = doc.event(selected).map(|p| p.name.clone());
@@ -770,7 +776,11 @@ impl Actors {
             };
             let local = xrack_game::play::LocalStep::frame(world, entity, frame);
             let tick = (delivery.is_none() && xrack_game::play::LocalStep::active(world, entity))
-                .then_some((local as i64, hp));
+                .then_some((
+                    local as i64,
+                    hp,
+                    xrack_game::play::LocalStep::count(world, entity),
+                ));
             #[cfg(not(target_arch = "wasm32"))]
             let track = self.monitor.track(id).filter(|_| deliver);
             #[cfg(not(target_arch = "wasm32"))]

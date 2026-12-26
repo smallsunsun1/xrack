@@ -33,6 +33,7 @@ pub fn step_scene(host: &mut impl SceneHost) -> Result<(), GameError> {
     let app = host.access().app;
     app.schedule.validate()?;
     let next = app.time().next_tick()?;
+    crate::physics::assign_spaces(&mut app.world)?;
     host.inputs()?;
     let frame = host.access();
     frame
@@ -49,13 +50,14 @@ pub fn step_scene(host: &mut impl SceneHost) -> Result<(), GameError> {
             |id| frame.layer.entity(id),
             |world, e| {
                 let mut clock = next;
+                let steps = LocalStep::count(world, e);
                 clock.tick = match world.get::<LocalStep>(e) {
                     Some(local) if !local.advances => return None,
                     Some(local) => local.tick,
                     None => frame.systems.time.film_tick(next.tick),
                 };
                 film.frame_at(clock.elapsed_ms()).or_else(|| {
-                    clock.tick = clock.tick.saturating_sub(1);
+                    clock.tick = clock.tick.saturating_sub(steps.into());
                     film.frame_at(clock.elapsed_ms())
                         .map(|_| f64::from(film.end))
                 })

@@ -493,7 +493,26 @@ fn inspect_midpoint(track: &ActorTrack, original: &Appearance) -> std::io::Resul
 
 Attach `TimeDomain` to a placed actor to control it and its descendants. Set `percent` to 50 for half speed, or toggle `paused` to retain the fractional remainder. A second inherited 50% domain advances once every four world steps. `Always` follows the world, `WhenParentPaused` advances only while its parent domain is paused, and `Disabled` stops processing. A slow clock skipping a pulse does not count as a pause. Saving a checkpoint preserves each domain's tick and remainder.
 
-Local clocks drive actor ticks, timers, flipbooks, animator updates, reflected field playback and participating movement and combat systems. Use `LocalStep::active(world, entity)` and `LocalStep::frame(world, entity, world_tick)` in custom systems. Global pause stops the fixed-step driver, including Always domains. The shared physics simulation and external signals continue while a subtree is paused. Actor cues wait for a local frame crossing, even when the global camera keeps moving. A domain cannot accelerate past 100%.
+Local clocks drive actor ticks, timers, flipbooks, animator updates, reflected field playback and participating movement and combat systems. Use `LocalStep::active(world, entity)` and `LocalStep::frame(world, entity, world_tick)` in custom systems. Global pause stops the fixed-step driver, including Always domains. The shared physics simulation and external signals continue while a subtree is paused. Actor cues wait for a local frame crossing, even when the global camera keeps moving. Set `percent` from 0 to 400. At 150%, two host ticks produce one local step followed by two. At 250%, the sequence is two, three, two, three. Children consume the pulses their parent actually produced. Each domain caps the composed work at eight local steps per host tick. Whole steps beyond that budget are discarded and the fractional remainder survives.
+
+A script's `tick` receives each local frame in order. Timers and flipbooks consume the elapsed local steps together. A rendered frame displays the final sampled property values. Input, network messages and the global ECS schedule still run once per world tick. For custom systems use `LocalStep::count(world, entity)` to get the number of due steps. `LocalStep::active` alone only answers whether any work is due.
+
+### Independent physics spaces
+
+Use `PhysicsSpace` to let a group of bodies fall, collide or pause independently of the main arena. The component is available through the same registry as `TimeDomain`. A zero `owner` creates a new world. Its descendants inherit membership until another explicit space is encountered. A nonzero `owner` joins an existing owner using its stable object ID. This allows dynamic bodies to remain scene roots.
+
+For example, place an empty object with ID 7. Add the following component records to it.
+
+```json
+{
+  "TimeDomain": { "percent": "150", "paused": "false" },
+  "PhysicsSpace": { "owner": "0", "gravity_percent": "100" }
+}
+```
+
+On a separate root object add `PhysicsSpace` with `owner` set to `7`. Add a Motion component with gravity enabled to make it fall. A floor in the default world cannot stop it. Give the floor its own collider and the same owner to let the two objects interact. Toggle the owner's `TimeDomain.paused` to freeze its solver. Changing the owner's `gravity_percent` scales 3D gravity between −400 and 400 percent. Negative values reverse gravity. Planar bodies retain their individual gravity settings.
+
+Each space maintains its own 3D and planar simulation, contact pairs and constraints. Joints must stay within one space. A link must point directly to an owner. The scene's built-in ground belongs to the default world. Linked roots share physics time, while their ordinary script clocks still follow the scene hierarchy. A physics space does not isolate gameplay messages, AI target selection or the camera clock. The [scene regression](../../crates/xrack-game/src/play/tests.rs) compares independent falling bodies before and after a checkpoint.
 
 ### Animate a project HUD
 
@@ -563,7 +582,16 @@ A first edit uses the map's cell counts. On an existing height field, the brush 
 5. Choose a scene object in the Outliner, then **Actor sprite**. Select the runner PNG, set the grid to 3 × 2, the first frame to 0 and the length to 6. Select loop, once or ping pong. **Mirror** flips horizontally. Select **Follow** to create a `CameraTarget2D`. Choose a zoom from 100% to 800%. At 100% the camera covers the viewport and clamps to the map edges. In Play, **Full map** switches to an overview. The portable player calls this button **Map**.
 6. Choose **Apply**, close the panel and **Save all**. Use **Play** to run against a private game world. The image and animation phase survive a checkpoint. When several cameras are enabled, the highest priority wins. The lowest placement ID breaks ties. Adjust priority, offsets, sprite width, vertical anchor and draw layer through the component inspector.
 
-**Mixed terrain and weighted variants.** Use `Tile.patterns` from Rust or in a scene record for rules that need more information than a connection mask. The first matching pattern wins. Each rule may require connected bits, disconnected bits and specific neighboring surfaces. For example, this pattern on Grass draws one of two shore tiles when water lies to the north and a road lies to the east.
+### Paint mixed terrain and weighted variants
+
+Open **Tiles**, apply the image grid and choose the surface. Select **Patterns**. The center cell shows the surface being edited. The other eight cells represent its neighbors.
+
+1. Click a neighbor to cycle through Any, Linked, Separate and the six named surfaces. For a shoreline corner, set north to Water and east to Road. Linked includes surfaces that share the same positive terrain set ID.
+2. Pick the first image on the sheet, set its frame count and timing, and enter a weight. Choose **+ Variant**, then pick another image. Weights of 3 and 1 give the first variant three times the probability of the second. Edit the seed to change the deterministic distribution.
+3. Choose **+ Rule** to add a different neighborhood. Use the arrows to move specific rules ahead of general ones. A rule with all cells set to Any matches every cell of this surface.
+4. **Apply rule** commits the ordered set in one undoable edit. **Delete rule** commits the draft without the selected rule. **‹ Tiles** leaves without applying the draft. Save the project to persist the edit.
+
+Use `Tile.patterns` from Rust or in a scene record to author the same rules. The first matching pattern wins. Each rule may require connected bits, disconnected bits and specific neighboring surfaces. For example, this pattern on Grass draws one of two shore tiles when water lies to the north and a road lies to the east.
 
 ```json
 {

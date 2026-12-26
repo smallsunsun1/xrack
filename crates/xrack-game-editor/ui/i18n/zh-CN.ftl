@@ -2202,3 +2202,22 @@ area-position = X { $x }  ·  Z { $z } 厘米
 
 film-field-path = 组件.字段
 film-bind = 绑定
+
+pattern-open = 高级规则
+pattern-back = ‹ 地块
+pattern-index = 规则 { $n } / { $count }
+pattern-new = + 规则
+pattern-earlier = 提前匹配
+pattern-later = 延后匹配
+pattern-any = 不限
+pattern-link = 相连
+pattern-gap = 不相连
+pattern-help = 点击切换连接条件和相邻地表
+variant-index = 贴图变体 { $n } / { $count }
+variant-add = + 变体
+variant-drop = 移除变体
+variant-weight = 权重
+pattern-seed = 随机种子
+pattern-note = 按顺序使用第一条匹配的规则
+pattern-delete = 删除规则
+pattern-apply = 应用规则

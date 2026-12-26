@@ -40,6 +40,14 @@ impl PhysicsBridge {
         previous: Option<f64>,
         elapsed: std::time::Duration,
     ) -> Option<CameraSample> {
+        if self.space.is_none()
+            && let Some(id) = super::spaces::owner(world, target)
+        {
+            return self
+                .worlds
+                .get(&id)?
+                .follow_camera(world, target, previous, elapsed);
+        }
         let camera = world.get::<FollowCamera>(target)?;
         let pose = world.get::<GlobalTransform>(target)?.current;
         let origin = pose.origin();

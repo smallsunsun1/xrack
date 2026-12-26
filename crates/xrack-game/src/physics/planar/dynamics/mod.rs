@@ -280,6 +280,9 @@ fn plans(w: &World, strict: bool) -> Result<BTreeMap<Entity, (Entity, Joint2D)>,
             }
             continue;
         };
+        if crate::physics::spaces::owner(w, e) != crate::physics::spaces::owner(w, other) {
+            return Err(error("Joint2D cannot cross physics spaces"));
+        }
         if e == other
             || !w.has::<RigidBody2D>(e)
             || ![e, other].iter().any(|&k| {

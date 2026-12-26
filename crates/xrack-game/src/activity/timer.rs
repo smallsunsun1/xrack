@@ -70,7 +70,11 @@ pub(super) fn advance_timers(world: &mut World, tick: u64) {
             } else {
                 1
             };
-            Some((id, actor, elapsed))
+            Some((
+                id,
+                actor,
+                elapsed.saturating_mul(u64::from(crate::play::LocalStep::count(world, actor))),
+            ))
         })
         .collect::<Vec<_>>();
     due.sort_by_key(|row| row.0);

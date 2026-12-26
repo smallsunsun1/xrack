@@ -117,50 +117,51 @@ fn behaviors(world: &mut World, _: &mut xrack_ecs::Commands) {
         .collect();
     let clocks: BTreeMap<_, _> = world.query::<LocalStep>().map(|(id, s)| (id, *s)).collect();
     for (id, pose, behavior) in world.join_mut::<LocalTransform, Behavior>() {
-        let mut time = time;
-        if let Some(step) = clocks.get(&id) {
-            if !step.advances {
-                continue;
-            }
-            time.tick = step.tick;
-        }
         if fallen.contains(&id) {
             continue;
         }
-        if behavior
-            .until
-            .is_some_and(|last| time.tick > u64::from(last))
-        {
-            continue;
-        }
-        let origin = pose.0.origin();
-        let enabled = match behavior.trigger {
-            Trigger::Start => true,
-            Trigger::Delay { ticks } => time.tick > u64::from(ticks),
-            Trigger::Near { target: r, radius } => target(r)
-                .is_some_and(|[x, z]| (x - origin.x).hypot(z - origin.z) <= f64::from(radius)),
-        };
-        if !enabled {
-            continue;
-        }
-        let Some([x, z]) = (match behavior.action {
-            Action::Idle => None,
-            Action::Move { x, z } => Some([f64::from(x), f64::from(z)]),
-            Action::Follow(r) => target(r),
-        }) else {
-            continue;
-        };
-        let dx = x - origin.x;
-        let dz = z - origin.z;
-        let distance = dx.hypot(dz);
-        if distance > 1e-9 {
-            let gap = if matches!(behavior.action, Action::Follow(_)) {
-                1.2
-            } else {
-                0.
+        let (end, steps) = clocks
+            .get(&id)
+            .map_or((time.tick, 1), |s| (s.tick, s.steps));
+        for offset in (0..steps).rev() {
+            let mut time = time;
+            time.tick = end.saturating_sub(u64::from(offset));
+            if behavior
+                .until
+                .is_some_and(|last| time.tick > u64::from(last))
+            {
+                continue;
+            }
+            let origin = pose.0.origin();
+            let enabled = match behavior.trigger {
+                Trigger::Start => true,
+                Trigger::Delay { ticks } => time.tick > u64::from(ticks),
+                Trigger::Near { target: r, radius } => target(r)
+                    .is_some_and(|[x, z]| (x - origin.x).hypot(z - origin.z) <= f64::from(radius)),
             };
-            let fraction = (4. * time.delta.as_secs_f64()).min((distance - gap).max(0.)) / distance;
-            pose.set_position(origin.x + dx * fraction, origin.y, origin.z + dz * fraction);
+            if !enabled {
+                continue;
+            }
+            let Some([x, z]) = (match behavior.action {
+                Action::Idle => None,
+                Action::Move { x, z } => Some([f64::from(x), f64::from(z)]),
+                Action::Follow(r) => target(r),
+            }) else {
+                continue;
+            };
+            let dx = x - origin.x;
+            let dz = z - origin.z;
+            let distance = dx.hypot(dz);
+            if distance > 1e-9 {
+                let gap = if matches!(behavior.action, Action::Follow(_)) {
+                    1.2
+                } else {
+                    0.
+                };
+                let fraction =
+                    (4. * time.delta.as_secs_f64()).min((distance - gap).max(0.)) / distance;
+                pose.set_position(origin.x + dx * fraction, origin.y, origin.z + dz * fraction);
+            }
         }
     }
 }
@@ -287,7 +288,13 @@ impl Plugin for Movement {
                 }
                 if !m.gravity && m.speed != 0 {
                     let p = t.0.origin();
-                    t.set_position(p.x + f64::from(m.speed) * STEP.as_secs_f64(), p.y, p.z);
+                    t.set_position(
+                        p.x + f64::from(m.speed)
+                            * STEP.as_secs_f64()
+                            * clock.map_or(1., |s| f64::from(s.steps)),
+                        p.y,
+                        p.z,
+                    );
                 }
             }),
         );
@@ -313,7 +320,9 @@ impl Plugin for Movement {
                     return;
                 }
                 let p = t.0.origin();
-                let [dx, dz] = drive.0.map(|v| f64::from(v) * STEP.as_secs_f64());
+                let [dx, dz] = drive.0.map(|v| {
+                    f64::from(v) * STEP.as_secs_f64() * clock.map_or(1., |s| f64::from(s.steps))
+                });
                 t.set_position(p.x + dx, p.y, p.z + dz);
             }),
         );
@@ -331,7 +340,9 @@ impl Plugin for Movement {
                     return;
                 }
                 if !life.is_some_and(|v| !v.alive()) {
-                    cursor.advance(&mut pose, route);
+                    for _ in 0..clock.map_or(1, |s| s.steps) {
+                        cursor.advance(&mut pose, route);
+                    }
                 }
             }),
         );
@@ -360,9 +371,11 @@ impl Plugin for Movement {
                 if life.is_some_and(|v| !v.alive()) {
                     return;
                 }
-                let p = pose.0.origin();
-                let [x, z] = walk_step([p.x, p.z], dest.next());
-                pose.set_position(x, p.y, z);
+                for _ in 0..clock.map_or(1, |c| c.steps) {
+                    let p = pose.0.origin();
+                    let [x, z] = walk_step([p.x, p.z], dest.next());
+                    pose.set_position(x, p.y, z);
+                }
             }),
         );
         plan.system(

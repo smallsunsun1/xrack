@@ -270,6 +270,9 @@ fn joint_target(
     let target = layer
         .entity(key)
         .ok_or_else(|| invalid("Joint target not found"))?;
+    if !crate::physics::same_space(world, entity, target) {
+        return Err(invalid("Joint cannot cross physics spaces"));
+    }
     if entity == target {
         return Err(invalid("Cannot join a body to itself"));
     }
@@ -299,6 +302,7 @@ pub fn validate_bodies(map: &WorldMap, reg: &Registry) -> io::Result<()> {
             false,
         )?;
     }
+    crate::physics::assign_spaces(&mut world).map_err(io::Error::other)?;
     for (e, _) in world.query::<JointLink>() {
         joint_target(&world, &layer, e)?;
     }

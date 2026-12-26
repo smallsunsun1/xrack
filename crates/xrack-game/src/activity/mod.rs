@@ -419,6 +419,7 @@ impl Plugin for ActivityPlugin {
                     1
                 };
                 let mut events = Vec::new();
+                let dt = dt.saturating_mul(u64::from(crate::play::LocalStep::count(w, e)));
                 if let Some(seq) = w.get_mut::<Sequence>(e) {
                     seq.advance(dt, &mut facts, |beat, c| {
                         events.push(Started {

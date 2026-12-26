@@ -136,3 +136,54 @@ fn all_planar_constraints_use_live_rebuilt_handles_and_expire_on_despawn() -> Re
     }
     Ok(())
 }
+
+#[test]
+fn independent_planar_space_resolves_only_its_own_contacts() -> Result<(), GameError> {
+    use crate::physics::PhysicsSpace;
+    let mut app = app()?;
+    let base = app.world.spawn((
+        actor(1),
+        LocalTransform::at(0., 0., 3.),
+        shape(Shape2D::Rectangle, 1600, 100),
+        RigidBody2D {
+            kind: BodyKind2D::Fixed,
+            ..Default::default()
+        },
+        PhysicsSpace::default(),
+    ));
+    let body = RigidBody2D {
+        gravity: 9.81,
+        ccd: true,
+        ..Default::default()
+    };
+    let ball = app.world.spawn((
+        actor(2),
+        LocalTransform::at(0., 0., 0.),
+        shape(Shape2D::Circle, 100, 100),
+        body,
+        PhysicsSpace {
+            owner: xrack_ecs::EntityRef::new(1),
+            ..Default::default()
+        },
+    ));
+    let other = app.world.spawn((
+        actor(3),
+        LocalTransform::at(0., 0., 0.),
+        shape(Shape2D::Circle, 100, 100),
+        body,
+    ));
+    for _ in 0..110 {
+        app.step()?;
+    }
+    let position = |e| app.world.get::<LocalTransform>(e).unwrap().0.origin().z;
+    assert!((position(ball) - 2.).abs() < 0.06);
+    assert!(position(other) > 4.);
+    assert_eq!(
+        app.host
+            .space_for(&app.world, base)
+            .unwrap()
+            .planar_counts(),
+        (2, 0)
+    );
+    Ok(())
+}

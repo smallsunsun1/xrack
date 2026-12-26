@@ -101,6 +101,15 @@ impl PhysicsBridge {
         index: u32,
         reach: f64,
     ) -> Result<(), GameError> {
+        if super::spaces::owner(w, actor) != super::spaces::owner(w, vehicle) {
+            return Err(error("Cannot board across physics spaces"));
+        }
+        if self.space.is_none()
+            && let Some(id) = super::spaces::owner(w, actor)
+            && let Some(space) = self.worlds.get_mut(&id)
+        {
+            return space.board(w, actor, vehicle, index, reach);
+        }
         if actor == vehicle
             || w.parent(actor).is_some()
             || w.has::<Rider>(actor)
@@ -202,6 +211,15 @@ impl PhysicsBridge {
     /// Check the actual capsule against the last committed physics state.
     /// A blocked exit leaves the actor seated, including the seat reservation.
     pub fn dismount(&self, w: &mut World, actor: Entity) -> Result<(), GameError> {
+        if self.space.is_none()
+            && let Some(id) = super::spaces::owner(w, actor)
+        {
+            return self
+                .worlds
+                .get(&id)
+                .ok_or_else(|| error("Space not initialized"))?
+                .dismount(w, actor);
+        }
         let rider = w
             .get::<Rider>(actor)
             .copied()
@@ -290,6 +308,9 @@ impl PhysicsBridge {
             .map(|(id, r)| (id, *r))
             .collect::<Vec<_>>();
         for (actor, r) in riders {
+            if super::spaces::owner(w, actor) != self.space {
+                continue;
+            }
             let Some(id) = car(w, r).filter(|e| w.has::<Vehicle>(*e)) else {
                 w.remove::<Rider>(actor);
                 w.send(SeatChanged {

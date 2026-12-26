@@ -283,7 +283,11 @@ pub(crate) fn advance_sprites(world: &mut World, tick: u64) {
             } else {
                 1
             };
-            Some((id, e, dt))
+            Some((
+                id,
+                e,
+                dt.saturating_mul(u64::from(crate::play::LocalStep::count(world, e))),
+            ))
         })
         .collect::<Vec<_>>();
     order.sort_by_key(|v| v.0);

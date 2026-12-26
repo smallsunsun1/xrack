@@ -2205,3 +2205,22 @@ area-position = X { $x }  ·  Z { $z } cm
 
 film-field-path = Component.field
 film-bind = Bind
+
+pattern-open = Patterns
+pattern-back = ‹ Tiles
+pattern-index = Rule { $n } / { $count }
+pattern-new = + Rule
+pattern-earlier = Match earlier
+pattern-later = Match later
+pattern-any = Any
+pattern-link = Linked
+pattern-gap = Separate
+pattern-help = Click to cycle through edge and terrain conditions
+variant-index = Tile variant { $n } / { $count }
+variant-add = + Variant
+variant-drop = Remove
+variant-weight = Weight
+pattern-seed = Seed
+pattern-note = First matching rule wins
+pattern-delete = Delete rule
+pattern-apply = Apply rule

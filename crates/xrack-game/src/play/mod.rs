@@ -136,12 +136,19 @@ fn scene_cues(
             continue;
         }
         let current = LocalStep::frame(world, entity, tick);
-        let at = number(current);
-        if (!initial && number(current.saturating_sub(1)) == at) || (!film.repeat && at >= period) {
-            continue;
-        }
-        if let Some(&code) = track.cues.get(&((at % period) as u32)) {
-            world.send(SceneCue(entity, code));
+        let last = number(current);
+        let first = if initial {
+            last
+        } else {
+            number(current.saturating_sub(u64::from(LocalStep::count(world, entity)))) + 1
+        };
+        for at in first..=last {
+            if !film.repeat && at >= period {
+                break;
+            }
+            if let Some(&code) = track.cues.get(&((at % period) as u32)) {
+                world.send(SceneCue(entity, code));
+            }
         }
     }
     Ok(())

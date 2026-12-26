@@ -129,7 +129,12 @@ pub(super) fn walk(
             let controller = world.get::<TopDownController>(actor).copied();
             let direct = controller
                 .zip(world.get::<InputActions>(actor))
-                .and_then(|(c, input)| c.movement(input, STEP));
+                .and_then(|(c, input)| {
+                    c.movement(
+                        input,
+                        STEP * u32::from(super::LocalStep::count(world, actor)),
+                    )
+                });
             if direct.is_some() {
                 world.remove::<Destination>(actor);
                 world.remove::<SquadGoal>(actor);

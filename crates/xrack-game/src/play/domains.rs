@@ -15,8 +15,8 @@ pub enum TimeMode {
 pub struct TimeDomain {
     pub mode: TimeMode,
     pub paused: bool,
-    #[inspect(min = 0, max = 100)]
-    pub percent: u8,
+    #[inspect(min = 0, max = 400)]
+    pub percent: u16,
 }
 impl Default for TimeDomain {
     fn default() -> Self {
@@ -31,10 +31,15 @@ impl Default for TimeDomain {
 #[derive(Clone, Copy, Debug, Component, PartialEq, Eq)]
 pub struct LocalStep {
     pub tick: u64,
+    /// Local fixed steps due on this world pulse. The composed budget is eight.
+    pub steps: u8,
     pub advances: bool,
     pub paused: bool,
 }
 impl LocalStep {
+    pub fn count(world: &World, entity: Entity) -> u8 {
+        world.get::<Self>(entity).map_or(1, |s| s.steps)
+    }
     pub fn active(world: &World, entity: Entity) -> bool {
         world.get::<Self>(entity).is_none_or(|c| c.advances)
     }
@@ -67,6 +72,7 @@ impl SceneTime {
         let mut live = std::collections::BTreeSet::new();
         let base = LocalStep {
             tick: global,
+            steps: u8::from(advance),
             advances: advance,
             paused: false,
         };
@@ -76,29 +82,28 @@ impl SceneTime {
             if let Some(domain) = world.get::<TimeDomain>(e)
                 && let Some(placement) = world.get::<Placement>(e)
             {
-                let (event, blocked) = match domain.mode {
-                    TimeMode::Always => (true, false),
-                    TimeMode::Disabled => (false, true),
-                    TimeMode::WhenParentPaused => (parent.paused, !parent.paused),
-                    TimeMode::Inherit => (parent.advances, parent.paused),
+                let (pulses, blocked) = match domain.mode {
+                    TimeMode::Always => (1, false),
+                    TimeMode::Disabled => (0, true),
+                    TimeMode::WhenParentPaused => (1, !parent.paused),
+                    TimeMode::Inherit => (parent.steps, parent.paused),
                 };
                 live.insert(placement.id);
                 let (ticks, phase) = self.clocks.entry(placement.id).or_default();
                 let paused = domain.paused || domain.percent == 0 || blocked;
-                let rate = if advance && !paused && event {
-                    domain.percent.min(100)
+                let rate = if advance && !paused {
+                    u16::from(pulses) * domain.percent.min(400)
                 } else {
                     0
                 };
-                *phase += rate;
-                let advances = *phase >= 100;
-                if advances {
-                    *phase -= 100;
-                    *ticks = ticks.saturating_add(1);
-                }
+                let total = u16::from(*phase) + rate;
+                *phase = (total % 100) as u8;
+                let steps = (total / 100).min(8) as u8;
+                *ticks = ticks.saturating_add(u64::from(steps));
                 step = LocalStep {
                     tick: *ticks,
-                    advances,
+                    steps,
+                    advances: steps != 0,
                     paused,
                 };
             }

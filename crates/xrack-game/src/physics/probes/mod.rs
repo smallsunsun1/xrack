@@ -149,8 +149,9 @@ pub(super) type Handles = BTreeMap<i64, CollisionObject>;
 impl PhysicsBridge {
     fn bind_sensors(&mut self, w: &World) -> Result<(), GameError> {
         self.sensors.retain(|&owner, s| {
-            if w.get::<Area3D>(owner)
-                .is_some_and(|area| area.shape == s.kind && area.size == s.size)
+            if super::spaces::owner(w, owner) == self.space
+                && w.get::<Area3D>(owner)
+                    .is_some_and(|area| area.shape == s.kind && area.size == s.size)
             {
                 return true;
             }
@@ -158,6 +159,9 @@ impl PhysicsBridge {
             false
         });
         for (owner, area) in w.ordered::<Area3D>() {
+            if super::spaces::owner(w, owner) != self.space {
+                continue;
+            }
             if !w.has::<LocalTransform>(owner) || !area.valid() {
                 return Err(error("Invalid 3D detection volume or transform"));
             }
@@ -237,6 +241,9 @@ impl PhysicsBridge {
         let active: Vec<_> = w
             .query::<Swing>()
             .filter_map(|(id, s)| {
+                if super::spaces::owner(w, id) != self.space {
+                    return None;
+                }
                 let track = w.get::<AttackSet>(id)?.get(s.slot)?;
                 (!s.hit
                     && s.frame >= f64::from(track.hit_frame)

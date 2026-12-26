@@ -140,12 +140,18 @@ pub(super) fn builtins() -> Vec<Declaration> {
         authored::<crate::audio::SoundListener>("SoundListener").build(),
         authored::<crate::audio::AudioMix>("AudioMix").build(),
         authored::<crate::view::CameraTarget2D>("CameraTarget2D").build(),
+        authored::<crate::physics::PhysicsSpace>("PhysicsSpace")
+            .observe(|space, add| {
+                add(u64::from(space.owner.id().unwrap_or(0)));
+                add(space.gravity_percent as u64);
+            })
+            .build(),
         authored::<TimeDomain>("TimeDomain")
             .check(|domain| {
-                if domain.percent <= 100 {
+                if domain.percent <= 400 {
                     Ok(())
                 } else {
-                    Err(invalid("Clock rate exceeds 100 percent"))
+                    Err(invalid("Clock rate exceeds 400 percent"))
                 }
             })
             .observe(|domain, add| {

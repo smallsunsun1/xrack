@@ -2806,3 +2806,114 @@ fn studio_workspace_renders_named_layouts_and_mixed_edits_at_native_density()
     std::fs::remove_dir_all(&root)?;
     Ok(())
 }
+
+#[test]
+fn terrain_pattern_panel_renders_the_rule_and_variant_preview()
+-> Result<(), Box<dyn std::error::Error>> {
+    use std::time::{Duration, Instant};
+    let root = std::env::temp_dir().join(format!("terrain-studio-{}", std::process::id()));
+    projects::create(&root, "empty")?;
+    let image = root.join("Estuary.png");
+    // A procedural shoreline sheet keeps the visual check independent of
+    // external artwork and of the desktop display scale.
+    let palette = [
+        [44, 113, 144, 255],
+        [65, 151, 166, 255],
+        [127, 204, 191, 255],
+        [235, 213, 151, 255],
+        [161, 190, 102, 255],
+        [99, 159, 94, 255],
+        [68, 132, 85, 255],
+        [43, 94, 79, 255],
+    ];
+    let mut pixels = Vec::new();
+    for y in 0..96i32 {
+        for x in 0..160i32 {
+            let (u, v) = (x % 32, y % 32);
+            let variant = x / 32 + 5 * (y / 32);
+            let h = match variant % 5 {
+                0 => v - 15,
+                1 => u - 15,
+                2 => v + u - 30,
+                3 => v - u,
+                _ => 14 - ((u - 16).pow(2) + (v - 16).pow(2)) / 16,
+            } + ((u * 13 + v * 7 + variant) % 7) / 3;
+            let shade = (u * 9 + v * 3 + variant * 17 + u * v) % 23;
+            let index = match h {
+                ..=-5 => {
+                    if shade < 2 {
+                        1
+                    } else {
+                        0
+                    }
+                }
+                -4..=-2 => 1,
+                -1 => 2,
+                0..=2 => 3,
+                3..=4 => 4,
+                _ => {
+                    if shade < 3 {
+                        4
+                    } else if shade > 19 {
+                        7
+                    } else {
+                        5 + (y / 32 % 2) as usize
+                    }
+                }
+            };
+            pixels.extend(palette[index]);
+        }
+    }
+    xrack_assets::write_rgba_png(std::fs::File::create(&image)?, [160, 96], &pixels)?;
+    let (mut app, _scope) = studio::open_project(&root, false)?;
+    app.invoke_action("flat".into());
+    app.set_tile_edit(true);
+    app.invoke_action("atlas-open".into());
+    app.invoke_load_textures(vec![image.display().to_string()]);
+    let start = Instant::now();
+    while app.get_import_busy() {
+        assert!(start.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(5));
+        app.invoke_action("import-poll".into());
+    }
+    for (verb, n) in [
+        ("atlas-cols", 5),
+        ("atlas-rows", 3),
+        ("atlas-apply", 0),
+        ("atlas-pattern-open", 0),
+        ("atlas-pattern-seed", 17),
+        ("atlas-pattern-weight", 3),
+        ("atlas-first", 2),
+        ("atlas-pattern-add", 0),
+        ("atlas-first", 7),
+        ("atlas-pattern-variant", -1),
+    ] {
+        app.invoke_send(verb.into(), f64::from(n), 0., 0., 0.);
+        assert!(!app.get_failed(), "{verb} {}", app.get_notice());
+    }
+    for (bit, cycles) in [(1, 7), (2, 6), (64, 1), (128, 2)] {
+        for _ in 0..cycles {
+            app.invoke_send("atlas-pattern-side".into(), f64::from(bit), 0., 0., 0.);
+        }
+    }
+    let weak = app.as_weak();
+    let mut viewport = PreviewScene::new(Box::new(app));
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let frame = viewport.render_scaled(&mut renderer, 2.)?.to_vec();
+    let mut app = weak.upgrade().ok_or("Missing editor")?;
+    assert_eq!(app.get_atlas_form().north, 7);
+    app.invoke_action("atlas-pattern-back".into());
+    assert_ne!(frame, viewport.render_scaled(&mut renderer, 2.)?);
+    if let Some(dir) = std::env::var_os("IRONWOOD_CAPTURE")
+        .or_else(|| std::env::var_os("TEST_UNDECLARED_OUTPUTS_DIR"))
+    {
+        std::fs::write(
+            std::path::PathBuf::from(dir).join("terrain-patterns.png"),
+            frame,
+        )?;
+    }
+    Ok(())
+}

@@ -1353,3 +1353,84 @@ fn local_play_recording_survives_scene_switch_and_rejects_bad_input_atomically()
     assert_eq!(std::fs::read(&path)?, before);
     Ok(())
 }
+
+#[test]
+fn terrain_pattern_grid_edits_weights_order_and_undo() -> Result<(), Box<dyn std::error::Error>> {
+    use xrack_game::{map::WorldMap, terrain::Surface};
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().join("patterns");
+    projects::create(&root, "empty")?;
+    let image = tmp.path().join("coast.png");
+    xrack_assets::write_rgba_png(
+        std::fs::File::create(&image)?,
+        [64, 16],
+        &[255; 64 * 16 * 4],
+    )?;
+    let (mut app, _scope) = studio::open_project(&root, false)?;
+    app.invoke_action("flat".into());
+    let mut ui = UiDriver::headless(app, Size::new(1200., 740.));
+    ui.click("tile-mode");
+    ui.click("atlas-launch");
+    ui.update(|app| app.invoke_load_textures(vec![image.display().to_string()]));
+    wait_for_import(&mut ui)?;
+    let command = |ui: &mut UiDriver<Studio>, verb: &str, n: f64| {
+        ui.update(|app| app.invoke_send(verb.into(), n, 0., 0., 0.))
+    };
+    command(&mut ui, "atlas-cols", 4.);
+    ui.click("atlas-apply");
+    ui.click("atlas-pattern-open");
+    let f = ui.component().get_atlas_form();
+    assert!(f.advanced, "{}", ui.component().get_notice());
+    for _ in 0..7 {
+        ui.click("pattern-north");
+    }
+    ui.click("pattern-sw");
+    ui.click("pattern-east");
+    ui.click("pattern-east");
+    command(&mut ui, "atlas-pattern-seed", 17.);
+    command(&mut ui, "atlas-first", 1.);
+    command(&mut ui, "atlas-pattern-weight", 3.);
+    ui.click("variant-add");
+    command(&mut ui, "atlas-first", 2.);
+    ui.click("variant-prev");
+    assert_eq!(ui.component().get_atlas_form().weight, 3);
+    ui.click("pattern-new");
+    ui.click("pattern-up");
+    ui.click("pattern-apply");
+    assert!(
+        !ui.component().get_failed(),
+        "{}",
+        ui.component().get_notice()
+    );
+    ui.click("atlas-close");
+    ui.update(|app| app.invoke_action("undo".into()));
+    ui.click("atlas-launch");
+    ui.click("atlas-pattern-open");
+    assert_eq!(ui.component().get_atlas_form().pattern_count, 1);
+    ui.click("atlas-close");
+    ui.update(|app| app.invoke_action("redo".into()));
+    ui.update(|app| app.invoke_action("save".into()));
+    assert!(
+        !ui.component().get_failed(),
+        "{}",
+        ui.component().get_notice()
+    );
+    let map = WorldMap::from_scene(&std::fs::read(root.join("scene.xrscene"))?)?;
+    let rules = &map.scene.tileset.as_ref().unwrap().tiles[f.surface as usize].patterns;
+    assert_eq!(rules.len(), 2);
+    let pattern = &rules[1];
+    assert_eq!(pattern.neighbors[&1], Surface::Water);
+    assert_eq!(
+        (pattern.connected, pattern.disconnected, pattern.seed),
+        (64, 2, 17)
+    );
+    assert_eq!(
+        pattern
+            .variants
+            .iter()
+            .map(|v| (v.strip.first, v.weight))
+            .collect::<Vec<_>>(),
+        [(1, 3), (2, 1)]
+    );
+    Ok(())
+}

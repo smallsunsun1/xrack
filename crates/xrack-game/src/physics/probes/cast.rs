@@ -70,6 +70,9 @@ impl PhysicsBridge {
     pub(super) fn sample_casts(&self, w: &mut World, handles: &Handles) -> Result<(), GameError> {
         let mut changes = Vec::new();
         for (observer, ray) in w.query::<RayCast3D>() {
+            if crate::physics::spaces::owner(w, observer) != self.space {
+                continue;
+            }
             if !ray.valid() || !w.has::<LocalTransform>(observer) {
                 return Err(error("Invalid 3D probe"));
             }
