@@ -2,6 +2,7 @@ use super::{
     Bundle, Component, Entity, Query, Resource, Revision, World,
     query::{self, Access, Columns, Split},
 };
+use crate::params::{self, Loan, ResourceAccess};
 use std::{
     collections::HashMap,
     sync::Arc,
@@ -95,7 +96,8 @@ impl std::error::Error for ScheduleError {}
 
 type Writer = dyn FnMut(&mut World, &mut Commands) + Send + Sync;
 type Reader = dyn Fn(&World, &mut Commands) + Send + Sync;
-type Visit = dyn Fn(Columns<'_>, &mut Commands, bool) -> (usize, usize) + Send + Sync;
+type Visit = dyn Fn(Columns<'_>, &mut Commands, bool, &mut [Loan]) -> (usize, usize) + Send + Sync;
+type Filtered = dyn FnMut(&mut World, Revision, &mut Commands) -> usize + Send + Sync;
 #[derive(Default, Clone, Copy)]
 struct Cursor {
     components: Revision,
@@ -114,12 +116,44 @@ type Condition = dyn Fn(&World, Cursor) -> bool + Send + Sync;
 enum Operation {
     Write(Box<Writer>),
     Read(Arc<Reader>),
+    Filtered {
+        access: Vec<Access>,
+        kernel: crate::disjoint::Kernel,
+        serial: Box<Filtered>,
+    },
     Query {
+        resources: Vec<ResourceAccess>,
         access: Vec<Access>,
         batching: Option<crate::BatchingStrategy>,
         kernel: Option<crate::disjoint::Kernel>,
         visit: Arc<Visit>,
     },
+}
+
+impl Operation {
+    fn resources(&self) -> &[ResourceAccess] {
+        match self {
+            Self::Query { resources, .. } => resources,
+            _ => &[],
+        }
+    }
+    fn region(&self) -> Option<(&[Access], &crate::disjoint::Kernel)> {
+        match self {
+            Self::Query {
+                access,
+                kernel: Some(kernel),
+                ..
+            }
+            | Self::Filtered { access, kernel, .. } => Some((access, kernel)),
+            _ => None,
+        }
+    }
+    fn complementary(&self, other: &Self) -> bool {
+        let (Some((a, left)), Some((b, right))) = (self.region(), other.region()) else {
+            return false;
+        };
+        a.iter().any(|x| b.iter().any(|y| x.conflicts(*y))) && left.pattern.disjoint(&right.pattern)
+    }
 }
 
 /// Ordered publication boundaries for a fixed simulation step.
@@ -242,16 +276,54 @@ impl System {
             }
         })
     }
+    pub(crate) fn parameterized(
+        resources: Vec<ResourceAccess>,
+        access: Vec<Access>,
+        visit: impl Fn(Columns<'_>, &mut Commands, bool, &mut [Loan]) -> (usize, usize)
+        + Send
+        + Sync
+        + 'static,
+    ) -> Self {
+        Self {
+            operation: Operation::Query {
+                access,
+                resources,
+                kernel: None,
+                batching: None,
+                visit: Arc::new(visit),
+            },
+            condition: None,
+            last_run: Cursor::default(),
+            location: Location::default(),
+        }
+    }
+    pub(crate) fn structural(
+        access: Vec<Access>,
+        kernel: crate::disjoint::Kernel,
+        serial: Box<Filtered>,
+    ) -> Self {
+        Self {
+            operation: Operation::Filtered {
+                access,
+                kernel,
+                serial,
+            },
+            condition: None,
+            last_run: Cursor::default(),
+            location: Location::default(),
+        }
+    }
     pub fn each<Q: Query>(
         run: impl for<'a> Fn(Entity, Q::Row<'a>, &mut Commands) + Send + Sync + 'static,
     ) -> Self {
         let run = Arc::new(run);
         Self {
             operation: Operation::Query {
+                resources: Vec::new(),
                 kernel: Q::row_kernel(run.clone()),
                 access: Q::with_access(<[Access]>::to_vec),
                 batching: None,
-                visit: Arc::new(move |columns, commands, _| {
+                visit: Arc::new(move |columns, commands, _, _| {
                     let n = Q::visit(columns, |id, row| run(id, row, commands));
                     (n, usize::from(n > 0))
                 }),
@@ -273,10 +345,11 @@ impl System {
         let run = Arc::new(run);
         Self {
             operation: Operation::Query {
+                resources: Vec::new(),
                 kernel: Q::row_kernel(run.clone()),
                 access: Q::with_access(<[Access]>::to_vec),
                 batching: Some(strategy),
-                visit: Arc::new(move |columns, commands, parallel| {
+                visit: Arc::new(move |columns, commands, parallel, _| {
                     if parallel {
                         Q::chunks(columns, commands, strategy, run.as_ref())
                     } else {
@@ -339,15 +412,32 @@ impl System {
                 f(world, cmd);
                 None
             }
-            Operation::Query { access, visit, .. } => Some(visit(
-                Columns::local(
-                    world,
-                    access.iter().any(Access::writes),
-                    self.last_run.components,
-                ),
-                cmd,
-                parallel,
-            )),
+            Operation::Filtered { serial, .. } => {
+                let n = serial(world, self.last_run.components, cmd);
+                Some((n, usize::from(n > 0)))
+            }
+            Operation::Query {
+                access,
+                visit,
+                resources,
+                ..
+            } => {
+                if !params::ready(world, resources) {
+                    return Outcome::Skipped;
+                }
+                Some(params::with_loans(world, resources, |w, values| {
+                    visit(
+                        Columns::local(
+                            w,
+                            access.iter().any(Access::writes),
+                            self.last_run.components,
+                        ),
+                        cmd,
+                        parallel,
+                        values,
+                    )
+                }))
+            }
         };
         self.last_run = Cursor::capture(world);
         Outcome::Ran(rows)

@@ -834,9 +834,6 @@ impl InstanceBuffers {
         let adaptive = layout
             .runs()
             .any(|(_, _, head)| !head.instance_lods().is_empty());
-        if adaptive && (casters || depth_consumer) {
-            return None;
-        }
         if self.reference {
             return None;
         }
@@ -939,7 +936,10 @@ impl InstanceBuffers {
         let late = casters && !depth_consumer && set.plan.prepasses.iter().all(Vec::is_empty);
         self.retain_shadow_rows(casters && !late);
         self.frustum.deferred = late.then(|| Vec::with_capacity(3));
-        let visible = if adaptive {
+        // Match the ordinary camera path: full caster geometry is the
+        // primary mesh. A depth-only camera without shadows can use the
+        // same per-level bins as its color pass.
+        let visible = if adaptive && !casters {
             Some(self.lod_plan(
                 (device, queue, encoder, uploads),
                 &set,

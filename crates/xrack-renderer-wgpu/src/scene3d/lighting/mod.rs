@@ -348,8 +348,9 @@ impl LightSet {
             if slot != 0 {
                 let shadow = light.shadow;
                 let taps = shadow.filter.taps();
-                // Bit 7 selects the PCF rotation in scene.wgsl.
+                // Bits 7 and 8 select disk rotation and contact hardening.
                 let filter = taps
+                    | (u32::from(shadow.filter == xrack_runtime::scene3d::ShadowFilter::Pcss) << 8)
                     | (u32::from(taps > 1 && shadow.pattern == ShadowSamplePattern::BlueNoise)
                         << 7);
                 sampling[usize::from(slot - 1)] = [

@@ -13,7 +13,7 @@ struct ShadowLamp {
 }
 
 export component ShadowFiltersDemo inherits Window {
-    width <- 512px; height <- 402px;
+    width <- 512px; height <- 444px;
     title <- "XRack · Shadow filter";
     background <- #141d29; resizable <- false;
 
@@ -21,6 +21,7 @@ export component ShadowFiltersDemo inherits Window {
     in-out property <string> filter-mode: "pcf16";
     in-out property <string> sampling-mode: "fixed";
     in-out property <float> radius: 10.0;
+    in-out property <float> gap: 0.85;
     in-out property <float> world-radius: 0.5;
     in-out property <bool> world-units: false;
     in-out property <int> map-size: 128;
@@ -39,7 +40,7 @@ export component ShadowFiltersDemo inherits Window {
     property <[ShadowObject]> objects <- [
         root.wall,
         ShadowObject {
-            id: "occluder", x: -1, z: 1,
+            id: "occluder", x: -1, z: root.gap + 0.15,
             scale-x: 0.7, scale-y: 1.2, scale-z: 0.2,
             color: #df9356, casts-shadow: true, receives-shadow: false, ..root.wall
         },
@@ -86,7 +87,8 @@ export component ShadowFiltersDemo inherits Window {
                     : root.filter-mode == "pcf4" ? "pcf8"
                     : root.filter-mode == "pcf8" ? "pcf16"
                     : root.filter-mode == "pcf16" ? "pcf32"
-                    : root.filter-mode == "pcf32" ? "pcf64" : "hard";
+                    : root.filter-mode == "pcf32" ? "pcf64"
+                    : root.filter-mode == "pcf64" ? "pcss" : "hard";
             }
         }
         sampling-button := Button {
@@ -111,6 +113,19 @@ export component ShadowFiltersDemo inherits Window {
         resolution-button := Button {
             width <- 95px; text <- root.map-size == 128 ? "128 px" : "512 px";
             clicked => { root.map-size = root.map-size == 128 ? 512 : 128; }
+        }
+    }
+    HorizontalLayout {
+        x <- 12px; y <- 397px; width <- 488px; height <- 35px; spacing <- 10px;
+        Text { text <- "Distance from wall"; color <- #e2eaf4; }
+        gap-control := Slider {
+            accessible-name <- "Distance from wall";
+            minimum <- 0.05; maximum <- 1.85; value <-> root.gap;
+        }
+        contact-button := Button {
+            width <- 95px; text <- root.filter-mode == "pcss" ? "PCF16" : "PCSS";
+            accessible-name <- root.filter-mode == "pcss" ? "Use PCF16" : "Use PCSS";
+            clicked => { root.filter-mode = root.filter-mode == "pcss" ? "pcf16" : "pcss"; }
         }
     }
 }

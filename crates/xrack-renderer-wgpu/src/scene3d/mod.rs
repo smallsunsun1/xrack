@@ -2332,6 +2332,10 @@ impl crate::Renderer {
         let renderer = &mut self.scene3d;
         if let Some(scene) = &mut renderer.scene {
             scene.instances.trim_tables(&mut renderer.stats);
+            // Cached shadow layers retain the seed geometry and atlas even
+            // when no subsequent view draws shadows (e.g. after level exit).
+            scene.shadows.trim();
+            renderer.stats.shadow_atlas_bytes = 0;
             scene.depth_visibility = Default::default();
         }
     }
@@ -2344,6 +2348,7 @@ impl crate::Renderer {
             self.scene3d.gpu_shadow_fitting = enabled;
             if let Some(scene) = &mut self.scene3d.scene {
                 scene.shadows.discard_recorded_layers();
+                self.scene3d.stats.shadow_atlas_bytes = 0;
             }
         }
     }

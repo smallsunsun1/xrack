@@ -468,7 +468,9 @@ fn taps(lights: &[SceneLight], active: impl Fn(usize) -> bool) -> u8 {
     for (_, light) in lights.iter().enumerate().filter(|(i, _)| active(*i)) {
         let s = light.shadow;
         let n = s.filter.taps() as u8;
-        if !matches!(n, 4 | 8 | 16)
+        // The specialized PCF receiver has a fixed radius and no blocker search.
+        if s.filter == xrack_runtime::scene3d::ShadowFilter::Pcss
+            || !matches!(n, 4 | 8 | 16)
             || (taps != 0 && n != taps)
             || s.pattern != ShadowSamplePattern::Fixed
             || !matches!(s.radius,ShadowRadius::Texels(r) if r.is_finite() && r>0.)

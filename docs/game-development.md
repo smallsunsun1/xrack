@@ -404,6 +404,15 @@ The [gameplay module](../crates/xrack-game/src/gameplay.rs) exposes four fixed-s
 
 Add AnimationLayers to an actor with Animator. Each track samples an existing clip at a percentage speed. An empty root selects the entire skeleton. A joint selector limits the contribution to a subtree. Choose additive, override or blend and specify the weight in percent. A pose trigger restarts on entry into its state. Without a trigger the track uses the absolute simulation tick. Start, duration and fades are in ticks. A zero duration has no end and requires zero fade-out. Studio checks named clips and joint roots on the model. The base blend and any space layers are resolved before overlays. The runtime accepts up to 16 layers total.
 
+Continuous looping layers with a pose trigger and zero duration follow
+the base player's crossfade between distinct poses. The outgoing layer
+keeps its own time while its weight drops. The incoming layer starts at
+the new pose clock. Both use the same fractional tick and smoothstep
+curve as the base transition. The layer's own fade envelope multiplies
+this weight. Timed cues start immediately. Untriggered tracks keep the
+absolute simulation clock. Attack overrides, same-pose restarts and
+zero-length transitions skip the crossfade.
+
 The Rust host can attach a [ClothPanel](../crates/xrack-game/src/motion/cloth.rs) between moving joints. Supply both anchors and character collision capsules in a common coordinate system. The CPU solver uses structural and diagonal distance constraints, substeps and damped contact response. Pass its mesh to the Scene3D host for GPU rendering. The host supplies the two animated joints, collision shapes, wind acceleration and presentation timing.
 
 ```rust

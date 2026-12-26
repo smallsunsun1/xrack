@@ -5066,6 +5066,10 @@ pub const SCENE_SHADOW_FILTERS: &[(&str, &str)] = &[
     ("pcf16", "Soften the shadow with sixteen filtered taps"),
     ("pcf32", "Soften the shadow with thirty-two disk samples"),
     ("pcf64", "Soften the shadow with sixty-four disk samples"),
+    (
+        "pcss",
+        "Search for blockers and vary the penumbra with receiver distance",
+    ),
 ];
 
 pub const SCENE_SHADOW_SAMPLING: &[(&str, &str)] = &[

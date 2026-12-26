@@ -44,6 +44,29 @@ fn escape(value: &str) -> String {
         .replace('"', "&quot;")
 }
 
+fn shadow_options(rendered: &mut String) -> std::fmt::Result {
+    use xrack_syntax::builtins::{
+        SCENE_SHADOW_FILTERS, SCENE_SHADOW_PRECISIONS, SCENE_SHADOW_SAMPLING,
+    };
+    for (property, choices) in [
+        ("shadow-filter", SCENE_SHADOW_FILTERS),
+        ("shadow-sampling", SCENE_SHADOW_SAMPLING),
+        ("shadow-map-precision", SCENE_SHADOW_PRECISIONS),
+    ] {
+        writeln!(rendered, "<h3><code>{property}</code> values</h3><ul>")?;
+        for (value, detail) in choices {
+            writeln!(
+                rendered,
+                "<li><code>&quot;{}&quot;</code> — {}</li>",
+                escape(value),
+                escape(detail)
+            )?;
+        }
+        rendered.push_str("</ul>");
+    }
+    Ok(())
+}
+
 fn controls() -> Result<String, Box<dyn std::error::Error>> {
     let mut items: Vec<_> = builtin_schema::all().collect();
     items.sort_by_key(|spec| spec.kind.name());
@@ -61,6 +84,14 @@ fn controls() -> Result<String, Box<dyn std::error::Error>> {
         ) {
             rendered
                 .push_str("<p><a href=\"#scene3d\">3D scene guide and runnable examples</a></p>");
+        }
+        if matches!(kind, "SceneView3D" | "Light3D") {
+            if kind == "SceneView3D" {
+                rendered.push_str(
+                    "<p>Set these options on individual records in <code>lights</code>.</p>",
+                );
+            }
+            shadow_options(&mut rendered)?;
         }
         let strings = builtin_schema::ItemContext::with_model(builtin_schema::ChoiceModel::Strings);
         if !spec.properties.is_empty() {

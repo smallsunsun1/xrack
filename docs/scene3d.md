@@ -194,6 +194,11 @@ the error budget. A regular mesh URL keeps the original geometry.
 * Manual factors, authored distance levels, fading, skinning, morphs and
   unsupported streams keep their corresponding CPU paths. Shadow passes
   that require the complete caster list do not use per-copy GPU bins.
+  When an automatic group selects its primary mesh, the shadow pass can
+  reuse its resident transforms. The camera may then cull occluded
+  materials separately. Depth prepasses without shadows can reuse the
+  per-copy LOD bins. A change to a group-level replacement or a fade
+  still selects the ordinary geometry path.
   Picking uses the CPU-selected geometry and stable placement identity.
 * On a compute-capable device, large rigid tables can retain their local
   affine matrices on the GPU. The parent update pass composes world rows

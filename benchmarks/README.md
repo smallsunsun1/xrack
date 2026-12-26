@@ -272,6 +272,20 @@ bazel run -c opt //benchmarks:traffic_bench -- --lod --resize --verify --interpr
 bazel run -c opt //benchmarks:traffic_bench -- --lod --cpu
 ```
 
+Use `--lod --shadows` for primary-mesh casters or add `--gpu-fit` to
+exercise GPU light fitting. Expect 12 warm table hits with `--verify` on
+supported devices. The shadow path keeps full caster detail. Use
+`--lod --hiz` to compare a depth prepass with the same GPU LOD template.
+
+For a cache-lifetime check run
+`bazel run -c opt //benchmarks:traffic_bench -- --lod --soak-cycles 100`.
+Repeat with `--interpreter`. Each cycle renders four changing views at
+960 × 540, releases render caches, checks instance and shadow counters,
+then renders the last view again. Rebuilding must execute a fresh shadow
+pass and reproduce the original pixels. Compare the final hashes across
+hosts. The peak tracks instance buffers and the current shadow atlas,
+excluding in-flight commands, textures outside that atlas and driver heaps.
+
 The GPU suite also predicts the next chunk from the real traffic camera,
 completes requests for two chunks and shrinks the working set to one.
 See [camera-driven streaming](../docs/scene3d.md#predictive-streaming).

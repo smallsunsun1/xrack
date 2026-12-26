@@ -1,94 +1,205 @@
-//! Two filtered systems can borrow nonoverlapping pieces of one column.
-//! Planning checks the predicates. Execution independently checks the live
-//! packed intervals, then splits the actual storage using safe slices.
+//! Structural filter proofs and a safe, scoped executor for two systems.
+//! Check real ranges for every participating column before lending any row.
 use crate::{
-    Commands, Component, Entity, Mut, World,
+    Column, Commands, Component, Entity, World,
+    filter::Pattern,
     query::{Access, Span},
 };
-#[cfg(not(target_family = "wasm"))]
-use std::any::Any;
 use std::{
+    any::{Any, TypeId},
     thread::ThreadId,
     time::{Duration, Instant},
 };
 
 pub(crate) fn eligible(terms: &[Access]) -> bool {
-    !cfg!(target_family = "wasm")
-        && !terms[1..].iter().any(|a| a.writes())
-        && terms.iter().any(|t| t.presence.is_some())
-        && terms.iter().all(|t| t.change.is_none())
+    !cfg!(target_family = "wasm") && terms.iter().all(|a| a.change.is_none())
 }
 
-pub(crate) fn complementary(a: &[Access], b: &[Access]) -> bool {
-    if a[0].id != b[0].id || !(a[0].writes() || b[0].writes()) || !eligible(a) || !eligible(b) {
-        return false;
-    }
-    a.iter().any(|term| {
-        term.presence.is_some_and(|present| {
-            b.iter()
-                .any(|peer| peer.id == term.id && peer.presence == Some(!present))
-        })
-    })
+pub(crate) struct Cell<'a> {
+    pub value: &'a mut dyn Any,
+    pub changed: &'a mut u64,
 }
-
-pub(crate) struct Slice<'a, T> {
-    pub ids: &'a [Entity],
-    data: &'a mut [T],
+pub(crate) trait View: Send {
+    fn at(&mut self, row: usize) -> Cell<'_>;
+}
+struct Data<'a, T> {
+    values: &'a mut [T],
     stamps: &'a mut [u64],
-    pub offsets: [usize; 8],
 }
-impl<T> Slice<'_, T> {
-    pub fn tracked<'b>(&'b mut self, i: usize, last: &'b mut u64, rev: u64) -> Mut<'b, T> {
-        Mut::tracked(&mut self.data[i], &mut self.stamps[i], last, rev)
-    }
-}
-
-#[derive(Default)]
-pub(crate) struct Output {
-    pub revision: u64,
-    pub stamp: u64,
-    pub commands: Commands,
-    pub started: Option<Instant>,
-    pub worker: Option<ThreadId>,
-    pub count: usize,
-    pub parts: usize,
-    pub elapsed: Duration,
-}
-
-#[cfg(not(target_family = "wasm"))]
-type Action<T> = dyn Fn(&World, Slice<'_, T>, &mut Output) + Send + Sync;
-#[cfg(not(target_family = "wasm"))]
-struct Callback<T>(Box<Action<T>>);
-type Dispatch = fn(
-    &mut World,
-    [&Kernel; 2],
-    Vec<(usize, Span)>,
-    Option<&tokio::runtime::Handle>,
-    bool,
-) -> Option<[Output; 2]>;
-
-pub struct Kernel {
-    #[cfg(not(target_family = "wasm"))]
-    lead: std::any::TypeId,
-    #[cfg(not(target_family = "wasm"))]
-    callback: Box<dyn Any + Send + Sync>,
-    dispatch: Dispatch,
-}
-impl Kernel {
-    pub(crate) fn new<T: Component>(
-        f: impl Fn(&World, Slice<'_, T>, &mut Output) + Send + Sync + 'static,
-    ) -> Self {
-        #[cfg(target_family = "wasm")]
-        let _ = f;
-        Self {
-            #[cfg(not(target_family = "wasm"))]
-            lead: std::any::TypeId::of::<T>(),
-            #[cfg(not(target_family = "wasm"))]
-            callback: Box::new(Callback::<T>(Box::new(f))),
-            dispatch: dispatch::<T>,
+impl<T: Component> View for Data<'_, T> {
+    fn at(&mut self, row: usize) -> Cell<'_> {
+        Cell {
+            value: &mut self.values[row],
+            changed: &mut self.stamps[row],
         }
     }
 }
+
+#[doc(hidden)]
+pub struct Part<'a> {
+    pub(crate) ids: &'a [Entity],
+    pub(crate) fields: [Option<Box<dyn View + 'a>>; 8],
+}
+
+#[derive(Default)]
+#[doc(hidden)]
+pub struct Output {
+    pub(crate) revision: u64,
+    pub(crate) stamps: [u64; 8],
+    pub(crate) commands: Commands,
+    pub(crate) started: Option<Instant>,
+    pub(crate) worker: Option<ThreadId>,
+    pub(crate) count: usize,
+    pub(crate) parts: usize,
+    pub(crate) elapsed: Duration,
+}
+
+type Action = dyn Fn(&mut Part<'_>, &mut Output) + Send + Sync;
+pub struct Kernel {
+    pub(crate) pattern: Pattern,
+    apply: Box<Action>,
+}
+impl Kernel {
+    pub(crate) fn new(
+        terms: &[Access],
+        extra: Option<&Pattern>,
+        act: impl Fn(&mut Part<'_>, &mut Output) + Send + Sync + 'static,
+    ) -> Option<Self> {
+        if !eligible(terms) {
+            return None;
+        }
+        let markers: Vec<_> = terms
+            .iter()
+            .filter_map(|t| Some((t.id, t.presence?)))
+            .collect();
+        if markers.is_empty() && extra.is_none() {
+            return None;
+        }
+        let mut pattern = Pattern(vec![markers]);
+        if let Some(expr) = extra {
+            pattern = pattern.both(expr)?;
+        }
+        Some(Self {
+            pattern,
+            apply: Box::new(act),
+        })
+    }
+    fn spans(&self, world: &World, terms: &[Access]) -> Option<Vec<Span>> {
+        let mut spans = world.query_spans(terms)?;
+        for &(id, _) in self.pattern.0.iter().flatten() {
+            if world
+                .columns
+                .get(&id)
+                .is_some_and(|c| !c.entities().is_empty() && c.runs().is_empty())
+            {
+                return None;
+            }
+        }
+        spans.retain(|span| {
+            self.pattern.matches(|key| {
+                world.columns.get(&key).is_some_and(|col| {
+                    col.runs()
+                        .binary_search_by_key(&span.group, |r| r.group)
+                        .is_ok()
+                })
+            })
+        });
+        Some(spans)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Request {
+    lane: usize,
+    part: usize,
+    slot: usize,
+    start: usize,
+    len: usize,
+}
+#[derive(Default)]
+struct Requests {
+    slices: Vec<Request>,
+    // A column can have a different tuple position in each system.
+    writes: [Option<usize>; 2],
+}
+type Plan = std::collections::BTreeMap<TypeId, Requests>;
+
+fn plan(inputs: [(&[Access], &Kernel); 2], world: &World) -> Option<(Plan, [usize; 2])> {
+    let mut result = Plan::new();
+    let mut sizes = [0; 2];
+    for (lane, (terms, kernel)) in inputs.into_iter().enumerate() {
+        let spans = kernel.spans(world, terms)?;
+        if spans.is_empty() {
+            return None;
+        }
+        sizes[lane] = spans.len();
+        for (part, range) in spans.iter().enumerate() {
+            for (slot, term) in terms.iter().enumerate() {
+                let start = range.offsets[slot];
+                if start == usize::MAX {
+                    continue;
+                }
+                let column = result.entry(term.id).or_default();
+                column.slices.push(Request {
+                    lane,
+                    part,
+                    slot,
+                    start,
+                    len: range.len,
+                });
+                if term.writes() {
+                    column.writes[lane] = Some(slot);
+                }
+            }
+        }
+    }
+    for group in result.values_mut() {
+        group.slices.sort_unstable_by_key(|s| s.start);
+        if group
+            .slices
+            .windows(2)
+            .any(|pair| pair[0].start + pair[0].len > pair[1].start)
+        {
+            return None;
+        }
+    }
+    Some((result, sizes))
+}
+
+pub(crate) fn lend<'a, T: Component>(
+    column: &'a mut Column<T>,
+    requests: &[Request],
+    lanes: &mut [Vec<Part<'a>>; 2],
+    revision: Option<u64>,
+) -> &'a mut u64 {
+    if let Some(rev) = revision {
+        column.prepare_write(rev, None);
+    }
+    let mut offset = 0;
+    let mut values = &mut column.data[..];
+    let mut stamps = &mut column.changed[..];
+    for request in requests {
+        let start = request.start - offset;
+        let (value, tail) = values[start..].split_at_mut(request.len);
+        let (changed, rest) = stamps[start..].split_at_mut(request.len);
+        let part = &mut lanes[request.lane][request.part];
+        let range = &column.ids[request.start..request.start + request.len];
+        if part.ids.is_empty() {
+            part.ids = range;
+        } else {
+            debug_assert_eq!(part.ids, range);
+        }
+        part.fields[request.slot] = Some(Box::new(Data {
+            values: value,
+            stamps: changed,
+        }));
+        offset = request.start + request.len;
+        values = tail;
+        stamps = rest;
+    }
+    &mut column.last_write
+}
+
 pub(crate) fn execute(
     world: &mut World,
     left: (&[Access], &Kernel),
@@ -96,124 +207,85 @@ pub(crate) fn execute(
     runtime: Option<&tokio::runtime::Handle>,
     profile: bool,
 ) -> Option<[Output; 2]> {
-    let a = world.query_spans(left.0)?;
-    let b = world.query_spans(right.0)?;
-    if a.is_empty() || b.is_empty() {
-        return None;
-    }
-    let mut spans: Vec<_> = a
-        .into_iter()
-        .map(|span| (0, span))
-        .chain(b.into_iter().map(|span| (1, span)))
-        .collect();
-    spans.sort_unstable_by_key(|(_, run)| run.offsets[0]);
-    if spans
-        .windows(2)
-        .any(|p| p[0].1.offsets[0] + p[0].1.len > p[1].1.offsets[0])
-    {
-        return None;
-    }
-    (left.1.dispatch)(world, [left.1, right.1], spans, runtime, profile)
-}
-
-#[cfg(target_family = "wasm")]
-fn dispatch<T: Component>(
-    _: &mut World,
-    _: [&Kernel; 2],
-    _: Vec<(usize, Span)>,
-    _: Option<&tokio::runtime::Handle>,
-    _: bool,
-) -> Option<[Output; 2]> {
-    let _ = std::any::TypeId::of::<T>();
-    None
-}
-
-#[cfg(not(target_family = "wasm"))]
-fn dispatch<T: Component>(
-    world: &mut World,
-    kernels: [&Kernel; 2],
-    spans: Vec<(usize, Span)>,
-    runtime: Option<&tokio::runtime::Handle>,
-    profile: bool,
-) -> Option<[Output; 2]> {
     let permit = crate::budget::claim(1);
     if permit.helpers == 0 {
         return None;
     }
+    #[cfg(not(target_family = "wasm"))]
     let pool = crate::batch::pool()?;
-    let ops = [
-        kernels[0].callback.downcast_ref::<Callback<T>>()?,
-        kernels[1].callback.downcast_ref::<Callback<T>>()?,
-    ];
-    let mut outputs = [
-        Output {
-            revision: world.advance(),
-            ..Default::default()
+    let (plan, sizes) = plan([left, right], world)?;
+    let mut outputs = [left, right].map(|(terms, _)| Output {
+        revision: if terms.iter().any(|a| a.writes()) {
+            world.advance()
+        } else {
+            world.revision
         },
-        Output {
-            revision: world.advance(),
-            ..Default::default()
-        },
-    ];
-    let ty = kernels[0].lead;
-    let mut owned = world.columns.remove(&ty)?;
-    let column = (owned.as_mut() as &mut dyn Any)
-        .downcast_mut::<crate::Column<T>>()
-        .unwrap_or_else(|| unreachable!());
-    column.prepare_write(outputs[1].revision, None);
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let mut pieces = [Vec::new(), Vec::new()];
-        let mut offset = 0;
-        let mut values = &mut column.data[..];
-        let mut stamps = &mut column.changed[..];
-        for (lane, run) in spans {
-            let start = run.offsets[0];
-            let (data, tail) = values[start - offset..].split_at_mut(run.len);
-            let (changed, rest) = stamps[start - offset..].split_at_mut(run.len);
-            pieces[lane].push(Slice {
-                ids: &column.ids[start..start + run.len],
-                data,
-                stamps: changed,
-                offsets: run.offsets,
-            });
-            offset = start + run.len;
-            values = tail;
-            stamps = rest;
-        }
-        let handle = runtime
-            .cloned()
-            .or_else(|| tokio::runtime::Handle::try_current().ok());
-        let apply = |op: &Callback<T>, work: Vec<Slice<'_, T>>, out: &mut Output| {
-            let _enter = handle.as_ref().map(|h| h.enter());
-            if profile {
-                out.started = Some(Instant::now());
-                out.worker = Some(std::thread::current().id());
-            }
-            out.parts = work.len();
-            for part in work {
-                (op.0)(world, part, out);
-            }
-            if let Some(at) = out.started {
-                out.elapsed = at.elapsed();
-            }
+        ..Default::default()
+    });
+    let mut parts = sizes.map(|n| {
+        (0..n)
+            .map(|_| Part {
+                ids: &[],
+                fields: std::array::from_fn(|_| None),
+            })
+            .collect::<Vec<_>>()
+    });
+    let mut marks = Vec::new();
+    for (key, column) in &mut world.columns {
+        let Some(requests) = plan.get(key) else {
+            continue;
         };
-        let [first, second] = pieces;
-        let [a, b] = &mut outputs;
-        let budget = &permit.budget;
-        let apply = &apply;
+        let rev = requests
+            .writes
+            .iter()
+            .enumerate()
+            .filter_map(|(i, x)| x.map(|_| outputs[i].revision))
+            .max();
+        let high = column.lend(&requests.slices, &mut parts, rev);
+        if rev.is_some() {
+            marks.push((high, requests.writes));
+        }
+    }
+    let handle = runtime
+        .cloned()
+        .or_else(|| tokio::runtime::Handle::try_current().ok());
+    let apply = |kernel: &Kernel, work: &mut [Part<'_>], out: &mut Output| {
+        let _enter = handle.as_ref().map(|h| h.enter());
+        if profile {
+            out.started = Some(Instant::now());
+            out.worker = Some(std::thread::current().id());
+        }
+        out.parts = work.len();
+        for part in work {
+            (kernel.apply)(part, out);
+        }
+        if let Some(at) = out.started {
+            out.elapsed = at.elapsed();
+        }
+    };
+    let [first, second] = &mut parts;
+    let [a, b] = &mut outputs;
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        #[cfg(target_family = "wasm")]
+        {
+            apply(left.1, first, a);
+            apply(right.1, second, b);
+        }
+        #[cfg(not(target_family = "wasm"))]
         pool.in_place_scope(|scope| {
-            scope.spawn(move |_| budget.run(|| apply(ops[1], second, b)));
-            apply(ops[0], first, a);
+            scope.spawn(|_| permit.budget.run(|| apply(right.1, second, b)));
+            apply(left.1, first, a);
         });
     }));
-    // A panic keeps actual writes and their stamps. Commands only escape on success.
-    column.last_write = column
-        .last_write
-        .max(outputs[0].stamp)
-        .max(outputs[1].stamp);
-    world.columns.insert(ty, owned);
-    if let Err(err) = result {
-        std::panic::resume_unwind(err);
+    for (high, slots) in marks {
+        for (lane, slot) in slots.into_iter().enumerate() {
+            if let Some(index) = slot {
+                *high = (*high).max(outputs[lane].stamps[index]);
+            }
+        }
+    }
+    if let Err(error) = result {
+        std::panic::resume_unwind(error);
     }
     Some(outputs)
 }

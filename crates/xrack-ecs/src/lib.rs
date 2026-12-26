@@ -18,7 +18,7 @@ pub use executor::{run_batch, run_batch_with_limit};
 mod filter;
 pub use filter::{Not, Or, QueryFilter};
 mod params;
-pub use params::{Local, QuerySet, Res, ResMut, SystemParam};
+pub use params::{Local, QuerySet, QueryView, Res, ResMut, SystemParam};
 mod hierarchy;
 mod query;
 mod reflect;
@@ -327,7 +327,7 @@ impl World {
         let previous = column.insert(id, value, revision);
         if previous.is_none() {
             if let Some(layout) = &mut self.layout {
-                layout.edit(id, TypeId::of::<T>());
+                layout.edit(id, TypeId::of::<T>(), true);
             }
             self.structure = revision;
         }
@@ -338,7 +338,7 @@ impl World {
         let revision = self.advance();
         self.structure = revision;
         if let Some(layout) = &mut self.layout {
-            layout.edit(id, TypeId::of::<T>());
+            layout.edit(id, TypeId::of::<T>(), false);
         }
         self.column_mut::<T>()?.remove(id, revision)
     }
@@ -548,12 +548,14 @@ impl World {
         since.world != self.id || self.resource_stamp::<T>().value > since.value
     }
     fn touch_resource<T: Resource>(&mut self) {
+        self.touch_resource_key(TypeId::of::<T>());
+    }
+    fn touch_resource_key(&mut self, key: TypeId) {
         self.resource_clock = self
             .resource_clock
             .checked_add(1)
             .unwrap_or_else(|| panic!("resource revision exhausted"));
-        self.resource_ticks
-            .insert(TypeId::of::<T>(), self.resource_clock);
+        self.resource_ticks.insert(key, self.resource_clock);
     }
     /// Equality-based updates keep untouched resources out of downstream work.
     pub fn set_resource_if_neq<T: Resource + PartialEq>(&mut self, value: T) -> bool {

@@ -8,6 +8,7 @@ use std::{
     any::{Any, TypeId, type_name},
     marker::PhantomData,
     panic::{AssertUnwindSafe, catch_unwind},
+    sync::{Arc, Mutex},
 };
 
 /// Borrow a world resource. The system skips a run if it is absent.
@@ -49,100 +50,192 @@ impl QuerySet<'_> {
 }
 
 type Value = Box<dyn Any + Send + Sync>;
+#[derive(Clone, Copy)]
+#[doc(hidden)]
+pub enum ResourceAccess {
+    Read(TypeId),
+    Write(TypeId),
+    Local,
+}
+
+impl ResourceAccess {
+    fn key(self) -> Option<TypeId> {
+        match self {
+            Self::Read(k) | Self::Write(k) => Some(k),
+            Self::Local => None,
+        }
+    }
+}
+
+pub(crate) fn ready(world: &World, items: &[ResourceAccess]) -> bool {
+    items
+        .iter()
+        .filter_map(|a| a.key())
+        .all(|id| world.resources.contains_key(&id))
+}
+pub(crate) fn conflict(left: &[ResourceAccess], right: &[ResourceAccess]) -> bool {
+    left.iter().any(|a| {
+        right.iter().any(|b| match (a, b) {
+            (ResourceAccess::Write(id), other) | (other, ResourceAccess::Write(id)) => {
+                other.key() == Some(*id)
+            }
+            _ => false,
+        })
+    })
+}
+
+#[doc(hidden)]
+pub enum Loan {
+    Shared(TypeId, Arc<Value>),
+    Unique(TypeId, Value),
+    Local,
+}
+pub(crate) fn take(world: &mut World, plans: &[&[ResourceAccess]]) -> Vec<Vec<Loan>> {
+    let mut shared = std::collections::HashMap::new();
+    plans
+        .iter()
+        .map(|plan| {
+            plan.iter()
+                .map(|item| match *item {
+                    ResourceAccess::Read(id) => {
+                        let value = shared.entry(id).or_insert_with(|| {
+                            Arc::new(
+                                world
+                                    .resources
+                                    .remove(&id)
+                                    .unwrap_or_else(|| unreachable!("resources checked")),
+                            )
+                        });
+                        Loan::Shared(id, Arc::clone(value))
+                    }
+                    ResourceAccess::Write(id) => {
+                        world.touch_resource_key(id);
+                        Loan::Unique(
+                            id,
+                            world
+                                .resources
+                                .remove(&id)
+                                .unwrap_or_else(|| unreachable!("resources checked")),
+                        )
+                    }
+                    ResourceAccess::Local => Loan::Local,
+                })
+                .collect()
+        })
+        .collect()
+}
+pub(crate) fn restore(world: &mut World, loans: Vec<Loan>) {
+    for loan in loans {
+        match loan {
+            Loan::Shared(id, shared) => {
+                if let Some(value) = Arc::into_inner(shared) {
+                    world.resources.insert(id, value);
+                }
+            }
+            Loan::Unique(id, value) => {
+                world.resources.insert(id, value);
+            }
+            Loan::Local => {}
+        }
+    }
+}
+pub(crate) fn with_loans<R>(
+    w: &mut World,
+    access: &[ResourceAccess],
+    f: impl FnOnce(&mut World, &mut [Loan]) -> R,
+) -> R {
+    if access.is_empty() {
+        return f(w, &mut []);
+    }
+    let mut loans = take(w, &[access]).pop().unwrap_or_else(|| unreachable!());
+    let result = catch_unwind(AssertUnwindSafe(|| f(w, &mut loans)));
+    restore(w, loans);
+    result.unwrap_or_else(|error| std::panic::resume_unwind(error))
+}
+
 #[doc(hidden)]
 pub trait Entry: 'static {
     type State: Default + Send + Sync + 'static;
     type Item<'a>;
-    fn key() -> TypeId;
+    fn access() -> ResourceAccess;
     fn name() -> &'static str;
-    fn available(w: &World) -> bool;
-    fn mark(_: &mut World) {}
-    fn fetch<'a>(value: Option<&'a mut Value>, state: &'a mut Self::State) -> Self::Item<'a>;
+    fn fetch<'a>(value: &'a mut Loan, state: &'a mut Self::State) -> Self::Item<'a>;
 }
-macro_rules! resource {
-    ($marker:ident, $borrow:ty, $method:ident, $write:literal) => {
-        impl<T: Resource> Entry for $marker<T> {
-            type State = ();
-            type Item<'a> = $borrow;
-            fn key() -> TypeId {
-                TypeId::of::<T>()
-            }
-            fn name() -> &'static str {
-                type_name::<T>()
-            }
-            fn available(w: &World) -> bool {
-                w.resource::<T>().is_some()
-            }
-            fn mark(w: &mut World) {
-                if $write {
-                    w.touch_resource::<T>();
-                }
-            }
-            fn fetch<'a>(value: Option<&'a mut Value>, _: &'a mut ()) -> Self::Item<'a> {
-                value
-                    .and_then(|v| v.$method::<T>())
-                    .unwrap_or_else(|| unreachable!("checked before injection"))
-            }
-        }
-    };
+impl<T: Resource> Entry for Res<T> {
+    type State = ();
+    type Item<'a> = &'a T;
+    fn access() -> ResourceAccess {
+        ResourceAccess::Read(TypeId::of::<T>())
+    }
+    fn name() -> &'static str {
+        type_name::<T>()
+    }
+    fn fetch<'a>(value: &'a mut Loan, _: &'a mut ()) -> Self::Item<'a> {
+        let Loan::Shared(_, v) = value else {
+            unreachable!()
+        };
+        v.downcast_ref::<T>().unwrap_or_else(|| unreachable!())
+    }
 }
-resource!(Res, &'a T, downcast_ref, false);
-resource!(ResMut, &'a mut T, downcast_mut, true);
-
+impl<T: Resource> Entry for ResMut<T> {
+    type State = ();
+    type Item<'a> = &'a mut T;
+    fn access() -> ResourceAccess {
+        ResourceAccess::Write(TypeId::of::<T>())
+    }
+    fn name() -> &'static str {
+        type_name::<T>()
+    }
+    fn fetch<'a>(value: &'a mut Loan, _: &'a mut ()) -> Self::Item<'a> {
+        let Loan::Unique(_, v) = value else {
+            unreachable!()
+        };
+        v.downcast_mut::<T>().unwrap_or_else(|| unreachable!())
+    }
+}
 impl<T: Default + Send + Sync + 'static> Entry for Local<T> {
     type State = T;
     type Item<'a> = &'a mut T;
-    fn key() -> TypeId {
-        TypeId::of::<Self>()
+    fn access() -> ResourceAccess {
+        ResourceAccess::Local
     }
     fn name() -> &'static str {
         type_name::<Self>()
     }
-    fn available(_: &World) -> bool {
-        true
-    }
-    fn fetch<'a>(_: Option<&'a mut Value>, state: &'a mut T) -> &'a mut T {
+    fn fetch<'a>(_: &'a mut Loan, state: &'a mut T) -> Self::Item<'a> {
         state
     }
 }
 
-/// A tuple of injected resources and system-local state.
 pub trait SystemParam: 'static {
     type Item<'a>;
     #[doc(hidden)]
-    fn build(
-        run: impl for<'a> FnMut(Self::Item<'a>, &mut QuerySet<'_>, &mut Commands)
-        + Send
-        + Sync
-        + 'static,
-    ) -> Result<System, DuplicateComponent>;
+    type State: Default + Send + Sync;
+    #[doc(hidden)]
+    fn access() -> Result<Vec<ResourceAccess>, DuplicateComponent>;
+    #[doc(hidden)]
+    fn inject<'a>(slots: &'a mut [Loan], state: &'a mut Self::State) -> Self::Item<'a>;
 }
+
 macro_rules! params {
     ($($ty:ident:$field:ident:$slot:ident),+) => {
         impl<$($ty:Entry),+> SystemParam for ($($ty,)+) {
+            type State=($($ty::State,)+);
             type Item<'a>=($($ty::Item<'a>,)+);
-            fn build(mut run:impl for<'a> FnMut(Self::Item<'a>,&mut QuerySet<'_>,&mut Commands)+Send+Sync+'static)->Result<System,DuplicateComponent>{
-                let keys=[$($ty::key(),)+];
+            fn access()->Result<Vec<ResourceAccess>,DuplicateComponent>{
+                let plan=vec![$($ty::access(),)+];
                 let names=[$($ty::name(),)+];
-                for (i,key) in keys.iter().enumerate(){
-                    if keys[..i].contains(key){return Err(DuplicateComponent(names[i]));}
+                for (i,item) in plan.iter().enumerate(){
+                    if let Some(key)=item.key() && plan[..i].iter().any(|a|a.key()==Some(key)) {
+                        return Err(DuplicateComponent(names[i]));
+                    }
                 }
-                $(let mut $slot=$ty::State::default();)+
-                let mut since=Revision::default();
-                Ok(System::write(move |w,cmd|{
-                    $($ty::mark(w);)+
-                    // The QuerySet exposes only component operations and
-                    // cannot observe or edit the detached resource map.
-                    let mut resources=std::mem::take(&mut w.resources);
-                    let result=catch_unwind(AssertUnwindSafe(||{
-                        let [$($field,)+]=resources.get_disjoint_mut(keys.each_ref());
-                        let items=($($ty::fetch($field,&mut $slot),)+);
-                        run(items,&mut QuerySet{world:w,since},cmd);
-                    }));
-                    w.resources=resources;
-                    if let Err(payload)=result {std::panic::resume_unwind(payload);}
-                    since=w.revision();
-                }).run_if(|w|$($ty::available(w))&&+))
+                Ok(plan)
+            }
+            fn inject<'a>(values:&'a mut [Loan],state:&'a mut Self::State)->Self::Item<'a>{
+                let [$($field,)+]=values else{unreachable!()};
+                let ($($slot,)+)=state;
+                ($($ty::fetch($field,$slot),)+)
             }
         }
     };
@@ -156,12 +249,91 @@ params!(A:a:sa,B:b:sb,C:c:sc,D:d:sd,E:e:se,F:f:sf);
 params!(A:a:sa,B:b:sb,C:c:sc,D:d:sd,E:e:se,F:f:sf,G:g:sg);
 params!(A:a:sa,B:b:sb,C:c:sc,D:d:sd,E:e:se,F:f:sf,G:g:sg,H:h:sh);
 
-impl System {
-    pub fn params<P: SystemParam>(
-        run: impl for<'a> FnMut(P::Item<'a>, &mut QuerySet<'_>, &mut Commands) + Send + Sync + 'static,
-    ) -> Result<Self, DuplicateComponent> {
-        P::build(run)
+/// A statically declared query, lent for one system invocation.
+/// Consuming the view prevents a second traversal from aliasing its rows.
+pub struct QueryView<'w, Q: Query> {
+    columns: query::Columns<'w>,
+    count: &'w mut usize,
+    marker: PhantomData<Q>,
+}
+impl<Q: Query> QueryView<'_, Q> {
+    pub fn for_each(self, visit: impl for<'a> FnMut(Entity, Q::Row<'a>)) -> usize {
+        *self.count = Q::visit(self.columns, visit);
+        *self.count
     }
+}
+
+impl System {
+    /// Dynamic query sets remain exclusive because callers may select
+    /// arbitrary component types during the invocation.
+    pub fn params<P: SystemParam>(
+        mut run: impl for<'a> FnMut(P::Item<'a>, &mut QuerySet<'_>, &mut Commands)
+        + Send
+        + Sync
+        + 'static,
+    ) -> Result<Self, DuplicateComponent> {
+        let plan = P::access()?;
+        let required = plan.clone();
+        let mut state = P::State::default();
+        let mut since = Revision::default();
+        Ok(Self::write(move |world, cmd| {
+            with_loans(world, &plan, |w, loans| {
+                run(
+                    P::inject(loans, &mut state),
+                    &mut QuerySet { world: w, since },
+                    cmd,
+                );
+            });
+            since = world.revision();
+        })
+        .run_if(move |w| ready(w, &required)))
+    }
+    /// Declared component and resource access can be scheduled together
+    /// with independent systems. The callback runs once, even for zero rows.
+    pub fn params_for<P: SystemParam, Q: Query>(
+        run: impl for<'a, 'b> FnMut(P::Item<'a>, QueryView<'b, Q>, &mut Commands)
+        + Send
+        + Sync
+        + 'static,
+    ) -> Result<Self, DuplicateComponent> {
+        Q::with_access(query::validate)?;
+        let state = Mutex::new((P::State::default(), run));
+        Ok(Self::parameterized(
+            P::access()?,
+            Q::with_access(<[query::Access]>::to_vec),
+            move |columns, cmd, _, loans| {
+                let mut lock = state.lock().unwrap_or_else(|e| e.into_inner());
+                let (locals, callback) = &mut *lock;
+                let mut count = 0;
+                callback(
+                    P::inject(loans, locals),
+                    QueryView {
+                        columns,
+                        count: &mut count,
+                        marker: PhantomData,
+                    },
+                    cmd,
+                );
+                (count, usize::from(count > 0))
+            },
+        ))
+    }
+    pub fn resources<P: SystemParam>(
+        run: impl for<'a> FnMut(P::Item<'a>, &mut Commands) + Send + Sync + 'static,
+    ) -> Result<Self, DuplicateComponent> {
+        let state = Mutex::new((P::State::default(), run));
+        Ok(Self::parameterized(
+            P::access()?,
+            Vec::new(),
+            move |_, cmd, _, loans| {
+                let mut lock = state.lock().unwrap_or_else(|e| e.into_inner());
+                let (locals, callback) = &mut *lock;
+                callback(P::inject(loans, locals), cmd);
+                (0, 0)
+            },
+        ))
+    }
+
     pub fn query_set(
         mut run: impl FnMut(&mut QuerySet<'_>, &mut Commands) + Send + Sync + 'static,
     ) -> Self {
@@ -175,6 +347,34 @@ impl System {
         mut run: impl for<'a> FnMut(Entity, Q::Row<'a>, &mut Commands) + Send + Sync + 'static,
     ) -> Result<Self, DuplicateComponent> {
         Q::with_access(query::validate)?;
+        if let Some(pattern) = F::pattern(false)
+            && Q::with_access(crate::disjoint::eligible)
+        {
+            let access = Q::with_access(<[query::Access]>::to_vec);
+            let shared = Arc::new(Mutex::new(run));
+            let parallel = shared.clone();
+            let kernel = crate::disjoint::Kernel::new(&access, Some(&pattern), move |part, out| {
+                let mut f = parallel.lock().unwrap_or_else(|e| e.into_inner());
+                Q::visit_part(part, out, |id, row, cmd| f(id, row, cmd));
+            });
+            if let Some(kernel) = kernel {
+                return Ok(Self::structural(
+                    access,
+                    kernel,
+                    Box::new(move |world, last, cmd| {
+                        let mut f = shared.lock().unwrap_or_else(|e| e.into_inner());
+                        world
+                            .for_each_filtered_since::<Q, F>(last, |id, row| f(id, row, cmd))
+                            .unwrap_or_else(|_| unreachable!("validated filter access"))
+                    }),
+                ));
+            }
+            return Ok(Self::query_set(move |set, cmd| {
+                let mut f = shared.lock().unwrap_or_else(|e| e.into_inner());
+                let result = set.filtered::<Q, F>(|id, row| f(id, row, cmd));
+                debug_assert!(result.is_ok());
+            }));
+        }
         Ok(Self::query_set(move |set, cmd| {
             let result = set.filtered::<Q, F>(|id, row| run(id, row, cmd));
             debug_assert!(result.is_ok());

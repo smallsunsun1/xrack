@@ -148,7 +148,7 @@ impl Schedule {
                 return None;
             }
             match &system.operation {
-                Operation::Query { access, .. } => Some(access.as_slice()),
+                Operation::Query { access, .. } => Some((access.as_slice(), &system.operation)),
                 _ => None,
             }
         };
@@ -156,24 +156,28 @@ impl Schedule {
             .split_mut(|i| access(*i).is_none())
             .filter(|r| r.len() > 2)
         {
-            let mut layers: Vec<(usize, usize, &[Access])> = Vec::with_capacity(run.len());
+            let mut layers: Vec<(usize, usize, &[Access], &Operation)> =
+                Vec::with_capacity(run.len());
             for &id in run.iter() {
-                let Some(current) = access(id) else { continue };
+                let Some((current, op)) = access(id) else {
+                    continue;
+                };
                 let depth = layers
                     .iter()
-                    .filter(|(_, _, previous)| {
-                        !crate::disjoint::complementary(current, previous)
-                            && current
-                                .iter()
-                                .any(|a| previous.iter().any(|b| a.conflicts(*b)))
+                    .filter(|(_, _, previous, prior)| {
+                        params::conflict(op.resources(), prior.resources())
+                            || (!op.complementary(prior)
+                                && current
+                                    .iter()
+                                    .any(|a| previous.iter().any(|b| a.conflicts(*b))))
                     })
-                    .map(|(depth, _, _)| depth + 1)
+                    .map(|(depth, ..)| depth + 1)
                     .max()
                     .unwrap_or(0);
-                layers.push((depth, id, current));
+                layers.push((depth, id, current, op));
             }
-            layers.sort_by_key(|(depth, _, _)| *depth);
-            for (dest, (_, id, _)) in run.iter_mut().zip(layers) {
+            layers.sort_by_key(|(depth, ..)| *depth);
+            for (dest, (_, id, ..)) in run.iter_mut().zip(layers) {
                 *dest = id;
             }
         }
@@ -194,38 +198,47 @@ impl Schedule {
         while start < order.len() {
             let mut end = start + 1;
             let mut split = None;
-            let mut complementary = false;
-            match eligible(start) {
-                Some(Operation::Read(_)) => {
-                    while end < order.len() && matches!(eligible(end), Some(Operation::Read(_))) {
-                        end += 1;
-                    }
-                }
-                Some(Operation::Query { access, .. }) => {
-                    let mut group = Split::default();
-                    group.push(access);
-                    while end < order.len() {
-                        let Some(Operation::Query { access, .. }) = eligible(end) else {
-                            break;
-                        };
-                        if !group.push(access) {
-                            if end == start + 1
-                                && let Some(Operation::Query { access: first, .. }) =
-                                    eligible(start)
-                                && crate::disjoint::complementary(first, access)
-                            {
-                                complementary = true;
-                                end += 1;
-                            }
-                            break;
+            let complementary = end < order.len()
+                && eligible(start)
+                    .zip(eligible(end))
+                    .is_some_and(|(a, b)| a.complementary(b));
+            if complementary {
+                end += 1;
+            } else {
+                match eligible(start) {
+                    Some(Operation::Read(_)) => {
+                        while end < order.len() && matches!(eligible(end), Some(Operation::Read(_)))
+                        {
+                            end += 1;
                         }
-                        end += 1;
                     }
-                    if !complementary && end > start + 1 {
-                        split = Some(group);
+                    Some(Operation::Query { access, .. }) => {
+                        let mut group = Split::default();
+                        group.push(access);
+                        while end < order.len() {
+                            let Some(Operation::Query { access, .. }) = eligible(end) else {
+                                break;
+                            };
+                            let resources = self.nodes[order[end]].run.operation.resources();
+                            if (!resources.is_empty()
+                                && order[start..end].iter().any(|&id| {
+                                    params::conflict(
+                                        resources,
+                                        self.nodes[id].run.operation.resources(),
+                                    )
+                                }))
+                                || !group.push(access)
+                            {
+                                break;
+                            }
+                            end += 1;
+                        }
+                        if end > start + 1 {
+                            split = Some(group);
+                        }
                     }
+                    _ => {}
                 }
-                _ => {}
             }
             batches.push(Batch {
                 range: start..end,

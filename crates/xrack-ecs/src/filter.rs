@@ -4,7 +4,71 @@ use crate::{
     Without, World,
     query::{self, Columns},
 };
-use std::marker::PhantomData;
+use std::{any::TypeId, marker::PhantomData};
+
+/// Disjunction of conjunctions of presence tests. Only built-in, structural
+/// filters produce one. Unknown and excessively wide expressions stay serial.
+#[derive(Clone)]
+#[doc(hidden)]
+pub struct Pattern(pub(crate) Vec<Vec<(TypeId, bool)>>);
+impl Pattern {
+    pub(crate) fn all() -> Self {
+        Self(vec![vec![]])
+    }
+    fn atom<T: 'static>(present: bool) -> Self {
+        Self(vec![vec![(TypeId::of::<T>(), present)]])
+    }
+    pub(crate) fn both(self, other: &Self) -> Option<Self> {
+        let mut out = Vec::new();
+        for a in &self.0 {
+            for b in &other.0 {
+                if !compatible(a, b) {
+                    continue;
+                }
+                if out.len() == 64 || a.len() + b.len() > 64 {
+                    return None;
+                }
+                let mut clause = a.clone();
+                for &term in b {
+                    if !clause.contains(&term) {
+                        clause.push(term);
+                    }
+                }
+                out.push(clause);
+            }
+        }
+        Some(Self(out))
+    }
+    fn combine<const N: usize>(terms: [Self; N], any: bool) -> Option<Self> {
+        if any {
+            let mut result = Self(Vec::new());
+            for expr in terms {
+                if result.0.len() + expr.0.len() > 64 {
+                    return None;
+                }
+                result.0.extend(expr.0);
+            }
+            Some(result)
+        } else {
+            terms.iter().try_fold(Self::all(), |a, b| a.both(b))
+        }
+    }
+    pub(crate) fn disjoint(&self, other: &Self) -> bool {
+        !self
+            .0
+            .iter()
+            .any(|a| other.0.iter().any(|b| compatible(a, b)))
+    }
+    pub(crate) fn matches(&self, present: impl Fn(TypeId) -> bool) -> bool {
+        self.0
+            .iter()
+            .any(|branch| branch.iter().all(|&(id, want)| present(id) == want))
+    }
+}
+
+fn compatible(a: &[(TypeId, bool)], b: &[(TypeId, bool)]) -> bool {
+    !a.iter().any(|&(id, yes)| b.contains(&(id, !yes)))
+}
 
 /// Any branch may match. A plain tuple requires every branch.
 pub struct Or<F>(PhantomData<fn() -> F>);
@@ -12,15 +76,26 @@ pub struct Not<F>(PhantomData<fn() -> F>);
 
 /// Prepare one predicate per traversal so type lookups stay outside the loop.
 pub trait QueryFilter: 'static {
+    #[doc(hidden)]
+    fn pattern(_negated: bool) -> Option<Pattern> {
+        None
+    }
+
     fn prepare(world: &World, since: Revision) -> impl Fn(Entity) -> bool + '_;
 }
 impl<T: Component> QueryFilter for With<T> {
+    fn pattern(negated: bool) -> Option<Pattern> {
+        Some(Pattern::atom::<T>(!negated))
+    }
     fn prepare(w: &World, _: Revision) -> impl Fn(Entity) -> bool + '_ {
         let has = w.lookup::<T>();
         move |id| has(id).is_some()
     }
 }
 impl<T: Component> QueryFilter for Without<T> {
+    fn pattern(negated: bool) -> Option<Pattern> {
+        Some(Pattern::atom::<T>(negated))
+    }
     fn prepare(w: &World, _: Revision) -> impl Fn(Entity) -> bool + '_ {
         let has = w.lookup::<T>();
         move |id| has(id).is_none()
@@ -49,6 +124,9 @@ impl<T: Component> QueryFilter for Added<T> {
     }
 }
 impl<F: QueryFilter> QueryFilter for Not<F> {
+    fn pattern(negated: bool) -> Option<Pattern> {
+        F::pattern(!negated)
+    }
     fn prepare(w: &World, since: Revision) -> impl Fn(Entity) -> bool + '_ {
         let predicate = F::prepare(w, since);
         move |id| !predicate(id)
@@ -57,12 +135,14 @@ impl<F: QueryFilter> QueryFilter for Not<F> {
 macro_rules! combine {
     ($($term:ident:$name:ident),+) => {
         impl<$($term:QueryFilter),+> QueryFilter for ($($term,)+){
+            fn pattern(negated:bool)->Option<Pattern>{Pattern::combine([$($term::pattern(negated)?,)+],negated)}
             fn prepare(w:&World,since:Revision)->impl Fn(Entity)->bool+'_ {
                 $(let $name=$term::prepare(w,since);)+
                 move|id| $($name(id))&&+
             }
         }
         impl<$($term:QueryFilter),+> QueryFilter for Or<($($term,)+)> {
+            fn pattern(negated:bool)->Option<Pattern>{Pattern::combine([$($term::pattern(negated)?,)+],!negated)}
             fn prepare(w:&World,since:Revision)->impl Fn(Entity)->bool+'_ {
                 $(let $name=$term::prepare(w,since);)+
                 move|id| $($name(id))||+

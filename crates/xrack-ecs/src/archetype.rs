@@ -35,13 +35,21 @@ impl Run {
     }
 }
 pub(crate) struct Repair<'a> {
-    pub edits: &'a BTreeSet<(usize, usize)>,
+    pub edits: &'a [(usize, usize)],
     pub origins: Vec<usize>,
 }
 
+#[derive(Clone, Copy)]
+struct Edit {
+    id: Entity,
+    // None invalidates all earlier writes to the retired generation.
+    component: Option<(TypeId, bool)>,
+}
+const VACANT: (usize, usize) = (usize::MAX, 0);
+
 #[derive(Default)]
 pub(crate) struct Layout {
-    // Auto tracks only requested write columns. Manual mode retains the
+    // Auto tracks columns used by queries. Manual mode retains the
     // user's exclusion list even when new component types appear.
     automatic: Option<BTreeSet<TypeId>>,
     sparse: BTreeSet<TypeId>,
@@ -49,8 +57,9 @@ pub(crate) struct Layout {
     keys: Vec<Vec<TypeId>>,
     groups: Vec<Vec<Entity>>,
     vacant: Vec<usize>,
-    members: Vec<Option<(usize, usize)>>,
-    pending: BTreeSet<Entity>,
+    members: Vec<(usize, usize)>,
+    pending: Vec<Edit>,
+    holes: Vec<(usize, usize)>,
     dirty: BTreeSet<TypeId>,
 }
 
@@ -61,7 +70,8 @@ impl Layout {
             .iter()
             .map(|g| g.capacity() * size_of::<Entity>())
             .sum::<usize>()
-            + self.members.capacity() * size_of::<Option<(usize, usize)>>()
+            + (self.members.capacity() + self.holes.capacity()) * size_of::<(usize, usize)>()
+            + self.pending.capacity() * size_of::<Edit>()
             + self.vacant.capacity() * size_of::<usize>()
             + self
                 .keys
@@ -118,32 +128,38 @@ impl Layout {
             .as_ref()
             .map_or_else(|| !self.sparse.contains(&key), |set| set.contains(&key))
     }
-    pub(crate) fn edit(&mut self, id: Entity, key: TypeId) {
+    pub(crate) fn edit(&mut self, id: Entity, key: TypeId, added: bool) {
         if self.dense(key) {
-            self.pending.insert(id);
+            self.pending.push(Edit {
+                id,
+                component: Some((key, added)),
+            });
             self.dirty.insert(key);
         }
     }
     fn location(&self, id: Entity) -> Option<(usize, usize)> {
-        let (group, index) = self.members.get(id.slot).copied().flatten()?;
+        let &(group, index) = self.members.get(id.slot)?;
         // Different generations of a recycled slot may be pending together.
-        (self.groups[group].get(index) == Some(&id)).then_some((group, index))
+        (self.groups.get(group)?.get(index) == Some(&id)).then_some((group, index))
     }
     pub(crate) fn retire(&mut self, id: Entity) {
-        if self.location(id).is_some() {
-            self.pending.insert(id);
+        if self.location(id).is_some() || !self.pending.is_empty() {
+            self.pending.push(Edit {
+                id,
+                component: None,
+            });
         }
     }
     fn detach(&mut self, id: Entity) {
         let Some((group, index)) = self.location(id) else {
             return;
         };
-        self.members[id.slot] = None;
+        self.members[id.slot] = VACANT;
         self.dirty.extend(self.keys[group].iter().copied());
         let rows = &mut self.groups[group];
         rows.swap_remove(index);
         if let Some(other) = rows.get(index) {
-            self.members[other.slot] = Some((group, index));
+            self.members[other.slot] = (group, index);
         }
         if rows.is_empty() {
             self.signatures.remove(&self.keys[group]);
@@ -167,9 +183,9 @@ impl Layout {
     fn attach(&mut self, id: Entity, group: usize) {
         let rows = &mut self.groups[group];
         if self.members.len() <= id.slot {
-            self.members.resize(id.slot + 1, None);
+            self.members.resize(id.slot + 1, VACANT);
         }
-        self.members[id.slot] = Some((group, rows.len()));
+        self.members[id.slot] = (group, rows.len());
         rows.push(id);
     }
 }
@@ -206,7 +222,7 @@ impl World {
             sparse_columns: self.columns.len() - columns.len(),
             ..Default::default()
         };
-        layout.members.resize(self.slots.len(), None);
+        layout.members.resize(self.slots.len(), VACANT);
         if columns.len() <= 64 {
             // A mask avoids allocating a Vec of component IDs per entity.
             let mut masks = vec![0u64; self.slots.len()];
@@ -215,26 +231,35 @@ impl World {
                     masks[id.slot] |= 1 << i;
                 }
             }
-            let mut cache = HashMap::new();
-            let mut last = (0, 0);
+            // Most games have a small number of simultaneously requested
+            // columns. Directly map common masks, including alternating tags.
+            let mut small = if columns.len() <= 12 {
+                vec![usize::MAX; 1 << columns.len()]
+            } else {
+                Vec::new()
+            };
+            let mut large = HashMap::new();
+            let mut keys = Vec::new();
             for id in self.entities() {
                 let mask = masks[id.slot];
                 if mask == 0 {
                     continue;
                 }
-                if mask != last.0 {
-                    let group = *cache.entry(mask).or_insert_with(|| {
-                        let keys: Vec<_> = columns
-                            .iter()
-                            .enumerate()
-                            .filter(|(i, _)| mask & (1 << i) != 0)
-                            .map(|(_, t)| *t)
-                            .collect();
-                        layout.group(&keys)
-                    });
-                    last = (mask, group);
+                let index = if small.is_empty() {
+                    large.entry(mask).or_insert(usize::MAX)
+                } else {
+                    &mut small[mask as usize]
+                };
+                if *index == usize::MAX {
+                    keys.clear();
+                    let mut bits = mask;
+                    while bits != 0 {
+                        keys.push(columns[bits.trailing_zeros() as usize]);
+                        bits &= bits - 1;
+                    }
+                    *index = layout.group(&keys);
                 }
-                layout.attach(id, last.1);
+                layout.attach(id, *index);
             }
         } else {
             let mut signatures = vec![Vec::new(); self.slots.len()];
@@ -280,35 +305,67 @@ impl World {
         access: &[crate::query::Access],
         strategy: Option<crate::BatchingStrategy>,
     ) {
-        if !self.auto_packing || access.len() < 2 || access.iter().any(|a| a.change.is_some()) {
+        self.prepare_wave(std::iter::once((access, strategy, None)));
+    }
+
+    /// All eligible queries in a wave contribute to a single layout build.
+    pub(crate) fn prepare_wave<'a>(
+        &mut self,
+        requests: impl Iterator<
+            Item = (
+                &'a [crate::query::Access],
+                Option<crate::BatchingStrategy>,
+                Option<&'a crate::filter::Pattern>,
+            ),
+        >,
+    ) {
+        if !self.auto_packing {
             return;
         }
-        if let Some(strategy) = strategy {
-            let Some(lead) = self.columns.get(&access[0].id) else {
-                return;
+        let existing = match &self.layout {
+            Some(layout) => match &layout.automatic {
+                Some(keys) => Some(keys),
+                None => return,
+            },
+            None => None,
+        };
+        let mut next = None;
+        for (access, strategy, extra) in requests {
+            if access.is_empty()
+                || (access.len() < 2 && extra.is_none())
+                || access.iter().any(|a| a.change.is_some())
+            {
+                continue;
+            }
+            if let Some(strategy) = strategy
+                && !self
+                    .columns
+                    .get(&access[0].id)
+                    .is_some_and(|col| strategy.worth_splitting(col.entities().len()))
+            {
+                continue;
+            }
+            let mut request = |key| {
+                if !existing.is_some_and(|e| e.contains(&key)) {
+                    next.get_or_insert_with(|| existing.cloned().unwrap_or_default())
+                        .insert(key);
+                }
             };
-            if !strategy.worth_splitting(lead.entities().len()) {
-                return;
+            for a in access {
+                request(a.id);
+            }
+            if let Some(extra) = extra {
+                for &(key, _) in extra.0.iter().flatten() {
+                    request(key);
+                }
             }
         }
-        if let Some(existing) = self.layout.as_ref() {
-            let Some(active) = &existing.automatic else {
-                return;
-            };
-            if access.iter().all(|a| active.contains(&a.id)) {
-                return;
-            }
+        if let Some(active) = next {
+            self.build_layout(Layout {
+                automatic: Some(active),
+                ..Default::default()
+            });
         }
-        let mut active = self
-            .layout
-            .as_ref()
-            .and_then(|l| l.automatic.clone())
-            .unwrap_or_default();
-        active.extend(access.iter().map(|a| a.id));
-        self.build_layout(Layout {
-            automatic: Some(active),
-            ..Default::default()
-        });
     }
 
     /// Coalesce structural edits. Recompute only touched signatures,
@@ -324,33 +381,54 @@ impl World {
         if layout.pending.is_empty() {
             return stats;
         }
+        let mut pending = std::mem::take(&mut layout.pending);
+        if !pending.is_sorted_by_key(|e| e.id) {
+            // Preserve insert/remove order for the same entity.
+            pending.sort_by_key(|e| e.id);
+        }
         let mut keys = Vec::new();
-        let mut edits = BTreeSet::new();
-        for id in std::mem::take(&mut layout.pending) {
+        let mut edits = std::mem::take(&mut layout.holes);
+        for changes in pending.chunk_by(|a, b| a.id == b.id) {
+            let id = changes[0].id;
+            let previous = layout.location(id);
             keys.clear();
-            for (&ty, col) in &self.columns {
-                if layout.dense(ty) && col.position(id).is_some() {
-                    keys.push(ty);
+            if let Some((group, row)) = previous {
+                edits.push((group, row));
+                keys.extend_from_slice(&layout.keys[group]);
+            }
+            // Fold only the columns that actually changed. Unrelated
+            // components and sparse-only tags cannot affect the signature.
+            for edit in changes {
+                let Some((key, added)) = edit.component else {
+                    keys.clear();
+                    break;
+                };
+                match (keys.binary_search(&key), added) {
+                    (Err(at), true) => keys.insert(at, key),
+                    (Ok(at), false) => {
+                        keys.remove(at);
+                    }
+                    _ => {}
                 }
             }
-            keys.sort_unstable();
-            if let Some((group, row)) = layout.location(id) {
-                edits.insert((group, row));
-                if layout.keys[group] == keys {
-                    continue;
-                }
-                layout.detach(id);
+            if previous.is_some_and(|(g, _)| layout.keys[g] == keys)
+                || (previous.is_none() && keys.is_empty())
+            {
+                continue;
             }
+            layout.detach(id);
             if !keys.is_empty() {
                 layout.dirty.extend(keys.iter().copied());
                 let group = layout.group(&keys);
-                // A vacated group number can be reused before publication.
-                // An append may fill a hole inside its previous extent.
-                edits.insert((group, layout.groups[group].len()));
+                edits.push((group, layout.groups[group].len()));
                 layout.attach(id, group);
             }
             stats.entities += 1;
         }
+        pending.clear();
+        layout.pending = pending;
+        edits.sort_unstable();
+        edits.dedup();
         let repair = Repair {
             edits: &edits,
             origins: layout.origins(&self.columns),
@@ -367,6 +445,8 @@ impl World {
                 stats.inspected_rows += col.pack(&layout.groups, Some(&repair));
             }
         }
+        edits.clear();
+        layout.holes = edits;
         stats
     }
 

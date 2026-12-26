@@ -30093,6 +30093,23 @@ fn per_light_shadow_sampling_reuses_depth_and_filters_across_point_faces() -> Te
         app.set_sampling_mode("fixed".into());
         dynamic.set("sampling-mode", Value::String("fixed".into()))?;
 
+        // Contact hardening is a receiver-only change. Exercise all three
+        // projection types, including the cube seam and zero-radius fallback.
+        app.set_filter_mode("pcss".into());
+        dynamic.set("filter-mode", Value::String("pcss".into()))?;
+        let (contact, reused) = draw()?;
+        assert_eq!(reused, passes);
+        assert!(
+            contact != lit && contact != bilinear,
+            "{kind} contact shadows"
+        );
+        app.set_radius(0.);
+        dynamic.set("radius", Value::Float(0.))?;
+        let (collapsed, reused) = draw()?;
+        assert_eq!(passes, reused);
+        assert!(collapsed == bilinear, "{kind} PCSS zero radius");
+        app.set_radius(10.);
+        dynamic.set("radius", Value::Float(10.))?;
         let mut previous = bilinear.clone();
         for mode in ["pcf4", "pcf8", "pcf16", "pcf32", "pcf64"] {
             app.set_filter_mode(mode.into());
@@ -30100,6 +30117,9 @@ fn per_light_shadow_sampling_reuses_depth_and_filters_across_point_faces() -> Te
             let (soft, reused) = draw()?;
             assert_eq!(reused, passes, "{kind}, {mode}");
             assert!(soft != previous, "{kind}, {mode} must use its own kernel");
+            if mode == "pcf16" {
+                assert!(contact != soft, "{kind} must use a variable radius");
+            }
             let filtered = hard
                 .iter()
                 .step_by(4)
@@ -30181,6 +30201,38 @@ fn per_light_shadow_sampling_reuses_depth_and_filters_across_point_faces() -> Te
 
     app.set_light_kind("directional".into());
     dynamic.set("light-kind", Value::String("directional".into()))?;
+    // The receiver is a flat wall. Moving the caster farther from it
+    // widens the band of intermediate intensities until the radius cap.
+    let mut edges = Vec::new();
+    for gap in [0.52, 0.85, 1.85] {
+        app.set_gap(gap);
+        dynamic.set("gap", Value::Float(gap))?;
+        app.set_filter_mode("pcss".into());
+        dynamic.set("filter-mode", Value::String("pcss".into()))?;
+        let (contact, passes) = draw()?;
+        let edge = |pixels: &[u8]| {
+            pixels
+                .chunks_exact(4)
+                .filter(|p| p[0] > 44 && p[0] < 126)
+                .count()
+        };
+        edges.push(edge(&contact));
+        app.set_filter_mode("pcf16".into());
+        dynamic.set("filter-mode", Value::String("pcf16".into()))?;
+        let (fixed, reused) = draw()?;
+        assert_eq!(passes, reused);
+        if gap < 0.6 {
+            assert!(edge(&contact) < edge(&fixed));
+        }
+    }
+    assert!(
+        edges.windows(2).all(|pair| pair[0] < pair[1]),
+        "contact edges {edges:?}"
+    );
+    app.set_gap(0.85);
+    dynamic.set("gap", Value::Float(0.85))?;
+    app.set_filter_mode("pcss".into());
+    dynamic.set("filter-mode", Value::String("pcss".into()))?;
     app.set_cascades(3);
     dynamic.set("cascades", Value::Int(3))?;
     app.set_fill_light(true);

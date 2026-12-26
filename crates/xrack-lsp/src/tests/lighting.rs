@@ -612,6 +612,11 @@ fn shadow_filter_completes_in_scene_light_records() {
     for name in ["pcf4", "pcf8", "pcf16", "pcf32", "pcf64"] {
         assert!(items.iter().any(|item| item["label"] == name), "{items:?}");
     }
+    let contact = complete_at(&source.replace("pcf|", "pcs|"));
+    assert!(
+        contact.iter().any(|item| item["label"] == "pcss"),
+        "{contact:?}"
+    );
     let ambient = complete_at(&source.replace("shadow-filter: \"pcf|\"", "ambient-c|"));
     assert!(
         ambient
@@ -1198,6 +1203,7 @@ fn light3d_completes_lighting_settings_and_scoped_paths() {
     for (member, expected) in [
         (r#"kind: "sp|";"#, "spot"),
         (r#"shadow-filter <- "pcf1|";"#, "pcf16"),
+        (r#"shadow-filter <- "pcs|";"#, "pcss"),
         (r#"shadow-sampling: "blu|";"#, "blue-noise"),
         (r#"shadow-map-precision: "in|";"#, "inherit"),
         (r#"bake-mode: "ind|"#, "indirect"),

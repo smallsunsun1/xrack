@@ -92,14 +92,28 @@ impl AnimationLayers {
         } else {
             0.
         };
+        // Long-running pose overlays share the base state's smooth transition.
+        // Preserve the outgoing clip clock. Timed one-shots must still fire
+        // immediately, even when the locomotion blend lasts longer than them.
+        let outgoing = player.previous.filter(|&old| {
+            old != player.state && player.ticks < player.fade && player.attack_clip.is_empty()
+        });
+        let phase = (f64::from(player.ticks) - lag).max(0.) / f64::from(player.fade.max(1));
+        let mix = phase * phase * (3. - 2. * phase);
         self.tracks
             .iter()
             .take(16)
             .filter_map(|t| {
-                let frame = match t.pose {
-                    Some(p) if p == player.state => u64::from(player.ticks),
+                let blend = t.looping && t.duration == 0 && outgoing.is_some();
+                let (frame, weight) = match t.pose {
+                    Some(p) if p == player.state => {
+                        (u64::from(player.ticks), if blend { mix } else { 1. })
+                    }
+                    Some(p) if blend && outgoing == Some(p) => {
+                        (u64::from(player.from_ticks), 1. - mix)
+                    }
                     Some(_) => return None,
-                    None => clock.tick,
+                    None => (clock.tick, 1.),
                 };
                 let elapsed = frame.checked_sub(u64::from(t.start))?;
                 if frame > 0 && elapsed == 0 && lag > 0. {
@@ -109,7 +123,7 @@ impl AnimationLayers {
                 if t.duration != 0 && local >= f64::from(t.duration) {
                     return None;
                 }
-                let mut gain = f64::from(t.weight.min(100)) * 0.01;
+                let mut gain = f64::from(t.weight.min(100)) * 0.01 * weight;
                 if t.fade_in != 0 {
                     gain *= (local / f64::from(t.fade_in)).min(1.);
                 }
@@ -168,4 +182,68 @@ fn pose_track_restarts_fades_and_exits_independently() {
     }
     tracks.tracks[0].fade_out = 6;
     assert!(tracks.validate().is_err());
+}
+
+#[test]
+fn continuous_overlays_follow_pose_blends_without_retiming_cues() {
+    let layer = |clip: &str, pose| LayerTrack {
+        clip: clip.into(),
+        pose,
+        ..Default::default()
+    };
+    let tracks = AnimationLayers {
+        tracks: vec![
+            layer("Run", Some(Pose::Travel)),
+            layer("Rest", Some(Pose::Idle)),
+            LayerTrack {
+                duration: 5,
+                looping: false,
+                ..layer("Cue", Some(Pose::Idle))
+            },
+            layer("Wind", None),
+        ],
+    };
+    let time = FixedTime {
+        tick: 50,
+        delta: std::time::Duration::from_millis(20),
+    };
+    let mut player = Player {
+        state: Pose::Idle,
+        previous: Some(Pose::Travel),
+        ticks: 0,
+        from_ticks: 10,
+        fade: 4,
+        ..Default::default()
+    };
+    let first = tracks.sample(&player, time);
+    assert_eq!(
+        first.iter().map(|v| v.clip.as_str()).collect::<Vec<_>>(),
+        ["Run", "Cue", "Wind"]
+    );
+    assert_eq!(first[1].weight, 1.);
+    player.ticks = 2;
+    player.from_ticks = 12;
+    let before = player.clone();
+    let at = tracks.sample_at(&player, time, 0.5);
+    let t = 1.5 / 4.;
+    let mix = t * t * (3. - 2. * t);
+    assert_eq!(
+        at.iter().map(|v| v.weight).collect::<Vec<_>>(),
+        [1. - mix, mix, 1., 1.]
+    );
+    assert!((at[0].time - 0.23).abs() < 1e-9);
+    assert!((at[1].time - 0.03).abs() < 1e-9);
+    assert!((at[3].time - 0.99).abs() < 1e-9);
+    assert_eq!(player, before);
+    assert_eq!(
+        tracks.sample_at(&player, time, f64::NAN),
+        tracks.sample(&player, time)
+    );
+    player.previous = None;
+    assert_eq!(tracks.sample(&player, time)[0].clip, "Rest");
+    player.previous = Some(Pose::Idle);
+    assert_eq!(tracks.sample(&player, time)[0].weight, 1.);
+    player.previous = Some(Pose::Travel);
+    player.attack_clip = "Slash".into();
+    assert_eq!(tracks.sample(&player, time)[0].clip, "Rest");
 }

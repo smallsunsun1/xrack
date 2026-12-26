@@ -17,7 +17,28 @@ impl Page {
     }
 }
 
+// Share the page summary between World::changed and typed query drivers.
+// Fully mutable traversals conservatively expose every page. A page hit
+// still needs an exact row stamp check.
+pub(crate) fn changed_blocks<'a>(
+    stamps: &'a [u64],
+    (bulk, pages): (u64, &'a [Page]),
+    since: u64,
+) -> impl Iterator<Item = (usize, &'a [u64])> {
+    stamps
+        .chunks(PAGE)
+        .enumerate()
+        .filter(move |(i, _)| bulk > since || pages[*i].newer(since))
+        .map(|(i, part)| (i * PAGE, part))
+}
+
 pub(crate) trait Erased: Any + Send + Sync {
+    fn lend<'a>(
+        &'a mut self,
+        requests: &[crate::disjoint::Request],
+        lanes: &mut [Vec<crate::disjoint::Part<'a>>; 2],
+        revision: Option<u64>,
+    ) -> &'a mut u64;
     fn entities(&self) -> &[Entity];
     fn pack(
         &mut self,
@@ -28,6 +49,7 @@ pub(crate) trait Erased: Any + Send + Sync {
     fn prior_runs(&self) -> &[crate::archetype::Run];
     fn unpack(&mut self);
     fn ticks(&self, kind: crate::query::Change) -> (u64, &[u64]);
+    fn change_index(&self) -> (u64, &[Page]);
     fn position(&self, id: Entity) -> Option<usize>;
     fn usage(&self) -> crate::ComponentUsage;
     fn recycle(&mut self);
@@ -189,19 +211,14 @@ impl<T> Column<T> {
     }
     pub fn since(&self, since: u64, added: bool) -> impl Iterator<Item = (Entity, &T)> {
         let stamps = if added { &self.added } else { &self.changed };
-        stamps
-            .chunks(PAGE)
-            .enumerate()
-            .filter(move |(i, _)| self.bulk > since || self.pages[*i].newer(since))
-            .flat_map(move |(i, part)| {
-                let start = i * PAGE;
-                let ids = &self.ids[start..start + part.len()];
-                let data = &self.data[start..start + part.len()];
-                part.iter()
-                    .enumerate()
-                    .filter(move |(_, stamp)| **stamp > since)
-                    .map(move |(j, _)| (ids[j], &data[j]))
-            })
+        changed_blocks(stamps, (self.bulk, &self.pages), since).flat_map(move |(start, part)| {
+            let ids = &self.ids[start..start + part.len()];
+            let data = &self.data[start..start + part.len()];
+            part.iter()
+                .enumerate()
+                .filter(move |(_, stamp)| **stamp > since)
+                .map(move |(j, _)| (ids[j], &data[j]))
+        })
     }
     pub fn iter(&self) -> impl Iterator<Item = (Entity, &T)> {
         self.ids.iter().copied().zip(&self.data)
@@ -227,6 +244,17 @@ impl<T> Column<T> {
 }
 
 impl<T: Component> Erased for Column<T> {
+    fn lend<'a>(
+        &'a mut self,
+        requests: &[crate::disjoint::Request],
+        lanes: &mut [Vec<crate::disjoint::Part<'a>>; 2],
+        revision: Option<u64>,
+    ) -> &'a mut u64 {
+        crate::disjoint::lend(self, requests, lanes, revision)
+    }
+    fn change_index(&self) -> (u64, &[Page]) {
+        (self.bulk, &self.pages)
+    }
     fn ticks(&self, kind: crate::query::Change) -> (u64, &[u64]) {
         match kind {
             crate::query::Change::Written => (self.last_write, &self.changed),
@@ -287,7 +315,9 @@ impl<T: Component> Erased for Column<T> {
                     } else {
                         0
                     };
-                    for &(_, row) in plan.edits.range((group, lo)..(group, lo + stable)) {
+                    let from = plan.edits.partition_point(|&p| p < (group, lo));
+                    let to = plan.edits.partition_point(|&p| p < (group, lo + stable));
+                    for &(_, row) in &plan.edits[from..to] {
                         self.place(ids[row], at + (row - lo));
                         inspected += 1;
                     }

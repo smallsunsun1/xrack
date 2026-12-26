@@ -49,7 +49,7 @@ impl Layout {
             let source = range.start as usize;
             let object = &objects[source];
             let kind = &object.mesh;
-            if !object.instance_lods().is_empty() || kind.shader_displacement() != 0. {
+            if kind.shader_displacement() != 0. {
                 return None;
             }
             let mesh = meshes.get(device, queue, kind);
@@ -271,10 +271,10 @@ impl InstanceBuffers {
             || camera.has_oblique_depth()
             || !set.plan.prepasses[0].is_empty()
             || !set.plan.prepasses[1].is_empty()
-            || set
-                .draw_ranges()
-                .iter()
-                .any(|range| !objects[range.start as usize].instance_lods().is_empty())
+            // Only a resident shadow view has already validated group-level
+            // primary meshes and detached the complete caster stream.
+            || (!(projection.is_some() && self.frustum.deferred.is_some())
+                && set.draw_ranges().iter().any(|range| !objects[range.start as usize].instance_lods().is_empty()))
         {
             return None;
         }

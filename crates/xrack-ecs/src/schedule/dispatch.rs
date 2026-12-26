@@ -3,7 +3,7 @@ use crate::{executor, query::Partition};
 
 enum Work {
     Reader(Arc<Reader>, Arc<World>),
-    Query(Arc<Visit>, Partition, u64),
+    Query(Arc<Visit>, Partition, u64, Vec<Loan>),
 }
 struct Job {
     work: Work,
@@ -18,8 +18,8 @@ impl Job {
                 read(world, &mut self.commands);
                 None
             }
-            Work::Query(visit, part, since) => {
-                Some(visit(part.borrow(*since), &mut self.commands, false))
+            Work::Query(visit, part, since, loans) => {
+                Some(visit(part.borrow(*since), &mut self.commands, false, loans))
             }
         };
         if let (Some(sample), Some(start)) = (&mut self.sample, start) {
@@ -51,14 +51,19 @@ impl Schedule {
             if stage.is_some_and(|s| s != wave.stage) {
                 continue;
             }
-            for &index in &wave.order {
-                if let Operation::Query {
-                    access, batching, ..
-                } = &self.nodes[index].run.operation
-                {
-                    world.prepare_columns(access, Some(batching.unwrap_or_default()));
+            world.prepare_wave(wave.order.iter().filter_map(|&index| {
+                match &self.nodes[index].run.operation {
+                    Operation::Query {
+                        access, batching, ..
+                    } => Some((access.as_slice(), Some(batching.unwrap_or_default()), None)),
+                    Operation::Filtered { access, kernel, .. } => Some((
+                        access.as_slice(),
+                        Some(crate::BatchingStrategy::default()),
+                        Some(&kernel.pattern),
+                    )),
+                    _ => None,
                 }
-            }
+            }));
             let mut commands = Commands::default();
             let mut deferred = Vec::new();
             for (batch_id, batch) in wave.batches.iter().enumerate() {
@@ -82,15 +87,11 @@ impl Schedule {
                 if batch.complementary {
                     let [a, b] = indices else { unreachable!() };
                     let [left, right] = [a, b].map(|&i| {
-                        let Operation::Query {
-                            access,
-                            kernel: Some(kernel),
-                            ..
-                        } = &self.nodes[i].run.operation
-                        else {
-                            unreachable!()
-                        };
-                        (access.as_slice(), kernel)
+                        self.nodes[i]
+                            .run
+                            .operation
+                            .region()
+                            .unwrap_or_else(|| unreachable!())
                     });
                     if let Some(outputs) = crate::disjoint::execute(
                         world,
@@ -124,6 +125,9 @@ impl Schedule {
                 }
                 if indices.len() > 1
                     && !batch.complementary
+                    && indices
+                        .iter()
+                        .all(|&i| params::ready(world, self.nodes[i].run.operation.resources()))
                     && let Some(handle) = executor::runtime(self.runtime.as_ref())
                 {
                     let _entered = handle.enter();
@@ -134,6 +138,18 @@ impl Schedule {
                     };
                     let mut owner = None;
                     let jobs = if let Some(split) = &batch.split {
+                        let mut loans = if indices
+                            .iter()
+                            .any(|&i| !self.nodes[i].run.operation.resources().is_empty())
+                        {
+                            let plans: Vec<_> = indices
+                                .iter()
+                                .map(|&i| self.nodes[i].run.operation.resources())
+                                .collect();
+                            params::take(world, &plans).into_iter()
+                        } else {
+                            Vec::new().into_iter()
+                        };
                         indices
                             .iter()
                             .zip(split.take(world))
@@ -144,7 +160,15 @@ impl Schedule {
                                 };
                                 let since =
                                     self.nodes[i].run.last_run.components.for_world(world.id);
-                                make(i, Work::Query(visit.clone(), part, since))
+                                make(
+                                    i,
+                                    Work::Query(
+                                        visit.clone(),
+                                        part,
+                                        since,
+                                        loans.next().unwrap_or_default(),
+                                    ),
+                                )
                             })
                             .collect()
                     } else {
@@ -172,7 +196,8 @@ impl Schedule {
                         },
                     ) in indices.iter().zip(jobs)
                     {
-                        if let Work::Query(_, part, _) = work {
+                        if let Work::Query(_, part, _, loans) = work {
+                            params::restore(world, loans);
                             parts.push(part);
                         }
                         if let Some(s) = sample {

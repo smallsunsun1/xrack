@@ -6187,11 +6187,40 @@ Light records can be declared `casts-shadow: bool` and object records can be dec
 
 Updates the window texture or name capture `base-item` which provides a transparent mask, and only refreshs its shades. Environmental photo masks will also update the mask results based on the texture of the sample from the depth channel. When non-transparent materials update colour maps, you can re-use existing depths and shadows. [Example for real-time mask](../tests/scene3d/published_capture.xr)
 
-The records of each lamp can be used `shadow-filter: string` to select `"hard"`, `"bilinear"`, `"pcf4"`, `"pcf8"`, `"pcf16"`, `"pcf32"` or `"pcf64"`. The default `"bilinear"` plugin compares the results to the adjacent depth. `"hard"` Compares a depth pixel with PPF mode performing 4 to 64 filter samples by name. 32 and 64 subsampling uses the same disk distribution that covers the whole soft edge. The point light source selects the cube in each sample direction with dignity and soft edges that can be filtered continuously across the surface.
+Set `shadow-filter` on a `Light3D` or a light record. The default
+`"bilinear"` blends neighboring depth comparisons. `"hard"` compares one
+texel. The fixed-radius options are `"pcf4"`, `"pcf8"`, `"pcf16"`,
+`"pcf32"` and `"pcf64"`. The suffix specifies the number of filtered taps.
 
-`Light3D` and light logs support `shadow-sampling: string`. Default `"fixed"` to use the same sample disk orientation at all receiving points. `"blue-noise"` Rotate the PPF sampler with the texture of the light space, breaking the rule stripes on the soft edge. The number of samples taken and the soft edge radius are determined by the filtering method and radius. The direction light, the spotlight and the light source support this setting, and the existing depth map can be used to switch. Hard shadows, double-linear filters and zero radiuss follow their respective single comparisons.
+Choose `"pcss"` for contact hardening. The receiver searches up to nine
+depth samples for blockers, then uses sixteen filtered taps with a radius
+that grows with separation. Directional lights estimate separation in
+world units. Spot and point lights use the ratio of blocker to receiver
+distance. A point light chooses the appropriate cube face separately
+for each tap. With no blocker or a zero radius, the receiver uses a single
+bilinear comparison. This extra work is useful for close-up shadows.
 
-`shadow-radius: float` Controls the PCF radius in depth image parameters, default 2, range 0-16. Available non-negative `shadow-world-radius: float` for world units. At all levels of direction light and at the receiving depth of the spotlight, the renderinger uses the actual light projection to convert the radius. The light of the spot is tectonically based on the tangent of the radio at the receiving point. When the shadow resolution is increased, the soft edge width of the world unit is more stable. Sets the current radius to 0, using a single, two-linear comparison. Use a pixel radius when omitting the world radius or setting negative values. `shadow-strength: float` Controls the shield, default 1, range 0 to 1, and skips the shadow sampling when setting 0. The light record `shadow-bias: float` can overwhelm the deviation of the view, with a range of 0 to 0.05. Filtering methods, radiuss, intensity and reception deviations are effective at the time of sampling and the existing depth maps can continue to be used. [Shadow Filter Example](../examples/puzzle3d/shadow_filters.xr)
+```xr
+Light3D {
+    kind: "directional";
+    shadow-filter: "pcss";
+    shadow-radius: 8;
+    shadow-sampling: "blue-noise";
+}
+```
+
+Enable shadows on the enclosing 3D view. `shadow-sampling` defaults to
+`"fixed"`. `"blue-noise"` rotates the sample disk deterministically in
+light space. Changing only the receiver filter reuses cached depth.
+`shadow-radius` is in texels (default 2, range 0 to 16). A nonnegative
+`shadow-world-radius` takes precedence and keeps the radius in scene
+units as resolution changes. Both settings cap the PCSS penumbra.
+
+Try [the shadow filter example](../examples/puzzle3d/shadow_filters.xr)
+with `bazel run //examples/puzzle3d:play_shadow_filters`. Click **PCSS**
+and drag **Distance from wall**. Compare the edge with **PCF16**
+at the same radius. Switch to a point or spot light to check perspective
+and cube-face filtering.
 
 The direction light can be used `shadow-cascades` to divide the camera depth into levels 1 to 4, by default 1. Near slices cover a smaller world, allowing for the resolution of more subtle shadows with the same resolution. When the number of cascades is greater than 1, `shadow-distance` sets the maximum projection distance from the camera. 0 is calculated by scene range. `shadow-split-balance` Inserts a value between a flat partition (0) and a logarithmic partition (1), default 0.5. `shadow-cascade-blend` Controls the transition ratio of adjacent slices, ranging from 0 to 1, default 0.1.
 

@@ -443,3 +443,43 @@ fn sliding_archetype_boundary_repairs_edges_and_preserves_stamps() {
         );
     }
 }
+
+#[test]
+fn typed_change_pages_match_exact_stamps_after_moves_and_bulk_borrows() {
+    let mut w = World::new();
+    let ids: Vec<_> = (0..4099)
+        .map(|i| w.spawn((Position(i), Health(i))))
+        .collect();
+    let rev = w.revision();
+    for i in [0, 63, 64, 127, 1024, 4098] {
+        w.get_mut::<Health>(ids[i]).unwrap().0 += 1;
+    }
+    w.remove::<Health>(ids[10]);
+    let mut visited = vec![];
+    w.for_each_read_since::<(Read<Position>, Changed<Health>)>(rev, |id, _| visited.push(id))
+        .unwrap();
+    assert!(
+        visited
+            .into_iter()
+            .eq([0, 63, 64, 127, 1024, 4098].map(|i| ids[i]))
+    );
+    let rev = w.revision();
+    w.for_each::<(Write<Health>,)>(|id, (mut hp,)| {
+        if id == ids[2048] {
+            hp.0 += 1;
+        }
+    })
+    .unwrap();
+    w.insert(ids[10], Health(99)).unwrap();
+    w.pack_archetypes(&[]);
+    let mut changed = vec![];
+    w.for_each_read_since::<(Changed<Health>,)>(rev, |id, _| changed.push(id))
+        .unwrap();
+    changed.sort();
+    assert_eq!(changed, [ids[10], ids[2048]]);
+    assert_eq!(
+        w.for_each_read_since::<(Added<Health>,)>(rev, |id, _| assert_eq!(id, ids[10]))
+            .unwrap(),
+        1
+    );
+}

@@ -628,6 +628,11 @@ impl CachedAtlas {
 }
 
 impl Shadows {
+    pub(super) fn trim(&mut self) {
+        self.discard_recorded_layers();
+        self.receiver_maps.clear();
+    }
+
     pub fn discard_recorded_layers(&mut self) {
         self.cache.clear();
         self.scratch = None;

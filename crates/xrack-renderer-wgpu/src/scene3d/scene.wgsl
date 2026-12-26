@@ -909,6 +909,52 @@ fn planar_page(c:ShadowCoordinate, uv:vec2f) -> ShadowCoordinate {
     }
     return ShadowCoordinate(uv,c.reference,c.layer,c.clip_w);
 }
+// Read an unfiltered blocker without crossing an atlas allocation.
+// Packed tiles use two normalized depth16 values in one storage word.
+fn blocker_depth(c: ShadowCoordinate) -> f32 {
+    if c.layer < 0 { return 1.0; }
+    let tile = shadows.tiles[c.layer];
+    let pixel = clamp(vec2i(c.uv * f32(tile.z)), vec2i(0), vec2i(i32(tile.z) - 1));
+    if tile.w == PACKED_SHADOW_LAYER {
+        let p = vec2u(pixel);
+        let word = packed_shadow[tile.x + tile.y * p.y + p.x / 2u];
+        return f32((word >> (16u * (p.x & 1u))) & 65535u) / 65535.0;
+    }
+    return textureLoad(shadow_depth, pixel + vec2i(tile.xy), i32(tile.w), 0);
+}
+
+// Average the linear blocker/receiver distance ratio, not projected Z.
+// For perspective depth z = A - B/w, B cancels in the ratio.
+fn blocker_fraction(reference: f32, depth: f32, a: f32) -> f32 {
+    return clamp((a - reference) / max(a - depth, 1e-7), 0.0, 1.0);
+}
+
+fn planar_penumbra(c: ShadowCoordinate, radius: vec2f, rotation: vec2f) -> f32 {
+    let rows = shadows.rows[c.layer];
+    let a = dot(rows[2].xyz, rows[3].xyz);
+    var blockers = 0.0;
+    var sum = 0.0;
+    for (var i=0u; i<9u; i+=1u) {
+        var uv = c.uv;
+        if i>0u { uv += radius * rotate_shadow_offset(shadow_offset(i-1u,8u),rotation); }
+        if any(uv<vec2f(0.0)) || any(uv>vec2f(1.0)) { continue; }
+        let z = blocker_depth(planar_page(c,uv));
+        if z < c.reference {
+            blockers += 1.0;
+            if a > 0.0 { sum += blocker_fraction(c.reference,z,a); }
+            else { sum += c.reference - z; }
+        }
+    }
+    if blockers == 0.0 { return 0.0; }
+    let avg = sum / blockers;
+    if a > 0.0 { return clamp((1.0-avg)/max(avg,1e-6),0.0,1.0); }
+    // For an orthographic light, grow the penumbra in world units and
+    // cap its width at the authored filter radius.
+    let scale = shadows.uv_scales[c.layer].xy;
+    let extent = max(radius.x/max(scale.x,1e-8),radius.y/max(scale.y,1e-8));
+    return clamp(avg / max(length(rows[2].xyz)*4.0*extent,1e-8),0.0,1.0);
+}
+
 fn sample_planar_shadow(map: ShadowLight, sampling: vec4<f32>, world: vec3<f32>, face: u32) -> f32 {
     let coordinate = shadow_coordinate(map, world, face, false, sampling.w);
     let filter_flags = u32(sampling.z);
@@ -923,6 +969,12 @@ fn sample_planar_shadow(map: ShadowLight, sampling: vec4<f32>, world: vec3<f32>,
         // depends on the receiver depth.
         let uv_per_world = shadows.uv_scales[coordinate.layer].xy / coordinate.clip_w;
         radius = min(-sampling.y * uv_per_world, vec2(1.0));
+    }
+    if (filter_flags & 256u) != 0u {
+        var angle = vec2f(1.0,0.0);
+        if (filter_flags & 128u) != 0u { angle = shadow_noise_rotation(coordinate.uv,tile.z); }
+        radius *= planar_penumbra(coordinate,radius,angle);
+        if all(radius==vec2f(0.0)) { return shadow_compare(planar_page(coordinate,coordinate.uv),false); }
     }
     var sum = 0.0;
     if shadows.uv_scales[coordinate.layer].z>0. {
@@ -979,6 +1031,28 @@ fn sample_point_shadow(map: ShadowLight, sampling: vec4<f32>, world: vec3<f32>, 
         let rotated_tangent = tangent * rotation.x + bitangent * rotation.y;
         bitangent = bitangent * rotation.x - tangent * rotation.y;
         tangent = rotated_tangent;
+    }
+    if (filter_flags & 256u) != 0u {
+        let a = map.parameters.y / (map.parameters.y - map.parameters.x);
+        var blockers = 0.0;
+        var depths = 0.0;
+        for (var i=0u; i<9u; i+=1u) {
+            var ray = scaled_axis;
+            if i>0u {
+                let offset = shadow_offset(i-1u,8u)*radius;
+                ray += tangent*offset.x + bitangent*offset.y;
+            }
+            let c = shadow_coordinate(map,origin+normalize(ray)*distance,point_shadow_face(ray),true,sampling.w);
+            let z = blocker_depth(c);
+            if c.layer>=0 && z<c.reference {
+                blockers+=1.0;
+                depths+=blocker_fraction(c.reference,z,a);
+            }
+        }
+        if blockers==0.0 {
+            return shadow_compare(shadow_coordinate(map,world,point_shadow_face(delta),true,sampling.w),false);
+        }
+        radius *= clamp((blockers-depths)/max(depths,1e-6),0.0,1.0);
     }
     // Select the face for each tap. A kernel can span a cube edge even if
     // the center face has no casters and was omitted from the atlas.

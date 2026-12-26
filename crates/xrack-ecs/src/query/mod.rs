@@ -252,6 +252,12 @@ pub trait Visit {
             + Send
             + Sync
             + 'static;
+    fn visit_part(
+        part: &mut crate::disjoint::Part<'_>,
+        output: &mut crate::disjoint::Output,
+        run: impl for<'a> FnMut(Entity, <Self as Query>::Row<'a>, &mut crate::Commands),
+    ) where
+        Self: Query;
     fn visit(
         columns: Columns<'_>,
         visit: impl for<'a> FnMut(Entity, <Self as Query>::Row<'a>),
@@ -280,6 +286,11 @@ trait Fetch: Term {
     const REQUIRED: bool = true;
     const CHANGE: Option<Change> = None;
     const PRESENCE: Option<bool> = None;
+    fn borrowed<'a>(
+        cell: Option<crate::disjoint::Cell<'a>>,
+        stamp: &'a mut u64,
+        revision: u64,
+    ) -> Option<Self::Item<'a>>;
     fn access() -> Access {
         Access {
             id: TypeId::of::<Self::Target>(),
@@ -304,7 +315,6 @@ trait Fetch: Term {
     -> Option<Self::Item<'a>>;
 }
 trait Lead: Fetch {
-    fn from_slice(value: Mut<'_, Self::Target>) -> Self::Item<'_>;
     fn at<'a>(
         column: &'a mut Self::View<'_>,
         index: usize,
@@ -319,6 +329,15 @@ impl<T: Component> Fetch for Write<T> {
     type Target = T;
     type View<'w> = Option<&'w mut Column<T>>;
     const WRITE: bool = true;
+    fn borrowed<'a>(
+        cell: Option<crate::disjoint::Cell<'a>>,
+        stamp: &'a mut u64,
+        revision: u64,
+    ) -> Option<Self::Item<'a>> {
+        let cell = cell?;
+        let value = cell.value.downcast_mut::<T>()?;
+        Some(Mut::tracked(value, cell.changed, stamp, revision))
+    }
     fn prepare<'w>(
         column: Option<Borrow<'w>>,
         revision: u64,
@@ -349,9 +368,6 @@ impl<T: Component> Fetch for Write<T> {
     }
 }
 impl<T: Component> Lead for Write<T> {
-    fn from_slice(value: Mut<'_, T>) -> Self::Item<'_> {
-        value
-    }
     fn at<'a>(
         column: &'a mut Self::View<'_>,
         i: usize,
@@ -379,6 +395,10 @@ macro_rules! read_term {
             type View<'w> = Option<&'w Column<T>>;
             const WRITE: bool = false;
             const REQUIRED: bool = $required;
+            fn borrowed<'a>(cell:Option<crate::disjoint::Cell<'a>>,_:&'a mut u64,_:u64)->Option<Self::Item<'a>> {
+                let $value=cell.and_then(|c|c.value.downcast_ref::<T>());
+                $result
+            }
             $(const CHANGE: Option<Change> = Some($change);)?
             $(const PRESENCE: Option<bool> = Some($presence);)?
             fn dense<'a>(column:&'a mut Self::View<'_>, index:Option<usize>, _:u64)->Option<Self::Item<'a>> {
@@ -414,9 +434,6 @@ macro_rules! lead_read {
     ($term:ident) => {
         impl<T: Component> SharedTerm for $term<T> {}
         impl<T: Component> Lead for $term<T> {
-            fn from_slice(value: Mut<'_, T>) -> Self::Item<'_> {
-                value.value
-            }
             fn at<'a>(
                 column: &'a mut Self::View<'_>,
                 i: usize,
@@ -580,27 +597,24 @@ macro_rules! query {
             }
             fn row_kernel<Callback>(run:Arc<Callback>)->Option<crate::disjoint::Kernel>
             where Callback:for<'a> Fn(Entity,<Self as Query>::Row<'a>,&mut crate::Commands)+Send+Sync+'static {
-                if !Self::with_access(crate::disjoint::eligible) {return None;}
-                Some(crate::disjoint::Kernel::new::<A::Target>(move |world, mut part,output|{
-                    let revision=output.revision;
-                    $(let mut $field=$ty::prepare(
-                        world.columns.get(&TypeId::of::<$ty::Target>()).map(|c|Borrow::Read(c.as_ref())),
-                        revision,None,
-                    );)*
-                    for i in 0..part.ids.len() {
-                        let id=part.ids[i];
-                        let mut offsets=part.offsets[1..].iter();
-                        $(
-                            let offset=*offsets.next().unwrap_or_else(||unreachable!());
-                            let index=(offset!=usize::MAX).then(||offset+i);
-                            let Some($field)=$ty::dense(&mut $field,index,revision) else {continue;};
-                        )*
-                        let _=(&world,&mut offsets);
-                        let first=A::from_slice(part.tracked(i,&mut output.stamp,revision));
-                        run(id,(first,$($field,)*),&mut output.commands);
-                        output.count+=1;
-                    }
+                Self::with_access(|terms|crate::disjoint::Kernel::new(terms,None,move |part,out|{
+                    Self::visit_part(part,out,|id,row,cmd|run(id,row,cmd));
                 }))
+            }
+            fn visit_part(part:&mut crate::disjoint::Part<'_>,output:&mut crate::disjoint::Output,
+                mut run:impl for<'a> FnMut(Entity,<Self as Query>::Row<'a>,&mut crate::Commands)){
+                let rev=output.revision;
+                for (i,&id) in part.ids.iter().enumerate(){
+                    let mut cells=part.fields.iter_mut().zip(output.stamps.iter_mut());
+                    let (lead,last)=cells.next().unwrap_or_else(||unreachable!());
+                    let Some(first)=A::borrowed(lead.as_mut().map(|v|v.at(i)),last,rev) else {continue;};
+                    $(
+                        let (data,stamp)=cells.next().unwrap_or_else(||unreachable!());
+                        let Some($field)=$ty::borrowed(data.as_mut().map(|v|v.at(i)),stamp,rev) else {continue;};
+                    )*
+                    run(id,(first,$($field,)*),&mut output.commands);
+                    output.count+=1;
+                }
             }
             fn visit_selected(
                 columns: Columns<'_>,

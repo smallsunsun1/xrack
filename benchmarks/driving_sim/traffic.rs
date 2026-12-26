@@ -303,6 +303,9 @@ struct Options {
     /// Read back the final indirect arguments and twelve frame hashes.
     #[arg(long)]
     verify: bool,
+    /// Rotate mixed LOD, shadows and early depth, trim, then redraw at 960x540.
+    #[arg(long,requires="lod",value_parser=clap::value_parser!(u32).range(1..=10000),conflicts_with_all=["verify","reference","gpu_timeline","cpu","snapshot_only","resize","shadows","hiz","select","open"])]
+    soak_cycles: Option<u32>,
     /// Write raw 3840x2160 images while verifying.
     #[arg(long, requires = "verify")]
     dump_dir: Option<std::path::PathBuf>,
@@ -328,6 +331,68 @@ fn interpreted() -> Result<App, Box<dyn std::error::Error>> {
     )?;
     Ok(App::Dynamic(program.create("Traffic")?))
 }
+fn mixed_view(app: &mut App, phase: u32) -> Result<Node, Box<dyn std::error::Error>> {
+    let mut scene = view(app.scene(true)?);
+    let viewport = &mut scene.children[0];
+    viewport.set_property("width", xrack_runtime::Length(960.).into());
+    viewport.set_property("height", xrack_runtime::Length(540.).into());
+    viewport.set_property("shadows", Value::Bool(phase != 0));
+    viewport.set_property("shadow-map-size", Value::Int(256));
+    viewport.set_property("depth-prepass", Value::Bool(phase == 2));
+    viewport.set_property("ambient-occlusion", Value::Bool(phase == 2));
+    Ok(scene)
+}
+
+fn soak(
+    app: &mut App,
+    renderer: &mut Renderer,
+    cycles: u32,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let input = Interaction::default();
+    let mut hash = DefaultHasher::new();
+    let initial = renderer.scene_draw_stats();
+    let mut peak = 0;
+    for cycle in 0..cycles {
+        renderer.set_gpu_shadow_fitting(cycle % 2 != 0);
+        for phase in 0..4 {
+            let scene = mixed_view(app, phase)?;
+            let image = renderer.snapshot(&scene, 960, 540, 1., &input)?.rgba;
+            image.hash(&mut hash);
+            let stats = renderer.scene_draw_stats();
+            peak = peak.max(stats.shadow_atlas_bytes + stats.resident_table_gpu_bytes);
+            if phase == 3 {
+                if stats.shadow_atlas_bytes == 0 {
+                    return Err("shadow atlas missing".into());
+                }
+                renderer.trim_render_caches();
+                let cleared = renderer.scene_draw_stats();
+                if cleared.resident_table_slots != 0
+                    || cleared.resident_table_cpu_bytes != 0
+                    || cleared.resident_table_gpu_bytes != 0
+                    || cleared.shadow_atlas_bytes != 0
+                {
+                    return Err(format!("retained scene resources after cycle {cycle}").into());
+                }
+                let passes = renderer.scene_shadow_passes();
+                let restored = renderer.snapshot(&scene, 960, 540, 1., &input)?.rgba;
+                if image != restored || renderer.scene_shadow_passes() <= passes {
+                    return Err(format!("failed to reconstruct shadows at cycle {cycle}").into());
+                }
+                renderer.trim_render_caches();
+            }
+        }
+    }
+    let stats = renderer.scene_draw_stats();
+    println!(
+        "cycles={cycles} snapshots={} restores={cycles} resident={} gpu_fits={} peak_tracked_bytes={peak} hash={:016x}",
+        u64::from(cycles) * 5,
+        stats.resident_table_views - initial.resident_table_views,
+        stats.resident_shadow_fits - initial.resident_shadow_fits,
+        hash.finish()
+    );
+    Ok(())
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     use clap::Parser;
     let options = Options::parse();
@@ -370,6 +435,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         app.publish(pool)?;
     }
     let (mut renderer, _device) = HeadlessRendererStartup::start().finish(&app.scene(false)?)?;
+    if let Some(cycles) = options.soak_cycles {
+        return soak(&mut app, &mut renderer, cycles);
+    }
     renderer.set_gpu_shadow_fitting(options.gpu_fit);
     if options.reference {
         renderer.use_reference_batches()?;
@@ -1508,6 +1576,61 @@ fn predicted_chunks_publish_to_both_hosts_and_expire_under_pressure()
             .unwrap();
         assert_eq!(frame.evicted, [1]);
         assert_eq!(frame.visible[0].0, 0);
+    }
+    Ok(())
+}
+
+#[test]
+fn mixed_lod_shadows_and_early_depth_match_reference_across_cache_resets()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut aot = App::Native(traffic_ui::Traffic::new());
+    let mut interpreter = interpreted()?;
+    for app in [&mut aot, &mut interpreter] {
+        app.adaptive(true)?;
+        app.reset(true)?;
+    }
+    let (renderer, device) = HeadlessRendererStartup::start().finish(&aot.scene(false)?)?;
+    let mut renderers = [renderer, Renderer::with_device(device.clone())?];
+    let mut reference = Renderer::with_device(device)?;
+    reference.use_reference_batches()?;
+    for (tick, phase) in [0, 1, 2, 3, 0, 1, 3].into_iter().enumerate() {
+        let mut expected = None;
+        for (app, renderer) in [&mut aot, &mut interpreter].into_iter().zip(&mut renderers) {
+            let fit = tick >= 2;
+            renderer.set_gpu_shadow_fitting(fit);
+            let scene = mixed_view(app, phase)?;
+            let input = Interaction::default();
+            let old = renderer.scene_draw_stats();
+            let image = renderer.snapshot(&scene, 960, 540, 1., &input)?.rgba;
+            let now = renderer.scene_draw_stats();
+            if tick > 0 && renderer.device.adapter_info().backend == wgpu::Backend::Metal {
+                let Some(Value::SceneObjects(model)) = scene.children[0].properties.get("model")
+                else {
+                    panic!()
+                };
+                assert!(!model.geometry_materialized(), "expanded at {tick}");
+                assert_eq!(now.resident_table_views - old.resident_table_views, 1);
+                assert_eq!(
+                    now.resident_shadow_fits > old.resident_shadow_fits,
+                    fit && phase != 0
+                );
+                assert_eq!(
+                    now.deferred_visibility_views > old.deferred_visibility_views,
+                    phase == 1 || phase == 3
+                );
+                assert_eq!(now.gpu_lod_batches > old.gpu_lod_batches, phase == 0);
+            }
+            if expected.is_none() {
+                expected = Some(reference.snapshot(&scene, 960, 540, 1., &input)?.rgba);
+            }
+            assert!(
+                expected.as_ref() == Some(&image),
+                "mixed depth mismatch at {tick}"
+            );
+        }
+    }
+    for (app, renderer) in [&mut aot, &mut interpreter].into_iter().zip(&mut renderers) {
+        soak(app, renderer, 2)?;
     }
     Ok(())
 }

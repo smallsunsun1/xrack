@@ -120,6 +120,7 @@ pub enum ShadowFilter {
     Pcf16,
     Pcf32,
     Pcf64,
+    Pcss,
 }
 
 impl ShadowFilter {
@@ -129,7 +130,7 @@ impl ShadowFilter {
             Self::Bilinear => 1,
             Self::Pcf4 => 4,
             Self::Pcf8 => 8,
-            Self::Pcf16 => 16,
+            Self::Pcf16 | Self::Pcss => 16,
             Self::Pcf32 => 32,
             Self::Pcf64 => 64,
         }
@@ -194,6 +195,7 @@ impl ShadowSampling {
                 "pcf16" => ShadowFilter::Pcf16,
                 "pcf32" => ShadowFilter::Pcf32,
                 "pcf64" => ShadowFilter::Pcf64,
+                "pcss" => ShadowFilter::Pcss,
                 _ => default.filter,
             },
             pattern: match pattern {

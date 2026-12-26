@@ -1,6 +1,7 @@
 //! Range selection for dense, sparse and change-filtered tuples.
 use super::*;
 pub(crate) struct Span {
+    pub group: usize,
     pub offsets: [usize; 8],
     pub len: usize,
 }
@@ -21,7 +22,7 @@ pub(super) fn borrowed_spans<const N: usize>(
 }
 
 pub(super) fn table_spans(terms: &[Access], columns: &[Option<&dyn Erased>]) -> Option<Vec<Span>> {
-    if terms.len() < 2 || terms.iter().any(|a| a.change.is_some()) {
+    if terms.is_empty() || terms.iter().any(|a| a.change.is_some()) {
         return None;
     }
     let lead = columns[0]?;
@@ -56,6 +57,7 @@ pub(super) fn table_spans(terms: &[Access], columns: &[Option<&dyn Erased>]) -> 
         }
         spans.push(Span {
             offsets,
+            group: first.group,
             len: first.len,
         });
     }
@@ -95,6 +97,7 @@ pub(super) fn write_spans(
             .then(|| {
                 vec![Span {
                     offsets: [0; 8],
+                    group: usize::MAX,
                     len: first.entities().len(),
                 }]
             });
@@ -113,6 +116,7 @@ pub(super) fn write_spans(
         }
         spans.push(Span {
             offsets,
+            group: left.group,
             len: left.len,
         });
     }
@@ -195,18 +199,24 @@ fn changed_positions<const N: usize>(
     };
     let source = source.erased();
     let mut positions = Vec::new();
-    let ticks = access[driver].change.map(|kind| source.ticks(kind).1);
-    for (i, &id) in source.entities().iter().enumerate() {
-        if ticks.is_some_and(|t| t[i] <= since) {
-            continue;
+    let ids = source.entities();
+    if let Some(kind) = access[driver].change {
+        let stamps = source.ticks(kind).1;
+        let primary = lead.erased();
+        for (start, part) in crate::storage::changed_blocks(stamps, source.change_index(), since) {
+            for (j, &stamp) in part.iter().enumerate() {
+                if stamp <= since {
+                    continue;
+                }
+                if driver == 0 {
+                    positions.push(start + j);
+                } else if let Some(index) = primary.position(ids[start + j]) {
+                    positions.push(index);
+                }
+            }
         }
-        if let Some(pos) = if driver == 0 {
-            Some(i)
-        } else {
-            lead.erased().position(id)
-        } {
-            positions.push(pos);
-        }
+    } else {
+        positions.extend(ids.iter().filter_map(|&id| lead.erased().position(id)));
     }
     for (i, term) in access.iter().enumerate() {
         if i == driver {
