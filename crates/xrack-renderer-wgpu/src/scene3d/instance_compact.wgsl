@@ -54,13 +54,15 @@ fn load_run(i:u32)->Run {
     var lod=vec4f(0.);
     var output_start=end.x;
     var perspective=0.;
+    var first_instance=0u;
     if stride==5u {
         lod=bitcast<vec4f>(runs[start+2u]);
         output_start=runs[start+3u].x;
         perspective=bitcast<f32>(runs[start+3u].y);
+        first_instance=runs[start+3u].z;
     }
     return Run(bitcast<vec3f>(lo.xyz),lo.w,bitcast<vec3f>(hi.xyz),hi.w,
-        lod,output_start,perspective,vec2u(0u),end.xy,end.z,end.w);
+        lod,output_start,perspective,vec2u(first_instance,0u),end.xy,end.z,end.w);
 }
 @group(0) @binding(6) var<storage,read_write> masks:array<VisibleBlock>;
 // Counts and offsets have the same first three words for indexed and
@@ -72,7 +74,7 @@ fn write_parts(batch: Run, end: u32, visible: u32) {
         commands[base + 1u] = visible;
         commands[base + 2u] = batch.first_element;
         commands[base + 3u] = 0u;
-        commands[base + 4u] = 0u;
+        commands[base + 4u] = batch.padding.x;
     } else {
         for (var i = batch.first_part; i < end; i++) {
             commands[i * 5u + 1u] = visible;
@@ -120,21 +122,82 @@ fn in_view(index:u32,query:Run)->bool{
         ||outside(z,vec4f(0.),center,radius)||outside(w,-z,center,radius));
 }
 var<workgroup> visible_bits: atomic<u32>;
-@compute @workgroup_size(32)
-fn classify_rows(@builtin(workgroup_id) group:vec3u,@builtin(local_invocation_index) lane:u32){
+fn batch_for(block: u32) -> Run {
     // The last record is the exclusive end sentinel.
     var left=0u;
     var right=arrayLength(&runs)/run_stride()-1u;
     while right-left>1u{
         let mid=(left+right)/2u;
-        if load_run(mid).first_block<=group.x {left=mid;}else{right=mid;}
+        if load_run(mid).first_block<=block {left=mid;}else{right=mid;}
     }
-    let batch=load_run(left);
+    return load_run(left);
+}
+@compute @workgroup_size(32)
+fn classify_rows(@builtin(workgroup_id) group:vec3u,@builtin(local_invocation_index) lane:u32){
+    let batch=batch_for(group.x);
     let first=batch.rows.x+(group.x-batch.first_block)*32u;
     let row=first+lane;
     if row<batch.rows.y && in_view(row,batch){atomicOr(&visible_bits,1u<<lane);}
     workgroupBarrier();
     if lane==0u{masks[group.x]=VisibleBlock(first,atomicLoad(&visible_bits),0u,select(0u,batch.rows.y,view_query.flags.x!=0u));}
+}
+
+// Each rectangle lies strictly inside the projection of a filled box.
+// Use the farthest depth of the box and the nearest depth of the candidate.
+// Near-plane crossings and uncertain depth or coverage remain visible.
+struct ScreenBox { rect: vec4f, depth: vec4f }
+struct Screens { config: vec4u, boxes: array<ScreenBox,8> }
+@group(0) @binding(8) var<uniform> screens: Screens;
+
+fn interval(row:vec4f,c:vec3f,e:vec3f)->vec2f {
+    let mid=dot(row,vec4f(c,1.));
+    let half_width=dot(abs(row.xyz),e)+dot(abs(row),vec4f(abs(c)+e,1.))*0.000016;
+    return mid+vec2f(-half_width,half_width);
+}
+fn covered(index:u32,query:Run)->bool {
+    let mid=0.5*(query.low+query.high);
+    let extent=0.5*(query.high-query.low);
+    let base=18u*index;
+    let x=axis_bounds(base,mid,extent);
+    let y=axis_bounds(base+4u,mid,extent);
+    let z=axis_bounds(base+8u,mid,extent);
+    let c=vec3f(x.x,y.x,z.x);
+    let e=vec3f(x.y,y.y,z.y);
+    let w=interval(view_query.clip[3],c,e);
+    let clip_w=view_query.clip[3];
+    let clip_z=view_query.clip[2];
+    if w.x<=0.0001 || interval(clip_z,c,e).x<=0. || interval(clip_w-clip_z,c,e).x<=0. {
+        return false;
+    }
+    let ix=interval(view_query.clip[0],c,e);
+    let iy=interval(view_query.clip[1],c,e);
+    let a=vec2f(ix.x,iy.x);
+    let b=vec2f(ix.y,iy.y);
+    let lo=min(a/w.x,a/w.y);
+    let hi=max(b/w.x,b/w.y);
+    // Transform the depth inequality before bounding it. Dividing
+    // independent z and w intervals loses their perspective correlation.
+    let depth=select(clip_z,clip_w-clip_z,screens.config.y!=0u);
+    for(var i=0u;i<screens.config.x;i++){
+        let wall=screens.boxes[i];
+        if all(lo>wall.rect.xy) && all(hi<wall.rect.zw) {
+            let behind=depth-wall.depth.x*clip_w;
+            if interval(behind,c,e).x>0.000008*w.y {return true;}
+        }
+    }
+    return false;
+}
+
+@compute @workgroup_size(32)
+fn classify_covered(@builtin(workgroup_id) group:vec3u,@builtin(local_invocation_index) lane:u32) {
+    let batch=batch_for(group.x);
+    let first=batch.rows.x+(group.x-batch.first_block)*32u;
+    let row=first+lane;
+    if row<batch.rows.y && in_view(row,batch) && !covered(row,batch) {
+        atomicOr(&visible_bits,1u<<lane);
+    }
+    workgroupBarrier();
+    if lane==0u {masks[group.x]=VisibleBlock(first,atomicLoad(&visible_bits),0u,0u);}
 }
 
 var<workgroup> sums:array<u32,32>;

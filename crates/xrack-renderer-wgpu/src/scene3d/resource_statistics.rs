@@ -65,36 +65,57 @@ impl MeshCache {
 }
 
 impl SceneRenderer {
-    #[expect(
-        clippy::mutable_key_type,
-        reason = "wgpu hashes resource handles by stable identity"
-    )]
+    // Deduplicate handles shared by captured and ordinary meshes. Do not
+    // request a driver allocator report during ordinary budget maintenance.
+    #[expect(clippy::mutable_key_type, reason = "wgpu uses stable handle identity")]
+    pub(crate) fn asset_footprint(&self) -> SceneResourceStats {
+        let mut result = SceneResourceStats::default();
+        if let Some(scene) = &self.scene {
+            let buffers: HashSet<_> = scene.meshes.cached_gpu_buffers().collect();
+            result.mesh_buffers = buffers.len() as u64;
+            result.mesh_bytes = buffers.into_iter().map(wgpu::Buffer::size).sum();
+        }
+        let images = self.postprocess.effects.images.borrow();
+        let textures: HashSet<_> = images.cached_textures().collect();
+        result.textures = textures.len() as u64;
+        result.texture_bytes = textures.into_iter().map(texture_bytes).sum();
+        result.packed_texture_bytes = images.packed_texture_bytes();
+        result
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn release_idle_assets(&mut self) {
+        self.postprocess.effects.images.borrow_mut().prune();
+        let Some(scene) = &mut self.scene else {
+            return;
+        };
+        let meshes = &mut scene.meshes;
+        let current = meshes.frame;
+        // Bind groups, recorded bundles and submitted command buffers can
+        // still reference these objects. Only drop reconstructible cache refs.
+        meshes.captured.retain(|_, m| m.frame == current);
+        meshes.imported.retain(|_, m| m.frame == current);
+        meshes
+            .geometry
+            .retain(|_, (_, mesh)| std::sync::Arc::strong_count(mesh) > 1);
+    }
+
     pub(crate) fn resource_snapshot(
         &self,
         graphics_backend: &'static str,
         device: &wgpu::Device,
         views: &ViewportTextures,
     ) -> SceneResourceStats {
-        let (mesh_buffers, mesh_bytes, scene_draw_pipelines, sky_compute_pipelines) =
-            self.scene.as_ref().map_or((0, 0, 0, 0), |scene| {
-                let buffers: HashSet<_> = scene.meshes.cached_gpu_buffers().collect();
+        let (scene_draw_pipelines, sky_compute_pipelines) =
+            self.scene.as_ref().map_or((0, 0), |scene| {
                 (
-                    buffers.len() as u64,
-                    buffers.into_iter().map(wgpu::Buffer::size).sum(),
                     scene.pipelines.cached_draw_pipelines() as u64,
                     scene.environment.sky_programs.cached_pipelines() as u64,
                 )
             });
-        let images = self.postprocess.effects.images.borrow();
-        let textures: HashSet<_> = images.cached_textures().collect();
         SceneResourceStats {
             frame: self.viewport_collector.frame(),
             graphics_backend,
-            mesh_buffers,
-            mesh_bytes,
-            textures: textures.len() as u64,
-            texture_bytes: textures.into_iter().map(texture_bytes).sum(),
-            packed_texture_bytes: images.packed_texture_bytes(),
             viewport_cache_bytes: views.cached_texture_bytes(),
             scene_draw_pipelines,
             effect_pipelines: self.postprocess.effects.cached_pipelines() as u64,
@@ -106,6 +127,7 @@ impl SceneRenderer {
                     allocated_bytes: report.total_allocated_bytes,
                     reserved_bytes: report.total_reserved_bytes,
                 }),
+            ..self.asset_footprint()
         }
     }
 }

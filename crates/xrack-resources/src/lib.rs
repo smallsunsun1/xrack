@@ -31,7 +31,7 @@ pub use localization::{
     ResolvedTranslations, check_missing_translation_catalog, check_translation_sources,
     resolve_translations,
 };
-pub use scene_plan::ScenePlan;
+pub use scene_plan::{LayoutSlot, ScenePlan};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},

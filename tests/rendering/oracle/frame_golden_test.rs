@@ -1,5 +1,6 @@
 //! A retained swapchain and a full offscreen pass must agree on every update.
 //! Three independently authored PNGs protect against shared renderer defects.
+mod constraints;
 mod pixels;
 mod rich;
 

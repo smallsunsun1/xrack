@@ -2927,6 +2927,29 @@ fn suggest<'a>(
         }
         return;
     }
+    if let [_, op] = head
+        && matches!(op.text, ":" | "<-")
+        && let Role::Element { kind, .. } = index.scopes[scope].role
+        && let Some(item) = builtins::ItemKind::from_name(kind)
+        && xrack_ir::semantic::binding_target(item, first)
+            == Some(xrack_ir::semantic::BindingTarget::LayoutItem)
+    {
+        let component = index.component(scope);
+        for (slot, candidate) in index.scopes.iter().enumerate() {
+            if let Role::Element { id: Some(id), kind } = candidate.role
+                && component == index.component(slot)
+                && kind != "LayoutItemProxy"
+                && xrack_ir::semantic::geometry_owner(kind)
+                && !index.ancestors(scope).any(|parent| parent == slot)
+                && index
+                    .ancestors(slot)
+                    .all(|i| index.scopes[i].repeat_model.is_empty())
+            {
+                items.add(id, VARIABLE, "layout target");
+            }
+        }
+        return;
+    }
     if let Some(lines) = xrack_ir::semantic::anchor_target_lines(first)
         && let [_, operator, rest @ ..] = head
         && matches!(operator.text, ":" | "<-")

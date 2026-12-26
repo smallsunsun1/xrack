@@ -91,8 +91,21 @@ fn cells(node: &Node) -> Vec<Cell<'_>> {
 struct Tracks {
     x: Vec<AxisInfo>,
     y: Vec<AxisInfo>,
+    columns: Vec<f32>,
     x_gap: f32,
     y_gap: f32,
+}
+
+fn fit(tracks: &[AxisInfo], gap: f32, extent: f32) -> Vec<f32> {
+    let gaps = gap * tracks.len().saturating_sub(1) as f32;
+    let mut offsets = Vec::with_capacity(tracks.len() + 1);
+    offsets.push(0.);
+    let mut next = 0.;
+    for size in fit_axis(tracks.iter().copied(), extent - gaps) {
+        next += size + gap;
+        offsets.push(next);
+    }
+    offsets
 }
 
 impl Tracks {
@@ -120,17 +133,44 @@ impl Tracks {
                     .max()
                     .unwrap_or(0)
             ],
+            columns: Vec::new(),
             x_gap: dimension(node, "horizontal-spacing").unwrap_or(gap),
             y_gap: dimension(node, "vertical-spacing").unwrap_or(gap),
         };
-        let metrics: Vec<_> = cells
+        let mut metrics: Vec<_> = cells
             .iter()
             .map(|cell| measure_node(cell.node, available, text))
             .collect();
-        for (grid_axis, gap, horizontal) in [
-            (&mut tracks.x, tracks.x_gap, true),
-            (&mut tracks.y, tracks.y_gap, false),
-        ] {
+        // Resolve horizontal spans before calculating the row requirements.
+        // Percentages still refer to the grid's inner size. Only the wrap
+        // width comes from the fitted cell, including internal column gaps.
+        for horizontal in [true, false] {
+            if !horizontal {
+                tracks.columns = fit(&tracks.x, tracks.x_gap, available.width);
+                for (cell, info) in cells.iter().zip(&mut metrics) {
+                    let width = info.x.clamp(
+                        tracks.columns[cell.col + cell.cols]
+                            - tracks.columns[cell.col]
+                            - tracks.x_gap,
+                    );
+                    if width != crate::linear::measurement_width(cell.node, available)
+                        && crate::linear::reflows_at_width(cell.node)
+                    {
+                        info.y = crate::linear::measure_with_width(
+                            cell.node,
+                            available,
+                            Some(width),
+                            text,
+                        )
+                        .y;
+                    }
+                }
+            }
+            let (grid_axis, gap) = if horizontal {
+                (&mut tracks.x, tracks.x_gap)
+            } else {
+                (&mut tracks.y, tracks.y_gap)
+            };
             let mut contributions: Vec<_> = cells
                 .iter()
                 .zip(&metrics)
@@ -214,18 +254,8 @@ pub(crate) fn children(
     let size = Size::new(inner.width, inner.height);
     let cells = cells(node);
     let (tracks, metrics) = Tracks::measure(node, &cells, size, text);
-    let fit = |tracks: Vec<AxisInfo>, gap: f32, extent: f32| {
-        let gaps = gap * tracks.len().saturating_sub(1) as f32;
-        let sizes = fit_axis(tracks, extent - gaps);
-        let mut offsets = Vec::with_capacity(sizes.len() + 1);
-        offsets.push(0.0);
-        for size in sizes {
-            offsets.push(offsets.last().copied().unwrap_or(0.0) + size + gap);
-        }
-        offsets
-    };
-    let x = fit(tracks.x, tracks.x_gap, inner.width);
-    let y = fit(tracks.y, tracks.y_gap, inner.height);
+    let x = tracks.columns;
+    let y = fit(&tracks.y, tracks.y_gap, inner.height);
     let hidden = Rect::new(inner.x, inner.y, 0.0, 0.0);
     let mut placements = node
         .children

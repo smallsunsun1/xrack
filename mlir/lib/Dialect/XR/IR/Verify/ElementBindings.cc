@@ -393,7 +393,8 @@ LogicalResult ElementVerifier::verifySceneView(BindOp bind) {
          name == "fog-volume-density-samples" || name == "layer-mask" ||
          name == "scene-effect-history-revision" ||
          name == "render-extension-revision" ||
-         name == "render-stats-revision" || name == "particle-budget" ||
+         name == "render-stats-revision" || name == "render-fps" ||
+         name == "particle-budget" ||
          name == "bake-denoise-passes") &&
         !isa<IntType>(type)) ||
        (name == "physics-world" && !isa<PhysicsWorld3DType>(type)) ||

@@ -244,6 +244,38 @@ impl RowMeasurements {
 
 const MAX_MEASURED_ROWS: usize = 4096;
 const MAX_FRAME_MEASUREMENTS: usize = 4096;
+const MAX_RETAINED_METRICS: usize = 32_768;
+
+// A weak snapshot key changes on a write to the node or any descendant.
+// The available size is separate from a width assigned by a parent track.
+#[derive(PartialEq, Eq, Hash)]
+struct RetainedKey {
+    node: SharedNodeIdentity,
+    width: u32,
+    height: u32,
+    assigned: Option<u32>,
+}
+
+#[derive(Default)]
+struct RetainedMeasurements {
+    typography: std::rc::Weak<()>,
+    entries: HashMap<RetainedKey, (u64, Metrics)>,
+}
+
+impl RetainedMeasurements {
+    fn begin(&mut self, revision: Option<std::rc::Rc<()>>, frame: u64) {
+        let revision = revision
+            .as_ref()
+            .map_or_else(std::rc::Weak::new, std::rc::Rc::downgrade);
+        if !self.typography.ptr_eq(&revision) {
+            self.entries.clear();
+            self.typography = revision;
+        } else if self.entries.len() >= MAX_RETAINED_METRICS {
+            self.entries
+                .retain(|_, (last, _)| frame.wrapping_sub(*last) <= 1);
+        }
+    }
+}
 
 #[derive(PartialEq, Eq, Hash)]
 struct FrameMeasureKey {
@@ -263,12 +295,17 @@ struct FrameMeasurement {
 pub struct IntrinsicMeasurements {
     rows: HashMap<RowKey, RowMeasurements>,
     frame_metrics: HashMap<FrameMeasureKey, FrameMeasurement>,
+    retained: RetainedMeasurements,
     frame_fonts: [usize; 2],
     frame: u64,
     admission_limited: bool,
 }
 
 impl IntrinsicMeasurements {
+    pub(crate) fn start_layout(&mut self, revision: Option<std::rc::Rc<()>>) {
+        self.begin_frame();
+        self.retained.begin(revision, self.frame);
+    }
     pub(crate) fn begin_frame(&mut self) {
         self.frame_metrics.clear();
         if self.admission_limited {
@@ -282,6 +319,7 @@ impl IntrinsicMeasurements {
     pub fn set_frame_fonts(&mut self, fonts: [usize; 2]) {
         if self.frame_fonts != fonts {
             self.frame_metrics.clear();
+            self.retained.entries.clear();
             self.frame_fonts = fonts;
         }
     }
@@ -480,11 +518,21 @@ pub(crate) fn measure(node: &Node, available: Size, text: &mut impl TextMeasurer
     measure_with_width(node, available, None, text)
 }
 
-fn reflows_at_width(node: &Node) -> bool {
+pub(crate) fn reflows_at_width(node: &Node) -> bool {
     flow::uses_flow(node)
         || crate::label::reflows_at_width(node)
-        || (is_pane(node.kind) || matches!(node.kind, ItemKind::Loader | ItemKind::LoaderCandidate))
-            && node.children.iter().any(reflows_at_width)
+        || (is_pane(node.kind)
+            || matches!(
+                node.kind,
+                ItemKind::Loader
+                    | ItemKind::LoaderCandidate
+                    | ItemKind::GridLayout
+                    | ItemKind::VerticalLayout
+                    | ItemKind::HorizontalLayout
+            ))
+            && (node.layout_dependencies().is_some_and(|hint| {
+                hint.depends_on(xrack_runtime::LayoutDependencies::HEIGHT_FOR_WIDTH)
+            }) || node.children.iter().any(reflows_at_width))
 }
 
 pub(crate) fn measurement_width(node: &Node, reference: Size) -> f32 {
@@ -588,7 +636,7 @@ pub(crate) fn measure_with_width(
     text: &mut impl TextMeasurer,
 ) -> Metrics {
     let Some(key) = node.row_key.filter(|_| node.has_shared_storage()) else {
-        return measure_linear_container(node, reference, assigned_width, text);
+        return measure_snapshot(node, reference, assigned_width, text);
     };
     let constraints = Constraints {
         reference,
@@ -605,6 +653,85 @@ pub(crate) fn measure_with_width(
         && let Some(cache) = text.intrinsic_measurements()
     {
         cache.insert(key, node, constraints, metrics);
+    }
+    metrics
+}
+
+fn stable_measurement(node: &Node) -> bool {
+    if node.row_key.is_some() || node.list.is_some() {
+        return false;
+    }
+    match node.kind {
+        ItemKind::Text | ItemKind::Label | ItemKind::Rectangle => node.children.is_empty(),
+        ItemKind::Pane
+        | ItemKind::GridLayout
+        | ItemKind::Row
+        | ItemKind::VerticalLayout
+        | ItemKind::HorizontalLayout
+        | ItemKind::FlexboxLayout
+        | ItemKind::FlowLayout => node.children.iter().all(stable_measurement),
+        _ => false,
+    }
+}
+
+fn measure_snapshot(
+    node: &Node,
+    reference: Size,
+    assigned_width: Option<f32>,
+    text: &mut impl TextMeasurer,
+) -> Metrics {
+    // No measurements of live controls, lazy delegates or service-backed
+    // widgets may outlive a frame. Fixed boxes are cheaper to resolve directly.
+    if !matches!(
+        node.kind,
+        ItemKind::Text
+            | ItemKind::Label
+            | ItemKind::GridLayout
+            | ItemKind::HorizontalLayout
+            | ItemKind::VerticalLayout
+            | ItemKind::FlexboxLayout
+            | ItemKind::FlowLayout
+            | ItemKind::Pane
+    ) || node.properties.contains_key(Prop::WIDTH) && node.properties.contains_key(Prop::HEIGHT)
+    {
+        return measure_linear_container(node, reference, assigned_width, text);
+    }
+    let Some(cache) = text.frame_intrinsic_measurements() else {
+        return measure_linear_container(node, reference, assigned_width, text);
+    };
+    if cache.retained.typography.strong_count() == 0 {
+        return measure_linear_container(node, reference, assigned_width, text);
+    }
+    // Never trust a missing bit alone. Hand-built and patched subtrees can
+    // differ from their static declaration, including percentage heights.
+    use xrack_runtime::LayoutDependencies as Dep;
+    let independent = node.layout_dependencies().is_some_and(|plan| {
+        !plan.depends_on(Dep::PARENT_HEIGHT | Dep::DYNAMIC) && node.intrinsic_height_independent()
+    });
+    let key = RetainedKey {
+        node: node.snapshot_identity(),
+        width: reference.width.to_bits(),
+        height: if independent {
+            0
+        } else {
+            reference.height.to_bits()
+        },
+        assigned: assigned_width.map(f32::to_bits),
+    };
+    if let Some((last, value)) = cache.retained.entries.get_mut(&key) {
+        *last = cache.frame;
+        return *value;
+    }
+    let fonts = cache.frame_fonts;
+    let frame = cache.frame;
+    let metrics = measure_linear_container(node, reference, assigned_width, text);
+    if let Some(cache) = text.frame_intrinsic_measurements()
+        && cache.frame == frame
+        && cache.frame_fonts == fonts
+        && cache.retained.entries.len() < MAX_RETAINED_METRICS
+        && stable_measurement(node)
+    {
+        cache.retained.entries.insert(key, (frame, metrics));
     }
     metrics
 }

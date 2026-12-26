@@ -2,7 +2,7 @@
 
 /// Compatibility level expected by the Rust code emitted by xrackc.
 #[doc(hidden)]
-pub const CODEGEN_ABI_VERSION: u32 = 126;
+pub const CODEGEN_ABI_VERSION: u32 = 127;
 
 #[doc(hidden)]
 pub use xrack_syntax::builtins::{
@@ -346,8 +346,8 @@ pub use scene::widget::{
 };
 #[doc(hidden)]
 pub use scene_plan::{
-    GridCellPosition, GridCellSlot, GridPlanner, GridTrackInput, LoadedVectorPath, RenderPlan,
-    ScenePlanSlice, StaticVectorPath, VectorSegment,
+    GridCellPosition, GridCellSlot, GridPlanner, GridTrackInput, LayoutDependencies,
+    LoadedVectorPath, RenderPlan, ScenePlanSlice, StaticVectorPath, VectorSegment,
 };
 pub use scene_tracking::{SceneChanges, SceneIndex, SceneNodeId};
 pub use scene3d::Transform3D;
@@ -1199,12 +1199,14 @@ impl RoutedEvent<'_> {
     ) -> bool {
         let original_path = path;
         self.with_input(scene, path, |input| {
+            let mut relocated = false;
             let mut node = scene;
             let mut path = path;
             while let Some((&index, tail)) = path.split_first() {
                 let Some(child) = node.child_at(index) else {
                     return false;
                 };
+                relocated |= child.layout_origin.is_some();
                 if child.kind == ItemKind::Item2D
                     && let Some(delivered) = child.deliver_mounted_spatial_input(self, tail)
                 {
@@ -1237,6 +1239,12 @@ impl RoutedEvent<'_> {
                 native.is_some_and(|event| node.custom_item_event(event) == EventResult::Accept);
             if native_handled && matches!(self, Self::Key(..) | Self::Wheel(_)) {
                 return true;
+            }
+            if relocated {
+                return scene
+                    .logical_input_path(original_path)
+                    .is_some_and(|(logical, path)| ui.route_input(&logical, &path, input))
+                    || native_handled;
             }
             ui.route_input(scene, original_path, input) || native_handled
         })
@@ -2150,6 +2158,7 @@ pub struct Node(Rc<NodeStorage>);
 #[derive(Clone, Debug)]
 struct NodeStorage {
     render_plan: Option<RenderPlan>,
+    layout_dependencies: Option<LayoutDependencies>,
     render_inputs: Option<property::RenderInputs>,
     data: NodeData,
     action_source: Option<action_trace::ActionSourceRef>,
@@ -2253,6 +2262,7 @@ pub struct NodeData {
 #[doc(hidden)]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct NodeMetadata {
+    layout_origin: Option<Rc<scene::layout_proxy::Origin>>,
     spatial_physics: Option<Rc<scene3d::SpatialPhysicsPlan>>,
     spatial_pose_targets: Option<Rc<[scene3d::SpatialPoseTarget]>>,
     spatial_frame_projection: Option<Rc<scene3d::SpatialFrameProjection>>,
@@ -2706,6 +2716,7 @@ impl Node {
         };
         Self(Rc::new(NodeStorage {
             render_plan: None,
+            layout_dependencies: None,
             render_inputs: None,
             action_source: None,
             data,
@@ -2986,6 +2997,7 @@ impl Node {
         node.opacity.take();
         node.clipped_layout_group.take();
         node.height_independent_metrics.take();
+        node.layout_dependencies = None;
         &mut node.data
     }
 
@@ -3039,6 +3051,13 @@ impl Node {
             .is_some_and(<[usize]>::is_empty)
     }
 
+    #[doc(hidden)]
+    pub fn set_layout_dependencies(&mut self, plan: Option<LayoutDependencies>) {
+        Rc::make_mut(&mut self.0).layout_dependencies = plan;
+    }
+    pub fn layout_dependencies(&self) -> Option<LayoutDependencies> {
+        self.0.layout_dependencies
+    }
     #[doc(hidden)]
     pub fn set_render_plan(&mut self, plan: Option<RenderPlan>) {
         Rc::make_mut(&mut self.0).render_plan = plan;

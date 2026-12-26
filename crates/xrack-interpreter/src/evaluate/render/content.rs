@@ -244,6 +244,9 @@ impl Instance {
             if let Some(order) = &element.paint_plan {
                 node.set_shared_paint_order(order.clone());
             }
+            if element.layout_dependencies.is_some() {
+                node.set_layout_dependencies(element.layout_dependencies);
+            }
         }
         Ok(())
     }

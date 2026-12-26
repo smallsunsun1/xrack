@@ -403,6 +403,8 @@ def xrack_test_suites():
         tags = ["manual"],
         tests = [
             "//benchmarks:scene3d_benchmark",
+            "//benchmarks:frame_regions_gpu_test",
+            "//benchmarks:traffic_gpu_test",
             "//tests:spatial_3d_test",
             "//tests:engine_test",
             "//crates/xrack-renderer-wgpu:ray_query_test",

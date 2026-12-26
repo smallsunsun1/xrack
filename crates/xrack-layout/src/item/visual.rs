@@ -380,7 +380,9 @@ mod tests {
                 ItemKind::Decal3D,
                 ItemKind::PlanarReflection3D,
                 ItemKind::GameClock,
-                ItemKind::Area2D
+                ItemKind::Area2D,
+                // Projection replaces the slot with its real item before layout.
+                ItemKind::LayoutItemProxy
             ]
         );
     }

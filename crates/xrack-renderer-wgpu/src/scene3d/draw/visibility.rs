@@ -419,9 +419,10 @@ impl Culling<'_> {
             .objects
             .filter(|_| eligibility.count != 0 || eligibility.has_mesh_draws)
             .map(|objects| {
-                scene.instances.get(
+                scene.instances.get_projected(
                     (ctx.device, queue, ctx.encoder, &mut scene.uploads),
                     objects,
+                    frame.geometry,
                     &selected,
                 )
             });
@@ -435,12 +436,57 @@ impl Culling<'_> {
         );
         let keep_casters = node.boolean("shadows", false);
         scene.instances.retain_shadow_rows(keep_casters);
-        let covered = self.fully_inside(scene, ctx, queue, instances.as_ref());
-        let gpu_plan = if covered {
-            None
+        let sparse = if !keep_casters
+            && self.filter.is_none()
+            && self.gpu_culling()
+            && let Some((geometry, set)) = frame.geometry.zip(instances.as_ref())
+        {
+            scene.instances.sparse_plan(
+                (ctx.device, queue, ctx.encoder, &mut scene.uploads),
+                geometry,
+                set,
+                &mut scene.meshes,
+                self.view.culling_camera,
+            )
         } else {
-            self.frustum(scene, ctx, queue, stats, instances.as_ref())
+            None
         };
+        let sparse = sparse.or_else(|| {
+            if keep_casters
+                || !self.gpu_culling()
+                || self.filter.is_some()
+                || self.node.boolean("depth-prepass", false)
+                || self.node.boolean("ambient-occlusion", false)
+                || self.view.stencil.is_some()
+                || self.view.pipeline != CapturePipelineState::default()
+                || self.view.region != CaptureRegion::Full
+                || self.view.inline_origin.is_some()
+                || !self
+                    .view
+                    .culling_camera
+                    .same_frustum(self.view.raster_camera)
+                || frame.extensions.is_some()
+                || frame.source.color_pass.is_some()
+            {
+                return None;
+            }
+            scene.instances.material_plan(
+                (ctx.device, queue, ctx.encoder, &mut scene.uploads),
+                instances.as_ref()?,
+                self.objects?,
+                &mut scene.meshes,
+                (self.view.culling_camera, self.view.raster_size),
+                stats,
+            )
+        });
+        let covered = sparse.is_none() && self.fully_inside(scene, ctx, queue, instances.as_ref());
+        let gpu_plan = sparse.or_else(|| {
+            if covered {
+                None
+            } else {
+                self.frustum(scene, ctx, queue, stats, instances.as_ref())
+            }
+        });
         let masks = self.visible_rows(
             scene,
             instances.as_ref(),

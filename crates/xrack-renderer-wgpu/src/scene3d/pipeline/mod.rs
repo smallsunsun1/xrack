@@ -579,6 +579,8 @@ pub(super) struct Pipelines {
     pub capture_shader_constants: CaptureShaderConstants,
     pub globals: wgpu::BindGroupLayout,
     pub compact_material: wgpu::BindGroupLayout,
+    pub palette_material: wgpu::BindGroupLayout,
+    pub texture_palette: Option<wgpu::BindGroupLayout>,
     augment_globals: [Option<wgpu::BindGroupLayout>; MAX_TEXTURES],
     linked_globals: [Option<wgpu::BindGroupLayout>; 2],
     pub materials: [wgpu::BindGroupLayout; 2],
@@ -590,7 +592,7 @@ pub(super) struct Pipelines {
     receivers: [std::sync::OnceLock<wgpu::ShaderModule>; 12],
     shader: std::sync::OnceLock<wgpu::ShaderModule>,
     compact_shader: std::sync::OnceLock<wgpu::ShaderModule>,
-    compact_layouts: [std::sync::OnceLock<wgpu::PipelineLayout>; 4],
+    compact_layouts: [std::sync::OnceLock<wgpu::PipelineLayout>; 6],
     compact_variants: HashMap<CompactPipelineKey, wgpu::RenderPipeline>,
     #[cfg(target_os = "macos")]
     compact_preparation_attempted: bool,
@@ -1504,9 +1506,16 @@ pub(super) fn standard_mesh_shader(device: &wgpu::Device) -> wgpu::ShaderModule 
     planar_mesh_shader(device, &MaterialHooks::default().prepare(""))
 }
 
+fn texture_tables(device: &wgpu::Device) -> bool {
+    device.features().contains(
+        wgpu::Features::TEXTURE_BINDING_ARRAY
+            | wgpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING,
+    ) && device.limits().max_binding_array_elements_per_shader_stage >= super::TEXTURE_SLOTS
+}
+
 fn compact_mesh_shader(device: &wgpu::Device) -> wgpu::ShaderModule {
-    // This path needs morphs and material colors, but no texture sampling,
-    // skinning or primitive expansion. Keep those modules out of validation.
+    // Only add texture array declarations on supported devices. The other
+    // compact variants still build without descriptor indexing.
     let source = concat!(
         include_str!("../morph.wgsl"),
         "\n",
@@ -1518,9 +1527,22 @@ fn compact_mesh_shader(device: &wgpu::Device) -> wgpu::ShaderModule {
         "\n",
         include_str!("../compact_scene.wgsl")
     );
+    let source = if texture_tables(device) {
+        std::borrow::Cow::Owned(
+            [
+                "enable wgpu_binding_array;\n",
+                source,
+                "\n",
+                include_str!("../texture_palette.wgsl"),
+            ]
+            .concat(),
+        )
+    } else {
+        std::borrow::Cow::Borrowed(source)
+    };
     device.cached_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some("XRack untextured 3D mesh shader"),
-        source: mesh_input(wgpu::ShaderSource::Wgsl(source.into())),
+        label: Some("XRack compact mesh shader"),
+        source: mesh_input(wgpu::ShaderSource::Wgsl(source)),
     })
 }
 
@@ -1757,6 +1779,33 @@ impl Pipelines {
             count: None,
         };
         let globals = global_layout(device, 0, None);
+        let texture_palette = texture_tables(device).then(|| {
+            device.cached_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("XRack base texture descriptors"),
+                entries: &[
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 0,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                            multisampled: false,
+                        },
+                        count: std::num::NonZeroU32::new(super::TEXTURE_SLOTS),
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 1,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                        count: None,
+                    },
+                ],
+            })
+        });
+        let palette_material = device.cached_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("XRack indexed material palette layout"),
+            entries: &[uniform(1, wgpu::ShaderStages::VERTEX_FRAGMENT)],
+        });
         let compact_material = device.cached_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("XRack untextured 3D material layout"),
             entries: &[uniform(0, wgpu::ShaderStages::VERTEX_FRAGMENT)],
@@ -1803,6 +1852,8 @@ impl Pipelines {
                 .is_none_or(|value| value != "1"),
             globals,
             compact_material,
+            palette_material,
+            texture_palette,
             materials,
             shader_materials,
             environment,
@@ -1907,13 +1958,27 @@ impl Pipelines {
         key: CompactPipelineKey,
     ) -> &wgpu::PipelineLayout {
         let slot = usize::from(key.deformation.morph()) + 2 * usize::from(key.wide_lines);
-        self.compact_layouts[slot].get_or_init(|| {
-            let extra = self
-                .deformations
-                .get_for_line(key.deformation, key.wide_lines);
+        self.compact_layouts[if key.textured {
+            5
+        } else if key.palette {
+            4
+        } else {
+            slot
+        }]
+        .get_or_init(|| {
+            let extra = if key.textured {
+                self.texture_palette.as_ref()
+            } else {
+                self.deformations
+                    .get_for_line(key.deformation, key.wide_lines)
+            };
             let groups = [
                 Some(&self.globals),
-                Some(&self.compact_material),
+                Some(if key.palette {
+                    &self.palette_material
+                } else {
+                    &self.compact_material
+                }),
                 Some(&self.environment),
                 extra,
             ];
@@ -1983,6 +2048,22 @@ impl Pipelines {
             completed
         });
         self.compact_variants.extend(completed);
+    }
+
+    pub(super) fn palette_pipeline(
+        &mut self,
+        device: &wgpu::Device,
+        key: CompactPipelineKey,
+    ) -> Option<&wgpu::RenderPipeline> {
+        if !self.specialize_materials || !key.palette {
+            return None;
+        }
+        if !self.compact_variants.contains_key(&key) {
+            let shader = self.prepared_compact_shader(device).clone();
+            let pipeline = key.create(device, &shader, self.compact_layout(device, key));
+            self.compact_variants.insert(key, pipeline);
+        }
+        self.compact_variants.get(&key)
     }
 
     pub(super) fn get(

@@ -221,23 +221,44 @@ struct Slot {
     args: Option<Table>,
     vertices: Option<wgpu::Buffer>,
 }
+// A main camera and an auxiliary camera can both keep their GPU outputs.
+// A lane is owned by exactly one encode per frame. Contents are reusable
+// only after checking the camera, draw order, mesh parts and instance rows.
+#[derive(Default)]
+struct Lane {
+    slot: Slot,
+    previous: Option<Previous>,
+}
+
 #[derive(Default)]
 pub(super) struct Compiler {
     kernels: Option<[wgpu::ComputePipeline; 2]>,
-    resident: Slot,
+    resident: Lane,
+    auxiliary: Option<Box<Lane>>,
     orders: [Option<Option<[Option<usize>; 2]>>; 8],
     // A weak plan identity includes each mesh, order, winding, and material
     // class. Dynamic poses / data never participate in a cached GPU run.
     layout: Option<(Weak<InstanceDrawPlan>, Arc<Packet>)>,
-    pub(super) used: bool,
-    previous: Option<Previous>,
+    used: usize,
 }
 impl Compiler {
+    pub(super) fn begin_frame(&mut self) {
+        if self.used < 2 {
+            self.auxiliary = None;
+        }
+        self.used = 0;
+    }
     pub(super) fn discard_camera(&mut self) {
-        self.resident.camera = Default::default();
+        // A cancelled encoder can contain writes to any resident table.
+        // Drop its CPU mirrors with the GPU handles, not just the uniform.
+        self.resident = Lane::default();
+        self.auxiliary = None;
     }
     pub(super) fn invalidate(&mut self) {
-        self.previous = None;
+        self.resident.previous = None;
+        if let Some(lane) = &mut self.auxiliary {
+            lane.previous = None;
+        }
     }
 
     // Compile one scheduling decision per non-empty kernel set. The
@@ -321,15 +342,22 @@ impl Compiler {
         }
         let kernels = self.kernels.as_ref()?;
         // Never overwrite another view's arguments or output before it draws.
-        let mut extra = Slot::default();
-        let primary = !std::mem::replace(&mut self.used, true);
+        let mut extra = Lane::default();
+        let ordinal = self.used;
+        self.used += 1;
         let stamp = clip.map(|row| row.map(f32::to_bits));
-        let mut prior = if primary { self.previous.take() } else { None };
-        let slot = if !primary {
-            &mut extra
-        } else {
-            &mut self.resident
+        let lane = match ordinal {
+            0 => &mut self.resident,
+            1 if size <= 4 * 1024 * 1024
+                && packet.commands.len() <= 1024 * 1024
+                && set.buffer.size() <= 4 * 1024 * 1024 =>
+            {
+                self.auxiliary.get_or_insert_with(Default::default).as_mut()
+            }
+            _ => &mut extra,
         };
+        let mut prior = lane.previous.take();
+        let slot = &mut lane.slot;
         if slot.vertices.as_ref().is_none_or(|v| v.size() < size) {
             slot.vertices = Some(device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("XRG visible instance slices"),
@@ -348,7 +376,7 @@ impl Compiler {
             .map(|old| old.changes(packet, set));
         let args = packet.commands.allocate(&mut slot.args, device, stats);
         // Bound CPU history. Views using temporary buffers never replace it.
-        if primary && size <= 4 * 1024 * 1024 {
+        if ordinal < 2 && size <= 4 * 1024 * 1024 {
             let mut old = prior.take().unwrap_or_else(|| Previous {
                 source: Weak::new(),
                 vertices: Vec::new(),
@@ -363,7 +391,7 @@ impl Compiler {
             old.clip = stamp;
             old.keep_casters = keep_casters;
             old.packet = packet.clone();
-            self.previous = Some(old);
+            lane.previous = Some(old);
         }
         if changes.as_ref().is_some_and(|(_, rows)| *rows == 0) {
             stats.xrg_visibility_hits += 1;
@@ -374,9 +402,14 @@ impl Compiler {
             .map_or((&packet.descriptors, packet.candidates), |(runs, n)| {
                 (runs, *n)
             });
-        let camera =
-            slot.camera
-                .upload(device, encoder, uploads, clip, (keep_casters, false), stats);
+        let camera = slot.camera.upload(
+            device,
+            encoder,
+            uploads,
+            clip,
+            (keep_casters, false, [0, 0]),
+            stats,
+        );
         let runs: [Option<wgpu::Buffer>; 2] = std::array::from_fn(|i| {
             RunBuffer::update(
                 &mut slot.runs[i],
@@ -530,6 +563,8 @@ impl InstanceBuffers {
             args,
             starts,
             lod_meshes: Vec::new(),
+            part_rows: Vec::new(),
+            palette: false,
         };
         Some(Arc::new(ColorPlan {
             source: Arc::downgrade(set),

@@ -40,6 +40,7 @@ pub fn analyze(doc: &Document) -> Result<ir::Module, Vec<Diagnostic>> {
                 }
                 LoweredMember::BeginElement {
                     kind,
+                    layout_target,
                     delegate,
                     id,
                     span,
@@ -60,6 +61,7 @@ pub fn analyze(doc: &Document) -> Result<ir::Module, Vec<Diagnostic>> {
                     initial_focus: None,
                     scroll_target: None,
                     split_fill: None,
+                    layout_target,
                     callbacks: vec![],
                     handlers: vec![],
                     clipboard_paste: None,

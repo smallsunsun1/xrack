@@ -490,6 +490,7 @@ impl<'m> Loader<'m> {
                 None
             },
             grid_plan: scene_plan.grid.map(Arc::from),
+            layout_dependencies: scene_plan.dependencies,
             paint_plan: scene_plan.paint_order.map(Arc::from),
             static_subtree: static_subtree
                 .then(|| static_cache(op.static_subtree_group(), &self.assets.subtrees)),

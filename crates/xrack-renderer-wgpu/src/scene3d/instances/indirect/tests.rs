@@ -713,6 +713,52 @@ fn two_views_never_alias_mixed_color_outputs() -> Result<()> {
 }
 
 #[test]
+fn second_camera_keeps_its_indirect_commands_when_only_the_main_camera_turns() -> Result<()> {
+    let mut gpu = setup()?;
+    if !supported(&gpu.device, 4096 * INSTANCE_STRIDE) {
+        return Ok(());
+    }
+    let mut reference = setup()?;
+    let mut window = with_data(4096, false, true);
+    let mut map = window.children[0].clone();
+    map.set_property("y", Length(360.).into());
+    map.set_property("camera-yaw", Value::Float(53.));
+    map.set_property("frustum-culling", Value::Bool(true));
+    window.children.push(map);
+    for (i, angle) in [8., 13., -6.].into_iter().enumerate() {
+        camera(&mut window, angle, true);
+        window.children[1].set_property("ambient-intensity", Value::Float(0.25 + i as f64 * 0.2));
+        let before = gpu.scene_draw_stats();
+        let pixels = gpu
+            .snapshot(&window, 640, 720, 1., &Interaction::default())?
+            .rgba;
+        let after = gpu.scene_draw_stats();
+        let work = after.gpu_frustum_candidates - before.gpu_frustum_candidates;
+        if i == 0 {
+            assert!(work > 6144);
+        } else {
+            assert!((3072..=4096).contains(&work), "candidate count {work}");
+            assert!(after.xrg_visibility_hits > before.xrg_visibility_hits);
+            assert_eq!(
+                after.visibility_run_allocations,
+                before.visibility_run_allocations
+            );
+        }
+        let mut direct = window.clone();
+        for view in &mut direct.children {
+            view.set_property("frustum-culling", Value::Bool(false));
+        }
+        assert!(
+            pixels
+                == reference
+                    .snapshot(&direct, 640, 720, 1., &Interaction::default())?
+                    .rgba
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn direct_visibility_does_not_shift_indirect_offsets() {
     let mut packet = Packet::default();
     packet.direct(0..8);
@@ -795,6 +841,154 @@ fn benchmark_native_batches() -> Result<()> {
                     after.xrg_visibility_hits - before.xrg_visibility_hits
                 );
             }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn current_frame_occluder_keeps_edges_and_reveals_hidden_instances() -> Result<()> {
+    let mut renderer = setup()?;
+    if !super::super::super::instance_compact::eligible(&renderer.device, 3073 * INSTANCE_STRIDE)
+        || !renderer
+            .adapter
+            .get_downlevel_capabilities()
+            .flags
+            .contains(
+                wgpu::DownlevelFlags::COMPUTE_SHADERS | wgpu::DownlevelFlags::INDIRECT_EXECUTION,
+            )
+        || policy() == Policy::Off
+    {
+        return Ok(());
+    }
+    let mut reference = setup()?;
+    let input = Interaction::default();
+    let mut prior = None;
+    for (x, roll, reverse, curved) in [
+        (0., 0., false, false),
+        (0., 42., true, false),
+        (8., 0., false, false),
+        (0., 0., true, false),
+        (0., 0., false, true),
+        (8., 0., true, true),
+        (0., 0., true, true),
+    ] {
+        let records = (0..3073)
+            .map(|i| {
+                let side = if i == 0 && curved {
+                    1.55
+                } else if i == 0 {
+                    3.0
+                } else {
+                    0.08
+                };
+                let center = if i == 0 {
+                    x
+                } else if i == 3072 {
+                    3.4
+                } else {
+                    (i % 48) as f64 * 0.025 - 0.6
+                };
+                RecordValue::new(
+                    "Row",
+                    [
+                        ("id", Value::String(format!("unit-{i}"))),
+                        (
+                            "mesh",
+                            Value::String(
+                                if curved && i == 0 {
+                                    "primitive:sphere"
+                                } else {
+                                    "primitive:box"
+                                }
+                                .into(),
+                            ),
+                        ),
+                        ("x", Value::Float(center)),
+                        (
+                            "y",
+                            Value::Float(if i == 0 || i == 3072 {
+                                0.
+                            } else {
+                                (i / 48) as f64 * 0.022 - 0.7
+                            }),
+                        ),
+                        ("z", Value::Float(if i == 0 { 3. } else { 0. })),
+                        ("yaw", Value::Float(0.)),
+                        ("pitch", Value::Float(0.)),
+                        ("roll", Value::Float(if i == 0 { roll } else { 0. })),
+                        ("scale-x", Value::Float(side)),
+                        ("scale-y", Value::Float(side)),
+                        ("scale-z", Value::Float(0.2)),
+                        (
+                            "color",
+                            Value::Color(if i == 0 {
+                                Color(0x223344ff)
+                            } else {
+                                Color(0xea7000ff)
+                            }),
+                        ),
+                    ]
+                    .into_iter()
+                    .map(|(k, v)| (k.to_owned(), v))
+                    .collect(),
+                )
+            })
+            .collect();
+        let model = record_objects(&RecordList::new("Row", records), |_| None, |_| None);
+        let mut root = scene(1, false);
+        let props = &mut root.children[0].properties;
+        props.insert("model", Value::SceneObjects(model));
+        props.insert("camera-pitch", Value::Float(0.));
+        props.insert("camera-reverse-depth", Value::Bool(reverse));
+        props.insert("shadows", Value::Bool(false));
+        if curved {
+            props.insert("depth-prepass", true.into());
+        }
+        let before = renderer.scene_draw_stats();
+        camera(&mut root, 0., true);
+        let actual = renderer.snapshot(&root, 640, 360, 1., &input)?;
+        camera(&mut root, 0., false);
+        let expected = reference.snapshot(&root, 640, 360, 1., &input)?;
+        assert!(
+            actual.rgba == expected.rgba,
+            "x={x},roll={roll},reverse={reverse}"
+        );
+        assert!(prior.as_ref() != Some(&actual.rgba));
+        prior = Some(actual.rgba);
+        if curved && renderer.device.adapter_info().backend == wgpu::Backend::Metal {
+            assert_eq!(
+                renderer.scene_draw_stats().instance_hiz_views - before.instance_hiz_views,
+                1
+            );
+        }
+        if x == 0.
+            && (!curved
+                || renderer.scene_draw_stats().instance_hiz_views > before.instance_hiz_views)
+        {
+            let copy = renderer
+                .copy_material_commands()
+                .ok_or("missing occlusion pass")?;
+            let (tx, rx) = std::sync::mpsc::channel();
+            copy.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+                let _ = tx.send(r);
+            });
+            renderer.device.poll(wgpu::PollType::wait_indefinitely())?;
+            rx.recv_timeout(std::time::Duration::from_secs(10))??;
+            let mapped = copy.slice(..).get_mapped_range()?;
+            let count = u32::from_ne_bytes(mapped[4..8].try_into()?);
+            if curved {
+                let survivors = u32::from_ne_bytes(mapped[24..28].try_into()?);
+                assert_eq!(count, 1, "the occluding sphere must not cull itself");
+                assert!(
+                    (1..3072).contains(&survivors),
+                    "expected some rejected boxes and an exposed box, got {survivors}"
+                );
+            } else {
+                assert_eq!(count, 2, "wall and exposed box must remain visible");
+            }
+        } else if !curved {
+            assert!(renderer.copy_material_commands().is_none());
         }
     }
     Ok(())

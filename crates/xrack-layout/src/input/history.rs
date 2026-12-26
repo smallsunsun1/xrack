@@ -13,13 +13,25 @@ const EDIT_BYTES: usize = 1024 * 1024;
 const GROUP_INTERVAL: Duration = Duration::from_millis(750);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct EditorKey {
-    path: Vec<usize>,
-    row: Option<(usize, RowKey)>,
+pub(crate) enum EditorKey {
+    Mounted(xrack_runtime::MountedItemId),
+    Placement {
+        path: Vec<usize>,
+        row: Option<(usize, RowKey)>,
+    },
 }
 
 impl EditorKey {
     pub(crate) fn new(scene: &Node, target: &Target) -> Self {
+        // A visual parent can change without changing the edited document.
+        // Repeated delegates still belong to the logical row, even on remount.
+        if target.row_key.is_none()
+            && let Some(id) = target
+                .mounted_item()
+                .or_else(|| target.node_in(scene)?.mounted_item().map(|item| item.id()))
+        {
+            return Self::Mounted(id);
+        }
         let mut path = target.path.clone();
         let row = target.row_key.and_then(|key| {
             (1..=path.len()).rev().find_map(|depth| {
@@ -35,7 +47,7 @@ impl EditorKey {
                 path[slot] = 0;
             }
         }
-        Self { path, row }
+        Self::Placement { path, row }
     }
 }
 

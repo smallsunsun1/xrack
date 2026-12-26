@@ -12,10 +12,10 @@ const MAX_CACHED_SCROLL_VIEWS: usize = 8;
 const MAX_SCROLL_CAPTURE_ON_EDIT: usize = 4096;
 const MAX_CACHED_SCROLL_SLOTS: usize = MAX_CACHED_SCROLL_VIEWS * MAX_SCROLL_CAPTURE_ON_EDIT;
 const MAX_CACHED_SCROLL_NODES: usize = MAX_CACHED_SCROLL_SLOTS;
-const MAX_LOCAL_SUBTREE_NODES: usize = 128;
+const MAX_SHARED_MEASURED_ROW_NODES: usize = 128;
 // Preserve the previous worst-case number of cached layout nodes while
 // allowing more small subtrees to share the budget.
-const MAX_CACHED_LOCAL_NODES: usize = MAX_CACHED_ROWS * MAX_LOCAL_SUBTREE_NODES;
+const MAX_CACHED_LOCAL_NODES: usize = 65_536;
 const MAX_CACHED_LAYOUT_NODES: usize = MAX_CACHED_SCROLL_NODES + MAX_CACHED_LOCAL_NODES;
 const MAX_ABSOLUTE_LEAVES: usize = 1024;
 
@@ -49,6 +49,9 @@ impl LocalSubtree {
                     | ItemKind::Pane
                     | ItemKind::HorizontalLayout
                     | ItemKind::VerticalLayout
+                    | ItemKind::GridLayout
+                    | ItemKind::FlowLayout
+                    | ItemKind::FlexboxLayout
             )
         {
             Some(Self::Container)
@@ -688,12 +691,13 @@ mod local_layout_tests {
         for index in 0..(MAX_CACHED_ROWS - 1) {
             cache.local_subtrees.insert(
                 &[0, index],
-                entry(cache.local_frame, MAX_LOCAL_SUBTREE_NODES),
+                entry(cache.local_frame, MAX_SHARED_MEASURED_ROW_NODES),
             );
         }
-        cache
-            .local_subtrees
-            .insert(&[1, 0], entry(cache.local_frame, MAX_LOCAL_SUBTREE_NODES));
+        cache.local_subtrees.insert(
+            &[1, 0],
+            entry(cache.local_frame, MAX_SHARED_MEASURED_ROW_NODES),
+        );
         cache.local_nodes = MAX_CACHED_LOCAL_NODES;
         cache.local_visited = MAX_CACHED_ROWS;
         assert!(cache.scroll_geometry(&[0], &first).unwrap().caches_child(0));
@@ -705,7 +709,7 @@ mod local_layout_tests {
         );
         assert_eq!(cache.scroll_nodes, first_nodes);
         assert_eq!(cache.local_subtrees.len(), 1);
-        assert_eq!(cache.local_nodes, MAX_LOCAL_SUBTREE_NODES);
+        assert_eq!(cache.local_nodes, MAX_SHARED_MEASURED_ROW_NODES);
         assert_eq!(cache.local_visited, 1);
         cache.finish_frame();
 
@@ -1475,13 +1479,16 @@ impl RowLayoutCache {
         if self.typography.strong_count() == 0 {
             return None;
         }
-        let limit = (self.local_node_budget() - self.local_nodes_with(path, 0))
-            .min(MAX_LOCAL_SUBTREE_NODES);
+        // A local layout competes for the frame-wide budget. Do not discard
+        // all its reuse when one more child happens to cross a row-size cap.
+        let limit = self
+            .local_node_budget()
+            .saturating_sub(self.local_nodes_with(path, 0));
         if limit < kind.minimum_nodes() {
             return None;
         }
         let mut remaining = limit;
-        if !scroll_child(node, &mut remaining) {
+        if !eligible_child(node, &mut remaining, true) {
             return None;
         }
         let nodes = limit - remaining;
@@ -1748,7 +1755,7 @@ impl RowLayoutCache {
 }
 
 pub(crate) fn cacheable_shared_row(node: &Node) -> bool {
-    let mut remaining = MAX_LOCAL_SUBTREE_NODES;
+    let mut remaining = MAX_SHARED_MEASURED_ROW_NODES;
     scroll_child(node, &mut remaining)
 }
 
@@ -1764,27 +1771,37 @@ fn reserve_scroll_child(node: &Node, remaining: &mut usize) -> usize {
 }
 
 fn scroll_child(node: &Node, budget: &mut usize) -> bool {
+    eligible_child(node, budget, false)
+}
+
+fn eligible_child(node: &Node, budget: &mut usize, local: bool) -> bool {
     let Some(left) = budget.checked_sub(1) else {
         return false;
     };
     *budget = left;
     // These layouts use only positions local to the scroll content. Virtual
     // views, embedded viewports and overlays still resolve their own geometry.
-    matches!(
-        node.kind,
-        ItemKind::Empty
-            | ItemKind::Rectangle
-            | ItemKind::Pane
-            | ItemKind::HorizontalLayout
-            | ItemKind::VerticalLayout
-            | ItemKind::Label
-            | ItemKind::Text
-            | ItemKind::StyledText
-            | ItemKind::Image
-            | ItemKind::Path
-            | ItemKind::Button
-            | ItemKind::ButtonContent
-    ) && node.list.is_none()
+    (local
+        && matches!(
+            node.kind,
+            ItemKind::GridLayout | ItemKind::Row | ItemKind::FlexboxLayout | ItemKind::FlowLayout
+        )
+        || matches!(
+            node.kind,
+            ItemKind::Empty
+                | ItemKind::Rectangle
+                | ItemKind::Pane
+                | ItemKind::HorizontalLayout
+                | ItemKind::VerticalLayout
+                | ItemKind::Label
+                | ItemKind::Text
+                | ItemKind::StyledText
+                | ItemKind::Image
+                | ItemKind::Path
+                | ItemKind::Button
+                | ItemKind::ButtonContent
+        ))
+        && node.list.is_none()
         && !node.boolean("clip", false)
         && !node.scene_texture_only()
         && node
@@ -1794,7 +1811,7 @@ fn scroll_child(node: &Node, budget: &mut usize) -> bool {
         && node
             .children
             .iter()
-            .all(|child| scroll_child(child, budget))
+            .all(|child| eligible_child(child, budget, local))
 }
 
 pub(crate) fn cacheable(node: &Node) -> bool {

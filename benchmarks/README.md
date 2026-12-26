@@ -2,6 +2,35 @@
 
 Run from the repository root. Keep peer implementations, timing harnesses and comparison scripts here. [Regression tests](../tests/) own correctness assertions and can provide shared workloads through [test support](../tests/support/). Running the XRack suites does not require a Qt SDK.
 
+For the CPU cost of editing one label in a window with roughly ten thousand nodes, run `bazel run --config=fast-ui //benchmarks:layout_subtree_benchmark -- 31`. The CSV reports the first frame, median and P95 in nanoseconds after five warm-up edits. The last two columns count calls to fixed text metrics and reused local layouts per edit. The benchmark excludes source construction, GPU drawing and presentation. Append `--unique` after the iteration count to give every unchanged label distinct text of the same length. Run the same harness against both builds and alternate binary order. The 127 and 128 label groups straddle the former local subtree limit.
+
+For per-stage offscreen timings, run
+`bazel run --config=fast-ui //benchmarks:frame_regions_bench`.
+The three cases move 20 of 800 sprites, move a HUD over a stationary world,
+and turn the camera under the same HUD. Each uses 640 × 360 pixels, 24
+warmup frames and 120 measured frames. In each JSON record, `ns_p50_p95`
+contains pairs of nanoseconds for preparation, encoding and submission,
+GPU wait, and total frame time, in that order. Compare the pixel hashes,
+cache hits, projection counts and color draws before interpreting timings.
+GPU wait includes synchronization. These measurements exclude presentation.
+Run `bazel test --config=fast-ui //benchmarks:frame_regions_gpu_test` for
+byte comparisons against independent, uncached draws.
+
+Pass `--direct` to measure inline views with a moving HUD and then a moving
+camera. The JSON includes the number of inline renders and retained hits.
+For a real Metal window, the following benchmark exits after 180 animation
+callbacks. Add `--moving` to orbit the camera.
+
+```sh
+bazel build --config=fast-ui //benchmarks:frame_regions_bench
+XRACK_FRAME_PROFILE_DIR="$PWD/.tools/inline-profile" XRACK_FRAME_STREAM=1 \
+    bazel-bin/benchmarks/frame_regions_bench --window
+```
+
+Compare `draws` in the stream against the full-frame timestamps in
+`.timeline.csv`. Check separately for missing presentation callbacks.
+See [frame profiling](../docs/testing/profiling.md) for timing boundaries.
+
 | Workload | Entry point | What it measures |
 | --- | --- | --- |
 | [Compiler](compiler/) | `//benchmarks:compiler_benchmark` | Transform bindings, game queries and agent batching |
@@ -96,3 +125,57 @@ bazel-bin/examples/ironwood/frame_bench --window-replay --uhd \
 
 The encoder sets the playback rate. Use `--retire-trace` without capture
 to measure actual Ironwood frame delivery offscreen.
+
+## 4K traffic and material visibility
+
+`//benchmarks:traffic_bench` generates ten indexed GLBs, a painted variant
+of each mesh, and compiles
+[traffic.xr](driving_sim/traffic.xr). The same scene can run through
+the interpreter. Each of the 10,000 vehicles has six opaque material
+parts. Four moving solid decks occlude different portions of the grid.
+The open control moves the decks outside the viewport. The workload
+uses a 3840 × 2160 offscreen target, 4× MSAA and two queued frames.
+
+```sh
+bazel test -c opt //benchmarks:traffic_gpu_test
+bazel run -c opt //benchmarks:traffic_bench
+bazel run -c opt //benchmarks:traffic_bench -- --interpreter
+bazel run -c opt //benchmarks:traffic_bench -- --open
+bazel run -c opt //benchmarks:traffic_bench -- --verify
+bazel run -c opt //benchmarks:traffic_bench -- --interpreter --open --verify
+XRACK_XRG_CULL=off bazel run -c opt //benchmarks:traffic_bench -- --verify
+bazel run -c opt //benchmarks:traffic_bench -- --gpu-timeline /tmp/traffic.csv
+bazel run -c opt //benchmarks:traffic_bench -- --reference --cpu
+bazel run -c opt //benchmarks:traffic_bench -- --cpu
+bazel run -c opt //benchmarks:traffic_bench -- --hiz --verify
+bazel run -c opt //benchmarks:traffic_bench -- --textured --verify
+bazel run -c opt //benchmarks:traffic_bench -- --textured --reference --verify
+bazel run -c opt //benchmarks:traffic_bench -- --textured --interpreter --verify
+```
+
+The painted variant supplies six distinct base maps per vehicle. Check
+`texture_tables` for binds and `texture_uploads` for newly created tables.
+After warm-up, compatible adapters bind ten tables per frame and create
+none. Compare the same painted assets with `--textured --reference`.
+That comparison includes batching and residency as well as texture indexing.
+
+Use a compute-capable adapter with indirect drawing for the explicit GPU
+regression. Each timed run warms up 80 frames and measures another 80.
+Alternate the default and `--reference` paths on the same binary.
+The reference retains per-part culling but uses individual submissions
+and the preceding instance upload path. `--cpu` measures exclusive CPU
+stages inside queue submission, separately from scene preparation and
+waiting for GPU completion. `--hiz` requests an opaque depth prepass
+and current-frame hierarchical depth testing. The reported multi-draw
+call count is at the wgpu API boundary. `XRACK_XRG_CULL=off` separately
+disables material batching while retaining ordinary instance frustum
+culling. The open control can share a single visible instance stream across all six
+materials. Use `XRACK_XRG_CULL=hybrid` to measure separate material streams
+in that control. The benchmark reports completed offscreen throughput.
+It does not measure a native window's refresh rate.
+
+`--verify` uses 12 warm-up and 12 measured frames, reads back pixel hashes
+and, on the material path, the last frame's actual indirect counts. Add
+`--dump-dir /absolute/path` to write twelve raw RGBA8 images (about 380 MiB).
+Keep timing, timestamp capture and readback runs separate. Hardware timestamp
+queries are required for `--gpu-timeline`.

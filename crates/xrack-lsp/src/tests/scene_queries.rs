@@ -79,6 +79,7 @@ fn scene_viewport_options_have_viewport_specific_types() {
         ("render-sc", "render-scale", "float"),
         ("layer-ma", "layer-mask", "int"),
         ("cache-rend", "cache-rendering", "bool"),
+        ("render-fp", "render-fps", "int"),
         ("preload-m", "preload-model", "scenemodel3d"),
         ("lod-fa", "lod-fade-width", "length"),
         ("render-mo", "render-mode", "string"),
@@ -102,6 +103,18 @@ fn scene_viewport_options_have_viewport_specific_types() {
             "component App inherits Window {{ Rectangle {{ {prefix}| }} }}"
         ));
         assert!(!outside.iter().any(|item| item["label"] == name));
+    }
+}
+
+#[test]
+fn viewport_render_frequency_is_a_typed_binding() {
+    let source = "component App inherits Window { in-out property <int> hz: 10; SceneView3D { render-fps <- root.hz; } }";
+    assert!(analysis::analyze(URI, source, None).diagnostics.is_empty());
+    for wrong in [
+        source.replace("root.hz", "false"),
+        source.replace("SceneView3D", "Rectangle"),
+    ] {
+        assert!(!analysis::analyze(URI, &wrong, None).diagnostics.is_empty());
     }
 }
 

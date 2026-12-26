@@ -218,6 +218,7 @@ pub enum LoweredMember {
     ClipboardPaste(ir::ClipboardPaste),
     BeginElement {
         kind: LoweredElementKind,
+        layout_target: Option<String>,
         nonvisual: bool,
         delegate: Option<String>,
         id: Option<String>,

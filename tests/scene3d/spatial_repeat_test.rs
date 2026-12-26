@@ -271,9 +271,47 @@ fn retained_hierarchy_visits_only_dirty_subtrees_and_preserves_pinned_scenes() {
         assert_eq!(scene.as_ref(), read(&SceneProjectionCache::new()).as_ref());
         scene
     };
-    drop(read(&cache));
-    rows.set_row(9000, (9000, None, 7));
-    drop(check(1));
+    use xrack_runtime::scene3d::{SceneCamera, ray_hit_model};
+    let camera = SceneCamera::new(0., 0., 10., [960., 540.]).unwrap();
+    let cold = read(&cache);
+    let geometry = cold.geometry(&camera);
+    let original = geometry.stream_revision().unwrap();
+    let (initial, work) = geometry.retained_visibility(&camera);
+    assert_eq!(work, None);
+    assert_eq!(initial.visible_count(), 9999);
+    drop(geometry);
+    drop(cold);
+    rows.set_row(9000, (9000, None, 700));
+    let moved = check(1);
+    let geometry = moved.geometry(&camera);
+    assert_eq!(geometry.changed_objects_since(original), Some(&[8999][..]));
+    assert!(
+        geometry
+            .changed_objects_since(original.wrapping_add(1))
+            .is_none()
+    );
+    assert!((1..32).contains(&geometry.refitted_bvh_nodes()));
+    let (visible, work) = geometry.retained_visibility(&camera);
+    assert_eq!(work, Some(1));
+    assert_eq!(visible.visible_count(), 9998);
+    assert!(!visible.contains(8999));
+    assert!(initial.contains(8999));
+    assert_eq!(geometry.retained_visibility(&camera).1, Some(0));
+    let rotated = SceneCamera::new(90., 0., 10., [960., 540.]).unwrap();
+    let (mask, work) = geometry.retained_visibility(&rotated);
+    assert_eq!(work, None);
+    let reference = read(&SceneProjectionCache::new());
+    assert_eq!(*mask, reference.geometry(&rotated).visibility(&rotated));
+    let hit = ray_hit_model(
+        &moved,
+        Point3D::new(700., 0., 10.),
+        Vector3D::new(0., 0., -1.),
+        100.,
+        Some(1),
+    );
+    assert_eq!(hit.object_id, "n9000");
+    drop(geometry);
+    drop(moved);
     rows.set_row(2, (2, None, 3));
     rows.set_row(1, (1, Some(2), 5));
     let pinned = check(3);

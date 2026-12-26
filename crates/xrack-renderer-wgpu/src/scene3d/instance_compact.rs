@@ -133,7 +133,7 @@ impl ResidentCamera {
         encoder: &mut wgpu::CommandEncoder,
         uploads: &mut super::SceneUploads,
         clip: [[f32; 4]; 4],
-        (casters, lod): (bool, bool),
+        (casters, lod, extent): (bool, bool, [u32; 2]),
         stats: &mut super::SceneDrawStats,
     ) -> wgpu::Buffer {
         let mut bytes = [0; 80];
@@ -147,6 +147,8 @@ impl ResidentCamera {
         }
         bytes[64..68].copy_from_slice(&u32::from(casters).to_ne_bytes());
         bytes[68..72].copy_from_slice(&u32::from(lod).to_ne_bytes());
+        bytes[72..76].copy_from_slice(&extent[0].to_ne_bytes());
+        bytes[76..80].copy_from_slice(&extent[1].to_ne_bytes());
         if let Some((prior, buf)) = &mut self.0 {
             if *prior != bytes
                 && let Some(size) = wgpu::BufferSize::new(80)
@@ -170,7 +172,7 @@ impl ResidentCamera {
 }
 #[derive(Default)]
 pub(super) struct Frustum {
-    kernels: [Option<wgpu::ComputePipeline>; 4],
+    kernels: [Option<wgpu::ComputePipeline>; 6],
     pub used: bool,
     resident: Slot,
 }
@@ -179,7 +181,8 @@ struct Slot {
     scratch: Option<(wgpu::Buffer, wgpu::Buffer)>,
     tables: [Option<Table>; 2],
     camera: ResidentCamera,
-    bindings: [Option<Bindings>; 4],
+    screens: Option<(Vec<u8>, wgpu::Buffer)>,
+    bindings: [Option<Bindings>; 6],
 }
 struct Bindings {
     buffers: Vec<wgpu::Buffer>,
@@ -192,6 +195,9 @@ pub(super) struct Indirect {
     pub starts: Vec<u64>,
     // Only populated for GPU screen-space bins, in indirect draw order.
     pub lod_meshes: Vec<xrack_runtime::scene3d::Mesh3D>,
+    // Per-command base in the compacted vertex buffer, in source material order.
+    pub part_rows: Vec<u32>,
+    pub palette: bool,
 }
 
 #[derive(Default)]
@@ -218,12 +224,21 @@ impl Batches {
         mesh: &super::MeshBuffer,
         destination: u32,
     ) -> Option<()> {
-        let (low, high) = object.render_bounds();
+        self.push_bounds(rows, object.render_bounds(), &mesh.parts, destination)
+    }
+
+    pub fn push_bounds(
+        &mut self,
+        rows: &std::ops::Range<u32>,
+        (low, high): ([f32; 3], [f32; 3]),
+        parts: &[super::GpuPart],
+        destination: u32,
+    ) -> Option<()> {
         if rows.is_empty()
-            || mesh.parts.is_empty()
-            || mesh.parts.len() > 256
+            || parts.is_empty()
+            || parts.len() > 256
             || !low.iter().chain(&high).all(|x| x.is_finite())
-            || mesh.parts.iter().any(|p| {
+            || parts.iter().any(|p| {
                 p.surface.blend
                     || p.surface.transmission
                     || p.surface.topology != xrack_runtime::scene3d::MeshTopology::Triangles
@@ -231,7 +246,7 @@ impl Batches {
         {
             return None;
         }
-        bounds(&mut self.descriptors, (low, high), &mesh.parts);
+        bounds(&mut self.descriptors, (low, high), parts);
         self.starts.push(self.commands.len() as u64);
         if self.lod_bins {
             self.descriptors.extend([0; 16]);
@@ -243,8 +258,15 @@ impl Batches {
         }
         self.range(rows.start, rows.end);
         self.groups += rows.len().div_ceil(32) as u32;
-        self.commands.append(&mesh.parts);
+        self.commands.append(parts);
         Some(())
+    }
+    /// Extended descriptors reserve the third word after the destination
+    /// for the indexed indirect base instance relative to its mesh slice.
+    pub fn first_instance(&mut self, first: u32) {
+        debug_assert!(self.lod_bins);
+        let at = self.descriptors.len() - 24;
+        self.descriptors[at..at + 4].copy_from_slice(&first.to_ne_bytes());
     }
     // The same input range can feed several disjoint output ranges. Each
     // gets its own prefix sum and indirect count, with no GPU readback.
@@ -267,9 +289,15 @@ impl Batches {
     }
 }
 
+pub(super) enum Occlusion<'a> {
+    Screens(&'a [u8]),
+    Depth(&'a super::world::ViewDepth),
+}
+
 impl Frustum {
     pub fn discard_camera(&mut self) {
         self.resident.camera = Default::default();
+        self.resident.screens = None;
     }
     pub fn encode(
         &mut self,
@@ -280,11 +308,16 @@ impl Frustum {
         ),
         source: &wgpu::Buffer,
         rows: u32,
-        (clip, keep_casters): ([[f32; 4]; 4], bool),
+        (clip, keep_casters, occlusion): ([[f32; 4]; 4], bool, Option<Occlusion>),
         batches: &Batches,
         stats: &mut super::SceneDrawStats,
     ) -> Option<(wgpu::Buffer, Indirect)> {
         use wgpu::BufferUsages as Use;
+        let (screens, depth) = match occlusion {
+            Some(Occlusion::Screens(s)) => (Some(s), None),
+            Some(Occlusion::Depth(d)) => (None, Some(d)),
+            None => (None, None),
+        };
         let size = u64::from(batches.output_rows.max(rows)) * INSTANCE_STRIDE;
         let groups = batches.groups;
         let count = batches.starts.len() as u32;
@@ -303,7 +336,13 @@ impl Frustum {
             return None;
         }
         // Nonempty runs imply groups == count iff every run fits in one block.
-        let fused = groups == count && limits.max_storage_buffers_per_shader_stage >= 4;
+        if depth.is_some() && (keep_casters || limits.max_storage_buffers_per_shader_stage < 4) {
+            return None;
+        }
+        let fused = screens.is_none()
+            && depth.is_none()
+            && groups == count
+            && limits.max_storage_buffers_per_shader_stage >= 4;
         // Encoders within a frame may submit in a different order. Never
         // alias the output of another viewport in this frame.
         let additional_view = std::mem::replace(&mut self.used, true);
@@ -339,7 +378,13 @@ impl Frustum {
             encoder,
             uploads,
             clip,
-            (keep_casters, batches.lod_bins),
+            (
+                keep_casters,
+                batches.lod_bins,
+                depth.map_or([0, 0], |d| {
+                    [d.size[0], d.size[1] | (u32::from(d.reverse) << 31)]
+                }),
+            ),
             stats,
         );
         let [descriptors, commands] = &mut slot.tables;
@@ -358,6 +403,42 @@ impl Frustum {
         if fused {
             stats.gpu_fused_frustum_dispatches += 1;
         }
+        let occluders = screens.map(|bytes| {
+            if let Some((prior, binding)) = &mut slot.screens {
+                if prior.as_slice() == bytes {
+                    return binding.clone();
+                }
+                if super::SceneUploads::supported(device)
+                    && let Some(size) = wgpu::BufferSize::new(bytes.len() as u64)
+                {
+                    uploads.copy(device, encoder, binding, 0, bytes, size);
+                    prior.copy_from_slice(bytes);
+                    return binding.clone();
+                }
+            }
+            let binding = buffer(
+                device,
+                "Conservative screen occluders",
+                bytes,
+                Use::UNIFORM | Use::COPY_DST,
+            );
+            slot.screens = Some((bytes.to_vec(), binding.clone()));
+            binding
+        });
+        let covered = [
+            (0, source),
+            (3, &params),
+            (5, &runs),
+            (6, blocks),
+            (8, occluders.as_ref().unwrap_or(&params)),
+        ];
+        let hierarchy = [
+            (0, source),
+            (3, &params),
+            (5, &runs),
+            (6, blocks),
+            (9, depth.map_or(source, |d| &d.intervals)),
+        ];
         let passes = [
             (
                 "classify_rows",
@@ -383,14 +464,44 @@ impl Frustum {
                 single.as_slice(),
                 count,
             ),
+            (
+                "classify_covered",
+                "Material frustum and occlusion",
+                covered.as_slice(),
+                groups,
+            ),
+            (
+                "classify_hiz",
+                "Material Hi-Z visibility",
+                hierarchy.as_slice(),
+                groups,
+            ),
         ];
-        for index in if fused { 3..4 } else { 0..3 } {
+        for stage in if fused { 3..4 } else { 0..3 } {
+            let index = if stage == 0 && depth.is_some() {
+                5
+            } else if stage == 0 && occluders.is_some() {
+                4
+            } else {
+                stage
+            };
             let (entry, label, bindings, n) = passes[index];
             let cached = &mut slot.bindings[index];
             let kernel = self.kernels[index].get_or_insert_with(|| {
                 let module = device.cached_shader_module(wgpu::ShaderModuleDescriptor {
                     label: Some("XRack native instance visibility"),
-                    source: wgpu::ShaderSource::Wgsl(include_str!("instance_compact.wgsl").into()),
+                    source: wgpu::ShaderSource::Wgsl(if index == 5 {
+                        concat!(
+                            include_str!("instance_compact.wgsl"),
+                            "\n",
+                            include_str!("render_world/depth.wgsl"),
+                            "\n",
+                            include_str!("instance_hiz.wgsl")
+                        )
+                        .into()
+                    } else {
+                        include_str!("instance_compact.wgsl").into()
+                    }),
                 });
                 device.cached_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                     label: Some(entry),
@@ -441,6 +552,8 @@ impl Frustum {
                 args,
                 starts: batches.starts.clone(),
                 lod_meshes: Vec::new(),
+                part_rows: Vec::new(),
+                palette: false,
             },
         ))
     }

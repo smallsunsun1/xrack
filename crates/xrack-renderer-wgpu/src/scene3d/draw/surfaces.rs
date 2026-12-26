@@ -72,7 +72,6 @@ impl Visible<'_> {
         let requested_depth = node.boolean("depth-prepass", false);
         let scene_hiz = depth_policy.as_deref() != Some(std::ffi::OsStr::new("0"))
             && storage
-            && path != world::TrianglePath::Hardware
             && !offscreen
             && !depthless
             && inline_origin.is_none()
@@ -80,15 +79,17 @@ impl Visible<'_> {
             && depth_format == DEPTH_FORMAT
             && matches!(initial_depth, wgpu::LoadOp::Clear(_))
             && (requested_depth || depth_policy.as_deref() == Some(std::ffi::OsStr::new("1")))
-            && objects.is_some_and(|rows| {
-                rows.iter().enumerate().any(|(i, obj)| {
-                    visibility.contains(i as u32)
-                        && matches!(obj.mesh, Mesh3D::Imported(_))
-                        && obj.mesh.influences().is_none()
-                        && obj.mesh.morph_geometry().is_none()
-                        && path.wants(obj.mesh.vertices().len().div_ceil(96) as u32)
-                })
-            });
+            && ((requested_depth && instances.is_some_and(InstanceSet::supports_gpu_frustum))
+                || (path != world::TrianglePath::Hardware
+                    && objects.is_some_and(|rows| {
+                        rows.iter().enumerate().any(|(i, obj)| {
+                            visibility.contains(i as u32)
+                                && matches!(obj.mesh, Mesh3D::Imported(_))
+                                && obj.mesh.influences().is_none()
+                                && obj.mesh.morph_geometry().is_none()
+                                && path.wants(obj.mesh.vertices().len().div_ceil(96) as u32)
+                        })
+                    })));
         let (prepasses, scene_depth_prepass) = instances
             .as_ref()
             .filter(|_| stencil.is_none() && pipeline::uses_material_prepass(pipeline_state))

@@ -309,6 +309,41 @@ fn scene(coated: bool, opacity: Option<TextureData2D>) -> Node {
 }
 
 #[test]
+fn managed_pressure_preserves_live_meshes_and_rebuilds_evicted_assets()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut root = scene(true, Some(TextureData2D::from_rgba8(1, 1, vec![255; 4])));
+    for property in ["scene-captures", "scene-effects", "render-overrides"] {
+        root.children[0].properties.remove(property);
+    }
+    let input = Interaction::default();
+    let original = renderer.snapshot(&root, 64, 64, 1., &input)?.rgba;
+    let active = renderer.managed_gpu_usage();
+    assert!(active.mesh_bytes > 0);
+    assert!(active.packed_map_bytes + active.texture_bytes > 0);
+    renderer.set_managed_gpu_budget(Some(0));
+    let pressure = renderer.managed_gpu_usage();
+    assert_eq!(pressure.over_budget(), pressure.total());
+    assert_eq!(pressure.mesh_bytes, active.mesh_bytes);
+    assert_eq!(pressure.texture_bytes, active.texture_bytes);
+    assert!(original == renderer.snapshot(&root, 64, 64, 1., &input)?.rgba);
+    renderer.snapshot(&Node::new("Window", None), 64, 64, 1., &input)?;
+    renderer.set_managed_gpu_budget(Some(0));
+    let idle = renderer.managed_gpu_usage();
+    assert!(
+        idle.mesh_bytes < pressure.mesh_bytes,
+        "{pressure:?} -> {idle:?}"
+    );
+    renderer.set_managed_gpu_budget(None);
+    assert_eq!(renderer.managed_gpu_usage().over_budget(), 0);
+    assert!(original == renderer.snapshot(&root, 64, 64, 1., &input)?.rgba);
+    Ok(())
+}
+
+#[test]
 #[ignore = "requires a graphics adapter to exercise native GPU pipelines"]
 fn a_sixteen_texture_device_uses_only_the_current_material_budget()
 -> Result<(), Box<dyn std::error::Error>> {

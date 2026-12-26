@@ -206,6 +206,35 @@ fn position_child_completes_and_resolves_only_viewport_descendants() {
 }
 
 #[test]
+fn proxy_target_completion_and_definition_stay_in_component() {
+    let source = "component App inherits Window { editor := LineEdit {} bar := HorizontalLayout { LayoutItemProxy { target: editor; } } }";
+    assert!(analysis::analyze(URI, source, None).diagnostics.is_empty());
+    let items = complete_at(&source.replace("target: editor", "target: |"));
+    assert!(
+        items
+            .iter()
+            .any(|i| i["label"] == "editor" && i["detail"] == "layout target"),
+        "{items:?}"
+    );
+    assert!(!items.iter().any(|i| i["label"] == "bar"));
+    assert_eq!(
+        request_at(
+            "textDocument/definition",
+            URI,
+            &source.replace("target: editor", "target: |editor"),
+            None
+        ),
+        location_at(URI, &source.replace("editor :=", "|editor :="), "editor")
+    );
+    let invalid = source.replace("target: editor", "target: bar");
+    assert!(
+        !analysis::analyze(URI, &invalid, None)
+            .diagnostics
+            .is_empty()
+    );
+}
+
+#[test]
 fn layout_anchors_complete_and_diagnose_invalid_references() {
     for (marker, label, detail) in [
         ("anch|", "anchor-left", "string"),

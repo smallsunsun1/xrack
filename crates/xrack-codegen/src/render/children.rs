@@ -430,6 +430,11 @@ impl<'a> Generator<'a> {
                     out.extend(quote!(#name.set_static_paint_order(&[#(#order),*]);));
                 }
             }
+            if let Some(deps) = plan.dependencies {
+                let local = deps.local();
+                let subtree = deps.subtree();
+                out.extend(quote!(#name.set_layout_dependencies(::xrack_runtime::LayoutDependencies::new(#local,#subtree));));
+            }
         }
         Ok(())
     }

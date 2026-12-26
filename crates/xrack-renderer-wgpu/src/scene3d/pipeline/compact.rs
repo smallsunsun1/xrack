@@ -15,6 +15,8 @@ pub(in crate::scene3d) struct CompactPipelineKey {
     pub(super) deformation: Deformation,
     pub(super) wide_lines: bool,
     pub(super) packed_vertices: bool,
+    pub(super) palette: bool,
+    pub(super) textured: bool,
     format: wgpu::TextureFormat,
     depth_format: wgpu::TextureFormat,
     samples: u32,
@@ -81,6 +83,8 @@ impl CompactPipelineKey {
             deformation,
             wide_lines: surface.wide_lines,
             packed_vertices: surface.packed_vertices,
+            palette: false,
+            textured: false,
             format: output.format(),
             depth_format: output.depth_format(),
             samples: output.samples(),
@@ -101,6 +105,27 @@ impl CompactPipelineKey {
             reverse_depth: output.reverse_depth,
             reverse_winding: output.reverse_winding,
         })
+    }
+
+    pub(in crate::scene3d) fn as_palette(mut self, textured: bool) -> Option<Self> {
+        if self.alpha_mask
+            || self.blend
+            || self.clip_sections
+            || self.stenciled
+            || self.deformation != Deformation::Rigid
+            || self.wide_lines
+        {
+            return None;
+        }
+        if textured {
+            if self.vertex_colors || self.projection == CompactProjection::FlatOrthographic {
+                return None;
+            }
+            self.packed_vertices = false;
+            self.textured = true;
+        }
+        self.palette = true;
+        Some(self)
     }
 
     pub(super) fn create(
@@ -159,7 +184,13 @@ impl CompactPipelineKey {
             layout: Some(layout),
             vertex: wgpu::VertexState {
                 module: shader,
-                entry_point: Some(if self.packed_vertices {
+                entry_point: Some(if self.textured {
+                    "vertex_textured_palette"
+                } else if self.palette && self.packed_vertices {
+                    "vertex_palette_packed"
+                } else if self.palette {
+                    "vertex_palette"
+                } else if self.packed_vertices {
                     "vertex_packed"
                 } else if self.deformation.morph() {
                     "vertex_morph"
@@ -171,17 +202,36 @@ impl CompactPipelineKey {
                     ..Default::default()
                 },
                 buffers: &[
-                    Some(if self.packed_vertices {
+                    Some(if self.textured {
+                        wgpu::VertexBufferLayout {
+                            array_stride: COMPACT_VERTEX_LAYOUT.array_stride,
+                            step_mode: wgpu::VertexStepMode::Vertex,
+                            attributes: &const {
+                                wgpu::vertex_attr_array![
+                                    0 => Float32x3, 1 => Float32x3, 9 => Float32x2, 3 => Float32x4
+                                ]
+                            },
+                        }
+                    } else if self.packed_vertices {
                         PACKED_VERTEX_LAYOUT
                     } else {
                         COMPACT_VERTEX_LAYOUT
                     }),
                     GEOMETRY_LAYOUTS[1].clone(),
-                ],
+                    Some(wgpu::VertexBufferLayout {
+                        array_stride: 4,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &wgpu::vertex_attr_array![2 => Uint32],
+                    }),
+                ][..if self.palette { 3 } else { 2 }],
             },
             fragment: Some(wgpu::FragmentState {
                 module: shader,
-                entry_point: Some(if self.alpha_mask || self.blend {
+                entry_point: Some(if self.textured {
+                    "fragment_textured_palette"
+                } else if self.palette {
+                    "fragment_palette"
+                } else if self.alpha_mask || self.blend {
                     "fragment_main"
                 } else {
                     "fragment_opaque"

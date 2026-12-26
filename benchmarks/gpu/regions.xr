@@ -1,0 +1,52 @@
+struct CacheActor {
+    id: string, mesh: string,
+    x: float, y: float, z: float,
+    scale-x: float, scale-y: float, scale-z: float,
+    yaw: float, pitch: float, roll: float, color: color,
+}
+
+export component Regions inherits Window {
+    width <- 640px;
+    height <- 360px;
+    background <- #141d29;
+    property <color> ball-color: #e8b158;
+    property <CacheActor> plain: CacheActor {
+        id: "", mesh: "primitive:box", x: 0, y: 0, z: 0,
+        scale-x: 1, scale-y: 1, scale-z: 1, yaw: 0, pitch: 0, roll: 0, color: #ffffff,
+    };
+    property <[CacheActor]> scene <- [
+        CacheActor {
+            id: "ball", mesh: "primitive:sphere", x: -1.25,
+            scale-x: 1.3, scale-y: 1.3, scale-z: 1.3, color: root.ball-color, ..root.plain
+        },
+        CacheActor {
+            id: "cube", x: 1.4, y: 0.3, z: -1.5, yaw: 27, roll: 14,
+            color: #6dc3de, scale-x: 1.35, scale-y: 1.35, scale-z: 1.35, ..root.plain
+        },
+        CacheActor {
+            id: "plinth", y: -0.85, scale-x: 6.5, scale-y: 0.25, scale-z: 5.5,
+            color: #6d7a91, ..root.plain
+        },
+    ];
+
+    in-out property <bool> direct: false;
+    in-out property <bool> presenting: false;
+    in-out property <bool> orbit: false;
+    in-out property <int> step: 0;
+    world := SceneView3D {
+        render-mode <- root.direct ? "inline" : "offscreen";
+        width <- 640px; height <- 328px;
+        model <- root.scene;
+        camera-yaw <- root.orbit ? root.step * 1.0 : 0.0; camera-pitch <- 8; camera-distance <- 8;
+        scene-background <- #202c3e;
+        shadows <- true; shadow-map-size <- 512;
+    }
+    Rectangle { x <- 3px * root.step; y <- 338px; width <- 32px; height <- 12px; background <- #ffc657; }
+    clock := FrameAnimation {
+        running <- root.presenting;
+        triggered(delta, seconds, frame) => {
+            root.step = frame;
+            if frame >= 180 { root.close(); }
+        }
+    }
+}

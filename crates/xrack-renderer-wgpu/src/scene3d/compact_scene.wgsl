@@ -26,7 +26,10 @@ struct CompactMaterial {
     emissive: vec4<f32>,
 }
 
-@group(1) @binding(0) var<uniform> material: CompactMaterial;
+@group(1) @binding(0) var<uniform> fixed_material: CompactMaterial;
+// The per-vertex slot is constant over a triangle. The palette path is
+// restricted to opaque surfaces without section planes.
+@group(1) @binding(1) var<uniform> palette: array<CompactMaterial,64>;
 
 struct CompactVertex {
     @builtin(vertex_index) index: u32,
@@ -50,7 +53,7 @@ struct CompactVertexOut {
     @location(7) @interpolate(flat) section_rank: u32,
 }
 
-fn transform(vertex: CompactVertex) -> CompactVertexOut {
+fn transform(vertex: CompactVertex, material: CompactMaterial) -> CompactVertexOut {
     let local = vec4(vertex.position, 1.0);
     let world = vec4(dot(vertex.model0, local), dot(vertex.model1, local), dot(vertex.model2, local), 1.0);
     var normal = vec3<f32>(0.0);
@@ -76,8 +79,8 @@ fn transform(vertex: CompactVertex) -> CompactVertexOut {
     // Equal vertex colors and normals per triangle make illumination uniform
     // over the face under directional lights and a parallel view.
     if VERTEX_ILLUMINATION {
-        let alpha = surface_alpha(output);
-        output.tint = select(vec4(0.0), shade(output, true, alpha), alpha > 0.0);
+        let alpha = surface_alpha(output, material);
+        output.tint = select(vec4(0.0), shade(output, true, alpha, material), alpha > 0.0);
     }
     return output;
 }
@@ -96,12 +99,12 @@ struct PackedVertex {
 @vertex
 fn vertex_packed(vertex: PackedVertex) -> CompactVertexOut {
     return transform(CompactVertex(vertex.index, vertex.position, vertex.normal,
-        vec4(1.0), vertex.model0, vertex.model1, vertex.model2, vertex.tint, vertex.metadata));
+        vec4(1.0), vertex.model0, vertex.model1, vertex.model2, vertex.tint, vertex.metadata), fixed_material);
 }
 
 @vertex
 fn vertex_main(vertex: CompactVertex) -> CompactVertexOut {
-    return transform(vertex);
+    return transform(vertex, fixed_material);
 }
 
 @vertex
@@ -113,7 +116,7 @@ fn vertex_morph(vertex: CompactVertex) -> CompactVertexOut {
     if morph_settings.geometry.y > 10u {
         deformed.color = clamp(vertex.color + delta.color, vec4(0.0), vec4(1.0));
     }
-    return transform(deformed);
+    return transform(deformed, fixed_material);
 }
 
 struct CompactLighting {
@@ -126,7 +129,7 @@ struct CompactLighting {
     diffuse: vec3<f32>,
 }
 
-fn directional_light(light: Light, surface: CompactLighting) -> vec3<f32> {
+fn directional_light(light: Light, surface: CompactLighting, material: CompactMaterial) -> vec3<f32> {
     let l = light.axis_inverse_range.xyz;
     let nl = clamp(dot(surface.n, l), 0.0, 1.0);
     if nl <= 0.0 {
@@ -145,7 +148,7 @@ fn directional_light(light: Light, surface: CompactLighting) -> vec3<f32> {
     return ((diffuse + specular) * nl) * light.radiance.xyz;
 }
 
-fn directional_color(world: vec3<f32>, n: vec3<f32>, albedo: vec3<f32>) -> vec3<f32> {
+fn directional_color(world: vec3<f32>, n: vec3<f32>, albedo: vec3<f32>, material: CompactMaterial) -> vec3<f32> {
     var v = -globals.view_depth.xyz;
     if PERSPECTIVE_PROJECTION {
         v = normalize(globals.eye.xyz - world);
@@ -164,15 +167,15 @@ fn directional_color(world: vec3<f32>, n: vec3<f32>, albedo: vec3<f32>) -> vec3<
         (albedo * (1.0 - metallic)) / 3.14159265);
     var direct = vec3(0.0);
     if GLOBAL_DIRECTIONAL_COUNT >= 1u {
-        direct += directional_light(lighting.lights[0], surface);
+        direct += directional_light(lighting.lights[0], surface, material);
     }
     if GLOBAL_DIRECTIONAL_COUNT == 2u {
-        direct += directional_light(lighting.lights[1], surface);
+        direct += directional_light(lighting.lights[1], surface, material);
     }
     return material.emissive.rgb + direct;
 }
 
-fn shade(vertex: CompactVertexOut, front: bool, alpha: f32) -> vec4<f32> {
+fn shade(vertex: CompactVertexOut, front: bool, alpha: f32, material: CompactMaterial) -> vec4<f32> {
     var albedo = vertex.tint.rgb;
     if USE_VERTEX_COLORS {
         albedo *= material.base.rgb * vertex.color.rgb;
@@ -180,7 +183,7 @@ fn shade(vertex: CompactVertexOut, front: bool, alpha: f32) -> vec4<f32> {
     var base = albedo;
     if PBR_MATERIAL {
         let normal = normalize(vertex.normal);
-        base = directional_color(vertex.world, select(-normal, normal, front), albedo);
+        base = directional_color(vertex.world, select(-normal, normal, front), albedo, material);
     } else if UNLIT_PRIMITIVE {
         base += material.emissive.rgb;
     }
@@ -199,10 +202,10 @@ fn fragment_opaque(vertex: CompactVertexOut, @builtin(front_facing) front: bool)
     if VERTEX_ILLUMINATION {
         return vertex.tint;
     }
-    return shade(vertex, front, 1.0);
+    return shade(vertex, front, 1.0, fixed_material);
 }
 
-fn surface_alpha(vertex: CompactVertexOut) -> f32 {
+fn surface_alpha(vertex: CompactVertexOut, material: CompactMaterial) -> f32 {
     let vertex_color = select(vec4<f32>(1.0), vertex.color, USE_VERTEX_COLORS);
     let surface = material.base * vertex_color;
     var alpha = 1.0;
@@ -231,9 +234,30 @@ fn fragment_main(vertex: CompactVertexOut, @builtin(front_facing) front: bool) -
         }
         return vertex.tint;
     }
-    let alpha = surface_alpha(vertex);
+    let alpha = surface_alpha(vertex, fixed_material);
     if alpha <= 0.0 {
         discard;
     }
-    return shade(vertex, front, alpha);
+    return shade(vertex, front, alpha, fixed_material);
+}
+
+@vertex
+fn vertex_palette(vertex: CompactVertex, @location(2) slot:u32) -> CompactVertexOut {
+    var out=transform(vertex,palette[slot]);
+    out.section_rank=slot;
+    return out;
+}
+
+@vertex
+fn vertex_palette_packed(vertex: PackedVertex, @location(2) slot:u32) -> CompactVertexOut {
+    var out=transform(CompactVertex(vertex.index,vertex.position,vertex.normal,
+        vec4(1.0),vertex.model0,vertex.model1,vertex.model2,vertex.tint,vertex.metadata),palette[slot]);
+    out.section_rank=slot;
+    return out;
+}
+
+@fragment
+fn fragment_palette(vertex:CompactVertexOut, @builtin(front_facing) front:bool) -> @location(0) vec4f {
+    if VERTEX_ILLUMINATION { return vertex.tint; }
+    return shade(vertex,front,1.0,palette[vertex.section_rank]);
 }

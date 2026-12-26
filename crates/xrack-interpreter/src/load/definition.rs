@@ -50,11 +50,16 @@ impl<'m> Loader<'m> {
             ..Self::default()
         };
         let mut root = None;
+        let mut layout_slots = Vec::new();
         for child in op.children() {
             match child.kind() {
                 OperationKind::Property => loader.property("root", child)?,
                 OperationKind::Callback => loader.callback("root", child)?,
-                OperationKind::Element => root = Some(loader.element(child)?),
+                OperationKind::Element => {
+                    layout_slots = xrack_resources::ScenePlan::layout_slots(child)
+                        .map_err(|e| invalid(child, e))?;
+                    root = Some(loader.element(child)?);
+                }
                 OperationKind::End => {}
                 kind if kind.is_expression() => {}
                 _ => return Err(unsupported(child, child.name())),
@@ -79,6 +84,7 @@ impl<'m> Loader<'m> {
         let root = root.ok_or_else(|| invalid(op, "component has no root element"))?;
         let button_groups = group::members(&root);
         Ok(Definition {
+            layout_slots,
             render_slots: if use_visual_plan {
                 op.render_slot_count()
             } else {

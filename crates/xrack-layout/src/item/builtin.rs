@@ -15,6 +15,10 @@ use xrack_runtime::{ControlBehavior as B, Node, Orientation, is_multiline_text_i
 struct PreferredSize(Size, ItemPaint);
 
 impl Item for PreferredSize {
+    fn reuses_placement(&self) -> bool {
+        matches!(self.1, ItemPaint::Rectangle)
+    }
+
     fn node_only_descriptor(&self) -> bool {
         true
     }
@@ -355,6 +359,10 @@ struct Image {
 struct TileMap;
 
 impl Item for TileMap {
+    fn reuses_placement(&self) -> bool {
+        true
+    }
+
     fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
         use super::visual::Content;
         cx.content(Content::Tiles)

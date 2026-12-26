@@ -306,6 +306,15 @@ impl Node {
             {
                 false
             }
+            _ if ignore_transform
+                && self.kind == ItemKind::Camera2D
+                && matches!(
+                    key.name(),
+                    "center" | "zoom" | "rotation" | "limit-min" | "limit-max"
+                ) =>
+            {
+                false
+            }
             Some(Id::X | Id::Y) if local => false,
             Some(id) if ignore_transform && id.layout_class() == Some(LayoutClass::Transform) => {
                 false

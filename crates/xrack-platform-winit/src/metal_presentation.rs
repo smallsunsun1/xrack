@@ -424,6 +424,21 @@ pub(crate) fn acquire(
     })
 }
 
+fn profile_presentation(anchor: u64, now: f64, presented: f64) -> Option<u64> {
+    let delta = (presented - now) * 1_000_000.0;
+    (delta.is_finite() && delta >= 0.).then(|| anchor.saturating_add(delta.round() as u64))
+}
+
+#[test]
+fn display_and_submission_share_the_profile_origin() {
+    assert_eq!(
+        profile_presentation(1200, 435204., 435204.0166667),
+        Some(17867)
+    );
+    assert_eq!(profile_presentation(1200, 435204., 435203.99), None);
+    assert_eq!(profile_presentation(1200, 435204., f64::NAN), None);
+}
+
 impl Frame {
     pub(crate) fn encode_present(
         &self,
@@ -480,14 +495,15 @@ impl Frame {
                     );
                 }
                 cadence.record(host_micros);
-                if let Some((capture, anchor, stream)) = &timeline {
+                if let Some((capture, anchor, stream)) = &timeline
+                    && let Some(at) = profile_presentation(*anchor, now, presented)
+                {
+                    // Both CSV streams use the profiler epoch. Cadence and
+                    // native input above use the absolute Metal clock.
                     if let Some(stream) = stream {
-                        stream.record(host_micros);
+                        stream.record(at);
                     }
-                    let delta = ((presented - now) * 1_000_000.0).round();
-                    if delta >= 0.0 {
-                        capture.record(anchor.saturating_add(delta as u64));
-                    }
+                    capture.record(at);
                 }
                 if let Some(feedback) = &feedback {
                     feedback.record(host_micros, latency);

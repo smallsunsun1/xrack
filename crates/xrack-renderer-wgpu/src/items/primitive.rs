@@ -762,7 +762,9 @@ impl Renderer {
         frame: crate::PaintFrame<'_>,
     ) -> Result<(), String> {
         let scale = frame.scale;
-        use crate::scene3d::retained_view::{Sampling, ViewSize, viewport_format};
+        use crate::scene3d::retained_view::{
+            INLINE_COPY, Sampling, ViewInputs, ViewSize, ViewTexture, viewport_format,
+        };
 
         let bounds = item.bounds;
         if !usable_rect(bounds) {
@@ -863,6 +865,7 @@ impl Renderer {
         };
         let format = viewport_format(&self.device, node);
         if format == crate::scene3d::COLOR_FORMAT
+            && node.int("render-fps").unwrap_or(0) <= 0
             && node.scene_view_render_mode() != xrack_runtime::SceneViewRenderMode::Offscreen
             && path.len() == 1
             && node.opacity() == 1.0
@@ -879,7 +882,46 @@ impl Renderer {
                 .visit_viewport(effect_owner, node, false, false);
             self.viewport_textures
                 .clear_disabled_temporal((path, self.scene_generation, scope), Sampling::default());
-            fill_rect(&mut self.canvas, content, &Paint::color(color(background)));
+            // Draw and copy at the original window coordinates. Switching a
+            // settled view to offscreen rendering changes edge pixels and
+            // exposes a different effective texture size to the component.
+            let size = ViewSize {
+                pixels: extent,
+                logical: effect_owner.logical_size,
+                scissor,
+                format: target.format(),
+            };
+            let retained = if frame.prepared_layout.is_some()
+                && target.usage().contains(INLINE_COPY)
+                && !self.using_capture_canvas()
+                && self
+                    .viewport_textures
+                    .admit_stable(node, effect_owner, size, true)
+            {
+                let inputs = ViewInputs {
+                    inline: Some((origin, [target.width(), target.height()])),
+                    fps: 0,
+                    reflections: Vec::new(),
+                    items: self.scene3d.viewport_item_versions(node, &self.device),
+                    extensions: Default::default(),
+                    automatic_camera: crate::scene3d::retained_view::automatic_camera(node),
+                };
+                let result = self.viewport_textures.get(
+                    &self.device,
+                    node,
+                    (path, self.scene_generation, scope),
+                    size,
+                    inputs,
+                    (Sampling::default(), false),
+                );
+                self.scene3d.stats.viewport_cache_allocations = self.viewport_textures.allocations;
+                result
+            } else {
+                None
+            };
+            if !matches!(retained, Some(ViewTexture::Ready(_))) {
+                fill_rect(&mut self.canvas, content, &Paint::color(color(background)));
+            }
             self.submit_opacity_atlas();
             self.rectangle_batches.upload(&mut self.canvas)?;
             self.submit_canvas(&target);
@@ -898,6 +940,19 @@ impl Renderer {
                     .tune_view(&self.device, effect_owner.path, effect_owner.id)
             });
             let encoder = native_encoder(&mut self.custom_encoder, &self.device);
+            if let Some(ViewTexture::Ready(output)) = &retained {
+                output.transfer_inline(encoder, &target, origin, true);
+                self.scene3d.stats.viewport_cache_hits =
+                    self.scene3d.stats.viewport_cache_hits.saturating_add(1);
+                self.scene3d.finish_viewport_recording(
+                    recording,
+                    effect_owner,
+                    ViewportRenderWork::Retained,
+                    extent,
+                );
+                self.scene_texture_sizes.record(node, [0; 2], false);
+                return Ok(());
+            }
             self.scene3d.draw_inline(
                 node,
                 GpuPaintContext {
@@ -913,6 +968,9 @@ impl Renderer {
                 camera,
                 (origin, &geometry, scissor),
             );
+            if let Some(ViewTexture::Render { output, .. }) = &retained {
+                output.transfer_inline(encoder, &target, origin, false);
+            }
             self.scene3d.finish_viewport_recording(
                 recording,
                 effect_owner,
@@ -1153,7 +1211,31 @@ impl Renderer {
         );
         self.viewport_textures
             .clear_disabled_temporal(owner, sampling);
-        let cached = if export || sampling.is_active() || node.boolean("cache-rendering", false) {
+        let regular_window = paint_frame.prepared_layout.is_some()
+            && !export
+            && !sampling.is_active()
+            && !feedback
+            && !capture_feedback
+            && prepared_sky.is_none()
+            && !self.using_capture_canvas()
+            && node.strings("render-extensions").is_empty();
+        let fps = if regular_window && node.boolean("cache-rendering", true) {
+            node.int("render-fps").unwrap_or(0).clamp(0, 1000) as u32
+        } else {
+            0
+        };
+        let automatic = regular_window
+            && fps == 0
+            && underlay.is_none()
+            && self
+                .viewport_textures
+                .admit_stable(node, effect_owner, size, false);
+        let cached = if export
+            || sampling.is_active()
+            || automatic
+            || fps > 0
+            || node.boolean("cache-rendering", false)
+        {
             self.scene3d.prepare_view_capture_extensions(
                 node,
                 &self.device,
@@ -1179,20 +1261,15 @@ impl Renderer {
                             ..effect_owner
                         })
                     }));
-            let automatic_camera = if node.boolean("auto-camera", false)
-                && node.text("camera").is_none_or(str::is_empty)
-                && let Some(Value::SceneObjects(model)) = node.properties.get("model")
-            {
-                model.automatic_camera_source()
-            } else {
-                None
-            };
+            let automatic_camera = crate::scene3d::retained_view::automatic_camera(node);
             let target = self.viewport_textures.get(
                 &self.device,
                 node,
                 owner,
                 size,
                 ViewInputs {
+                    inline: None,
+                    fps,
                     reflections: crate::scene3d::reflection_capture::cube_revisions(&cubes),
                     items: self.scene3d.viewport_item_versions(node, &self.device),
                     extensions,

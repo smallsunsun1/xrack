@@ -81,7 +81,7 @@ pub(super) struct SceneComposition {
     lod_group_count: usize,
     has_lods: bool,
     pub(super) has_subtree_lods: bool,
-    pub(super) preload_count: usize,
+    preload_count: OnceLock<usize>,
     pub(super) has_colliders: bool,
     pub(super) has_loaded_physics: bool,
     pub(super) has_spatial_particles: bool,
@@ -270,6 +270,35 @@ impl SceneComposition {
 
     pub(super) fn primary_geometry(&self) -> &Arc<SceneGeometry> {
         self.primary.get_or_init(|| {
+            if !self.has_lods
+                && !self.has_parent_section
+                && self.parts.iter().all(|p| p.inspection_parent.is_none())
+                && self
+                    .parts
+                    .iter()
+                    .any(|p| matches!(p.model.geometry, ModelGeometry::Tables(_)))
+            {
+                let capacity = self
+                    .parts
+                    .iter()
+                    .map(|p| match &p.model.geometry {
+                        ModelGeometry::Tables(t) => t.capacity(),
+                        _ => p.model.primary_geometry().len(),
+                    })
+                    .sum::<usize>();
+                if capacity <= MAX_NODES {
+                    let mut objects = Vec::with_capacity(capacity);
+                    for part in &self.parts {
+                        match &part.model.geometry {
+                            ModelGeometry::Tables(t) => {
+                                t.append_to(&mut objects, part.row_offset, part.scope_offset)
+                            }
+                            _ => objects.extend(part.objects(part.model.primary_geometry())),
+                        }
+                    }
+                    return SceneGeometry::new(objects, 0);
+                }
+            }
             let geometries = self.part_geometries(|part, _| part.model.primary_geometry().clone());
             self.combined_geometry(&geometries, 0)
         })
@@ -611,8 +640,18 @@ impl SceneComposition {
         Ok(result)
     }
 
+    pub(super) fn preload_count(&self) -> usize {
+        *self.preload_count.get_or_init(|| {
+            self.parts
+                .iter()
+                .map(|part| part.model.preload_count())
+                .sum::<usize>()
+                .min(MAX_NODES)
+        })
+    }
+
     pub(super) fn preload_object(&self, mut index: usize) -> Option<&SceneObject> {
-        if index >= self.preload_count {
+        if index >= self.preload_count() {
             return None;
         }
         for part in &self.parts {
@@ -914,11 +953,6 @@ impl SceneModel {
                 || part.model.subtree_lods.is_some()
                 || part.model.composition().is_some_and(|parts| parts.has_lods)
         });
-        let preload_count = parts
-            .iter()
-            .map(|part| part.model.preload_count())
-            .sum::<usize>()
-            .min(MAX_NODES);
         let mut first_camera = parts.iter().find_map(|part| {
             let mut camera = part.model.first_camera.clone()?;
             camera.entry.row += part.row_offset;
@@ -962,7 +996,7 @@ impl SceneModel {
                 lod_group_count,
                 has_lods,
                 has_subtree_lods,
-                preload_count,
+                preload_count: OnceLock::new(),
                 has_colliders,
                 has_loaded_physics,
                 has_spatial_particles,
@@ -1061,6 +1095,54 @@ mod tests {
             let current = attachments.attach(&base, "anchor", &child, &key.to_string(), true);
             assert!(Arc::ptr_eq(previous, &current));
         }
+    }
+
+    #[test]
+    fn composing_large_tables_expands_only_the_final_geometry() {
+        let table = crate::InstanceTable3D::from_rows((0..128).map(|n| {
+            [
+                [1., 0., 0., n as f32],
+                [0., 1., 0., 0.],
+                [0., 0., 1., 0.],
+                [1.; 4],
+                [n as f32; 4],
+            ]
+        }))
+        .unwrap();
+        let model = |id: &str, y| {
+            let node = SceneNodeDefinition {
+                id: id.into(),
+                mesh: "primitive:box",
+                instance_table: table.clone(),
+                instance_count_override: -1,
+                position: [0., y, 0.],
+                scale: [1.; 3],
+                visible: true,
+                opacity: 1.,
+                layers: crate::scene3d::MAIN_LAYER,
+                ..Default::default()
+            }
+            .prepare(|_| None, true)
+            .unwrap();
+            super::super::prepare_spatial_nodes(vec![node], None)
+        };
+        let a = model("upper", 1.);
+        let b = model("lower", -1.);
+        let both = SceneModel::combine(&a, &b);
+        let geometry = both.objects();
+        assert_eq!(geometry.len(), 256);
+        for part in &both.composition().unwrap().parts {
+            let ModelGeometry::Tables(source) = &part.model.geometry else {
+                panic!("expected a deferred table");
+            };
+            assert!(source.expanded.get().is_none());
+            let start = part.row_offset as usize * 128;
+            let eager = part
+                .objects(part.model.primary_geometry())
+                .collect::<Vec<_>>();
+            assert_eq!(&geometry[start..start + 128], eager);
+        }
+        assert!(Arc::ptr_eq(geometry, both.objects()));
     }
 
     #[test]

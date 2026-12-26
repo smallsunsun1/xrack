@@ -703,6 +703,7 @@ builtin_item!(
         "bloom-strength": Float => Binding affects Paint,
         "bloom-threshold": Float => Binding affects Paint,
         "cache-rendering": Bool => Binding affects Paint,
+        "render-fps": Int => Binding affects Paint,
         "camera": String => Binding affects Paint,
         "camera-distance": Float => Binding affects Paint,
         "camera-fit": Bounds3D => Binding affects Paint,

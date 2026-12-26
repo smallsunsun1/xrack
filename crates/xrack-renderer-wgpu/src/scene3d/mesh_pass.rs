@@ -232,3 +232,233 @@ impl MeshPass<'_> {
         stats.viewport_transparent_bundle_hits += u64::from(hit);
     }
 }
+
+/// The same one-based triangle-to-material convention as the streamed
+/// world. A vertex shared across slots cannot be given one unambiguous ID.
+pub(super) struct Palette {
+    slots: wgpu::Buffer,
+    textures: Option<wgpu::BindGroup>,
+    materials: wgpu::BindGroup,
+}
+
+impl Palette {
+    fn build(
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        textures: Option<&wgpu::BindGroupLayout>,
+        kind: &Mesh3D,
+        mesh: &MeshBuffer,
+    ) -> Option<Self> {
+        use xrack_runtime::scene3d::MeshIndexElements;
+        let indices = kind.draw_indices()?;
+        let textures = if let Some(layout) = textures {
+            let (_, sampler) = mesh.parts.first()?.material.indexed_base.as_ref()?;
+            let mut views = Vec::new();
+            for p in &mesh.parts {
+                let (view, s) = p.material.indexed_base.as_ref()?;
+                if s != sampler {
+                    return None;
+                }
+                views.push(view);
+            }
+            // No partially-bound descriptor feature is required.
+            views.resize(super::TEXTURE_SLOTS as usize, views[0]);
+            Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Resident base texture palette"),
+                layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureViewArray(&views),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::Sampler(sampler),
+                    },
+                ],
+            }))
+        } else {
+            None
+        };
+        let mut triangles = vec![0; kind.vertices().len() / 3];
+        let mut bytes = Vec::with_capacity(64 * 80);
+        for (slot, part) in mesh.parts.iter().enumerate() {
+            let span = &part.vertices;
+            if span.start % 3 != 0 || span.end % 3 != 0 {
+                return None;
+            }
+            render_world::draws::assign_material(
+                &mut triangles,
+                (span.start / 3) as usize..(span.end / 3) as usize,
+                slot,
+            )
+            .ok()?;
+            append_floats(
+                &mut bytes,
+                part.material.compact_words.into_iter().flatten(),
+            );
+        }
+        bytes.resize(64 * 80, 0);
+        let mut slots = vec![0u32; indices.rows.len()];
+        for (i, id) in triangles.into_iter().enumerate() {
+            if id == 0 {
+                return None;
+            }
+            for j in i * 3..i * 3 + 3 {
+                let vertex = match &indices.elements {
+                    MeshIndexElements::U16(elements) => usize::from(*elements.get(j)?),
+                    MeshIndexElements::U32(elements) => *elements.get(j)? as usize,
+                };
+                let dst = slots.get_mut(vertex)?;
+                if *dst != 0 && *dst != id {
+                    return None;
+                }
+                *dst = id;
+            }
+        }
+        let slot_bytes: Vec<_> = slots
+            .into_iter()
+            .flat_map(|id| id.saturating_sub(1).to_ne_bytes())
+            .collect();
+        let slots = buffer(
+            device,
+            "Resident material IDs",
+            &slot_bytes,
+            wgpu::BufferUsages::VERTEX,
+        );
+        let uniform = buffer(
+            device,
+            "Resident material factors",
+            &bytes,
+            wgpu::BufferUsages::UNIFORM,
+        );
+        let materials = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Indexed material palette"),
+            layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 1,
+                resource: uniform.as_entire_binding(),
+            }],
+        });
+        Some(Self {
+            slots,
+            materials,
+            textures,
+        })
+    }
+}
+
+impl MeshBuffer {
+    pub(super) fn draw_palette(
+        &self,
+        (device, pipelines, pass): (&wgpu::Device, &mut Pipelines, &mut RecordedRenderPass<'_>),
+        kind: &Mesh3D,
+        (commands, ordinal, start): (&instance_compact::Indirect, usize, u32),
+        output: ColorOutput<'_>,
+        stats: &mut SceneDrawStats,
+    ) -> bool {
+        use render_world::draws::DrawTable;
+        if !commands.palette
+            || !(2..=64).contains(&self.parts.len())
+            || self.index.is_none()
+            || !instances::batch_materials()
+            || !pass.allows_multi_draw()
+            || !commands.lod_meshes.is_empty()
+            || !output.no_sections
+        {
+            return false;
+        }
+        let Some(&offset) = commands.starts.get(ordinal) else {
+            return false;
+        };
+        let end = commands
+            .starts
+            .get(ordinal + 1)
+            .copied()
+            .unwrap_or(commands.args.size());
+        if offset + DrawTable::PARTS.offset(self.parts.len() as u64) != end {
+            return false;
+        }
+        if !commands.part_rows.is_empty() {
+            let first = DrawTable::part_index(offset as usize) as usize;
+            if commands.part_rows[first..first + self.parts.len()]
+                .iter()
+                .any(|&r| r != start)
+            {
+                return false;
+            }
+        }
+        let first = &self.parts[0];
+        if self.parts.iter().any(|p| {
+            !p.visible
+                || p.joined
+                || p.surface != first.surface
+                || p.material.program(false).is_some()
+                || p.material.vertex.is_some()
+        }) {
+            return false;
+        }
+        let mut surface = mesh_color_surface(self, first.surface, Deformation::Rigid, output);
+        let textured = surface.texture_maps;
+        if textured
+            && (pipelines.texture_palette.is_none()
+                || self.parts.len() > super::TEXTURE_SLOTS as usize)
+        {
+            return false;
+        }
+        surface.texture_maps = false;
+        let Some(key) = pipeline::CompactPipelineKey::new(surface, output, Deformation::Rigid)
+            .and_then(|key| key.as_palette(textured))
+        else {
+            return false;
+        };
+        let Some(palette) = self.palette.get_or_init(|| {
+            let palette = Palette::build(
+                device,
+                &pipelines.palette_material,
+                if textured {
+                    pipelines.texture_palette.as_ref()
+                } else {
+                    None
+                },
+                kind,
+                self,
+            )?;
+            stats.texture_palette_uploads += u64::from(palette.textures.is_some());
+            stats.material_palette_uploads += 1;
+            Some(palette)
+        }) else {
+            return false;
+        };
+        let Some(pipeline) = pipelines.palette_pipeline(device, key) else {
+            return false;
+        };
+        pass.set_pipeline(pipeline);
+        if !textured && let Some(vertices) = &self.packed_vertices {
+            pass.set_vertex_buffer(0, vertices.slice(..));
+        }
+        pass.set_vertex_buffer(2, palette.slots.slice(..));
+        pass.set_bind_group(1, &palette.materials, &[]);
+        if let Some(textures) = &palette.textures {
+            pass.set_bind_group(3, textures, &[]);
+            stats.texture_palette_binds += 1;
+        }
+        pass.observe_mesh(
+            self.label,
+            &self.vertices,
+            self.index.as_ref().map(|i| &i.0),
+        );
+        let count = self.parts.len() as u32;
+        pass.indirect_group(|native| {
+            DrawTable::PARTS
+                .starting_at(offset)
+                .draw(native, &commands.args, count, true)
+        });
+        stats.material_palette_binds += 1;
+        stats.multi_draw_calls += 1;
+        stats.multi_draw_commands += u64::from(count);
+        stats.color_draws += u64::from(count);
+        stats.gpu_indirect_draws += u64::from(count);
+        true
+    }
+}

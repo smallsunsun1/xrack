@@ -54,7 +54,178 @@ pub struct GameGpuUsage {
     pub viewport_cache_bytes: u64,
 }
 
+/// Three disjoint pools of frame attachments. Excludes mesh buffers, the asset
+/// atlas and allocator totals, which can overlap other resource reports.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FrameCacheUsage {
+    pub viewport_bytes: u64,
+    pub ui_bytes: u64,
+    pub transient_bytes: u64,
+    pub limit: Option<u64>,
+}
+
+impl FrameCacheUsage {
+    pub fn total(self) -> u64 {
+        self.ui_bytes
+            .saturating_add(self.viewport_bytes)
+            .saturating_add(self.transient_bytes)
+    }
+    pub fn over_budget(self) -> u64 {
+        self.total().saturating_sub(self.limit.unwrap_or(u64::MAX))
+    }
+}
+
+/// Engine-managed storage. World reservations already include the streaming
+/// atlas. Driver allocations, render pipelines, and untracked device objects
+/// are intentionally outside this soft limit.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ManagedGpuUsage {
+    pub world_bytes: u64,
+    pub mesh_bytes: u64,
+    pub texture_bytes: u64,
+    pub packed_map_bytes: u64,
+    pub frames: FrameCacheUsage,
+    pub limit: Option<u64>,
+}
+impl ManagedGpuUsage {
+    fn assets(self) -> u64 {
+        self.world_bytes
+            .saturating_add(self.mesh_bytes)
+            .saturating_add(self.texture_bytes)
+            .saturating_add(self.packed_map_bytes)
+    }
+    pub fn total(self) -> u64 {
+        self.assets().saturating_add(self.frames.total())
+    }
+    pub fn over_budget(self) -> u64 {
+        self.total().saturating_sub(self.limit.unwrap_or(u64::MAX))
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Residency {
+    limit: Option<u64>,
+    next_sweep: u8,
+    headroom: Option<u64>,
+}
+
 impl Renderer {
+    /// Cap retained frame and asset storage together. Keep the device-wide
+    /// world reservation limit and per-pool limits independent.
+    pub fn set_managed_gpu_budget(&mut self, limit: Option<u64>) {
+        self.residency = Residency {
+            limit,
+            next_sweep: 0,
+            headroom: None,
+        };
+        if let Some(bytes) = limit {
+            self.sweep_residency(bytes);
+        } else {
+            self.update_admission();
+        }
+    }
+    pub fn managed_gpu_usage(&self) -> ManagedGpuUsage {
+        let assets = self.scene3d.asset_footprint();
+        ManagedGpuUsage {
+            world_bytes: self.world_memory_usage().reserved_bytes,
+            mesh_bytes: assets.mesh_bytes,
+            texture_bytes: assets.texture_bytes,
+            packed_map_bytes: assets.packed_texture_bytes,
+            frames: self.frame_cache_usage(),
+            limit: self.residency.limit,
+        }
+    }
+    // Hashing a large collection of shared resources on every active frame
+    // costs more than maintaining the frame caches. Bound the scan cadence.
+    pub(crate) fn maintain_residency(&mut self) {
+        if let Some(limit) = self.residency.limit {
+            if self.residency.next_sweep == 0 {
+                self.sweep_residency(limit);
+                self.residency.next_sweep = 29;
+                return;
+            }
+            self.residency.next_sweep -= 1;
+        }
+        if let Some(limit) = self.frame_cache_budget {
+            self.trim_frame_caches(limit);
+        }
+    }
+
+    fn sweep_residency(&mut self, limit: u64) {
+        let assets = self.scene3d.asset_footprint();
+        let pinned = self
+            .world_memory_usage()
+            .reserved_bytes
+            .saturating_add(assets.mesh_bytes)
+            .saturating_add(assets.texture_bytes)
+            .saturating_add(assets.packed_texture_bytes);
+        let remaining = limit.saturating_sub(pinned);
+        self.residency.headroom = Some(remaining);
+        self.update_admission();
+        let frames =
+            self.trim_frame_caches(remaining.min(self.frame_cache_budget.unwrap_or(u64::MAX)));
+        if pinned.saturating_add(frames.total()) > limit {
+            self.scene3d.release_idle_assets();
+        }
+    }
+
+    /// Share one soft attachment limit between 2D and 3D. None disables
+    /// aggregate trimming without changing any individual pool's limits.
+    pub fn set_frame_cache_budget(&mut self, limit: Option<u64>) {
+        self.frame_cache_budget = limit;
+        self.update_admission();
+        if let Some(bytes) = limit {
+            self.trim_frame_caches(bytes);
+        }
+    }
+
+    fn update_admission(&mut self) {
+        self.viewport_textures.automatic_limit = self
+            .residency
+            .headroom
+            .into_iter()
+            .chain(self.frame_cache_budget)
+            .min();
+    }
+    pub fn frame_cache_usage(&self) -> FrameCacheUsage {
+        let transient = self.transient_usage();
+        FrameCacheUsage {
+            viewport_bytes: self.viewport_textures.cached_texture_bytes(),
+            ui_bytes: self.retained_layers.resident_bytes(),
+            transient_bytes: transient
+                .cached_bytes
+                .saturating_add(transient.uncached_bytes),
+            limit: self.frame_cache_budget,
+        }
+    }
+
+    // Discard cheap scratch targets first, then idle viewport images and
+    // reconstructible historical layers. The current frame always wins.
+    pub(crate) fn trim_frame_caches(&mut self, limit: u64) -> FrameCacheUsage {
+        let mut usage = self.frame_cache_usage();
+        usage.limit = Some(limit);
+        if usage.over_budget() == 0 {
+            return usage;
+        }
+        usage.transient_bytes = self
+            .scene3d
+            .transient_textures
+            .trim_idle(usage.transient_bytes.saturating_sub(usage.over_budget()));
+        if usage.over_budget() > 0 {
+            usage.viewport_bytes = self
+                .viewport_textures
+                .trim_idle(usage.viewport_bytes.saturating_sub(usage.over_budget()));
+            self.viewport_textures.finish_canvas_frame(&mut self.canvas);
+        }
+        if usage.over_budget() > 0 {
+            usage.ui_bytes = self.retained_layers.trim_idle(
+                &mut self.canvas,
+                usage.ui_bytes.saturating_sub(usage.over_budget()),
+            );
+        }
+        usage
+    }
+
     /// Validate against live leases before changing the device-wide limits.
     pub fn set_game_gpu_budget(&mut self, budget: GameGpuBudget) -> Result<(), String> {
         budget.validate()?;
@@ -78,6 +249,21 @@ impl Renderer {
         self.set_transient_cache_limit(budget.transient_cache_bytes);
         self.viewport_textures
             .trim_idle(budget.viewport_cache_bytes);
+        // Allow callers to tighten the shared ceiling independently after
+        // installing the profile. World and atlas accounting stay separate.
+        self.set_frame_cache_budget(Some(
+            budget.world_bytes.min(
+                budget
+                    .viewport_cache_bytes
+                    .saturating_add(budget.ui_layer_bytes)
+                    .saturating_add(budget.transient_cache_bytes),
+            ),
+        ));
+        self.set_managed_gpu_budget(Some(
+            budget
+                .world_bytes
+                .saturating_add(self.frame_cache_budget.unwrap_or_default()),
+        ));
         self.set_gpu_budget(budget.target)
     }
     /// Release unused render targets only. Live, progressive and borrowed
@@ -108,6 +294,36 @@ impl Renderer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn frame_budget_never_recycles_active_images() -> Result<(), Box<dyn std::error::Error>> {
+        let gpu = pollster::block_on(crate::RenderDevice::request(
+            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+            None,
+        ))?;
+        let mut renderer = Renderer::with_device(gpu)?;
+        renderer.set_game_gpu_budget(GameGpuBudget::mobile())?;
+        let limit = renderer.transient_usage().cache_limit;
+        assert!(renderer.frame_cache_usage().limit.is_some());
+        let pool = &mut renderer.scene3d.transient_textures;
+        pool.begin_frame();
+        let a = pool.acquire(&renderer.device, [16, 16]);
+        let b = pool.acquire(&renderer.device, [16, 16]);
+        assert_ne!(a.0, b.0);
+        renderer.set_frame_cache_budget(Some(1024));
+        assert_eq!(renderer.frame_cache_usage().over_budget(), 1024);
+        renderer.queue.submit([]);
+        renderer
+            .scene3d
+            .transient_textures
+            .finish_frame(&renderer.queue);
+        renderer.device.poll(wgpu::PollType::wait_indefinitely())?;
+        assert_eq!(renderer.trim_frame_caches(1024).total(), 1024);
+        assert_eq!(renderer.transient_usage().cache_limit, limit);
+        renderer.set_frame_cache_budget(None);
+        assert_eq!(renderer.frame_cache_usage().limit, None);
+        Ok(())
+    }
+
     #[test]
     fn inconsistent_game_limits_are_rejected() {
         let valid = GameGpuBudget::mobile();
@@ -154,10 +370,16 @@ impl Renderer {
         } else {
             "compute"
         };
+        let managed = self.managed_gpu_usage();
+        let caches = managed.frames;
         let profile = self.gpu_capabilities();
         let scene = self.scene_capabilities();
         json!({
             "adapter":profile.json(),
+            "managed":{"limit":managed.limit,"total":managed.total(),"over_budget":managed.over_budget(),
+                "packed_maps":managed.packed_map_bytes},
+            "frame_cache":{"total":caches.total(),"limit":caches.limit,"over_budget":caches.over_budget(),
+                "ui":caches.ui_bytes,"viewport":caches.viewport_bytes,"transient":caches.transient_bytes},
             "scene":{"max_side":scene.max_side,"gpu_light_grid":scene.gpu_light_grid,"shader_textures":scene.shader_textures,
                 "raster":stats.last_raster_size,"samples":stats.last_sample_count,"color_draws":stats.color_draws},
             "rays":{"active":active,"frames":stats.ray_frames,"skipped":stats.ray_budget_skips,"instances":stats.ray_instances,

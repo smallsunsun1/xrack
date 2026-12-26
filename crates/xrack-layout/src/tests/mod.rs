@@ -2,6 +2,8 @@ use super::*;
 use xrack_runtime::ItemKind;
 use xrack_runtime::{CrossAxisAlignment, LayoutAlignment, Length, Node, Value};
 
+mod editor_identity;
+mod incremental;
 mod stack_back;
 mod touch_spin;
 
@@ -4241,6 +4243,55 @@ fn label_alignment_follows_each_paragraph_direction_and_block_height() {
     assert_eq!(layout.lines[0].origin, Point { x: 0.0, y: 42.0 });
     assert_eq!(layout.lines[1].origin, Point { x: 80.0, y: 56.0 });
     assert_eq!(layout.size, Size::new(40.0, 28.0));
+}
+
+#[test]
+fn grid_fits_spans_before_measuring_wrapped_row_heights() {
+    for direction in [LayoutDirection::LeftToRight, LayoutDirection::RightToLeft] {
+        let mut root = node("Window", "root");
+        let mut grid = node("GridLayout", "grid");
+        grid.properties.insert("layout-direction", direction.into());
+        let mut sidebar = node("Rectangle", "side");
+        sidebar
+            .properties
+            .insert("width", xrack_runtime::Percent(0.625).into());
+        length(&mut sidebar, "height", 10.);
+        let mut label = node("Label", "label");
+        length(&mut label, "font-size", 10.);
+        length(&mut label, "min-width", 40.);
+        length(&mut label, "max-width", 190.);
+        label
+            .properties
+            .insert("text", "abcdefghijklmnopqr".to_owned().into());
+        label
+            .properties
+            .insert("wrap", xrack_runtime::TextWrap::CharWrap.into());
+        label.properties.insert("colspan", Value::Int(2));
+        let mut fill = node("Rectangle", "next");
+        fill.properties.insert("row", Value::Int(1));
+        fill.properties.insert("colspan", Value::Int(3));
+        grid.children.extend([sidebar, label, fill]);
+        root.children.push(grid);
+        for w in [160., 320., 200., 160.] {
+            let tree = layout(&root, Size::new(w, 60.), &mut Text);
+            let cells = &tree.children[0].children;
+            let b = cells[1].bounds;
+            assert_eq!(b.width, w * 0.375);
+            assert_eq!(
+                b.x,
+                if direction == LayoutDirection::LeftToRight {
+                    w * 0.625
+                } else {
+                    0.
+                }
+            );
+            let required = Text
+                .measure_label(&root.children[0].children[1], b.width)
+                .height;
+            assert!(b.height >= required, "{w} {b:?}, text requires {required}");
+            assert!(cells[2].bounds.y >= b.y + b.height);
+        }
+    }
 }
 
 #[test]

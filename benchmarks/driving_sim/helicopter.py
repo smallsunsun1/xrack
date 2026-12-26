@@ -72,6 +72,16 @@ def generate(path: Path) -> int:
             part(2, (x + 0.11, 0.21, sign * 1.026), (0.52, 0.49, 0.1), 18, 10)
         for x in (-0.57, 0.39, 1.35, 2.31):
             part(1, (x, -0.1, sign * 1.044), (0.046, 0.68, 0.046), 12, 8)
+    return write_mesh(path, "Helicopter", parts, materials)
+
+
+def write_mesh(
+    path: Path,
+    name: str,
+    parts: list[list[tuple[Point, Point]]],
+    palette: list[Point],
+    images: list[bytes] | None = None,
+) -> int:
     blob = bytearray()
     views: list[dict[str, int]] = []
     accessors: list[dict] = []
@@ -87,7 +97,7 @@ def generate(path: Path) -> int:
             bufferView=len(views),
             componentType=5123 if fmt == "H" else 5126,
             count=len(data),
-            type="SCALAR" if fmt == "H" else "VEC3",
+            type={"H": "SCALAR", "3f": "VEC3", "2f": "VEC2"}[fmt],
         )
         if fmt == "3f":
             spec.update(min=list(map(min, zip(*data))), max=list(map(max, zip(*data))))
@@ -100,10 +110,15 @@ def generate(path: Path) -> int:
         ids = {row: i for i, row in enumerate(keys)}
         pos = stream([v for v, _ in keys], "3f")
         normals = stream([v for _, v in keys], "3f")
+        attributes: dict[str, int] = dict(POSITION=pos, NORMAL=normals)
+        if images:
+            attributes["TEXCOORD_0"] = stream(
+                [((x + 3) / 6, (y + z * 0.25 + 1) / 4) for (x, y, z), _ in keys], "2f"
+            )
         indices = stream([(ids[t],) for t in triangles], "H")
         primitives.append(
             dict(
-                attributes=dict(POSITION=pos, NORMAL=normals),
+                attributes=attributes,
                 indices=indices,
                 material=material,
             )
@@ -115,7 +130,7 @@ def generate(path: Path) -> int:
         scene=0,
         scenes=[dict(nodes=[0])],
         nodes=[dict(mesh=0)],
-        meshes=[dict(name="Helicopter", primitives=primitives)],
+        meshes=[dict(name=name, primitives=primitives)],
         materials=[
             dict(
                 name=f"Surface{i}",
@@ -125,12 +140,29 @@ def generate(path: Path) -> int:
                     roughnessFactor=0.52,
                 ),
             )
-            for i, rgb in enumerate(materials)
+            for i, rgb in enumerate(palette)
         ],
         buffers=[dict(byteLength=len(blob))],
         bufferViews=views,
         accessors=accessors,
     )
+    if images:
+        if len(images) != len(parts):
+            raise ValueError("Expected one base texture per part")
+        doc["images"] = []
+        doc["textures"] = []
+        doc["samplers"] = [dict(magFilter=9728, minFilter=9728)]
+        for i, image in enumerate(images):
+            doc["images"].append(dict(bufferView=len(views), mimeType="image/png"))
+            views.append(dict(buffer=0, byteOffset=len(blob), byteLength=len(image)))
+            blob.extend(image)
+            while len(blob) % 4:
+                blob.append(0)
+            doc["textures"].append(dict(source=i, sampler=0))
+            doc["materials"][i]["pbrMetallicRoughness"]["baseColorTexture"] = dict(
+                index=i
+            )
+        doc["buffers"][0]["byteLength"] = len(blob)
     desc = json.dumps(doc, separators=(",", ":")).encode()
     desc += b" " * (-len(desc) % 4)
     path.write_bytes(

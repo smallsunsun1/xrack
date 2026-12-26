@@ -133,9 +133,36 @@ The cache can keep two generations. A pinned scene, its geometry and its
 object slice remain immutable. When a generation becomes available, it
 replays the edits accumulated since its last use. The first frame, a change
 of structure, an incompatible row or two busy generations require a rebuild.
-A weak GPU reference can require moving contiguous object storage. Spatial
-indices and view-dependent query caches rebuild on demand. Full scene
-comparison, drawing and culling are separate costs.
+A weak GPU reference can require moving contiguous object storage. Full
+scene comparisons, material changes and the cost of drawing visible triangles
+remain separate from projection.
+
+#### Spatial indices, culling and GPU commands
+
+After a retained scene has been queried, the next sparse edit carries its
+visibility index forward. The index maps each object to its BVH leaf and
+each node to its parent. Refit updates the changed boxes and takes the union
+of affected children from the leaves up. A fixed frustum retests pending
+rows and shares the previous mask until a visibility bit changes. Camera,
+viewport or section-plane changes invalidate the view result. Edits covering
+more than a quarter of a snapshot fall back to a fresh index. Other query
+caches remain lazy.
+
+An immutable publication ID links each scene to its immediate predecessor.
+The renderer patches contiguous spans of 72-byte instance records only when
+the resident stream matches that predecessor and its draw layout is still
+compatible. Missed publications, a changed mesh or winding, outstanding
+readers and earlier draws using the buffer can require normal preparation.
+
+For one opaque rigid batch with one triangle part and at least 3,072
+instances, the indirect path can bind the original vertex buffer directly
+at each visible span. Visibility changes split or join the spans. A stable
+count keeps the GPU command intact. Changed counts rewrite the affected
+20-byte records. This path requires GPU indirect support and an unfiltered
+camera pass without shadows. More than 128 spans, custom instance data,
+transparent materials, LOD bins and other ineligible passes retain the
+ordinary rendering path. This optimization avoids per-instance preparation
+on the supported path. It does not implement partial framebuffer redraw.
 
 Inline lists, nested model dependencies and pending geometry jobs keep the
 full projection path. Physics, cameras, constraints, LOD groups, imported
@@ -169,6 +196,96 @@ snapshot, a compacted view or readback failure falls back to a CPU query.
 The ticket refers to its original snapshot. Drop obsolete tickets when a
 newer pointer position supersedes them. Ordinary synchronous DSL picking
 continues to use the existing CPU path.
+
+## GPU material visibility for SceneView3D
+
+The native renderer can classify **individual material parts** of large
+opaque instance batches. Each part has a local mesh bound, an ordered
+instance stream and its own indirect command. A wheel and a cab can have
+different visible instance counts. GPU prefix sums preserve source order.
+Compatible indexed meshes use a resident palette and a multi-draw call.
+No count readback is required for drawing. With no eligible blockers and more than two parts
+per instance on average, automatic mode shares one frustum result between
+the parts while still generating a separate indirect command for each.
+`XRACK_XRG_CULL=hybrid` forces the fine-grained comparison on eligible
+multipart meshes even in that case.
+
+For current-frame occlusion, the CPU projects faces of solid built-in
+boxes and inscribes a conservative screen rectangle in each eligible
+projection. It retains up to eight of the largest rectangles. The GPU
+rejects a part only if its complete projected bound lies strictly inside
+one rectangle, behind the far side of the box. Border uncertainty, near
+plane crossings and ambiguous depth keep the part visible. A moving box
+can reveal rows immediately. Imported models are candidates for culling
+but their bounding boxes do not prove coverage. Ordinary scene picking
+continues to query the original geometry.
+
+### Shared submission and depth
+
+`GpuWorld` and `SceneView3D` share triangle material assignment, indirect
+record addressing and submission, and the current-frame depth pyramid.
+The adapters retain their respective object identities. Game material
+layers and the ordinary viewport's compact PBR factors have different
+payloads.
+
+* For 2–64 compatible opaque, untextured parts on one indexed mesh, a
+  vertex slot selects a material in a single bound table. The shader reads
+  that slot in both the vertex and fragment stages. One indexed multi-draw
+  covers the original commands in order. This is indexed access to material
+  factors. A shared
+  vertex with conflicting material IDs, mismatched pipeline states, custom
+  programs or an unsupported indirect base instance keeps individual draws.
+  A backend can expand a multi-draw into multiple native commands.
+* On devices supporting non-uniform texture indexing, 2–8 compatible opaque
+  parts can also share one texture descriptor array. The slot selects a base
+  image and a material factor. All images must use the same sampler, UV0
+  without transforms and no additional maps. Vertex colors, custom channels,
+  live item textures and unsupported material variants retain individual draws.
+  The eight-slot table is local to a mesh. It is not a global texture heap.
+* Rigid models composed exclusively of large static instance tables (at
+  least 128 placements each) keep their source templates and local transforms.
+  Combining those models can expand the final viewport directly, skipping
+  the intermediate arrays of transformed objects. Explicit geometry queries
+  still materialize a snapshot on demand. LOD, skins and authored collision
+  geometry keep their existing preparation paths.
+* A stable table and a bounded number of independently moving rigid
+  siblings can share one resident placement stream. Loose objects use an
+  identity placement. The GPU reconstructs each world transform from the
+  current absolute pose. A second view cannot overwrite an in-flight pose
+  packet. CPU scene snapshots and validation still support picking and
+  changes to mesh, material, selection and ordering.
+* With `depth-prepass: true;`, eligible indirect color draws can use the
+  same Hi-Z reduction as the game renderer. An opaque curved or imported
+  mesh can now occlude other instances. Reduction includes every MSAA
+  sample. The nearest bound must be strictly behind the farthest covered
+  depth across its guarded screen rectangle. The prepass and reduction
+  have a cost, so compare them with the default box path before opting in.
+  Missing depth sampling support, unsupported projections or view filters
+  retain the existing rendering path.
+
+`SceneDrawStats` distinguishes `multi_draw_calls` from
+`multi_draw_commands`. Inspect `material_palette_uploads`,
+`material_palette_binds`, `texture_palette_uploads`, `texture_palette_binds`,
+`resident_pose_reuses`, `gpu_parent_bytes`,
+`gpu_local_transform_bytes` and `instance_hiz_views` to check which work ran.
+
+The implementation targets rigid indirect batches of at least 3,072
+instances with compatible opaque triangle materials. The layout is bounded
+to 512 part commands and 32 MiB of compacted instance rows. It examines
+up to 64 box candidates. Custom vertex programs, joined material ranges,
+deformation, transmission, transparent passes, shadows, explicit depth
+prepasses, section planes, custom projections and GPU LOD bins may require
+other paths. A single changing homogeneous mesh can use the sparse stream
+path instead.
+
+`Renderer::scene_draw_stats()` reports `gpu_material_candidates`,
+`gpu_material_commands`, `gpu_occlusion_views` and `gpu_occluders`.
+Candidates count visibility tests before rejection, one per instance/part
+pair in split mode or one per instance in the shared path.
+For a separate diagnostic run, `Renderer::copy_material_commands()`
+copies the last material batch's native indirect records into a readback
+buffer. Avoid mapping it in a normal frame loop. See the
+[4K traffic benchmark](../benchmarks/README.md#4k-traffic-and-material-visibility).
 
 ## Hardware world batches
 

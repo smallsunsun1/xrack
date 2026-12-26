@@ -283,6 +283,7 @@ item_kinds! {
         Camera2D = 180 => CAMERA_2D,
         Area2D = 181 => AREA_2D,
         ControlBackground = 182 => CONTROL_BACKGROUND,
+        LayoutItemProxy = 183 => LAYOUT_ITEM_PROXY,
     ],
     internal [
         CalendarCells,

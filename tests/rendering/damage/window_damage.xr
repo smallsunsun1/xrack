@@ -397,3 +397,32 @@ export component PropertyRangeProbe inherits Window {
         text <- "Mana " + root.mana;
     }
 }
+
+struct SparseCell3D {
+    id: string, mesh: string, x: float, y: float, z: float,
+    yaw: float, pitch: float, roll: float, scale-x: float, scale-y: float, scale-z: float, color: color,
+}
+export component SparseStreamProbe inherits Window {
+    width: 960px; height: 540px;
+    private property <[SparseCell3D]> rows: [];
+    private property <int> tick: 0;
+    private pure function cell(idx:int, t:int) -> SparseCell3D {
+        SparseCell3D { id:"box" + idx, mesh:"primitive:box",
+          x: t % 3 == 1 ? 90 : (idx % 100 - 50) * 0.07 + (t%4)*0.007,
+          y:(Math.floor(idx/100) - 50)*0.07,z:0,
+          yaw:0,pitch:0,roll:0,scale-x:0.057,scale-y:0.057,scale-z:0.057,
+          color: t % 2 == 0 ? #078dc8 : #ed9516 }
+    }
+    public function init-rows() {
+        for i in 10000 { Model.append(root.rows, root.cell(i,0)); }
+    }
+    public function advance() {
+        root.tick += 1;
+        Model.set(root.rows, 5050, root.cell(5050,root.tick));
+    }
+    SceneView3D {
+        width:960px; height:540px;
+        model <- Scene3D.prepare(root.rows);
+        shadows:false;
+    }
+}

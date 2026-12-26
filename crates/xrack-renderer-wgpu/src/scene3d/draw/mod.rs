@@ -368,6 +368,7 @@ impl SceneRenderer {
             )
         });
 
+        scene.instances.reference = self.reference_batches;
         let defaults = CaptureShaderConstants::default();
         let shader_constants = frame
             .source

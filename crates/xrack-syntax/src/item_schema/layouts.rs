@@ -57,6 +57,22 @@ builtin_item!(
 );
 
 builtin_item!(
+    LAYOUT_ITEM_PROXY => Layout,
+    [ANCHORS, PLACEMENT, GRID_CELL],
+    [],
+    properties {
+        "target": String => Binding with Target(LayoutItem),
+        "visible": Bool => Binding,
+        "enabled": Bool => Binding,
+        "horizontal-stretch": Float => Binding,
+        "vertical-stretch": Float => Binding,
+        "preferred-height": Length => Binding,
+        "preferred-width": Length => Binding,
+    }
+    events {}
+);
+
+builtin_item!(
     GRID_LAYOUT => Layout,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, LAYOUT],
     [],

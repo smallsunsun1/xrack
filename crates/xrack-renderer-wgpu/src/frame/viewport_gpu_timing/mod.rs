@@ -921,6 +921,20 @@ impl<'a> RecordedRenderPass<'a> {
         self.pass.draw_indexed(indices, base_vertex, instances);
     }
 
+    /// The bundle recorder only represents individual draws. Decline
+    /// before changing state when the caller must record a bundle.
+    pub(crate) fn allows_multi_draw(&self) -> bool {
+        self.bundle_commands.is_none()
+    }
+
+    pub(crate) fn indirect_group(&mut self, submit: impl FnOnce(&mut wgpu::RenderPass<'_>)) {
+        debug_assert!(self.allows_multi_draw());
+        if let Some(counts) = &mut self.counts {
+            counts.mark_incomplete();
+        }
+        submit(&mut self.pass);
+    }
+
     pub(crate) fn indirect(&mut self, args: &wgpu::Buffer, offset: u64, indexed: bool) {
         // Querying actual GPU instance counts here would serialize the frame.
         if let Some(counts) = &mut self.counts {

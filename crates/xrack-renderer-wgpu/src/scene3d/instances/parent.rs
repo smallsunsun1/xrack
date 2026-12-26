@@ -11,6 +11,11 @@ use xrack_painter::renderer::programs::DevicePrograms as _;
 #[derive(Default)]
 pub(super) struct Parents {
     pipeline: Option<wgpu::ComputePipeline>,
+    // In-flight views may share immutable local rows, never a writable pose packet.
+    pub(super) used: bool,
+    binding: Option<PoseBinding>,
+    pub binding_hits: u64,
+    spare: Vec<InstanceVertex>,
     // One bounded working set. Replacing it cannot alias a submitted frame.
     resident: Option<(Vec<Table>, wgpu::Buffer)>,
     candidate: Vec<Table>,
@@ -20,9 +25,15 @@ pub(super) struct Parents {
     pub local_bytes: u64,
 }
 
+struct PoseBinding {
+    poses: wgpu::Buffer,
+    target: wgpu::Buffer,
+    bind: wgpu::BindGroup,
+}
+
 #[derive(PartialEq, Eq, Clone, Copy)]
 struct Table {
-    id: u64,
+    id: Option<u64>,
     first: u32,
     count: u32,
 }
@@ -40,7 +51,7 @@ impl InstanceBuffers {
     pub(super) fn refresh_parents(
         &mut self,
         device: &wgpu::Device,
-        encoder: &mut wgpu::CommandEncoder,
+        (encoder, uploads): (&mut wgpu::CommandEncoder, &mut super::SceneUploads),
         objects: &Arc<[SceneObject]>,
         selected: &InstanceSelection,
     ) -> Option<Arc<InstanceSet>> {
@@ -57,12 +68,21 @@ impl InstanceBuffers {
         {
             return None;
         }
-        objects.first()?.table_parent()?;
-        let mut vertices = Vec::with_capacity(objects.len());
+        if self.reference
+            || !objects
+                .iter()
+                .take(64)
+                .any(|row| row.table_parent().is_some())
+        {
+            return None;
+        }
+        let mut vertices = std::mem::take(&mut self.transfers.parents.spare);
+        vertices.clear();
+        vertices.reserve(objects.len());
         let groups = groups(objects, old, selected, &mut vertices)?;
-        let (buffer, _) = self
-            .transfers
-            .move_tables(device, encoder, old, groups, objects)?;
+        let (buffer, _) =
+            self.transfers
+                .move_tables(device, (encoder, uploads), old, groups, objects)?;
         let next = Arc::new(InstanceSet {
             source: Arc::downgrade(objects),
             selected: selected.clone(),
@@ -76,6 +96,9 @@ impl InstanceBuffers {
             frustum_queried: OnceLock::new(),
             buffer,
         });
+        if let Some(old) = self.sets.pop_front().and_then(Arc::into_inner) {
+            self.transfers.parents.spare = old.vertices;
+        }
         self.sets.retain(|s| s.buffer != next.buffer);
         self.uploads += 1;
         Some(next)
@@ -95,7 +118,36 @@ fn groups(
             return None;
         }
         let head = &objects[start];
-        let (id, first, world) = head.table_parent()?;
+        let Some((id, first, world)) = head.table_parent() else {
+            // Ordinary rigid siblings use one shared identity placement. A
+            // moving barrier no longer invalidates every vehicle stream.
+            let a = &old.vertices[start];
+            let b = InstanceVertex::from_object(head, selected);
+            if head.lightmap.is_some()
+                || head.instance_data() != [0.; 4]
+                || !old.plan.keys[start].matches(head)
+                || a.color != b.color
+                || a.tint_alpha != b.tint_alpha
+                || a.metadata != b.metadata
+                || a.lighting_index != b.lighting_index
+            {
+                return None;
+            }
+            vertices.push(b);
+            if a.transform != b.transform {
+                groups.push(Group {
+                    table: Table {
+                        id: None,
+                        first: 0,
+                        count: 1,
+                    },
+                    start,
+                    world: b.transform,
+                });
+            }
+            start += 1;
+            continue;
+        };
         let mut end = start;
         let mut edits = 0;
         while end < objects.len() && head.shares_table_parent(&objects[end]) {
@@ -129,7 +181,7 @@ fn groups(
             }
             groups.push(Group {
                 table: Table {
-                    id,
+                    id: Some(id),
                     first,
                     count: (end - start) as u32,
                 },
@@ -139,14 +191,17 @@ fn groups(
         }
         start = end;
     }
-    (!groups.is_empty()).then_some(groups)
+    groups
+        .iter()
+        .any(|g| g.table.id.is_some())
+        .then_some(groups)
 }
 
 impl VertexTransfers {
     fn move_tables(
         &mut self,
         device: &wgpu::Device,
-        encoder: &mut wgpu::CommandEncoder,
+        (encoder, uploads): (&mut wgpu::CommandEncoder, &mut super::SceneUploads),
         old: &InstanceSet,
         groups: Vec<Group>,
         objects: &[SceneObject],
@@ -215,6 +270,12 @@ impl VertexTransfers {
             state.candidate.clear();
             let mut bytes = Vec::with_capacity(total as usize * 48);
             for table in &tables {
+                if table.id.is_none() {
+                    for v in [1.0f32, 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0.] {
+                        bytes.extend(v.to_ne_bytes());
+                    }
+                    continue;
+                }
                 let start = groups.iter().find(|g| g.table == *table)?.start;
                 for object in &objects[start..start + table.count as usize] {
                     for v in object.local_instance_rows()?.into_iter().flatten() {
@@ -230,6 +291,7 @@ impl VertexTransfers {
             );
             self.bytes += bytes.len() as u64;
             state.local_bytes += bytes.len() as u64;
+            state.binding = None;
             state.resident = Some((tables, local));
         }
         let (_, local) = state.resident.as_ref()?;
@@ -247,30 +309,53 @@ impl VertexTransfers {
                 cache: None,
             })
         });
-        let poses = buffer(
-            device,
-            "Instance parent poses",
-            &descriptors,
-            wgpu::BufferUsages::STORAGE,
-        );
-        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Resident table parents"),
-            layout: &pipeline.get_bind_group_layout(0),
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: poses.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: old.buffer.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 7,
-                    resource: local.as_entire_binding(),
-                },
-            ],
-        });
+        let extra = std::mem::replace(&mut state.used, true);
+        let mut transient = None;
+        let entry = if extra {
+            &mut transient
+        } else {
+            &mut state.binding
+        };
+        let packet = if let Some(cached) = entry.as_ref()
+            && cached.target == old.buffer
+            && cached.poses.size() == descriptors.len() as u64
+            && super::SceneUploads::supported(device)
+            && let Some(size) = wgpu::BufferSize::new(descriptors.len() as u64)
+        {
+            uploads.copy(device, encoder, &cached.poses, 0, &descriptors, size);
+            state.binding_hits += 1;
+            cached
+        } else {
+            let poses = buffer(
+                device,
+                "Instance parent poses",
+                &descriptors,
+                wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            );
+            let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Resident table parents"),
+                layout: &pipeline.get_bind_group_layout(0),
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: poses.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: old.buffer.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 7,
+                        resource: local.as_entire_binding(),
+                    },
+                ],
+            });
+            entry.insert(PoseBinding {
+                poses,
+                target: old.buffer.clone(),
+                bind,
+            })
+        };
         let mut pass = crate::viewport_gpu_timing::compute_pass(
             encoder,
             &wgpu::ComputePassDescriptor {
@@ -279,7 +364,7 @@ impl VertexTransfers {
             },
         );
         pass.set_pipeline(pipeline);
-        pass.set_bind_group(0, &bind, &[]);
+        pass.set_bind_group(0, &packet.bind, &[]);
         pass.dispatch_workgroups(max_count.div_ceil(32), groups.len() as u32, 1);
         self.bytes += descriptors.len() as u64;
         state.dispatches += 1;

@@ -17,6 +17,10 @@ pub struct RenderGraphStats {
     /// Dirty declarations before merging gaps in the bounded upload ranges.
     pub dirty: usize,
     pub ranges: usize,
+    /// Independent fixed subtrees immediately below the window.
+    pub regions: usize,
+    /// Regions containing a changed declaration, before upload ranges merge.
+    pub dirty_regions: usize,
     pub planned_roots: usize,
     /// Speculative flat batch traversals avoided by the resolved paint route.
     pub scoped_groups: usize,
@@ -40,6 +44,7 @@ struct Slot {
     source: Node,
     visual: ItemPaintSlot,
     boundary: bool,
+    region: bool,
     scoped: bool,
 }
 
@@ -77,6 +82,7 @@ impl RenderGraph {
     }
 
     pub fn synchronize(&mut self, root: &Node) {
+        let previous_regions = self.stats.regions;
         self.dirty.clear();
         self.invalid.clear();
         self.stats = RenderGraphStats::default();
@@ -115,6 +121,59 @@ impl RenderGraph {
             }
         }
         self.stats.ranges = self.dirty.intervals().len();
+        if self.stats.skipped == self.slots.len() {
+            self.stats.regions = previous_regions;
+        } else {
+            self.partition(root);
+        }
+    }
+
+    // Top-level declaration spans never overlap. Descendants of a dynamic
+    // mount belong to the keyed painter. Damage to the window itself affects
+    // composition, not every child's local content.
+    fn partition(&mut self, root: &Node) {
+        if root.list.is_some()
+            || root.children.len() + 1 == self.slots.len() && root.children.len() > 64
+        {
+            return;
+        }
+        let mut cursor = 0;
+        for child in &root.children {
+            let Some(plan) = child.render_plan() else {
+                continue;
+            };
+            let span = plan.declarations();
+            let start = (span.start - self.first) as usize;
+            let end = (span.end - self.first) as usize;
+            let Some(slot) = self.slots.get_mut(start).and_then(Option::as_mut) else {
+                continue;
+            };
+            slot.region = false;
+            // Ordinary leaves belong to their parent's batch.
+            if span.len() == 1
+                && !matches!(
+                    child.kind,
+                    xrack_runtime::ItemKind::SceneView3D | xrack_runtime::ItemKind::TileMap2D
+                )
+            {
+                continue;
+            }
+            if plan.local() & RenderPlan::STRUCTURE != 0 || child.list.is_some() {
+                continue;
+            }
+            while self.invalid.get(cursor).is_some_and(|r| r.end <= start) {
+                cursor += 1;
+            }
+            let dirty = self.invalid.get(cursor).is_some_and(|r| r.start < end);
+            self.stats.regions += 1;
+            self.stats.dirty_regions += usize::from(dirty);
+            // Keep substantial passive panels out of a changing sibling's
+            // batch. The retained painter verifies geometry, clip and pixels.
+            slot.region = !slot.scoped
+                && child.kind == xrack_runtime::ItemKind::Rectangle
+                && span.len() >= 32
+                && plan.subtree() & RenderPlan::STRUCTURE == 0;
+        }
     }
 
     fn visit(&mut self, node: &Node, index: usize) -> Option<usize> {
@@ -153,6 +212,7 @@ impl RenderGraph {
                 || slot.source.routing_row_key() != node.routing_row_key()
                 || slot.source.dynamic_mount_key() != node.dynamic_mount_key()
             {
+                slot.region = false;
                 slot.visual = ItemPaintSlot::default();
                 changed_end = end;
             } else if (pending
@@ -171,6 +231,7 @@ impl RenderGraph {
                 source: node.clone(),
                 visual: ItemPaintSlot::default(),
                 boundary: false,
+                region: false,
                 scoped: false,
             });
             changed_end = end;
@@ -238,7 +299,8 @@ impl RenderGraph {
     }
 
     pub fn requires_scope(&mut self, node: &Node) -> bool {
-        let scoped = !node.children.is_empty() && self.slot(node).is_some_and(|s| s.scoped);
+        let scoped =
+            !node.children.is_empty() && self.slot(node).is_some_and(|s| s.scoped || s.region);
         self.stats.scoped_groups += usize::from(scoped);
         scoped
     }
@@ -246,7 +308,7 @@ impl RenderGraph {
     pub fn boundary(&mut self, node: &Node) -> bool {
         let use_root = self
             .slot(node)
-            .map_or_else(|| planned_root(node), |s| s.boundary);
+            .map_or_else(|| planned_root(node), |s| s.boundary || s.region);
         self.stats.planned_roots += usize::from(use_root);
         use_root
     }
@@ -263,6 +325,47 @@ fn planned_root(node: &Node) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn world_and_hud_keep_independent_paint_regions() {
+        let mut scene = Node::new("Window", None);
+        scene.set_render_plan(RenderPlan::new(11, 45, 0, RenderPlan::PAINT));
+        let mut hud = Node::new("Rectangle", Some("hud"));
+        hud.set_render_plan(RenderPlan::new(12, 44, 0, RenderPlan::PAINT));
+        for i in 13..44 {
+            let mut digit = Node::new("Rectangle", None);
+            digit.set_render_plan(RenderPlan::new(
+                i,
+                i + 1,
+                RenderPlan::PAINT,
+                RenderPlan::PAINT,
+            ));
+            hud.children.push(digit);
+        }
+        let mut world = Node::new("SceneView3D", Some("world"));
+        world.set_render_plan(RenderPlan::new(
+            44,
+            45,
+            RenderPlan::PAINT,
+            RenderPlan::PAINT,
+        ));
+        scene.children.extend([hud, world]);
+        let mut g = RenderGraph::default();
+        g.synchronize(&scene);
+        assert_eq!((g.stats().regions, g.stats().dirty_regions), (2, 2));
+        assert!(g.requires_scope(&scene.children[0]));
+        assert!(g.boundary(&scene.children[0]));
+        scene.children[1].set_property("camera-yaw", xrack_runtime::Value::Float(13.));
+        g.synchronize(&scene);
+        assert_eq!(g.stats().dirty_regions, 1);
+        assert_eq!(g.stats().skipped, 32);
+        scene.children[0].children[6].set_property("opacity", xrack_runtime::Value::Float(0.7));
+        g.synchronize(&scene);
+        assert_eq!(g.stats().dirty_regions, 1);
+        assert_eq!(g.dirty(), &[8..9]);
+        g.synchronize(&scene);
+        assert_eq!(g.stats().dirty_regions, 0);
+    }
 
     #[test]
     fn coalesces_out_of_order_ranges_and_bounds_fragmentation() {

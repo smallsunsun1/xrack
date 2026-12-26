@@ -3,6 +3,28 @@
 use super::super::GpuPart;
 use wgpu::{Buffer, RenderPass};
 
+/// Shared by world material overrides and the ordinary mesh palette.
+/// Zero is reserved for an unassigned triangle.
+pub(in crate::scene3d) fn assign_material(
+    triangles: &mut [u32],
+    span: std::ops::Range<usize>,
+    slot: usize,
+) -> Result<(), String> {
+    let id = u32::try_from(slot)
+        .ok()
+        .and_then(|n| n.checked_add(1))
+        .ok_or("material slot overflow")?;
+    let rows = triangles
+        .get_mut(span)
+        .filter(|v| !v.is_empty())
+        .ok_or("invalid material triangle range")?;
+    if rows.iter().any(|&old| old != 0) {
+        return Err("overlapping material assignments".into());
+    }
+    rows.fill(id);
+    Ok(())
+}
+
 // Single-part ranges fit in the padding of the two bounding vectors.
 // Both visibility kernels can therefore write the full indirect record
 // without uploading a separate template. Only multipart draws need one.
@@ -73,7 +95,7 @@ pub(in crate::scene3d) fn table(
     }
     stats.xrg_table_bytes += bytes.len() as u64;
     let flags = if indirect.is_some() {
-        wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::STORAGE
+        wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC
     } else {
         wgpu::BufferUsages::STORAGE
     };
@@ -125,6 +147,12 @@ impl DrawTable {
                 first: 16,
                 stride: 16,
             }
+        }
+    }
+    pub fn starting_at(self, offset: u64) -> Self {
+        Self {
+            first: offset,
+            ..self
         }
     }
     pub fn offset(self, index: u64) -> u64 {
@@ -188,6 +216,17 @@ pub(in crate::scene3d) fn submit(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn palette_slots_are_one_based_and_a_failed_assignment_is_atomic() {
+        let mut ids = [0u32; 5];
+        super::assign_material(&mut ids, 1..3, 0).unwrap();
+        assert!(super::assign_material(&mut ids, 2..4, 2).is_err());
+        assert!(super::assign_material(&mut ids, 4..6, 0).is_err());
+        assert!(super::assign_material(&mut ids, 3..3, 0).is_err());
+        super::assign_material(&mut ids, 3..5, 7).unwrap();
+        assert_eq!(ids, [0, 1, 1, 8, 8]);
+    }
+
     #[test]
     fn model_shadow_and_lod_records_are_disjoint() {
         for groups in 1..=32 {

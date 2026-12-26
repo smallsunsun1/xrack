@@ -58,6 +58,24 @@ pub(crate) fn apply(
     (clip, Some(Box::new(transform)))
 }
 
+pub(crate) fn camera_transform(
+    mapping: xrack_runtime::Camera2DMapping,
+    bounds: Rect,
+) -> Option<Transform2D<LayoutSpace, LayoutSpace>> {
+    let origin = xrack_runtime::Point2D::new(
+        xrack_runtime::Length(f64::from(bounds.x)),
+        xrack_runtime::Length(f64::from(bounds.y)),
+    );
+    let transform = Transform2D::from_coefficients(
+        mapping
+            .world_to_view()
+            .around(origin)
+            .coefficients()
+            .map(|v| v as f32),
+    );
+    (!transform.is_identity()).then_some(transform)
+}
+
 /// Reuse measured bounds for transform updates in trees without
 /// viewport-driven layout or placement-dependent controls.
 pub(crate) fn reproject(old: &Node, node: &Node, layout: &LayoutNode) -> Option<LayoutNode> {
@@ -66,13 +84,13 @@ pub(crate) fn reproject(old: &Node, node: &Node, layout: &LayoutNode) -> Option<
     }
     let mut projected = layout.clone();
     let clip = layout.clip;
-    project(node, &mut projected, clip, None, None)?;
+    project(node, &mut projected, clip, None, None, None, Some(old))?;
     Some(projected)
 }
 
-// Fixed rectangles in absolute-position containers can move without measuring
+// Fixed leaves in absolute-position containers can move without measuring
 // their siblings. Keep the clip, state, and paint order.
-pub(crate) fn absolute_rectangle_changes(
+pub(crate) fn absolute_leaf_changes(
     old: &Node,
     node: &Node,
     layout: &LayoutNode,
@@ -82,11 +100,11 @@ pub(crate) fn absolute_rectangle_changes(
     }
     let mut moved = false;
     let mut changes = Vec::new();
-    collect_rectangle_changes(old, node, layout, &mut Vec::new(), &mut changes, &mut moved)?;
+    collect_leaf_changes(old, node, layout, &mut Vec::new(), &mut changes, &mut moved)?;
     moved.then_some(changes)
 }
 
-fn collect_rectangle_changes(
+fn collect_leaf_changes(
     old: &Node,
     node: &Node,
     layout: &LayoutNode,
@@ -124,12 +142,14 @@ fn collect_rectangle_changes(
         let placed = &layout.children[index];
         if !child.children.is_empty() {
             path.push(index);
-            collect_rectangle_changes(old, child, placed, path, changes, moved)?;
+            collect_leaf_changes(old, child, placed, path, changes, moved)?;
             path.pop();
             continue;
         }
-        if child.kind != ItemKind::Rectangle
-            || !crate::participates_in_flow(child)
+        if !matches!(
+            child.kind,
+            ItemKind::Rectangle | ItemKind::Image | ItemKind::Sprite2D
+        ) || !crate::participates_in_flow(child)
             || !placed.visible
             || placed.details.is_some()
             || placed.space.is_some()
@@ -159,9 +179,10 @@ fn collect_rectangle_changes(
 }
 
 fn can_reproject(old: &Node, node: &Node, layout: &LayoutNode, parent: Option<&Node>) -> bool {
+    let stable_window = parent.is_none() && old.same_own_paint_inputs(node);
     // Moving a sibling can resize or move an anchored item.
     crate::item::item(node.kind).reuses_placement()
-        && node.kind != ItemKind::Camera2D
+        && !node.is_repeat_group()
         && !node.application_window
         && !super::anchors::has_anchors(node)
         && layout.visible
@@ -177,7 +198,10 @@ fn can_reproject(old: &Node, node: &Node, layout: &LayoutNode, parent: Option<&N
             .iter()
             .zip(&node.children)
             .zip(&layout.children)
-            .all(|((before, after), child)| can_reproject(before, after, child, Some(node)))
+            .all(|((before, after), child)| {
+                (stable_window && before.shares_storage_with(after))
+                    || can_reproject(before, after, child, Some(node))
+            })
 }
 
 fn project(
@@ -186,12 +210,14 @@ fn project(
     parent_clip: Rect,
     mut space: Option<Rc<TransformSpace>>,
     mut shapes: Option<Rc<ClipChain>>,
+    camera: Option<Transform2D<LayoutSpace, LayoutSpace>>,
+    old_root: Option<&Node>,
 ) -> Option<()> {
     let (clip, transform) = apply(
         node,
         layout.bounds,
         parent_clip,
-        None,
+        camera,
         &mut space,
         &mut shapes,
     );
@@ -224,8 +250,31 @@ fn project(
         };
         clip.intersect(bounds)
     };
-    for (child, placed) in node.children.iter().zip(&mut layout.children) {
-        project(child, placed, child_clip, space.clone(), shapes.clone())?;
+    let projection = if node.kind == ItemKind::Camera2D {
+        let bounds = layout.bounds;
+        let mapping = xrack_runtime::Camera2DMapping::for_view(
+            node,
+            [bounds.width, bounds.height].map(f64::from),
+        )?;
+        layout.details_mut().camera2d = Some(mapping);
+        camera_transform(mapping, bounds)
+    } else {
+        None
+    };
+    let stable_window = old_root.filter(|old| old.same_own_paint_inputs(node));
+    for (i, (child, placed)) in node.children.iter().zip(&mut layout.children).enumerate() {
+        if stable_window.is_some_and(|old| old.children[i].shares_storage_with(child)) {
+            continue;
+        }
+        project(
+            child,
+            placed,
+            child_clip,
+            space.clone(),
+            shapes.clone(),
+            projection,
+            None,
+        )?;
     }
     Some(())
 }
@@ -296,6 +345,95 @@ mod tests {
             .into_parts();
         assert!(measured);
         assert_eq!(*layout, prepare(scene).1);
+    }
+
+    #[test]
+    fn scrolling_and_zooming_a_camera_preserve_world_hits_and_unrelated_controls() {
+        let input = Interaction::default();
+        let size = Size::new(320., 200.);
+        let mut cache = FrameCache::default();
+        let mut root = Node::new("Window", None);
+        let mut camera = Node::new("Camera2D", Some("world"));
+        let mut sprite = Node::new("Sprite2D", None);
+        for (name, value) in [("x", 14.), ("y", 16.), ("width", 180.), ("height", 120.)] {
+            camera.set_property(name, Length(value).into());
+            sprite.set_property(name, Length(20.).into());
+        }
+        camera.children.push(sprite);
+        let mut tiles = Node::new("TileMap2D", None);
+        tiles.set_property("width", Length(256.).into());
+        tiles.set_property("height", Length(128.).into());
+        camera.children.push(tiles);
+        root.children.extend([camera, Node::new("Button", None)]);
+        let resolve = |s: Rc<Node>| {
+            let l = layout_with_input(&s, size, &mut Metrics, &input);
+            (s, l)
+        };
+        let first = cache.prepare(Rc::new(root.clone()), size, &input, resolve);
+        for (x, zoom, angle) in [(20., 1., 0.), (32., 2., 18.), (90., 1., 0.)] {
+            let camera = &mut root.children[0];
+            camera.set_property(
+                "center",
+                xrack_runtime::Value::Point2D(xrack_runtime::Point2D::new(Length(x), Length(40.))),
+            );
+            camera.set_property("zoom", xrack_runtime::Value::Float(zoom));
+            camera.set_property("rotation", xrack_runtime::Value::Float(angle));
+            let f = cache.prepare(Rc::new(root.clone()), size, &input, |_| {
+                panic!("camera should only project")
+            });
+            let fresh = resolve(Rc::new(root.clone())).1;
+            assert_eq!(f.preparation(), crate::FramePreparation::Reprojected);
+            assert_eq!(**f.layout(), fresh);
+            assert_eq!(f.layout().children[1], first.layout().children[1]);
+            let world = &f.layout().children[0].children[0];
+            let mapped = world.map_to_window(crate::Point { x: 41., y: 43. });
+            assert_eq!(
+                world.contains_subtree_point(mapped),
+                fresh.children[0].children[0].contains_subtree_point(mapped)
+            );
+        }
+    }
+
+    #[test]
+    fn moving_sprites_keep_picking_and_clipping_in_sync() {
+        let input = Interaction::default();
+        let size = Size::new(160., 120.);
+        for kind in ["Image", "Sprite2D"] {
+            let mut cache = FrameCache::default();
+            let mut root = Node::new("Window", None);
+            let mut sprite = Node::new(kind, None);
+            for name in ["width", "height"] {
+                sprite.set_property(name, Length(18.).into());
+            }
+            root.children.push(sprite);
+            root.children.push(Node::new("Text", None));
+            let resolve = |s: Rc<Node>| {
+                let placed = layout_with_input(&s, size, &mut Metrics, &input);
+                (s, placed)
+            };
+            let original = cache.prepare(Rc::new(root.clone()), size, &input, resolve);
+            for x in [132., -8., 152., 21.] {
+                root.children[0].set_property("x", Length(x).into());
+                let next = cache.prepare(Rc::new(root.clone()), size, &input, |_| {
+                    panic!("remeasured {kind}")
+                });
+                let fresh = resolve(Rc::new(root.clone())).1;
+                assert_eq!(next.preparation(), crate::FramePreparation::Reprojected);
+                assert_eq!(**next.layout(), fresh);
+                for px in [-1., 5., 25., 159., 162.] {
+                    let pt = crate::Point { x: px, y: 9. };
+                    assert_eq!(
+                        next.layout().children[0].contains_subtree_point(pt),
+                        fresh.children[0].contains_subtree_point(pt)
+                    );
+                }
+            }
+            assert_eq!(original.layout().children[0].bounds.x, 0.);
+            root.children[0].set_property("height", Length(29.).into());
+            let resized = cache.prepare(Rc::new(root), size, &input, resolve);
+            assert_eq!(resized.preparation(), crate::FramePreparation::LaidOut);
+            assert_eq!(resized.layout().children[0].bounds.height, 29.);
+        }
     }
 
     #[test]

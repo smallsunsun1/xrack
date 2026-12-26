@@ -166,6 +166,38 @@ impl GridPlanner {
     }
 }
 
+/// Conservative measurement hints from the optimized XR dialect. A bit in
+/// the subtree includes the item itself. Live constraints remain authoritative.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LayoutDependencies {
+    local: u8,
+    subtree: u8,
+}
+impl LayoutDependencies {
+    pub const PARENT_WIDTH: u8 = 1;
+    pub const PARENT_HEIGHT: u8 = 2;
+    pub const HEIGHT_FOR_WIDTH: u8 = 4;
+    pub const CHILD_METRICS: u8 = 8;
+    pub const SIBLING_PLACEMENT: u8 = 16;
+    pub const DYNAMIC: u8 = 32;
+    pub const fn new(local: u8, subtree: u8) -> Option<Self> {
+        if subtree >= 64 || local & !subtree != 0 {
+            None
+        } else {
+            Some(Self { local, subtree })
+        }
+    }
+    pub const fn local(self) -> u8 {
+        self.local
+    }
+    pub const fn subtree(self) -> u8 {
+        self.subtree
+    }
+    pub const fn depends_on(self, bits: u8) -> bool {
+        self.subtree & bits != 0
+    }
+}
+
 /// Local declaration range and potential render dependencies from xr-plan-render-tree.
 /// A declaration can be instantiated more than once. Always scope it to its
 /// mounted parent/row and validate actual content before replaying draws.

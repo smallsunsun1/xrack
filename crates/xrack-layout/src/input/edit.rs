@@ -1004,6 +1004,27 @@ impl Interaction {
         false
     }
 
+    // Only relocate the current IME session. In-flight clipboard requests
+    // still need to validate their original target and document snapshot.
+    pub(crate) fn move_composition(&mut self, from: &Target, to: &Target) {
+        if from.mounted_item().is_none()
+            || from.mounted_item() != to.mounted_item()
+            || from.row_key != to.row_key
+        {
+            return;
+        }
+        if let Some((_, context)) = self.editor.as_mut().and_then(|e| e.composition.as_mut())
+            && context.target == *from
+        {
+            context.target = to.clone();
+        }
+        if let Some((_, context)) = &mut self.custom_composition
+            && context.target == *from
+        {
+            context.target = to.clone();
+        }
+    }
+
     pub(crate) fn reconcile_text_composition(&mut self, scene: &Node) {
         if let Some((id, false)) = self.text_composition(scene) {
             self.cancel_text_composition_in(scene, Some(id));

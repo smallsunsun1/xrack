@@ -1448,6 +1448,80 @@ fn window_tail_observes_the_final_drawable_in_submission_order() -> TestResult {
 }
 
 #[test]
+fn sparse_mesh_updates_match_cold_pixels_on_both_backends() -> TestResult {
+    let compiled = xrack_compiler::compile(
+        include_str!("window_damage.xr"),
+        "tests/rendering/damage/window_damage.xr",
+    )?;
+    let dynamic = xrack_interpreter::load_mlir(&compiled.mlir)?.create("SparseStreamProbe")?;
+    let mut native = window_damage_ui::SparseStreamProbe::new();
+    native.invoke_init_rows();
+    dynamic.invoke("init-rows", &[])?;
+    let gpu = device()?;
+    let mut renderers = [
+        Renderer::with_device(gpu.clone())?,
+        Renderer::with_device(gpu.clone())?,
+    ];
+    let input = Interaction::default();
+    // Move one row out of the frustum and back. Skip an intermediate
+    // publication on purpose, then restore the ordinary incremental path.
+    for step in 0..10 {
+        native.invoke_advance();
+        dynamic.invoke("advance", &[])?;
+        let frames = [native.render(), dynamic.try_render()?.as_ref().clone()];
+        if step == 6 {
+            continue;
+        }
+        // Give the reference its own scene as well as its own renderer.
+        // Querying frames[0] here would consume its pending BVH edits.
+        let mut cold = window_damage_ui::SparseStreamProbe::new();
+        cold.invoke_init_rows();
+        for _ in 0..=step {
+            cold.invoke_advance();
+        }
+        let expected =
+            Renderer::with_device(gpu.clone())?.snapshot(&cold.render(), 960, 540, 1., &input)?;
+        for (renderer, frame) in renderers.iter_mut().zip(frames) {
+            let before = renderer.scene_draw_stats();
+            let actual = renderer.snapshot(&frame, 960, 540, 1., &input)?;
+            let after = renderer.scene_draw_stats();
+            assert!(
+                expected.rgba == actual.rgba,
+                "stale instance or indirect count on frame {step}"
+            );
+            if step == 7 {
+                assert_eq!(before.sparse_instance_frames, after.sparse_instance_frames);
+            }
+            if matches!(step, 3..=5 | 9)
+                && renderer.device.adapter_info().backend == wgpu::Backend::Metal
+            {
+                assert_eq!(after.sparse_instance_rows - before.sparse_instance_rows, 1);
+                assert_eq!(
+                    after.sparse_frustum_rows - before.sparse_frustum_rows,
+                    1,
+                    "frame {step}"
+                );
+                assert_eq!(
+                    after.sparse_frustum_queries - before.sparse_frustum_queries,
+                    1
+                );
+                assert_eq!(
+                    after.instance_upload_bytes - before.instance_upload_bytes,
+                    72
+                );
+                assert_eq!(after.gpu_frustum_candidates, before.gpu_frustum_candidates);
+                assert!((1..32).contains(&(after.sparse_bvh_nodes - before.sparse_bvh_nodes)));
+                assert!(
+                    after.sparse_indirect_writes + after.sparse_indirect_reuses
+                        > before.sparse_indirect_writes + before.sparse_indirect_reuses
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn live_inputs_mark_ranges_before_rendering_on_both_backends() -> TestResult {
     let compiled = xrack_compiler::compile(
         include_str!("window_damage.xr"),

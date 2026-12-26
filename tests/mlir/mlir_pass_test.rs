@@ -1827,6 +1827,43 @@ fn serialized_or_unknown_layout_guards_cannot_grant_reuse() {
 }
 
 #[test]
+fn layout_dependencies_cover_percentages_wrapping_and_dynamic_branches() {
+    let module = raw(
+        r#"export component App inherits Window {
+        in property <bool> show: true;
+        GridLayout {
+            Label { width: 50%; text: "wrap"; wrap: char-wrap; }
+            Rectangle { height: 25%; }
+            if root.show : Rectangle {}
+        }
+    }"#,
+        "layout-dependencies.xr",
+    );
+    assert!(!module.to_mlir().contains("xr.layout_dependencies"));
+    let optimized = module.optimize().unwrap();
+    let window = optimized
+        .operations()
+        .next()
+        .unwrap()
+        .children()
+        .find(|op| op.name() == "xr.element")
+        .unwrap();
+    let grid = window
+        .children()
+        .find(|op| op.name() == "xr.element")
+        .unwrap();
+    let elements: Vec<_> = grid
+        .children()
+        .filter(|op| op.name() == "xr.element")
+        .collect();
+    let deps = |op: OperationRef<'_>| op.i64_array_attribute("xr.layout_dependencies").unwrap();
+    assert_eq!(deps(elements[0]), [5, 5]);
+    assert_eq!(deps(elements[1]), [2, 2]);
+    assert_eq!(deps(grid), [24, 63]);
+    assert_eq!(deps(window), [0, 63]);
+}
+
+#[test]
 fn scene_plans_mark_paint_static_subtrees_and_only_invariant_subexpressions() {
     let optimized = raw(
         r#"export component Demo inherits Window {

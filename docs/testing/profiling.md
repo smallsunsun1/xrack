@@ -30,6 +30,28 @@ in place, pools rows still in the model and retires missing keys. A new source
 generation discards the old identities. Coalescing GPU upload ranges does not
 invalidate unaffected paint slots between sparse edits.
 
+### Sparse 3D updates
+
+Subtract consecutive `Renderer::scene_draw_stats()` snapshots. The counters
+are cumulative. For an eligible fixed single-batch scene after warm-up,
+compare the following with the number of changed instances.
+
+| Counter | What it measures |
+| --- | --- |
+| `sparse_instance_frames`, `sparse_instance_rows` | Successful differential updates and rows validated against the resident stream |
+| `sparse_bvh_nodes` | Leaf and internal bounds refitted for those updates |
+| `sparse_frustum_queries`, `sparse_frustum_rows` | Reused camera queries and candidate rows retested |
+| `sparse_indirect_reuses`, `sparse_indirect_writes` | Indirect draw records retained or written |
+| `instance_upload_bytes` | Instance stream bytes, excluding indirect arguments |
+| `gpu_frustum_candidates` | Candidates processed by the ordinary GPU-wide frustum path |
+
+Check actual work alongside pixels. A zero candidate count by itself can
+mean no culling occurred. Run `bazel test //tests:spatial_repeat_test` for
+hierarchy edits, BVH picking and camera invalidation. The GPU regression
+`sparse_mesh_updates_match_cold_pixels_on_both_backends` in
+`//tests:window_damage_test` compares a 10,000-object scene with a fresh
+renderer and intentionally skips one published frame.
+
 ### Property-driven render ranges
 
 For a fixed declaration tree, the compiler's `xr.render_plan` provides the
@@ -157,6 +179,14 @@ When tracing a draw, the renderer records seven exclusive intervals on the calli
 Native window profiles include these columns and `forward_lights`, the active count in the last forward view. Associate it with an actual draw in a single-view replay. In the queued benchmark, `encoding_fields` describes the optional `encoding` records and `forward_lights` records carry the producer frame number. The [hotspot analyzer](../../tools/profiling/frame_hotspots.py) accepts older files without stage records. It validates a supplied stage stream, identifies the longest recording on the producer timeline, and relates each missed interval to its possible producer.
 
 An Ironwood replay with `--retire-trace` produces one `producer` line per timed image and a `retire` interval for each image after the first. The producer fields are frame, simulation step, interpolation subframe, update ns, fence wait ns, recording ns, pipeline requests, creations, request ns and creation ns. A retirement for image i in a queue of depth d can include recording i+d−1 and advancing i+d. The final drain has fewer or no subsequent producers. The [hotspot analyzer](../../tools/profiling/frame_hotspots.py) keeps these associations separate, rejects incomplete traces and leaves missing GPU timestamps unavailable. Its observations are clues for a controlled comparison. They do not assign exclusive responsibility to a pass.
+
+In a Metal window profile, `submit` and `present` in `.stream.csv` use
+microseconds since the same profile origin as the action timeline. Match
+by frame ID. A threaded submit marks the UI handoff. For latency from
+actual queue submission, subtract `queue_submit_us` in `.pipeline.csv`
+from the matching presentation timestamp. A missing callback leaves that
+frame unmatched. Native Metal diagnostic log timestamps use the system
+media clock and cannot be subtracted directly from profile times.
 
 For an extended native run, set `XRACK_FRAME_STREAM=1` alongside the profile directory. The ordinary ring buffers remain bounded. A per-window writer drains a bounded queue into `window-*.stream.csv` and flushes periodically. Submit records contain the frame ID, relative timestamp, surface and raster extents, sample count, draw calls, host timings, lighting and scaling counters. Metal presentation callbacks send the same ID and an absolute drawable timestamp. Join by ID and compare consecutive timestamps from the same clock. Callback delivery may be out of order. A final `lost` line reports queue overflow. A missing footer means the capture was interrupted. Use [ironwood_session.py](../../tools/profiling/ironwood_session.py) for a session report. Keep the game visible throughout the run and check unmatched submissions before interpreting the rate.
 

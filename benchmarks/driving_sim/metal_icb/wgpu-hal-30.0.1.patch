@@ -1,0 +1,184 @@
+--- a/BUILD.bazel
++++ b/BUILD.bazel
+@@ -27,4 +27,5 @@
+ rust_library(
+     name = "wgpu_hal",
++    link_deps = ["@@//benchmarks:traffic_icb"],
+     deps = [
+         ":build_script_build",
+--- a/src/metal/mod.rs
++++ b/src/metal/mod.rs
+@@ -783,4 +783,11 @@
+ 
+             for cmd_buffer in command_buffers {
++                // wgpu-core 30 records each render pass separately. Commit
++                // after its validation/transit buffer, before any actual draws.
++                if let Some(setup) = &cmd_buffer.icb_setup {
++                    setup.commit();
++                    self.shared.command_buffer_created_not_submitted
++                        .fetch_sub(1, atomic::Ordering::AcqRel);
++                }
+                 cmd_buffer.raw.commit();
+                 // One command buffer per `end_encoding` call moves from the
+@@ -1201,4 +1208,5 @@
+ #[derive(Debug)]
+ pub struct RenderPipeline {
++    icb: bool,
+     raw: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+     vs_info: Option<PipelineStageInfo>,
+@@ -1311,4 +1319,7 @@
+ // be reset in `discard_encoding` for possible encoder reuse.
+ struct CommandState {
++    icb_enabled: bool,
++    icb_compute: Option<Retained<ProtocolObject<dyn MTLComputeCommandEncoder>>>,
++    icb_setup: Option<Retained<ProtocolObject<dyn MTLCommandBuffer>>>,
+     blit: Option<Retained<ProtocolObject<dyn MTLBlitCommandEncoder>>>,
+     acceleration_structure_builder:
+@@ -1373,4 +1384,5 @@
+ #[derive(Debug)]
+ pub struct CommandBuffer {
++    icb_setup: Option<Retained<ProtocolObject<dyn MTLCommandBuffer>>>,
+     raw: Retained<ProtocolObject<dyn MTLCommandBuffer>>,
+     queue_shared: Arc<QueueShared>,
+--- a/src/metal/device.rs
++++ b/src/metal/device.rs
+@@ -1391,4 +1391,5 @@
+                 conv::map_primitive_topology(desc.primitive.topology);
+ 
++            let mut icb = false;
+             let vs_info;
+             let ts_info;
+@@ -1404,4 +1405,9 @@
+ 
+                     let descriptor = MTLRenderPipelineDescriptor::new();
++                    if matches!(vertex_stage.entry_point,
++                        "vertex_palette" | "vertex_palette_packed" | "vertex_textured_palette") {
++                        descriptor.setSupportIndirectCommandBuffers(true);
++                        icb = true;
++                    }
+                     ts_info = None;
+                     ms_info = None;
+@@ -1746,8 +1752,17 @@
+             // Create the pipeline from descriptor
+             let raw = match descriptor {
+-                MetalGenericRenderPipelineDescriptor::Standard(d) => self
+-                    .shared
+-                    .device
+-                    .newRenderPipelineStateWithDescriptor_error(&d),
++                MetalGenericRenderPipelineDescriptor::Standard(d) => {
++                    let create = || self.shared.device.newRenderPipelineStateWithDescriptor_error(&d);
++                    match create() {
++                        Err(error) if icb => {
++                            // Some Metal families reject shaders with texture arrays in ICBs.
++                            std::eprintln!("metal_icb_pipeline_fallback=1 {error:?}");
++                            icb = false;
++                            d.setSupportIndirectCommandBuffers(false);
++                            create()
++                        }
++                        result => result,
++                    }
++                }
+                 MetalGenericRenderPipelineDescriptor::Mesh(d) => self
+                     .shared
+@@ -1769,4 +1784,5 @@
+ 
+             Ok(super::RenderPipeline {
++                icb,
+                 raw,
+                 vs_info,
+--- a/src/metal/command.rs
++++ b/src/metal/command.rs
+@@ -33,4 +33,7 @@
+     fn default() -> Self {
+         Self {
++            icb_setup: None,
++            icb_enabled: false,
++            icb_compute: None,
+             blit: None,
+             acceleration_structure_builder: None,
+@@ -543,4 +546,12 @@
+         }
+         self.state.pending_timer_queries.clear();
++        if let Some(encoder) = self.state.icb_compute.take() {
++            encoder.endEncoding();
++        }
++        if self.state.icb_setup.take().is_some() {
++            self.queue_shared.command_buffer_created_not_submitted
++                .fetch_sub(1, atomic::Ordering::AcqRel);
++        }
++        self.state.icb_enabled = false;
+         let had_command_buffer = self.raw_cmd_buf.is_some();
+         // Clear the Option first so the underlying `metal::CommandBuffer` is
+@@ -568,4 +579,5 @@
+ 
+         Ok(super::CommandBuffer {
++            icb_setup: self.state.icb_setup.take(),
+             raw: self.raw_cmd_buf.take().unwrap(),
+             queue_shared: Arc::clone(&self.queue_shared),
+@@ -1083,4 +1095,7 @@
+ 
+     unsafe fn end_render_pass(&mut self) {
++        if let Some(encoder) = self.state.icb_compute.take() {
++            encoder.endEncoding();
++        }
+         self.state.render.take().unwrap().endEncoding();
+     }
+@@ -1274,4 +1289,5 @@
+ 
+     unsafe fn set_render_pipeline(&mut self, pipeline: &super::RenderPipeline) {
++        self.state.icb_enabled = pipeline.icb;
+         self.state.raw_primitive_type = pipeline.raw_primitive_type;
+         match pipeline.vs_info {
+@@ -1614,4 +1630,45 @@
+         let encoder = self.state.render.as_ref().unwrap();
+         let index = self.state.index.as_ref().unwrap();
++        if self.state.icb_enabled && draw_count > 1
++            && self.state.raw_primitive_type == MTLPrimitiveType::Triangle
++            && self.queue_shared.relay.get().is_none()
++        {
++            use core::ffi::c_void;
++            unsafe extern "C" {
++                fn traffic_icb_encode(
++                    compute: *const c_void, render: *const c_void, encoder: *const c_void,
++                    indices: *const c_void, index_offset: u64, stride: u64,
++                    args: *const c_void, offset: u64, count: u32,
++                ) -> bool;
++            }
++            if self.state.icb_setup.is_none() {
++                let pending = &self.queue_shared.command_buffer_created_not_submitted;
++                if pending.fetch_add(1, atomic::Ordering::AcqRel) < adapter::MAX_COMMAND_BUFFERS {
++                    self.state.icb_setup = autoreleasepool(|_| self.queue_shared.raw.commandBuffer());
++                }
++                if self.state.icb_setup.is_none() {
++                    pending.fetch_sub(1, atomic::Ordering::AcqRel);
++                }
++            }
++            if self.state.icb_compute.is_none() {
++                self.state.icb_compute = self.state.icb_setup.as_ref()
++                    .and_then(|setup| autoreleasepool(|_| setup.computeCommandEncoder()));
++            }
++            if let Some(compute) = &self.state.icb_compute {
++                // All pointers are live for the call. The Metal command buffers
++                // retain the indirect resources through GPU completion.
++                if unsafe {
++                    traffic_icb_encode(
++                        Retained::as_ptr(compute).cast(),
++                        Retained::as_ptr(self.raw_cmd_buf.as_ref().unwrap()).cast(),
++                        Retained::as_ptr(encoder).cast(),
++                        index.buffer_ptr.as_ptr().cast(), index.offset, index.stride,
++                        Retained::as_ptr(&buffer.raw).cast(), offset, draw_count,
++                    )
++                } {
++                    return;
++                }
++            }
++        }
+         for _ in 0..draw_count {
+             unsafe {
+@@ -1973,5 +2030,5 @@
+                 .queue_shared
+                 .command_buffer_created_not_submitted
+-                .fetch_sub(1, atomic::Ordering::AcqRel);
++                .fetch_sub(1 + usize::from(self.icb_setup.is_some()), atomic::Ordering::AcqRel);
+             debug_assert!(previous > 0);
+         }

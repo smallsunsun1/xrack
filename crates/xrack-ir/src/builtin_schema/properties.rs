@@ -67,6 +67,7 @@ impl PropertySpec {
                 sem::BindingTarget::GroupValue => "unique string in the ActionGroup",
                 sem::BindingTarget::Viewport => "Viewport id",
                 sem::BindingTarget::Pane => "direct pane id",
+                sem::BindingTarget::LayoutItem => "visual item id in the same component",
             }
             .into(),
             PropertyType::SceneModel => "scene record list or scenemodel3d".into(),

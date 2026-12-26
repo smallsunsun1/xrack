@@ -24,8 +24,10 @@ type InstanceGpu<'a> = (
 );
 
 mod indirect;
+pub(super) mod materials;
 mod parent;
 pub(crate) mod pick;
+mod sparse;
 pub(super) fn batch_materials() -> bool {
     indirect::policy() != indirect::Policy::Off
 }
@@ -396,8 +398,11 @@ fn shrinking_and_regrowing_instance_streams_only_patch_live_rows() {
 }
 
 pub(super) struct InstanceBuffers {
+    pub(super) reference: bool,
     sets: VecDeque<Arc<InstanceSet>>,
     picks: pick::Picker,
+    sparse: sparse::Sparse,
+    materials: materials::Cache,
     visibility: VecDeque<VisibilityQuery>,
     color_plans: VecDeque<Arc<ColorPlan>>,
     transfers: VertexTransfers,
@@ -426,8 +431,11 @@ fn zero_attributes(device: &wgpu::Device, rows: usize) -> wgpu::Buffer {
 impl InstanceBuffers {
     pub fn new(device: &wgpu::Device, compute: bool) -> Self {
         Self {
+            reference: false,
             sets: VecDeque::new(),
             picks: pick::Picker::default(),
+            sparse: sparse::Sparse::default(),
+            materials: materials::Cache::default(),
             visibility: VecDeque::new(),
             color_plans: VecDeque::new(),
             transfers: VertexTransfers {
@@ -458,10 +466,11 @@ impl InstanceBuffers {
     }
 
     pub fn begin_frame(&mut self) {
+        self.transfers.parents.used = false;
+        self.sparse.used = false;
+        self.materials.last = None;
         self.frustum.used = false;
-        {
-            self.mixed.used = false;
-        }
+        self.mixed.begin_frame();
         self.transfers.protected.clear();
     }
 
@@ -484,6 +493,8 @@ impl InstanceBuffers {
         self.mixed.discard_camera();
         self.resident_batches = None;
         self.cancel_visibility();
+        self.sparse.invalidate();
+        self.materials.last = None;
         self.sets.clear();
         self.visibility.clear();
         self.color_plans.clear();
@@ -491,10 +502,12 @@ impl InstanceBuffers {
     }
 
     pub fn record_transfer_stats(&self, stats: &mut super::SceneDrawStats) {
+        self.sparse.publish(stats);
         stats.gpu_instance_compactions = self.compactor.dispatches;
         stats.gpu_compacted_instances = self.compactor.rows;
         stats.gpu_compaction_mask_bytes = self.compactor.bytes;
         stats.instance_upload_bytes = self.transfers.bytes;
+        stats.resident_pose_reuses = self.transfers.parents.binding_hits;
         stats.gpu_parent_dispatches = self.transfers.parents.dispatches;
         stats.gpu_parent_instances = self.transfers.parents.instances;
         stats.gpu_parent_bytes = self.transfers.parents.bytes;
@@ -510,6 +523,13 @@ impl InstanceBuffers {
         camera: &SceneCamera,
         layer_filter: Option<&Arc<SceneVisibility>>,
     ) -> Arc<SceneVisibility> {
+        if model.stream_revision().is_some() {
+            let mask = self.sparse.visibility(model, camera);
+            return match layer_filter {
+                Some(layers) => SceneVisibility::intersect(&mask, layers),
+                None => mask,
+            };
+        }
         let index = self.visibility.iter().position(|query| {
             let same_source = if set.plan.rigid {
                 query
@@ -626,7 +646,7 @@ impl InstanceBuffers {
             (device, encoder, uploads),
             &set.buffer,
             count as u32,
-            (camera.clip_rows(), false),
+            (camera.clip_rows(), false, None),
             &batches,
             stats,
         )?;
@@ -696,14 +716,15 @@ impl InstanceBuffers {
             batch.finish(count as u32);
             &self.resident_batches.insert((Arc::downgrade(set), batch)).1
         };
-        let (compact, indirect) = self.frustum.encode(
+        let (compact, mut indirect) = self.frustum.encode(
             (device, encoder, uploads),
             &set.buffer,
             count as u32,
-            (camera.clip_rows(), self.keep_casters),
+            (camera.clip_rows(), self.keep_casters, None),
             batches,
             stats,
         )?;
+        indirect.palette = !self.reference;
         let plan = Arc::new(ColorPlan {
             source: Arc::downgrade(set),
             visibility: Arc::new(SceneVisibility::all(count)),
@@ -866,7 +887,9 @@ impl InstanceBuffers {
                     .map(|view| view.resident.clone())
             })
             .unwrap_or_else(|| {
-                if let Some(set) = self.refresh_parents(device, encoder, objects, selected) {
+                if let Some(set) =
+                    self.refresh_parents(device, (encoder, uploads), objects, selected)
+                {
                     return set;
                 }
                 if let Some(view) = self.retained_rows(objects, selected) {

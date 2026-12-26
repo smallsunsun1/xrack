@@ -88,7 +88,7 @@ impl TransientTextures {
             self.evictions += 1;
         }
     }
-    #[cfg(all(xrg_experiment, xrg_live))]
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn trim_idle(&mut self, limit: u64) -> u64 {
         self.retire();
         // One-frame pressure must not lower the configured persistent limit.

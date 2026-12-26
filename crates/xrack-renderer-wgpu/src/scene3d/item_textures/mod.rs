@@ -118,7 +118,7 @@ pub(super) fn has_particle_instances(node: &Node) -> bool {
 
 fn model_mesh_data(node: &Node) -> impl Iterator<Item = &MeshData> {
     let objects = match node.properties.get("model") {
-        Some(Value::SceneObjects(model)) => Some(model.iter()),
+        Some(Value::SceneObjects(model)) if !model.known_primitive_stream() => Some(model.iter()),
         _ => None,
     };
     let particles = match node.properties.get("particle-emitters") {

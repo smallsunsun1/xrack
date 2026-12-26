@@ -15,7 +15,7 @@ pub use quality::RenderQuality;
 #[cfg(not(target_arch = "wasm32"))]
 mod game_budget;
 #[cfg(not(target_arch = "wasm32"))]
-pub use game_budget::{GameGpuBudget, GameGpuUsage};
+pub use game_budget::{FrameCacheUsage, GameGpuBudget, GameGpuUsage, ManagedGpuUsage};
 pub use scene3d::capabilities::{SceneCapabilities, SceneRequirements};
 #[cfg(not(target_family = "wasm"))]
 pub use xrack_painter::renderer::CanvasWork;
@@ -483,6 +483,10 @@ pub struct Renderer {
     scene_extensions: scene3d::extensions::RegistrySnapshot,
     native_texture_revision: u64,
     viewport_gpu_timing: viewport_gpu_timing::ViewportGpuTimer,
+    #[cfg(not(target_arch = "wasm32"))]
+    frame_cache_budget: Option<u64>,
+    #[cfg(not(target_arch = "wasm32"))]
+    residency: game_budget::Residency,
     viewport_textures: scene3d::retained_view::ViewportTextures,
     scene_texture_sizes: scene3d::retained_view::TextureSizeObservations,
     scene_item_textures: scene3d::item_textures::ItemTextures,
@@ -593,6 +597,15 @@ impl RenderDevice {
                 supported_limits.max_sampled_textures_per_shader_stage,
             ));
         let features = adapter.features();
+        let texture_table_features = wgpu::Features::TEXTURE_BINDING_ARRAY
+            | wgpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING;
+        let texture_tables = !browser_gl
+            && features.contains(texture_table_features)
+            && supported_limits.max_binding_array_elements_per_shader_stage
+                >= scene3d::TEXTURE_SLOTS;
+        if texture_tables {
+            required_limits.max_binding_array_elements_per_shader_stage = scene3d::TEXTURE_SLOTS;
+        }
         let scroll_immediates = features.contains(wgpu::Features::IMMEDIATES)
             && supported_limits.max_immediate_size >= layer_compositor::IMAGE_MOTION_BYTES;
         let required_limits = wgpu::Limits {
@@ -650,6 +663,10 @@ impl RenderDevice {
                 | wgpu::Features::TEXTURE_COMPRESSION_ASTC);
         // Query scopes are only opened for diagnostics or explicit calibration.
         required_features |= features & wgpu::Features::TIMESTAMP_QUERY;
+        required_features |= features & wgpu::Features::INDIRECT_FIRST_INSTANCE;
+        if texture_tables {
+            required_features |= texture_table_features;
+        }
         #[cfg(not(target_arch = "wasm32"))]
         if info.backend == wgpu::Backend::Vulkan {
             required_features |= features & wgpu::Features::PIPELINE_CACHE;
@@ -940,6 +957,10 @@ impl Renderer {
             scene_extensions: scene3d::extensions::RegistrySnapshot::current(),
             native_texture_revision: scene3d::item_textures::native_texture_revision(),
             viewport_gpu_timing: viewport_gpu_timing::ViewportGpuTimer::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            frame_cache_budget: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            residency: Default::default(),
             viewport_textures: Default::default(),
             scene_texture_sizes: Default::default(),
             scene_item_textures: Default::default(),
@@ -1119,6 +1140,14 @@ impl Renderer {
     /// An animated element was visible in the last frame.
     pub fn needs_redraw(&self) -> bool {
         self.needs_redraw
+            || self
+                .viewport_redraw_deadline()
+                .is_some_and(|due| Instant::now() >= due)
+    }
+
+    /// Earliest deferred viewport motion. No timer is needed for idle views.
+    pub fn viewport_redraw_deadline(&self) -> Option<Instant> {
+        self.viewport_textures.deadline
     }
 
     /// Select the direct vector path for benchmarks and pixel comparisons.
@@ -1949,6 +1978,10 @@ impl Renderer {
             if result.is_ok() {
                 self.xrg_trim_frame();
             }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if result.is_ok() {
+            self.maintain_residency();
         }
         result
     }

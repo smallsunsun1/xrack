@@ -26,12 +26,26 @@ def rendering_targets():
         ],
     )
 
+    xr_ui_library(
+        name = "responsive_layout_ui",
+        src = "rendering/oracle/responsive.xr",
+    )
+
     rust_test(
         name = "frame_consistency_test",
-        srcs = ["rendering/oracle/frame_consistency_test.rs"],
+        srcs = [
+            "rendering/oracle/frame_consistency_test.rs",
+            "rendering/oracle/responsive.rs",
+        ],
+        crate_root = "rendering/oracle/frame_consistency_test.rs",
+        compile_data = ["rendering/oracle/responsive.xr"],
         edition = "2024",
         deps = [
             ":frame_cases",
+            ":responsive_layout_ui",
+            "//crates/xrack-compiler:xrack_compiler",
+            "//crates/xrack-interpreter:xrack_interpreter",
+            "//crates/xrack-testing:xrack_testing",
             "//crates/xrack-layout:xrack_layout",
             "//crates/xrack-runtime:xrack_runtime",
         ],
@@ -53,6 +67,7 @@ def rendering_targets():
         name = "frame_golden_test",
         srcs = [
             "rendering/oracle/frame_golden_test.rs",
+            "rendering/oracle/constraints.rs",
             "rendering/oracle/pixels.rs",
             "rendering/oracle/rich.rs",
         ],
@@ -61,12 +76,13 @@ def rendering_targets():
             "rendering/oracle/scenes.xr",
             "//crates/xrack:ui/canvas.xr",
         ],
-        compile_data = ["rendering/oracle/scenes.xr"] + native.glob(["rendering/oracle/golden/*.png"]),
+        compile_data = ["rendering/oracle/scenes.xr", "rendering/oracle/responsive.xr"] + native.glob(["rendering/oracle/golden/*.png"]),
         edition = "2024",
         tags = ["manual", "requires-gpu"],
         deps = [
             ":frame_cases",
             ":golden_scenes_ui",
+            ":responsive_layout_ui",
             ":gpu_readback",
             "//crates/xrack-compiler:xrack_compiler",
             "//crates/xrack-interpreter:xrack_interpreter",

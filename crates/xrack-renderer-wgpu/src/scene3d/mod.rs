@@ -223,6 +223,7 @@ pub(super) use supersampling::texture_extent;
 const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const INSTANCE_STRIDE: u64 = 72;
+pub(super) const TEXTURE_SLOTS: u32 = 8;
 
 /// Cumulative counters for SceneView3D color passes on this renderer.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -418,6 +419,18 @@ pub struct SceneDrawStats {
     pub gpu_lod_batches: u64,
     /// Candidate rows before GPU frustum tests. No visibility readback.
     pub gpu_frustum_candidates: u64,
+    /// Candidate instance/part pairs classified by GPU material compaction.
+    pub gpu_material_candidates: u64,
+    pub gpu_material_commands: u64,
+    pub material_palette_binds: u64,
+    pub texture_palette_binds: u64,
+    pub texture_palette_uploads: u64,
+    pub material_palette_uploads: u64,
+    pub multi_draw_calls: u64,
+    pub multi_draw_commands: u64,
+    pub resident_pose_reuses: u64,
+    pub gpu_occlusion_views: u64,
+    pub gpu_occluders: u64,
     /// Short opaque runs classified, compacted and counted in one compute pass.
     pub gpu_fused_frustum_dispatches: u64,
     /// Native indirect part draws. Their unknown row counts are excluded from color_instances.
@@ -459,6 +472,14 @@ pub struct SceneDrawStats {
     pub instance_upload_bytes: u64,
     /// Compute submissions that reapplied parent matrices to resident local poses.
     pub gpu_parent_dispatches: u64,
+    /// Published object rows validated by the incremental upload path.
+    pub sparse_instance_rows: u64,
+    pub sparse_instance_frames: u64,
+    pub sparse_bvh_nodes: u64,
+    pub sparse_frustum_rows: u64,
+    pub sparse_frustum_queries: u64,
+    pub sparse_indirect_reuses: u64,
+    pub sparse_indirect_writes: u64,
     pub gpu_parent_instances: u64,
     /// Dynamic group descriptors and immutable local matrices, respectively.
     pub gpu_parent_bytes: u64,
@@ -547,6 +568,7 @@ pub struct SceneDrawStats {
     /// Depth-only mesh draws requested by materials or the viewport prepass.
     pub material_depth_prepass_draws: u64,
     pub scene_depth_pyramids: u64,
+    pub instance_hiz_views: u64,
     pub shared_depth_draws: u64,
     /// Adjacent equivalent ranges consumed by the preceding indirect draw.
     pub gpu_material_ranges_saved: u64,
@@ -688,6 +710,7 @@ impl SceneDrawStats {
 
 #[derive(Default)]
 pub(super) struct SceneRenderer {
+    reference_batches: bool,
     pub(super) reconstruction: reconstruct::Reconstruction,
     #[cfg(all(xrg_experiment, xrg_live))]
     pub(crate) frame_controller: Option<Box<xrg_frame::Controller>>,
@@ -1149,6 +1172,7 @@ struct MeshBuffer {
     geometry: Arc<MeshBuffers>,
     parts: Vec<GpuPart>,
     orthographic_indices: orthographic_indices::Cache,
+    palette: std::sync::OnceLock<Option<mesh_pass::Palette>>,
 }
 
 impl std::ops::Deref for MeshBuffer {
@@ -1694,6 +1718,7 @@ struct DefaultSceneBindings {
 
 struct SceneGpu {
     depth_pyramid: Option<world::ScenePyramid>,
+    depth_visibility: instances::materials::DepthVisibility,
     opaque_bundles: VecDeque<MeshBundle<OpaqueBundleKey>>,
     transparent_bundles: VecDeque<MeshBundle<TransparentBundleKey>>,
     default_bindings: VecDeque<DefaultSceneBindings>,
@@ -1722,6 +1747,7 @@ fn builtin_mesh(device: &wgpu::Device, mesh: &Mesh3D, material: MaterialBindings
     MeshBuffer {
         geometry: Arc::new(mesh_buffer(device, mesh, false, None, false)),
         orthographic_indices: Default::default(),
+        palette: Default::default(),
         parts: vec![GpuPart {
             material_slot: 0,
             joined: false,
@@ -1812,6 +1838,7 @@ impl SceneGpu {
         let line_layout = pipelines.deformations.wide(Deformation::Rigid).clone();
         Self {
             depth_pyramid: None,
+            depth_visibility: Default::default(),
             opaque_bundles: VecDeque::new(),
             transparent_bundles: VecDeque::new(),
             default_bindings: VecDeque::new(),
@@ -2031,6 +2058,7 @@ impl MeshCache {
                             geometry: Arc::new(mesh),
                             parts: sphere.parts.clone(),
                             orthographic_indices: Default::default(),
+                            palette: Default::default(),
                         }
                     })
                 } else {
@@ -2144,6 +2172,7 @@ impl MeshCache {
                                 geometry,
                                 parts: parts.clone(),
                                 orthographic_indices: Default::default(),
+                                palette: Default::default(),
                             },
                             frame,
                         };
@@ -2238,6 +2267,7 @@ impl MeshCache {
                             geometry,
                             parts,
                             orthographic_indices: Default::default(),
+                            palette: Default::default(),
                         },
                         frame,
                     }
@@ -2254,6 +2284,19 @@ impl MeshCache {
                 &entry.buffer
             }
         }
+    }
+}
+
+impl crate::Renderer {
+    /// Compare with the nonresident submission path on a fresh renderer.
+    /// The adapter, scene, clipping rules and shading remain identical.
+    #[doc(hidden)]
+    pub fn use_reference_batches(&mut self) -> Result<(), String> {
+        if self.scene3d.scene.is_some() {
+            return Err("select reference batches before drawing".into());
+        }
+        self.scene3d.reference_batches = true;
+        Ok(())
     }
 }
 
@@ -2360,6 +2403,7 @@ impl SceneRenderer {
             scene.uploads.mapping_busy = false;
             scene.deformations.begin_frame();
             scene.instances.begin_frame();
+            scene.depth_visibility.begin_frame();
             scene.meshes.begin_frame();
             let frame = scene.meshes.frame;
             // Two physical shadow atlases can alternate across submissions.
@@ -2439,6 +2483,7 @@ impl SceneRenderer {
             scene.default_bindings.clear();
             if scene.uploads.staging.take().is_some() {
                 scene.instances.discard_staged_uploads();
+                scene.depth_visibility = Default::default();
             }
             scene.instances.cancel_visibility();
             scene.shadows.discard_recorded_layers();
@@ -4326,7 +4371,18 @@ impl MeshColorDraws<'_> {
         if self
             .plan
             .and_then(|p| p.indirect.as_ref())
-            .is_some_and(|i| !i.lod_meshes.is_empty())
+            .is_some_and(|i| !i.lod_meshes.is_empty() || !i.part_rows.is_empty())
+        {
+            return None;
+        }
+        if output.compact_view
+            && instances::batch_materials()
+            && self.plan.is_some_and(|p| {
+                p.indirect.as_ref().is_some_and(|i| i.palette)
+                    && p.draws.iter().any(|d| {
+                        d.compacted && self.objects[d.source as usize].mesh.parts().len() > 1
+                    })
+            })
         {
             return None;
         }
@@ -4482,6 +4538,28 @@ impl MeshColorDraws<'_> {
                     mesh.bind_lightmap_uv(device, pass, kind);
                 }
             }
+            if packet.is_none()
+                && filtered.is_none()
+                && lightmaps.is_none()
+                && self.material_override.is_none()
+                && draw.compacted
+                && matches!(output.pass, ColorPass::Opaque)
+                && let Some(commands) = self.plan.and_then(|p| p.indirect.as_ref())
+                && mesh.draw_palette(
+                    (device, pipelines, pass),
+                    kind,
+                    (commands, ordinal, draw.instances.start),
+                    ColorOutput {
+                        reverse_winding: output.reverse_winding ^ object.is_reflected(),
+                        ..output
+                    },
+                    stats,
+                )
+            {
+                active.pipeline = None;
+                active.batch = None;
+                continue;
+            }
             for (part_index, part) in mesh.parts.iter().enumerate().filter(|(_, part)| {
                 part.visible
                     && match output.pass {
@@ -4517,6 +4595,19 @@ impl MeshColorDraws<'_> {
                 }
                 let indirect = self.plan.and_then(|p| p.indirect.as_ref());
                 let indirect = indirect.filter(|_| draw.compacted);
+                if let Some(commands) = indirect.filter(|i| !i.part_rows.is_empty())
+                    && let Some(buffer) = self.plan.and_then(|p| p.compact.as_ref())
+                {
+                    let command = render_world::draws::DrawTable::part_index(
+                        commands.starts[ordinal] as usize,
+                    ) as usize
+                        + part_index;
+                    let row = commands.part_rows[command];
+                    if bound_instances != Some((true, row)) {
+                        pass.set_vertex_buffer(1, buffer.slice(u64::from(row) * INSTANCE_STRIDE..));
+                        bound_instances = Some((true, row));
+                    }
+                }
                 let indirect = packet.map(|p| (&p.args, 0)).or_else(|| {
                     indirect.map(|commands| {
                         (
@@ -5491,12 +5582,13 @@ pub(super) fn prepare_inline_geometry(
         .with_section_caps(camera, CaptureRenderables::All);
     (!geometry.lod_fade
         && geometry.material_probe_rows().is_empty()
-        && geometry.objects().iter().all(|object| {
-            let mesh = &object.mesh;
-            mesh.transmission_blur().is_none()
-                && mesh.depth_participation().0 == [false; 2]
-                && (format.is_srgb() || mesh.blended_parts().is_empty())
-        }))
+        && (geometry.known_primitive_stream()
+            || geometry.objects().iter().all(|object| {
+                let mesh = &object.mesh;
+                mesh.transmission_blur().is_none()
+                    && mesh.depth_participation().0 == [false; 2]
+                    && (format.is_srgb() || mesh.blended_parts().is_empty())
+            })))
     .then_some(geometry)
 }
 

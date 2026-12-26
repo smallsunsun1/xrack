@@ -1957,8 +1957,11 @@ fn layout_current_window(
     input: Option<&Interaction>,
     row_layouts: Option<&mut RowLayoutCache>,
 ) -> LayoutNode {
+    let revision = row_layouts
+        .as_ref()
+        .and_then(|_| text.typography_revision());
     if let Some(cache) = text.intrinsic_measurements() {
-        cache.begin_frame();
+        cache.start_layout(revision);
     }
     let bounds = Rect::new(0.0, 0.0, viewport.width.max(0.0), viewport.height.max(0.0));
     let safe_viewport = window_safe_area(scene, bounds);
@@ -3309,7 +3312,7 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
             enabled,
         );
         self.space = inherited;
-        if node.boolean("cache-rendering-hint", false) {
+        if nodes >= 64 || node.boolean("cache-rendering-hint", false) {
             row_layout::prepare_local_translation(&mut local);
         }
         if let Some(cache) = self.row_layouts.as_deref_mut() {
@@ -3652,19 +3655,7 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
             None
         };
         let child_projection = camera2d
-            .map(|map| {
-                let origin = xrack_runtime::Point2D::new(
-                    xrack_runtime::Length(f64::from(bounds.x)),
-                    xrack_runtime::Length(f64::from(bounds.y)),
-                );
-                Transform2D::from_coefficients(
-                    map.world_to_view()
-                        .around(origin)
-                        .coefficients()
-                        .map(|value| value as f32),
-                )
-            })
-            .filter(|transform| !transform.is_identity())
+            .and_then(|mapping| engine::frame_projection::camera_transform(mapping, bounds))
             .or(repeat_projection);
         let child_clip = scroll_area.map_or(child_clip, |area| child_clip.intersect(area));
         let mut placements = placements.into_iter();

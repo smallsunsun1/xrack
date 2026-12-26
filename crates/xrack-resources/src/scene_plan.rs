@@ -3,13 +3,75 @@ use xrack_mlir::{OperationRef, scene_children};
 use xrack_runtime::{GridCellSlot, GridPlanner, GridTrackInput};
 use xrack_syntax::builtins::ItemKind;
 
+/// Component-local static paths. Both backends decode the same placement
+/// graph before any input or binding is evaluated.
+#[derive(Debug)]
+pub struct LayoutSlot {
+    pub source: Vec<usize>,
+    pub destination: Vec<usize>,
+}
+
 #[derive(Default)]
 pub struct ScenePlan {
     pub grid: Option<Vec<GridCellSlot>>,
+    pub dependencies: Option<xrack_runtime::LayoutDependencies>,
     pub paint_order: Option<Vec<usize>>,
 }
 
 impl ScenePlan {
+    pub fn layout_slots(root: OperationRef<'_>) -> Result<Vec<LayoutSlot>, String> {
+        fn walk<'a>(
+            node: OperationRef<'a>,
+            path: &mut Vec<usize>,
+            slots: &mut Vec<(&'a str, Vec<usize>)>,
+            targets: &mut std::collections::BTreeMap<&'a str, Vec<usize>>,
+        ) -> Result<(), String> {
+            if node.item_kind() == Some(ItemKind::LayoutItemProxy) {
+                let name = node.attr("layout_target")?;
+                if name.is_empty() || path.is_empty() || scene_children(node).next().is_some() {
+                    return Err("invalid LayoutItemProxy placement".into());
+                }
+                slots.push((name, path.clone()));
+                return Ok(());
+            }
+            if let Some(id) = node.attribute("id").filter(|id| !id.is_empty()) {
+                targets.insert(id, path.clone());
+            }
+            for (index, child) in scene_children(node).enumerate() {
+                path.push(index);
+                walk(child, path, slots, targets)?;
+                path.pop();
+            }
+            Ok(())
+        }
+        let mut slots = Vec::new();
+        let mut targets = std::collections::BTreeMap::new();
+        walk(root, &mut Vec::new(), &mut slots, &mut targets)?;
+        let mut plans = Vec::with_capacity(slots.len());
+        for (name, destination) in slots {
+            let source = targets
+                .get(name)
+                .ok_or_else(|| format!("missing layout target `{name}`"))?
+                .clone();
+            if source.is_empty() || destination.starts_with(&source) {
+                return Err(format!("cyclic layout placement of `{name}`"));
+            }
+            plans.push(LayoutSlot {
+                source,
+                destination,
+            });
+        }
+        for a in &plans {
+            if plans.iter().any(|b| {
+                a.destination.starts_with(&b.source)
+                    || a.source != b.source && a.source.starts_with(&b.source)
+            }) {
+                return Err("nested layout proxy targets must use a separate component".into());
+            }
+        }
+        Ok(plans)
+    }
+
     pub fn render(element: OperationRef<'_>) -> Result<Option<xrack_runtime::RenderPlan>, String> {
         let Some(data) = element.i64_array_attribute("xr.render_plan") else {
             return Ok(None);
@@ -37,7 +99,25 @@ impl ScenePlan {
             .i64_array_attribute("xr.static_z_order")
             .map(|indices| paint_order(element, indices))
             .transpose()?;
-        Ok(Self { grid, paint_order })
+        let dependencies = element
+            .i64_array_attribute("xr.layout_dependencies")
+            .map(|bits| {
+                let error = "invalid layout dependency mask";
+                let &[local, subtree] = bits.as_slice() else {
+                    return Err(error);
+                };
+                xrack_runtime::LayoutDependencies::new(
+                    local.try_into().map_err(|_| error)?,
+                    subtree.try_into().map_err(|_| error)?,
+                )
+                .ok_or(error)
+            })
+            .transpose()?;
+        Ok(Self {
+            grid,
+            paint_order,
+            dependencies,
+        })
     }
 }
 

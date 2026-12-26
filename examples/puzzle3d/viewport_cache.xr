@@ -14,6 +14,7 @@ export component ViewportCacheDemo inherits Window {
 
     in-out property <bool> use-cache: true;
     in-out property <bool> reference: true;
+    in-out property <int> reference-fps: 0;
     in-out property <int> tick: 0;
     in-out property <bool> ticking: false;
     in-out property <float> angle: 0;
@@ -52,6 +53,7 @@ export component ViewportCacheDemo inherits Window {
     Text { x <- 12px; y <- 6px; text <- "Main viewport"; color <- #e2eaf4; }
     if root.reference: Text { x <- 284px; y <- 6px; text <- "Reference view"; color <- #e2eaf4; }
     if root.reference: reference-view := SceneView3D {
+        render-fps <- root.reference-fps;
         x <- 284px; y <- 34px; width <- 256px; height <- 202px;
         model <- root.scene; cache-rendering <- root.use-cache;
         texture-width <- root.fixed-size; texture-height <- root.fixed-size;

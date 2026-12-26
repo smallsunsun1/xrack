@@ -141,7 +141,10 @@ impl<'a> Passes<'_, 'a> {
                 &mut scene.meshes,
                 &mut scene.uploads,
             ),
-            objects.map_or(&[][..], Arc::as_ref),
+            // The draw plan already checked every mesh for skin and morph inputs.
+            objects
+                .filter(|_| !instances.is_some_and(|set| set.rigid_stream()))
+                .map_or(&[][..], Arc::as_ref),
             raster,
             reuse,
         );

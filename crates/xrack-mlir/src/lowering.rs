@@ -760,6 +760,7 @@ impl Builder<'_> {
                     self.close()?;
                 }
                 LoweredMember::BeginElement {
+                    layout_target,
                     nonvisual,
                     kind,
                     delegate,
@@ -769,6 +770,9 @@ impl Builder<'_> {
                 } => {
                     let mut attrs =
                         self.strings(&[("id", id.as_deref().unwrap_or_default()), ("key", &key)]);
+                    if let Some(target) = layout_target {
+                        attrs.extend(self.strings(&[("layout_target", &target)]));
+                    }
                     let op = match kind {
                         LoweredElementKind::Component(symbol) => {
                             let target = unsafe {

@@ -1,0 +1,65 @@
+export component ResponsiveEditor inherits Window {
+    width: 360px; height: 160px;
+    in property <bool> wide: true;
+    in property <bool> show-tools: true;
+    in-out property <string> draft: "first";
+    out property <int> saves: 0;
+
+    editor := LineEdit { height: 32px; text <-> root.draft; }
+    save := Button { width: 80px; height: 30px; text: "Save"; clicked => { root.saves += 1; } }
+
+    if root.wide : horizontal := HorizontalLayout {
+        width: 340px; height: 48px;
+        LayoutItemProxy { target: editor; width: 220px; }
+        LayoutItemProxy { target: save; visible <- root.show-tools; }
+    }
+    if !root.wide : narrow := VerticalLayout {
+        width: 200px; height: 120px;
+        Rectangle {
+            width: 200px; height: 40px;
+            LayoutItemProxy { target: save; visible <- root.show-tools; x: 20px; }
+        }
+        LayoutItemProxy { target: editor; width: 180px; }
+    }
+}
+
+export component ConstraintGrid inherits Window {
+    in property <bool> rtl: false;
+    in property <length> inset: 4px;
+    layout-direction <- root.rtl ? LayoutDirection.right-to-left : LayoutDirection.left-to-right;
+    width: 160px; height: 60px;
+    background: #f3f7ff;
+    grid := GridLayout {
+        anchor-fill: parent;
+        sidebar := Rectangle { width: 62.5%; height: 10px; vertical-stretch: 0; }
+        paragraph := Label {
+            colspan: 2; text: "WWWWWWWWWWWWWWWW"; wrap: char-wrap;
+            color: #152441; font-size: 10px; min-width: 40px; max-width: 190px; vertical-stretch: 0;
+        }
+        filler := Rectangle {
+            row: 1; colspan: 3; vertical-stretch: 1; background: #dfb35a;
+            hit := TouchArea {
+                anchor-left: parent.left; anchor-right: parent.right;
+                anchor-top: parent.top; anchor-bottom: parent.bottom;
+                anchor-left-margin <- root.inset;
+                anchor-right-margin <- root.inset;
+                clicked => {}
+            }
+        }
+    }
+}
+
+component Tools inherits Rectangle {
+    out property <int> clicks: 0;
+    width: 100px; height: 40px;
+    apply := Button { text: "Add"; width: 96px; height: 32px; clicked => {root.clicks += 1;} }
+}
+export component PlacementDemo inherits Window {
+    width: 360px; height: 180px;
+    in property <bool> primary: true;
+    in property <bool> secondary: true;
+    out property <int> count <- tools.clicks;
+    tools := Tools {}
+    Rectangle { visible <- root.primary; width:120px; height:50px; LayoutItemProxy { target: tools; } }
+    Rectangle { x:160px; width: 120px; height:50px; LayoutItemProxy { target: tools; visible <- root.secondary; } }
+}

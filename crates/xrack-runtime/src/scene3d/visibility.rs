@@ -6,7 +6,10 @@ use crate::{
     scene3d::{SceneCamera, SceneObject},
 };
 use nalgebra::Vector3;
-use std::{ops::Range, sync::OnceLock};
+use std::{
+    ops::Range,
+    sync::{Arc, Mutex, OnceLock},
+};
 
 pub(crate) const INDEX_THRESHOLD: usize = 32;
 const LEAF_SIZE: usize = 8;
@@ -14,7 +17,7 @@ const FRUSTUM_PLANES: usize = 6;
 const MAX_PLANES: usize = FRUSTUM_PLANES + super::MAX_SECTION_PLANES;
 const ALL_PLANES: u16 = (1 << MAX_PLANES) - 1;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Plane {
     coefficients: [f64; 4],
     uncertainty: [f64; 4],
@@ -64,6 +67,7 @@ impl Plane {
     }
 }
 
+#[derive(Debug, PartialEq)]
 pub(crate) struct Frustum {
     planes: [Plane; MAX_PLANES],
     count: usize,
@@ -358,9 +362,134 @@ pub struct VisibilityIndex {
     union: Bounds3D,
     objects: Box<[Bounds3D]>,
     tree: OnceLock<BoundsTree<usize>>,
+    links: OnceLock<RefitLinks>,
+    view: Mutex<Option<RetainedView>>,
+}
+
+#[derive(Debug)]
+struct RetainedView {
+    frustum: Frustum,
+    visible: Arc<SceneVisibility>,
+    pending: Vec<u32>,
+}
+
+/// Built once per retained partition. Node indices are assigned in preorder,
+/// so descending indices always visit children before their parents.
+#[derive(Debug)]
+struct RefitLinks {
+    leaves: Vec<usize>,
+    parents: Vec<usize>,
+}
+
+impl RefitLinks {
+    fn new(tree: &BoundsTree<usize>) -> Self {
+        let mut leaves = vec![0; tree.items.len()];
+        let mut parents = vec![0; tree.nodes.len()];
+        for (index, node) in tree.nodes.iter().enumerate() {
+            if let Some(children) = node.children {
+                for child in children {
+                    parents[child] = index;
+                }
+            } else {
+                for &row in &tree.items[node.range.clone()] {
+                    leaves[row] = index;
+                }
+            }
+        }
+        Self { leaves, parents }
+    }
 }
 
 impl VisibilityIndex {
+    pub(super) fn refit(&mut self, objects: &[SceneObject], changed: &[u32]) -> Option<usize> {
+        if changed.is_empty() {
+            return Some(0);
+        }
+        if objects.len() != self.objects.len() || changed.len() > objects.len() / 4 {
+            return None;
+        }
+        let links = self.links.get_or_init(|| RefitLinks::new(self.tree()));
+        let tree = self.tree.get_mut()?;
+        let mut touched = Vec::new();
+        for &row in changed {
+            let index = row as usize;
+            let bounds = objects.get(index)?.world_bounds();
+            if !bounds.is_finite() {
+                return None;
+            }
+            if self.objects[index] == bounds {
+                continue;
+            }
+            self.objects[index] = bounds;
+            let mut n = links.leaves[index];
+            loop {
+                touched.push(n);
+                if n == 0 {
+                    break;
+                }
+                n = links.parents[n];
+            }
+        }
+        touched.sort_unstable();
+        touched.dedup();
+        for &index in touched.iter().rev() {
+            let node = &tree.nodes[index];
+            let bounds = if let Some([a, b]) = node.children {
+                tree.nodes[a].bounds.union(tree.nodes[b].bounds)
+            } else {
+                tree.items[node.range.clone()]
+                    .iter()
+                    .map(|&row| self.objects[row])
+                    .reduce(Bounds3D::union)?
+            };
+            tree.nodes[index].bounds = bounds;
+        }
+        self.union = tree.nodes.first()?.bounds;
+        let view = self
+            .view
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(old) = view {
+            if old.pending.len() + changed.len() > objects.len() / 4 {
+                *view = None;
+            } else {
+                old.pending.extend_from_slice(changed);
+            }
+        }
+        Some(touched.len())
+    }
+
+    // A different lens, pose, clip rect or section plane requires a fresh query.
+    // The mask is shared with the renderer until a bit actually changes.
+    pub(super) fn retained_view(
+        &self,
+        camera: &SceneCamera,
+    ) -> (Arc<SceneVisibility>, Option<usize>) {
+        self.links.get_or_init(|| RefitLinks::new(self.tree()));
+        let frustum = Frustum::new(camera);
+        let mut view = self
+            .view
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(old) = view.as_mut().filter(|v| v.frustum == frustum) {
+            let count = old.pending.len();
+            for i in old.pending.drain(..) {
+                let inside = frustum.intersects(self.objects[i as usize]);
+                if old.visible.contains(i) != inside {
+                    Arc::make_mut(&mut old.visible).flip(self.objects.len(), i as usize, inside);
+                }
+            }
+            return (old.visible.clone(), Some(count));
+        }
+        let visible = Arc::new(self.visibility(camera));
+        *view = Some(RetainedView {
+            frustum,
+            visible: visible.clone(),
+            pending: Vec::new(),
+        });
+        (visible, None)
+    }
+
     pub fn new(objects: &[SceneObject]) -> Option<Self> {
         let bounds: Box<[_]> = objects.iter().map(SceneObject::world_bounds).collect();
         if !bounds.iter().all(|bounds| bounds.is_finite()) {
@@ -371,6 +500,8 @@ impl VisibilityIndex {
             union,
             objects: bounds,
             tree: OnceLock::new(),
+            links: OnceLock::new(),
+            view: Mutex::default(),
         })
     }
 
@@ -591,13 +722,13 @@ impl VisibilityIndex {
 
 /// Camera visibility in GPU instance order. Unchecked offscreen bounds remain conservative.
 #[doc(hidden)]
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SceneVisibility {
     visible: usize,
     mask: Mask,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Mask {
     All,
     None,
@@ -605,6 +736,37 @@ enum Mask {
 }
 
 impl SceneVisibility {
+    fn flip(&mut self, count: usize, index: usize, inside: bool) {
+        if inside {
+            self.visible += 1;
+        } else {
+            self.visible -= 1;
+        }
+        if self.visible == count {
+            self.mask = Mask::All;
+            return;
+        }
+        if self.visible == 0 {
+            self.mask = Mask::None;
+            return;
+        }
+        if !matches!(self.mask, Mask::Mixed(_)) {
+            let fill = if matches!(self.mask, Mask::All) {
+                u64::MAX
+            } else {
+                0
+            };
+            let mut words = vec![fill; count.div_ceil(64)];
+            if !count.is_multiple_of(64) {
+                words[count / 64] &= (1u64 << (count % 64)) - 1;
+            }
+            self.mask = Mask::Mixed(words.into());
+        }
+        if let Mask::Mixed(words) = &mut self.mask {
+            words[index / 64] ^= 1u64 << (index % 64);
+        }
+    }
+
     pub(crate) fn from_layers(objects: &[SceneObject], layers: u64) -> Self {
         if layers == 0 {
             return Self::none();

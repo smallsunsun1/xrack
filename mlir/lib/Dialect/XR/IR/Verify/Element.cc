@@ -321,6 +321,16 @@ LogicalResult ElementOp::verify() {
     }
     return emitOpError("requires a recognized built-in item kind");
   }
+  if (kind == ItemKind::LayoutItemProxy) {
+    auto target = (*this)->getAttrOfType<StringAttr>("layout_target");
+    if (root || !target || target.getValue().empty())
+      return emitOpError("requires a layout_target in the same component");
+    if (!getBody().front().getOps<ElementOp>().empty() ||
+        !getBody().front().getOps<InstanceOp>().empty())
+      return emitOpError("cannot contain child items");
+  } else if ((*this)->hasAttr("layout_target")) {
+    return emitOpError("layout_target belongs to LayoutItemProxy");
+  }
   if (auto storage = getToggleStorage();
       storage && (!isPushButton(kind) || *storage != "true"))
     return emitOpError("toggle storage must be true on a push button");

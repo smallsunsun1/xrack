@@ -176,11 +176,12 @@ impl UntexturedMaterial {
 #[derive(Clone)]
 pub(super) struct MaterialBindings {
     base: BaseMaterial,
-    compact_words: [[f32; 4]; 5],
+    pub(super) compact_words: [[f32; 4]; 5],
     compact: std::sync::OnceLock<wgpu::BindGroup>,
     color: Option<MaterialGroup>,
     unprogrammed_coat: Option<MaterialGroup>,
     pub texture_maps: bool,
+    pub(super) indexed_base: Option<(wgpu::TextureView, wgpu::Sampler)>,
     pub imported_material: bool,
     pub pbr_material: bool,
     pub coated: bool,
@@ -1282,9 +1283,8 @@ impl Materials {
             .chain(diffuse_factor_sampling.map(f32::from_bits))
             .flat_map(f32::to_ne_bytes)
             .collect();
-        let texture_maps = item_kind.is_some()
+        let additional_maps = item_kind.is_some()
             || [
-                base_texture,
                 mr,
                 emissive_texture,
                 occlusion,
@@ -1310,6 +1310,22 @@ impl Materials {
                     || coat.roughness_texture.is_some()
                     || coat.normal_map.is_some()
             });
+        let texture_maps = base_texture.is_some() || additional_maps;
+        // Reuse the uploaded image and the exact sampler, including the
+        // selected sRGB view and mip range. Live inputs need version tracking.
+        let indexed_base = base_texture
+            .filter(|texture| {
+                !additional_maps
+                    && texture.uv_slot == 0
+                    && texture.transform == TextureTransform::IDENTITY
+                    && texture.sampling.max_anisotropy <= 1
+                    && material
+                        .is_some_and(|m| !m.channels.has_remapping() && m.base_item.is_none())
+                    && device
+                        .features()
+                        .contains(wgpu::Features::TEXTURE_BINDING_ARRAY)
+            })
+            .map(|_| bindings[0].clone());
         // The compact shader binds its own material factors. Keep the full
         // material available for depth and ordinary color passes on demand.
         let defer_base = super::SceneUploads::supported(device)
@@ -1438,6 +1454,7 @@ impl Materials {
             compact_words,
             compact: Default::default(),
             texture_maps,
+            indexed_base,
             imported_material,
             pbr_material: pbr.is_some(),
             color,

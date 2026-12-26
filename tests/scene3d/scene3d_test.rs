@@ -6318,7 +6318,19 @@ fn viewport_cache_reuses_completed_color_across_2d_frames_and_compares_both_back
     let (program, _) =
         xrack_interpreter::Program::from_module_with_file_resources(&preview.module, NAME, None)?;
     let dynamic = program.create("ViewportCacheDemo")?;
-    let app = ViewportCacheDemo::new();
+    let mut app = ViewportCacheDemo::new();
+    for fps in [12, 0] {
+        app.set_reference_fps(fps);
+        dynamic.set("reference-fps", Value::Int(fps))?;
+        for root in [app.render_shared(), dynamic.try_render()?] {
+            let reference = root
+                .children
+                .iter()
+                .find(|v| v.element_id() == Some("reference-view"))
+                .ok_or("missing reference viewport")?;
+            assert_eq!(reference.int("render-fps"), Some(fps));
+        }
+    }
     let weak = app.as_weak();
     let mut aot = PreviewScene::new(Box::new(app));
     let mut interpreted = PreviewScene::new(Box::new(dynamic.clone()));

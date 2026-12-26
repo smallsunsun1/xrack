@@ -350,6 +350,7 @@ pub(super) fn lower_model_columns(
         };
         lowered.push(LoweredMember::BeginElement {
             kind: LoweredElementKind::Builtin(ItemKind::TableColumn),
+            layout_target: None,
             nonvisual: false,
             delegate: None,
             id: None,

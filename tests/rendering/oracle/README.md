@@ -17,6 +17,10 @@ bazel test --config=fast-ui --nocache_test_results --test_output=errors //tests:
 
 Use `--test_env=XRACK_TEST_SEED=42` to replay one sequence. On mismatch, inspect `actual.png`, `expected.png` and `difference.png` in the Bazel undeclared test outputs. Artifacts are grouped by scene. Red marks changed pixels. Inspect the reported worst pixel, peak RGB error, summed RGB error and alpha status. Generated HUD sequences also report the seed and step.
 
+## Responsive layouts
+
+[The responsive fixture](responsive.xr) moves an editor and a button between two visual hierarchies. Verify a stable mount, keyboard focus, undo, redo and click routing in both backends. The grid case combines column spans, percentage width, min/max constraints, wrapping, RTL and opposing anchors. The GPU test changes viewport width and device scale, compares a fresh layout to the incremental frame, measures the text again at the assigned width and converts a physical pixel back to a hit target. Returning to the original state must reproduce the initial pixels.
+
 ## Fonts, Canvas and 3D
 
 The [rich scenes](scenes.xr) each render in their initial state, after an update, and after a return to the initial state. Generated Rust and the MLIR interpreter have separate renderer caches. The same-device checks require exact equality between the two backends and on the return to the initial state.

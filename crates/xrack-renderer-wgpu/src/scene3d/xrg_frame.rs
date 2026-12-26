@@ -362,25 +362,14 @@ impl crate::Renderer {
         let Some(limit) = controller.budget else {
             return;
         };
-        let mut views = self.viewport_textures.cached_texture_bytes();
-        let mut layers = self.retained_layers.resident_bytes();
-        let transient = self
-            .scene3d
-            .transient_textures
-            .trim_idle(limit.saturating_sub(views + layers));
-        if views + layers + transient > limit {
-            views = self
-                .viewport_textures
-                .trim_idle(limit.saturating_sub(layers + transient));
-            self.viewport_textures.finish_canvas_frame(&mut self.canvas);
-            layers = self
-                .retained_layers
-                .trim_idle(&mut self.canvas, limit.saturating_sub(views + transient));
-        }
-        if controller.trace {
+        let (trace, frames) = (controller.trace, controller.frames);
+        let usage = self.trim_frame_caches(limit);
+        let (views, layers, transient) =
+            (usage.viewport_bytes, usage.ui_bytes, usage.transient_bytes);
+        if trace {
             eprintln!(
                 "xrg-budget,{},{limit},{views},{layers},{transient},{}",
-                controller.frames,
+                frames,
                 (views + layers + transient).saturating_sub(limit)
             );
         }

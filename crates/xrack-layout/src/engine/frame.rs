@@ -1,7 +1,7 @@
 use super::area_2d::Area2DFrame;
 use crate::{
     Interaction, LayoutNode, OverscrollFrame, Rect, Size, Target,
-    frame_projection::{absolute_rectangle_changes, reproject},
+    frame_projection::{absolute_leaf_changes, reproject},
     item::ItemRef,
 };
 use std::{
@@ -566,7 +566,7 @@ impl FrameCache {
                         && let Some(layout) = self.layout.upgrade()
                     {
                         if let Some(changed_children) =
-                            absolute_rectangle_changes(&last.scene, &scene, &layout)
+                            absolute_leaf_changes(&last.scene, &scene, &layout)
                         {
                             let mut next = self
                                 .retired_positions

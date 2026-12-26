@@ -4,6 +4,21 @@ use super::*;
 use crate::RowKey;
 use std::collections::HashSet;
 
+#[derive(Debug)]
+pub(super) struct Stream {
+    pub revision: u64,
+    pub previous: Option<u64>,
+    pub changed: Box<[u32]>,
+    pub refitted: usize,
+    pub imported: usize,
+}
+
+fn revision() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
 #[derive(Default)]
 pub(in crate::scene3d) struct RetainedHierarchy {
     structure: Option<(u64, u64)>,
@@ -17,6 +32,7 @@ struct Slot {
     preorder: Vec<usize>,
     object: Vec<Option<usize>>,
     pending: HashSet<RowKey>,
+    imported: usize,
 }
 
 impl RetainedHierarchy {
@@ -39,11 +55,20 @@ impl RetainedHierarchy {
             slot.pending.extend(self.dirty.iter().copied());
         }
         self.dirty.clear();
-        let index = self.slots.iter().position(Slot::available)?;
+        let previous = self
+            .slots
+            .last()?
+            .scene
+            .source_geometry()
+            .stream_revision()?;
+        let index = self.slots.iter().rposition(Slot::available)?;
         let mut slot = self.slots.swap_remove(index);
         // If eligibility changed, discard this unpublished slot and go
         // through the canonical builder. Never expose a partially edited tree.
-        slot.apply(project)?;
+        if slot.apply(previous, project).is_none() {
+            self.slots.clear();
+            return None;
+        }
         let scene = slot.scene.clone();
         self.slots.push(slot);
         Some(scene)
@@ -60,6 +85,22 @@ impl RetainedHierarchy {
             self.slots.remove(0);
         }
         if let Some(slot) = Slot::new(scene, node) {
+            // A second slot may have been built while the last one was
+            // pinned. Never bridge a reparent or changed mesh cardinality.
+            if self
+                .slots
+                .iter()
+                .any(|s| s.spans != slot.spans || s.object != slot.object)
+            {
+                self.slots.clear();
+            }
+            let _ = scene.source_geometry().stream.set(Stream {
+                revision: revision(),
+                previous: None,
+                changed: Box::default(),
+                refitted: 0,
+                imported: slot.imported,
+            });
             self.slots.push(slot);
         } else {
             self.slots.clear();
@@ -114,6 +155,7 @@ impl Slot {
         let mut spans = HashMap::with_capacity(count);
         let mut object = vec![None; count];
         let mut next = 0;
+        let mut imported = 0;
         for (index, key) in scene.row_keys.iter().copied().enumerate() {
             let key = key?;
             let node = get(key)?;
@@ -128,6 +170,7 @@ impl Slot {
                 if placed.scene_row() != Some(index as u32) {
                     return None;
                 }
+                imported += usize::from(matches!(placed.mesh, Mesh3D::Imported(_)));
                 object[index] = Some(next);
                 next += 1;
             }
@@ -141,6 +184,7 @@ impl Slot {
             preorder,
             object,
             pending: HashSet::new(),
+            imported,
         })
     }
 
@@ -153,7 +197,11 @@ impl Slot {
             && Arc::strong_count(&geometry.objects) == 1
     }
 
-    fn apply(&mut self, project: impl Fn(usize, RowKey) -> Option<SceneNode>) -> Option<()> {
+    fn apply(
+        &mut self,
+        previous: u64,
+        project: impl Fn(usize, RowKey) -> Option<SceneNode>,
+    ) -> Option<()> {
         let mut ranges = self
             .pending
             .drain()
@@ -171,6 +219,7 @@ impl Slot {
         let mut meshes = SceneMeshCache::default();
         let mut scratch = Vec::with_capacity(1);
         let mut end = 0;
+        let mut changed = Vec::new();
         let mut visited = 0;
         for [first, last] in ranges {
             if first <= end {
@@ -226,7 +275,7 @@ impl Slot {
                         None,
                         None,
                         None,
-                        &mut meshes,
+                        (&mut meshes, None),
                     );
                     let fresh = scratch.pop()?;
                     let old = &objects[row];
@@ -239,6 +288,9 @@ impl Slot {
                     {
                         return None;
                     }
+                    changed.push(row as u32);
+                    self.imported -= usize::from(matches!(old.mesh, Mesh3D::Imported(_)));
+                    self.imported += usize::from(matches!(fresh.mesh, Mesh3D::Imported(_)));
                     objects[row] = fresh;
                 }
             }
@@ -255,12 +307,25 @@ impl Slot {
             has_section_caps: geometry.has_section_caps,
             lod_fade: geometry.lod_fade,
         };
-        scene.geometry = ModelGeometry::Prepared(SceneGeometry::from_summary(
-            std::mem::take(&mut geometry.objects),
-            0,
-            None,
-            summary,
-        ));
+        changed.sort_unstable();
+        let mut refitted = 0;
+        let index = geometry.visibility.take().flatten().and_then(|mut index| {
+            refitted = index.refit(&geometry.objects, &changed)?;
+            Some(index)
+        });
+        let next =
+            SceneGeometry::from_summary(std::mem::take(&mut geometry.objects), 0, None, summary);
+        if let Some(index) = index {
+            let _ = next.visibility.set(Some(index));
+        }
+        let _ = next.stream.set(Stream {
+            revision: revision(),
+            previous: Some(previous),
+            changed: changed.into(),
+            refitted,
+            imported: self.imported,
+        });
+        scene.geometry = ModelGeometry::Prepared(next);
         Some(())
     }
 }

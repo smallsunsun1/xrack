@@ -21,6 +21,9 @@ use super::{
     temporal::{TemporalHistory, TemporalSample, TemporalSettings},
 };
 
+pub(crate) const INLINE_COPY: wgpu::TextureUsages =
+    wgpu::TextureUsages::COPY_SRC.union(wgpu::TextureUsages::COPY_DST);
+
 const MAX_TEXTURES: usize = 8;
 const MAX_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_DISPLAY_INPUT_BYTES: u64 = 16 * 1024 * 1024;
@@ -57,6 +60,16 @@ pub(crate) struct ViewSize {
     pub logical: [f32; 2],
     pub scissor: Option<[f64; 4]>,
     pub format: wgpu::TextureFormat,
+}
+
+impl ViewSize {
+    fn reservation(self, inline: bool) -> u64 {
+        if inline {
+            render_bytes(self.pixels, self.format)
+        } else {
+            viewport_bytes(self.pixels, self.format)
+        }
+    }
 }
 
 #[derive(Default)]
@@ -147,6 +160,10 @@ pub(crate) fn viewport_format(device: &wgpu::Device, node: &Node) -> wgpu::Textu
 
 #[derive(PartialEq)]
 pub(crate) struct ViewInputs {
+    /// Direct views include the target origin and window extent. An inline
+    /// copy cannot be sampled as an ordinary offscreen color attachment.
+    pub inline: Option<([u32; 2], [u32; 2])>,
+    pub fps: u32,
     pub reflections: Vec<(super::reflection_capture::ProbeKey, u64)>,
     pub items: ItemTextureVersions,
     pub extensions: ExtensionVersions,
@@ -244,6 +261,24 @@ pub(crate) struct ViewOutput {
 }
 
 impl ViewOutput {
+    pub(crate) fn transfer_inline(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        window: &wgpu::Texture,
+        [x, y]: [u32; 2],
+        restore: bool,
+    ) {
+        let mut area = window.as_image_copy();
+        area.origin = wgpu::Origin3d { x, y, z: 0 };
+        let cache = self.texture.as_image_copy();
+        let (source, destination) = if restore {
+            (cache, area)
+        } else {
+            (area, cache)
+        };
+        encoder.copy_texture_to_texture(source, destination, self.texture.size());
+    }
+
     pub fn transient(texture: wgpu::Texture) -> Self {
         let attachment = color_attachment(&texture);
         Self {
@@ -338,6 +373,7 @@ struct Entry {
     revision: u64,
     frame: u64,
     committed: bool,
+    sampled_at: Option<web_time::Instant>,
     id: Option<&'static str>,
     scope: [Option<RowKey>; 2],
     viewport_id: Option<String>,
@@ -348,11 +384,23 @@ struct Entry {
     temporal_samples: u8,
 }
 
+fn next_sample(
+    last: web_time::Instant,
+    fps: u32,
+    now: web_time::Instant,
+) -> Option<web_time::Instant> {
+    let period = std::time::Duration::from_nanos(1_000_000_000u64.checked_div(u64::from(fps))?);
+    let until = last + period;
+    (now < until).then_some(until)
+}
+
 impl Entry {
     fn matches(&self, node: &Node, size: ViewSize, inputs: &ViewInputs) -> bool {
         if self.size != size
             || self.inputs != *inputs
             || self.sampling.temporal.is_some() && self.id != node.id
+            || (inputs.inline.is_some() || inputs.fps > 0)
+                && self.viewport_id.as_deref() != node.element_id()
             || (self.sampling.feedback || !inputs.extensions.is_empty())
                 && self.viewport_id.as_deref() != node.element_id()
         {
@@ -361,12 +409,41 @@ impl Entry {
         if self.node.matches(node) {
             return true;
         }
-        let mut settings = scene_settings(node);
-        self.settings.iter().all(|&(name, ref value)| {
-            settings.next().is_some_and(|(other_name, other_value)| {
-                name == other_name && same_value(value, other_value)
-            })
-        }) && settings.next().is_none()
+        same_settings(&self.settings, node)
+    }
+
+    fn defer_motion(&self, node: &Node, now: web_time::Instant) -> Option<web_time::Instant> {
+        let until = next_sample(self.sampled_at?, self.inputs.fps, now)?;
+        if self.node.matches(node) {
+            return None;
+        }
+        // Only coalesce motion. New resources, effects, raster extents,
+        // identity and camera cuts must be visible immediately.
+        let mut changed = false;
+        let mut current = scene_settings(node);
+        for (name, old) in &self.settings {
+            let (key, new) = current.next()?;
+            if *name != key {
+                return None;
+            }
+            if !same_value(old, new) {
+                if !matches!(
+                    key,
+                    "model"
+                        | "camera-yaw"
+                        | "camera-pitch"
+                        | "camera-distance"
+                        | "camera-target-x"
+                        | "camera-target-y"
+                        | "camera-target-z"
+                        | "particle-time"
+                ) {
+                    return None;
+                }
+                changed = true;
+            }
+        }
+        (changed && current.next().is_none()).then_some(until)
     }
 
     fn output(&self) -> ViewOutput {
@@ -424,7 +501,7 @@ impl Entry {
         // Sliced probes and retained inputs can still read the old output.
         if aliases_input || Arc::strong_count(&self.readers) > 1 {
             *allocations = allocations.saturating_add(1);
-            self.attachment = viewport_attachment(device, self.size);
+            self.attachment = viewport_attachment(device, self.size, self.inputs.inline.is_some());
             self.readers = Arc::new(());
         }
         *revision = revision.wrapping_add(1).max(1);
@@ -534,8 +611,27 @@ impl Entry {
     }
 }
 
+// AOT and interpreted bindings can rebuild a view on every HUD edit.
+// Ignore composition-only inputs for admission. Entry::matches additionally
+// checks live resource versions before allowing any pixel reuse.
+struct Observation {
+    path: Vec<usize>,
+    generation: u64,
+    scope: [Option<RowKey>; 2],
+    size: ViewSize,
+    node: SharedNodeIdentity,
+    settings: Vec<(&'static str, Value)>,
+    frame: u64,
+    repeats: u8,
+}
+
 #[derive(Default)]
 pub(crate) struct ViewportTextures {
+    observations: VecDeque<Observation>,
+    frame_time: Option<web_time::Instant>,
+    pub(crate) deadline: Option<web_time::Instant>,
+    /// Optional allocations may yield to active scene resources.
+    pub(crate) automatic_limit: Option<u64>,
     entries: VecDeque<Entry>,
     canvas_images: Vec<(wgpu::Texture, ImageId)>,
     frame: u64,
@@ -548,7 +644,7 @@ impl ViewportTextures {
         clippy::mutable_key_type,
         reason = "wgpu hashes texture handles by stable identity"
     )]
-    pub(super) fn cached_texture_bytes(&self) -> u64 {
+    pub(crate) fn cached_texture_bytes(&self) -> u64 {
         let mut textures = std::collections::HashSet::new();
         for entry in &self.entries {
             let mut visit = |texture: &wgpu::Texture| {
@@ -598,7 +694,76 @@ impl ViewportTextures {
         }
         bytes
     }
+    pub(crate) fn admit_stable(
+        &mut self,
+        node: &Node,
+        owner: super::effect_history::Owner<'_>,
+        size: ViewSize,
+        inline: bool,
+    ) -> bool {
+        if node.properties.contains_key("cache-rendering")
+            || size.reservation(inline) > self.automatic_limit.unwrap_or(MAX_BYTES).min(MAX_BYTES)
+            || u64::from(size.pixels[0]) * u64::from(size.pixels[1]) < 4096
+        {
+            return false;
+        }
+        let frame = self.frame;
+        let history = &mut self.observations;
+        if let Some(old) = history.iter_mut().find(|e| {
+            e.generation == owner.generation && e.path == owner.path && e.scope == owner.scope
+        }) {
+            if old.frame != frame {
+                let same = old.node.matches(node) || same_settings(&old.settings, node);
+                let stable = old.frame.wrapping_add(1) == frame && old.size == size && same;
+                if !same {
+                    old.settings.clear();
+                    old.settings
+                        .extend(scene_settings(node).map(|(name, value)| (name, value.clone())));
+                }
+                old.repeats = if stable {
+                    old.repeats.saturating_add(1)
+                } else {
+                    0
+                };
+                old.frame = frame;
+                old.node = node.snapshot_identity();
+                old.size = size;
+            }
+            if old.repeats < 2 {
+                return false;
+            }
+            return self.automatic_limit.is_none_or(|limit| {
+                let active: u64 = self
+                    .entries
+                    .iter()
+                    .filter(|e| e.frame == frame)
+                    .map(|e| e.size.reservation(e.inputs.inline.is_some()))
+                    .sum();
+                size.reservation(inline) <= limit.saturating_sub(active)
+            });
+        }
+        if history.len() >= MAX_TEXTURES {
+            return false;
+        }
+        history.push_back(Observation {
+            path: owner.path.to_vec(),
+            generation: owner.generation,
+            scope: owner.scope,
+            size,
+            node: node.snapshot_identity(),
+            settings: scene_settings(node)
+                .map(|(name, value)| (name, value.clone()))
+                .collect(),
+            frame,
+            repeats: 0,
+        });
+        false
+    }
+
     pub(crate) fn begin_frame(&mut self) {
+        self.deadline = None;
+        self.frame_time = None;
+        self.observations.retain(|e| e.frame == self.frame);
         self.frame = self.frame.wrapping_add(1);
         self.entries
             .retain(|entry| self.frame.wrapping_sub(entry.frame) <= IDLE_FRAMES);
@@ -653,6 +818,7 @@ impl ViewportTextures {
                 }
             }
         } else {
+            self.deadline = None;
             self.entries.retain(|entry| entry.committed);
         }
         for display in self
@@ -754,7 +920,7 @@ impl ViewportTextures {
         inputs: ViewInputs,
         (sampling, extension_redraw): (Sampling, bool),
     ) -> Option<ViewTexture> {
-        let required = viewport_bytes(size.pixels, size.format);
+        let required = size.reservation(inputs.inline.is_some());
         if required > MAX_BYTES {
             return None;
         }
@@ -762,7 +928,30 @@ impl ViewportTextures {
             entry.path == path && entry.generation == generation && entry.scope == scope
         };
         // Extensions can use the viewport identity and prepare per-view resources.
-        let shareable = inputs.extensions.is_empty();
+        let shareable = inputs.extensions.is_empty() && inputs.fps == 0 && inputs.inline.is_none();
+        let now =
+            (inputs.fps > 0).then(|| *self.frame_time.get_or_insert_with(web_time::Instant::now));
+        if let Some(now) = now
+            && !extension_redraw
+            && inputs.extensions.is_empty()
+            && let Some(entry) = self.entries.iter_mut().find(|e| {
+                same_owner(e)
+                    && e.viewport_id.as_deref() == node.element_id()
+                    && e.committed
+                    && !e.needs_redraw
+                    && e.frame != self.frame
+                    && e.size == size
+                    && e.inputs == inputs
+                    && e.sampling == sampling
+            })
+            && let Some(until) = entry.defer_motion(node, now)
+        {
+            // Keep the published input signature. A skipped transform is
+            // never acknowledged as rendered, even if this was the last edit.
+            self.deadline = Some(self.deadline.map_or(until, |old| old.min(until)));
+            entry.frame = self.frame;
+            return Some(ViewTexture::Ready(entry.output()));
+        }
         let index = self.entries.iter().position(|entry| {
             entry.sampling == sampling
                 && (shareable
@@ -838,6 +1027,7 @@ impl ViewportTextures {
                 && same_owner(entry)
                 && entry.size.pixels == size.pixels
                 && entry.size.format == size.format
+                && entry.inputs.inline.is_some() == inputs.inline.is_some()
         });
         let recycled = index.and_then(|index| self.entries.remove(index));
         if sampling.is_active() {
@@ -852,7 +1042,7 @@ impl ViewportTextures {
         let mut resident: u64 = self
             .entries
             .iter()
-            .map(|entry| viewport_bytes(entry.size.pixels, entry.size.format))
+            .map(|entry| entry.size.reservation(entry.inputs.inline.is_some()))
             .sum();
         while self.entries.len() >= MAX_TEXTURES || resident + required > MAX_BYTES {
             // Keep sampling viewports painted in consecutive frames
@@ -862,7 +1052,7 @@ impl ViewportTextures {
                     && (!entry.sampling.is_active() || entry.frame.wrapping_add(1) != self.frame)
             })?;
             let evicted = self.entries.remove(index)?;
-            resident -= viewport_bytes(evicted.size.pixels, evicted.size.format);
+            resident -= evicted.size.reservation(evicted.inputs.inline.is_some());
         }
         let (attachment, display, readers, history, temporal) = if let Some(entry) = recycled {
             let keep_history = !extension_redraw
@@ -884,7 +1074,7 @@ impl ViewportTextures {
         } else {
             self.allocations = self.allocations.saturating_add(1);
             (
-                viewport_attachment(device, size),
+                viewport_attachment(device, size, inputs.inline.is_some()),
                 None,
                 Arc::new(()),
                 None,
@@ -907,6 +1097,7 @@ impl ViewportTextures {
             revision: 0,
             frame: self.frame,
             committed: false,
+            sampled_at: now,
             id: node.id,
             scope,
             viewport_id: if sampling.feedback || !shareable {
@@ -926,13 +1117,51 @@ impl ViewportTextures {
     }
 }
 
-fn viewport_attachment(device: &wgpu::Device, size: ViewSize) -> wgpu::TextureView {
+fn viewport_attachment(device: &wgpu::Device, size: ViewSize, inline: bool) -> wgpu::TextureView {
+    if inline {
+        return device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("XRack retained window rectangle"),
+                size: wgpu::Extent3d {
+                    width: size.pixels[0],
+                    height: size.pixels[1],
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: size.format,
+                usage: INLINE_COPY | wgpu::TextureUsages::RENDER_ATTACHMENT,
+                view_formats: &[],
+            })
+            .create_view(&Default::default());
+    }
     color_attachment(&create_render_texture(
         device,
         size.pixels,
         size.format,
         "XRack retained 3D viewport",
     ))
+}
+
+pub(crate) fn automatic_camera(node: &Node) -> Option<(u32, Option<usize>)> {
+    if node.boolean("auto-camera", false)
+        && node.text("camera").is_none_or(str::is_empty)
+        && let Some(Value::SceneObjects(model)) = node.properties.get("model")
+    {
+        model.automatic_camera_source()
+    } else {
+        None
+    }
+}
+
+fn same_settings(saved: &[(&'static str, Value)], node: &Node) -> bool {
+    let mut settings = scene_settings(node);
+    saved.iter().all(|(name, value)| {
+        settings.next().is_some_and(|(other_name, other_value)| {
+            *name == other_name && same_value(value, other_value)
+        })
+    }) && settings.next().is_none()
 }
 
 fn scene_settings(node: &Node) -> impl Iterator<Item = (&'static str, &Value)> {
@@ -942,6 +1171,7 @@ fn scene_settings(node: &Node) -> impl Iterator<Item = (&'static str, &Value)> {
         (!matches!(
             name,
             "cache-rendering"
+                | "render-fps"
                 | "render-stats-revision"
                 | "scissor-rect" // Normalized bounds are part of ViewSize.
                 | "preload-model"
@@ -973,6 +1203,9 @@ fn scene_settings(node: &Node) -> impl Iterator<Item = (&'static str, &Value)> {
         .then_some((name, value))
     })
 }
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests;
 
 fn same_value(a: &Value, b: &Value) -> bool {
     match (a, b) {

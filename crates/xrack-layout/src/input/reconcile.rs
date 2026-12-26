@@ -317,6 +317,7 @@ impl Interaction {
                 {
                     edit.target = moved.clone();
                 }
+                self.move_composition(&current, &moved);
                 self.focused = Some(moved);
                 self.range_keys.clear();
             } else {

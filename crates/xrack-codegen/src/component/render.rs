@@ -81,6 +81,18 @@ impl<'a> Generator<'a> {
             });
         }
         self.bind_button_groups(&groups, &node, &mut render)?;
+        let proxies = xrack_resources::ScenePlan::layout_slots(root)?;
+        if !proxies.is_empty() {
+            let pairs = proxies.iter().map(|p| {
+                let source = &p.source;
+                let placement = &p.destination;
+                quote!((&[#(#source),*] as &[usize], &[#(#placement),*] as &[usize]))
+            });
+            render.extend(quote! {
+                let mut #node=#node;
+                #node.project_layout_items([#(#pairs),*]);
+            });
+        }
         self.append_area_2d_methods(methods)?;
         self.append_scene_delegate_commits(&node, &mut render, methods)?;
         let mut observations = TokenStream::new();

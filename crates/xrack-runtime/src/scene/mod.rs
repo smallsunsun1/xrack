@@ -5,6 +5,7 @@ pub(crate) mod canvas_path;
 mod canvas_path_number;
 pub(crate) mod custom_item;
 pub(crate) mod geometry;
+pub(crate) mod layout_proxy;
 pub(crate) mod paint_geometry;
 pub(crate) mod paint_node;
 pub(crate) mod scene_plan;

@@ -599,6 +599,78 @@ bool staticValue(Value value, llvm::DenseMap<Value, bool> &known) {
   return result;
 }
 
+// Conservative dependencies of the measurement, separate from dirty paint
+// effects. Keep these bits in sync with xrack_runtime::LayoutDependencies.
+enum LayoutDependency : int64_t {
+  ParentWidth = 1,
+  ParentHeight = 2,
+  HeightForWidth = 4,
+  ChildMetrics = 8,
+  SiblingPlacement = 16,
+  DynamicLayout = 32,
+};
+
+static int64_t layoutDependencies(ElementOp element) {
+  const auto kind = element.getItemKind();
+  int64_t result = 0;
+  switch (kind) {
+  case ItemKind::HorizontalLayout:
+  case ItemKind::VerticalLayout:
+  case ItemKind::HorizontalBox:
+  case ItemKind::VerticalBox:
+  case ItemKind::GridLayout:
+  case ItemKind::Row:
+    result |= ChildMetrics | SiblingPlacement;
+    break;
+  case ItemKind::FlowLayout:
+  case ItemKind::FlexboxLayout:
+    result |= ChildMetrics | SiblingPlacement | HeightForWidth;
+    break;
+  case ItemKind::Label:
+  case ItemKind::Text:
+  case ItemKind::StyledText:
+    result |= HeightForWidth;
+    break;
+  case ItemKind::Pane:
+    result |= ChildMetrics;
+    break;
+  case ItemKind::LayoutItemProxy:
+  case ItemKind::Loader:
+  case ItemKind::CustomItem:
+    result |= DynamicLayout;
+    break;
+  default:
+    break;
+  }
+  for (auto &member : element.getBody().front()) {
+    if (auto binding = dyn_cast<BindOp>(member)) {
+      auto name = binding.getName();
+      if (isa<PercentType>(binding.getInput().getType())) {
+        if (name == "x" || name == "width" || name.ends_with("-width"))
+          result |= ParentWidth;
+        else if (name == "y" || name == "height" || name.ends_with("-height"))
+          result |= ParentHeight;
+        else
+          result |= ParentWidth | ParentHeight;
+      }
+      if (name.starts_with("anchor-")) {
+        result |= SiblingPlacement;
+        if (name == "anchor-fill" || name == "anchor-center-in")
+          result |= ParentWidth | ParentHeight;
+        else if (name.contains("left") || name.contains("right") ||
+                 name.contains("horizontal"))
+          result |= ParentWidth;
+        else if (name.contains("top") || name.contains("bottom") ||
+                 name.contains("vertical") || name == "anchor-baseline")
+          result |= ParentHeight;
+      }
+    } else if (isa<ShowIfOp, RepeatOp, InstanceOp, LayoutBindOp, StateSetOp>(member)) {
+      result |= DynamicLayout;
+    }
+  }
+  return result;
+}
+
 // These are declaration spans, not live object identities. A repeat can mount
 // the same span many times. Keep the wire format in sync with RenderPlan.
 struct RenderTreeAnalysis {
@@ -629,6 +701,7 @@ struct RenderTreeAnalysis {
     int64_t begin, end, local, subtree;
     Inputs inputs;
     int64_t slot = -1;
+    int64_t layout = 0, layoutSubtree = 0;
   };
   llvm::DenseMap<Operation *, int64_t> counts;
 
@@ -726,7 +799,9 @@ struct RenderTreeAnalysis {
           local |= Layout | Paint;
         }
       }
-      spans.try_emplace(element, Span{slot, next, local, local, std::move(inputs)});
+      const auto layout = layoutDependencies(element);
+      spans.try_emplace(element, Span{slot, next, local, local, std::move(inputs),
+                                      -1, layout, layout});
     });
     module->walk<WalkOrder::PostOrder>([&](ElementOp element) {
       if (auto parent = element->getParentOfType<ElementOp>()) {
@@ -734,6 +809,7 @@ struct RenderTreeAnalysis {
         auto &inner = spans.find(element)->second;
         outer.end = std::max(outer.end, inner.end);
         outer.subtree |= inner.subtree;
+        outer.layoutSubtree |= inner.layoutSubtree;
         outer.inputs.merge(inner.inputs);
       }
     });
@@ -764,6 +840,7 @@ struct PlanRenderTree : impl::XrPlanRenderTreeBase<PlanRenderTree> {
   void runOnOperation() override {
     MarkerChanges markers;
     auto name = StringAttr::get(&getContext(), "xr.render_plan");
+    auto dependencies = StringAttr::get(&getContext(), "xr.layout_dependencies");
     auto slot = StringAttr::get(&getContext(), "xr.render_slot");
     auto inputs = StringAttr::get(&getContext(), "xr.render_inputs");
     auto count = StringAttr::get(&getContext(), "xr.render_slots");
@@ -780,6 +857,11 @@ struct PlanRenderTree : impl::XrPlanRenderTreeBase<PlanRenderTree> {
       markers.set(entry.first, name,
                   DenseI64ArrayAttr::get(&getContext(),
                                          {s.begin, s.end, s.local, s.subtree}));
+      if (s.layoutSubtree != 0)
+        markers.set(entry.first, dependencies,
+                    DenseI64ArrayAttr::get(&getContext(), {s.layout, s.layoutSubtree}));
+      else
+        markers.clear(entry.first, dependencies);
       if (s.slot < 0) {
         markers.clear(entry.first, slot);
         markers.clear(entry.first, inputs);
@@ -822,7 +904,7 @@ public:
       return 0;
     llvm::SmallVector<Attribute> key{
         StringAttr::get(context, "xr.element"), element.getKindAttr()};
-    for (auto name : {"xr.static_grid", "xr.static_z_order"})
+    for (auto name : {"xr.static_grid", "xr.static_z_order", "xr.layout_dependencies"})
       if (auto attribute = element->getDiscardableAttr(name))
         key.push_back(attribute);
     if (auto count = element->getDiscardableAttr("xr.static_repeat_count"))

@@ -264,7 +264,41 @@ impl Passes<'_, '_> {
             },
         );
 
+        // Reuse the current depth prepass and the world's multisample-aware
+        // pyramid. Keep the original preparation for shadows and queries.
+        let refinement = if !scene.instances.reference
+            && depth_prepasses.requested
+            && depth_prepasses.scene
+            && depth_prepasses.hiz
+            && frame.eligibility.gpu_allowed
+            && frame.eligibility.native.is_none()
+            && native_triangles.is_empty()
+            && !capturing
+            && !self.keep_casters
+            && view.region == CaptureRegion::Full
+            && view.stencil.is_none()
+            && view.pipeline == CapturePipelineState::default()
+            && view.raster_camera.sections().is_empty()
+            && view.culling_camera.frustum_culling(source.node)
+            && lightmaps.is_none()
+            && color_plan.as_ref().is_some_and(|p| p.indirect.is_some())
+            && let Some((set, objects)) = self.rows.instances.zip(objects)
+        {
+            scene.depth_visibility.refine(
+                (ctx.device, queue, ctx.encoder, &mut scene.uploads),
+                (set, objects),
+                gpu.meshes,
+                (&mut scene.depth_pyramid, depth),
+                (view.raster_camera, view.raster_size),
+                gpu.stats,
+            )
+        } else {
+            None
+        };
         let draws = draws.map(|mut batch| {
+            if let Some(plan) = refinement.as_deref() {
+                batch.plan = Some(plan);
+            }
             batch.triangles = (!native_triangles.is_empty()).then_some(&native_triangles);
             batch
         });

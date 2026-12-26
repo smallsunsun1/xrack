@@ -179,12 +179,11 @@ impl Palette {
                 return Err("invalid material triangle range".into());
             }
             let offset = vertex / 3;
-            let ids = &mut triangles
-                [(offset + span.triangles.start) as usize..(offset + span.triangles.end) as usize];
-            if ids.iter().any(|id| *id != 0) {
-                return Err("overlapping material assignments".into());
-            }
-            ids.fill(span.material as u32 + 1);
+            super::super::render_world::draws::assign_material(
+                &mut triangles,
+                (offset + span.triangles.start) as usize..(offset + span.triangles.end) as usize,
+                span.material,
+            )?;
         }
         Ok(Self {
             surfaces,

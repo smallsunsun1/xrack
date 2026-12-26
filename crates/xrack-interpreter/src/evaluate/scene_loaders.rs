@@ -221,6 +221,14 @@ impl Instance {
             let mut node = self.render_element(root)?;
             self.attach_scene_loaders(&mut node, registrations);
             self.bind_button_groups(&mut node)?;
+            let slots = &self.definition().layout_slots;
+            if !slots.is_empty() {
+                node.project_layout_items(
+                    slots
+                        .iter()
+                        .map(|p| (p.source.as_slice(), p.destination.as_slice())),
+                );
+            }
             self.append_scene_delegate_commits(root, &mut node);
             self.observe_component(&mut node)?;
             node.set_loaded_fonts(self.0.program.fonts.clone());

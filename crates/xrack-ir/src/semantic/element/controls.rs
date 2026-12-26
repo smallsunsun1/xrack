@@ -60,6 +60,10 @@ impl<'a> MemberContext<'a, '_> {
                 );
             }
         }
+        if kind == "LayoutItemProxy" && b.name == "target" {
+            // Already validated and stored as an element reference.
+            return Ok(true);
+        }
         if scroll_control && b.name == "target" {
             if !b.two_way
                 && let ExprKind::Reference(target) = &b.value.kind

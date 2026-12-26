@@ -45,6 +45,56 @@ struct BindingTargets<'a> {
     calendar_target: Option<ir::PropertyRef>,
     combo_text_target: Option<ir::PropertyRef>,
 }
+fn layout_target(members: &[Member], scope: &Scope<'_>, owner: &str, span: Span) -> Result<String> {
+    let Some(b) = named_binding(members, "target") else {
+        return fail(span, "LayoutItemProxy requires target: item-id");
+    };
+    let ast::ExprKind::Reference(target) = &b.value.kind else {
+        return fail(b.value.span, "LayoutItemProxy target requires an item id");
+    };
+    let Some(source) = scope.owners.get(target.as_str()) else {
+        return fail(b.value.span, format!("unknown layout target `{target}`"));
+    };
+    if b.two_way
+        || target == "root"
+        || source.nonvisual
+        || source.kind == "LayoutItemProxy"
+        || !source.instance && !super::geometry_owner(&source.kind)
+    {
+        return fail(
+            b.span,
+            "LayoutItemProxy needs a visual target in this component",
+        );
+    }
+    if scope.containing_repeat(owner).is_some() || scope.containing_repeat(target).is_some() {
+        return fail(
+            span,
+            "LayoutItemProxy requires a stable slot outside repeated delegates",
+        );
+    }
+    let mut parent = Some(owner);
+    while let Some(key) = parent {
+        if key == target {
+            return fail(
+                b.span,
+                "a layout proxy cannot move its ancestor into itself",
+            );
+        }
+        parent = scope.owners.get(key).and_then(|p| p.parent.as_deref());
+    }
+    if let Some(child) = members.iter().find_map(|m| {
+        if let Member::Element(e) = m {
+            Some(e.span)
+        } else {
+            None
+        }
+    }) {
+        return fail(child, "LayoutItemProxy cannot contain children");
+    }
+    scope.reference(b.value.span, target, 0, source.span, target);
+    Ok(target.clone())
+}
+
 pub(super) fn element<'a>(
     (kind, id, span, view_match): (&'a str, Option<&'a str>, Span, Option<&ast::ViewMatch>),
     members: &'a [Member],
@@ -216,6 +266,11 @@ pub(super) fn element<'a>(
         }
     }
     lowered.push(LoweredMember::BeginElement {
+        layout_target: if element_kind == LoweredElementKind::Builtin(ItemKind::LayoutItemProxy) {
+            Some(layout_target(members, scope, owner, span)?)
+        } else {
+            None
+        },
         kind: element_kind,
         nonvisual,
         delegate: delegate.map(str::to_owned),

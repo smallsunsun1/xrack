@@ -1497,7 +1497,7 @@ impl RetainedLayers {
         }
     }
 
-    #[cfg(all(xrg_experiment, xrg_live))]
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn trim_idle(&mut self, canvas: &mut Canvas<WGPURenderer>, limit: u64) -> u64 {
         let mut bytes = self.resident_bytes();
         // Only historical, reconstructible images may be reclaimed here.

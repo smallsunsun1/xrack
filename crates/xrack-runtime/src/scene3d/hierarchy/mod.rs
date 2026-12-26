@@ -827,6 +827,7 @@ impl SceneNode {
                 Some(&mut objects),
                 ImportAttachments::default(),
                 cache,
+                None,
             );
             objects.truncate(*hidden_budget);
             *hidden_budget -= objects.len();
@@ -854,7 +855,7 @@ impl SceneNode {
         lights: Option<(&mut Option<Vec<SceneLight>>, usize)>,
         cameras: Option<(&mut ImportedCameras, bool)>,
         node_frame: Option<&mut Option<Box<AssetNodeFrame>>>,
-        cache: &mut SceneMeshCache,
+        (cache, deferred): (&mut SceneMeshCache, Option<&mut Vec<TableBatch>>),
     ) {
         if self.instance_template {
             return;
@@ -885,7 +886,7 @@ impl SceneNode {
             };
             let objects = objects.filter(|_| mount.is_some() && self.opacity > 0.0);
             let mount = mount.unwrap_or_else(|| MeshMount::at(world.transform));
-            self.append_mesh(asset, mount, objects, attachments, cache);
+            self.append_mesh(asset, mount, objects, attachments, cache, deferred);
         }
     }
 
@@ -896,6 +897,7 @@ impl SceneNode {
         objects: Option<&mut Vec<SceneObject>>,
         attachments: ImportAttachments<'_>,
         cache: &mut SceneMeshCache,
+        deferred: Option<&mut Vec<TableBatch>>,
     ) {
         let Some(table) = self.placements.clone() else {
             return self.append_mesh_base(asset, mount, objects, attachments, cache);
@@ -915,10 +917,34 @@ impl SceneNode {
             attachments,
             cache,
         );
-        let root = mount.root.unwrap_or(mount.world);
         let Some(objects) = objects.filter(|_| !template.is_empty()) else {
             return;
         };
+        let batch = TableBatch {
+            template,
+            table,
+            mount,
+            row,
+            depth_sorting,
+            shadow_bounds,
+        };
+        if let Some(packets) = deferred {
+            packets.push(batch);
+        } else {
+            Self::expand_table(batch, objects);
+        }
+    }
+
+    fn expand_table(batch: TableBatch, objects: &mut Vec<SceneObject>) {
+        let TableBatch {
+            template,
+            table,
+            mount,
+            row,
+            depth_sorting,
+            shadow_bounds,
+        } = batch;
+        let root = mount.root.unwrap_or(mount.world);
         let rigid_table = template.len() == 1 && table.len() >= 128;
         let parts: Vec<_> = template
             .into_iter()
@@ -1424,6 +1450,7 @@ struct ImportAttachments<'a> {
 #[doc(hidden)]
 #[derive(Debug)]
 pub struct SceneGeometry {
+    stream: OnceLock<retained::Stream>,
     objects: Arc<[SceneObject]>,
     model_blends: Vec<u32>,
     material_probe_rows: Vec<u32>,
@@ -1642,6 +1669,7 @@ impl SceneGeometry {
             model_blends,
             material_probe_rows,
             visibility: OnceLock::new(),
+            stream: OnceLock::new(),
             bounds: Mutex::default(),
             instance_addresses: OnceLock::new(),
             shared_layers,
@@ -1852,7 +1880,49 @@ impl SceneGeometry {
             })
     }
 
+    /// True only when a retained geometry is known to contain no imported mesh.
+    #[doc(hidden)]
+    pub fn known_primitive_stream(&self) -> bool {
+        self.stream.get().is_some_and(|stream| stream.imported == 0)
+    }
+
+    #[doc(hidden)]
+    pub fn stream_revision(&self) -> Option<u64> {
+        self.stream.get().map(|s| s.revision)
+    }
+
+    /// Only the exact predecessor can consume a differential upload.
+    #[doc(hidden)]
+    pub fn changed_objects_since(&self, previous: u64) -> Option<&[u32]> {
+        let stream = self.stream.get()?;
+        (stream.previous == Some(previous)).then_some(&stream.changed)
+    }
+
+    #[doc(hidden)]
+    pub fn refitted_bvh_nodes(&self) -> usize {
+        self.stream.get().map_or(0, |stream| stream.refitted)
+    }
+
+    /// Returns the shared mask and number of retested rows, or None for
+    /// the count when this view required a full visibility query.
+    #[doc(hidden)]
+    pub fn retained_visibility(
+        &self,
+        camera: &SceneCamera,
+    ) -> (Arc<SceneVisibility>, Option<usize>) {
+        self.visibility
+            .get_or_init(|| VisibilityIndex::new(&self.objects))
+            .as_ref()
+            .map_or_else(
+                || (Arc::new(SceneVisibility::all(self.len())), None),
+                |index| index.retained_view(camera),
+            )
+    }
+
     pub fn visibility(&self, camera: &SceneCamera) -> SceneVisibility {
+        if self.stream.get().is_some() {
+            return self.retained_visibility(camera).0.as_ref().clone();
+        }
         self.visibility
             .get_or_init(|| VisibilityIndex::new(&self.objects))
             .as_ref()
@@ -2161,6 +2231,7 @@ impl LodGroup {
                 Some(&mut objects),
                 ImportAttachments::default(),
                 &mut SceneMeshCache::default(),
+                None,
             );
             objects.into()
         });
@@ -2950,9 +3021,58 @@ pub struct SceneModel {
     scope_span: u16,
 }
 
+/// One immutable source mesh and a shared local table. In particular, a
+/// changing parent pose does not allocate a world-space object per instance
+/// when the model is subsequently composed into another viewport.
+#[derive(Clone, Debug, PartialEq)]
+struct TableBatch {
+    template: Vec<SceneObject>,
+    table: InstancePlacements,
+    mount: MeshMount,
+    row: u32,
+    depth_sorting: bool,
+    shadow_bounds: Option<Arc<[[f32; 3]; 2]>>,
+}
+
+#[derive(Debug)]
+struct TableScene {
+    batches: Vec<TableBatch>,
+    expanded: OnceLock<Arc<SceneGeometry>>,
+}
+impl TableScene {
+    fn capacity(&self) -> usize {
+        self.batches
+            .iter()
+            .map(|batch| batch.table.len() * batch.template.len())
+            .sum::<usize>()
+            .min(MAX_NODES)
+    }
+    fn append_to(&self, objects: &mut Vec<SceneObject>, rows: u32, scopes: u16) {
+        for batch in &self.batches {
+            if objects.len() >= MAX_NODES {
+                break;
+            }
+            let mut batch = batch.clone();
+            batch.row += rows;
+            for object in &mut batch.template {
+                object.relocate(rows, scopes);
+            }
+            SceneNode::expand_table(batch, objects);
+        }
+    }
+    fn geometry(&self) -> &Arc<SceneGeometry> {
+        self.expanded.get_or_init(|| {
+            let mut objects = Vec::with_capacity(self.capacity());
+            self.append_to(&mut objects, 0, 0);
+            SceneGeometry::new(objects, 0)
+        })
+    }
+}
+
 #[derive(Debug)]
 enum ModelGeometry {
     Prepared(Arc<SceneGeometry>),
+    Tables(TableScene),
     Composed(Box<SceneComposition>),
 }
 
@@ -2999,13 +3119,14 @@ impl PartialEq for SceneModel {
             && self.decals == other.decals
             && self.spatial_sections == other.spatial_sections
             && self.scope_span == other.scope_span
-            && self.source_geometry().objects() == other.source_geometry().objects()
+            && self.frames == other.frames
+            && (matches!((&self.geometry,&other.geometry),(ModelGeometry::Tables(a),ModelGeometry::Tables(b)) if a.batches==b.batches)
+                || self.source_geometry().objects() == other.source_geometry().objects())
             && self.subtree_lods == other.subtree_lods
             && self.collision_rows == other.collision_rows
             && self.cameras == other.cameras
             && self.first_camera == other.first_camera
             && self.imported_lights == other.imported_lights
-            && self.frames == other.frames
             && self.lod_groups == other.lod_groups
             && self.physics.as_ref().map(|scene| &scene.nodes)
                 == other.physics.as_ref().map(|scene| &scene.nodes)
@@ -3817,7 +3938,7 @@ impl SceneModel {
 
     fn composition(&self) -> Option<&SceneComposition> {
         match &self.geometry {
-            ModelGeometry::Prepared(_) => None,
+            ModelGeometry::Prepared(_) | ModelGeometry::Tables(_) => None,
             ModelGeometry::Composed(composition) => Some(composition),
         }
     }
@@ -3825,6 +3946,7 @@ impl SceneModel {
     fn source_geometry(&self) -> &Arc<SceneGeometry> {
         match &self.geometry {
             ModelGeometry::Prepared(geometry) => geometry,
+            ModelGeometry::Tables(tables) => tables.geometry(),
             ModelGeometry::Composed(composition) => composition.primary_geometry(),
         }
     }
@@ -3837,8 +3959,10 @@ impl SceneModel {
     }
 
     fn preload_count(&self) -> usize {
-        self.composition()
-            .map_or_else(|| self.source_geometry().len(), |parts| parts.preload_count)
+        self.composition().map_or_else(
+            || self.source_geometry().len(),
+            |parts| parts.preload_count(),
+        )
     }
 
     fn preload_object(&self, index: usize) -> Option<&SceneObject> {
@@ -3857,6 +3981,11 @@ impl SceneModel {
         self.source_rows
     }
 
+    pub fn known_primitive_stream(&self) -> bool {
+        matches!(&self.geometry,ModelGeometry::Prepared(g) if g.known_primitive_stream())
+    }
+
+    #[doc(hidden)]
     pub fn objects(&self) -> &Arc<[SceneObject]> {
         self.primary_geometry().objects()
     }
@@ -5997,7 +6126,7 @@ fn prepare_nodes(
                     Some((&mut imported_lights, MAX_SCENE_LIGHTS)),
                     None,
                     None,
-                    cache,
+                    (cache, None),
                 );
             }
         }
@@ -6327,6 +6456,32 @@ fn prepare_nodes(
     } else {
         HashMap::new()
     };
+    // Only defer fixed rigid tables. LOD, sockets, physics, controllers
+    // and mixed source lists may depend on actual expanded offsets here.
+    let mut deferred = (renderables
+        && !nodes.is_empty()
+        && !has_subtree_lods
+        && !has_sockets
+        && !has_constraints
+        && !has_authored_skin
+        && by_index.is_empty()
+        && nodes.iter().all(|node| {
+            node.placements
+                .as_ref()
+                .is_some_and(|table| table.len() >= 128)
+                && matches!(&node.mesh, Some(MeshAsset::Static(mesh))
+                    if mesh.influences().is_none() && mesh.morph_geometry().is_none())
+                && node.model_blend.is_none()
+                && node.physics.is_none()
+                && node.collision_shapes.is_none()
+                && node.instance_of.is_empty()
+                && node.instance_root.is_empty()
+                && !node.instance_template
+                && node.visible
+                && node.opacity > 0.
+                && node.decal.is_none()
+        }))
+    .then(Vec::new);
     // Preserve primary row order, including each replacement's position in it.
     let mut objects = Vec::new();
     let mut lod_groups = Vec::new();
@@ -6429,7 +6584,7 @@ fn prepare_nodes(
                     renderables.then_some((&mut imported_lights, light_limit)),
                     cameras,
                     node_frame,
-                    cache,
+                    (cache, deferred.as_mut()),
                 );
                 let end = objects.len();
                 if let Some((mut source, mount, mut levels, automatic)) = candidate
@@ -6533,7 +6688,13 @@ fn prepare_nodes(
         camera.name = None;
     }
     SceneModel {
-        geometry: ModelGeometry::Prepared(SceneGeometry::new(objects, 0)),
+        geometry: match deferred {
+            Some(batches) => ModelGeometry::Tables(TableScene {
+                batches,
+                expanded: OnceLock::new(),
+            }),
+            None => ModelGeometry::Prepared(SceneGeometry::new(objects, 0)),
+        },
         scene_particle_surfaces: Default::default(),
         collision_rows,
         collision_geometry: OnceLock::new(),

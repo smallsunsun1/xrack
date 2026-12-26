@@ -778,6 +778,18 @@ impl WindowState {
         {
             config.usage |= wgpu::TextureUsages::COPY_SRC;
         }
+        // Keep ordinary windows framebuffer-only. The renderer can keep
+        // inline pixels without a readback when the surface supports copies.
+        let copy = wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST;
+        if caps.usages.contains(copy)
+            && initial_scene.children.iter().any(|view| {
+                view.scene_view_render_mode() != xrack_runtime::SceneViewRenderMode::Offscreen
+                    && !view.properties.contains_key("cache-rendering")
+                    && view.int("render-fps").unwrap_or(0) <= 0
+            })
+        {
+            config.usage |= copy;
+        }
         if let Some(options) = game_window {
             config.desired_maximum_frame_latency = options.max_frames_in_flight.into();
         }

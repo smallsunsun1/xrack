@@ -1,4 +1,5 @@
 load("@rules_cc//cc:objc_library.bzl", "objc_library")
+load("@rules_python//python:defs.bzl", "py_binary")
 load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_test")
 load("//bazel:xrack.bzl", "xr_ui_library")
 
@@ -71,6 +72,93 @@ rust_test(
 )
 
 # Driving sim
+_TRAFFIC_MESHES = ["traffic/" + vehicle + suffix + ".glb" for suffix in [
+    "",
+    "-paint",
+] for vehicle in [
+    "ambulance",
+    "bus",
+    "compact",
+    "coupe",
+    "freight",
+    "minivan",
+    "pickup",
+    "tanker",
+    "taxi",
+    "wagon",
+]]
+
+py_binary(
+    name = "traffic_assets",
+    srcs = [
+        "driving_sim/helicopter.py",
+        "driving_sim/traffic.py",
+    ],
+    imports = ["driving_sim"],
+    main = "driving_sim/traffic.py",
+)
+
+genrule(
+    name = "traffic_scene",
+    srcs = ["driving_sim/traffic.xr"],
+    outs = ["traffic/traffic.xr"] + _TRAFFIC_MESHES,
+    cmd = "$(execpath :traffic_assets) $(RULEDIR)/traffic --scene $(location driving_sim/traffic.xr)",
+    tools = [":traffic_assets"],
+)
+
+xr_ui_library(
+    name = "traffic_ui",
+    src = "traffic/traffic.xr",
+    assets = _TRAFFIC_MESHES,
+)
+
+# Linked only by the opt-in Metal HAL overlay in driving_sim/metal_icb.
+objc_library(
+    name = "traffic_icb",
+    srcs = ["driving_sim/metal_icb/commands.mm"],
+    sdk_frameworks = [
+        "Foundation",
+        "Metal",
+    ],
+    tags = ["manual"],
+    target_compatible_with = ["@platforms//os:macos"],
+    visibility = ["//visibility:public"],
+)
+
+rust_binary(
+    name = "traffic_bench",
+    srcs = ["driving_sim/traffic.rs"],
+    data = ["traffic/traffic.xr"] + _TRAFFIC_MESHES,
+    edition = "2024",
+    rustc_env = {"XR_TRAFFIC_SCENE": "$(rlocationpath traffic/traffic.xr)"},
+    tags = [
+        "manual",
+        "requires-gpu",
+    ],
+    deps = [
+        ":traffic_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-layout:xrack_layout",
+        "//crates/xrack-renderer-wgpu:xrack_renderer_wgpu",
+        "//crates/xrack-runtime:xrack_runtime",
+        "@crates//:clap",
+        "@crates//:wgpu",
+        "@rules_rust//rust/runfiles",
+    ],
+)
+
+rust_test(
+    name = "traffic_gpu_test",
+    crate = ":traffic_bench",
+    data = ["traffic/traffic.xr"] + _TRAFFIC_MESHES,
+    tags = [
+        "local",
+        "manual",
+        "requires-gpu",
+    ],
+)
+
 rust_binary(
     name = "driving_sim_bench",
     srcs = ["driving_sim/benchmark.rs"],
@@ -94,6 +182,45 @@ rust_binary(
 )
 
 # Gpu
+xr_ui_library(
+    name = "frame_regions_ui",
+    src = "gpu/regions.xr",
+)
+
+rust_binary(
+    name = "frame_regions_bench",
+    testonly = True,
+    srcs = ["gpu/regions.rs"],
+    edition = "2024",
+    tags = ["manual"],
+    deps = [
+        ":frame_regions_ui",
+        "//crates/xrack-layout:xrack_layout",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+        "//crates/xrack-renderer-wgpu:xrack_renderer_wgpu",
+        "//crates/xrack-runtime:xrack_runtime",
+        "//tests:gpu_readback",
+        "@crates//:pollster",
+        "@crates//:serde_json",
+        "@crates//:wgpu",
+    ],
+)
+
+rust_test(
+    name = "frame_regions_gpu_test",
+    crate = ":frame_regions_bench",
+    compile_data = ["gpu/regions.xr"],
+    deps = [
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+    ],
+    tags = [
+        "local",
+        "manual",
+        "requires-gpu",
+    ],
+)
+
 rust_binary(
     name = "gpu_bench",
     testonly = True,
@@ -259,6 +386,17 @@ rust_test(
 )
 
 # UI
+rust_binary(
+    name = "layout_subtree_benchmark",
+    srcs = ["ui/layout_subtree_benchmark.rs"],
+    edition = "2024",
+    tags = ["manual"],
+    deps = [
+        "//crates/xrack-layout:xrack_layout",
+        "//crates/xrack-runtime:xrack_runtime",
+    ],
+)
+
 rust_test(
     name = "ui_frame_benchmark",
     size = "small",

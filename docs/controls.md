@@ -77,6 +77,34 @@ Label {
 
 Subcontrols can be pressed to press pressure first. When the touch point moves beyond the threshold and is taken over by a rolling or double-fingering gesture, the original control is cancelled and the hand lift does not trigger the original click.
 
+### Responsive layout and item identity
+
+For a row that becomes a column, bind `FlexboxLayout.flex-direction`. When the parents or the order of the controls change, declare the shared item once and use `LayoutItemProxy` in each destination. The target is a named visual item in the same component. Use its identifier directly.
+
+~~~xr
+export component ResponsiveForm inherits Window {
+    width: 600px; height: 200px;
+    in-out property <string> draft: "Notes";
+    private property <bool> wide <- root.content-width >= 480px;
+    editor := LineEdit { height: 32px; text <-> root.draft; }
+    tools := Button { text: "Clear"; clicked => { root.draft = ""; } }
+    if root.wide : HorizontalLayout {
+        LayoutItemProxy { target: editor; horizontal-stretch: 1; }
+        LayoutItemProxy { target: tools; width: 96px; }
+    }
+    if !root.wide : VerticalLayout {
+        LayoutItemProxy { target: tools; height: 36px; }
+        LayoutItemProxy { target: editor; }
+    }
+}
+~~~
+
+Keep the target declared outside the switching branches. The first visible proxy in declaration order controls the item. If all slots are hidden, the item has no visible placement. Use mutually exclusive branches for clarity. A slot can override sizing, placement, anchors, stretch and grid cell constraints. The actual editor still owns its bindings and handlers. Focus, selection and undo history follow the live mount when moving directly between visible slots.
+
+Proxy slots have no children. A target cannot be an ancestor of a proxy or another proxy. Use a separate component for repeated delegates or nested sets of movable items. The proxy changes the visual parent for layout, hit testing, drawing and accessibility. Handlers and lexical property references still resolve in the declaring component.
+
+Grid layouts resolve column widths and internal gaps in a span before measuring width-sensitive content for the row heights. A percentage size keeps the grid content area as its reference. A measured height can still be constrained by an explicit size, maximum or insufficient space. See the [combined layout fixture](../tests/rendering/oracle/responsive.xr).
+
 ### Anchor layout
 
 Use `cross-axis-alignment: CrossAxisAlignment.baseline;` in horizontal layouts to align the first text baselines. Override an individual item with `cross-axis-self-alignment`. After layout, `baseline-offset` gives the distance from the top of the item to its baseline. For absolute positioning, use `anchor-baseline: title.baseline;` to align text and input fields of different sizes.
@@ -5041,7 +5069,70 @@ MSAA smooth triangle contour, with the scene following the same group of drawing
 
 2D synthesizes this texture directly into the camera's logical painting. Layout, projection, pick-up and LOD use logical pixels. The bathymetry calculates the sampling radius at the pixel ratio of each of the two axes. On `supersampling`, the selected texture size is oversampled and the size is resolved. Rust can read the last view `last_texture_size`, `last_raster_size` and cumulative `raster_pixels` via `Renderer::scene_draw_stats()`. [Example of visual texture](../examples/puzzle3d/texture_size.xr)
 
-Settings `cache-rendering: true` can use completed colour textures across frames `SceneView3D`. When you refresh the 2D control next to it, smooth the viewport or change the synthetic transparency, you can use the texture directly. Cameras, models, lights, upstream effects or painting changes are re-programmed. The same size and rendering input allows you to share finished textures.
+#### Viewport caching and updates
+
+In a prepared window, XRack observes views of at least 4,096 pixels. After
+three consecutive frames with equivalent rendering inputs and size, the
+renderer may retain the result. Moving a HUD or rebuilding equivalent
+bindings can still leave the world unchanged. Reuse checks scene settings,
+source texture versions, the camera and viewport geometry. Set
+`cache-rendering: true` to request an offscreen texture immediately or
+`false` to disable optional caching.
+
+For an eligible opaque inline view, XRack copies just its window rectangle
+on the GPU before drawing later siblings. Restoring that rectangle preserves
+the original raster position, color format and draw order. The copy stays
+internal and does not publish a new effective offscreen texture size.
+This requires both copy directions on the window target. The native host
+requests them when an eligible direct view is declared at startup. If the
+surface does not support copying, inline rendering continues normally.
+Direct full-screen underlay aliases, feedback and antialiasing histories
+retain their own paths. A changing camera continues to render every frame
+unless the application explicitly throttles the view.
+
+```xr
+SceneView3D {
+    width: 256px;
+    height: 192px;
+    model <- root.scene;
+    camera-yaw <- root.heading;
+    render-fps: 10;
+}
+```
+
+`render-fps` is an integer per view. Positive values coalesce model, orbit
+camera and particle-time updates on the last completed texture. The interval
+at 10 Hz is 100 ms. The window host wakes for the final pending edit. Idle
+views do not start a periodic timer. Zero or negative values follow the
+normal frame cadence. Values above 1,000 are capped at 1,000. Explicit
+`cache-rendering: false` disables throttling.
+
+Use this for a secondary, non-interactive view. Simulation, layout, picking
+and the HUD continue to see current state while the image may lag. A resize,
+new texture inputs or an effect change can redraw earlier. Exports, captures,
+temporal and progressive sampling, feedback and explicit render extensions
+bypass throttling. If a texture cannot be retained, the view draws normally.
+See `examples/puzzle3d/viewport_cache.xr` for the reference view binding.
+
+Native hosts can use `Renderer::set_frame_cache_budget(Some(bytes))` to
+share a soft limit between UI layers, viewport textures and transient targets.
+`Renderer::frame_cache_usage()` reports the three pools and any excess held by
+live resources. Pass `None` to disable this frame-only ceiling.
+
+`Renderer::set_managed_gpu_budget(Some(bytes))` sets a second, wider soft
+limit. It includes the frame pools, device world reservations, cached scene
+mesh buffers, scene textures and packed material maps. The world already
+accounts for its streaming atlas. Inspect `Renderer::managed_gpu_usage()`
+or `gpu_report()["managed"]` for this total and any excess. The device
+allocator report covers more allocations and must be read separately.
+
+Installing a game budget sets an initial managed ceiling equal to the
+world limit plus the combined frame allowance. Hosts can override either
+afterward. Asset accounting runs on configuration and every 30 successful
+frames. Under pressure the renderer first trims idle frame resources and
+then discards reconstructible idle mesh entries. Optional viewport captures
+respect remaining space. Live textures, world leases and in-flight work
+can exceed the limit. Pressure never reduces raster size or skips simulation.
 
 #### Native 3D Render Extension
 

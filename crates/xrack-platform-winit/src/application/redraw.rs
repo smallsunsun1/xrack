@@ -923,6 +923,11 @@ impl<C: Component> Application<C> {
         let completion = state.renderer.take_painted_combo_completion();
         self.input
             .set_painted_combo_completion(completion.filter(|_| state.window.has_focus()));
+        // A deferred minimap may have received its final edit already.
+        // Keep an earlier animation deadline if another subsystem owns it.
+        if let Some(due) = state.renderer.viewport_redraw_deadline() {
+            self.animation_wake = Some(self.animation_wake.map_or(due, |old| old.min(due)));
+        }
         let canvas_updated = state.renderer.finish_canvas_frame(scene, layout);
         if canvas_updated
             || state.renderer.needs_redraw()
