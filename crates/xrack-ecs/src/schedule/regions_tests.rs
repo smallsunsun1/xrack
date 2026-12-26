@@ -23,7 +23,7 @@ type OnlyA = (With<A>, Without<B>);
 type OnlyB = (Without<A>, With<B>);
 type Neither = Not<Or<(With<A>, With<B>)>>;
 
-fn lane<F: QueryFilter>(n: i32) -> System {
+fn lane<F: QueryFilter>(n: i32) -> Result<System, DuplicateComponent> {
     System::each_filtered::<(Write<Hp>, Write<Speed>, Read<Mass>), F>(
         move |_, (mut hp, mut v, m), cmd| {
             if m.0 < 4 {
@@ -33,21 +33,22 @@ fn lane<F: QueryFilter>(n: i32) -> System {
             v.0 += m.0 + n;
         },
     )
-    .unwrap()
 }
-fn four() -> Schedule {
+
+fn four() -> Result<Schedule, DuplicateComponent> {
     let mut s = Schedule::new();
     s.set_profiling(true);
     s.set_execution(Execution::Parallel);
-    s.system("ab", &[], lane::<Both>(3))
-        .system("a", &[], lane::<OnlyA>(1))
-        .system("b", &[], lane::<OnlyB>(2))
-        .system("none", &[], lane::<Neither>(0));
-    s
+    s.system("ab", &[], lane::<Both>(3)?)
+        .system("a", &[], lane::<OnlyA>(1)?)
+        .system("b", &[], lane::<OnlyB>(2)?)
+        .system("none", &[], lane::<Neither>(0)?);
+    Ok(s)
 }
 
 #[test]
-fn four_disjoint_writers_respect_the_budget_and_publish_in_registration_order() {
+fn four_disjoint_writers_respect_the_budget_and_publish_in_registration_order()
+-> Result<(), DuplicateComponent> {
     for width in [1, 2, 4] {
         let mut w = World::new();
         let ids: Vec<_> = (0..1031)
@@ -63,7 +64,7 @@ fn four_disjoint_writers_respect_the_budget_and_publish_in_registration_order() 
             })
             .collect();
         w.pack_archetypes(&[]);
-        let mut s = four();
+        let mut s = four()?;
         if !cfg!(target_family = "wasm") {
             assert_eq!(s.batches().unwrap()[0].systems, ["ab", "a", "b", "none"]);
         }
@@ -89,12 +90,13 @@ fn four_disjoint_writers_respect_the_budget_and_publish_in_registration_order() 
             assert_eq!(w.get::<Speed>(id).unwrap().0, (i + i % 4) as i32);
         }
     }
+    Ok(())
 }
 
 #[test]
-fn region_planner_checks_nonadjacent_conflicts_and_empty_lanes() {
-    let mut s = four();
-    s.system("again", &[], lane::<Both>(9));
+fn region_planner_checks_nonadjacent_conflicts_and_empty_lanes() -> Result<(), DuplicateComponent> {
+    let mut s = four()?;
+    s.system("again", &[], lane::<Both>(9)?);
     if !cfg!(target_family = "wasm") {
         let groups = s.batches().unwrap();
         assert_eq!(groups.len(), 2);
@@ -112,10 +114,11 @@ fn region_planner_checks_nonadjacent_conflicts_and_empty_lanes() {
     w.set_auto_packing(false);
     s.run(&mut w).unwrap();
     assert_eq!(w.get::<Hp>(id).unwrap().0, 24);
+    Ok(())
 }
 
 #[test]
-fn failed_third_writer_restores_stamps_and_allows_retry() {
+fn failed_third_writer_restores_stamps_and_allows_retry() -> Result<(), DuplicateComponent> {
     let mut w = World::new();
     w.spawn((Hp(0), Speed(0), Mass(1), A, B));
     w.spawn((Hp(0), Speed(0), Mass(2), A));
@@ -123,8 +126,8 @@ fn failed_third_writer_restores_stamps_and_allows_retry() {
     w.pack_archetypes(&[]);
     let mut s = Schedule::new();
     s.set_execution(Execution::Parallel);
-    s.system("ab", &[], lane::<Both>(3))
-        .system("a", &[], lane::<OnlyA>(1))
+    s.system("ab", &[], lane::<Both>(3)?)
+        .system("a", &[], lane::<OnlyA>(1)?)
         .system(
             "b",
             &[],
@@ -132,8 +135,7 @@ fn failed_third_writer_restores_stamps_and_allows_retry() {
                 hp.0 += 1;
                 cmd.spawn((Log(2),));
                 assert_ne!(hp.0, 1, "fail first visit");
-            })
-            .unwrap(),
+            })?,
         );
     let rev = w.revision();
     let budget = ComputeBudget::new(NonZeroUsize::new(3).unwrap());
@@ -148,6 +150,7 @@ fn failed_third_writer_restores_stamps_and_allows_retry() {
     budget.run(|| s.run(&mut w)).unwrap();
     assert_eq!(w.get::<Hp>(id).unwrap().0, 2);
     assert!(w.ordered::<Log>().map(|(_, l)| l.0).eq([3, 1, 2]));
+    Ok(())
 }
 
 type Update = (

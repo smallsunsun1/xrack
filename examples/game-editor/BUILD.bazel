@@ -262,11 +262,20 @@ rust_binary(
     ],
 )
 
+rust_binary(
+    name = "invalid_selection_plugin",
+    testonly = True,
+    srcs = ["studio_suites/fixtures/invalid_selection_plugin.rs"],
+    edition = "2024",
+    deps = ["//crates/xrack-game-editor:plugin_sdk"],
+)
+
 rust_test(
     name = "studio_test",
     rustc_flags = studio_link_flags(),
-    data = _TRANSLATIONS + glob(["samples/ui/**"]) + ["//crates/xrack-game-editor:studio_sources", ":lift_plugin", ":tune_plugin"],
+    data = _TRANSLATIONS + glob(["samples/ui/**"]) + ["//crates/xrack-game-editor:studio_sources", ":lift_plugin", ":tune_plugin", ":invalid_selection_plugin"],
     env = {
+        "XRACK_TEST_INVALID_SELECTION": "$(rootpath :invalid_selection_plugin)",
         "XRACK_TEST_LIFT": "$(rootpath :lift_plugin)",
         "XRACK_TEST_TUNE": "$(rootpath :tune_plugin)",
     },

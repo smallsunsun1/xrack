@@ -643,19 +643,10 @@ fn independently_built_plugin_runs_in_a_transaction() -> Result<(), Box<dyn std:
 #[test]
 fn external_plugin_cannot_publish_an_unselected_object_edit()
 -> Result<(), Box<dyn std::error::Error>> {
-    use std::os::unix::fs::PermissionsExt;
     use studio::EditorPlugin;
     use xrack_game::{map::WorldMap, scene::SceneTransform};
-    let dir = tempfile::tempdir()?;
-    let path = dir.path().join("invalid-plugin");
-    std::fs::write(
-        &path,
-        r#"#!/bin/sh
-printf '%s' '{"version":VERSION,"changes":[{"op":"rename","id":1,"label":"First"},{"op":"rename","id":2,"label":"Other"}]}'
-"#.replace("VERSION",&studio::plugin_api::VERSION.to_string()),
-    )?;
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700))?;
-    let plugin = studio::ProcessPlugin::new(&path)?;
+    let path = std::env::var_os("XRACK_TEST_INVALID_SELECTION").ok_or("missing plugin fixture")?;
+    let plugin = studio::ProcessPlugin::new(std::path::Path::new(&path))?;
     let mut map = WorldMap::new_scene()?;
     map.place_3d("first", None, SceneTransform::default())?;
     map.place_3d("second", None, SceneTransform::default())?;

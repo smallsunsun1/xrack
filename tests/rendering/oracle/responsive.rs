@@ -5,22 +5,29 @@ use xrack_testing::UiDriver;
 
 const SOURCE: &str = include_str!("responsive.xr");
 
+fn mounted_id<C: Component>(ui: &UiDriver<C>, item: &str) -> Result<xrack_runtime::MountedItemId> {
+    ui.node(item)
+        .mounted_item()
+        .map(|mount| mount.id())
+        .ok_or_else(|| format!("missing mount for {item}").into())
+}
+
 fn interact<C: Component>(
     component: C,
     wide: impl Fn(&mut C, bool),
     tools: impl Fn(&mut C, bool),
     saves: impl Fn(&C) -> i64,
-) {
+) -> Result {
     let mut ui = UiDriver::headless(component, Size::new(360., 160.));
-    let original = ui.find_path("editor").unwrap();
-    let id = ui.node("editor").mounted_item().unwrap().id();
+    let original = ui.find_path("editor")?;
+    let id = mounted_id(&ui, "editor")?;
     assert_eq!(ui.bounds("editor").width, 220.);
     ui.click("editor");
     ui.fill_focused("keep this edit");
     assert_eq!(ui.node("editor").text("text"), Some("keep this edit"));
     ui.update(|app| wide(app, false));
-    assert_ne!(ui.find_path("editor").unwrap(), original);
-    assert_eq!(ui.node("editor").mounted_item().unwrap().id(), id);
+    assert_ne!(ui.find_path("editor")?, original);
+    assert_eq!(mounted_id(&ui, "editor")?, id);
     assert_eq!(ui.focused(), Some("editor"));
     assert_eq!(ui.bounds("editor").width, 180.);
     assert!(ui.keyboard_context_menu());
@@ -45,7 +52,7 @@ fn interact<C: Component>(
         ui.input()
             .editor
             .as_ref()
-            .unwrap()
+            .ok_or("missing editor selection")?
             .selection("keep this edit"),
         0.."keep this edit".len()
     );
@@ -56,6 +63,7 @@ fn interact<C: Component>(
     assert!(ui.finish_composition(42, "拼"));
     assert_eq!(ui.node("editor").text("text"), Some("拼"));
     assert!(!ui.finish_composition(42, "duplicate"));
+    Ok(())
 }
 
 #[test]
@@ -67,7 +75,7 @@ fn editor_keeps_identity_history_and_event_routes_across_layouts() -> Result {
         |ui, v| ui.set_wide(v),
         |ui, v| ui.set_show_tools(v),
         |ui| ui.get_saves(),
-    );
+    )?;
     interact(
         instance,
         |ui, v| ui.set("wide", Value::Bool(v)).unwrap(),
@@ -76,8 +84,7 @@ fn editor_keeps_identity_history_and_event_routes_across_layouts() -> Result {
             Value::Int(v) => v,
             _ => panic!("unexpected counter"),
         },
-    );
-    Ok(())
+    )
 }
 
 #[test]
@@ -140,23 +147,24 @@ fn exercise_panel<C: Component>(
     app: C,
     set: impl Fn(&mut C, bool, bool),
     count: impl Fn(&C) -> i64,
-) {
+) -> Result {
     let mut ui = UiDriver::headless(app, Size::new(360., 180.));
     assert_eq!(ui.bounds("apply").x, 0.);
-    let id = ui.node("apply").mounted_item().unwrap().id();
+    let id = mounted_id(&ui, "apply")?;
     ui.click("apply");
     assert_eq!(count(ui.component()), 1);
     ui.update(|app| set(app, false, true));
     assert_eq!(ui.bounds("apply").x, 160.);
-    assert_eq!(ui.node("apply").mounted_item().unwrap().id(), id);
+    assert_eq!(mounted_id(&ui, "apply")?, id);
     ui.click("apply");
     assert_eq!(count(ui.component()), 2);
     ui.update(|app| set(app, false, false));
     assert!(ui.find_path("apply").is_err());
     ui.update(|app| set(app, true, false));
-    assert_eq!(ui.node("apply").mounted_item().unwrap().id(), id);
+    assert_eq!(mounted_id(&ui, "apply")?, id);
     ui.click("apply");
     assert_eq!(count(ui.component()), 3);
+    Ok(())
 }
 #[test]
 fn nested_component_moves_once_and_survives_a_gap_without_active_slots() -> Result {
@@ -169,7 +177,7 @@ fn nested_component_moves_once_and_survives_a_gap_without_active_slots() -> Resu
             app.set_secondary(y);
         },
         |app| app.get_count(),
-    );
+    )?;
     exercise_panel(
         live,
         |app, x, y| {
@@ -180,6 +188,5 @@ fn nested_component_moves_once_and_survives_a_gap_without_active_slots() -> Resu
             Value::Int(n) => n,
             _ => panic!("missing count"),
         },
-    );
-    Ok(())
+    )
 }
