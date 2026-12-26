@@ -1,0 +1,69 @@
+name: Frozen XRack 0.16.0 Web diagnostics
+
+on:
+  push:
+    branches: ['verify/xrack-0.16.0-f06558ca']
+    paths: ['.github/workflows/verify-frozen-probe.yml']
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  web:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          fetch-depth: 0
+          ref: 'f06558ca9e0c145a53b84ef11cf228027fa0b3cc'
+          persist-credentials: false
+      - name: Verify the frozen source on main
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "f06558ca9e0c145a53b84ef11cf228027fa0b3cc"
+          git merge-base --is-ancestor HEAD origin/main
+          python3 tools/release/version.py check --tag v0.16.0
+      - name: Download the Linux host compiler
+        if: hashFiles('examples/web/build.sh') != ''
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          github-token: ${{ github.token }}
+          run-id: 51801275466
+          name: xrackc-ubuntu-24.04
+          path: .tools/dist
+      - name: Diagnose the frozen WebAssembly consumer in headless Chrome
+        env:
+          XRACK_SOFTWARE_GPU: "1"
+          XRACK_WEB_ROUNDS: "0"
+        run: |
+          set -eu
+          mkdir -p .tools/web-compiler
+          tar -xzf .tools/dist/xrackc-*-x86_64-unknown-linux-gnu.tar.gz --strip-components=1 -C .tools/web-compiler
+          export XRACKC="$PWD/.tools/web-compiler/xrackc"
+          rustup target add wasm32-unknown-unknown
+          cat >> tests/web/src/lib.rs <<'RS'
+          use wasm_bindgen::prelude::*;
+          #[wasm_bindgen]
+          extern "C" {
+              #[wasm_bindgen(js_namespace = console, js_name = error)]
+              fn report(value: &str);
+          }
+          #[wasm_bindgen(start)]
+          pub fn diagnose() {
+              std::panic::set_hook(Box::new(|info| report(&info.to_string())));
+          }
+          RS
+          bash examples/web/build.sh contract
+          npm install --prefix .tools/web-tests --no-save --ignore-scripts playwright-core@1.62.1
+          export NODE_PATH="$PWD/.tools/web-tests/node_modules"
+          sed '
+          /const errors = /a\
+                  page.on("pageerror",e => console.log("Page error", e.stack)); page.on("console",e => console.log("Browser", e.text().slice(0,800)));
+          /await toggle.evaluate(el => el.click());/a\
+                  for(const delay of [0, 100, 1000, 5000]) { await page.waitForTimeout(delay); console.log(delay,await page.evaluate(()=>[contract.allow,document.querySelector("[role=checkbox]")?.ariaChecked,document.querySelector("[role=checkbox]")?.dataset.revision]),errors); }
+          s/page.setDefaultTimeout(90000)/page.setDefaultTimeout(15000)/
+          ' tests/web/test.cjs > tests/web/inspect.cjs
+          node tests/web/inspect.cjs
