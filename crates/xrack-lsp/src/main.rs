@@ -1,3 +1,6 @@
+#[cfg(xrack_windows_allocator)]
+use xrack_windows_allocator as _;
+
 mod analysis;
 mod catalog;
 mod completion;

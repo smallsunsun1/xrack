@@ -139,6 +139,8 @@ mod transparency;
 mod vertex_program;
 pub(crate) mod viewport_assets;
 mod viewport_statistics;
+#[cfg(all(test, windows))]
+mod windows_test;
 #[cfg(all(xrg_experiment, xrg_live))]
 pub(crate) mod xrg_frame;
 #[cfg(xrg_experiment)]

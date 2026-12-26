@@ -1,3 +1,4 @@
+load("//bazel/allocator:defs.bzl", "mimalloc_binary")
 load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_dylib_library", "rust_library", "rust_test")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//bazel:xrack.bzl", "xr_aot_mount_deps", "xr_ui_library")
@@ -456,13 +457,12 @@ rust_test(
 ]
 
 [
-    rust_binary(
+    mimalloc_binary(
         name = "xrack-studio-dev" if suffix else "xrack-studio",
         rustc_flags = studio_link_flags(),
         srcs = ["app/main.rs"],
         crate_root = "app/main.rs",
         edition = "2024",
-        malloc = "@mimalloc",
         crate_features = [] if suffix else select({
             ":use_launcher_values": ["aot_values"],
             "//conditions:default": [],
@@ -527,14 +527,13 @@ alias(
 
 # This development binary requires its Bazel runfiles. Standalone builds
 # above still embed the value table and link the desktop host statically.
-rust_binary(
+mimalloc_binary(
     name = "xrack-studio-quick",
     rustc_flags = studio_link_flags() + ["-Copt-level=0"],
     srcs = ["app/quick_main.rs"],
     crate_root = "app/quick_main.rs",
     link_std_dylib = _PRELINK,
     edition = "2024",
-    malloc = "@mimalloc",
     # The launcher always relinks on panel changes. Compile its small
     # registration function here to avoid a separate dependent rustc action.
     compile_data = [":studio_ui_local_mounts.rs"],

@@ -95,7 +95,7 @@ jobs:
           # Avoid competing WARP devices during readback and retain the current frame on crashes.
           'RUST_TEST_THREADS=1' >> $env:GITHUB_ENV
           'RUST_TEST_NOCAPTURE=1' >> $env:GITHUB_ENV
-      - name: Stage native Microsoft WARP for the depth and occlusion comparison
+      - name: Stage native Microsoft WARP for depth, occlusion and texture budget tests
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
@@ -286,6 +286,9 @@ jobs:
           python3 tools/ci/check_boundaries.py
           python3 tools/ci/host_types.py
           python3 -m unittest discover -s tools/ci
+      - name: Verify Windows allocator DLLs and Rust heap ownership
+        if: runner.os == 'Windows'
+        run: bazel test --lockfile_mode=update --test_output=errors //bazel/allocator:allocator_test
       - name: Verify native controls and document editing
         run: >-
           bazel test --lockfile_mode=update --test_output=errors

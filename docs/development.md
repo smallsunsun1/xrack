@@ -113,10 +113,14 @@ bazel build //:studio //crates/xrack-lsp //crates/xrack-preview
 bazel test //bazel/allocator:allocator_test
 ```
 
-The official BCR provider handles regular Rust, C and C++ heap allocations.
-Private arenas, memory mappings and GPU resources have independent allocation
-policies. On Windows, keep the allocator and redirect DLLs beside the
-executables when distributing them.
+On Windows, Rust's [system allocator](https://doc.rust-lang.org/std/alloc/struct.System.html)
+uses the process heap. The [Bazel tool rules](../bazel/allocator/defs.bzl)
+link the native CRT override and select a [Rust global allocator](../bazel/allocator/windows.rs)
+backed by the same mimalloc library. The allocator test checks ordinary and
+aligned Rust allocations, resizing, C allocation and C++ allocation.
+Keep both the allocator DLL and the architecture-specific redirect DLL beside
+each executable. Tests need them beside the executable in the runfiles tree too.
+Private arenas, memory mappings and GPU resources have independent policies.
 
 The pinned rules_rust release only forwards `malloc` through its experimental
 `cc_common.link` path. That path names a single object and forces one Rust

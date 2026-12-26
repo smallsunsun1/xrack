@@ -147,7 +147,7 @@ and uploads them to the existing GitHub Release. See the [C++ bindings guide](..
 
 Windows Cargo jobs verify a pinned [DirectX Shader Compiler archive](https://github.com/microsoft/DirectXShaderCompiler/releases/tag/v1.10.2611) and select the runner's native DLLs for wgpu. The test harness runs one case at a time to avoid contention between WARP devices. The depth and shadow comparison logs each camera angle and rendering path before readback. These settings apply only to the CI job.
 
-Both x64 and ARM64 Windows runners use [Microsoft WARP 1.0.23](https://www.nuget.org/packages/Microsoft.Direct3D.WARP/1.0.23) for that comparison. The workflow verifies the archive checksum and stages the native driver for the runner architecture in a temporary directory. Only the isolated test loads it. The system driver and published packages stay unchanged.
+Both x64 and ARM64 Windows runners use [Microsoft WARP 1.0.23](https://www.nuget.org/packages/Microsoft.Direct3D.WARP/1.0.23) for the depth comparison and the live mesh eviction test. The workflow verifies the archive checksum and stages the native driver for the runner architecture in a temporary directory. Each GPU test loads it in a separate process. The system driver and published packages stay unchanged.
 
 The compiler jobs upload an archive and checksums for each host. Five
 separate Cargo consumer jobs download the matching archives from that same

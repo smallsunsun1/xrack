@@ -37,4 +37,4 @@ wgpu.workspace = true
 xrack-build = { path = "../xrack-build", default-features = false, optional = true }
 
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("bazel_ui", "bazel_headless", "studio_live"))'] }
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(xrack_windows_allocator)', 'cfg(feature, values("bazel_ui", "bazel_headless", "studio_live"))'] }

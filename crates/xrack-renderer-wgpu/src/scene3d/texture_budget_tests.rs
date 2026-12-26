@@ -311,6 +311,12 @@ fn scene(coated: bool, opacity: Option<TextureData2D>) -> Node {
 #[test]
 fn managed_pressure_preserves_live_meshes_and_rebuilds_evicted_assets()
 -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(windows)]
+    if !crate::scene3d::windows_test::warp_worker(
+        "scene3d::texture_budget_tests::managed_pressure_preserves_live_meshes_and_rebuilds_evicted_assets",
+    )? {
+        return Ok(());
+    }
     let mut renderer = pollster::block_on(Renderer::new(
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
         None,

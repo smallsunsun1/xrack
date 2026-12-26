@@ -489,48 +489,12 @@ fn native_indirect_reuses_commands_across_camera_changes() -> Result<()> {
 // The Windows runners' inbox WARP can time out or lose the device during
 // the first AO frame. Load the verified SDK driver before creating D3D
 // resources, in a fresh test process with no previous DXGI adapters.
-#[cfg(windows)]
-fn warp_worker(path: &str) -> Result<bool> {
-    use std::os::windows::ffi::OsStrExt;
-    use std::path::Path;
-    use std::process::Command;
-
-    const CASE: &str =
-        "scene3d::instances::indirect::tests::camera_depth_and_shadow_preserve_off_camera_casters";
-    if !std::env::args_os().any(|arg| arg == CASE) {
-        let result = Command::new(std::env::current_exe()?)
-            .args(["--exact", CASE, "--nocapture"])
-            .stderr(std::process::Stdio::inherit())
-            .output()?;
-        let report = String::from_utf8_lossy(&result.stdout);
-        assert!(
-            result.status.success() && report.contains("test result: ok. 1 passed"),
-            "WARP comparison failed ({}): {report}",
-            result.status
-        );
-        return Ok(false);
-    }
-    let path = Path::new(path);
-    assert!(path.is_absolute() && path.is_file());
-    let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn LoadLibraryW(name: *const u16) -> *mut std::ffi::c_void;
-    }
-    // SAFETY: CI supplies the absolute build-time path from a checksum-verified
-    // Microsoft package. The DLL stays loaded until this test process exits.
-    if unsafe { LoadLibraryW(wide.as_ptr()) }.is_null() {
-        return Err(std::io::Error::last_os_error().into());
-    }
-    Ok(true)
-}
-
 #[test]
 fn camera_depth_and_shadow_preserve_off_camera_casters() -> Result<()> {
     #[cfg(windows)]
-    if let Some(path) = option_env!("XRACK_TEST_WARP_DLL")
-        && !warp_worker(path)?
-    {
+    if !crate::scene3d::windows_test::warp_worker(
+        "scene3d::instances::indirect::tests::camera_depth_and_shadow_preserve_off_camera_casters",
+    )? {
         return Ok(());
     }
     let mut gpu = setup()?;

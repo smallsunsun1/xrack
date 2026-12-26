@@ -1,4 +1,7 @@
 //! Long-lived offscreen preview host used by the VS Code extension.
+#[cfg(xrack_windows_allocator)]
+use xrack_windows_allocator as _;
+
 mod dialog;
 mod game_file;
 mod replay;

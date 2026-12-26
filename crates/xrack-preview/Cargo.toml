@@ -17,3 +17,6 @@ xrack-layout.workspace = true
 xrack-renderer-wgpu.workspace = true
 xrack-runtime.workspace = true
 xrack-testing = { path = "../xrack-testing" }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(xrack_windows_allocator)'] }

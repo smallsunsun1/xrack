@@ -1,6 +1,6 @@
-load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_test")
+load("//bazel/allocator:defs.bzl", "mimalloc_binary", "mimalloc_test")
 
-rust_binary(
+mimalloc_binary(
     name = "xrack-lsp",
     srcs = [
         "src/analysis.rs",
@@ -24,7 +24,6 @@ rust_binary(
         "src/tests/*.rs",
     ]),
     edition = "2024",
-    malloc = "@mimalloc",
     visibility = ["//tools:__pkg__"],
     deps = [
         "//crates/xrack-assets:shader_api",
@@ -37,7 +36,7 @@ rust_binary(
     ],
 )
 
-rust_test(
+mimalloc_test(
     name = "xrack_lsp_test",
     size = "small",
     compile_data = [
@@ -184,7 +183,6 @@ rust_test(
         "//crates/xrack:ui/animation_clips.xr",
     ],
     crate = ":xrack-lsp",
-    malloc = "@mimalloc",
 )
 
 alias(

@@ -1,5 +1,16 @@
 load("@bazel_skylib//rules:copy_file.bzl", "copy_file")
-load("@rules_rust//rust:defs.bzl", "rust_test")
+load(":defs.bzl", "mimalloc_test")
+load("@rules_rust//rust:defs.bzl", "rust_library")
+
+rust_library(
+    name = "windows_allocator",
+    srcs = ["windows.rs"],
+    crate_name = "xrack_windows_allocator",
+    edition = "2024",
+    target_compatible_with = ["@platforms//os:windows"],
+    visibility = ["//visibility:public"],
+)
+
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 
 copy_file(
@@ -19,11 +30,10 @@ cc_library(
     deps = ["@mimalloc//:mimalloc-api"],
 )
 
-rust_test(
+mimalloc_test(
     name = "allocator_test",
     srcs = ["allocator_test.rs"],
     edition = "2024",
     link_deps = [":native_probe"],
-    malloc = "@mimalloc",
     tags = ["manual"],
 )
