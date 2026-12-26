@@ -112,6 +112,19 @@ pub struct GameRuntime<H = (), S = ()> {
     frames: u64,
     closed: bool,
 }
+impl<H: GameHost, S: WorldStage> crate::game::WorldSession for GameRuntime<H, S> {
+    type Host = H;
+    fn app(&self) -> &GameApp<H> {
+        &self.app
+    }
+    fn app_mut(&mut self) -> &mut GameApp<H> {
+        &mut self.app
+    }
+    fn shutdown_world(&mut self) -> Result<(), GameError> {
+        self.shutdown()
+    }
+}
+
 impl<H: GameHost, S: WorldStage> crate::game::GameSession for GameRuntime<H, S> {
     fn clock(&self) -> FixedTime {
         self.app.time()

@@ -1029,3 +1029,99 @@ fn fast_motion_keeps_the_travel_pose_across_multiple_local_steps()
     );
     Ok(())
 }
+
+#[test]
+fn independent_arenas_route_ai_targets_groups_and_restore_by_mount()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::{
+        WorldSet,
+        brain::{Brain, Decision},
+        groups::{Delivery, GroupMessage, Groups},
+        perception::{Engagement, Faction, Perception, TargetChanged},
+        worlds::PostError,
+    };
+    let mut map = arena()?;
+    for id in [1, 2] {
+        let mut data = map.scene.components(id).unwrap().clone();
+        let mut g = Groups::default();
+        g.join("guards")?;
+        data.insert("Groups".into(), Inspection::collect(&g).stored);
+        data.insert(
+            "Faction".into(),
+            Inspection::collect(&Faction { team: id }).stored,
+        );
+        if id == 1 {
+            data.insert(
+                "Brain".into(),
+                Inspection::collect(&Brain::default()).stored,
+            );
+            data.insert(
+                "Perception".into(),
+                Inspection::collect(&Perception::default()).stored,
+            );
+        }
+        map.set_components(id, data)?;
+    }
+    let modules = modules()?;
+    let mut worlds = WorldSet::new();
+    let a = worlds.mount(SceneWorld::start(&map, &modules)?)?;
+    let b = worlds.mount(SceneWorld::start(&map, &modules)?)?;
+    let actor = |id| worlds.get(id).unwrap().layer.entity(1).unwrap();
+    let (left, right) = (actor(a), actor(b));
+    assert_ne!(left, right);
+    assert!(!worlds.world(b).unwrap().contains(left));
+    worlds.set_ai_enabled(b, false)?;
+    let tx = worlds.sender(a)?;
+    let notify = |sender| GameplayCommand::Notify {
+        sender,
+        group: "guards".into(),
+        value: 41,
+        delivery: Delivery::Forward,
+    };
+    tx.command(notify(1))?;
+    tx.command(notify(9999))?;
+    let reports = worlds.advance(STEP);
+    assert_eq!(reports[&a].accepted, 1);
+    assert_eq!(reports[&a].rejected.len(), 1);
+    assert!(reports.values().all(|r| r.steps == 1 && r.error.is_none()));
+    let wa = worlds.world(a).unwrap();
+    let wb = worlds.world(b).unwrap();
+    assert_eq!(wa.current_events::<GroupMessage>().len(), 2);
+    assert!(
+        wa.current_events::<GroupMessage>()
+            .iter()
+            .all(|msg| msg.sender == left && wa.contains(msg.recipient))
+    );
+    assert!(wb.current_events::<GroupMessage>().is_empty());
+    assert_eq!(wa.get::<Engagement>(left).unwrap().target, 2);
+    assert_eq!(wa.current_events::<TargetChanged>()[0].actor, left);
+    assert!(wb.current_events::<TargetChanged>().is_empty());
+    assert!(wb.get::<Decision>(right).is_none_or(|d| d.ticks == 0));
+    let save = worlds.get(a).unwrap().checkpoint(&map, &modules)?;
+    worlds.pause(a, true)?;
+    tx.command(notify(1))?;
+    worlds.set_ai_enabled(b, true)?;
+    worlds.advance(STEP);
+    assert_eq!(
+        worlds
+            .world(b)
+            .unwrap()
+            .get::<Engagement>(right)
+            .unwrap()
+            .target,
+        2
+    );
+    let next = worlds.replace(a, || SceneWorld::restore(&map, &save, &modules))?;
+    assert_eq!(tx.command(notify(1)), Err(PostError::Closed));
+    assert!(worlds.get(next).unwrap().is_paused());
+    assert_eq!(worlds.step(next)?.steps, 1);
+    assert!(
+        worlds
+            .world(next)
+            .unwrap()
+            .current_events::<GroupMessage>()
+            .is_empty()
+    );
+    assert_eq!(worlds.get(b).unwrap().clock().tick, 2);
+    Ok(())
+}

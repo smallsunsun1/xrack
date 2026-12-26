@@ -4,6 +4,23 @@
 use super::*;
 use xrack_game::{GameError, GameSession};
 
+impl xrack_game::WorldSession for Session {
+    type Host = PhysicsBridge;
+    fn app(&self) -> &xrack_game::GameApp<PhysicsBridge> {
+        &self.runtime.app
+    }
+    fn app_mut(&mut self) -> &mut xrack_game::GameApp<PhysicsBridge> {
+        &mut self.runtime.app
+    }
+    fn issue_world_command(&mut self, command: &GameplayCommand) -> io::Result<()> {
+        self.issue(command.clone())
+    }
+    #[cfg(not(any(feature = "bazel_headless", target_arch = "wasm32")))]
+    fn shutdown_world(&mut self) -> Result<(), GameError> {
+        self.runtime.shutdown()
+    }
+}
+
 impl xrack_game::GameSession for Session {
     fn clock(&self) -> FixedTime {
         self.runtime.app.time()

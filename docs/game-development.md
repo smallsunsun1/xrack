@@ -66,6 +66,54 @@ CARGO_TARGET_DIR=.tools/cargo-build cargo test --no-default-features -p xrack-ga
 bazel test --config=fast-ui //crates/xrack-game:game_test //crates/xrack-game-editor:editor_test //examples/game-editor:watchtower_test
 ```
 
+### Run independent game worlds
+
+Use [WorldSet](../crates/xrack-game/src/worlds/mod.rs) to run multiple instances of a level on one owner thread. Every instance has its own ECS world, schedule, systems, event readers, AI state, clock and physics host. Only share assets and application resources explicitly. A [PhysicsSpace](../examples/game-editor/README.md#independent-physics-spaces) isolates solvers within a single game world. A TimeDomain changes the clock of a branch in that world.
+
+Run the [two-arena example](../examples/game-editor/independent_worlds.rs) from the repository root.
+
+```sh
+bazel run //examples/game-editor:independent_worlds
+```
+
+The demo loads the same arena twice. A runs at 150%. B starts with automatic decisions disabled and pauses for one frame. The sender for B queues a ping during pause. A then hibernates and releases its runtime while B resumes. Watch the tick, update and message counters. A's original sender closes permanently.
+
+```rust
+use xrack_game::{WorldSet, map::WorldMap, play};
+
+fn run(map: &WorldMap) -> Result<(), Box<dyn std::error::Error>> {
+    let modules = play::modules()?;
+    let mut worlds = WorldSet::new();
+    let a = worlds.mount(play::SceneWorld::start(map, &modules)?)?;
+    let b = worlds.mount(play::SceneWorld::start(map, &modules)?)?;
+    worlds.set_rate(a, 150)?;
+    worlds.set_ai_enabled(b, false)?;
+    worlds.pause(b, true)?;
+
+    for (id, report) in worlds.advance(play::STEP) {
+        if let Some(error) = report.error {
+            eprintln!("World {id:?} paused after {error}");
+        }
+    }
+    let saved = worlds.hibernate(a, |scene| scene.checkpoint(map, &modules))?;
+    let resumed = worlds.wake(&saved, |save| {
+        play::SceneWorld::restore(map, save, &modules)
+    })?;
+    assert_ne!(a, resumed);
+    worlds.unload(b)?;
+    worlds.unload(resumed)?;
+    Ok(())
+}
+```
+
+**Scheduling.** A set holds a single session type. Choose `GameApp` for custom schedules, `RunningGame` for a prepared game, `SceneWorld` for authored scenes, `GameRuntime` for native extraction, or the editor's `play::Session` for scripted worlds. Each session follows its normal fixed-step path, including internal ECS parallelism. World updates run in mount order. Each consumes its own elapsed time at 1–400%, with an independent fractional remainder and catch-up limit. A failed step pauses that world and returns a per-world error. Handle it before resuming. Explicit `step(id)` advances a paused world once. Waiting during pause does not build a backlog.
+
+**AI.** `set_ai_enabled` controls autonomous Brain choices and target acquisition in one world. Pending casts and player orders continue. For custom decision systems, use `xrack_game::worlds::ai_enabled(world)`. Identical actor IDs, factions, groups and Blackboard data in another mount have no effect on target selection.
+
+**Messages.** Obtain a cloneable sender with `worlds.sender(id)?`. Send typed events with `send(event)`. They appear in `world.current_events::<T>()` after event rotation and before the next Input stage. Use `command(GameplayCommand::Notify { ... })` to reach scripted groups in a SceneWorld or Studio session. Gameplay commands are validated on the owning thread. Inspect `report.rejected` for invalid senders or actions. Payloads and group names never broadcast across worlds. To forward a message, explicitly pass the destination's sender to the source. An advance snapshots all due inboxes before any world runs, so forwarded work waits for the next host advance. Paused worlds retain their queues. Each inbox defaults to 256 messages and returns `PostError::Full` at capacity.
+
+**Lifetime.** Keep the mount's `token(id)` in background tasks and attach subscription guards or resource leases with `retain(id, guard)`. On unload, replacement or hibernation, old tokens expire, pending external work is discarded and late sends return `PostError::Closed`. A failed replacement preparation leaves the old world running. A successful replacement starts a new identity with fresh scheduling settings. Use `hibernate` and `wake` to preserve the clock, rate, pause and AI settings with a host-defined snapshot. Only committed state enters the snapshot. Restore the matching fixed step and tick, then reacquire senders, subscriptions and scene handles. See the [scripted-world tests](../examples/game-editor/gameplay_test/groups.rs).
+
 ### Where a gameplay change belongs
 
 A skill has three identifiers. The catalog key identifies the ability across edits, the zero-based slot identifies the current binding, and the placement ID identifies the target across a save or replay. ECS entity handles are local to one running world.

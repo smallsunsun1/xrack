@@ -481,3 +481,146 @@ fn accelerated_domain_executes_each_script_tick_once() -> Test {
     }
     Ok(())
 }
+
+#[test]
+fn independent_script_worlds_keep_group_state_during_pause_and_cold_resume() -> Test {
+    use xrack_game::{
+        GameSession, GameplayCommand, ScenePhase, WorldSet,
+        worlds::{PostError, SuspendedWorld},
+    };
+    let profile = studio::GameProfile::new()?;
+    let map = crew(&profile, SCRIPT)?;
+    let mut set = WorldSet::new();
+    let a = set.mount(profile.start(&map, Default::default())?)?;
+    let b = set.mount(profile.start(&map, Default::default())?)?;
+    let dt = set.get(a).unwrap().clock().delta;
+    let notify = |value| GameplayCommand::Notify {
+        sender: 1,
+        group: "crew".into(),
+        value,
+        delivery: Delivery::Forward,
+    };
+    let status = set.status(a).unwrap();
+    let token = set.token(a)?;
+    let tx = set.sender(a)?;
+    set.pause(b, true)?;
+    let report = set.advance(dt);
+    assert_eq!((report[&a].steps, report[&b].steps), (1, 0));
+    assert_eq!(
+        set.get(a).unwrap().actors.get(1).unwrap().pose,
+        Some((1, 102))
+    );
+    assert!(
+        set.world(b)
+            .unwrap()
+            .current_events::<GroupMessage>()
+            .is_empty()
+    );
+    set.pause(b, false)?;
+    set.set_rate(a, 150)?;
+    set.set_ai_enabled(a, false)?;
+    tx.command(notify(3))?;
+    let report = set.advance(dt);
+    assert_eq!(report[&a].accepted, 1);
+    assert_eq!(
+        set.get(a).unwrap().actors.get(1).unwrap().pose,
+        Some((2, 102))
+    );
+    assert_eq!(
+        set.get(b).unwrap().actors.get(1).unwrap().pose,
+        Some((1, 102))
+    );
+    let suspended = set.hibernate(a, |s| s.checkpoint(&map))?;
+    assert!(!token.is_alive());
+    assert_eq!(status.phase(), ScenePhase::Disposed);
+    assert_eq!(tx.command(notify(9)), Err(PostError::Closed));
+    let serialized = serde_json::to_vec(&suspended)?;
+    let saved: SuspendedWorld<xrack_game::save::SceneSave> = serde_json::from_slice(&serialized)?;
+    assert!(
+        set.wake(&saved, |_| profile.start(&map, Default::default()))
+            .is_err()
+    );
+    assert_eq!(set.len(), 1);
+    let restored = set.wake(&saved, |s| profile.restore(&map, s, Default::default()))?;
+    assert_ne!(a, restored);
+    assert!(!xrack_game::worlds::ai_enabled(
+        set.world(restored).unwrap()
+    ));
+    assert_eq!(
+        set.get(restored).unwrap().actors.get(1).unwrap().pose,
+        Some((2, 102))
+    );
+    assert!(set.token(b)?.is_alive());
+    let report = set.advance(dt);
+    assert_eq!((report[&restored].steps, report[&b].steps), (2, 1));
+    assert!(
+        set.world(restored)
+            .unwrap()
+            .current_events::<GroupMessage>()
+            .is_empty()
+    );
+    Ok(())
+}
+
+#[test]
+fn two_generated_actors_observe_only_their_own_interpreted_world_messages() -> Test {
+    use xrack_game::{GameSession, GameplayCommand, WorldSet};
+    let profile = studio::GameProfile::new()?;
+    let map = crew(&profile, SCRIPT)?;
+    let mut worlds = WorldSet::new();
+    let a = worlds.mount(profile.start(&map, Default::default())?)?;
+    let b = worlds.mount(profile.start(&map, Default::default())?)?;
+    let dt = worlds.get(a).unwrap().clock().delta;
+    let mut generated = [
+        group_motion_ui::ActorLogic::new(),
+        group_motion_ui::ActorLogic::new(),
+    ];
+    let poses = [Rc::new(Cell::new(None)), Rc::new(Cell::new(None))];
+    let mut subscriptions = Vec::new();
+    for (actor, pose) in generated.iter_mut().zip(&poses) {
+        actor.on_group_size(|_| 2);
+        actor.on_travel_motion(|_, _| {});
+        actor.on_release_motion(|| {});
+        let pose = pose.clone();
+        subscriptions.push(
+            actor
+                .pose()
+                .connect(move |&(angle, scale)| pose.set(Some((angle, scale)))),
+        );
+    }
+    for target in [None, Some(a), Some(a), Some(b)] {
+        if let Some(target) = target {
+            worlds.sender(target)?.command(GameplayCommand::Notify {
+                sender: 1,
+                group: "crew".into(),
+                value: 0,
+                delivery: Delivery::Forward,
+            })?;
+        }
+        let report = worlds.advance(dt);
+        for (i, id) in [a, b].into_iter().enumerate() {
+            assert_eq!(report[&id].steps, 1);
+            let session = worlds.get(id).unwrap();
+            let actor = session.entity(1).unwrap();
+            for message in session.runtime.app.world.current_events::<GroupMessage>() {
+                if message.recipient == actor {
+                    generated[i].emit_group_message(message.group.clone(), message.value);
+                    assert_eq!(
+                        poses[i].get(),
+                        session
+                            .actors
+                            .get(1)
+                            .unwrap()
+                            .pose
+                            .map(|(yaw, scale)| (i64::from(yaw), i64::from(scale)))
+                    );
+                }
+            }
+        }
+    }
+    assert_eq!(
+        (poses[0].get(), poses[1].get()),
+        (Some((3, 102)), Some((2, 102)))
+    );
+    Ok(())
+}

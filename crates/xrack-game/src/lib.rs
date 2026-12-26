@@ -35,9 +35,11 @@ pub mod transit;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod transport;
 pub mod view;
+pub mod worlds;
 pub use app::{
     Advance, AnimationPlugin, FixedTime, GameApp, GameError, GameHost, GameModule, Playback, Plugin,
 };
+pub use worlds::{WorldId, WorldSender, WorldSession, WorldSet};
 pub mod authoring;
 pub mod foliage;
 pub mod gameplay;

@@ -97,6 +97,8 @@ impl GameHost for () {
 pub struct GameApp<H = ()> {
     pub(crate) lifecycle: crate::lifecycle::Lifecycle,
     pub world: World,
+    // Inject owner-routed events after rotation so Input sees them on this tick.
+    pub(crate) incoming: Vec<crate::worlds::Event>,
     pub schedule: Schedule,
     pub host: H,
     plugins: HashSet<TypeId>,
@@ -113,6 +115,7 @@ impl GameApp {
         GameApp {
             lifecycle: self.lifecycle,
             world: self.world,
+            incoming: self.incoming,
             schedule: self.schedule,
             host,
             plugins: self.plugins,
@@ -165,6 +168,7 @@ impl<H: GameHost> GameApp<H> {
         Ok(Self {
             lifecycle,
             world,
+            incoming: Vec::new(),
             schedule: Schedule::new(),
             host,
             plugins: HashSet::new(),
@@ -181,6 +185,9 @@ impl<H: GameHost> GameApp<H> {
         }
         plugin.build(&mut self.world, &mut self.schedule);
         Ok(self)
+    }
+    pub(crate) fn max_steps(&self) -> u32 {
+        self.max_steps
     }
     pub fn set_max_steps(&mut self, max: u32) {
         self.max_steps = max.max(1);
@@ -226,6 +233,9 @@ impl<H: GameHost> GameApp<H> {
             self.propagate();
         }
         self.world.advance_events();
+        for send in self.incoming.drain(..) {
+            send(&mut self.world);
+        }
         self.time = next;
         self.world.insert_resource(self.time);
         for stage in [Stage::Input, Stage::PreUpdate, Stage::Update] {

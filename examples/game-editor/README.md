@@ -497,6 +497,14 @@ Local clocks drive actor ticks, timers, flipbooks, animator updates, reflected f
 
 A script's `tick` receives each local frame in order. Timers and flipbooks consume the elapsed local steps together. A rendered frame displays the final sampled property values. Input, network messages and the global ECS schedule still run once per world tick. For custom systems use `LocalStep::count(world, entity)` to get the number of due steps. `LocalStep::active` alone only answers whether any work is due.
 
+### Independent game worlds
+
+To run the same arena twice with isolated AI, scripts, events and ECS schedules, use [WorldSet](../../docs/game-development.md#run-independent-game-worlds). The [headless example](independent_worlds.rs) pauses one arena and unloads the other into a checkpoint. Both can reuse the same actor IDs.
+
+```sh
+bazel run //examples/game-editor:independent_worlds
+```
+
 ### Independent physics spaces
 
 Use `PhysicsSpace` to let a group of bodies fall, collide or pause independently of the main arena. The component is available through the same registry as `TimeDomain`. A zero `owner` creates a new world. Its descendants inherit membership until another explicit space is encountered. A nonzero `owner` joins an existing owner using its stable object ID. This allows dynamic bodies to remain scene roots.

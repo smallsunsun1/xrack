@@ -419,6 +419,11 @@ fn decide(world: &mut World, graphs: &CompiledGraphs<DecisionGraph, Plan>) {
             }
             continue;
         }
+        // A world can suspend autonomous decisions without disabling manual
+        // input or abandoning a cast which is already in progress.
+        if manual.is_none() && !crate::worlds::ai_enabled(world) {
+            continue;
+        }
         let automatic = manual.is_none() && world.has::<Perception>(id);
         let key = if let Some(request) = manual {
             request.target
