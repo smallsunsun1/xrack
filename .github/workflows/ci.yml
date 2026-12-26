@@ -35,7 +35,14 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.event_name == 'schedule' && 'nightly' || inputs.source-sha || github.ref }}
+  # First attempts share a moving branch tip. Keep reruns on their original
+  # commit, separate from new pushes and the legacy ci-refs/heads/main group.
+  group: >-
+    ci-${{ github.event_name == 'schedule' && 'nightly' ||
+           inputs.source-sha ||
+           github.ref == 'refs/heads/main' && github.run_attempt > 1 && format('main-rerun-{0}', github.run_id) ||
+           github.ref == 'refs/heads/main' && 'main-tip' ||
+           github.ref }}
   cancel-in-progress: true
 
 jobs:
