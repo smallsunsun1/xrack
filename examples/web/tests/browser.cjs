@@ -41,10 +41,18 @@ function createServer(site, encodedWasm) {
 }
 
 function launch() {
+    const args = [];
+    if (process.env.XRACK_SOFTWARE_GPU === "1") {
+        args.push("--enable-unsafe-webgpu", "--enable-unsafe-swiftshader", "--use-angle=swiftshader");
+        // Headless Linux Chrome needs a Vulkan backing for the shared images
+        // used by WebGPU and the compositor. ANGLE alone only selects GL.
+        if (process.platform === "linux") {
+            args.push("--use-vulkan=swiftshader", "--enable-features=Vulkan");
+        }
+    }
     return chromium.launch({
         ...(process.env.XRACK_CHROME ? {executablePath: process.env.XRACK_CHROME} : {channel: "chrome"}),
-        args: process.env.XRACK_SOFTWARE_GPU === "1"
-            ? ["--enable-unsafe-webgpu", "--enable-unsafe-swiftshader", "--use-angle=swiftshader"] : [],
+        args,
     });
 }
 
