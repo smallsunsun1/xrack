@@ -30,6 +30,14 @@ pub trait SceneHost {
 }
 
 pub fn step_scene(host: &mut impl SceneHost) -> Result<(), GameError> {
+    let (next, slides) = prepare_scene(host)?;
+    host.simulate()?;
+    finish_scene(host, next, slides)
+}
+
+pub(crate) fn prepare_scene(
+    host: &mut impl SceneHost,
+) -> Result<(FixedTime, Vec<crate::navigation::SlideCollision>), GameError> {
     let app = host.access().app;
     app.schedule.validate()?;
     let next = app.time().next_tick()?;
@@ -68,7 +76,14 @@ pub fn step_scene(host: &mut impl SceneHost) -> Result<(), GameError> {
     let slides = frame
         .systems
         .prepare_movement(frame.scene, &mut frame.app.world)?;
-    host.simulate()?;
+    Ok((next, slides))
+}
+
+pub(crate) fn finish_scene(
+    host: &mut impl SceneHost,
+    next: FixedTime,
+    slides: Vec<crate::navigation::SlideCollision>,
+) -> Result<(), GameError> {
     let seconds = host.wants_seconds();
     let frame = host.access();
     if frame.app.time() != next {

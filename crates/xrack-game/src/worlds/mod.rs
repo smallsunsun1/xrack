@@ -2,6 +2,8 @@
 //! session, including the ECS schedule, AI caches, event streams and physics.
 //! A PhysicsSpace only partitions solvers inside one such world.
 mod mailbox;
+mod parallel;
+pub use parallel::ParallelSession;
 mod session;
 mod suspension;
 pub use suspension::SuspendedWorld;
@@ -53,6 +55,12 @@ pub struct WorldReport {
     pub accepted: usize,
     pub rejected: Vec<(crate::GameplayCommand, String)>,
     pub error: Option<GameError>,
+}
+
+struct Pending {
+    id: WorldId,
+    plan: Result<FramePlan, GameError>,
+    mail: Vec<Message>,
 }
 
 struct Slot<S: WorldSession> {
@@ -141,6 +149,17 @@ impl<S: WorldSession> Slot<S> {
         if steps == 0 {
             return Ok(());
         }
+        self.deliver(post, report)?;
+        for _ in 0..steps {
+            self.session.step_checked()?;
+            report.steps += 1;
+            if self.session.is_paused() {
+                break;
+            }
+        }
+        Ok(())
+    }
+    fn deliver(&mut self, post: Vec<Message>, report: &mut WorldReport) -> Result<(), GameError> {
         self.session.app_mut().schedule.validate()?;
         for message in post {
             match message {
@@ -152,13 +171,6 @@ impl<S: WorldSession> Slot<S> {
                     Ok(()) => report.accepted += 1,
                     Err(e) => report.rejected.push((cmd, e.to_string())),
                 },
-            }
-        }
-        for _ in 0..steps {
-            self.session.step_checked()?;
-            report.steps += 1;
-            if self.session.is_paused() {
-                break;
             }
         }
         Ok(())
@@ -286,8 +298,11 @@ impl<S: WorldSession> WorldSet<S> {
     /// Freeze all due inboxes before running any schedule. A send during
     /// this pass becomes eligible only on the next host advance.
     pub fn advance(&mut self, elapsed: Duration) -> BTreeMap<WorldId, WorldReport> {
-        let pending = self
-            .slots
+        let pending = self.prepare_batch(elapsed);
+        self.run_serial(pending)
+    }
+    fn prepare_batch(&mut self, elapsed: Duration) -> Vec<Pending> {
+        self.slots
             .iter_mut()
             .map(|(&id, s)| {
                 let plan = s.plan(elapsed);
@@ -296,11 +311,13 @@ impl<S: WorldSession> WorldSet<S> {
                 } else {
                     Vec::new()
                 };
-                (id, plan, mail)
+                Pending { id, plan, mail }
             })
-            .collect::<Vec<_>>();
+            .collect()
+    }
+    fn run_serial(&mut self, pending: Vec<Pending>) -> BTreeMap<WorldId, WorldReport> {
         let mut reports = BTreeMap::new();
-        for (id, plan, mail) in pending {
+        for Pending { id, plan, mail } in pending {
             let Some(slot) = self.slots.get_mut(&id) else {
                 continue;
             };

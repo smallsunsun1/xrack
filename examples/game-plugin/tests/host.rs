@@ -143,3 +143,79 @@ fn host_schedules_typed_resources_and_complementary_writers()
     assert_eq!(world.resource::<Budget>().unwrap().0, 78);
     Ok(())
 }
+
+#[test]
+fn declared_host_queries_update_and_read_back_the_same_column()
+-> Result<(), Box<dyn std::error::Error>> {
+    use xrack_ecs::{Read, ResMut, Resource, System, Write};
+    #[derive(Resource)]
+    struct Charge(u32);
+    type Steps = ((Write<Battery>, Read<Reserve>), (Read<Battery>,));
+    let mut world = World::new();
+    world.spawn((Battery(2), Reserve(4)));
+    world.spawn((Battery(7),));
+    world.insert_resource(Charge(0));
+    let mut plan = Schedule::new();
+    plan.set_execution(Execution::Parallel);
+    plan.system(
+        "charge",
+        &[],
+        System::params_for_queries::<(ResMut<Charge>,), Steps>(|(sum,), mut queries, _| {
+            queries
+                .first()
+                .for_each(|_, (mut level, rate)| level.0 += rate.0);
+            sum.0 = 0;
+            queries.second().for_each(|_, (b,)| sum.0 += b.0);
+        })?,
+    );
+    plan.system(
+        "observe reserve",
+        &[],
+        System::queries::<((Read<Reserve>,), (Read<Reserve>,))>(|mut queries, _| {
+            assert_eq!(queries.second().for_each(|_, (r,)| assert_eq!(r.0, 4)), 1);
+        })?,
+    );
+    assert_eq!(plan.batches()?.len(), 1);
+    plan.run(&mut world)?;
+    assert_eq!(world.resource::<Charge>().unwrap().0, 13);
+    Ok(())
+}
+
+#[test]
+fn host_mixes_runtime_chosen_queries_and_scoped_rows() -> Result<(), Box<dyn std::error::Error>> {
+    use xrack_ecs::{QueryBatch, Read, System, Write};
+    let mut world = World::new();
+    let id = world.spawn((Battery(7), Reserve(3)));
+    let mut plan = Schedule::new();
+    plan.set_execution(Execution::Parallel);
+    let mut batch = QueryBatch::new();
+    batch.each::<(Write<Battery>, Read<Reserve>)>("charge", |_, (mut level, rate), _| {
+        level.0 += rate.0
+    });
+    batch.each::<(Read<Battery>,)>("check", |_, (level,), _| assert_eq!(level.0, 10));
+    plan.system(
+        "drive",
+        &[],
+        System::query_set(move |set, commands| {
+            if set.get::<Reserve>(id).is_some() {
+                set.run_batch(&mut batch, commands).unwrap();
+            }
+            let cost = 2;
+            set.par_each::<(Write<Battery>,)>(commands, |_, (mut b,), _| b.0 -= cost)
+                .unwrap();
+        }),
+    );
+    type Access = ((Write<Battery>, Read<Reserve>),);
+    plan.system(
+        "observe",
+        &["drive"],
+        System::queries::<Access>(|mut views, _| {
+            views
+                .try_each::<(Read<Battery>,)>(|_, (b,)| assert_eq!(b.0, 8))
+                .unwrap();
+        })?,
+    );
+    plan.run(&mut world)?;
+    assert_eq!(world.get::<Battery>(id).unwrap().0, 8);
+    Ok(())
+}

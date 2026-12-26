@@ -175,6 +175,39 @@ rust_library(
     ],
 )
 
+xr_ui_library(
+    name = "world_views_ui",
+    src = "world_views.xr",
+    component = "WorldMonitor",
+)
+
+_WORLD_VIEW_DEPS = [
+    ":world_views_ui",
+    "//crates/xrack:xrack_with_game",
+    "@crates//:clap",
+    "@crates//:pollster",
+    "@crates//:wgpu",
+]
+
+rust_binary(
+    name = "world_views",
+    srcs = ["world_views.rs"],
+    edition = "2024",
+    deps = _WORLD_VIEW_DEPS,
+)
+
+rust_test(
+    name = "world_views_test",
+    srcs = ["world_views.rs"],
+    compile_data = ["world_views.xr"],
+    edition = "2024",
+    tags = ["manual", "requires-gpu"],
+    deps = _WORLD_VIEW_DEPS + [
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+    ],
+)
+
 rust_binary(
     name = "independent_worlds",
     srcs = ["independent_worlds.rs"],

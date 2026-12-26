@@ -11,10 +11,12 @@ use std::{
 
 mod plan;
 mod split;
+mod views;
 pub(crate) use plan::Span;
 use plan::{candidates, table_spans, write_spans};
 use split::Loan;
 pub(crate) use split::{Partition, Split};
+pub use views::{QueryAccessError, QueryList, QueryViews};
 
 /// Require this component and borrow it immutably.
 pub struct Read<T>(PhantomData<fn() -> T>);
@@ -103,6 +105,15 @@ impl Access {
     }
 }
 
+impl Loan {
+    fn borrow(&mut self) -> Borrow<'_> {
+        match self {
+            Self::Unique(column) => Borrow::Write(column.as_mut()),
+            Self::Shared(column) => Borrow::Read(&***column),
+        }
+    }
+}
+
 enum Borrow<'a> {
     Read(&'a dyn Erased),
     Write(&'a mut dyn Erased),
@@ -184,6 +195,7 @@ enum Source<'a> {
     World(&'a mut World),
     Shared(&'a World),
     Split(&'a mut [Option<Loan>]),
+    Projected(&'a mut [Option<Loan>], &'a [usize]),
 }
 impl<'w> Columns<'w> {
     pub(crate) fn shared(world: &'w World, since: crate::Revision) -> Self {
@@ -218,12 +230,18 @@ impl<'w> Columns<'w> {
                 .columns
                 .get_disjoint_mut(ids.each_ref())
                 .map(|slot| slot.map(|boxed| Borrow::Write(boxed.as_mut()))),
+            Source::Projected(slots, indices) => {
+                let indexes: [usize; N] = indices
+                    .try_into()
+                    .unwrap_or_else(|_| unreachable!("declared query width"));
+                slots
+                    .get_disjoint_mut(indexes)
+                    .unwrap_or_else(|_| unreachable!("validated query terms"))
+                    .map(|slot| slot.as_mut().map(Loan::borrow))
+            }
             Source::Split(slots) => {
                 let mut slots = slots.iter_mut();
-                std::array::from_fn(|_| match slots.next()?.as_mut()? {
-                    Loan::Unique(data) => Some(Borrow::Write(data.as_mut())),
-                    Loan::Shared(data) => Some(Borrow::Read(&***data)),
-                })
+                std::array::from_fn(|_| slots.next()?.as_mut().map(Loan::borrow))
             }
         }
     }
@@ -295,6 +313,14 @@ pub trait Term: 'static {
 trait Fetch: Term {
     type Target: Component;
     type View<'w>;
+    type Window<'w>;
+    /// Resolve offsets and presence once per packed run.
+    fn window<'a>(
+        view: &'a mut Self::View<'_>,
+        start: usize,
+        len: usize,
+    ) -> (&'a [Entity], Self::Window<'a>);
+    fn row<'a>(window: &'a mut Self::Window<'_>, index: usize, revision: u64) -> Self::Item<'a>;
     const WRITE: bool;
     const REQUIRED: bool = true;
     const CHANGE: Option<Change> = None;
@@ -341,6 +367,29 @@ impl<T: Component> Term for Write<T> {
 impl<T: Component> Fetch for Write<T> {
     type Target = T;
     type View<'w> = Option<&'w mut Column<T>>;
+    type Window<'w> = (&'w mut [T], &'w mut [u64], &'w mut u64);
+    fn window<'a>(
+        view: &'a mut Self::View<'_>,
+        start: usize,
+        len: usize,
+    ) -> (&'a [Entity], Self::Window<'a>) {
+        let c = view
+            .as_deref_mut()
+            .unwrap_or_else(|| unreachable!("required packed column"));
+        let range = start..start + len;
+        (
+            &c.ids[range.clone()],
+            (
+                &mut c.data[range.clone()],
+                &mut c.changed[range],
+                &mut c.last_write,
+            ),
+        )
+    }
+    #[inline]
+    fn row<'a>(window: &'a mut Self::Window<'_>, i: usize, revision: u64) -> Self::Item<'a> {
+        Mut::tracked(&mut window.0[i], &mut window.1[i], window.2, revision)
+    }
     const WRITE: bool = true;
     fn borrowed<'a>(
         cell: Option<(&'a mut Self::Target, &'a mut u64)>,
@@ -405,6 +454,18 @@ macro_rules! read_term {
         impl<T: Component> Fetch for $marker<T> {
             type Target = T;
             type View<'w> = Option<&'w Column<T>>;
+            type Window<'w>=Option<&'w [T]>;
+            fn window<'a>(view:&'a mut Self::View<'_>,start:usize,len:usize)->(&'a [Entity],Self::Window<'a>){
+                if start==usize::MAX {return (&[],None);}
+                let c=view.unwrap_or_else(||unreachable!("published packed column"));
+                let range=start..start+len;
+                (&c.ids[range.clone()],Some(&c.data[range]))
+            }
+            #[inline]
+            fn row<'a>(window:&'a mut Self::Window<'_>,index:usize,_:u64)->Self::Item<'a>{
+                let $value=window.map(|data|&data[index]);
+                ($result).unwrap_or_else(||unreachable!("presence checked by table_spans"))
+            }
             const WRITE: bool = false;
             const REQUIRED: bool = $required;
             fn borrowed<'a>(cell:Option<(&'a mut Self::Target, &'a mut u64)>,_:&'a mut u64,_:u64)->Option<Self::Item<'a>> {
@@ -668,17 +729,16 @@ macro_rules! query {
                 let mut matches = 0;
                 if let Some(runs)=packed {
                     for range in runs {
-                        for row in 0..range.len {
-                            let Some((id,a))=A::at(&mut lead,range.offsets[0]+row,revision) else {break;};
-                            let mut offsets=range.offsets[1..].iter();
-                            $(
-                                let offset=*offsets.next().unwrap_or_else(||unreachable!());
-                                let index=(offset!=usize::MAX).then(||offset+row);
-                                let Some($field)=$ty::dense(&mut $field,index,revision) else {continue;};
-                            )*
-                            let _=&mut offsets;
-                            matches+=1;
-                            visit(id,(a,$($field,)*));
+                        let (ids,mut first)=A::window(&mut lead,range.offsets[0],range.len);
+                        let mut offsets=range.offsets[1..].iter();
+                        $(
+                            let start=*offsets.next().unwrap_or_else(||unreachable!());
+                            let (_,mut $field)=$ty::window(&mut $field,start,range.len);
+                        )*
+                        let _=&mut offsets;
+                        matches+=ids.len();
+                        for (row,&id) in ids.iter().enumerate() {
+                            visit(id,(A::row(&mut first,row,revision),$($ty::row(&mut $field,row,revision),)*));
                         }
                     }
                     return matches;

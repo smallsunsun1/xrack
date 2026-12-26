@@ -36,14 +36,14 @@ pub(crate) trait Erased: Any + Send + Sync {
     fn lend<'a>(
         &'a mut self,
         requests: &[crate::disjoint::Request],
-        lanes: &mut [Vec<crate::disjoint::Part<'a>>; 2],
+        lanes: &mut [Vec<crate::disjoint::Part<'a>>],
         revision: Option<u64>,
     ) -> &'a mut u64;
     fn entities(&self) -> &[Entity];
     fn pack(
         &mut self,
-        groups: &[Vec<Entity>],
-        repair: Option<&crate::archetype::Repair<'_>>,
+        layout: &crate::archetype::Layout,
+        repair: Option<&[(usize, usize)]>,
     ) -> usize;
     fn runs(&self) -> &[crate::archetype::Run];
     fn prior_runs(&self) -> &[crate::archetype::Run];
@@ -247,7 +247,7 @@ impl<T: Component> Erased for Column<T> {
     fn lend<'a>(
         &'a mut self,
         requests: &[crate::disjoint::Request],
-        lanes: &mut [Vec<crate::disjoint::Part<'a>>; 2],
+        lanes: &mut [Vec<crate::disjoint::Part<'a>>],
         revision: Option<u64>,
     ) -> &'a mut u64 {
         crate::disjoint::lend(self, requests, lanes, revision)
@@ -272,22 +272,19 @@ impl<T: Component> Erased for Column<T> {
     }
     fn pack(
         &mut self,
-        groups: &[Vec<Entity>],
-        repair: Option<&crate::archetype::Repair<'_>>,
+        layout: &crate::archetype::Layout,
+        repair: Option<&[(usize, usize)]>,
     ) -> usize {
         let old = std::mem::take(&mut self.runs);
         self.runs.reserve(old.len());
         let mut start = 0;
         let mut inspected = 0;
-        for (group, ids) in groups.iter().enumerate() {
-            if ids.is_empty() || self.index(ids[0]).is_none() {
-                continue;
-            }
+        for (group, ids, origin) in layout.ranges(std::any::TypeId::of::<T>()) {
             let run = crate::archetype::Run {
                 group,
                 start,
                 len: ids.len(),
-                origin: repair.map_or(0, |plan| plan.origins[group]),
+                origin,
             };
             self.runs.push(run);
             if let Some(plan) = repair
@@ -315,9 +312,9 @@ impl<T: Component> Erased for Column<T> {
                     } else {
                         0
                     };
-                    let from = plan.edits.partition_point(|&p| p < (group, lo));
-                    let to = plan.edits.partition_point(|&p| p < (group, lo + stable));
-                    for &(_, row) in &plan.edits[from..to] {
+                    let from = plan.partition_point(|&p| p < (group, lo));
+                    let to = plan.partition_point(|&p| p < (group, lo + stable));
+                    for &(_, row) in &plan[from..to] {
                         self.place(ids[row], at + (row - lo));
                         inspected += 1;
                     }

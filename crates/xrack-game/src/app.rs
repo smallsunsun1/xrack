@@ -227,31 +227,21 @@ impl<H: GameHost> GameApp<H> {
         self.schedule.validate()?;
         let next = self.time.next_tick()?;
         before(&mut self.world, next)?;
-        // A host can seed the initial poses before handling its first input.
-        // Re-seeding here would turn that movement into a teleport at tick 0.
-        if self.time.tick == 0 && !self.graph.initialized() {
-            self.propagate();
-        }
-        self.world.advance_events();
-        for send in self.incoming.drain(..) {
-            send(&mut self.world);
-        }
-        self.time = next;
-        self.world.insert_resource(self.time);
-        for stage in [Stage::Input, Stage::PreUpdate, Stage::Update] {
-            self.schedule.run_stage(stage, &mut self.world)?;
-        }
-        self.propagate();
-        self.schedule.run_stage(Stage::Physics, &mut self.world)?;
-        self.propagate();
+        self.ecs_tick().before_physics(next)?;
         self.host.physics(&mut self.world, self.time)?;
-        self.propagate();
-        self.schedule
-            .run_stage(Stage::PostUpdate, &mut self.world)?;
-        self.propagate();
-        self.schedule.run_stage(Stage::Extract, &mut self.world)?;
-        Ok(())
+        self.ecs_tick().after_physics()
     }
+
+    pub(crate) fn ecs_tick(&mut self) -> EcsTick<'_> {
+        EcsTick {
+            world: &mut self.world,
+            schedule: &mut self.schedule,
+            graph: &mut self.graph,
+            time: &mut self.time,
+            incoming: &mut self.incoming,
+        }
+    }
+
     pub fn advance(&mut self, elapsed: Duration) -> Result<Advance, GameError> {
         self.advance_with(elapsed, |_, _| Ok(()))
     }
@@ -281,6 +271,47 @@ impl<H: GameHost> GameApp<H> {
             dropped,
             alpha: self.alpha(),
         })
+    }
+}
+
+/// Disjoint worker loan. Host objects, UI subscriptions and GPU resources
+/// stay on their owner thread even when an ECS stage runs on a worker.
+pub(crate) struct EcsTick<'a> {
+    world: &'a mut World,
+    schedule: &'a mut Schedule,
+    graph: &'a mut TransformGraph,
+    time: &'a mut FixedTime,
+    incoming: &'a mut Vec<crate::worlds::Event>,
+}
+impl EcsTick<'_> {
+    fn propagate(&mut self) {
+        self.graph.sync(self.world, self.time.tick);
+    }
+    pub(crate) fn before_physics(&mut self, next: FixedTime) -> Result<(), GameError> {
+        // A host may already have seeded the first interpolation endpoint.
+        if self.time.tick == 0 && !self.graph.initialized() {
+            self.propagate();
+        }
+        self.world.advance_events();
+        for send in self.incoming.drain(..) {
+            send(self.world);
+        }
+        *self.time = next;
+        self.world.insert_resource(next);
+        for stage in [Stage::Input, Stage::PreUpdate, Stage::Update] {
+            self.schedule.run_stage(stage, self.world)?;
+        }
+        self.propagate();
+        self.schedule.run_stage(Stage::Physics, self.world)?;
+        self.propagate();
+        Ok(())
+    }
+    pub(crate) fn after_physics(&mut self) -> Result<(), GameError> {
+        self.propagate();
+        self.schedule.run_stage(Stage::PostUpdate, self.world)?;
+        self.propagate();
+        self.schedule.run_stage(Stage::Extract, self.world)?;
+        Ok(())
     }
 }
 

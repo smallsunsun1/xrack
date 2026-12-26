@@ -167,7 +167,55 @@ fn migration(mode: Execution) -> Result<Vec<(u64, u64, u64)>, ScheduleError> {
         })
         .collect())
 }
+// Only two columns change. A growing number of unrelated tables should
+// not affect the cost of toggling velocity on one active entity.
+fn fragmented(groups: usize) {
+    #[derive(Component)]
+    struct Scenery;
+    #[derive(Debug)]
+    struct Marker<const N: usize>;
+    impl<const N: usize> Component for Marker<N> {}
+    let mut w = World::new();
+    for mask in 0..groups {
+        let id = w.spawn((Scenery,));
+        macro_rules! tags {($($n:literal),*)=>{$(if mask&(1<<$n)!=0{assert!(w.insert(id,Marker::<$n>).is_ok());})*}}
+        tags!(0, 1, 2, 3, 4, 5, 6, 7, 8, 9);
+    }
+    let id = w.spawn((Position(5),));
+    w.spawn((Position(7),));
+    w.spawn((Position(3), Velocity(4)));
+    assert_eq!(w.pack_archetypes(&[]).archetypes, groups + 2);
+    let mut times = Vec::new();
+    for round in 0..36 {
+        let start = Instant::now();
+        for _ in 0..16 {
+            assert!(w.insert(id, Velocity(1)).is_ok());
+            assert_eq!(black_box(w.flush_archetypes()).entities, 1);
+            assert!(w.remove::<Velocity>(id).is_some());
+            assert_eq!(black_box(w.flush_archetypes()).entities, 1);
+        }
+        let elapsed = start.elapsed().as_secs_f64() * 1e6 / 32.0;
+        if round >= 5 {
+            times.push(elapsed);
+        }
+    }
+    assert_eq!(w.query::<Scenery>().count(), groups);
+    assert_eq!(
+        w.for_each_read::<(Read<Position>, Read<Velocity>)>(|_, (p, v)| assert_eq!(p.0 + v.0, 7)),
+        Ok(1)
+    );
+    times.sort_by(f64::total_cmp);
+    println!("{groups},{:.3},{:.3}", times[15], times[29]);
+}
+
 fn main() -> Result<(), ScheduleError> {
+    if std::env::args().any(|v| v == "--fragmented") {
+        println!("unrelated_tables,p50_us,p95_us");
+        for groups in [0, 64, 256, 1024] {
+            fragmented(groups);
+        }
+        return Ok(());
+    }
     if std::env::args().any(|v| v == "--migration") {
         println!("execution,edits,first_us,p50_us,p95_us");
         let serial = migration(Execution::Serial)?;

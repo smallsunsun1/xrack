@@ -455,6 +455,97 @@ ownership of columns and resources, keeps direct writes and drops unpublished
 commands. Use deferred commands for structural edits. See [the external host test](../examples/game-plugin/tests/host.rs)
 and [resource injection](../crates/xrack-ecs/src/params.rs).
 
+### Scheduling a system with several queries
+
+When a callback has several known traversals, declare a tuple with
+`System::queries::<Steps>` or use `System::params_for_queries` for resource
+injection. For example, a recharge system can first update batteries with a
+reserve, then include all batteries in a report.
+
+```rust
+type Steps = ((Write<Battery>, Read<Reserve>), (Read<Battery>,));
+let charge = System::params_for_queries::<(ResMut<Report>,), Steps>(
+    |(report,), mut steps, _| {
+        steps.first().for_each(|_, (mut battery, reserve)| battery.0 += reserve.0);
+        report.total = 0;
+        steps.second().for_each(|_, (battery,)| report.total += battery.0);
+    },
+)?;
+schedule.system("charge", &[], charge);
+```
+
+A tuple supports one to eight queries. Each view borrows the set until
+its traversal finishes. Calling a view again observes the latest values.
+All views use the system's previous successful invocation as the change
+cursor. The total row count includes repeat visits and each nonempty
+traversal contributes one row batch.
+
+The planner merges access by component type. Any write reserves the
+column for this system. A separate system that only reads `Reserve` can
+overlap the example, while a reader of `Battery` must wait. Each view
+retains its own layout, filters and original tuple order. Repeated terms
+within one query are rejected at registration.
+
+### Choosing queries at runtime
+
+If the set of possible columns is known, declare that upper bound with
+`System::queries` or `System::params_for_queries`. Use `try_each` on the
+views to choose subsets at runtime, including different tuple orders and
+presence tests. A declaration reserves access to component types. Its
+filters do not restrict which entities the callback may select.
+
+```rust
+type Access = ((Write<Battery>, Read<Reserve>),);
+let update = System::queries::<Access>(|mut views, _| {
+    let result = views.try_each::<(Read<Reserve>, Write<Battery>)>(
+        |_, (rate, mut level)| level.0 += rate.0,
+    );
+    if let Err(error) = result { eprintln!("{error}"); }
+})?;
+```
+
+The scheduler can run this system alongside other readers of `Reserve`.
+A write to `Reserve`, an undeclared component or a duplicate term returns
+a `QueryAccessError` before visiting any rows. Serial and parallel modes
+apply the same checks. The scheduler reserves the declared access for
+the whole invocation even if a branch skips a query.
+
+If even the column set depends on earlier results, use `System::query_set`
+or `System::params`. These callbacks retain exclusive access to the world.
+Immediate `read`, `each` and `filtered` calls still complete in sequence.
+There are two ways to run parallel work inside the callback.
+
+* `set.par_each::<Q>(commands, callback)` splits a large row traversal.
+  The callback may borrow local inputs. Use `par_each_with` to tune chunk
+  size. Both return the number of matching rows.
+* `set.run_batch(&mut batch, commands)` runs a chosen list of queries through
+  the regular conflict planner. Build the list after selecting a branch or
+  keep a `QueryBatch` across invocations to reuse the plan.
+
+```rust
+let mut batch = QueryBatch::new();
+batch.each::<(Write<Health>,)>("heal", |_, (mut hp,), _| hp.0 += 1);
+batch.each::<(Write<Position>, Read<Speed>)>(
+    "move", |_, (mut p, speed), _| p.0 += speed.0,
+);
+let mut schedule = Schedule::new();
+schedule.set_execution(Execution::Parallel);
+schedule.system("tick", &[], System::query_set(move |set, commands| {
+    if let Err(error) = set.run_batch(&mut batch, commands) {
+        eprintln!("{error}");
+    }
+}));
+```
+
+A batch inherits the enclosing execution mode, runtime and CPU budget.
+All change predicates use the enclosing callback's last successful run.
+Direct writes are visible when a traversal or batch returns. Spawns,
+removals and events wait for the enclosing wave to succeed. A panic keeps
+direct writes and their stamps and discards unpublished commands. Use
+`batch.set_profiling(true)` and `batch.timings()` for individual workers.
+See the [plugin test](../examples/game-plugin/tests/host.rs) and
+[dynamic query tests](../crates/xrack-ecs/src/schedule/dynamic_tests.rs).
+
 ### Sparse joins and row parallelism
 
 `world.query_plan::<(Read<Position>, With<Enemy>)>()?` reports the
@@ -476,7 +567,12 @@ before building a layout. Call `schedule.prepare(&mut world)?` after
 loading the scene to prepare all eligible stages together. This validates
 dependencies and flushes pending structural edits without evaluating
 conditions, invoking systems or advancing change cursors. Explicit sparse
-exclusions and the automatic packing threshold still apply.
+exclusions and the automatic packing threshold still apply. During the
+initial build a column that covers the world in increasing generation
+order supplies the entity order directly. Other worlds use the creation
+list. A native parallel schedule can distribute initial packing over the
+shared pool when at least two columns have 65,536 or more rows. All column
+jobs finish before the new layout becomes visible.
 
 For example, soldiers have position, velocity and health. Buildings have
 position and health. Obstacles have only position. The following direct
@@ -494,7 +590,8 @@ let count = world.for_each_read::<Moving>(|id, (position, velocity)| {
 `for_each_read` reuses published ranges without changing the world.
 `query_plan` reports a snapshot of the current strategy. When
 `dense_runs` is `Some(n)`, the engine walks n matching runs and indexes
-each column using its own offset. Missing optional terms yield `None`.
+each column using its own offset. The typed traversal opens a slice for
+each participating column once per run. Missing optional terms yield `None`.
 A sparse or invalidated input keeps the ordinary join available.
 See [range selection](../crates/xrack-ecs/src/query/plan.rs).
 
@@ -505,7 +602,25 @@ layout folds insertions and removals into each touched entity's previous
 signature in edit order. Retiring a generation drops its pending edits.
 Only matching generations can reuse a slot's saved location. The returned
 `MigrationStats` records reclassified entities, realigned columns and row
-positions inspected. Unmoved runs can keep their existing prefix. When all columns of a run shift by the same amount, the layout
+positions inspected. For an existing group, a single insertion or removal
+can follow a cached transition. The first lookup records both directions
+when both groups remain live. Each source retains up to eight neighbors.
+Retiring a group invalidates its incoming edges by generation and clears
+its outgoing edges. Rebuilding the layout starts with empty caches.
+Multiple edits to the same entity use the full ordered fold, so a canceled
+edit cannot install an intermediate transition. Compare
+`transition_hits` and `transition_misses` for single-key edits from a
+live group. Initial spawns, retirements and multi-edit folds are excluded.
+
+Each live archetype table holds its signature, entity order and common
+rotation. Component values stay in their typed columns. Each column keeps
+an ordered index of the tables that contain it. Retiring a table removes
+all index entries before its number is reused. During repair the layout
+merges each affected index with the column's previous ranges.
+`MigrationStats::inspected_runs` counts column/table intersections checked
+for alignment, while `inspected_rows` counts individual row positions.
+
+Unmoved runs can keep their existing prefix. When all columns of a run shift by the same amount, the layout
 rotates their common row mapping. The overlap stays in place. Divergent
 offsets or table membership changes can still require a linear pass. Adding more dense column types can also
 require a complete layout build. Budget for this during loading.
@@ -566,8 +681,11 @@ schedule.each::<(Write<Health>, Without<Player>)>(
 );
 ```
 
-The planner can pair adjacent unconditional systems when their structural
-filters cannot match the same entity. This includes multiple shared writes,
+The planner groups adjacent unconditional systems when each pair has a
+column conflict and their structural filters cannot match the same entity.
+For example, four systems may write health for the four possible
+combinations of player and frozen markers in one batch. Every new member
+is checked against all existing members. This includes multiple shared writes,
 reordered tuples, optional inputs and nested boolean filters.
 
 ```rust
@@ -590,9 +708,12 @@ the ordinary execution path. Conditions and explicit dependencies remain
 ordering boundaries.
 
 At dispatch, the scheduler checks all physical ranges for overlap before
-splitting the columns. Each side visits its own packed order. Deferred
-commands publish in registration order. Missing ranges, unpacked columns
-or an exhausted helper budget fall back to ordinary execution. Check
+splitting the columns. Each system visits its own packed order. Deferred
+commands publish in registration order. The batch shares the caller and
+the helpers granted by the CPU budget. Extra systems share workers.
+An empty group can coexist with two or more active groups. Unavailable
+ranges, unpacked columns or an exhausted helper budget fall back to
+ordinary execution. Check
 `SystemTiming::worker` for actual placement. Single-system and direct
 filtered queries also reuse published ranges for structural filters.
 An edited marker falls back to entity checks until its ranges are current.
@@ -618,9 +739,14 @@ jobs. Row jobs can borrow the packed columns until their scope returns.
 Avoid blocking on another row inside a callback.
 
 The default minimum batch size is 4,096 candidates. Below 8,192 the query
-stays on the caller. For uneven work, tune the minimum and allow more than
-one task per participant. Sorted candidate indices divide the work even
-when all active entities are clustered at the start of a column.
+stays on the caller. For large packed multi-write queries with the entire
+worker pool available, the default strategy reserves a full share for
+the caller and splits the remaining rows into smaller jobs. This lets
+workers pick up more work as they finish. An explicit `batches_per_thread`
+keeps the requested policy, including a limit of one. Per-task counters
+and revision stamps occupy separate cache lines on native builds.
+Component rows retain their usual size. Sorted candidate indices divide
+the work even when all active entities cluster at the start of a column.
 
 ```rust
 let policy = xrack_ecs::BatchingStrategy::default()

@@ -1,0 +1,124 @@
+export component WorldMonitor inherits Window {
+    width: 1440px; height: 920px; background: #0b1019;
+    title: "XRack · World monitor";
+    in-out property <bool> live: false;
+    in-out property <bool> finished: false;
+    in-out property <string> summary: "4 WORLDS";
+    signal advance(seconds: float);
+    signal toggle(index: int);
+    clock := FrameAnimation {
+        running <- root.live && !root.finished;
+        triggered(delta, seconds, frame) => { root.advance.emit(delta); if root.finished { root.close(); } }
+    }
+    Rectangle {x:30px;y:31px;width:11px;height:11px;border-radius:3px;background:#65e8ed;}
+    Rectangle {x:44px;y:31px;width:11px;height:11px;border-radius:3px;background:#ffba72;}
+    Rectangle {x:30px;y:45px;width:11px;height:11px;border-radius:3px;background:#ba96ff;}
+    Rectangle {x:44px;y:45px;width:11px;height:11px;border-radius:3px;background:#73e5b1;}
+    Text {x:72px;y:25px;text:"World monitor";font-size:28px;font-weight:700;color:#f0f5ff;}
+    Text {x:304px;y:35px;text:"XRack    /    ECS simulation";font-size:15px;color:#8e9eb8;}
+    Text {x:680px;y:34px;width:728px;horizontal-alignment:right;text <- root.summary;font-size:15px;color:#b8c9df;}
+    in-out property <[string]> stream0: [];
+    in-out property <int> tick0;
+    in-out property <bool> paused0;
+    in-out property <string> memory0;
+    Rectangle {
+        x:28px; y:88px; width:682px; height:388px; background:#121c2a;
+        border-width:1px; border-color:#29374c; border-radius:14px;
+        Text {x:20px;y:17px;font-size:16px;font-weight:650;color:#65e8ed;text:"01";}
+        Text {x:57px;y:14px;text:"Tidal field";font-size:20px;font-weight:620;color:#eef5ff;}
+        Text {x:444px;y:18px;width:101px;horizontal-alignment:right;font-size:14px;color:#a7b6cc;text:"1.00×";}
+        hold0 := Button {
+            x:564px;y:11px;width:100px;height:31px;padding:0px;font-size:14px;border-radius:8px;border-width:1px;border-color:#374a63;
+            background <- self.pressed ? #31445d : #1c2b40;
+            color:#65e8ed;text <- root.paused0 ? "Resume" : "Pause";
+            clicked=>{root.toggle.emit(0);}
+        }
+        world0 := SceneView3D {
+            x:1px; y:54px; width:680px; height:288px;
+            camera-yaw:0; camera-pitch:0; camera-distance:6;
+            scene-background:#08121e; shadows:false; cache-rendering:true;
+            render-extensions <- root.stream0;
+            render-extension-revision <- root.tick0;
+        }
+        Text {x:20px;y:356px;font-size:14px;color:#a7b6cd;text <- "Tick  "+root.tick0;}
+        Text {x:144px;y:356px;width:516px;horizontal-alignment:right;font-size:14px;color:#a7b6cd;text <- root.memory0;}
+    }
+    in-out property <[string]> stream1: [];
+    in-out property <int> tick1;
+    in-out property <bool> paused1;
+    in-out property <string> memory1;
+    Rectangle {
+        x:730px; y:88px; width:682px; height:388px; background:#121c2a;
+        border-width:1px; border-color:#29374c; border-radius:14px;
+        Text {x:20px;y:17px;font-size:16px;font-weight:650;color:#ffba72;text:"02";}
+        Text {x:57px;y:14px;text:"Orbital drift";font-size:20px;font-weight:620;color:#eef5ff;}
+        Text {x:444px;y:18px;width:101px;horizontal-alignment:right;font-size:14px;color:#a7b6cc;text:"1.50×";}
+        hold1 := Button {
+            x:564px;y:11px;width:100px;height:31px;padding:0px;font-size:14px;border-radius:8px;border-width:1px;border-color:#374a63;
+            background <- self.pressed ? #31445d : #1c2b40;
+            color:#ffba72;text <- root.paused1 ? "Resume" : "Pause";
+            clicked=>{root.toggle.emit(1);}
+        }
+        world1 := SceneView3D {
+            x:1px; y:54px; width:680px; height:288px;
+            camera-yaw:0; camera-pitch:0; camera-distance:6;
+            scene-background:#08121e; shadows:false; cache-rendering:true;
+            render-extensions <- root.stream1;
+            render-extension-revision <- root.tick1;
+        }
+        Text {x:20px;y:356px;font-size:14px;color:#a7b6cd;text <- "Tick  "+root.tick1;}
+        Text {x:144px;y:356px;width:516px;horizontal-alignment:right;font-size:14px;color:#a7b6cd;text <- root.memory1;}
+    }
+    in-out property <[string]> stream2: [];
+    in-out property <int> tick2;
+    in-out property <bool> paused2;
+    in-out property <string> memory2;
+    Rectangle {
+        x:28px; y:496px; width:682px; height:388px; background:#121c2a;
+        border-width:1px; border-color:#29374c; border-radius:14px;
+        Text {x:20px;y:17px;font-size:16px;font-weight:650;color:#ba96ff;text:"03";}
+        Text {x:57px;y:14px;text:"Braided flow";font-size:20px;font-weight:620;color:#eef5ff;}
+        Text {x:444px;y:18px;width:101px;horizontal-alignment:right;font-size:14px;color:#a7b6cc;text:"0.75×";}
+        hold2 := Button {
+            x:564px;y:11px;width:100px;height:31px;padding:0px;font-size:14px;border-radius:8px;border-width:1px;border-color:#374a63;
+            background <- self.pressed ? #31445d : #1c2b40;
+            color:#ba96ff;text <- root.paused2 ? "Resume" : "Pause";
+            clicked=>{root.toggle.emit(2);}
+        }
+        world2 := SceneView3D {
+            x:1px; y:54px; width:680px; height:288px;
+            camera-yaw:0; camera-pitch:0; camera-distance:6;
+            scene-background:#08121e; shadows:false; cache-rendering:true;
+            render-extensions <- root.stream2;
+            render-extension-revision <- root.tick2;
+        }
+        Text {x:20px;y:356px;font-size:14px;color:#a7b6cd;text <- "Tick  "+root.tick2;}
+        Text {x:144px;y:356px;width:516px;horizontal-alignment:right;font-size:14px;color:#a7b6cd;text <- root.memory2;}
+    }
+    in-out property <[string]> stream3: [];
+    in-out property <int> tick3;
+    in-out property <bool> paused3;
+    in-out property <string> memory3;
+    Rectangle {
+        x:730px; y:496px; width:682px; height:388px; background:#121c2a;
+        border-width:1px; border-color:#29374c; border-radius:14px;
+        Text {x:20px;y:17px;font-size:16px;font-weight:650;color:#73e5b1;text:"04";}
+        Text {x:57px;y:14px;text:"Helix";font-size:20px;font-weight:620;color:#eef5ff;}
+        Text {x:444px;y:18px;width:101px;horizontal-alignment:right;font-size:14px;color:#a7b6cc;text:"0.50×";}
+        hold3 := Button {
+            x:564px;y:11px;width:100px;height:31px;padding:0px;font-size:14px;border-radius:8px;border-width:1px;border-color:#374a63;
+            background <- self.pressed ? #31445d : #1c2b40;
+            color:#73e5b1;text <- root.paused3 ? "Resume" : "Pause";
+            clicked=>{root.toggle.emit(3);}
+        }
+        world3 := SceneView3D {
+            x:1px; y:54px; width:680px; height:288px;
+            camera-yaw:0; camera-pitch:0; camera-distance:6;
+            scene-background:#08121e; shadows:false; cache-rendering:true;
+            render-extensions <- root.stream3;
+            render-extension-revision <- root.tick3;
+        }
+        Text {x:20px;y:356px;font-size:14px;color:#a7b6cd;text <- "Tick  "+root.tick3;}
+        Text {x:144px;y:356px;width:516px;horizontal-alignment:right;font-size:14px;color:#a7b6cd;text <- root.memory3;}
+    }
+}

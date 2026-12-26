@@ -25,11 +25,13 @@ mod native;
 mod regions;
 mod render;
 mod viewport;
+mod views;
 pub use content::*;
 pub use diagnostics::*;
 pub use native::*;
 pub use regions::*;
 pub use render::*;
+pub use views::{SceneBudget, SceneReport, WorldViews};
 
 /// Admission budgets in bytes. Render sources and the stream share a CPU
 /// ceiling. Page arrays count towards both their own limit and GPU storage.

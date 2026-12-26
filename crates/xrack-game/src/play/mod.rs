@@ -30,7 +30,7 @@ mod domains;
 mod reliability;
 #[cfg(test)]
 mod tests;
-mod tick;
+pub(crate) mod tick;
 mod time;
 pub use domains::{LocalStep, TimeDomain, TimeMode};
 pub use tick::{SceneAccess, SceneHost, step_scene};

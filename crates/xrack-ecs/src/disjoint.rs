@@ -1,4 +1,4 @@
-//! Structural filter proofs and a safe, scoped executor for two systems.
+//! Structural filter proofs and a safe, scoped executor for disjoint systems.
 //! Check real ranges for every participating column before lending any row.
 use crate::{Column, Commands, Component, Entity, World, filter::Pattern, query::Access};
 use std::{
@@ -61,6 +61,8 @@ pub struct Part<'a> {
     pub(crate) fields: [Option<Box<dyn View + 'a>>; 8],
 }
 
+// As with BatchResult, each running system updates these fields per row.
+#[cfg_attr(not(target_family = "wasm"), repr(align(128)))]
 #[derive(Default)]
 #[doc(hidden)]
 pub struct Output {
@@ -118,19 +120,18 @@ pub(crate) struct Request {
 struct Requests {
     slices: Vec<Request>,
     // A column can have a different tuple position in each system.
-    writes: [Option<usize>; 2],
+    writes: Vec<(usize, usize)>,
 }
 type Plan = std::collections::BTreeMap<TypeId, Requests>;
 
-fn plan(inputs: [(&[Access], &Kernel); 2], world: &World) -> Option<(Plan, [usize; 2])> {
+type Input<'a> = (&'a [Access], &'a Kernel);
+
+fn plan(inputs: &[Input<'_>], world: &World) -> Option<(Plan, Vec<usize>)> {
     let mut result = Plan::new();
-    let mut sizes = [0; 2];
-    for (lane, (terms, kernel)) in inputs.into_iter().enumerate() {
+    let mut sizes = Vec::with_capacity(inputs.len());
+    for (lane, &(terms, kernel)) in inputs.iter().enumerate() {
         let spans = kernel.pattern.spans(world, terms)?;
-        if spans.is_empty() {
-            return None;
-        }
-        sizes[lane] = spans.len();
+        sizes.push(spans.len());
         for (part, range) in spans.iter().enumerate() {
             for (slot, term) in terms.iter().enumerate() {
                 let start = range.offsets[slot];
@@ -145,11 +146,15 @@ fn plan(inputs: [(&[Access], &Kernel); 2], world: &World) -> Option<(Plan, [usiz
                     start,
                     len: range.len,
                 });
-                if term.writes() {
-                    column.writes[lane] = Some(slot);
+                // Every write term is required in every matching span.
+                if part == 0 && term.writes() {
+                    column.writes.push((lane, slot));
                 }
             }
         }
+    }
+    if sizes.iter().filter(|&&n| n != 0).count() < 2 {
+        return None;
     }
     for group in result.values_mut() {
         group.slices.sort_unstable_by_key(|s| s.start);
@@ -167,7 +172,7 @@ fn plan(inputs: [(&[Access], &Kernel); 2], world: &World) -> Option<(Plan, [usiz
 pub(crate) fn lend<'a, T: Component>(
     column: &'a mut Column<T>,
     requests: &[Request],
-    lanes: &mut [Vec<Part<'a>>; 2],
+    lanes: &mut [Vec<Part<'a>>],
     revision: Option<u64>,
 ) -> &'a mut u64 {
     if let Some(rev) = revision {
@@ -200,34 +205,43 @@ pub(crate) fn lend<'a, T: Component>(
 
 pub(crate) fn execute(
     world: &mut World,
-    left: (&[Access], &Kernel),
-    right: (&[Access], &Kernel),
+    inputs: &[Input<'_>],
     runtime: Option<&tokio::runtime::Handle>,
     profile: bool,
-) -> Option<[Output; 2]> {
-    let permit = crate::budget::claim(1);
+) -> Option<Vec<Output>> {
+    #[cfg(not(target_family = "wasm"))]
+    let pool = crate::batch::pool()?;
+    #[cfg(not(target_family = "wasm"))]
+    let max_helpers = pool.current_num_threads();
+    #[cfg(target_family = "wasm")]
+    let max_helpers = 0;
+    let permit = crate::budget::claim((inputs.len() - 1).min(max_helpers));
     if permit.helpers == 0 {
         return None;
     }
-    #[cfg(not(target_family = "wasm"))]
-    let pool = crate::batch::pool()?;
-    let (plan, sizes) = plan([left, right], world)?;
-    let mut outputs = [left, right].map(|(terms, _)| Output {
-        revision: if terms.iter().any(|a| a.writes()) {
-            world.advance()
-        } else {
-            world.revision
-        },
-        ..Default::default()
-    });
-    let mut parts = sizes.map(|n| {
-        (0..n)
-            .map(|_| Part {
-                ids: &[],
-                fields: std::array::from_fn(|_| None),
-            })
-            .collect::<Vec<_>>()
-    });
+    let (plan, sizes) = plan(inputs, world)?;
+    let mut outputs: Vec<_> = inputs
+        .iter()
+        .map(|(terms, _)| Output {
+            revision: if terms.iter().any(|a| a.writes()) {
+                world.advance()
+            } else {
+                world.revision
+            },
+            ..Default::default()
+        })
+        .collect();
+    let mut parts: Vec<_> = sizes
+        .into_iter()
+        .map(|n| {
+            (0..n)
+                .map(|_| Part {
+                    ids: &[],
+                    fields: std::array::from_fn(|_| None),
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect();
     let mut marks = Vec::new();
     for (key, column) in &mut world.columns {
         let Some(requests) = plan.get(key) else {
@@ -236,12 +250,11 @@ pub(crate) fn execute(
         let rev = requests
             .writes
             .iter()
-            .enumerate()
-            .filter_map(|(i, x)| x.map(|_| outputs[i].revision))
+            .map(|&(lane, _)| outputs[lane].revision)
             .max();
         let high = column.lend(&requests.slices, &mut parts, rev);
         if rev.is_some() {
-            marks.push((high, requests.writes));
+            marks.push((high, &requests.writes));
         }
     }
     let handle = runtime
@@ -261,25 +274,36 @@ pub(crate) fn execute(
             out.elapsed = at.elapsed();
         }
     };
-    let [first, second] = &mut parts;
-    let [a, b] = &mut outputs;
+    // Partition the systems between the caller and exactly the helpers
+    // granted by the shared budget. The output slots retain publication order.
+    let run = |offset: usize, work: &mut [Vec<Part<'_>>], results: &mut [Output]| {
+        for (i, (job, out)) in work.iter_mut().zip(results).enumerate() {
+            apply(inputs[offset + i].1, job, out);
+        }
+    };
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         #[cfg(target_family = "wasm")]
-        {
-            apply(left.1, first, a);
-            apply(right.1, second, b);
-        }
+        run(0, &mut parts, &mut outputs);
         #[cfg(not(target_family = "wasm"))]
         pool.in_place_scope(|scope| {
-            scope.spawn(|_| permit.budget.run(|| apply(right.1, second, b)));
-            apply(left.1, first, a);
+            let mut work = parts.as_mut_slice();
+            let mut results = outputs.as_mut_slice();
+            for remaining in (2..=permit.helpers + 1).rev() {
+                let offset = work.len() - work.len().div_ceil(remaining);
+                let (rest, jobs) = work.split_at_mut(offset);
+                let (head, slots) = results.split_at_mut(offset);
+                let budget = &permit.budget;
+                let run = &run;
+                scope.spawn(move |_| budget.run(|| run(offset, jobs, slots)));
+                work = rest;
+                results = head;
+            }
+            run(0, work, results);
         });
     }));
     for (high, slots) in marks {
-        for (lane, slot) in slots.into_iter().enumerate() {
-            if let Some(index) = slot {
-                *high = (*high).max(outputs[lane].stamps[index]);
-            }
+        for &(lane, index) in slots {
+            *high = (*high).max(outputs[lane].stamps[index]);
         }
     }
     if let Err(error) = result {

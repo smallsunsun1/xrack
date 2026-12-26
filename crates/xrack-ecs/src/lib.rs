@@ -37,8 +37,8 @@ use storage::{Column, Erased};
 pub use events::EventReader;
 pub use hierarchy::{EntityPrefab, HierarchyError};
 pub use query::{
-    Added, Changed, Mut, Optional, ParallelQuery, Query, QueryPlan, Read, ReadOnlyQuery, With,
-    Without, Write,
+    Added, Changed, Mut, Optional, ParallelQuery, Query, QueryAccessError, QueryList, QueryPlan,
+    QueryViews, Read, ReadOnlyQuery, With, Without, Write,
 };
 pub use reflect::{
     ArgumentList, CallResult, Callable, ComponentData, ComponentMigration,
@@ -46,8 +46,8 @@ pub use reflect::{
     Property, PropertyValue, Receiver, Registry, Scalar, ScalarType,
 };
 pub use schedule::{
-    Commands, Execution, Schedule, ScheduleError, Stage, System, SystemBatch, SystemSet,
-    SystemTiming,
+    Commands, Execution, QueryBatch, Schedule, ScheduleError, Stage, System, SystemBatch,
+    SystemSet, SystemTiming,
 };
 pub use snapshot::{RestoreError, RowId, Snapshot, TreeSnapshot};
 pub use value::{AssetRef, EntityRef, ListEdit, MAX_LIST_ITEMS, Reflect, Variant};

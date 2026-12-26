@@ -40,6 +40,8 @@ impl Schedule {
         &mut self,
         world: &mut World,
         stage: Option<Stage>,
+        mut parent: Option<&mut Commands>,
+        host: Option<&Handle>,
     ) -> Result<(), ScheduleError> {
         self.validate()?;
         self.enabled.fill(None);
@@ -52,9 +54,10 @@ impl Schedule {
                 continue;
             }
             world.prepare_wave(
+                self.execution == Execution::Parallel,
                 wave.order
                     .iter()
-                    .filter_map(|&i| self.nodes[i].run.operation.layout_request()),
+                    .flat_map(|&i| self.nodes[i].run.operation.layout_requests()),
             );
             let mut commands = Commands::default();
             let mut deferred = Vec::new();
@@ -77,19 +80,20 @@ impl Schedule {
                     })
                 };
                 if batch.complementary {
-                    let [a, b] = indices else { unreachable!() };
-                    let [left, right] = [a, b].map(|&i| {
-                        self.nodes[i]
-                            .run
-                            .operation
-                            .region()
-                            .unwrap_or_else(|| unreachable!())
-                    });
+                    let inputs: Vec<_> = indices
+                        .iter()
+                        .map(|&i| {
+                            self.nodes[i]
+                                .run
+                                .operation
+                                .region()
+                                .unwrap_or_else(|| unreachable!())
+                        })
+                        .collect();
                     if let Some(outputs) = crate::disjoint::execute(
                         world,
-                        left,
-                        right,
-                        self.runtime.as_ref(),
+                        &inputs,
+                        host.or(self.runtime.as_ref()),
                         self.profiling,
                     ) {
                         for (&i, mut out) in indices.iter().zip(outputs) {
@@ -120,7 +124,7 @@ impl Schedule {
                     && indices
                         .iter()
                         .all(|&i| params::ready(world, self.nodes[i].run.operation.resources()))
-                    && let Some(handle) = executor::runtime(self.runtime.as_ref())
+                    && let Some(handle) = executor::runtime(host.or(self.runtime.as_ref()))
                 {
                     let _entered = handle.enter();
                     let make = |i: usize, work| Job {
@@ -241,8 +245,12 @@ impl Schedule {
                         })
                     });
                     let outcome = if enabled {
-                        node.run
-                            .run(world, buffer, self.execution == Execution::Parallel)
+                        node.run.run(
+                            world,
+                            buffer,
+                            self.execution,
+                            host.or(self.runtime.as_ref()),
+                        )
                     } else {
                         Outcome::Skipped
                     };
@@ -273,8 +281,14 @@ impl Schedule {
             for (_, mut buffer) in deferred {
                 commands.append(&mut buffer);
             }
-            commands.apply(world);
-            world.flush_archetypes();
+            if let Some(outer) = parent.as_deref_mut() {
+                // QueryBatch has no dependency waves, and structural edits
+                // must remain invisible until its enclosing wave succeeds.
+                outer.append(&mut commands);
+            } else {
+                commands.apply(world);
+                world.flush_archetypes();
+            }
         }
         Ok(())
     }

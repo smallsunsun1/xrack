@@ -48,6 +48,33 @@ impl ComputeBudget {
     pub fn busy_helpers(&self) -> usize {
         self.0.busy.load(Ordering::Relaxed)
     }
+    /// Run disjoint, borrowed jobs on the shared row pool. The caller takes
+    /// one chunk and the same helper budget follows each nested ECS schedule.
+    pub fn for_each_scoped<T: Send>(&self, jobs: &mut [T], run: impl Fn(&mut T) + Sync) {
+        self.run(|| {
+            #[cfg(not(target_family = "wasm"))]
+            if jobs.len() > 1
+                && self.participants() > 1
+                && let Some(pool) = crate::batch::pool()
+            {
+                let permit = claim((jobs.len() - 1).min(pool.current_num_threads()));
+                if permit.helpers > 0 {
+                    pool.in_place_scope(|scope| {
+                        let mut tail = jobs;
+                        let f = &run;
+                        for lanes in (2..=permit.helpers + 1).rev() {
+                            let (chunk, rest) = tail.split_at_mut(tail.len().div_ceil(lanes));
+                            tail = rest;
+                            scope.spawn(move |_| self.run(|| chunk.iter_mut().for_each(f)));
+                        }
+                        tail.iter_mut().for_each(f);
+                    });
+                    return;
+                }
+            }
+            jobs.iter_mut().for_each(run);
+        });
+    }
     pub fn run<R>(&self, work: impl FnOnce() -> R) -> R {
         struct Reset(Option<ComputeBudget>);
         impl Drop for Reset {

@@ -92,6 +92,26 @@ and parallel with the same inputs. Preparation is timed separately. The
 driver verifies every final value by entity after all 36 invocations.
 These CPU-heavy callbacks measure available overlap, not whole-game FPS.
 
+Run `bazel run --config=fast-ui //benchmarks:ecs_queries -- --groups` to
+measure four disjoint systems writing the same two components across
+100,000 entities. Two markers divide the world into four equal groups.
+The driver uses participant limits of one, two and four when available.
+It prepares the layout before measuring and verifies both columns against
+36 updates per entity in creation order. A one-participant budget exercises
+the serial fallback. The command also works with the earlier pair-only
+scheduler when the same driver is compiled against that ECS version.
+
+Run `bazel run --config=fast-ui //benchmarks:ecs_queries -- --dynamic`
+to compare sequential query-set calls, a reusable dynamic batch, parallel
+row callbacks and two systems selecting queries within declared access
+bounds. All four paths start from the same packed data, have a budget of
+up to four participants and verify both output columns on 100,000 entities.
+
+Run `bazel run --config=fast-ui //benchmarks:ecs_rows -- --fragmented`
+to toggle one actor's velocity while varying the number of unrelated
+tables from 0 to 1,024. A sample averages 32 changes and layout repairs.
+The driver checks the final join and the unrelated entity count.
+
 ## Automatic ECS migration
 
 Run `bazel run --config=fast-ui //benchmarks:ecs_rows -- --migration`.

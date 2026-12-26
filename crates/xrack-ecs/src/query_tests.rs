@@ -912,3 +912,83 @@ fn schedule_preparation_does_not_invoke_conditions_or_skip_first_change() {
     s.run(&mut w).unwrap();
     assert!(w.ordered::<Log>().map(|(_, l)| l.0).eq([3]));
 }
+
+#[test]
+fn transitions_are_bidirectional_but_never_follow_recycled_groups() {
+    let mut w = World::new();
+    let a = w.spawn((Position(1),));
+    let b = w.spawn((Position(2),));
+    let c = w.spawn((Position(3), Speed(4)));
+    w.pack_archetypes(&[]);
+    w.insert(a, Speed(9)).unwrap();
+    let first = w.flush_archetypes();
+    assert_eq!((first.transition_hits, first.transition_misses), (0, 1));
+    w.remove::<Speed>(a);
+    assert_eq!(w.flush_archetypes().transition_hits, 1);
+    // Retire the only member of the destination and reuse its group index
+    // for a different signature before traversing the former edge again.
+    w.despawn(c);
+    w.flush_archetypes();
+    w.spawn((Health(9),));
+    w.flush_archetypes();
+    w.insert(b, Speed(6)).unwrap();
+    let refreshed = w.flush_archetypes();
+    assert_eq!(
+        (refreshed.transition_hits, refreshed.transition_misses),
+        (0, 1)
+    );
+    assert_eq!(
+        w.for_each_read::<(Read<Speed>, Read<Position>)>(|id, (s, p)| {
+            assert_eq!((id, s.0, p.0), (b, 6, 2));
+        }),
+        Ok(1)
+    );
+    w.insert(a, Speed(2)).unwrap();
+    assert_eq!(w.flush_archetypes().transition_hits, 1);
+    // The source just became vacant too. Its incoming edge is now stale.
+    w.remove::<Speed>(a);
+    assert_eq!(w.flush_archetypes().transition_misses, 1);
+    w.remove::<Speed>(b);
+    w.insert(b, Speed(8)).unwrap();
+    assert_eq!(w.flush_archetypes().entities, 0);
+    assert_eq!(w.get::<Speed>(b).unwrap().0, 8);
+    w.pack_archetypes(&[std::any::TypeId::of::<Speed>()]);
+    w.insert(a, Speed(1)).unwrap();
+    assert_eq!(w.flush_archetypes().transition_hits, 0);
+}
+
+#[test]
+fn repeated_structural_batch_reuses_edges_across_ticks_and_layout_rebuilds() {
+    let mut w = World::new();
+    let ids: Vec<_> = (0..512).map(|i| w.spawn((Position(i),))).collect();
+    w.spawn((Position(-1), Speed(2)));
+    w.pack_archetypes(&[]);
+    for tick in 0..16 {
+        if tick == 8 {
+            w.pack_archetypes(&[]);
+        }
+        for &id in &ids[..100] {
+            if tick % 2 == 0 {
+                w.insert(id, Speed(tick)).unwrap();
+            } else {
+                w.remove::<Speed>(id);
+            }
+        }
+        let stats = w.flush_archetypes();
+        let cold = usize::from(tick == 0 || tick == 8);
+        assert_eq!(
+            (
+                stats.entities,
+                stats.transition_hits,
+                stats.transition_misses
+            ),
+            (100, 100 - cold, cold)
+        );
+        let count = w
+            .for_each_read::<(Read<Position>, Read<Speed>)>(|_, (p, s)| {
+                assert_eq!(s.0, if p.0 < 0 { 2 } else { tick });
+            })
+            .unwrap();
+        assert_eq!(count, if tick % 2 == 0 { 101 } else { 1 });
+    }
+}

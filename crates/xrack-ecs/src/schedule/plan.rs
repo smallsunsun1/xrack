@@ -9,9 +9,10 @@ impl Schedule {
         self.validate()?;
         world.flush_archetypes();
         world.prepare_wave(
+            self.execution == Execution::Parallel,
             self.nodes
                 .iter()
-                .filter_map(|n| n.run.operation.layout_request()),
+                .flat_map(|n| n.run.operation.layout_requests()),
         );
         Ok(())
     }
@@ -218,6 +219,15 @@ impl Schedule {
                     .is_some_and(|(a, b)| a.complementary(b));
             if complementary {
                 end += 1;
+                // A proof against the preceding system alone is insufficient:
+                // the candidate must be disjoint from every earlier member.
+                while end < order.len()
+                    && eligible(end).is_some_and(|next| {
+                        (start..end).all(|i| eligible(i).is_some_and(|op| op.complementary(next)))
+                    })
+                {
+                    end += 1;
+                }
             } else {
                 match eligible(start) {
                     Some(Operation::Read(_)) => {

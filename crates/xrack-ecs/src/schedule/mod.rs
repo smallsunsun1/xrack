@@ -10,7 +10,13 @@ use std::{
 };
 use tokio::runtime::Handle;
 mod dispatch;
+mod dynamic;
+#[cfg(all(test, feature = "derive"))]
+mod dynamic_tests;
+pub use dynamic::QueryBatch;
 mod plan;
+#[cfg(all(test, feature = "derive"))]
+mod regions_tests;
 
 type Deferred = Box<dyn FnOnce(&mut World) + Send>;
 
@@ -94,6 +100,8 @@ impl std::fmt::Display for ScheduleError {
 }
 impl std::error::Error for ScheduleError {}
 
+type Dynamic =
+    dyn FnMut(&mut World, Revision, Execution, Option<&Handle>, &mut Commands) + Send + Sync;
 type Writer = dyn FnMut(&mut World, &mut Commands) + Send + Sync;
 type Reader = dyn Fn(&World, &mut Commands) + Send + Sync;
 type Visit = dyn Fn(Columns<'_>, &mut Commands, bool, &mut [Loan]) -> (usize, usize) + Send + Sync;
@@ -115,6 +123,7 @@ type Condition = dyn Fn(&World, Cursor) -> bool + Send + Sync;
 
 enum Operation {
     Write(Box<Writer>),
+    Dynamic(Box<Dynamic>),
     Read(Arc<Reader>),
     Filtered {
         access: Vec<Access>,
@@ -124,6 +133,9 @@ enum Operation {
     Query {
         resources: Vec<ResourceAccess>,
         access: Vec<Access>,
+        // Multi-query systems schedule the union but retain the original
+        // tuples for layout preparation (each has its own lead and filters).
+        views: Option<Box<[Vec<Access>]>>,
         batching: Option<crate::BatchingStrategy>,
         kernel: Option<crate::disjoint::Kernel>,
         visit: Arc<Visit>,
@@ -131,8 +143,16 @@ enum Operation {
 }
 
 impl Operation {
-    fn layout_request(&self) -> Option<crate::archetype::LayoutRequest<'_>> {
-        match self {
+    fn layout_requests(&self) -> impl Iterator<Item = crate::archetype::LayoutRequest<'_>> {
+        let mut views: &[Vec<Access>] = &[];
+        let single: Option<crate::archetype::LayoutRequest<'_>> = match self {
+            Self::Query {
+                views: Some(queries),
+                ..
+            } => {
+                views = queries;
+                None
+            }
             Self::Query {
                 access, batching, ..
             } => Some((access, Some(batching.unwrap_or_default()), None)),
@@ -142,7 +162,14 @@ impl Operation {
                 Some(&kernel.pattern),
             )),
             _ => None,
-        }
+        };
+        single.into_iter().chain(views.iter().map(|access| {
+            (
+                access.as_slice(),
+                Some(crate::BatchingStrategy::default()),
+                None,
+            )
+        }))
     }
     fn resources(&self) -> &[ResourceAccess] {
         match self {
@@ -292,6 +319,7 @@ impl System {
     pub(crate) fn parameterized(
         resources: Vec<ResourceAccess>,
         access: Vec<Access>,
+        views: Option<Box<[Vec<Access>]>>,
         visit: impl Fn(Columns<'_>, &mut Commands, bool, &mut [Loan]) -> (usize, usize)
         + Send
         + Sync
@@ -301,6 +329,7 @@ impl System {
             operation: Operation::Query {
                 access,
                 resources,
+                views,
                 kernel: None,
                 batching: None,
                 visit: Arc::new(visit),
@@ -333,6 +362,7 @@ impl System {
         Self {
             operation: Operation::Query {
                 resources: Vec::new(),
+                views: None,
                 kernel: Q::row_kernel(run.clone()),
                 access: Q::with_access(<[Access]>::to_vec),
                 batching: None,
@@ -359,6 +389,7 @@ impl System {
         Self {
             operation: Operation::Query {
                 resources: Vec::new(),
+                views: None,
                 kernel: Q::row_kernel(run.clone()),
                 access: Q::with_access(<[Access]>::to_vec),
                 batching: Some(strategy),
@@ -408,7 +439,13 @@ impl System {
         });
         self
     }
-    fn run(&mut self, world: &mut World, cmd: &mut Commands, parallel: bool) -> Outcome {
+    fn run(
+        &mut self,
+        world: &mut World,
+        cmd: &mut Commands,
+        execution: Execution,
+        runtime: Option<&Handle>,
+    ) -> Outcome {
         if self
             .condition
             .as_ref()
@@ -416,7 +453,12 @@ impl System {
         {
             return Outcome::Skipped;
         }
+        let parallel = execution == Execution::Parallel;
         let rows = match &mut self.operation {
+            Operation::Dynamic(run) => {
+                run(world, self.last_run.components, execution, runtime, cmd);
+                None
+            }
             Operation::Write(f) => {
                 f(world, cmd);
                 None
@@ -621,11 +663,11 @@ impl Schedule {
     }
     /// Validate the complete plan, then run every stage in order.
     pub fn run(&mut self, world: &mut World) -> Result<(), ScheduleError> {
-        self.execute(world, None)
+        self.execute(world, None, None, None)
     }
     /// Run one stage, for hosts with ordered work between stages. The host
     /// is responsible for running prerequisite stages first.
     pub fn run_stage(&mut self, stage: Stage, world: &mut World) -> Result<(), ScheduleError> {
-        self.execute(world, Some(stage))
+        self.execute(world, Some(stage), None, None)
     }
 }

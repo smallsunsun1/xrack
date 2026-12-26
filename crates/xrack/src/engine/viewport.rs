@@ -3,7 +3,7 @@
 use super::*;
 use crate::runtime::{Component, ItemKind, Node, Value};
 
-fn locate(root: &Node, target: Option<&str>) -> Result<Vec<usize>, String> {
+pub(super) fn locate(root: &Node, target: Option<&str>) -> Result<Vec<usize>, String> {
     fn walk(
         node: &Node,
         target: Option<&str>,
@@ -38,8 +38,13 @@ fn bind(root: &Node, target: Option<&str>, names: Vec<String>) -> Result<Node, S
         return Ok(result);
     }
     let path = locate(root, target)?;
-    let mut view = &mut result;
-    for i in path {
+    bind_at(&mut result, &path, names)?;
+    Ok(result)
+}
+
+pub(super) fn bind_at(root: &mut Node, path: &[usize], names: Vec<String>) -> Result<(), String> {
+    let mut view = root;
+    for &i in path {
         view = view
             .child_at_mut(i)
             .ok_or("viewport disappeared during extraction")?;
@@ -55,7 +60,7 @@ fn bind(root: &Node, target: Option<&str>, names: Vec<String>) -> Result<Node, S
     }
     view.properties
         .insert("render-extensions", Value::StringList(extensions));
-    Ok(result)
+    Ok(())
 }
 
 impl RenderWorld {

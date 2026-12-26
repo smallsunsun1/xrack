@@ -21,8 +21,10 @@ pub struct Local<T>(PhantomData<fn() -> T>);
 /// Each call takes its own borrow. The callback cannot leak a query row
 /// into the next query, even if both queries write the same component.
 pub struct QuerySet<'w> {
-    world: &'w mut World,
-    since: Revision,
+    pub(crate) world: &'w mut World,
+    pub(crate) since: Revision,
+    pub(crate) execution: crate::Execution,
+    pub(crate) runtime: Option<&'w tokio::runtime::Handle>,
 }
 impl QuerySet<'_> {
     pub fn get<T: Component>(&self, id: Entity) -> Option<&T> {
@@ -217,6 +219,15 @@ pub trait SystemParam: 'static {
     fn inject<'a>(slots: &'a mut [Loan], state: &'a mut Self::State) -> Self::Item<'a>;
 }
 
+impl SystemParam for () {
+    type State = ();
+    type Item<'a> = ();
+    fn access() -> Result<Vec<ResourceAccess>, DuplicateComponent> {
+        Ok(Vec::new())
+    }
+    fn inject<'a>(_: &'a mut [Loan], _: &'a mut ()) {}
+}
+
 macro_rules! params {
     ($($ty:ident:$field:ident:$slot:ident),+) => {
         impl<$($ty:Entry),+> SystemParam for ($($ty,)+) {
@@ -253,13 +264,22 @@ params!(A:a:sa,B:b:sb,C:c:sc,D:d:sd,E:e:se,F:f:sf,G:g:sg,H:h:sh);
 /// Consuming the view prevents a second traversal from aliasing its rows.
 pub struct QueryView<'w, Q: Query> {
     columns: query::Columns<'w>,
-    count: &'w mut usize,
+    counts: &'w mut (usize, usize),
     marker: PhantomData<Q>,
 }
-impl<Q: Query> QueryView<'_, Q> {
+impl<'w, Q: Query> QueryView<'w, Q> {
+    pub(crate) fn new(columns: query::Columns<'w>, counts: &'w mut (usize, usize)) -> Self {
+        Self {
+            columns,
+            counts,
+            marker: PhantomData,
+        }
+    }
     pub fn for_each(self, visit: impl for<'a> FnMut(Entity, Q::Row<'a>)) -> usize {
-        *self.count = Q::visit(self.columns, visit);
-        *self.count
+        let n = Q::visit(self.columns, visit);
+        self.counts.0 += n;
+        self.counts.1 += usize::from(n != 0);
+        n
     }
 }
 
@@ -275,16 +295,19 @@ impl System {
         let plan = P::access()?;
         let required = plan.clone();
         let mut state = P::State::default();
-        let mut since = Revision::default();
-        Ok(Self::write(move |world, cmd| {
+        Ok(Self::dynamic(move |world, since, execution, runtime, cmd| {
             with_loans(world, &plan, |w, loans| {
                 run(
                     P::inject(loans, &mut state),
-                    &mut QuerySet { world: w, since },
+                    &mut QuerySet {
+                        world: w,
+                        since,
+                        execution,
+                        runtime,
+                    },
                     cmd,
                 );
             });
-            since = world.revision();
         })
         .run_if(move |w| ready(w, &required)))
     }
@@ -301,20 +324,17 @@ impl System {
         Ok(Self::parameterized(
             P::access()?,
             Q::with_access(<[query::Access]>::to_vec),
+            None,
             move |columns, cmd, _, loans| {
                 let mut lock = state.lock().unwrap_or_else(|e| e.into_inner());
                 let (locals, callback) = &mut *lock;
-                let mut count = 0;
+                let mut counts = (0, 0);
                 callback(
                     P::inject(loans, locals),
-                    QueryView {
-                        columns,
-                        count: &mut count,
-                        marker: PhantomData,
-                    },
+                    QueryView::new(columns, &mut counts),
                     cmd,
                 );
-                (count, usize::from(count > 0))
+                counts
             },
         ))
     }
@@ -325,6 +345,7 @@ impl System {
         Ok(Self::parameterized(
             P::access()?,
             Vec::new(),
+            None,
             move |_, cmd, _, loans| {
                 let mut lock = state.lock().unwrap_or_else(|e| e.into_inner());
                 let (locals, callback) = &mut *lock;
@@ -337,10 +358,16 @@ impl System {
     pub fn query_set(
         mut run: impl FnMut(&mut QuerySet<'_>, &mut Commands) + Send + Sync + 'static,
     ) -> Self {
-        let mut since = Revision::default();
-        Self::write(move |world, commands| {
-            run(&mut QuerySet { world, since }, commands);
-            since = world.revision();
+        Self::dynamic(move |world, since, execution, runtime, commands| {
+            run(
+                &mut QuerySet {
+                    world,
+                    since,
+                    execution,
+                    runtime,
+                },
+                commands,
+            );
         })
     }
     pub fn each_filtered<Q: Query, F: QueryFilter>(

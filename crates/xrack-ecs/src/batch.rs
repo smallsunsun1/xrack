@@ -7,13 +7,13 @@ use crate::{Column, Commands, Component, Entity};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BatchingStrategy {
     minimum: usize,
-    per_thread: usize,
+    per_thread: Option<std::num::NonZeroUsize>,
 }
 impl Default for BatchingStrategy {
     fn default() -> Self {
         Self {
             minimum: 4096,
-            per_thread: 1,
+            per_thread: None,
         }
     }
 }
@@ -28,7 +28,7 @@ impl BatchingStrategy {
     }
     /// Extra tasks help balance variable row costs. Clamped to 1..=4.
     pub fn batches_per_thread(mut self, count: usize) -> Self {
-        self.per_thread = count.clamp(1, 4);
+        self.per_thread = std::num::NonZeroUsize::new(count.clamp(1, 4));
         self
     }
     #[cfg(not(target_family = "wasm"))]
@@ -36,7 +36,36 @@ impl BatchingStrategy {
         if width < 2 {
             return 1;
         }
-        (work / self.minimum).clamp(1, width * self.per_thread)
+        (work / self.minimum).clamp(
+            1,
+            width * self.per_thread.map_or(1, std::num::NonZeroUsize::get),
+        )
+    }
+
+    // The caller is outside the pool and cannot steal another job. Give it
+    // a full share of large multi-column jobs and divide the remaining rows
+    // into smaller tasks. Leave one task of slack for an uneven worker mix.
+    // Explicit batching and partial pool ownership keep their original split.
+    #[cfg(not(target_family = "wasm"))]
+    fn packed_split<const N: usize>(
+        self,
+        len: usize,
+        count: usize,
+        helpers: usize,
+        pool_width: usize,
+    ) -> (usize, usize) {
+        let participants = helpers + 1;
+        if N > 1
+            && self.per_thread.is_none()
+            && helpers >= 2
+            && helpers == pool_width
+            && len / self.minimum >= 3 * participants
+        {
+            let worker_tasks = 3 * helpers - 1;
+            (worker_tasks + 1, len - len.div_ceil(participants))
+        } else {
+            (count, len - len / count)
+        }
     }
 }
 
@@ -196,36 +225,36 @@ pub(crate) fn dispatch<T: Component>(
     #[cfg(not(target_family = "wasm"))]
     if let Some((pool, permits, count)) = parallelism(strategy, work) {
         let budget = &permits.budget;
-        let mut results: Vec<_> = (0..count)
-            .map(|_| (0u64, Commands::default(), 0usize))
-            .collect();
+        let mut results: Vec<_> = (0..count).map(|_| BatchResult::<1>::default()).collect();
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             pool.in_place_scope(|scope| {
                 let mut remaining = rows;
                 let (owner, workers) = results.split_last_mut().unwrap_or_else(|| unreachable!());
                 let visit = &visit;
-                for (i, (stamp, buffer, matched)) in workers.iter_mut().enumerate() {
+                for (i, out) in workers.iter_mut().enumerate() {
                     let n = remaining.len().div_ceil(count - i);
                     let (task, tail) = remaining.split(n);
                     remaining = tail;
-                    scope
-                        .spawn(move |_| *matched = budget.run(|| task.visit(stamp, buffer, visit)));
+                    scope.spawn(move |_| {
+                        out.count =
+                            budget.run(|| task.visit(&mut out.stamps[0], &mut out.commands, visit));
+                    });
                 }
-                owner.2 = remaining.visit(&mut owner.0, &mut owner.1, visit);
+                owner.count = remaining.visit(&mut owner.stamps[0], &mut owner.commands, visit);
             });
         }));
         // The scope joins even on panic. Preserve all direct writes, but
         // publish deferred structural changes only after a successful join.
-        for (stamp, _, _) in &results {
-            column.last_write = column.last_write.max(*stamp);
+        for out in &results {
+            column.last_write = column.last_write.max(out.stamps[0]);
         }
         if let Err(payload) = result {
             std::panic::resume_unwind(payload);
         }
         let mut matched = 0;
-        for (_, mut buffer, rows) in results {
-            commands.append(&mut buffer);
-            matched += rows;
+        for mut out in results {
+            commands.append(&mut out.commands);
+            matched += out.count;
         }
         return (matched, count);
     }
@@ -257,6 +286,10 @@ impl<'a, T> Rows<'a, T> {
     }
 }
 
+// Workers write the row count and high-water stamps in the hot loop.
+// Keep neighboring outputs off the same cache line, including Apple silicon.
+// Only per-task metadata is padded. Component rows keep their original layout.
+#[cfg_attr(not(target_family = "wasm"), repr(align(128)))]
 pub(crate) struct BatchResult<const N: usize> {
     pub stamps: [u64; N],
     pub count: usize,
@@ -286,11 +319,15 @@ pub(crate) fn packed<R: Send, const N: usize>(
     #[cfg(target_family = "wasm")]
     let _ = (len, strategy, split);
     #[cfg(not(target_family = "wasm"))]
-    let parallel = parallelism(strategy, len);
+    let parallel = parallelism(strategy, len).map(|(pool, permit, count)| {
+        let (tasks, worker_rows) =
+            strategy.packed_split::<N>(len, count, permit.helpers, pool.current_num_threads());
+        (pool, permit, tasks, worker_rows)
+    });
     #[cfg(not(target_family = "wasm"))]
     let mut many;
     #[cfg(not(target_family = "wasm"))]
-    let outputs = if let Some((_, _, count)) = &parallel {
+    let outputs = if let Some((_, _, count, _)) = &parallel {
         many = (0..*count)
             .map(|_| BatchResult::default())
             .collect::<Vec<_>>();
@@ -300,15 +337,15 @@ pub(crate) fn packed<R: Send, const N: usize>(
     };
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         #[cfg(not(target_family = "wasm"))]
-        if let Some((pool, permit, count)) = parallel {
+        if let Some((pool, permit, count, worker_rows)) = parallel {
             let apply = &apply;
             let budget = &permit.budget;
             return pool.in_place_scope(|scope| {
                 let (owner, workers) = outputs.split_last_mut().unwrap_or_else(|| unreachable!());
                 let mut rest = rows;
-                let mut left = len;
+                let mut left = worker_rows;
                 for (part, out) in workers.iter_mut().enumerate() {
-                    let n = left.div_ceil(count - part);
+                    let n = left.div_ceil(count - 1 - part);
                     let (job, tail) = split(rest, n);
                     rest = tail;
                     left -= n;
@@ -334,4 +371,25 @@ pub(crate) fn packed<R: Send, const N: usize>(
         commands.append(&mut output.commands);
     }
     (matched, batches)
+}
+
+#[cfg(all(test, not(target_family = "wasm")))]
+mod tests {
+    use super::*;
+    #[test]
+    fn packed_workers_reserve_the_callers_share_and_honor_explicit_limits() {
+        let strategy = BatchingStrategy::default();
+        let len = 100003;
+        let (count, work) = strategy.packed_split::<3>(len, 8, 7, 7);
+        assert_eq!(len - work, len.div_ceil(8));
+        assert!(count > 8 && work / (count - 1) >= 4096);
+        assert_eq!(strategy.packed_split::<1>(len, 8, 7, 7), (8, len - len / 8));
+        assert_eq!(strategy.packed_split::<3>(len, 3, 2, 7), (3, len - len / 3));
+        assert_eq!(strategy.packed_split::<3>(32768, 8, 7, 7), (8, 28672));
+        for limit in [1, 2, 3] {
+            let explicit = strategy.batches_per_thread(limit);
+            let n = explicit.batches(len, 8);
+            assert_eq!(explicit.packed_split::<3>(len, n, 7, 7), (n, len - len / n));
+        }
+    }
 }
