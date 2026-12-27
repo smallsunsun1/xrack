@@ -368,8 +368,7 @@ fn trace_lobes(r:Receiver)->ResultSet{
     if needed(r,3u){hits.mirror=cast_one(r,3u);}
     return hits;
 }
-override TRACE_SIDE:u32=8u;
-@compute @workgroup_size(TRACE_SIDE,TRACE_SIDE)
+@compute @workgroup_size(8,8)
 fn trace(@builtin(global_invocation_id) gid:vec3u){
     let r=prepare_receiver(gid);
     if !r.live {return;}

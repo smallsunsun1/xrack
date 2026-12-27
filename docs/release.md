@@ -150,7 +150,7 @@ Windows Cargo jobs verify a pinned [DirectX Shader Compiler archive](https://git
 
 Both x64 and ARM64 Windows runners use [Microsoft WARP 1.0.23](https://www.nuget.org/packages/Microsoft.Direct3D.WARP/1.0.23) for the depth comparison, live mesh eviction and stationary path tracing tests. The workflow verifies the archive checksum and stages the native driver for the runner architecture in a temporary directory. Each GPU test loads it in a separate process. The system driver and published packages stay unchanged.
 
-The stationary scene runs at 64 × 36 on software D3D12 adapters and 320 × 180 on hardware. Each of four ray-traced frames must differ from the raster image in more than 100 color channels. ARM64 WARP runs each path sample in its own workgroup. A separate native triangle test checks a hit and a miss across four submissions using the same acceleration structures.
+The stationary scene runs at 64 × 36 on software D3D12 adapters and 320 × 180 on hardware. Each of four ray-traced frames must differ from the raster image in more than 100 color channels. A separate native triangle test checks a hit and a miss across four submissions using the same acceleration structures.
 
 The compiler jobs upload an archive and checksums for each host. Five
 separate Cargo consumer jobs download the matching archives from that same

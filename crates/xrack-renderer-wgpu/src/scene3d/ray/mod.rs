@@ -346,7 +346,6 @@ struct Programs {
     indirect: Option<[w::ComputePipeline; 2]>,
     trace: w::ComputePipeline,
     queued: bool,
-    trace_side: u32,
     filter: w::RenderPipeline,
 }
 fn tex(binding: u32, view: &w::TextureView) -> w::BindGroupEntry<'_> {
@@ -454,19 +453,6 @@ impl Programs {
             && settings().debug == 0
             && d.limits().max_compute_workgroup_storage_size >= 520
             && d.limits().max_compute_invocations_per_workgroup >= 128;
-        // ARM64 WARP loses the device on the full path shader with 64
-        // live invocations. Preserve one ray per pixel and the same sample
-        // coordinates while limiting the workgroup's private storage.
-        let trace_side = if cfg!(all(windows, target_arch = "aarch64"))
-            && path::enabled()
-            && !queued
-            && d.adapter_info().backend == w::Backend::Dx12
-            && d.adapter_info().device_type == w::DeviceType::Cpu
-        {
-            1
-        } else {
-            8
-        };
         let trace = d.cached_compute_pipeline(&w::ComputePipelineDescriptor {
             label: Some("XRack ray lighting"),
             module: &module,
@@ -478,7 +464,6 @@ impl Programs {
                         "PT_ONLY",
                         f64::from(path::enabled() && settings().debug == 0),
                     ),
-                    ("TRACE_SIDE", f64::from(trace_side)),
                     ("PT_TEXTURES", f64::from(textures)),
                     (
                         "PT_REPLAY",
@@ -556,7 +541,6 @@ impl Programs {
             indirect,
             trace,
             queued,
-            trace_side,
             filter,
         }
     }
@@ -1186,12 +1170,8 @@ impl View {
             pass.set_pipeline(&pipeline.trace);
             pass.set_bind_group(0, &group, &[]);
             pass.dispatch_workgroups(
-                extent[0].div_ceil(if pipeline.queued {
-                    16
-                } else {
-                    pipeline.trace_side
-                }),
-                extent[1].div_ceil(pipeline.trace_side),
+                extent[0].div_ceil(if pipeline.queued { 16 } else { 8 }),
+                extent[1].div_ceil(8),
                 1,
             );
         }
@@ -1386,6 +1366,8 @@ fn native_path_keeps_stationary_objects_visible() -> Result<(), Box<dyn std::err
     view.properties.insert("model", Value::SceneObjects(model));
     view.properties.insert("ray-tracing", Value::Bool(false));
     scene.children.push(view);
+    #[cfg(windows)]
+    let device = gpu.device.clone();
     let mut draw = |scene: &Node| {
         gpu.snapshot(
             scene,
@@ -1403,7 +1385,21 @@ fn native_path_keeps_stationary_objects_visible() -> Result<(), Box<dyn std::err
     scene.children[0].set_property("ray-tracing", Value::Bool(true));
     for step in 0..4 {
         eprintln!("Path frame {step}, native query={native}");
-        let pixels = draw(&scene)?.rgba;
+        let pixels = draw(&scene)
+            .inspect_err(|_| {
+                #[cfg(windows)]
+                // SAFETY: Read only the removal reason from the live device.
+                // Its HAL guard stays in scope for the duration of the call.
+                unsafe {
+                    if let Some(device) = device.as_hal::<w::hal::api::Dx12>() {
+                        eprintln!(
+                            "D3D12 removal reason: {:?}",
+                            device.raw_device().GetDeviceRemovedReason()
+                        );
+                    }
+                }
+            })?
+            .rgba;
         let changed = pixels
             .iter()
             .zip(&base)
