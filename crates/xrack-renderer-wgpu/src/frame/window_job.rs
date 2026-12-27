@@ -19,6 +19,7 @@ pub(crate) struct WindowJob {
     source: Option<CoverageDraw>,
     opacity: Option<CanvasPacket>,
     scene: Option<wgpu::CommandEncoder>,
+    prefix: Option<Box<[wgpu::CommandBuffer; 2]>>,
     display: Option<crate::scene3d::DisplayDraw>,
     passes: Vec<super::composition::Pass>,
     coverage: Option<CoverageDraw>,
@@ -57,6 +58,7 @@ impl Renderer {
             source,
             opacity,
             scene,
+            prefix: self.scene3d.reconstruction.take_prefix(),
             display,
             passes: std::mem::take(&mut self.window_passes),
             coverage,
@@ -109,6 +111,7 @@ impl WindowJob {
             .set(Stage::OpacitySource, source)
             .set(Stage::Opacity, opacity)
             .set(Stage::Scene, scene)
+            .with_prefix(Stage::Scene, self.prefix)
             .set(Stage::Coverage, coverage)
             .set(Stage::Canvas, canvas)
             .set(Stage::Transfer, transfer)

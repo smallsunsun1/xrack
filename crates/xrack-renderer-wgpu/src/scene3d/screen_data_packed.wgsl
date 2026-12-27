@@ -3,10 +3,11 @@
 
 fn surface_at(pixel: vec2<i32>, sample: u32) -> vec4<f32> {
     let data = textureLoad(surfaces, pixel, sample);
-    if (data.z & 16384u) == 0u {
+    let roughness = f32(data.z & 16383u) / 16383.0;
+    if (data.z & 16384u) == 0u || roughness >= settings.trace.z {
         return vec4<f32>(0.0);
     }
-    return vec4<f32>(unpack_screen_normal(data.x), f32(data.z & 16383u) / 16383.0);
+    return vec4<f32>(unpack_screen_normal(data.x), roughness);
 }
 
 fn response_at(pixel: vec2<i32>, sample: u32) -> vec3<f32> {
@@ -22,14 +23,21 @@ fn indirect_normal(pixel: vec2<i32>, sample: u32) -> vec3<f32> {
     return unpack_screen_normal(data.y);
 }
 
+fn compact_response(data: vec4<u32>) -> vec3<f32> {
+    let encoded = vec3<f32>(vec3<u32>(data.x & 255u, data.x >> 8u, data.z & 255u)) / 255.0;
+    return encoded * encoded;
+}
+
+fn full_response(data: vec4<u32>) -> vec3<f32> {
+    let encoded = vec3<f32>(data.rgb >> vec3<u32>(8u)) / 255.0;
+    return encoded * encoded;
+}
+
 fn diffuse_response(pixel: vec2<i32>, sample: u32) -> vec3<f32> {
     if settings.reflection.z > 0.0 {
-        let data = textureLoad(surfaces, pixel, sample);
-        let encoded = vec3<f32>(vec3<u32>(data.x & 255u, data.x >> 8u, data.z & 255u)) / 255.0;
-        return encoded * encoded;
+        return compact_response(textureLoad(surfaces, pixel, sample));
     }
-    let encoded = vec3<f32>(textureLoad(factors, pixel, sample).rgb >> vec3<u32>(8u)) / 255.0;
-    return encoded * encoded;
+    return full_response(textureLoad(factors, pixel, sample));
 }
 
 fn ambient_at(pixel: vec2<i32>, sample: u32) -> vec3<f32> {

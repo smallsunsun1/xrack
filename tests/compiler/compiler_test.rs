@@ -3770,6 +3770,13 @@ fn scene_view_texture_size_is_read_only_and_cannot_drive_its_allocation() {
         ),
         (
             source.replace(
+                "texture-width: 64",
+                "fixed-texture-size: root.physical-width > 0",
+            ),
+            "layout feedback",
+        ),
+        (
+            source.replace(
                 "view.effective-texture-width",
                 "other.effective-texture-width",
             ),

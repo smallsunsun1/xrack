@@ -86,6 +86,11 @@ common --downloader_config=bazel/android_downloads.cfg
 import %workspace%/bazel/media.bazelrc
 build:media --//crates/xrack-media:enabled
 
+# Optional Windows x64 Vulkan bundle. See bindings/sdk/dlss-vulkan/README.md.
+build:dlss --repo_env=NGX_PROJECT_ID
+build:dlss --aspects=//bindings/sdk/dlss-vulkan:package.bzl%dlss_bundle
+build:dlss --output_groups=+dlss_bundle
+
 # Mobile voice I/O links the native audio device directly.
 build:mobile-voice --//crates/xrack-media:enabled
 

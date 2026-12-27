@@ -319,9 +319,13 @@ fn composite(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     return vec4<f32>(clamp(opaque.rgb + delta, vec3<f32>(0.0), vec3<f32>(65000.0)), opaque.a);
 }
 
+fn sample_delta(position: vec2<f32>, sample: u32, delta: vec3<f32>) -> vec4<f32> {
+    let limit = sample_headroom(vec2<i32>(position), sample);
+    return vec4<f32>(min(delta, vec3<f32>(limit)), 0.0);
+}
+
 @fragment
 fn composite_samples(@builtin(position) position: vec4<f32>, @builtin(sample_index) sample: u32) -> @location(0) vec4<f32> {
     let delta = reflection_delta(position.xy, sample) + indirect_delta(position.xy, sample);
-    let limit = sample_headroom(vec2<i32>(position.xy), sample);
-    return vec4<f32>(min(delta, vec3<f32>(limit)), 0.0);
+    return sample_delta(position.xy, sample, delta);
 }

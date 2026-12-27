@@ -627,6 +627,28 @@ Metal uses the aforementioned warm-up records and system-driven cache. wgpu 30 c
 
 This interface is `unsafe`. The host must ensure that the directory is private. Existing binary files can only come from the wgpu data stored in this interface. Downloadable resources, mod directory, or untrusted shared directories cannot be used. Files are separated by adapter, and temporary file atomic replacement is used, with a limit of 64 MiB. Version headers and CRC are used to detect corruption, and the source assurance is the responsibility of the host. The normal warm-up directory will not trigger the import of driver binaries.
 
+### Preparing a native Windows title
+
+An application can create one `xrack::platform::WindowWarmup` on the UI thread before opening the first desktop window. Retain it in the title controller. Pass a stable application identifier to `new`. The Windows host associates it with the next newly requested desktop device, attaches its Vulkan archive before creating the first renderer and starts one preparation worker. Other windows on that device share the in-memory program cache.
+
+The application owns the ordered shot list. Call `poll(index, last, factory)` for a one-based index on each title update until it returns `Ok(true)`. The factory runs on the worker once per batch and returns a fresh component and a closure to select a shot. A weak handle made **inside** the factory can update that component. Never bind the worker view to player state, audio, saves or the interactive window. Choose preview dimensions in the scene and include any required full-size variants. The offscreen target is 320 × 180 at scale 0.25. A receipt means the detached view has submitted its draw. It does not measure display FPS or guarantee that future material variants are cached.
+
+Use `cancel()` when leaving the title or changing settings. The caller discards the old reply without waiting for the driver. A new batch starts at 1. Stop polling on error and allow normal on-demand drawing. A slow compile can still delay a foreground draw requesting that exact pipeline. The worker shares a GPU device with the native window. The renderer's presentation handoff remains independent of this loading worker.
+
+The binary cache is local to the Windows user under `LocalAppData/XRack/Vulkan-v1`. Its subdirectory depends on the application identifier, vendor, adapter and driver. Do not distribute or import these files. `XRACK_VULKAN_CACHE=0` disables this archive for diagnostics. `XRACK_WARMUP_TRACE=1` reports per-shot elapsed time, restored byte count and write size. Restored bytes measure input to the driver, not a hit rate. The worker checkpoints after the final shot and again at shutdown so later gameplay can contribute additional pipelines. Closing a window may wait for an outstanding driver call.
+
+### Streaming into the active device cache on Windows
+
+The primary Windows desktop renderer registered with `WindowWarmup` also uses bounded background uploads for explicit `preload-meshes`, `preload-model` and `preload-textures` requests. Native embedders on Windows can opt in with `Renderer::set_streaming_uploads(true)` before starting a sequence of frames. Other renderers keep the existing frame-limited path.
+
+The scene chooses an ordered list of sources. Use stable identifiers and change lists at room boundaries, changes of intent or a discrete navigation milestone. The renderer shares two asset workers and an estimated 48 MiB admission budget between the geometry and image queues. A larger source reserves the entire allowance and runs on its own. This budget covers outstanding jobs, not total VRAM or all driver allocations. A preload with a live ticket keeps requesting redraw until the owner can publish the result.
+
+For an imported triangle mesh, a worker builds immutable vertex, index and applicable deformation buffers. It does not modify the owning renderer, evaluate animation or bind scene captures. The owner adopts buffers with the same vertex-stream identity and raster parameters used by the normal draw path. For a 2D image, a worker prepares the requested color encoding and mip levels and submits texture writes on the same device queue. The owner adopts those views only if a foreground draw has not populated the image entry. Procedural primitives, mutable model blends, expanded points and lines, cubemaps, volumes, other texture variants and material binding use the normal path.
+
+Replacing a list retires its tickets. Late results cannot publish readiness for another list. Rendering a visible asset never waits for a speculative ticket. On a miss it can still incur the regular synchronous cost. The renderer retains the normal resource lifetimes after adoption. The preload mechanism does not evict resources in active use or change the image quality. Read `preload-ready` as completion of the current explicit upload requests, not a guarantee that future shaders are warm or a frame is visible.
+
+Use `XRACK_STREAM_UPLOADS=0` for a same-build desktop comparison. `XRACK_STREAM_TRACE=1` logs the resource kind, estimated admission bytes, worker CPU elapsed time and whether the ticket accepted the result. This last signal precedes owner adoption and is not a GPU fence.
+
 ### Line of sight and terrain height
 
 The `Grid::height_line` moves forward one step along the principal axis each time, and the integer remainder of the secondary axis is retained. The starting position includes the empty spaces at both ends. Coordinate rounding, obstacle detection order, and height interpolation are consistent with direct calculations for each sampling point. When the coordinates exceed the boundary, the last row is missing, or the sampled height is invalid, it is treated as a blocked state.

@@ -28,7 +28,11 @@ mod game_pacing;
 pub mod host;
 #[cfg(not(any(target_os = "android", target_os = "ios", target_family = "wasm")))]
 mod window_pipeline;
+#[cfg(target_os = "windows")]
+mod window_warmup;
 pub use game_pacing::GameWindowOptions;
+#[cfg(target_os = "windows")]
+pub use window_warmup::WindowWarmup;
 pub use xrack_renderer_wgpu::RenderQuality;
 #[cfg(any(target_os = "android", target_os = "ios"))]
 mod haptics;

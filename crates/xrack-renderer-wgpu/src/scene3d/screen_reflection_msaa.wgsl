@@ -12,6 +12,19 @@ fn sample_depth(pixel: vec2<i32>, sample: u32) -> f32 {
 }
 
 fn nearest_sample(pixel: vec2<i32>) -> u32 {
+    // Screen rays query both the receiver and every contributing source.
+    // Let the four independent reads overlap. Strict comparisons keep the
+    // first covered sample on ties for both forward and reversed depth.
+    if textureNumSamples(depth_buffer) == 4u {
+        let z0 = sample_depth(pixel, 0u);
+        let z1 = sample_depth(pixel, 1u);
+        let z2 = sample_depth(pixel, 2u);
+        let z3 = sample_depth(pixel, 3u);
+        let first = nearer_clip_depth(z1, z0);
+        let second = nearer_clip_depth(z3, z2);
+        let last_pair = nearer_clip_depth(select(z2, z3, second), select(z0, z1, first));
+        return select(select(0u, 1u, first), select(2u, 3u, second), last_pair);
+    }
     var nearest = 0u;
     var depth = sample_depth(pixel, 0u);
     for (var sample = 1u; sample < textureNumSamples(depth_buffer); sample += 1u) {

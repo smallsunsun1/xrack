@@ -51,5 +51,33 @@ struct Params {inv:mat4x4f,previous:mat4x4f,clip:mat4x4f,viewport:vec4f,sun:vec4
         let weight=select(0.,edge*w.x*w.y*(1.-smoothstep(0.0005,0.002,abs(z+0.01-h.w))),h.w>0.);
         sum+=h.xyz*weight; weights+=weight;
     }
-    return vec4f(sum/max(weights,0.15),0.);
+    var delta=sum/max(weights,0.15);
+    // Only isolate hot, positive single samples in the additive ray pass.
+    // Direct raster highlights, contact shadows and path radiance stay intact.
+    if (u32(u.options.w)&64u)!=0u {
+        let peak=max(delta.x,max(delta.y,delta.z));
+        let tolerance=.034+.135*max(center.w,0.);
+        if peak>tolerance {
+            let at=vec2i(pos.xy/u.viewport.z);
+            let dims=vec2i(textureDimensions(signal));
+            var support=0.;
+            var count=0u;
+            for(var j=0;j<4;j++){
+                let step=select(-1,1,(j&1)==0);
+                let q=at+select(vec2i(step,0),vec2i(0,step),j>1);
+                if any(q<vec2i(0)) || any(q>=dims){continue;}
+                let a=textureLoad(signal,q,0);
+                let g=textureLoad(guide,q,0);
+                if a.w>0. && abs(a.w-(z+.01))<.00035 &&
+                    dot(center.xyz,g.xyz)>.965 && abs(center.w-g.w)<.065 {
+                    support=max(support,max(a.x,max(a.y,a.z)));
+                    count+=1u;
+                }
+            }
+            if count>=3u && peak>support+tolerance {
+                delta=min(delta,vec3f(0.))+max(delta,vec3f(0.))*((support+tolerance)/peak);
+            }
+        }
+    }
+    return vec4f(delta,0.);
 }

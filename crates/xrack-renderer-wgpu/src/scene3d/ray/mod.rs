@@ -93,6 +93,13 @@ pub(crate) async fn device(
     {
         let mut desc = standard.clone();
         if native::request(&mut desc, adapter) {
+            let cfg = settings();
+            if cfg.indirect
+                && cfg.flags & (GI | PATH) == GI
+                && adapter.get_info().device_type == w::DeviceType::DiscreteGpu
+            {
+                request_gi_limits(&mut desc.required_limits, &adapter.limits());
+            }
             match super::upscaler::request_device(adapter, &desc).await {
                 Ok(pair) => {
                     #[cfg(not(target_family = "wasm"))]
@@ -130,6 +137,66 @@ const AO: u32 = 2;
 const REFLECTION: u32 = 4;
 const GI: u32 = 8;
 const PATH: u32 = 32;
+
+// Each IndirectSample in gi.wgsl is 32 bytes. Two independent bindings
+// ping-pong between frames, so a UHD history needs 253.125 MiB per binding.
+const GI_SAMPLE_BYTES: u64 = 32;
+const GI_UHD_BYTES: u64 = 3840 * 2160 * GI_SAMPLE_BYTES;
+const GI_PORTABLE_BYTES: u64 = 96 << 20;
+
+fn request_gi_limits(request: &mut w::Limits, available: &w::Limits) {
+    let bytes = GI_UHD_BYTES
+        .min(available.max_storage_buffer_binding_size)
+        .min(available.max_buffer_size);
+    request.max_buffer_size = request.max_buffer_size.max(bytes);
+    request.max_storage_buffer_binding_size = request.max_storage_buffer_binding_size.max(bytes);
+}
+
+fn gi_history_bytes(extent: [u32; 2], limits: &w::Limits, discrete_query: bool) -> Option<u64> {
+    let budget = if discrete_query {
+        GI_UHD_BYTES
+    } else {
+        GI_PORTABLE_BYTES
+    };
+    let bytes = u64::from(extent[0])
+        .checked_mul(u64::from(extent[1]))?
+        .checked_mul(GI_SAMPLE_BYTES)?;
+    (bytes > 0
+        && bytes <= budget
+        && bytes <= limits.max_buffer_size
+        && bytes <= limits.max_storage_buffer_binding_size)
+        .then_some(bytes)
+}
+
+#[test]
+fn gi_history_obeys_adapter_limits_and_fits_two_uhd_buffers() {
+    let mut request = w::Limits::default();
+    let mut available = request.clone();
+    available.max_storage_buffer_binding_size = 1 << 30;
+    available.max_buffer_size = 1 << 30;
+    request_gi_limits(&mut request, &available);
+    assert_eq!(
+        gi_history_bytes([3840, 2160], &request, true),
+        Some(265_420_800)
+    );
+    assert_eq!(gi_history_bytes([3840, 2160], &request, false), None);
+    assert_eq!(
+        gi_history_bytes([1920, 1080], &request, false),
+        Some(66_355_200)
+    );
+    assert_eq!(gi_history_bytes([0, 2160], &request, true), None);
+    assert_eq!(gi_history_bytes([u32::MAX; 2], &request, true), None);
+    assert_eq!(gi_history_bytes([4096, 2160], &available, true), None);
+    let mut smaller = w::Limits::default();
+    available.max_storage_buffer_binding_size = 128 << 20;
+    request_gi_limits(&mut smaller, &available);
+    assert_eq!(smaller.max_storage_buffer_binding_size, 128 << 20);
+    assert_eq!(gi_history_bytes([3840, 2160], &smaller, true), None);
+    assert_eq!(
+        gi_history_bytes([1920, 1080], &smaller, true),
+        Some(66_355_200)
+    );
+}
 
 /// The ray pass sees an already shaded image. Each correction has one
 /// owner, determined from the passes and atlas slots actually allocated.
@@ -370,6 +437,7 @@ struct Settings {
     gbuffer: bool,
     adaptive: bool,
     temporal: bool,
+    stabilize: bool,
 }
 fn settings() -> Settings {
     static CFG: OnceLock<Settings> = OnceLock::new();
@@ -424,6 +492,7 @@ fn settings() -> Settings {
             refit: std::env::var("XRACK_RT_REFIT").as_deref() != Ok("0"),
             gbuffer: std::env::var("XRACK_RT_GBUFFER").as_deref() != Ok("0"),
             adaptive: std::env::var("XRACK_RT_ADAPTIVE").as_deref() != Ok("0"),
+            stabilize: std::env::var("XRACK_RT_STABILIZE").as_deref() == Ok("1"),
             temporal: std::env::var("XRACK_RT_TEMPORAL").as_deref() != Ok("0")
                 && (flags & PATH == 0 || std::env::var("XRACK_PT_DENOISE").as_deref() != Ok("0")),
         }
@@ -596,14 +665,12 @@ impl View {
                     .as_ref()
                     .and_then(|_| wave::Queues::new(d, extent)),
                 indirect: pipeline.indirect.as_ref().and_then(|_| {
-                    let bytes = u64::from(extent[0]) * u64::from(extent[1]) * 32;
-                    let limits = d.limits();
-                    (bytes
-                        <= limits
-                            .max_buffer_size
-                            .min(limits.max_storage_buffer_binding_size)
-                            .min(96 << 20))
-                    .then(|| {
+                    let discrete = query && d.adapter_info().device_type == w::DeviceType::DiscreteGpu;
+                    let size = gi_history_bytes(extent, &d.limits(), discrete);
+                    if cfg.log && size.is_none() {
+                        eprintln!("XRack ReSTIR GI history exceeds the device or memory budget at {extent:?}, using single-sample GI");
+                    }
+                    size.map(|bytes| {
                         std::array::from_fn(|_| {
                             d.create_buffer(&w::BufferDescriptor {
                                 label: Some("Indirect lighting reservoirs"),
@@ -651,7 +718,18 @@ impl View {
                 .into_iter()
                 .zip(geometry)
                 .any(|(a, b)| population_cut(a, b));
-        let short_history = flags & PATH != 0 && cfg.denoise && motion.is_some() && !cut;
+        // An animated character should not invalidate the whole room. Only
+        // allow a bounded color history here. Keep the visibility queries live
+        // and do not carry reservoirs through an untracked pose change.
+        let stabilized = cfg.stabilize && flags & PATH == 0 && cfg.debug == 0;
+        let pose_history = stabilized
+            && cfg.temporal
+            && !lighting_changed
+            && geometry == h.geometry
+            && self.scene.skinned > 0
+            && surface.is_some();
+        let short_history =
+            !cut && (pose_history || flags & PATH != 0 && cfg.denoise && motion.is_some());
         if flags != h.flags || cut || (moving && !short_history) {
             h.frame = 0;
         }
@@ -749,6 +827,7 @@ impl View {
                     | u32::from(resample) << 3
                     | u32::from(flags & PATH != 0 && cfg.denoise) << 4
                     | u32::from(moving) << 5
+                    | u32::from(stabilized) << 6
                     | cfg.bounces << 8
                     | h.still_frames << 12) as f32,
             ],

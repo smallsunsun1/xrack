@@ -55,10 +55,26 @@ fn decode_depth(encoded: f32) -> f32 {
     return settings.depth_mapping.tilt_limits.z * (exp2(encoded) - 1.0);
 }
 
+// After super resolution the color is at display size while depth
+// still describes the raster. Keep identical coordinates at native size.
+fn raster_pixel(pixel: vec2<i32>, size: vec2<u32>) -> vec2<i32> {
+    let source_size = textureDimensions(source);
+    if all(source_size == size) {
+        return pixel;
+    }
+    let at = (vec2<f32>(pixel) + 0.5) * vec2<f32>(size) / vec2<f32>(source_size);
+    return clamp(vec2<i32>(at), vec2<i32>(0), vec2<i32>(size) - 1);
+}
+
+fn single_depth(pixel: vec2<i32>) -> f32 {
+    return textureLoad(depth, raster_pixel(pixel, textureDimensions(depth)), 0);
+}
+
 fn nearest_sample(pixel: vec2<i32>) -> f32 {
+    let at = raster_pixel(pixel, textureDimensions(depth_msaa));
     var clip = clear_clip_depth();
     for (var sample = 0u; sample < textureNumSamples(depth_msaa); sample += 1u) {
-        clip = closest_clip_depth(clip, textureLoad(depth_msaa, pixel, sample));
+        clip = closest_clip_depth(clip, textureLoad(depth_msaa, at, sample));
     }
     return clip;
 }
@@ -124,8 +140,8 @@ fn quad(point: vec4<f32>) -> array<vec2<i32>, 4> {
 fn reduce_sample(point: vec4<f32>) -> ReducedLayers {
     let pixels = quad(point);
     return prefilter(pixels, vec4<f32>(
-        textureLoad(depth, pixels[0], 0), textureLoad(depth, pixels[1], 0),
-        textureLoad(depth, pixels[2], 0), textureLoad(depth, pixels[3], 0)
+        single_depth(pixels[0]), single_depth(pixels[1]),
+        single_depth(pixels[2]), single_depth(pixels[3])
     ));
 }
 
@@ -274,7 +290,7 @@ fn composite_pixel(pixel: vec2<i32>, clip: f32) -> vec4<f32> {
 @fragment
 fn composite(@builtin(position) point: vec4<f32>) -> @location(0) vec4<f32> {
     let pixel = vec2<i32>(point.xy);
-    return composite_pixel(pixel, textureLoad(depth, pixel, 0));
+    return composite_pixel(pixel, single_depth(pixel));
 }
 
 @fragment

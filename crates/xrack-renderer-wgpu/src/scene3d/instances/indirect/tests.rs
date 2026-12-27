@@ -245,6 +245,56 @@ fn parent_transform_composition_matches_cold_rows_and_resets_after_rotation() ->
 }
 
 #[test]
+fn single_bounce_msaa_matches_general_composite_across_layouts() -> Result<()> {
+    use crate::scene3d::multisampling::SampleCount;
+    let mut renderer = setup()?;
+    if !renderer
+        .scene3d
+        .sample_support
+        .compact_diffuse(SampleCount::X4)
+    {
+        return Ok(());
+    }
+    renderer.set_render_quality(crate::RenderQuality::Native);
+    let mut window = scene(360, false);
+    let view = &mut window.children[0];
+    view.set_property("screen-space-global-illumination", Value::Bool(true));
+    view.set_property("multisampling", Value::Bool(true));
+    view.set_property("ray-tracing", Value::Bool(false));
+    view.set_property("ssgi-simulated-bounce-enabled", Value::Bool(false));
+    view.set_property("scene-background", Value::Color(Color(0x172b44ff)));
+    let input = Interaction::default();
+    for compact in [true, false] {
+        if !compact {
+            renderer.scene3d.sample_support.disable_compact_diffuse();
+        }
+        for yaw in [0., 21.] {
+            camera(&mut window, yaw, true);
+            let before = renderer.scene_draw_stats();
+            renderer.scene3d.screen_lighting.force_general_composite = true;
+            let expected = renderer.snapshot(&window, 640, 360, 1., &input)?.rgba;
+            renderer.scene3d.screen_lighting.force_general_composite = false;
+            let actual = renderer.snapshot(&window, 640, 360, 1., &input)?.rgba;
+            let after = renderer.scene_draw_stats();
+            assert_eq!(after.last_sample_count, 4);
+            assert_eq!(
+                after.screen_indirect_resolves - before.screen_indirect_resolves,
+                2
+            );
+            assert_eq!(
+                after.screen_indirect_bounce_passes,
+                before.screen_indirect_bounce_passes
+            );
+            assert!(
+                actual == expected,
+                "single bounce mismatch at {yaw}, compact={compact}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn compact_diffuse_msaa_matches_full_metadata() -> Result<()> {
     use crate::scene3d::multisampling::SampleCount;
     let mut renderer = setup()?;
@@ -338,6 +388,44 @@ fn fused_supersampling_preserves_half_float_rounding_and_skips_effects() -> Resu
             stable == actual,
             "different display pixels at {scale}/{brightness}"
         );
+    }
+    Ok(())
+}
+
+#[test]
+fn reconstruction_preserves_hdr_bloom_and_focus_on_explicit_requests() -> Result<()> {
+    let mut renderer = setup()?;
+    let mut window = scene(256, false);
+    let props = &mut window.children[0].properties;
+    props.insert("width", Length(1280.).into());
+    props.insert("height", Length(720.).into());
+    props.insert("scene-hdr", Value::Bool(true));
+    props.insert("scene-background", Value::Color(Color(0x283344ff)));
+    props.insert("ray-tracing", Value::Bool(false));
+    props.insert("scene-exposure", Value::Float(1.25));
+    props.insert("bloom", Value::Bool(true));
+    props.insert("depth-of-field", Value::Bool(true));
+    let requested = matches!(
+        std::env::var("XRACK_UPSCALER").as_deref(),
+        Ok("dlss" | "temporal")
+    );
+    renderer.set_render_quality(crate::RenderQuality::Quality);
+    for msaa in [false, true] {
+        window.children[0].set_property("multisampling", Value::Bool(msaa));
+        camera(&mut window, if msaa { 4. } else { 0. }, true);
+        let before = renderer.scene_draw_stats();
+        let shot = renderer.snapshot(&window, 1280, 720, 1., &Interaction::default())?;
+        let after = renderer.scene_draw_stats();
+        assert_eq!(shot.rgba.len(), 1280 * 720 * 4);
+        assert!(shot.rgba.chunks_exact(4).any(|p| p != &shot.rgba[..4]));
+        assert_eq!(
+            after.reconstructed_frames - before.reconstructed_frames,
+            u64::from(requested)
+        );
+        assert_eq!(after.last_raster_size != [1280, 720], requested);
+        assert!(after.depth_of_field_passes > before.depth_of_field_passes);
+        assert!(after.bloom_passes > before.bloom_passes);
+        assert!(after.display_resolves > before.display_resolves);
     }
     Ok(())
 }

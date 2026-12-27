@@ -731,6 +731,7 @@ builtin_item!(
         "environment-sky": Record("ProceduralSky3D") => Binding affects Paint via Sky,
         "environment-skybox": Bool => Binding affects Paint,
         "environment-yaw": Float => Binding affects Paint,
+        "fixed-texture-size": Bool => Binding affects Paint,
         "fog-color": Color => Binding affects Paint,
         "fog-density": Float => Binding affects Paint,
         "fog-depth-curve": Float => Binding affects Paint,

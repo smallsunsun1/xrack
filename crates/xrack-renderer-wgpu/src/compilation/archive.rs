@@ -23,7 +23,15 @@ const GROUPS: &[GameProgram] = &[
 ];
 
 fn read(path: &Path, max: u64) -> io::Result<Vec<u8>> {
-    let file = std::fs::File::open(path)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_FLAG_OPEN_REPARSE_POINT: never follow a link to imported bytes.
+        options.custom_flags(0x0020_0000);
+    }
+    let file = options.open(path)?;
     if !file.metadata()?.is_file() {
         return Err(io::ErrorKind::InvalidData.into());
     }
@@ -160,6 +168,7 @@ impl crate::Renderer {
 pub struct VulkanArchive {
     cache: wgpu::PipelineCache,
     path: PathBuf,
+    loaded_bytes: usize,
 }
 
 fn encode(data: &[u8]) -> Vec<u8> {
@@ -182,6 +191,12 @@ fn decode(bytes: &[u8]) -> Option<&[u8]> {
     (crc.sum().to_le_bytes() == sum).then_some(data)
 }
 impl VulkanArchive {
+    /// Valid archive bytes offered to the driver. The driver may still
+    /// discard incompatible entries and build them on demand.
+    pub fn loaded_bytes(&self) -> usize {
+        self.loaded_bytes
+    }
+
     pub fn save(&self) -> io::Result<usize> {
         let Some(data) = self.cache.get_data() else {
             return Ok(0);
@@ -246,7 +261,11 @@ impl crate::RenderDevice {
             return Err(error.to_string());
         }
         self.programs.attach_driver(cache.clone())?;
-        Ok(Some(VulkanArchive { cache, path }))
+        Ok(Some(VulkanArchive {
+            cache,
+            path,
+            loaded_bytes: data.map_or(0, <[u8]>::len),
+        }))
     }
 }
 

@@ -351,7 +351,7 @@ fn viewport_effects_reuse_geometry_but_publish_new_values() -> Result<(), Box<dy
     use xrack_runtime::{Value, update_profile};
     fn check<C: Component>(planned: bool, component: C, mut advance: impl FnMut(&mut C, i64)) {
         let mut ui = UiDriver::headless(component, VIEWPORT);
-        for phase in 1..=5 {
+        for phase in 1..=6 {
             let before = ui.node("view").clone();
             let layout = ui.prepared_frame().layout().clone();
             let sample = update_profile::measure(|| ui.update(|c| advance(c, phase))).unwrap();
@@ -386,12 +386,16 @@ fn viewport_effects_reuse_geometry_but_publish_new_values() -> Result<(), Box<dy
                 Some(&Value::Int(if phase >= 3 { 512 } else { 256 }))
             );
             assert_eq!(
+                view.properties.get("fixed-texture-size"),
+                Some(&Value::Bool(phase >= 6))
+            );
+            assert_eq!(
                 ui.bounds("view").width,
                 if phase >= 4 { 180. } else { 120. }
             );
             assert_eq!(
                 view.text("accessible-name"),
-                Some(if phase == 5 { "after" } else { "before" })
+                Some(if phase >= 5 { "after" } else { "before" })
             );
         }
         // Exercise hit testing and callback routing after both a resize and

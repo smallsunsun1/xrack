@@ -1,11 +1,21 @@
 // Optional NGX bridge. The SDK and vendor runtime stay outside XRack.
+#if defined(_WIN32)
+#define WIN32_LEAN_AND_MEAN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+#ifndef XRACK_NGX_ID
+#include "xrack_ngx_project.h"
+#endif
 #include <vulkan/vulkan.h>
 #include <nvsdk_ngx_helpers_vk.h>
 #include <cstdint>
 #include <mutex>
 #include <cstdio>
 #include <cstring>
-#include <new>
+#include <cstdlib>
 
 #ifdef _WIN32
 #define XR_EXPORT extern "C" __declspec(dllexport)
@@ -69,9 +79,42 @@ struct Context {
     NVSDK_NGX_Handle* feature;
     uint32_t width, height, out_width, out_height, reverse;
 };
-std::mutex gate;
-// The NGX capability parameter block and init/shutdown are process-wide.
-bool in_use = false;
+#ifdef _WIN32
+// Match the NGX CRT without pulling the LLVM toolchain's C++ threading
+// runtime (which has a different Windows wide-stdio ABI) into the DLL.
+struct Gate {
+    SRWLOCK value = SRWLOCK_INIT;
+    void lock() { AcquireSRWLockExclusive(&value); }
+    void unlock() { ReleaseSRWLockExclusive(&value); }
+};
+#else
+using Gate = std::mutex;
+#endif
+Gate gate;
+// The title warmup renderer may share a device with the window. Initialize
+// NGX once, but give each renderer its own parameter map and feature history.
+VkDevice active_device = VK_NULL_HANDLE;
+size_t clients = 0;
+
+bool initialize(VkInstance instance, VkPhysicalDevice physical, VkDevice device,
+                const wchar_t* data_dir) {
+#ifdef _WIN32
+    // Use the loader that owns the live wgpu instance. Do not search the
+    // current working directory or require a system Vulkan SDK at build time.
+    auto loader = GetModuleHandleW(L"vulkan-1.dll");
+    auto getInstance = loader ? reinterpret_cast<PFN_vkGetInstanceProcAddr>(
+        GetProcAddress(loader, "vkGetInstanceProcAddr")) : nullptr;
+    auto getDevice = loader ? reinterpret_cast<PFN_vkGetDeviceProcAddr>(
+        GetProcAddress(loader, "vkGetDeviceProcAddr")) : nullptr;
+    if (!getInstance || !getDevice) return false;
+#else
+    auto getInstance = vkGetInstanceProcAddr;
+    auto getDevice = vkGetDeviceProcAddr;
+#endif
+    auto rc = NVSDK_NGX_VULKAN_Init_with_ProjectID(XRACK_NGX_ID, NVSDK_NGX_ENGINE_TYPE_CUSTOM,
+        "XRack",data_dir,instance,physical,device,getInstance,getDevice);
+    return NVSDK_NGX_SUCCEED(rc);
+}
 
 auto resource(Image image, VkFormat format, uint32_t w, uint32_t h, bool writable=false) {
     VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1};
@@ -81,16 +124,15 @@ auto resource(Image image, VkFormat format, uint32_t w, uint32_t h, bool writabl
 
 XR_EXPORT void* xrack_dlss_start_v1(VkInstance instance, VkPhysicalDevice physical, VkDevice device,
                                     const wchar_t* data_dir, const Extensions* extensions) {
-    std::lock_guard<std::mutex> lock(gate);
-    if (in_use || !device || !physical || !instance || !data_dir) return nullptr;
-    if (!extensions || !requirements(instance,physical,data_dir,*extensions)) return nullptr;
-    auto* state = new(std::nothrow) Context{};
+    std::lock_guard<Gate> lock(gate);
+    if (!device || !physical || !instance || !data_dir || !extensions) return nullptr;
+    if (clients && device != active_device) return nullptr;
+    auto* state = static_cast<Context*>(std::calloc(1, sizeof(Context)));
     if (!state) return nullptr;
     state->device = device;
-    auto rc = NVSDK_NGX_VULKAN_Init_with_ProjectID(XRACK_NGX_ID, NVSDK_NGX_ENGINE_TYPE_CUSTOM,
-        "XRack",data_dir,instance,physical,device,vkGetInstanceProcAddr,vkGetDeviceProcAddr);
-    if (NVSDK_NGX_FAILED(rc)) {
-        delete state;
+    if (!clients && (!requirements(instance,physical,data_dir,*extensions)
+        || !initialize(instance,physical,device,data_dir))) {
+        std::free(state);
         return nullptr;
     }
     int available = 0;
@@ -98,16 +140,17 @@ XR_EXPORT void* xrack_dlss_start_v1(VkInstance instance, VkPhysicalDevice physic
         || NVSDK_NGX_FAILED(NVSDK_NGX_Parameter_GetI(state->parameters,
             NVSDK_NGX_Parameter_SuperSampling_Available,&available)) || !available) {
         if (state->parameters) NVSDK_NGX_VULKAN_DestroyParameters(state->parameters);
-        NVSDK_NGX_VULKAN_Shutdown1(device);
-        delete state;
+        if (!clients) NVSDK_NGX_VULKAN_Shutdown1(device);
+        std::free(state);
         return nullptr;
     }
-    in_use = true;
+    active_device = device;
+    ++clients;
     return state;
 }
 
 XR_EXPORT int xrack_dlss_record_v1(void* handle,const Frame* f) {
-    std::lock_guard<std::mutex> lock(gate);
+    std::lock_guard<Gate> lock(gate);
     auto* state = static_cast<Context*>(handle);
     if (!state || !f || !f->command) return 0;
     if (!state->feature) {
@@ -118,7 +161,8 @@ XR_EXPORT int xrack_dlss_record_v1(void* handle,const Frame* f) {
         create.Feature.InTargetHeight=f->out_height;
         create.Feature.InPerfQualityValue=NVSDK_NGX_PerfQuality_Value_MaxQuality;
         create.InFeatureCreateFlags=NVSDK_NGX_DLSS_Feature_Flags_IsHDR |
-            NVSDK_NGX_DLSS_Feature_Flags_MVLowRes | NVSDK_NGX_DLSS_Feature_Flags_AutoExposure;
+            NVSDK_NGX_DLSS_Feature_Flags_MVLowRes | NVSDK_NGX_DLSS_Feature_Flags_MVJittered |
+            NVSDK_NGX_DLSS_Feature_Flags_AutoExposure;
         if (f->reverse) create.InFeatureCreateFlags |= NVSDK_NGX_DLSS_Feature_Flags_DepthInverted;
         auto result=NGX_VULKAN_CREATE_DLSS_EXT1(state->device,f->command,1,1,&state->feature,
             state->parameters,&create);
@@ -153,12 +197,14 @@ XR_EXPORT int xrack_dlss_record_v1(void* handle,const Frame* f) {
 }
 
 XR_EXPORT void xrack_dlss_stop_v1(void* handle) {
-    std::lock_guard<std::mutex> lock(gate);
+    std::lock_guard<Gate> lock(gate);
     auto* state = static_cast<Context*>(handle);
     if (!state) return;
     if (state->feature) NVSDK_NGX_VULKAN_ReleaseFeature(state->feature);
     NVSDK_NGX_VULKAN_DestroyParameters(state->parameters);
-    NVSDK_NGX_VULKAN_Shutdown1(state->device);
-    delete state;
-    in_use=false;
+    if (--clients == 0) {
+        NVSDK_NGX_VULKAN_Shutdown1(active_device);
+        active_device = VK_NULL_HANDLE;
+    }
+    std::free(state);
 }

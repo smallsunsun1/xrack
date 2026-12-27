@@ -160,7 +160,8 @@ impl IndirectLayout {
 pub(super) struct ScreenLighting {
     radiance: Option<Attachment>,
     data: [Option<Attachment>; 3],
-    layout: (bool, IndirectLayout),
+    params: Option<(Vec<u8>, wgpu::Buffer)>,
+    scratch: Vec<u8>,
     reflection: [Option<Attachment>; 2],
     indirect: [Option<Attachment>; 2],
     filtered: Option<Attachment>,
@@ -169,7 +170,9 @@ pub(super) struct ScreenLighting {
     indirect_trace: [[Option<PassPipeline>; 2]; screen_depth::MODES],
     bounce: [[Option<PassPipeline>; 2]; screen_depth::MODES],
     denoise: Option<PassPipeline>,
-    composite: [[Option<PassPipeline>; 10]; screen_depth::MODES],
+    composite: [[Option<PassPipeline>; 12]; screen_depth::MODES],
+    #[cfg(test)]
+    pub(super) force_general_composite: bool,
 }
 
 pub(super) struct OpaqueSurfaces {
@@ -246,11 +249,8 @@ impl ScreenLighting {
         samples: SampleCount,
         indirect: IndirectLayout,
     ) -> OpaqueSurfaces {
-        let layout = (samples.multisampled(), indirect);
-        if self.layout != layout {
-            self.layout = layout;
-            self.data = Default::default();
-        }
+        // Match each attachment independently. Diffuse and full layouts
+        // share the same wide normal target even when reflection visibility changes.
         let formats = surface_formats(samples.multisampled(), indirect);
         OpaqueSurfaces {
             indirect,
@@ -284,7 +284,9 @@ impl ScreenLighting {
         let bounce = settings.indirect.map_or(0.0, |settings| settings.bounce);
         let [rw, rh] = reflection_size.unwrap_or([0; 2]).map(|axis| axis as f32);
         let [iw, ih] = indirect_size.unwrap_or([0; 2]).map(|axis| axis as f32);
-        let mut bytes = Vec::with_capacity(screen_depth::UNIFORM_BYTES + 80);
+        let mut bytes = std::mem::take(&mut self.scratch);
+        bytes.clear();
+        bytes.reserve(screen_depth::UNIFORM_BYTES + 80);
         screen_depth::write(&mut bytes, camera);
         append_floats(
             &mut bytes,
@@ -326,12 +328,21 @@ impl ScreenLighting {
                 [iw, ih, settings.rays as f32, settings.steps as f32]
             }),
         );
-        let params = buffer(
-            device,
-            "XRack screen lighting parameters",
-            &bytes,
-            wgpu::BufferUsages::UNIFORM,
-        );
+        // View motion usually leaves projection and lighting parameters
+        // unchanged. Never rewrite a buffer referenced by an earlier viewport.
+        if self.params.as_ref().is_some_and(|(old, _)| *old != bytes) {
+            self.params = None;
+        }
+        let (_, params) = self.params.get_or_insert_with(|| {
+            let params = buffer(
+                device,
+                "XRack screen lighting parameters",
+                &bytes,
+                wgpu::BufferUsages::UNIFORM,
+            );
+            (std::mem::take(&mut bytes), params)
+        });
+        self.scratch = bytes;
         let projection = screen_depth::mode(camera);
         let depth_mode = projection as usize;
         let samples = match target {
@@ -455,17 +466,27 @@ impl ScreenLighting {
         else {
             return [0; 3];
         };
+        // The 4x single-bounce variants have smaller resource interfaces.
+        // Keep the general pipeline for all other combinations.
+        let single_bounce = samples == SampleCount::X4 && packed && bounce == 0.0;
+        #[cfg(test)]
+        let single_bounce = single_bounce && !self.force_general_composite;
+        let diffuse_only = single_bounce && surfaces.indirect == IndirectLayout::Diffuse;
         let mut composite_inputs = vec![
             uniform,
             texture(2, depth),
             texture(3, &surfaces.data[0]),
             texture(4, &surfaces.data[1]),
             texture(5, &surfaces.data[2]),
-            texture(6, reflected),
-            texture(8, reflection_guide),
         ];
+        if !diffuse_only {
+            composite_inputs.extend([texture(6, reflected), texture(8, reflection_guide)]);
+        }
         if let Some([light, guide, bounce]) = indirect {
-            composite_inputs.extend([texture(9, light), texture(10, guide), texture(11, bounce)]);
+            composite_inputs.extend([texture(9, light), texture(10, guide)]);
+            if !single_bounce {
+                composite_inputs.push(texture(11, bounce));
+            }
         }
         let (mode, fragment, format, attachment) = match target {
             ScreenTarget::Single { color, hdr } => {
@@ -501,17 +522,23 @@ impl ScreenLighting {
                 },
             ),
         };
-        let composite = self.composite[depth_mode][5 * usize::from(packed) + mode]
-            .get_or_insert_with(|| {
-                PassPipeline::new(
-                    device,
-                    shader,
-                    fragment,
-                    format,
-                    samples,
-                    (projection, false),
-                )
-            });
+        let (slot, fragment) = if diffuse_only {
+            (10, "composite_diffuse_samples")
+        } else if single_bounce {
+            (11, "composite_reflected_samples")
+        } else {
+            (5 * usize::from(packed) + mode, fragment)
+        };
+        let composite = self.composite[depth_mode][slot].get_or_insert_with(|| {
+            PassPipeline::new(
+                device,
+                shader,
+                fragment,
+                format,
+                samples,
+                (projection, false),
+            )
+        });
         composite.draw(device, encoder, &composite_inputs, &[Some(attachment)]);
         [
             reflection_size,
@@ -619,6 +646,7 @@ fn surface_formats(multisampled: bool, indirect: IndirectLayout) -> [wgpu::Textu
 }
 
 struct PassPipeline {
+    label: &'static str,
     render: wgpu::RenderPipeline,
     inputs: wgpu::BindGroupLayout,
 }
@@ -694,7 +722,18 @@ impl PassPipeline {
             cache: None,
         });
         let inputs = render.get_bind_group_layout(0);
-        Self { render, inputs }
+        let label = match fragment {
+            "trace" => "XRack screen reflection trace",
+            "trace_indirect" => "XRack screen indirect trace",
+            "denoise_indirect" => "XRack screen indirect denoise",
+            "simulate_bounce" => "XRack screen indirect bounce",
+            _ => "XRack screen reflection resolve",
+        };
+        Self {
+            label,
+            render,
+            inputs,
+        }
     }
 
     fn draw(
@@ -712,7 +751,7 @@ impl PassPipeline {
         let mut pass = crate::viewport_gpu_timing::render_pass(
             encoder,
             &wgpu::RenderPassDescriptor {
-                label: Some("XRack screen reflection resolve"),
+                label: Some(self.label),
                 color_attachments: attachments,
                 ..Default::default()
             },

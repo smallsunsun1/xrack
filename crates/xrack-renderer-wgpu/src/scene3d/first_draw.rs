@@ -44,6 +44,22 @@ fn warm_variant(reflections: bool, indirect: super::screen_lighting::IndirectLay
 }
 
 const LIMIT: usize = 4;
+// Keep iOS at one job per worker. Desktop levels often contain several
+// variants per worker, with many sharing a layout and shader module.
+const WARM_KEYS: usize = if cfg!(target_os = "windows") {
+    4 * LIMIT
+} else {
+    LIMIT
+};
+
+fn distribute<T>(keys: Vec<T>) -> [Vec<T>; LIMIT] {
+    let mut lanes = std::array::from_fn(|_| Vec::new());
+    for (index, key) in keys.into_iter().skip(1).enumerate() {
+        lanes[index % LIMIT].push(key);
+    }
+    lanes
+}
+
 pub(crate) struct Batch {
     scope: SceneScope,
     pool: AssetPool<usize, ()>,
@@ -119,11 +135,11 @@ impl Batch {
                 if !keys.contains(&key) {
                     keys.push(key);
                 }
-                if keys.len() == LIMIT + 1 {
+                if keys.len() == WARM_KEYS + 1 {
                     break;
                 }
             }
-            if keys.len() == LIMIT + 1 {
+            if keys.len() == WARM_KEYS + 1 {
                 break;
             }
         }
@@ -131,33 +147,37 @@ impl Batch {
         // Leave the first draw to the encoder thread. The device cache joins
         // identical requests, and cold misses retain normal on-demand creation.
         let mut launched = false;
-        for (slot, (surface, mode, reverse_winding, program)) in
-            keys.into_iter().skip(1).enumerate()
-        {
+        let out: ColorOutput<'static> = ColorOutput {
+            attachment_blends: None,
+            ..output
+        };
+        for (slot, lane) in distribute(keys).into_iter().enumerate() {
+            if lane.is_empty() {
+                continue;
+            }
             let device = device.clone();
-            let out: ColorOutput<'static> = ColorOutput {
-                attachment_blends: None,
-                reverse_winding,
-                ..output
-            };
+            let key = (usize::from(variant) * 2 + target) * LIMIT + slot;
             if self
                 .pool
-                .preload(
-                    (usize::from(variant) * 2 + target) * LIMIT + slot,
-                    1,
-                    self.scope.token(),
-                    move |_| {
-                        let mut local = Pipelines::new(&device);
+                .preload(key, 1, self.scope.token(), move |owner| {
+                    let mut local = Pipelines::new(&device);
+                    for (surface, mode, reverse_winding, program) in lane {
+                        if !owner.is_alive() {
+                            break;
+                        }
                         let _ = local.get(
                             &device,
                             surface,
-                            out,
+                            ColorOutput {
+                                reverse_winding,
+                                ..out
+                            },
                             mode,
                             program.as_ref().map(OwnedProgram::program),
                         );
-                        Ok(())
-                    },
-                )
+                    }
+                    Ok(())
+                })
                 .is_ok()
             {
                 launched = true;
@@ -217,4 +237,14 @@ fn prewarm_distinguishes_opaque_lighting_variants() {
         assert_eq!(mask & variant, 0);
         mask |= variant;
     }
+}
+
+#[test]
+fn prewarm_distributes_in_first_use_order_without_repeating_the_first_draw() {
+    let lanes = distribute((0..12).collect());
+    assert_eq!(
+        lanes,
+        [vec![1, 5, 9], vec![2, 6, 10], vec![3, 7, 11], vec![4, 8]]
+    );
+    assert!(distribute(vec![0]).iter().all(Vec::is_empty));
 }

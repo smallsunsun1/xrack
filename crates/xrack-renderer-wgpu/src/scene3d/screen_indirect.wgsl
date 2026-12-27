@@ -142,6 +142,72 @@ fn simulate_bounce(@builtin(position) position: vec4<f32>) -> @location(0) vec4<
     return vec4<f32>(bounced / f32(count), 0.0);
 }
 
+struct DiffuseGather {
+    base: vec2<i32>,
+    limit: vec2<i32>,
+    fraction: vec2<f32>,
+    depth: f32,
+    normal: vec3<f32>,
+}
+
+fn diffuse_gather(position: vec2<f32>, sample: u32, n: vec3<f32>) -> DiffuseGather {
+    let pixel = vec2<i32>(position);
+    let depth = view_depth(pixel, sample_depth(pixel, sample));
+    let site = position / settings.extents.xy * settings.indirect_buffer.xy - 0.5;
+    return DiffuseGather(vec2<i32>(floor(site)), vec2<i32>(settings.indirect_buffer.xy) - 1, fract(site), depth, n);
+}
+
+fn tap_weight(gather: DiffuseGather, offset: vec2<i32>, at: vec2<i32>) -> f32 {
+    let bilinear = select(1.0 - gather.fraction, gather.fraction, offset != vec2<i32>(0));
+    let guide = textureLoad(indirect_guides, at, 0);
+    return bilinear.x * bilinear.y * guide_weight(guide, gather.normal, gather.depth);
+}
+
+fn diffuse_tap(gather: DiffuseGather, offset: vec2<i32>) -> vec4<f32> {
+    let at = clamp(gather.base + offset, vec2<i32>(0), gather.limit);
+    return textureLoad(indirect_light, at, 0) * tap_weight(gather, offset, at);
+}
+
+// The caller specializes the metadata layout. Keep the four independent
+// taps in the same accumulation order as the general bounce path.
+fn single_bounce_delta(position: vec2<f32>, sample: u32, compact: bool) -> vec3<f32> {
+    let pixel = vec2<i32>(position);
+    let data = textureLoad(surfaces, pixel, sample);
+    if (data.z & 32768u) == 0u {
+        return vec3<f32>(0.0);
+    }
+    let material = textureLoad(factors, pixel, sample);
+    var response: vec3<f32>;
+    if compact {
+        response = compact_response(data);
+    } else {
+        response = full_response(material);
+    }
+    response *= settings.indirect.z;
+    let high = select(material.w, material.x, compact);
+    let ambient = unpack_ambient(data.w | (high << 16u)) * settings.indirect.w;
+    if all(response == vec3<f32>(0.0)) && all(ambient == vec3<f32>(0.0)) {
+        return vec3<f32>(0.0);
+    }
+    let gather = diffuse_gather(position, sample, unpack_screen_normal(data.y));
+    let light = diffuse_tap(gather, vec2<i32>(0, 0))
+        + diffuse_tap(gather, vec2<i32>(1, 0))
+        + diffuse_tap(gather, vec2<i32>(0, 1))
+        + diffuse_tap(gather, vec2<i32>(1, 1));
+    return light.rgb * response - ambient * clamp(light.a, 0.0, 1.0);
+}
+
+@fragment
+fn composite_diffuse_samples(@builtin(position) position: vec4<f32>, @builtin(sample_index) sample: u32) -> @location(0) vec4<f32> {
+    return sample_delta(position.xy, sample, single_bounce_delta(position.xy, sample, true));
+}
+
+@fragment
+fn composite_reflected_samples(@builtin(position) position: vec4<f32>, @builtin(sample_index) sample: u32) -> @location(0) vec4<f32> {
+    let delta = reflection_delta(position.xy, sample) + single_bounce_delta(position.xy, sample, false);
+    return sample_delta(position.xy, sample, delta);
+}
+
 fn indirect_delta(position: vec2<f32>, sample: u32) -> vec3<f32> {
     let pixel = vec2<i32>(position);
     let n = indirect_normal(pixel, sample);
@@ -153,18 +219,13 @@ fn indirect_delta(position: vec2<f32>, sample: u32) -> vec3<f32> {
     if all(response == vec3<f32>(0.0)) && all(ambient == vec3<f32>(0.0)) {
         return vec3<f32>(0.0);
     }
-    let depth = view_depth(pixel, sample_depth(pixel, sample));
-    let site = position / settings.extents.xy * settings.indirect_buffer.xy - 0.5;
-    let base = vec2<i32>(floor(site));
-    let fraction = fract(site);
+    let gather = diffuse_gather(position, sample, n);
     var gathered = vec4<f32>(0.0);
     var bounced = vec3<f32>(0.0);
     for (var index = 0; index < 4; index += 1) {
         let offset = vec2<i32>(index & 1, index >> 1);
-        let at = clamp(base + offset, vec2<i32>(0), vec2<i32>(settings.indirect_buffer.xy) - 1);
-        let bilinear = select(1.0 - fraction, fraction, offset != vec2<i32>(0));
-        let guide = textureLoad(indirect_guides, at, 0);
-        let weight = bilinear.x * bilinear.y * guide_weight(guide, n, depth);
+        let at = clamp(gather.base + offset, vec2<i32>(0), gather.limit);
+        let weight = tap_weight(gather, offset, at);
         gathered += textureLoad(indirect_light, at, 0) * weight;
         if settings.reflection.y > 0.0 {
             bounced += textureLoad(indirect_bounce, at, 0).rgb * weight;

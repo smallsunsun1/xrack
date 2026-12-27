@@ -119,6 +119,33 @@ pub(crate) struct WindowPipeline {
 }
 
 impl WindowPipeline {
+    /// Defers only the timer's own request. Input, OS damage and a pending
+    /// viewport wake must still be able to draw before the next fixed step.
+    #[cfg(target_os = "windows")]
+    pub fn defer_fixed_redraw(
+        &self,
+        timers: &xrack_runtime::TimerQueue,
+        wake: &mut Option<Instant>,
+        now: Instant,
+    ) -> bool {
+        if !self.missed_step {
+            return false;
+        }
+        let Some(at) = timers
+            .next_game_step()
+            .and_then(|delta| now.checked_add(delta))
+        else {
+            return false;
+        };
+        // A mixed queue contains a display-driven animation that needs
+        // the normal redraw path even if a fixed clock is also pending.
+        if !timers.fixed_step_due(at) {
+            return false;
+        }
+        *wake = Some(wake.map_or(at, |old| old.min(at)));
+        true
+    }
+
     /// Called before input sampling, animation ticks or surface acquisition.
     /// Coalesce redraws while busy. The event loop keeps servicing input.
     pub fn defer(&mut self, events: &WindowEvents) -> bool {
@@ -266,6 +293,37 @@ impl Drop for WindowPipeline {
 mod tests {
     use super::*;
     use std::time::Duration;
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn missed_step_waits_only_for_fixed_clocks_and_preserves_an_earlier_wake() {
+        use xrack_runtime::{TimerConfig, TimerQueue, TimerSlot};
+        let start = Instant::now();
+        let clock = TimerSlot::frame().register(TimerConfig::fixed_step(100, 4), |_| true);
+        let second = TimerSlot::frame().register(TimerConfig::fixed_step(50, 4), |_| true);
+        let frame = TimerSlot::frame().register(TimerConfig::frame(), |_| true);
+        let mut timers = TimerQueue::default();
+        timers.sync(start, [&clock, &second]);
+        timers.set_frame_baselines(start);
+        let now = start + Duration::from_millis(6);
+        assert!(timers.frame_deliveries(now).is_empty());
+        let mut pipeline = WindowPipeline::default();
+        let mut wake = None;
+        assert!(!pipeline.defer_fixed_redraw(&timers, &mut wake, now));
+        pipeline.missed_step = true;
+        assert!(pipeline.defer_fixed_redraw(&timers, &mut wake, now));
+        assert_eq!(wake, Some(start + Duration::from_millis(10)));
+        let earlier = now + Duration::from_millis(1);
+        wake = Some(earlier);
+        assert!(pipeline.defer_fixed_redraw(&timers, &mut wake, now));
+        assert_eq!(wake, Some(earlier));
+        timers.sync(now, [&clock, &frame]);
+        wake = None;
+        assert!(!pipeline.defer_fixed_redraw(&timers, &mut wake, now));
+        assert_eq!(wake, None);
+        timers.sync(now, []);
+        assert!(!pipeline.defer_fixed_redraw(&timers, &mut wake, now));
+    }
+
     #[test]
     fn bursts_arm_one_wake_and_a_finished_frame_never_parks() {
         let gate = SubmissionSignal::default();

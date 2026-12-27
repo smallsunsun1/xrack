@@ -1052,11 +1052,11 @@ impl Renderer {
                 let _queue = crate::encoding::span(crate::encoding::Phase::SceneSubmit);
                 self.scene3d.finish_uploads(&encoder);
                 xrack_runtime::update_profile::submit_gpu();
-                crate::render_graph::Submission::one(
-                    &self.queue,
-                    crate::render_graph::Stage::Scene,
-                    Some(encoder.finish()),
-                );
+                let stage = crate::render_graph::Stage::Scene;
+                crate::render_graph::Submission::default()
+                    .set(stage, Some(encoder.finish()))
+                    .with_prefix(stage, self.scene3d.reconstruction.take_prefix())
+                    .submit(&self.queue);
                 self.viewport_submitted_early = true;
                 self.viewport_gpu_timing.submitted_scene();
             }

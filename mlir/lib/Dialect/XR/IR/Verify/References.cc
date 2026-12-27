@@ -73,7 +73,8 @@ static LogicalResult verifyDirectGeometryFlow(Operation *op, const Owners &owner
                 "visible", "spacing", "layout-order", "layout-direction", "row", "col", "orientation",
                 "content-width", "content-height", "viewport-height", "content-x", "content-y",
                 "reserve-scroll-bar-space", "vertical-scroll-bar-policy", "horizontal-scroll-bar-policy",
-                "texture-width", "texture-height", "render-scale"}, true)
+                "texture-width", "texture-height", "fixed-texture-size",
+                "render-scale"}, true)
         .Default(false) || name.starts_with("padding-") ||
         name.starts_with("transform-") || name == "padding" ||
         anchorTargetProperty(name) || anchorMarginProperty(name);

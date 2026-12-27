@@ -126,10 +126,11 @@ pub(crate) struct Reconstruction {
     targets: Option<([u32; 2], [wgpu::TextureView; 2])>,
     previous: Option<History>,
     pending: Option<History>,
-    programs: [Option<Program>; 2],
+    programs: [Option<Program>; 4],
 }
 pub(super) struct Plan {
     pub vendor: bool,
+    pub linear_output: bool,
     pub size: [u32; 2],
     pub offset: [f32; 2],
     pub motion: Option<Rc<RefCell<MotionHistory>>>,
@@ -148,6 +149,27 @@ fn reproject(old: [[f32; 4]; 4], new: [[f32; 4]; 4]) -> Option<[f32; 2]> {
     }
     let d = [(old[0][3] - new[0][3]) * 0.5, (new[1][3] - old[1][3]) * 0.5];
     d.iter().all(|v| v.abs() <= 0.04).then_some(d)
+}
+
+// Perspective motion is carried by the per-pixel vector pass, not a
+// global UV translation. Reset on a lens change, teleport or camera cut.
+fn continuous_view(old: &SceneCamera, new: &SceneCamera) -> bool {
+    let dot = |a: [f32; 3], b: [f32; 3]| a.into_iter().zip(b).map(|(x, y)| x * y).sum::<f32>();
+    let [a, b, c, _] = old.depth_row();
+    let [x, y, z, _] = new.depth_row();
+    let eye = old.eye_position();
+    let displacement = std::array::from_fn(|i| new.eye_position()[i] - eye[i]);
+    !old.is_orthographic()
+        && !new.is_orthographic()
+        && !old.has_custom_projection()
+        && !new.has_custom_projection()
+        && old.clip_lens() == new.clip_lens()
+        && old.depth_projection() == new.depth_projection()
+        && old.reverse_depth() == new.reverse_depth()
+        && old.sections().same_clip(new.sections())
+        && dot([a, b, c], [x, y, z]) > 0.9659
+        && dot(old.lateral_axes()[1], new.lateral_axes()[1]) > 0.9659
+        && dot(displacement, displacement) <= 1.
 }
 
 impl Reconstruction {
@@ -228,6 +250,7 @@ impl Reconstruction {
         }
         self.requested = false;
         self.pending = None;
+        self.upscaler.prefix = None;
     }
     pub(super) fn finish(&mut self, ok: bool) {
         if !ok || self.pending.is_none() {
@@ -243,12 +266,16 @@ impl Reconstruction {
     pub(super) fn enabled(&self) -> bool {
         self.scale != 0 && !self.requested
     }
+    pub(super) fn allows_postprocessing(&self) -> bool {
+        self.upscaler.allow_postprocessing
+    }
     pub(super) fn plan(
         &mut self,
         owner: Owner<'_>,
         camera: SceneCamera,
         size: [u32; 2],
         region: CaptureRegion,
+        linear_output: bool,
     ) -> Option<Plan> {
         if !self.enabled() || size[0] < 1280 || size[1] < 720 {
             return None;
@@ -285,7 +312,9 @@ impl Reconstruction {
                     .is_some_and(|(extent, _)| *extent == raster)
             })
             .and_then(|h| {
-                let delta = reproject(h.camera.clip_rows(), camera.clip_rows())?;
+                let delta = reproject(h.camera.clip_rows(), camera.clip_rows()).or_else(|| {
+                    (vendor && continuous_view(&h.camera, &camera)).then_some([0.; 2])
+                })?;
                 Some([
                     delta[0] + h.offset[0] / raster[0] as f32,
                     delta[1] + h.offset[1] / raster[1] as f32,
@@ -301,6 +330,7 @@ impl Reconstruction {
         });
         Some(Plan {
             vendor,
+            linear_output,
             motion,
             size: raster,
             offset,
@@ -338,6 +368,10 @@ impl Reconstruction {
         });
         targets[self.index].clone()
     }
+    pub(crate) fn take_prefix(&mut self) -> Option<Box<[wgpu::CommandBuffer; 2]>> {
+        self.upscaler.prefix.take()
+    }
+
     pub(super) fn used_dlss(&self) -> bool {
         self.upscaler.used
     }
@@ -363,7 +397,7 @@ impl Reconstruction {
                 &m.vectors,
                 depth,
                 plan.offset,
-                plan.previous.is_none(),
+                plan.previous.is_none() || m.previous_vectors.is_none(),
             )
         } else {
             None
@@ -371,8 +405,9 @@ impl Reconstruction {
         let motion = motion
             .filter(|_| enhanced.is_none())
             .and_then(|m| Some((m, m.previous_vectors.as_ref()?)));
-        let program = self.programs[usize::from(motion.is_some())]
-            .get_or_insert_with(|| Program::new(ctx.device, motion.is_some()));
+        let slot = usize::from(motion.is_some()) + 2 * usize::from(plan.linear_output);
+        let program = self.programs[slot]
+            .get_or_insert_with(|| Program::new(ctx.device, motion.is_some(), plan.linear_output));
         let use_history = enhanced.is_none()
             && plan.previous.is_some()
             && (plan.motion.is_none() || motion.is_some());
@@ -480,7 +515,7 @@ struct Program {
 }
 
 impl Program {
-    fn new(device: &wgpu::Device, motion: bool) -> Self {
+    fn new(device: &wgpu::Device, motion: bool, linear_output: bool) -> Self {
         let shader = device.cached_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Temporal reconstruction"),
             source: wgpu::ShaderSource::Wgsl(SOURCE.into()),
@@ -497,8 +532,18 @@ impl Program {
             fragment: Some(wgpu::FragmentState {
                 module: &shader,
                 entry_point: Some(if motion { "resolve_motion" } else { "resolve" }),
-                targets: &[Some(COLOR_FORMAT.into())],
-                compilation_options: Default::default(),
+                targets: &[Some(
+                    if linear_output {
+                        HDR_FORMAT
+                    } else {
+                        COLOR_FORMAT
+                    }
+                    .into(),
+                )],
+                compilation_options: wgpu::PipelineCompilationOptions {
+                    constants: &[("LINEAR_OUTPUT", f64::from(linear_output))],
+                    ..Default::default()
+                },
             }),
             primitive: Default::default(),
             depth_stencil: None,
@@ -520,6 +565,7 @@ impl Program {
     }
 }
 const SOURCE: &str = r#"
+override LINEAR_OUTPUT: bool = false;
 struct Params { scale: vec2f, jitter: vec2f, old_uv: vec2f, valid: f32, exposure: f32 }
 @group(0) @binding(0) var image: texture_2d<f32>;
 @group(0) @binding(1) var history: texture_2d<f32>;
@@ -532,17 +578,23 @@ struct Params { scale: vec2f, jitter: vec2f, old_uv: vec2f, valid: f32, exposure
 fn current(uv:vec2f)->vec3f { return textureSampleLevel(image,linear_sampler,uv,0.).rgb; }
 // Separable Catmull-Rom. The two nonnegative middle coefficients use
 // bilinear filtering. Negative exterior lobes stay separate.
+// Preserve scene-linear highlights for the full-resolution effect stack.
+fn finish_reconstruction(value:vec3f)->vec4f {
+    if LINEAR_OUTPUT {
+        return vec4f(value, 1.);
+    }
+    if params.exposure>=0. {
+        let e=max(vec3f(0.),value*params.exposure);
+        return vec4f(e/(1.+max(e.x,max(e.y,e.z))),1.);
+    }
+    return vec4f(clamp(value,vec3f(0.),vec3f(1.)),1.);
+}
 fn reconstruct(p:vec4f, prior:vec4f)->vec4f {
     let uv = p.xy*params.scale;
     let extent = vec2f(textureDimensions(image));
     // A vendor reconstruction already produced display-resolution pixels.
     if all(params.jitter==vec2f(0.)) && params.valid==0. {
-        var result=textureLoad(image,vec2i(p.xy),0).rgb;
-        if params.exposure>=0. {
-            let e=max(vec3f(0.),result*params.exposure);
-            result=e/(1.+max(e.x,max(e.y,e.z)));
-        }
-        return vec4f(clamp(result,vec3f(0.),vec3f(1.)),1.);
+        return finish_reconstruction(textureLoad(image,vec2i(p.xy),0).rgb);
     }
     let v = uv*extent + params.jitter;
     let center = floor(v-0.5)+0.5;
@@ -574,11 +626,7 @@ fn reconstruct(p:vec4f, prior:vec4f)->vec4f {
         let mix_weight=prior.a*0.42*(1.-smoothstep(0.025,0.19,change));
         value=mix(sharp,clamp(old,lower,upper),mix_weight);
     }
-    if params.exposure>=0. {
-        let exposed=max(vec3f(0.),value*params.exposure);
-        value=exposed/(1.+max(exposed.x,max(exposed.y,exposed.z)));
-    }
-    return vec4f(clamp(value,vec3f(0.),vec3f(1.)),1.);
+    return finish_reconstruction(value);
 }
 @fragment fn resolve(@builtin(position) p: vec4f)->@location(0) vec4f {
     let uv=p.xy*params.scale+params.old_uv;
@@ -677,6 +725,15 @@ mod tests {
         f.presented(42, 150_000);
         assert_eq!(f.misses, 0);
     }
+    #[test]
+    fn dlss_accepts_small_turns_but_resets_on_cuts_and_projection_changes() {
+        let camera = |yaw, width| SceneCamera::new(yaw, 0., 9., [width, 720.]).unwrap();
+        let old = camera(0., 1280.);
+        assert!(continuous_view(&old, &camera(1., 1280.)));
+        assert!(!continuous_view(&old, &camera(52., 1280.)));
+        assert!(!continuous_view(&old, &camera(1., 1600.)));
+    }
+
     #[test]
     fn camera_cuts_and_projection_changes_reset_history() {
         let mut m = [[0.; 4]; 4];

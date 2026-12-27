@@ -2019,11 +2019,11 @@ impl Renderer {
             // Named 3D producers can record into the scene encoder before the
             // isolated Canvas frame starts and resets its recording state.
             if let Some(commands) = renderer.finish_scene_encoder() {
-                crate::render_graph::Submission::one(
-                    &renderer.queue,
-                    crate::render_graph::Stage::Canvas,
-                    Some(commands),
-                );
+                let stage = crate::render_graph::Stage::Canvas;
+                crate::render_graph::Submission::default()
+                    .set(stage, Some(commands))
+                    .with_prefix(stage, renderer.scene3d.reconstruction.take_prefix())
+                    .submit(&renderer.queue);
             }
             let previous_origin = std::mem::replace(&mut renderer.canvas_text_origin, text_origin);
             let previous_gradient_origin =

@@ -166,7 +166,11 @@ fn prepare_receiver(gid:vec3u)->Receiver {
     let flags=u32(u.control.y);
     let debug=u32(u.control.z);
     let frame=u32(u.viewport.w);
-    let seed=(gid.x+gid.y*dims.x)*3919u+frame*7331u;
+    // Reusing color across a pose change should not also advance the
+    // stochastic sequence on a stationary wall. Keep its original phase.
+    let pose=(opts&96u)==96u;
+    let phase=select(frame,0u,pose);
+    let seed=(gid.x+gid.y*dims.x)*3919u+phase*7331u;
     let base=textureLoad(source,pixel,0).rgb;
     if (flags&12u)!=0u && (gid.x&1u)==0u && (gid.y&1u)==0u{
         var surface_color=vec3f(0.);
@@ -188,11 +192,16 @@ fn prepare_receiver(gid:vec3u)->Receiver {
     let change=abs(luminance-prior_guide.w);
     let similarity=dot(n,prior_guide.xyz);
     let movement=length((uv-prior)*vec2f(dims));
-    accept=accept && similarity>0.92 && change<0.12 && movement<24.;
+    accept=accept && similarity>select(.92,.97,pose) && change<select(.12,.065,pose) && movement<24.;
+    if pose {
+        // Reprojection uses the camera transform, not skeletal motion.
+        // Reject depth discontinuities before history can cross a silhouette.
+        accept=accept && abs(old.w-(prev.z/prev.w+0.01))<0.00015;
+    }
     textureStore(guide,k,vec4f(n,luminance));
     // Interleave only stable, low-variance receivers. Never reuse an
     // unverified disocclusion, or skip consecutive samples at a fixed pixel.
-    let stable=accept && movement<0.4 && change<0.016 && similarity>0.997;
+    let stable=accept && !pose && movement<0.4 && change<0.016 && similarity>0.997;
     let reuse=((gid.x/4u + gid.y/4u + frame)&1u)!=0u;
     if (opts&2u)!=0u && stable && reuse && frame>1u && debug==0u
         && !use_lights && (flags&32u)==0u && roughness>0.32 {
@@ -280,8 +289,9 @@ fn accumulate(k:vec2i,r:Receiver,base:vec3f,light:vec3f){
             delta=mix(old.xyz,delta,1./min(history_limit,f32(options>>12u)+1.));
         }
     }else if accept && debug!=5u {
-        let span=0.04+0.3*abs(base);
-        let trust=select(0.58,0.84,stable)*(1.-smoothstep(0.035,0.12,change));
+        let pose=(u32(u.options.w)&96u)==96u;
+        let span=select(0.04+0.3*abs(base),0.021+0.15*abs(base),pose);
+        let trust=select(select(0.58,0.84,stable),0.48,pose)*(1.-smoothstep(0.035,0.12,change));
         delta=mix(delta,clamp(old.xyz,delta-span,delta+span),trust);
     }
     textureStore(output_signal,k,vec4f(clamp(delta,-base,vec3f(100.)),z+0.01));
@@ -317,11 +327,13 @@ fn finish_trace(k:vec2i,r:Receiver,base:vec3f,lit:Shading){
     let old_pixel=r.old_pixel;let old=textureLoad(history,old_pixel,0);let accept=r.accept;
     if use_lights {
         let reservoir=textureLoad(old_samples,old_pixel,0);
-        let neighbor=old_pixel+select(vec2i(0,1),vec2i(1,0),hash(seed+19u)>0.5);
+        let neighbor=min(old_pixel+select(vec2i(0,1),vec2i(1,0),hash(seed+19u)>0.5),
+                         vec2i(textureDimensions(history))-1);
         let neighbor_depth=textureLoad(history,neighbor,0).w;
         let neighbor_sample=textureLoad(old_samples,neighbor,0);
-        let sample=sample_direct(origin,n,seed,select(vec4f(0.),reservoir,accept),
-            select(vec4f(0.),neighbor_sample,accept&&abs(neighbor_depth-old.w)<0.0008));
+        let reuse=accept && (u32(u.options.w)&96u)!=96u;
+        let sample=sample_direct(origin,n,seed,select(vec4f(0.),reservoir,reuse),
+            select(vec4f(0.),neighbor_sample,reuse&&abs(neighbor_depth-old.w)<0.0008));
         textureStore(new_samples,k,sample);
         // Raster already evaluated these point lights. Only subtract
         // the occluded estimate for lights without a shadow map.

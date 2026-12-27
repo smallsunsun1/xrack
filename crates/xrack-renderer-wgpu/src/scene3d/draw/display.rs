@@ -209,8 +209,22 @@ impl Display<'_> {
             if self.motion.is_some_and(|m| m.previous_vectors.is_some()) {
                 renderer.stats.motion_reconstruction_frames += 1;
             }
+            let linear = plan.linear_output.then(|| {
+                renderer
+                    .postprocess
+                    .target(ctx.device, ctx.size, true, false)
+            });
             let used = renderer.reconstruction.resolve(
-                ctx,
+                &mut GpuPaintContext {
+                    target: linear.as_ref().unwrap_or(ctx.target),
+                    format: if linear.is_some() {
+                        HDR_FORMAT
+                    } else {
+                        ctx.format
+                    },
+                    encoder: &mut *ctx.encoder,
+                    ..*ctx
+                },
                 plan,
                 self.clear,
                 self.post.reconstruction_exposure(),
@@ -220,7 +234,20 @@ impl Display<'_> {
             renderer.stats.dlss_frames += u64::from(renderer.reconstruction.used_dlss());
             renderer.stats.reconstructed_frames += 1;
             renderer.stats.history_frames += u64::from(used);
-            None
+            linear.and_then(|source| {
+                renderer.resolve_postprocessing(
+                    ctx,
+                    queue,
+                    (&source, None),
+                    (
+                        self.depth,
+                        None,
+                        self.captures,
+                        Some(*self.view.raster_camera),
+                    ),
+                    (self.post, None, None, self.owner, false),
+                )
+            })
         } else if let Some(source) = self.source {
             renderer.resolve_postprocessing(
                 ctx,

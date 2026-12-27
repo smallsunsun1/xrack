@@ -191,7 +191,7 @@ impl Bridge {
         depth: &FocusDepth,
         jitter: [f32; 2],
         reset: bool,
-    ) -> Option<w::TextureView> {
+    ) -> Option<(w::TextureView, w::CommandBuffer)> {
         let size = [color.texture().width(), color.texture().height()];
         let target = ctx.size;
         let reverse = depth.camera.reverse_depth();
@@ -241,11 +241,17 @@ impl Bridge {
             ]
             .into_iter(),
         );
-        // SAFETY: Vulkan commands execute on the same recording command buffer,
-        // outside a pass. The bridge leaves ownership, layouts, and submission
-        // to wgpu. The following render pass transitions the output to sampled.
+        // SAFETY: Only raw Vulkan commands go on this encoder. The wgpu
+        // prefix above tracks the inputs and transitions them before NGX.
+        // Its output remains live through the dependent sampled read. The
+        // caller submits all three buffers consecutively on the same queue.
+        let mut native = ctx
+            .device
+            .create_command_encoder(&w::CommandEncoderDescriptor {
+                label: Some("XRack NGX evaluation"),
+            });
         let ok = unsafe {
-            ctx.encoder.as_hal_mut::<Vulkan, _, _>(|cmd| {
+            native.as_hal_mut::<Vulkan, _, _>(|cmd| {
                 let Some(cmd) = cmd else {
                     return false;
                 };
@@ -253,7 +259,7 @@ impl Bridge {
                 (self.record)(self.handle as *mut c_void, &frame) == 1
             })
         };
-        ok.then(|| s.output.clone())
+        ok.then(|| (s.output.clone(), native.finish()))
     }
     fn release(&mut self) {
         if self.handle != 0 {

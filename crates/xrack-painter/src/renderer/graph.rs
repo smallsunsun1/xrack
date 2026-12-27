@@ -161,15 +161,30 @@ impl SubmissionOrder {
 /// Fixed storage avoids a heap allocation on every UI frame. Stages may
 /// flush separately at read-after-write boundaries, preserving queue order.
 #[derive(Debug, Default)]
-pub struct Submission([Option<CommandBuffer>; COUNT]);
+pub struct Submission {
+    stages: [Option<CommandBuffer>; COUNT],
+    // One viewport per submission can interleave native commands. Keep
+    // ordinary UI frames allocation-free and preserve the graph's stage IDs.
+    prefix: Option<(Stage, Box<[CommandBuffer; 2]>)>,
+}
 impl Submission {
     /// Attach at most one command buffer to this logical stage.
     pub fn set(mut self, stage: Stage, buffer: Option<CommandBuffer>) -> Self {
-        let slot = &mut self.0[stage as usize];
+        let slot = &mut self.stages[stage as usize];
         assert!(slot.is_none(), "duplicate command buffer for {stage:?}");
         *slot = buffer;
         self
     }
+    /// Keep an interrupted pass and its native command buffer immediately
+    /// before the rest of the stage, including under a reordered schedule.
+    pub fn with_prefix(mut self, stage: Stage, prefix: Option<Box<[CommandBuffer; 2]>>) -> Self {
+        if let Some(commands) = prefix {
+            assert!(self.prefix.is_none() && self.stages[stage as usize].is_some());
+            self.prefix = Some((stage, commands));
+        }
+        self
+    }
+
     /// Submit the populated stages to one queue in dependency order.
     pub fn submit(self, queue: &Queue) {
         self.submit_indexed(queue);
@@ -180,7 +195,7 @@ impl Submission {
     }
     /// Occupied stages in this batch, excluding previous submissions.
     pub fn mask(&self) -> u16 {
-        self.0
+        self.stages
             .iter()
             .enumerate()
             .fold(0, |bits, (i, b)| bits | (u16::from(b.is_some()) << i))
@@ -203,15 +218,22 @@ impl Submission {
 
     fn ordered(mut self, plan: Option<&SubmissionOrder>) -> impl Iterator<Item = CommandBuffer> {
         let order = plan.map_or_else(|| schedule(), SubmissionOrder::stages);
-        order.iter().filter_map(move |&stage| {
-            let buffer = self.0[stage as usize].take()?;
-            SUBMISSIONS.with(|c| {
-                let mut counts = c.get();
-                counts[stage as usize] = counts[stage as usize].saturating_add(1);
-                c.set(counts);
-            });
-            Some(buffer)
-        })
+        order
+            .iter()
+            .filter_map(move |&stage| {
+                let buffer = self.stages[stage as usize].take()?;
+                let prefix = self
+                    .prefix
+                    .take_if(|(at, _)| *at == stage)
+                    .map(|(_, commands)| *commands);
+                SUBMISSIONS.with(|c| {
+                    let mut counts = c.get();
+                    counts[stage as usize] = counts[stage as usize].saturating_add(1);
+                    c.set(counts);
+                });
+                Some(prefix.into_iter().flatten().chain(std::iter::once(buffer)))
+            })
+            .flatten()
     }
     /// Flush a single producer that must complete before later commands.
     pub fn one(queue: &Queue, stage: Stage, buffer: Option<CommandBuffer>) {

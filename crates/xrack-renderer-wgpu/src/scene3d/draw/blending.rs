@@ -3,6 +3,14 @@
 use super::*;
 
 impl ColorPasses<'_> {
+    /// Blending reads the MSAA attachment directly and resolves it when
+    /// finished. Transmission needs its own opaque image before that.
+    pub(super) fn resolve_opaque(&self, resume: bool) -> bool {
+        let t = &self.targets;
+        let blend_pending = resume || (!self.view.panels.is_empty() && t.blend_after_panels);
+        t.capturing || (!self.blend.weighted && !blend_pending)
+    }
+
     pub(super) fn capture_depth(
         &self,
         gpu: &mut MeshEncoder<'_>,
@@ -126,7 +134,7 @@ impl ColorPasses<'_> {
             ScreenTarget::Multisampled {
                 samples: self.output.sample_count,
                 color,
-                resolve: (t.capturing || !self.blend.weighted).then_some(t.opaque),
+                resolve: self.resolve_opaque(resume).then_some(t.opaque),
                 keep_samples: resume || t.continue_opaque || self.blend.weighted || panels,
                 depth_snapshot,
             }
@@ -183,7 +191,7 @@ impl ColorPasses<'_> {
         let t = &self.targets;
         let resolve = t
             .multisampled
-            .filter(|_| t.capturing || !self.blend.weighted)
+            .filter(|_| self.resolve_opaque(false))
             .map(|_| t.opaque);
         capture.draw(
             GpuPaintContext {

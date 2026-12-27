@@ -891,14 +891,18 @@ impl Renderer {
         let backend = info.backend;
         let overlap_viewports = backend == wgpu::Backend::Metal;
         #[cfg(target_os = "windows")]
-        if backend == wgpu::Backend::Dx12
-            && matches!(
-                info.device_type,
-                wgpu::DeviceType::DiscreteGpu | wgpu::DeviceType::IntegratedGpu
-            )
-            && programs.active()
+        if programs.active()
             && std::env::var_os("XRACK_ASYNC_PROGRAMS").is_none_or(|v| v != "0")
-            && std::env::var_os("XRACK_DX12_PREWARM").is_some_and(|v| v == "1")
+            && match (backend, info.device_type) {
+                (wgpu::Backend::Vulkan, wgpu::DeviceType::DiscreteGpu) => {
+                    std::env::var_os("XRACK_VULKAN_PREWARM").is_none_or(|v| v != "0")
+                }
+                (
+                    wgpu::Backend::Dx12,
+                    wgpu::DeviceType::DiscreteGpu | wgpu::DeviceType::IntegratedGpu,
+                ) => std::env::var_os("XRACK_DX12_PREWARM").is_some_and(|v| v == "1"),
+                _ => false,
+            }
         {
             scene3d.first_draw = Some(Default::default());
         }
@@ -2605,6 +2609,7 @@ impl Renderer {
             .set(Stage::OpacitySource, source)
             .set(Stage::Opacity, mask)
             .set(Stage::Scene, commands)
+            .with_prefix(Stage::Scene, self.scene3d.reconstruction.take_prefix())
             .set(Stage::Coverage, image_coverage)
             .set(Stage::Canvas, canvas)
             .set(Stage::Transfer, transfer)

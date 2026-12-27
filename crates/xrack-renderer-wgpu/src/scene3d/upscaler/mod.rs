@@ -31,7 +31,10 @@ impl Request {
 }
 #[derive(Default)]
 pub(super) struct Upscaler {
+    pub allow_postprocessing: bool,
     pub used: bool,
+    logged: bool,
+    pub prefix: Option<Box<[wgpu::CommandBuffer; 2]>>,
     #[cfg(all(
         target_arch = "x86_64",
         any(target_os = "linux", target_os = "windows")
@@ -63,6 +66,7 @@ impl Upscaler {
         configured: bool,
     ) -> RenderQuality {
         let source = Request::environment();
+        self.allow_postprocessing = matches!(source, Request::Temporal | Request::Dlss);
         if source == Request::Native {
             return RenderQuality::Native;
         }
@@ -109,8 +113,32 @@ impl Upscaler {
         ))]
         {
             let bridge = self.bridge.as_mut()?;
-            if let Some(output) = bridge.record(_ctx, _color, _motion, _depth, _jitter, _reset) {
+            if let Some((output, native)) =
+                bridge.record(_ctx, _color, _motion, _depth, _jitter, _reset)
+            {
+                let tail = _ctx
+                    .device
+                    .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                        label: Some("XRack post-DLSS commands"),
+                    });
+                let before = std::mem::replace(_ctx.encoder, tail).finish();
+                debug_assert!(self.prefix.is_none());
+                self.prefix = Some(Box::new([before, native]));
                 self.used = true;
+                if !self.logged {
+                    self.logged = true;
+                    if std::env::var_os("XRACK_GPU_CAPABILITIES").is_some()
+                        || std::env::var_os("XRACK_RT_STATS").is_some()
+                    {
+                        eprintln!(
+                            "XRack DLSS Super Resolution active: {}x{} -> {}x{}",
+                            _color.texture().width(),
+                            _color.texture().height(),
+                            _ctx.size[0],
+                            _ctx.size[1]
+                        );
+                    }
+                }
                 return Some(output);
             }
             bridge.failed = true;

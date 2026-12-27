@@ -78,7 +78,7 @@ impl<'a> OpaqueStage<'a> {
                 },
             )
         } else {
-            let resolve = t.capturing || !color.blend.weighted && !t.defer_sprites;
+            let resolve = color.resolve_opaque(t.defer_sprites);
             let keep_depth =
                 color.blend.weighted || t.retain_depth || t.capturing || t.snapshot.is_some();
             let clear =

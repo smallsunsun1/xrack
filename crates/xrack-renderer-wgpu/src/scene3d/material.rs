@@ -341,6 +341,25 @@ pub(super) struct Images {
 pub(super) type SharedImages = Rc<RefCell<Images>>;
 
 impl Images {
+    #[cfg(windows)]
+    pub(super) fn has_image(&self, image: &Arc<MeshImage>) -> bool {
+        self.images.contains_key(&(Arc::as_ptr(image) as usize))
+    }
+
+    /// Only a newly staged, immutable 2D image is transferred. A draw may
+    /// have populated the same entry while the worker was preparing it.
+    #[cfg(windows)]
+    pub(super) fn adopt_image(&mut self, staged: Self) {
+        for (key, value) in staged.images {
+            if let std::collections::hash_map::Entry::Vacant(slot) = self.images.entry(key) {
+                slot.insert(value);
+                self.uploads += staged.uploads;
+                self.mip_levels_uploaded += staged.mip_levels_uploaded;
+                self.block_bytes_uploaded += staged.block_bytes_uploaded;
+            }
+        }
+    }
+
     pub fn cached_textures(&self) -> impl Iterator<Item = &wgpu::Texture> {
         self.images
             .values()

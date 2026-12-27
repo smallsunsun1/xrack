@@ -380,7 +380,7 @@ LogicalResult ElementVerifier::verifySceneView(BindOp bind) {
          name == "fog-transmit-enabled" || name == "depth-of-field" ||
          name == "scene-effect-depth" || name == "scene-effect-animate" ||
          name == "texture-only" || name == "texture-mipmaps" ||
-         name == "auto-camera") &&
+         name == "fixed-texture-size" || name == "auto-camera") &&
         !isa<BoolType>(type)) ||
        ((name == "shadow-map-size" || name == "shadow-cascades" ||
          name == "bloom-levels" || name == "bloom-level-mask" ||

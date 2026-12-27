@@ -13,6 +13,25 @@ use xrack_runtime::{
 
 use super::{SceneGpu, SceneRenderer, item_textures::visit, material::Images};
 
+#[cfg(windows)]
+mod worker;
+#[cfg(windows)]
+use worker::{Flight, Stream, Transfer};
+
+#[cfg(windows)]
+impl crate::Renderer {
+    /// Opt in to bounded background preparation of the explicit 3D preload
+    /// lists. This does not alter the on-demand path for visible objects.
+    pub fn set_streaming_uploads(&mut self, enabled: bool) {
+        let queues = &mut self.scene3d.preloads;
+        if queues.stream.is_some() != enabled {
+            queues.jobs.clear();
+            queues.textures.clear();
+            queues.stream = enabled.then(Stream::new);
+        }
+    }
+}
+
 const UPLOAD_STEPS_PER_FRAME: usize = 2;
 const ROWS_PER_FRAME: usize = 512;
 const LOD_POSES_PER_FRAME: usize = 1;
@@ -21,12 +40,19 @@ const LOD_POSES_PER_FRAME: usize = 1;
 pub(super) struct Preloads {
     jobs: HashMap<usize, Job>,
     textures: Vec<TextureJob>,
+    #[cfg(windows)]
+    stream: Option<Stream>,
 }
 
+#[derive(Default)]
 struct Job {
     model: Weak<SceneModel>,
     meshes: ScenePreloadCursor,
     requested: bool,
+    #[cfg(windows)]
+    held: Option<Mesh3D>,
+    #[cfg(windows)]
+    flight: Option<Flight<super::MeshBuffers>>,
 }
 
 struct TextureJob {
@@ -34,6 +60,8 @@ struct TextureJob {
     next: usize,
     failed: bool,
     requested: bool,
+    #[cfg(windows)]
+    flight: Option<Flight<Images>>,
 }
 
 impl SceneRenderer {
@@ -44,6 +72,10 @@ impl SceneRenderer {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
     ) -> bool {
+        #[cfg(windows)]
+        if let Some(stream) = &mut self.preloads.stream {
+            stream.poll();
+        }
         let feature = SceneFeature::ScenePreload;
         if !root.contains_scene_feature(feature) {
             self.preloads.jobs.clear();
@@ -116,13 +148,20 @@ impl SceneRenderer {
             .entry(Arc::as_ptr(model) as usize)
             .or_insert_with(|| Job {
                 model: Arc::downgrade(model),
-                meshes: ScenePreloadCursor::default(),
-                requested: false,
+                ..Job::default()
             });
         let process = !std::mem::replace(&mut job.requested, true);
         if process {
             while *uploads != 0 && *rows != 0 {
-                let mesh = match job.meshes.advance(model, lod_poses) {
+                #[cfg(windows)]
+                let held = job.held.take();
+                #[cfg(not(windows))]
+                let held: Option<Mesh3D> = None;
+                let step = held
+                    .as_ref()
+                    .map(ScenePreloadStep::Mesh)
+                    .or_else(|| job.meshes.advance(model, lod_poses));
+                let mesh = match step {
                     Some(ScenePreloadStep::Mesh(mesh)) => Some(mesh),
                     Some(ScenePreloadStep::Skipped) => None,
                     Some(ScenePreloadStep::Deferred) | None => break,
@@ -154,7 +193,43 @@ impl SceneRenderer {
                         .imported
                         .contains_key(&(Arc::as_ptr(data) as usize, false))
                 {
+                    #[cfg(windows)]
+                    {
+                        job.flight = None;
+                    }
                     continue;
+                }
+                #[cfg(windows)]
+                if let Some(stream) = &mut self.preloads.stream {
+                    let started = job.flight.is_some();
+                    match stream.mesh(&mut job.flight, &scene.meshes, device, mesh) {
+                        Transfer::Queued(flight) => {
+                            if !started {
+                                *uploads -= 1;
+                            }
+                            job.flight = Some(flight);
+                            job.held = Some(mesh.clone());
+                            break;
+                        }
+                        Transfer::Busy => {
+                            job.held = Some(mesh.clone());
+                            break;
+                        }
+                        Transfer::Ready(buffers) => {
+                            if let Mesh3D::Imported(data) = mesh {
+                                let streams = data.vertex_streams();
+                                let key = (Arc::as_ptr(streams) as usize, false, None, None);
+                                if let std::collections::hash_map::Entry::Vacant(slot) =
+                                    scene.meshes.geometry.entry(key)
+                                {
+                                    scene.meshes.transfers.upload(&buffers);
+                                    scene.meshes.uploads += 1;
+                                    slot.insert((Arc::downgrade(streams), Arc::new(buffers)));
+                                }
+                            }
+                        }
+                        Transfer::Inline => {}
+                    }
                 }
                 // Captures and live item textures are resolved by the consumer
                 // when it draws. Warm the static buffers and texture data here.
@@ -172,6 +247,10 @@ impl SceneRenderer {
                     self.stats.preloaded_meshes += 1;
                 }
             }
+        }
+        #[cfg(windows)]
+        if job.held.is_some() {
+            return true;
         }
         job.meshes.pending(model)
     }
@@ -194,6 +273,8 @@ impl SceneRenderer {
                     next: 0,
                     failed: false,
                     requested: false,
+                    #[cfg(windows)]
+                    flight: None,
                 });
                 jobs.len() - 1
             });
@@ -205,6 +286,22 @@ impl SceneRenderer {
                     break;
                 };
                 let before = images.uploads;
+                #[cfg(windows)]
+                if let Some(stream) = &mut self.preloads.stream {
+                    let started = job.flight.is_some();
+                    match stream.image(&mut job.flight, &images, device, queue, texture) {
+                        Transfer::Queued(flight) => {
+                            if !started {
+                                *uploads -= 1;
+                            }
+                            job.flight = Some(flight);
+                            break;
+                        }
+                        Transfer::Busy => break,
+                        Transfer::Ready(staged) => images.adopt_image(staged),
+                        Transfer::Inline => {}
+                    }
+                }
                 job.failed |= !upload_texture(&mut images, texture, device, queue);
                 job.next += 1;
                 *rows -= 1;

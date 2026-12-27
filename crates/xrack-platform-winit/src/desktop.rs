@@ -261,6 +261,19 @@ impl DesktopGraphics {
         {
             return Renderer::with_device(device.clone());
         }
+        #[cfg(target_os = "windows")]
+        if let Some(loader) = crate::window_warmup::take_request() {
+            let device =
+                pollster::block_on(RenderDevice::request(self.instance.clone(), Some(surface)))?;
+            // Attach before the first painter or speculative program can compile.
+            loader.bind(device.clone());
+            let mut renderer = Renderer::with_device(device.clone())?;
+            renderer.set_streaming_uploads(
+                std::env::var_os("XRACK_STREAM_UPLOADS").is_none_or(|v| v != "0"),
+            );
+            self.devices.push(device);
+            return Ok(renderer);
+        }
         let (renderer, device) = pollster::block_on(Renderer::new_with_render_device(
             self.instance.clone(),
             Some(surface),

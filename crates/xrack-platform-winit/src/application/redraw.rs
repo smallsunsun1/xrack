@@ -427,6 +427,15 @@ impl<C: Component> Application<C> {
             } else {
                 None
             };
+        #[cfg(target_os = "windows")]
+        let early_callbacks = if pipeline
+            && self.state.as_ref().is_some_and(|s| s.pipeline.missed_step)
+            && self.session.timers.fixed_step_due(Instant::now())
+        {
+            Some(self.run_frame_animations().0)
+        } else {
+            early_callbacks
+        };
         let Some(state) = &mut self.state else {
             return Ok(());
         };
@@ -648,6 +657,7 @@ impl<C: Component> Application<C> {
         // which became due during acquisition. No speculative advancement.
         #[cfg(target_os = "windows")]
         let early_callbacks = if std::mem::take(&mut state.pipeline.missed_step)
+            && early_callbacks != Some(true)
             && pipeline
             && self.session.timers.fixed_step_due(Instant::now())
         {
@@ -993,7 +1003,8 @@ impl<C: Component> Application<C> {
         if canvas_updated
             || state.renderer.needs_redraw()
             || self.stack_transitions.is_active()
-            || self.session.timers.has_frame_animations()
+            || (self.session.timers.has_frame_animations()
+                && !(cfg!(target_os = "windows") && pipeline && state.game_pacer.is_none()))
             || (ran_frame_callbacks
                 && (self.component.scene_dirty()
                     || self.session.cache().is_dirty()
@@ -1040,6 +1051,17 @@ impl<C: Component> Application<C> {
                 #[cfg(target_os = "windows")]
                 {
                     state.pipeline.missed_step = !ran && !changed;
+                    if state.game_pacer.is_none()
+                        && !changed
+                        && self.session.timers.has_frame_animations()
+                        && !state.pipeline.defer_fixed_redraw(
+                            &self.session.timers,
+                            &mut self.animation_wake,
+                            Instant::now(),
+                        )
+                    {
+                        state.request_animation_frame(&mut self.animation_wake);
+                    }
                 }
                 if ran {
                     state.pipeline.prepared(start, Instant::now());

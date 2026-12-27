@@ -1,0 +1,35 @@
+load("@rules_cc//cc:defs.bzl", "cc_binary")
+load("@rules_python//python:defs.bzl", "py_binary")
+
+_WINDOWS_X64 = ["@platforms//os:windows", "@platforms//cpu:x86_64"]
+
+cc_binary(
+    name = "xrack_ngx.dll",
+    srcs = ["bridge.cpp"],
+    # The NGX import library uses the Windows CRT wide-format convention.
+    copts = ["/U_CRT_STDIO_ISO_WIDE_SPECIFIERS", "/EHsc"],
+    linkopts = ["advapi32.lib", "shlwapi.lib", "user32.lib", "version.lib"],
+    linkshared = True,
+    tags = ["manual"],
+    target_compatible_with = _WINDOWS_X64,
+    deps = ["@xrack_dlss_sdk//:sdk"],
+)
+
+filegroup(
+    name = "runtime",
+    srcs = [
+        ":xrack_ngx.dll",
+        "@xrack_dlss_sdk//:LICENSE.txt",
+        "@xrack_dlss_sdk//:lib/Windows_x86_64/rel/nvngx_dlss.dll",
+    ],
+    tags = ["manual"],
+    target_compatible_with = _WINDOWS_X64,
+    visibility = ["//visibility:public"],
+)
+
+py_binary(
+    name = "stage",
+    srcs = ["stage.py"],
+    tags = ["manual"],
+    visibility = ["//visibility:public"],
+)

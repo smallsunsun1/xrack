@@ -39,7 +39,7 @@ fn indirect(k:vec2u,r:Receiver,fresh:Hit,bounce:vec3f)->vec3f{
             selected_pdf=pdf*sum;
         }
     }
-    if r.accept {
+    if r.accept && (u32(u.options.w)&96u)!=96u {
         let offset=array<vec2i,4>(vec2i(1,0),vec2i(-1,0),vec2i(0,1),vec2i(0,-1));
         let nb=r.old_pixel+offset[min(3u,u32(4.*hash(r.seed+89u)))];
         for(var i=0u;i<2u;i++){

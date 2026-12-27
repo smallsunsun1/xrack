@@ -33,15 +33,19 @@ invalidate unaffected paint slots between sparse edits.
 
 ### First-view pipeline preparation on Windows
 
-On a Direct3D 12 hardware adapter, set `XRACK_DX12_PREWARM=1` to prepare up
-to four additional opaque material variants on the asset workers. The first
-eligible offscreen view and the primary view each get one opportunity. The two
-views share a four-worker limit. The first variant stays on the drawing
-thread and matching requests join through the device cache. Custom materials
-carry their exact source, texture kinds, slot count and layout. Captures with
-shader overrides, linked transparency and lightmapped draws stay on demand.
-This experiment requires the program cache and asynchronous compilation.
-Leave the variable unset for the default behavior. It does not select an adapter.
+Windows prepares opaque pipelines in parallel on discrete Vulkan adapters.
+Set `XRACK_VULKAN_PREWARM=0` to compare on-demand creation. Direct3D 12
+preparation remains opt-in with `XRACK_DX12_PREWARM=1` on hardware adapters.
+Neither option selects an adapter. Both require the program cache and
+asynchronous compilation.
+
+For each screen lighting layout, the first eligible offscreen and primary
+views share a limit of four asset workers. Each view scans up to 96 visible
+draws. The recording thread handles the first variant and the workers divide
+up to 16 more variants in first-use order. Matching requests join through
+the device cache. Custom materials keep their shader source, texture kinds,
+slot count and layout. Shader overrides, linked transparency and lightmapped
+draws stay on demand.
 
 Compare fresh processes on the same route with identical quality settings.
 Collect the time between the scene request and the first visible response
@@ -174,6 +178,17 @@ missing or invalid intervals and truncated samples leave gaps. Use
 `.timeline.csv` to measure the compositor separately.
 
 Set `XRACK_GPU_PASS_INTERVAL=1` to collect every eligible viewport frame, or use a larger positive stride to sample. Read `.passes.csv` alongside `.render.csv`. The `frame` column is the submitted frame ID. `renderer_frame` counts internal render frames. Repeated `span_ns` within one frame is a single elapsed time, from the earliest start to the last end across 3D viewport passes. Do not sum pass durations to estimate the frame. GPU work can overlap and the span excludes UI composition and display. Query exhaustion, missing timestamps and samples still pending at shutdown can leave gaps. The presentation tool exports sample counts and discards truncated spans. Profiling does not require enabling draw command inspection.
+
+For screen-space lighting, group frames by the presence of
+`XRack screen reflection trace` within the same viewport. A visible
+reflection receiver can change both the opaque attachments and the
+composition cost. The `XRack screen reflection resolve` pass also composites
+indirect lighting when reflections are absent. Compare it separately from
+`XRack screen indirect trace`, `XRack screen indirect denoise` and the optional
+`XRack screen indirect bounce`. The 4× MSAA path specializes the composite
+when that extra bounce is disabled. If sorted blending resumes, the final
+color resolve moves to the blending pass. Check its duration and the frame
+span before attributing a gain to the lighting shader.
 
 To observe overlap between successive frames at lower sampling duty, set `XRACK_GPU_PASS_INTERVAL=64 XRACK_GPU_PASS_BURST=3` alongside `XRACK_FRAME_PROFILE_DIR`. The burst defaults to one and is clamped to the interval. This captures frames 1–3, 65–67 and so on when the adapter and available query slots allow it. Compare throughput separately with sampling disabled. The query history retains the latest 4,096 completed samples per capture.
 

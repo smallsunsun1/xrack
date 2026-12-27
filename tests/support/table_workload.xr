@@ -83,6 +83,7 @@ export component PropertyEffectProbe inherits Window {
         render-scale <- root.phase >= 1 ? 0.5 : 1.0;
         texture-width <- root.phase >= 2 ? 512 : 256;
         texture-height <- root.phase >= 3 ? 512 : 256;
+        fixed-texture-size <- root.phase >= 6;
         accessible-name <- root.phase >= 5 ? "after" : "before";
     }
 }

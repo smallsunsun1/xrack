@@ -120,13 +120,30 @@ filegroup(
     ],
 )
 
+# Match the native Vulkan upscaler's target gate in Cargo.toml.
+config_setting(
+    name = "vulkan_windows_x64",
+    constraint_values = ["@platforms//os:windows", "@platforms//cpu:x86_64"],
+)
+
+config_setting(
+    name = "vulkan_linux_x64",
+    constraint_values = ["@platforms//os:linux", "@platforms//cpu:x86_64"],
+)
+
+_VULKAN_DEPS = ["@crates//:ash", "@crates//:libloading"]
+
 _RENDERER_DEPS = [
     "//crates/xrack-painter:xrack_painter",
     "//crates/xrack-pdf:xrack_pdf",
     "//crates/xrack-runtime:xrack_runtime",
     "//crates/xrack-layout:xrack_layout",
     "//crates/xrack-assets:xrack_assets",
-] + all_crate_deps(normal = True)
+] + all_crate_deps(normal = True) + select({
+    ":vulkan_windows_x64": _VULKAN_DEPS,
+    ":vulkan_linux_x64": _VULKAN_DEPS,
+    "//conditions:default": [],
+})
 
 rust_library(
     name = "xrack_renderer_wgpu",

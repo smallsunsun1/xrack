@@ -50,6 +50,17 @@ Explicit `query` mode returns an unsupported-adapter error.
 | `XRACK_RT_TEMPORAL` | Set to 0 to disable reprojected per-pixel history and interleaving. |
 | `XRACK_RT_VERIFY_SKIN` | Set to 1 for a blocking diagnostic comparing GPU vertex positions with the CPU deformation reference. Leave it unset when timing. |
 
+On discrete GPUs using native Ray Query, explicit ReSTIR GI can allocate
+two 32-byte-per-pixel histories up to 3840 × 2160 if the adapter supports
+the required buffer size and storage binding. At stride 1 the pair costs
+506.25 MiB at UHD, in addition to other ray resources. Other devices keep
+the 96 MiB per-buffer ceiling. If a history cannot fit, hybrid tracing
+continues without resampling. Verify `restir_gi=true` and `pixels=` with
+`XRACK_RT_STATS=1`. Path mode uses its own integrator and history, and
+does not run ReSTIR GI. The optional [DLSS Bazel bundle](../bindings/sdk/dlss-vulkan/README.md)
+can be used with either ray mode. Stride applies to the raster size before
+super resolution.
+
 The selected adapter must support the requested storage and texture limits.
 The `query` backend uses the experimental wgpu token. An adapter reporting
 Ray Query support may implement intersection in software. Validate both

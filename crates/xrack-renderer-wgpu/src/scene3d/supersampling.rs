@@ -28,12 +28,17 @@ pub(crate) fn texture_extent(node: &Node, nominal: [u32; 2], limit: u32) -> [u32
         side.clamp(1.0, f64::from(limit))
     });
     let nominal_pixels = nominal.map(f64::from).into_iter().product::<f64>();
-    // A QHD drawable can explicitly request a UHD scene on desktop. Keep
-    // the existing extra-pixel budget for small views and implicit SSAA.
+    // A desktop viewport can opt into a fixed raster even while its window
+    // is small. Keep automatic axes, other views and implicit SSAA bounded.
     let area = nominal_pixels + EXTRA_PIXELS;
     #[cfg(not(any(target_family = "wasm", target_os = "android", target_os = "ios")))]
     let area = if requested.iter().all(|side| side.is_some_and(|s| s > 0)) {
-        area.max((nominal_pixels * 2.25).min(3840. * 2160.))
+        let uhd = 3840. * 2160.;
+        if node.boolean("fixed-texture-size", false) {
+            area.max(uhd)
+        } else {
+            area.max((nominal_pixels * 2.25).min(uhd))
+        }
     } else {
         area
     };
@@ -357,4 +362,14 @@ fn explicit_desktop_scene_extent_keeps_uhd_and_honors_caps() {
     assert_eq!(texture_extent(&view, [2560, 1440], 2048), [2048, 2048]);
     let [w, h] = texture_extent(&view, [128, 64], 8192);
     assert!(f64::from(w * h) <= EXTRA_PIXELS + 128. * 64.);
+    view.properties
+        .insert("fixed-texture-size", Value::Bool(true));
+    for window in [[800, 450], [1280, 720], [3440, 1440]] {
+        assert_eq!(texture_extent(&view, window, 8192), [3840, 2160]);
+    }
+    assert_eq!(texture_extent(&view, [800, 450], 2048), [2048, 2048]);
+    view.properties.insert("texture-width", Value::Int(0));
+    assert_eq!(texture_extent(&view, [800, 450], 8192), [800, 2160]);
+    view.properties.insert("texture-height", Value::Int(0));
+    assert_eq!(texture_extent(&view, [800, 450], 8192), [800, 450]);
 }

@@ -180,14 +180,25 @@ impl<'a> Surroundings<'a> {
         } else {
             ctx.size
         };
+        // Depth of field maps output pixels to the raster depth texture.
+        // Authored effects that read depth or normals still require a native grid.
+        let direct_display = post.reconstructible(source.area.display);
+        let linear_output = !direct_display
+            && reconstruction.allows_postprocessing()
+            && source.area.display == CaptureRegion::Full
+            && !composite_alpha
+            && post.hdr
+            && !post.needs_effect_depth()
+            && !post.needs_effect_surface();
         let reconstruction = if reconstruction.enabled()
+            && (direct_display || linear_output)
             && !retain_display
             && size == ctx.size
             && ctx.format == COLOR_FORMAT
-            && self.can_reconstruct(source, &contents, &post)
+            && self.can_reconstruct(source, &contents)
         {
             source.owner().zip(camera).and_then(|(owner, camera)| {
-                reconstruction.plan(owner, camera, ctx.size, source.area.display)
+                reconstruction.plan(owner, camera, ctx.size, source.area.display, linear_output)
             })
         } else {
             None
@@ -226,12 +237,7 @@ impl<'a> Surroundings<'a> {
     }
 
     // Captures, retained textures and authored AA already own their history.
-    fn can_reconstruct(
-        &self,
-        source: &Source<'_>,
-        contents: &Contents,
-        post: &PostSettings<'_>,
-    ) -> bool {
+    fn can_reconstruct(&self, source: &Source<'_>, contents: &Contents) -> bool {
         source.viewport.is_some()
             && !source.load_color()
             && !source.diagnostic.active()
@@ -247,7 +253,6 @@ impl<'a> Surroundings<'a> {
             && source.sample().is_none()
             && contents.has_drawables
             && !source.area.region.is_empty()
-            && post.reconstructible(source.area.display)
             && !source.node.boolean("cache-rendering", false)
     }
 }

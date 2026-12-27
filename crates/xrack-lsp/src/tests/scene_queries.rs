@@ -76,6 +76,7 @@ fn scene_viewport_options_have_viewport_specific_types() {
         ("temporal-aa-s", "temporal-aa-strength", "float"),
         ("auto-c", "auto-camera", "bool"),
         ("texture-w", "texture-width", "int"),
+        ("fixed-tex", "fixed-texture-size", "bool"),
         ("texture-h", "texture-height", "int"),
         ("render-sc", "render-scale", "float"),
         ("layer-ma", "layer-mask", "int"),
