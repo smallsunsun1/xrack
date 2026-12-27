@@ -30,8 +30,8 @@ fn gesture<C: Component>(
 // fallible calls or be duplicated as escaped literals in Rust source.
 #[test]
 fn animated_scene_uses_one_decoder_and_a_compile_time_pack() -> std::io::Result<()> {
-    let rust = std::fs::read_to_string("examples/ironwood/ironwood_ui.rs")?;
-    let mesh = std::fs::read_to_string("examples/ironwood/ironwood_ui_meshes.rs")?;
+    let mut rust = std::fs::read_to_string("examples/ironwood/ironwood_ui.rs")?;
+    let mut mesh = std::fs::read_to_string("examples/ironwood/ironwood_ui_meshes.rs")?;
     let pack = std::fs::metadata("examples/ironwood/ironwood_ui_meshes.rs.bin")?;
     let plan = std::fs::read_to_string("examples/ironwood/ironwood_ui.rs.meshes.json")?;
     assert!(plan.contains("Knight.glb"));
@@ -39,12 +39,16 @@ fn animated_scene_uses_one_decoder_and_a_compile_time_pack() -> std::io::Result<
     assert!(rust.contains("xrack_mesh_library"));
     assert!(!rust.contains("MeshAnimationTrack"));
     assert!(mesh.len() as u64 * 4 < pack.len());
-    assert_eq!(mesh.matches("include_bytes !").count(), 1);
     assert!(pack.len() > 10_000_000);
     assert!(rust.len() as u64 * 4 < pack.len());
-    assert_eq!(rust.matches("include_bytes !").count(), 1);
-    assert_eq!(mesh.matches("MeshAnimationTrack :: from_packed").count(), 1);
-    assert!(mesh.matches("__xr_decode_clip (").count() > 5);
+    // Measure the emitted bytes above, then ignore spacing and line wraps
+    // between tokens when counting macro invocations and decoder calls.
+    for source in [&mut rust, &mut mesh] {
+        source.retain(|c| !c.is_ascii_whitespace());
+        assert_eq!(source.matches("include_bytes!(").count(), 1);
+    }
+    assert_eq!(mesh.matches("MeshAnimationTrack::from_packed(").count(), 1);
+    assert!(mesh.matches("__xr_decode_clip(").count() > 5);
     Ok(())
 }
 
