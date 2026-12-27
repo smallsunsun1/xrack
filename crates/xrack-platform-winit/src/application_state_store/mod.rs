@@ -95,13 +95,34 @@ impl ApplicationStateStore {
         Ok(staged)
     }
 
+    fn publish(staged: tempfile::NamedTempFile, path: &Path) -> io::Result<()> {
+        // Windows can deny replacement while a reader holds the previous
+        // snapshot open. Keep the commit lock and retry the same atomic move.
+        #[cfg(windows)]
+        let staged = {
+            let mut pending = staged;
+            for delay in [1, 2, 4, 8] {
+                match pending.persist(path) {
+                    Ok(_) => return Ok(()),
+                    Err(e) if matches!(e.error.raw_os_error(), Some(5 | 32)) => {
+                        pending = e.file;
+                        std::thread::sleep(std::time::Duration::from_millis(delay));
+                    }
+                    Err(e) => return Err(e.error),
+                }
+            }
+            pending
+        };
+        staged.persist(path).map_err(|e| e.error)?;
+        Ok(())
+    }
+
     /// Atomically replace a snapshot. Concurrent readers see one whole version.
     pub fn save(&self, key: &str, state: &[u8]) -> io::Result<()> {
         let path = self.path(key)?;
         let staged = self.stage(state)?;
         let _lock = self.lock_commits()?;
-        staged.persist(path).map_err(|error| error.error)?;
-        Ok(())
+        Self::publish(staged, &path)
     }
 
     /// Publish only if the stored bytes still match the caller's last read.
@@ -122,7 +143,7 @@ impl ApplicationStateStore {
         if replacement != expected {
             match replacement {
                 Some(bytes) => {
-                    self.stage(bytes)?.persist(path).map_err(|e| e.error)?;
+                    Self::publish(self.stage(bytes)?, &path)?;
                 }
                 None => fs::remove_file(path)?,
             }
