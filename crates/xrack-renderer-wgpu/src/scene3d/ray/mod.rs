@@ -920,7 +920,7 @@ impl View {
         let curr = (h.frame & 1) as usize;
         if cfg.log && (cfg.log_all || h.frame < 2 || h.frame.is_multiple_of(30)) {
             eprintln!(
-                "XRack RT backend={} frame={} pixels={}x{} meshes={} triangles={} instances={} rebuilt={} skin={} refits={} top_refit={} slots={} skipped={} lights={} motion={} gbuffer={} adaptive={} wave={} lod_bias={} restir_gi={} active_effects={flags}",
+                "XRack RT backend={} frame={} pixels={}x{} meshes={} triangles={} instances={} rebuilt={} skin={} refits={} top_refit={} slots={} skipped={} lights={} motion={} gbuffer={} adaptive={} wave={} lod_bias={} restir_gi={} active_effects={flags} pose_reuse={} morph_skin={}",
                 if query { "query" } else { "compute" },
                 h.frame,
                 extent[0],
@@ -940,7 +940,9 @@ impl View {
                 cfg.adaptive && !rr,
                 h.queues.is_some(),
                 cfg.lod_bias,
-                resample
+                resample,
+                self.scene.reused_poses,
+                self.scene.morph_poses
             );
         }
         let mut u = Vec::new();

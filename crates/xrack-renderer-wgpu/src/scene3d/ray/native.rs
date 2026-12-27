@@ -113,27 +113,41 @@ pub(crate) fn dynamic_size(count: u32) -> w::BlasTriangleGeometrySizeDescriptor 
         flags: w::AccelerationStructureGeometryFlags::OPAQUE,
     }
 }
+#[cfg(target_vendor = "apple")]
 pub(crate) fn build_dynamic(
     enc: &mut w::CommandEncoder,
     blas: &w::Blas,
     buffer: &w::Buffer,
     count: u32,
 ) {
-    let size = dynamic_size(count);
-    let entry = w::BlasBuildEntry {
-        blas,
-        geometry: w::BlasGeometries::TriangleGeometries(vec![w::BlasTriangleGeometry {
-            size: &size,
-            vertex_buffer: buffer,
-            first_vertex: 0,
-            vertex_stride: 16,
-            index_buffer: None,
-            first_index: None,
-            transform_buffer: None,
-            transform_buffer_offset: None,
-        }]),
-    };
-    enc.build_acceleration_structures([&entry], []);
+    build_batch(enc, [(blas, buffer, count)]);
+}
+
+pub(crate) fn build_batch<'a>(
+    enc: &mut w::CommandEncoder,
+    jobs: impl IntoIterator<Item = (&'a w::Blas, &'a w::Buffer, u32)>,
+) {
+    let inputs: Vec<_> = jobs
+        .into_iter()
+        .map(|(blas, buffer, count)| (blas, buffer, dynamic_size(count)))
+        .collect();
+    let entries: Vec<_> = inputs
+        .iter()
+        .map(|&(blas, buffer, ref size)| w::BlasBuildEntry {
+            blas,
+            geometry: w::BlasGeometries::TriangleGeometries(vec![w::BlasTriangleGeometry {
+                size,
+                vertex_buffer: buffer,
+                first_vertex: 0,
+                vertex_stride: 16,
+                index_buffer: None,
+                first_index: None,
+                transform_buffer: None,
+                transform_buffer_offset: None,
+            }]),
+        })
+        .collect();
+    enc.build_acceleration_structures(entries.iter(), []);
 }
 pub(crate) fn instances(d: &w::Device, n: u32) -> w::Tlas {
     d.create_tlas(&w::CreateTlasDescriptor {

@@ -315,23 +315,38 @@ fn path_radiance(r:Receiver,sequence:u32,cached:vec4f)->PathResult{
         var n=geom;
         var m=path_material(hit);
         let emitter=m.emission;
-        let projected=vec4f(p,1.)*u.clip;
-        let uv=select(project(projected),(vec2f(r.pixel)+.5)/u.viewport.xy,i==0u);
         var captured=false;
         var occlusion=1.;
-        if projected.w>0. && pt_visible(uv,p) && m.transmission==0. {
-            let pixel=vec2i(uv*vec2f(textureDimensions(path_base)));
-            let nr=textureLoad(surface_data,pixel,0);
-            if dot(nr.xyz,nr.xyz)>0.5 {
+        if m.transmission==0. {
+            let camera_hit=i==0u && r.primary_surface;
+            var uv=(vec2f(r.pixel)+.5)/u.viewport.xy;
+            if camera_hit {
                 captured=true;
-                let base=textureLoad(path_base,pixel,0);
-                let emission=textureLoad(path_emissive,pixel,0);
+                n=r.n;
+                m.roughness=r.roughness;
+            }else{
+                // Secondary and silhouette samples must still validate
+                // against the visible surface independently.
+                let projected=vec4f(p,1.)*u.clip;
+                if i!=0u {uv=project(projected);}
+                if projected.w>0. && pt_visible(uv,p) {
+                    let at=vec2i(uv*vec2f(textureDimensions(path_base)));
+                    let nr=textureLoad(surface_data,at,0);
+                    if dot(nr.xyz,nr.xyz)>.5 {
+                        captured=true;
+                        m.roughness=clamp(nr.a,0.,1.);
+                        n=normalize(select(-nr.xyz,nr.xyz,dot(nr.xyz,view)>0.));
+                    }
+                }
+            }
+            if captured {
+                let at=vec2i(uv*vec2f(textureDimensions(path_base)));
+                let base=textureLoad(path_base,at,0);
+                let emission=textureLoad(path_emissive,at,0);
                 m.color=clamp(base.rgb,vec3f(0.),vec3f(1.));
                 m.metal=clamp(base.a,0.,1.);
                 m.emission=emission.rgb;
                 occlusion=clamp(emission.a,0.,1.);
-                m.roughness=clamp(nr.a,0.,1.);
-                n=normalize(select(-nr.xyz,nr.xyz,dot(nr.xyz,view)>0.));
             }
         }
         if !captured {

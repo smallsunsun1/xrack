@@ -106,7 +106,7 @@ fn ray_attenuation(t:f32)->f32{
 struct Receiver {
     pixel:vec2i, seed:u32, z:f32,
     n:vec3f, roughness:f32, origin:vec3f, view:vec3f,
-    primary:Hit, old_pixel:vec2i, accept:bool, stable:bool, change:f32, live:bool,
+    primary:Hit, old_pixel:vec2i, accept:bool, stable:bool, change:f32, live:bool, primary_surface:bool,
 }
 struct ResultSet { sun:Hit, diffuse:Hit, mirror:Hit }
 struct Shading { delta:vec3f, shadow:f32, ao:f32, bounce:vec3f, reflected:vec3f, diffuse_weight:vec3f }
@@ -123,7 +123,8 @@ fn prepare_receiver(gid:vec3u)->Receiver {
     let k=vec2i(gid.xy);
     let stride=u32(u.viewport.z);
     let pixel=vec2i(min(gid.xy*stride+stride/2u,vec2u(u.viewport.xy)-1u));
-    var z=textureLoad(depth,pixel,0);
+    let raster_z=textureLoad(depth,pixel,0);
+    var z=raster_z;
     let path=PT_ONLY || (u32(u.control.y)&32u)!=0u;
     let use_lights=!PT_ONLY && ((u32(u.control.y)&16u)!=0u || u.control.z==6.);
     if use_lights {textureStore(new_samples,k,vec4f(0.));}
@@ -136,6 +137,7 @@ fn prepare_receiver(gid:vec3u)->Receiver {
     let view=normalize(world(uv,0.5)-near);
     var primary=miss(0.);
     var p=world(uv,z);
+    var primary_surface=false;
     if path {
         // Glass may not have written raster depth. Start the camera ray
         // at the near plane for both perspective and ortho projections.
@@ -147,7 +149,8 @@ fn prepare_receiver(gid:vec3u)->Receiver {
         // On opaque views raster depth bounds the first query. Keep
         // tracing the actual triangle for IOR, emission and geometric normal.
         let bound=distance(p,near);
-        let span=max(.008,2.*distance(p,world(uv+1./u.viewport.xy,z)));
+        let adjacent=world(uv+1./u.viewport.xy,z);
+        let span=max(.008,2.*distance(p,adjacent));
         let start=select(0.,max(0.,bound-span),opaque);
         let end=select(u.options.x,min(u.options.x,bound+span),opaque);
         if end>start+.001 {
@@ -167,15 +170,23 @@ fn prepare_receiver(gid:vec3u)->Receiver {
             textureStore(guide,k,vec4f(0.));
             textureStore(output_signal,k,vec4f(0.));return Receiver();
         }
+        let raster_point=p;
         p=near+view*primary.t;
         let projected=vec4f(p,1.)*u.clip;
         z=projected.z/projected.w;
+        // Reuse the same world-space tolerance as pt_visible. Replaying
+        // a path must not repeatedly project or fetch the camera sample.
+        primary_surface=u.path_options.w!=0. && projected.w>0. && raster_z!=1.-u.options.y
+            && distance(raster_point,p)<=max(.003,2.*distance(p,adjacent));
     }
     let opts=u32(u.options.w);
-    let bias=clamp(distance(p,world(uv+vec2f(1./u.viewport.x,0.),z))*0.4,0.002,0.04);
+    var bias=0.;
+    if !path {
+        bias=clamp(distance(p,world(uv+vec2f(1./u.viewport.x,0.),z))*0.4,0.002,0.04);
+    }
     var n=vec3f(0.);
     var roughness=1.;
-    if (opts&1u)!=0u && (!path || abs(textureLoad(depth,pixel,0)-z)<0.0001) {
+    if (opts&1u)!=0u && (!path || abs(raster_z-z)<0.0001) {
         let packed=textureLoad(surface_data,vec2i(uv*vec2f(textureDimensions(surface_data))),0);
         n=packed.xyz;
         roughness=clamp(packed.w,0.,1.);
@@ -183,6 +194,7 @@ fn prepare_receiver(gid:vec3u)->Receiver {
     // A receiver missing from the raster surface may be procedural or a
     // cutout. Preserve the narrow depth-constrained query for these pixels.
     if dot(n,n)<0.5 {
+        primary_surface=false;
         if !path {primary=intersect(p-view*(bias*2.),view,bias*4.,4u);}
         if !valid(primary){
             textureStore(guide,k,vec4f(0.));
@@ -192,6 +204,7 @@ fn prepare_receiver(gid:vec3u)->Receiver {
         if path {n=pt_normal(primary,p,n);}
         roughness=select(clamp(faces[primary.tri].color.w,0.,1.),path_material(primary).roughness,path);
     }else{
+        primary_surface=primary_surface && dot(n,n)>.5 && dot(n,view)!=0.;
         n=normalize(select(n,-n,dot(n,view)>0.));
     }
     let origin=select(p+n*bias,p,path);
@@ -251,7 +264,7 @@ fn prepare_receiver(gid:vec3u)->Receiver {
         retained.old_pixel=old_pixel;
         return retained;
     }
-    return Receiver(pixel,seed,z,n,roughness,origin,view,primary,old_pixel,accept,stable,change,true);
+    return Receiver(pixel,seed,z,n,roughness,origin,view,primary,old_pixel,accept,stable,change,true,primary_surface);
 }
 
 fn needed(r:Receiver,kind:u32)->bool {

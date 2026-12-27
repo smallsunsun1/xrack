@@ -365,6 +365,8 @@ pub(super) struct Scene {
     pub triangles: usize,
     pub dropped: usize,
     pub skinned: usize,
+    pub reused_poses: usize,
+    pub morph_poses: usize,
     pub refits: usize,
     pub top_refit: bool,
     pub tree_upload_bytes: u64,
@@ -476,6 +478,8 @@ impl Scene {
         let max_faces = MAX_FACES.min(limits.max_storage_buffer_binding_size as usize / 64);
         self.rebuilt = 0;
         self.skinned = 0;
+        self.reused_poses = 0;
+        self.morph_poses = 0;
         self.refits = 0;
         self.top_refit = false;
         self.tree_upload_bytes = 0;
@@ -570,7 +574,6 @@ impl Scene {
                 }
                 let job = if query
                     && o.skin_palette().is_some()
-                    && o.morph_weights().is_none()
                     && o.mesh.model_blend().is_none()
                     && super::settings().gpu_skin
                 {
@@ -585,7 +588,7 @@ impl Scene {
                             let idx = pool.iter().position(|m| m.source.mesh == o.mesh)?;
                             pool.swap_remove(idx).pose.clone()
                         });
-                        skin::Job::new(d, input, o, prior.as_ref())
+                        skin::Job::new(d, queue, input, o, prior.as_ref())
                     })
                 } else {
                     None
@@ -593,6 +596,8 @@ impl Scene {
                 let m = if let Some(job) = job {
                     let pose = job.pose.clone();
                     self.skinned += 1;
+                    self.reused_poses += usize::from(job.update);
+                    self.morph_poses += usize::from(o.morph_weights().is_some());
                     jobs.push(job);
                     Rc::new(Mesh {
                         source: o.clone(),
@@ -791,33 +796,50 @@ impl Scene {
         if !jobs.is_empty() {
             let cmd = prep.get_or_insert_with(e);
             self.skin.record(d, cmd, &jobs);
-            for job in jobs.iter().filter(|j| !j.update) {
-                native::build_dynamic(
-                    cmd,
-                    &job.pose.blas,
-                    &job.pose.vertices,
-                    job.pose.input.count as u32 * 3,
-                );
-            }
-        }
-        // Metal updates must follow GPU skinning and precede the TLAS build.
-        // Dedicated buffers keep raw commands out of the viewport encoder.
-        if let Some(cmd) = prep.take() {
-            queue.submit([cmd.finish()]);
-        }
-        if jobs.iter().any(|j| j.update) {
+            #[cfg(not(target_vendor = "apple"))]
+            native::build_batch(
+                cmd,
+                jobs.iter().map(|j| {
+                    (
+                        &j.pose.blas,
+                        &j.pose.vertices,
+                        j.pose.input.count as u32 * 3,
+                    )
+                }),
+            );
             #[cfg(target_vendor = "apple")]
-            if super::settings().refit && self.metal.update(d, queue, &jobs) {
-                self.refits = jobs.iter().filter(|j| j.update).count();
-            }
-            if self.refits == 0 {
-                let cmd = prep.get_or_insert_with(e);
-                for job in jobs.iter().filter(|j| j.update) {
+            {
+                for job in jobs.iter().filter(|j| !j.update) {
                     native::build_dynamic(
                         cmd,
                         &job.pose.blas,
                         &job.pose.vertices,
                         job.pose.input.count as u32 * 3,
+                    );
+                }
+            }
+        }
+        // Metal's raw refit encoders must run after the skinning submission.
+        // Other backends keep skin, BLAS, TLAS and face copies together.
+        #[cfg(target_vendor = "apple")]
+        {
+            if let Some(cmd) = prep.take() {
+                queue.submit([cmd.finish()]);
+            }
+            if jobs.iter().any(|j| j.update) {
+                if super::settings().refit && self.metal.update(d, queue, &jobs) {
+                    self.refits = jobs.iter().filter(|j| j.update).count();
+                } else {
+                    let cmd = prep.get_or_insert_with(e);
+                    native::build_batch(
+                        cmd,
+                        jobs.iter().filter(|j| j.update).map(|j| {
+                            (
+                                &j.pose.blas,
+                                &j.pose.vertices,
+                                j.pose.input.count as u32 * 3,
+                            )
+                        }),
                     );
                 }
             }

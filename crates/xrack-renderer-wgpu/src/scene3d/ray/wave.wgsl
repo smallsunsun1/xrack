@@ -71,7 +71,7 @@ fn restore_receiver(key:u32)->Receiver{
     let old_pixel=vec2i(i32(data.old_pixel&65535u),i32(data.old_pixel>>16u));
     let seed=key*3919u+u32(u.viewport.w)*7331u;
     return Receiver(pixel,seed,data.z,data.surface.xyz,data.surface.w,p+data.surface.xyz*bias,view,
-        miss(0.),old_pixel,(data.bits&16u)!=0u,(data.bits&32u)!=0u,data.change,true);
+        miss(0.),old_pixel,(data.bits&16u)!=0u,(data.bits&32u)!=0u,data.change,true,false);
 }
 
 fn trace_stream(index:u32,kind:u32) {

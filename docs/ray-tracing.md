@@ -83,10 +83,19 @@ renderer recovery.
 - [Local mesh extraction](../crates/xrack-runtime/src/scene3d/object/pose/vertex_deformation.rs)
   follows the current skin, morph and model-blend pose. [Scene preparation](../crates/xrack-renderer-wgpu/src/scene3d/ray/scene/mod.rs)
   shares rigid geometry. [GPU skinning](../crates/xrack-renderer-wgpu/src/scene3d/ray/skin.rs)
-  retains bind poses and weights, uploads joint matrices and writes BLAS
-  input and face data in a single compute pass. Combined morph or model
-  blend poses and the portable BVH retain CPU deformation. Transform-only
-  changes reuse the mesh and its face data.
+  retains the bind pose and sparse position deltas in ray triangle order.
+  The shader applies morph weights before joint transforms and writes BLAS
+  vertices and face data in one compute pass. Each live pose keeps an
+  independent parameter buffer and bind group. On non-Apple backends,
+  animated BLAS builds share one batch, followed by the TLAS and face
+  copies in the same submission. The BLASes are still rebuilt for a
+  changed pose. Model blending, morph-only meshes, oversized inputs and
+  the portable BVH retain CPU deformation. Transform-only changes reuse
+  the mesh and its face data.
+- `XRACK_RT_STATS=1` reports reused pose allocations in `pose_reuse` and
+  simultaneous morph and skin jobs in `morph_skin`. Use
+  `XRACK_RT_VERIFY_SKIN=1` in a separate validation run to compare the
+  output positions to CPU deformation. Readback invalidates timing results.
 - [Metal refit](../crates/xrack-renderer-wgpu/src/scene3d/ray/metal.rs) uses
   dedicated raw encoders for updates. In wgpu-core 30 the public
   `PreferUpdate` request still performs a rebuild. Updated BLASes retain
@@ -144,7 +153,10 @@ renderer recovery.
   resulting radiance before the common display exposure and tone mapper.
 - The material capture uses the raster surface shader. Primary hits and
   depth-matched visible secondary hits reuse base color, metalness,
-  emission, roughness and normals. A closer raster-only silhouette remains
+  emission, roughness and normals. The camera receiver carries its checked
+  surface match into the integrator, avoiding a second projection, depth
+  reconstruction and normal read. Secondary hits and uncertain edges
+  still validate independently. A closer raster-only silhouette remains
   visible over the opaque ray scene. Off-screen hits can use transformed
   UV0 or UV1 coordinates for base color, emissive, metalness, roughness,
   tangent normal and transmission textures. These level-zero samples use

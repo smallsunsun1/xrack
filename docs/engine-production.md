@@ -629,6 +629,20 @@ This interface is `unsafe`. The host must ensure that the directory is private. 
 
 ### Preparing a native Windows title
 
+On Windows x64, `XRACK_WINDOWS_FRAME_THREADS=performance` requests the
+highest available [CPU set efficiency class](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-system_cpu_set_information)
+for the window thread and the render worker when used. Set this before
+opening the window. Enable `XRACK_GPU_CAPABILITIES=1` to check the selected
+set counts. `XRACK_WINDOWS_FRAME_THREADS=system` is the default.
+
+The [thread selection](../crates/xrack-renderer-wgpu/src/frame_threads.rs)
+respects existing CPU set assignments and the process affinity mask.
+It leaves scheduling unchanged on homogeneous systems, multiple processor
+groups or missing APIs. The main thread returns to its previous policy
+when the event loop exits. The render worker owns its selection for its
+lifetime. Compare P95 and P99 frame times and the slowest full second
+on the target system before choosing a profile.
+
 An application can create one `xrack::platform::WindowWarmup` on the UI thread before opening the first desktop window. Retain it in the title controller. Pass a stable application identifier to `new`. The Windows host associates it with the next newly requested desktop device, attaches its Vulkan archive before creating the first renderer and starts one preparation worker. Other windows on that device share the in-memory program cache.
 
 The application owns the ordered shot list. Call `poll(index, last, factory)` for a one-based index on each title update until it returns `Ok(true)`. The factory runs on the worker once per batch and returns a fresh component and a closure to select a shot. A weak handle made **inside** the factory can update that component. Never bind the worker view to player state, audio, saves or the interactive window. Choose preview dimensions in the scene and include any required full-size variants. The offscreen target is 320 × 180 at scale 0.25. A receipt means the detached view has submitted its draw. It does not measure display FPS or guarantee that future material variants are cached.

@@ -4,6 +4,8 @@ pub mod compilation;
 mod frame;
 mod gpu;
 pub use gpu::{GpuCapabilities, GpuRequirement, GpuSelection};
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+mod frame_threads;
 mod quality;
 use frame::encoding;
 #[doc(hidden)]
@@ -11,6 +13,9 @@ pub use frame::encoding::cpu_time as thread_cpu_time_ns;
 #[doc(hidden)]
 pub use frame::encoding::{EncodingSample, measure_encoding};
 pub use frame::viewport_gpu_timing::GpuPassCapture;
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+#[doc(hidden)]
+pub use frame_threads::window_scope;
 pub use quality::RenderQuality;
 #[cfg(not(target_arch = "wasm32"))]
 mod game_budget;
@@ -1309,6 +1314,8 @@ impl Renderer {
         let queue = self.queue.clone();
         let device = self.device.clone();
         self.canvas.renderer().enqueue_window(move |backend| {
+            #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+            frame_threads::on_render_worker();
             let started = std::time::Instant::now();
             let before = PipelineActivity::current();
             let submit = |batch: render_graph::Submission| {

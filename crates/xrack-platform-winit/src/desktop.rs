@@ -3166,6 +3166,8 @@ pub(crate) fn run_paced_window<C: Component + 'static>(
     quality: Option<crate::RenderQuality>,
     first_submission: Option<Box<dyn FnOnce()>>,
 ) -> Result<(), String> {
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    let _frame_thread = xrack_renderer_wgpu::window_scope();
     crate::install_media_backend();
     let event_loop = event_loop()?;
     let mut desktop = DesktopRuntime::new(&event_loop, frame_profile);
