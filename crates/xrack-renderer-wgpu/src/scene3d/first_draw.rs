@@ -1,21 +1,54 @@
-//! Speculative Metal setup for the first opaque viewport. No scene nodes,
+//! Speculative pipeline setup for the first opaque viewport. No scene nodes,
 //! render passes or GPU encoder borrows leave the UI thread.
+use super::material::MaterialProgram;
 use super::{ColorOutput, Deformation, MeshCache, MeshColorDraws, Pipelines, mesh_color_surface};
+use std::sync::Arc;
 use xrack_assets::AssetPool;
-use xrack_runtime::SceneScope;
+use xrack_runtime::{SceneScope, scene_effect::ShaderTextureKinds};
+
+// Material program references belong to the draw stack. Retain only their
+// immutable shader source, texture interface and device-local layout.
+#[derive(PartialEq)]
+struct OwnedProgram {
+    source: Arc<str>,
+    slots: usize,
+    kinds: ShaderTextureKinds,
+    layout: Option<wgpu::BindGroupLayout>,
+}
+
+impl OwnedProgram {
+    fn new(p: MaterialProgram<'_>) -> Self {
+        Self {
+            source: p.source.clone(),
+            slots: p.slots,
+            kinds: p.kinds,
+            layout: p.layout.cloned(),
+        }
+    }
+    fn program(&self) -> MaterialProgram<'_> {
+        MaterialProgram {
+            source: &self.source,
+            slots: self.slots,
+            kinds: self.kinds,
+            layout: self.layout.as_ref(),
+        }
+    }
+}
 
 const LIMIT: usize = 4;
 pub(crate) struct Batch {
     scope: SceneScope,
     pool: AssetPool<usize, ()>,
-    attempted: bool,
+    // An offscreen mirror can compile most of the scene before the
+    // primary color pass. Keep one opportunity for each distinct target.
+    attempted: [bool; 2],
 }
 impl Default for Batch {
     fn default() -> Self {
         Self {
             scope: SceneScope::new(),
-            pool: AssetPool::new(LIMIT, LIMIT),
-            attempted: false,
+            pool: AssetPool::new(2 * LIMIT, LIMIT),
+            attempted: [false; 2],
         }
     }
 }
@@ -27,15 +60,22 @@ impl Batch {
         meshes: &mut MeshCache,
         draws: &MeshColorDraws<'_>,
         output: ColorOutput<'_>,
+        offscreen: bool,
     ) -> bool {
-        if self.attempted
+        let target = usize::from(offscreen);
+        if self.attempted[target]
             || output.attachment_blends.is_some()
             || output.capture_geometry.is_some()
+            || draws.material_override.is_some()
+            || output.linked_transparency
             || !output.draws_geometry()
         {
             return false;
         }
-        self.attempted = true;
+        self.attempted[target] = true;
+        // Completed jobs free their worker slots even when the main view
+        // reuses the same material list as the mirror.
+        let _ = self.pool.poll();
         let mut keys = Vec::new();
         for draw in draws.set.color_draws(draws.plan, draws.visibility).take(96) {
             let obj = &draws.objects[draw.source as usize];
@@ -52,12 +92,20 @@ impl Batch {
                     || part.vertices.is_empty()
                     || part.surface.transmission
                     || part.surface.blend
-                    || part.material.program(false).is_some()
                 {
                     continue;
                 }
+                let program = part.material.program(false);
+                if program.is_some() && !cfg!(target_os = "windows") {
+                    continue;
+                }
                 let surface = mesh_color_surface(mesh, part.surface, mode, output);
-                let key = (surface, mode, output.reverse_winding ^ obj.is_reflected());
+                let key = (
+                    surface,
+                    mode,
+                    output.reverse_winding ^ obj.is_reflected(),
+                    program.map(OwnedProgram::new),
+                );
                 if !keys.contains(&key) {
                     keys.push(key);
                 }
@@ -72,7 +120,9 @@ impl Batch {
         // Leave the first draw to the encoder thread. The device cache joins
         // identical requests, and cold misses retain normal on-demand creation.
         let mut launched = false;
-        for (slot, (surface, mode, reverse_winding)) in keys.into_iter().skip(1).enumerate() {
+        for (slot, (surface, mode, reverse_winding, program)) in
+            keys.into_iter().skip(1).enumerate()
+        {
             let device = device.clone();
             let out: ColorOutput<'static> = ColorOutput {
                 attachment_blends: None,
@@ -81,9 +131,15 @@ impl Batch {
             };
             if self
                 .pool
-                .preload(slot, 1, self.scope.token(), move |_| {
+                .preload(target * LIMIT + slot, 1, self.scope.token(), move |_| {
                     let mut local = Pipelines::new(&device);
-                    let _ = local.get(&device, surface, out, mode, None);
+                    let _ = local.get(
+                        &device,
+                        surface,
+                        out,
+                        mode,
+                        program.as_ref().map(OwnedProgram::program),
+                    );
                     Ok(())
                 })
                 .is_ok()
@@ -93,4 +149,38 @@ impl Batch {
         }
         launched
     }
+}
+
+#[test]
+fn preparation_keeps_distinct_material_texture_interfaces() {
+    let source: Arc<str> = "fn surface() {}".into();
+    let program = MaterialProgram {
+        source: &source,
+        slots: 2,
+        kinds: ShaderTextureKinds {
+            cubemaps: 1,
+            volumes: 2,
+        },
+        layout: None,
+    };
+    let owned = OwnedProgram::new(program);
+    let restored = owned.program();
+    assert!(Arc::ptr_eq(restored.source, &source));
+    assert_eq!(restored.kinds, program.kinds);
+    assert_eq!(restored.slots, 2);
+    assert!(owned == OwnedProgram::new(restored));
+    assert!(
+        owned
+            != OwnedProgram::new(MaterialProgram {
+                kinds: ShaderTextureKinds::PLANAR,
+                ..program
+            })
+    );
+    assert!(
+        owned
+            != OwnedProgram::new(MaterialProgram {
+                slots: 1,
+                ..program
+            })
+    );
 }

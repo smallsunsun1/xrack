@@ -37,7 +37,11 @@ pub(super) struct MeshCacheState<'a> {
     pub planner: Option<&'a mut render_world::Planner>,
     pub opaque: &'a mut VecDeque<MeshBundle<OpaqueBundleKey>>,
     pub transparent: &'a mut VecDeque<MeshBundle<TransparentBundleKey>>,
-    #[cfg(any(target_os = "ios", all(test, not(target_arch = "wasm32"))))]
+    #[cfg(any(
+        target_os = "ios",
+        target_os = "windows",
+        all(test, not(target_arch = "wasm32"))
+    ))]
     pub first_draw: Option<&'a mut first_draw::Batch>,
 }
 
@@ -237,10 +241,25 @@ impl<'a> OpaqueStage<'a> {
         let Some(draws) = color.draws else {
             return;
         };
-        #[cfg(any(target_os = "ios", all(test, not(target_arch = "wasm32"))))]
-        if !color.view.offscreen
-            && let Some(batch) = cache.first_draw.as_deref_mut()
-            && batch.launch(gpu.device, gpu.queue, gpu.meshes, draws, opaque_output)
+        #[cfg(any(
+            target_os = "ios",
+            target_os = "windows",
+            all(test, not(target_arch = "wasm32"))
+        ))]
+        if let Some(batch) = cache.first_draw.as_deref_mut()
+            && (!color.view.offscreen || cfg!(target_os = "windows") && known_inputs)
+            && gpu.pipelines.capture_augment.is_none()
+            && gpu.pipelines.capture_shader_constants.is_empty()
+            && color.lightmaps.is_none()
+            && batch.launch(
+                gpu.device,
+                gpu.queue,
+                gpu.meshes,
+                draws,
+                opaque_output,
+                color.view.offscreen,
+            )
+            && !color.view.offscreen
             && let Some(planner) = cache.planner.as_deref_mut()
         {
             // First-view jobs already use the exact visible variants.

@@ -890,6 +890,18 @@ impl Renderer {
         scene3d.transient_textures.configure(info.device_type);
         let backend = info.backend;
         let overlap_viewports = backend == wgpu::Backend::Metal;
+        #[cfg(target_os = "windows")]
+        if backend == wgpu::Backend::Dx12
+            && matches!(
+                info.device_type,
+                wgpu::DeviceType::DiscreteGpu | wgpu::DeviceType::IntegratedGpu
+            )
+            && programs.active()
+            && std::env::var_os("XRACK_ASYNC_PROGRAMS").is_none_or(|v| v != "0")
+            && std::env::var_os("XRACK_DX12_PREWARM").is_some_and(|v| v == "1")
+        {
+            scene3d.first_draw = Some(Default::default());
+        }
         #[cfg(not(target_arch = "wasm32"))]
         let compilation = compilation::Scheduler::for_device(&device, programs.active());
         let painter = canvas_renderer(&instance, &device, &queue, backend);

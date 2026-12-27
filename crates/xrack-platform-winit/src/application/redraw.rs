@@ -712,7 +712,7 @@ impl<C: Component> Application<C> {
             Some(item.visible_window_bounds(item.bounds))
         });
         state.renderer.set_inspection_outline(outline);
-        if let Some(profiler) = &self.frame_profiler {
+        if let Some(profiler) = &mut self.frame_profiler {
             profiler.arm_pass_capture(&mut state.renderer);
         }
         if let Some(quality) = self.render_quality {

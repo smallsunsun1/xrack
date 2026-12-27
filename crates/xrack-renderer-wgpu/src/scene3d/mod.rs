@@ -77,7 +77,11 @@ pub mod world;
 pub(super) use custom_effect::{has_history as has_effect_history, uses_clock as has_effect_clock};
 pub(crate) mod capabilities;
 mod environment;
-#[cfg(any(target_os = "ios", all(test, not(target_arch = "wasm32"))))]
+#[cfg(any(
+    target_os = "ios",
+    target_os = "windows",
+    all(test, not(target_arch = "wasm32"))
+))]
 mod first_draw;
 mod fog;
 mod grid;
@@ -786,7 +790,11 @@ pub(super) struct SceneRenderer {
     pub(crate) triangle_path: world::TrianglePath,
     pub(crate) triangle_calibration: Option<render_world::calibration::Calibration>,
     pub(crate) world_textures: world::budget::Pool,
-    #[cfg(any(target_os = "ios", all(test, not(target_arch = "wasm32"))))]
+    #[cfg(any(
+        target_os = "ios",
+        target_os = "windows",
+        all(test, not(target_arch = "wasm32"))
+    ))]
     pub(crate) first_draw: Option<first_draw::Batch>,
     pub(crate) transient_textures: crate::transient_textures::TransientTextures,
     reflections: Reflections,

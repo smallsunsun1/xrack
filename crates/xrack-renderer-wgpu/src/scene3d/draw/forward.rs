@@ -17,7 +17,11 @@ pub(super) struct ColorInputs<'a> {
     pub screen_lighting: &'a mut ScreenLighting,
     pub motion: &'a mut MotionPass,
     pub grid: &'a mut Option<grid::GridPass>,
-    #[cfg(any(target_os = "ios", all(test, not(target_arch = "wasm32"))))]
+    #[cfg(any(
+        target_os = "ios",
+        target_os = "windows",
+        all(test, not(target_arch = "wasm32"))
+    ))]
     pub first_draw: Option<&'a mut first_draw::Batch>,
     #[cfg(all(xrg_experiment, xrg_live))]
     pub trace: &'a mut xrg_frame::Stages,
@@ -372,7 +376,11 @@ impl Passes<'_, '_> {
             planner: scene.planner.as_mut(),
             opaque: &mut scene.opaque_bundles,
             transparent: &mut scene.transparent_bundles,
-            #[cfg(any(target_os = "ios", all(test, not(target_arch = "wasm32"))))]
+            #[cfg(any(
+                target_os = "ios",
+                target_os = "windows",
+                all(test, not(target_arch = "wasm32"))
+            ))]
             first_draw: input.first_draw,
         };
         opaque_stage.record_meshes(

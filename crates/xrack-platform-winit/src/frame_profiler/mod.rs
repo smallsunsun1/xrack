@@ -253,7 +253,11 @@ impl WindowProfiler {
             self.stream.as_ref().map(|s| s.presentation(number)),
         )
     }
-    pub(crate) fn arm_pass_capture(&self, renderer: &mut xrack_renderer_wgpu::Renderer) {
+    pub(crate) fn arm_pass_capture(&mut self, renderer: &mut xrack_renderer_wgpu::Renderer) {
+        // Ordinary desktop windows also encode 3D passes on the UI thread.
+        // A paced game may already have started its counter before acquisition.
+        self.pso_start
+            .get_or_insert_with(xrack_renderer_wgpu::PipelineActivity::current);
         if let Some((every, burst, capture)) = &self.pass_capture {
             let frame = self.next_frame().1;
             // Keep contiguous pairs for cross-frame analysis without tracing

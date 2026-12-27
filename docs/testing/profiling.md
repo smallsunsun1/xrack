@@ -31,6 +31,27 @@ in place, pools rows still in the model and retires missing keys. A new source
 generation discards the old identities. Coalescing GPU upload ranges does not
 invalidate unaffected paint slots between sparse edits.
 
+### First-view pipeline preparation on Windows
+
+On a Direct3D 12 hardware adapter, set `XRACK_DX12_PREWARM=1` to prepare up
+to four additional opaque material variants on the asset workers. The first
+eligible offscreen view and the primary view each get one opportunity. The two
+views share a four-worker limit. The first variant stays on the drawing
+thread and matching requests join through the device cache. Custom materials
+carry their exact source, texture kinds, slot count and layout. Captures with
+shader overrides, linked transparency and lightmapped draws stay on demand.
+This experiment requires the program cache and asynchronous compilation.
+Leave the variable unset for the default behavior. It does not select an adapter.
+
+Compare fresh processes on the same route with identical quality settings.
+Collect the time between the scene request and the first visible response
+separately from subsequent camera movement. Ordinary windows start their
+pipeline counters before recording even without a game pacer.
+The render log includes the window worker after handoff. Its creation time
+does not include parallel asset workers. `XRACK_PIPELINE_TRACE=1` lists
+expensive requests, including time waiting for another thread's job. The
+intervals can overlap, so use wall time for the loading delay.
+
 ### Comparing native mesh replay
 
 Build `//crates/xrack-renderer-wgpu:texture_budget_test` in optimized mode and

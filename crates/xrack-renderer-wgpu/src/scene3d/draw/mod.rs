@@ -647,7 +647,11 @@ impl SceneRenderer {
                 screen_lighting: &mut self.screen_lighting,
                 motion: &mut self.motion,
                 grid: &mut self.grid,
-                #[cfg(any(target_os = "ios", all(test, not(target_arch = "wasm32"))))]
+                #[cfg(any(
+                    target_os = "ios",
+                    target_os = "windows",
+                    all(test, not(target_arch = "wasm32"))
+                ))]
                 first_draw: self.first_draw.as_mut(),
                 #[cfg(all(xrg_experiment, xrg_live))]
                 trace: &mut trace_stages,
