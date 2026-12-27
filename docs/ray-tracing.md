@@ -27,12 +27,6 @@ support but can crash when building the first triangle acceleration
 structure. XRack uses the compute BVH in `auto` mode on this driver.
 Explicit `query` mode returns an unsupported-adapter error.
 
-On Windows ARM64, the WARP software adapter can complete a small triangle
-query and still lose the device on the first full path-traced frame.
-In path mode, `auto` uses the compute BVH on this adapter. An explicit
-`query` request reports the incompatibility before rendering. Hardware
-adapters, Windows x64 and hybrid rendering keep their existing selection.
-
 | Setting | Values |
 | --- | --- |
 | `XRACK_RAY_TRACING` | `off`, `auto`, `query` or `compute`. Omit for the adapter policy above. |

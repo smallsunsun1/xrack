@@ -84,70 +84,13 @@ pub(super) fn motion_requested() -> bool {
     s.flags & PATH != 0 && s.denoise && s.temporal
 }
 
-// ARM64 WARP passes the triangle probe but loses the D3D12 device on
-// the first full path dispatch. Decide before submitting any path work.
-fn warp_path_mode(
-    mode: Backend,
-    path: bool,
-    windows_arm64: bool,
-    api: w::Backend,
-    kind: w::DeviceType,
-) -> Result<Backend, &'static str> {
-    if windows_arm64 && path && api == w::Backend::Dx12 && kind == w::DeviceType::Cpu {
-        match mode {
-            Backend::Auto => return Ok(Backend::Compute),
-            Backend::Query => {
-                return Err(
-                    "Native path tracing loses the device on Windows ARM64 WARP. Use auto or compute.",
-                );
-            }
-            _ => {}
-        }
-    }
-    Ok(mode)
-}
-
-#[test]
-fn warp_path_policy_only_changes_arm64_software_path_tracing() {
-    use w::Backend::{Dx12, Vulkan};
-    use w::DeviceType::{Cpu, DiscreteGpu};
-    let mode = |backend| warp_path_mode(backend, true, true, Dx12, Cpu);
-    assert!(matches!(mode(Backend::Auto), Ok(Backend::Compute)));
-    assert!(mode(Backend::Query).is_err());
-    for explicit in [Backend::Off, Backend::Compute, Backend::Default] {
-        assert!(mode(explicit) == Ok(explicit));
-    }
-    for (path, arm, api, kind) in [
-        (false, true, Dx12, Cpu),
-        (true, false, Dx12, Cpu),
-        (true, true, Vulkan, Cpu),
-        (true, true, Dx12, DiscreteGpu),
-    ] {
-        for requested in [Backend::Auto, Backend::Query] {
-            assert!(warp_path_mode(requested, path, arm, api, kind) == Ok(requested));
-        }
-    }
-}
-
 pub(crate) async fn device(
     adapter: &w::Adapter,
     standard: w::DeviceDescriptor<'_>,
 ) -> Result<(w::Device, w::Queue), String> {
-    let info = adapter.get_info();
     let mode = backend();
-    let mode = if matches!(mode, Backend::Auto | Backend::Query) {
-        warp_path_mode(
-            mode,
-            path::enabled(),
-            cfg!(all(windows, target_arch = "aarch64")),
-            info.backend,
-            info.device_type,
-        )?
-    } else {
-        mode
-    };
     if matches!(mode, Backend::Auto | Backend::Query)
-        || (mode == Backend::Default && auto_query(&info))
+        || (mode == Backend::Default && auto_query(&adapter.get_info()))
     {
         let mut desc = standard.clone();
         if native::request(&mut desc, adapter) {
@@ -403,6 +346,7 @@ struct Programs {
     indirect: Option<[w::ComputePipeline; 2]>,
     trace: w::ComputePipeline,
     queued: bool,
+    trace_side: u32,
     filter: w::RenderPipeline,
 }
 fn tex(binding: u32, view: &w::TextureView) -> w::BindGroupEntry<'_> {
@@ -510,6 +454,19 @@ impl Programs {
             && settings().debug == 0
             && d.limits().max_compute_workgroup_storage_size >= 520
             && d.limits().max_compute_invocations_per_workgroup >= 128;
+        // ARM64 WARP loses the device on the full path shader with 64
+        // live invocations. Preserve one ray per pixel and the same sample
+        // coordinates while limiting the workgroup's private storage.
+        let trace_side = if cfg!(all(windows, target_arch = "aarch64"))
+            && path::enabled()
+            && !queued
+            && d.adapter_info().backend == w::Backend::Dx12
+            && d.adapter_info().device_type == w::DeviceType::Cpu
+        {
+            1
+        } else {
+            8
+        };
         let trace = d.cached_compute_pipeline(&w::ComputePipelineDescriptor {
             label: Some("XRack ray lighting"),
             module: &module,
@@ -521,6 +478,7 @@ impl Programs {
                         "PT_ONLY",
                         f64::from(path::enabled() && settings().debug == 0),
                     ),
+                    ("TRACE_SIDE", f64::from(trace_side)),
                     ("PT_TEXTURES", f64::from(textures)),
                     (
                         "PT_REPLAY",
@@ -598,6 +556,7 @@ impl Programs {
             indirect,
             trace,
             queued,
+            trace_side,
             filter,
         }
     }
@@ -1227,8 +1186,12 @@ impl View {
             pass.set_pipeline(&pipeline.trace);
             pass.set_bind_group(0, &group, &[]);
             pass.dispatch_workgroups(
-                extent[0].div_ceil(if pipeline.queued { 16 } else { 8 }),
-                extent[1].div_ceil(8),
+                extent[0].div_ceil(if pipeline.queued {
+                    16
+                } else {
+                    pipeline.trace_side
+                }),
+                extent[1].div_ceil(pipeline.trace_side),
                 1,
             );
         }
@@ -1354,17 +1317,13 @@ fn native_path_keeps_stationary_objects_visible() -> Result<(), Box<dyn std::err
         if native::query_blocker(&adapter).is_some() {
             return Ok(());
         }
-        let info = adapter.get_info();
-        let fallback = cfg!(all(windows, target_arch = "aarch64"))
-            && info.backend == w::Backend::Dx12
-            && info.device_type == w::DeviceType::Cpu;
         let result = std::process::Command::new(std::env::current_exe()?)
             .args([
                 "native_path_keeps_stationary_objects_visible",
                 "--nocapture",
             ])
             .env("XRACK_STATIONARY_CHILD", "1")
-            .env("XRACK_RAY_TRACING", if fallback { "auto" } else { "query" })
+            .env("XRACK_RAY_TRACING", "query")
             .env("XRACK_RT_MODE", "path")
             .env("XRACK_RT_DEBUG", "off")
             .status()?;
@@ -1410,7 +1369,7 @@ fn native_path_keeps_stationary_objects_visible() -> Result<(), Box<dyn std::err
         .device
         .features()
         .contains(w::Features::EXPERIMENTAL_RAY_QUERY);
-    assert_eq!(native, backend() == Backend::Query);
+    assert!(native);
     gpu.device.set_device_lost_callback(|reason, message| {
         eprintln!("Stationary ray test device lost: {reason:?} {message}");
     });
