@@ -200,7 +200,9 @@ impl Resources {
         let changed = first
             || changes.geometry
             || casting != self.casting
-            || (!catalog.motion.is_empty() && self.time != Some(f.seconds));
+            || !changes.segments.is_empty()
+            || ((!catalog.motion.is_empty() || !catalog.segments.is_empty())
+                && self.time != Some(f.seconds));
         let moved = changed
             || ((changes.animated > 0 || catalog.response.windy()) && self.time != Some(f.seconds));
         let levels = catalog.scene.light_levels;

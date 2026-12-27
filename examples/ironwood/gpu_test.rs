@@ -1196,6 +1196,10 @@ fn interpolated_battle_dispatches_motion_and_instanced_markers()
         let stats = gpu.scene_draw_stats();
         assert!(stats.motion_dispatches > 0 && stats.interpolated_position_words > 0);
         assert!(stats.motion_track_reuses > 0);
+        assert!(stats.motion_binding_reuses > 0);
+        assert!(stats.motion_allocations > 0);
+        assert!(stats.motion_allocations < stats.motion_dispatches * 2);
+        assert!(stats.motion_keyframe_bytes > 0 && stats.motion_packet_bytes > 0);
         if std::env::var_os("XRACK_ATLAS_QUADS").is_none_or(|v| v != "0") {
             assert!(gpu.gpu_marker_instances() > 0);
         }

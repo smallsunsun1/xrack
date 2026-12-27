@@ -29,6 +29,9 @@ impl From<Triangles> for xrack_renderer_wgpu::gpu_world::TrianglePath {
 }
 #[derive(Parser)]
 struct Args {
+    /// Step on the window thread instead of preparing the next battle tick concurrently.
+    #[arg(long)]
+    inline_simulation: bool,
     /// Select the same rendering preset as the native game window.
     #[arg(long)]
     quality: Option<xrack_renderer_wgpu::RenderQuality>,
@@ -423,6 +426,7 @@ fn main() -> Result<()> {
     } else {
         ironwood_game::play(args.uhd, None, Some(33471), None)?
     };
+    app.set_threaded_simulation(!args.inline_simulation);
     if args.window_replay {
         app.set_smooth_motion(true);
         app.set_benchmark_windowed(true);
@@ -736,6 +740,14 @@ fn geometry_stats(gpu: &Renderer, args: &Args) {
         "opaque_pages hits={} candidates={} draws={}",
         stats.opaque_page_hits, stats.opaque_page_candidates, stats.opaque_page_draws
     );
+    eprintln!(
+        "resident keyframe_bytes={} packet_bytes={} phase_only={} binding_reuses={}",
+        stats.motion_keyframe_bytes,
+        stats.motion_packet_bytes,
+        stats.motion_phase_only,
+        stats.motion_binding_reuses
+    );
+    eprintln!("motion_allocations={}", stats.motion_allocations);
     eprintln!("gpu_markers={}", gpu.gpu_marker_instances());
     eprintln!("direct_underlays={}", stats.direct_underlays);
     eprintln!(
@@ -748,6 +760,7 @@ fn geometry_stats(gpu: &Renderer, args: &Args) {
         stats.bundled_shaded_draws
     );
     let display = gpu.display_batch_stats();
+    eprintln!("planned_fills={}", display.planned_fill_instances);
     eprintln!(
         "fill_stacks recorded={} replayed={}",
         display.recorded_fill_stacks, display.replayed_fill_stacks

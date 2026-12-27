@@ -206,7 +206,7 @@ impl SceneRenderer {
         let model = source.model?;
         if !self.indirect_instances
             || self.reference_batches
-            || ray::enabled()
+            || ray::enabled(node, ctx.device)
             || !instances::batch_materials()
             || !camera.frustum_culling(node)
             || !camera.sections().is_empty()
@@ -350,7 +350,7 @@ impl SceneRenderer {
             .saturating_add(geometry.as_ref().map_or(0, |g| g.lod_objects as u64));
         let surroundings =
             presentation::Surroundings::new(&source, geometry.as_deref(), selection, particles);
-        let plan = surroundings.plan(
+        let mut plan = surroundings.plan(
             &source,
             &ctx,
             &mut self.reconstruction,
@@ -366,6 +366,12 @@ impl SceneRenderer {
 
         let offscreen = source.viewport.is_none();
 
+        if plan.trace_rays
+            && ray::motion_requested()
+            && presentation::motion_history(source.sample(), plan.reconstruction.as_ref()).is_none()
+        {
+            plan.ray_motion = Some(self.ray.get_or_insert_with(Default::default).motion(path));
+        }
         if !offscreen {
             plan.publish(&mut self.stats, ctx.size, geometry.as_deref(), node);
         }

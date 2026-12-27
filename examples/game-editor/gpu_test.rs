@@ -2917,3 +2917,39 @@ fn terrain_pattern_panel_renders_the_rule_and_variant_preview()
     }
     Ok(())
 }
+
+#[test]
+fn viewport_quality_previews_change_rendering_and_restore_the_project()
+-> Result<(), Box<dyn std::error::Error>> {
+    let path = std::env::temp_dir().join(format!("quality-{}.xrscene", std::process::id()));
+    let (mut app, _scope) = studio::open(&path, &[])?;
+    app.set_preview(true);
+    let weak = app.as_weak();
+    let mut scene = PreviewScene::new(Box::new(app));
+    let mut gpu = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let initial = scene.render(&mut gpu)?.to_vec();
+    for level in [1, 2, 3, 4, 0] {
+        let mut ui = weak.upgrade().ok_or("preview closed")?;
+        ui.set_preview_quality(level);
+        let before = gpu.scene_draw_stats();
+        let image = scene.render(&mut gpu)?.to_vec();
+        let after = gpu.scene_draw_stats();
+        assert_eq!(
+            after.ray_frames > before.ray_frames,
+            level == 4,
+            "level {level}"
+        );
+        assert_eq!(
+            after.screen_indirect_resolves > before.screen_indirect_resolves,
+            matches!(level, 2 | 3),
+            "level {level}"
+        );
+        if level == 0 {
+            assert!(image == initial);
+        }
+    }
+    Ok(())
+}

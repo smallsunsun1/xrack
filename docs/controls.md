@@ -2315,6 +2315,11 @@ fn shade(uv: vec2<f32>, frame: vec4<f32>) -> vec4<f32> {
 
 ### SceneView3D
 
+`ray-tracing: bool` selects ray lighting for this viewport. Omit the property
+to follow the host device policy. A process-wide `XRACK_RAY_TRACING=off`
+disables ray work even for opted-in views. See [lighting ownership, hardware
+requirements and limits](ray-tracing.md).
+
 [3D Site Introduction and Runable Example](scene3d.md)
 
 `SceneView3D` is a 3D viewer participating in a normal 2D layout. `model` The list of records received. You can give any name to the record and add an application field, and the compiler will check the drawing and pick up the common field.
@@ -6228,7 +6233,12 @@ The light record can be positive `shadow-map-far: float` to limit the shadow dis
 
 Direction light records can cover the mouth of view `shadow-cascades: int`, `shadow-split-balance: float` and `shadow-cascade-blend: float`. Each lamp can also specify one or more subpoints `shadow-split-1`, `shadow-split-2` and `shadow-split-3`. The value is between 0 and 1, and the camera reaches the far end of the light shadow. Unspecified positions are automatically distributed with values inserted between the adjacent specified points., and then the staggered subpoints are distributed automatically.
 
-`shadow-lock-texels: bool` Default is `true`. It is projected with a fixed width and alignment with the world texture grid, allowing minor camera changes to be reused by existing depth maps. When set to `false` use a boundary that is more accompanied by the camera, the lens changes more frequently and redraws. The lamps can independently update the shadows within fixed image resolution and residual capacity. Even if the light is reduced and the surface is available, the depth of the other lamps can be maintained. [Example of shadow-by-light projection](../examples/puzzle3d/shadow_projection.xr) Objects outside the camera image can also project the surface of the image.
+`Light3D.shadow-lock-texels` defaults to true for cascades. A single
+directional map uses the original tight scene fit unless explicitly enabled.
+In that case both the extent and center are quantized before projection so a
+small movement of an outer caster does not rescale the entire map. The CPU
+and resident GPU fitting paths use the same rule. Spot and point lights
+keep their perspective projections.
 
 Shade debug guides are on `SceneView3D` stand-alone switches and can be used in combination. They read the data from the active real-time shadow channel and fold drawings under the current camera.
 

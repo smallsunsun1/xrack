@@ -1,0 +1,69 @@
+// Same imported geometry, HDR environment, exposure and light for each sample.
+struct PanelEmitter { emissive-factor: vector3d, emissive-strength: float, base-color: color }
+
+struct StudyMaterial {
+    base-color: color, metalness: float, roughness: float, transmission: float,
+    index-of-refraction: float, sheen-color: color, sheen-roughness: float,
+    material-shader: string, shader-parameters: vector3d,
+}
+
+export component MaterialStudy inherits Window {
+    title: "XRack · Material study";
+    width: 800px; height: 320px; background: #17202c;
+    in-out property <bool> scatter: true;
+    in-out property <bool> area-light: false;
+    in-out property <float> glass: 0.94;
+    in-out property <float> angle: 72;
+    in-out property <float> environment-power: 0.6;
+    property <StudyMaterial> matte: StudyMaterial {
+        base-color: #ffffff, metalness: 0, roughness: 0.52, transmission: 0,
+        index-of-refraction: 1.5, sheen-color: #000000, sheen-roughness: 0.6,
+        material-shader: "", shader-parameters: Vector3D.new(0,0,0),
+    };
+    property <[StudyMaterial]> finishes <- [
+        StudyMaterial { base-color: #e4af75, metalness: 1, roughness: 0.21, ..root.matte },
+        StudyMaterial { transmission: root.glass, roughness: 0.08, ..root.matte },
+        StudyMaterial {
+            base-color: #d88d70, roughness: 0.55,
+            material-shader: root.scatter ? @material-shader-url("effects/skin_diffusion.wgsl") : "",
+            shader-parameters: Vector3D.new(0.17,0.065,0.035), ..root.matte
+        },
+        StudyMaterial { base-color: #392146, sheen-color: #f990bc, roughness: 0.87, ..root.matte },
+    ];
+    lens := SceneView3D {
+        width: 800px; height: 240px;
+        scene-hdr: true; scene-tone-map: reinhard; scene-exposure: 1;
+        environment: @environment-url("models/studio.hdr");
+        environment-intensity <- root.environment-power;
+        ambient-intensity: 0; scene-background: #26384c; camera: "eye";
+        eye := Camera3D { position: Point3D.new(0,0,8); orthographic-height: 2.4; }
+        Light3D { kind: "directional"; intensity: 3.0;
+            orientation <- Quaternion3D.from-euler(Vector3D.new(0,root.angle,0)); }
+        Model3D {
+            visible <- root.area-light;
+            mesh: "primitive:rectangle"; position: Point3D.new(0,2,2);
+            scale: Vector3D.new(4,1.5,1); orientation: Quaternion3D.from-euler(Vector3D.new(135,0,0));
+            material: PanelEmitter { emissive-factor: Vector3D.new(1,0.38,0.12), emissive-strength: 6, base-color: #000 };
+        }
+        // A high contrast reference behind the glass makes refraction visible.
+        Model3D {mesh:"primitive:box";position: Point3D.new(-1.15,0,-1.6);
+            scale: Vector3D.new(0.16,2.4,0.1);color:#f4b350;}
+        for finish[i] in root.finishes : Model3D {
+            mesh: @mesh-url("models/probe-sphere.gltf");
+            position <- Point3D.new(i * 2 - 3,0,0);
+            material <- finish;
+        }
+    }
+    for label[i] in ["Metal","Glass","Skin","Cloth"] : Text {
+        x <- i * 200px; y: 240px; width: 200px; height: 30px;
+        horizontal-alignment: center; vertical-alignment: center;
+        color: #d7e2ef; text <- label;
+    }
+    scatter-switch := CheckBox { x: 18px; y: 276px; width: 200px;
+        text: "Skin diffusion"; checked <-> root.scatter; }
+    rotate-key := Button { x: 240px; y: 276px; width: 180px; height: 34px;
+        text: "Rotate key light"; clicked => { root.angle = root.angle == 72 ? -72 : 72; } }
+    area-switch := CheckBox { x: 640px; y: 276px; width: 148px; text: "Area light"; checked <-> root.area-light; }
+    hdr-switch := Button { x: 440px; y: 276px; width: 180px; height: 34px;
+        text: "Toggle HDR light"; clicked => { root.environment-power = root.environment-power > 0 ? 0 : 0.6; } }
+}

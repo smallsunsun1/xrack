@@ -187,6 +187,7 @@ impl SurfacePaths {
 
 #[derive(Clone, Copy)]
 pub(crate) struct Solid {
+    pub(crate) planned: bool,
     bounds: Rect,
     shape: Rect,
     radii: [f32; 4],
@@ -289,6 +290,7 @@ impl Solid {
                 radii,
                 color: tint,
                 opacity,
+                planned: false,
                 fractional: false,
             });
         }
@@ -320,6 +322,7 @@ impl Solid {
             radii,
             color: tint,
             opacity,
+            planned: false,
             fractional: !aligned,
         })
     }
@@ -339,6 +342,7 @@ impl Solid {
             radii: [0.; 4],
             color: color(tint),
             opacity: 1.,
+            planned: false,
             fractional: false,
         }
     }
@@ -363,6 +367,7 @@ impl Solid {
             radii: [0.0; 4],
             color: color(tint),
             opacity: 1.0,
+            planned: false,
             fractional: false,
         })
     }
@@ -1091,6 +1096,7 @@ impl RectangleBatches {
             radii: panel.radii,
             color: Color::white(),
             opacity: 1.0,
+            planned: false,
             fractional: false,
         };
         let tile = atlas.quad(queue, rectangle, scale, RoundedTileClip::Coverage)?;
@@ -1189,6 +1195,7 @@ impl RectangleBatches {
                 radii: [radius; 4],
                 color: tint,
                 opacity: 1.0,
+                planned: false,
                 fractional: !crate::pixel_aligned(shape, scale),
             };
             atlas.quad(queue, rectangle, scale, clip)
@@ -1282,8 +1289,8 @@ impl RectangleBatches {
                     && !r.rounded()
                     && b.width * scale > 1.
                     && b.height * scale > 1.
-                    && b.width <= 16.
-                    && b.height <= 16.
+                    && ((b.width <= 16. && b.height <= 16.)
+                        || (r.planned && b.width <= 256. && b.height <= 64.))
                     && r.square_batchable(clip, scale)
                     && device_bounds(b, scale).intersect(clip.scaled(scale).inset(1.))
                         == device_bounds(b, scale)
@@ -1291,7 +1298,10 @@ impl RectangleBatches {
             let mut first = 0;
             let mut cursor = 0;
             for run in rectangles.chunk_by(|a, b| eligible(a) == eligible(b)) {
-                if run.len() >= 16 && eligible(&run[0]) && run.iter().any(|r| r.fractional) {
+                if run.len() >= 16
+                    && eligible(&run[0])
+                    && run.iter().any(|r| r.fractional || r.planned)
+                {
                     self.draw_palette(canvas, scale, clip, &rectangles[first..cursor]);
                     let mut lo = [f32::INFINITY; 2];
                     let mut hi = [f32::NEG_INFINITY; 2];

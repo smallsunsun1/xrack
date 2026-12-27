@@ -289,13 +289,15 @@ impl Visible<'_> {
             ),
             None => (false, None),
         };
-        if count.multisampled() && effects.active() {
-            if snapshot.is_some() {
-                post.require_linear_intermediate();
-            } else {
-                *effects = ScreenSettings::default();
-                count = select(*effects);
-            }
+        if count.multisampled() && effects.active() && snapshot.is_none() {
+            *effects = ScreenSettings::default();
+            count = select(*effects);
+        }
+        // Screen and ray corrections must be added before quantization.
+        // Otherwise toggling a fully covered ray pass changes the transfer
+        // function even when no ray dispatch is needed.
+        if effects.active() {
+            post.require_linear_intermediate();
         }
         Sampling {
             count,

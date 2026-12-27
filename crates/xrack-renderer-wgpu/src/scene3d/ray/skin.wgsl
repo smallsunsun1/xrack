@@ -28,7 +28,8 @@ fn deform(v: Vertex) -> vec4f {
             rows.z+=weight*j.z;
         }
     }
-    return vec4f(dot(rows.x,v.position),dot(rows.y,v.position),dot(rows.z,v.position),0.);
+    let p=vec4f(v.position.xyz,1.);
+    return vec4f(dot(rows.x,p),dot(rows.y,p),dot(rows.z,p),0.);
 }
 @compute @workgroup_size(128)
 fn skin(@builtin(global_invocation_id) gid:vec3u) {
@@ -40,5 +41,6 @@ fn skin(@builtin(global_invocation_id) gid:vec3u) {
     vertices[i*3u]=a;
     vertices[i*3u+1u]=b;
     vertices[i*3u+2u]=c;
-    surfaces[i]=Surface(a,b,c,rest[i].material);
+    surfaces[i]=Surface(vec4f(a.xyz,rest[i].v[0].position.w),
+        vec4f(b.xyz,rest[i].v[1].position.w),vec4f(c.xyz,rest[i].v[2].position.w),rest[i].material);
 }

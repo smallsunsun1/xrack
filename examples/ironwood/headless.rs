@@ -34,6 +34,10 @@ use std::{io, path::PathBuf};
 
 #[derive(Parser)]
 struct Options {
+    /// Replay a four-seat battle on an independent bounded simulation thread.
+    #[cfg(not(target_family = "wasm"))]
+    #[arg(long,value_parser=clap::value_parser!(u16).range(8..=96),conflicts_with_all=["soak","seed","record","replay","project","map_file","map","opening","bot","house","opponent","room_host","room_join","duel_host","join","export_map"])]
+    threaded_battle: Option<u16>,
     /// Drive serial and parallel skirmishes with the same inputs and compare every tick.
     #[arg(long,conflicts_with_all=["record","replay","project","map_file","map","opening","bot","house","opponent","room_host","room_join","duel_host","join","export_map"])]
     soak: bool,
@@ -93,6 +97,35 @@ struct Options {
 
 fn main() -> io::Result<()> {
     let options = Options::parse();
+    #[cfg(not(target_family = "wasm"))]
+    if let Some(n) = options.threaded_battle {
+        let mut worker = room::endurance::Replay::threaded(n)?;
+        let ticks = options.ticks.unwrap_or(80);
+        let mut sent = 0;
+        let mut digest = 0;
+        let start = std::time::Instant::now();
+        for expected in 1..=ticks {
+            while sent < ticks && worker.outstanding() < 2 {
+                worker
+                    .try_step(())
+                    .map_err(|_| io::Error::other("simulation input unavailable"))?;
+                sent += 1;
+            }
+            let (tick, checksum) = worker.receive().map_err(io::Error::other)??;
+            if tick != expected {
+                return Err(io::Error::other("simulation snapshot out of order"));
+            }
+            digest = checksum;
+        }
+        worker
+            .finish()
+            .map_err(|_| io::Error::other("simulation worker failed"))?;
+        println!(
+            "fighters={n} ticks={ticks} digest={digest:016x} elapsed_ms={:.2}",
+            start.elapsed().as_secs_f64() * 1000.
+        );
+        return Ok(());
+    }
     if options.soak {
         return soak(options.ticks.unwrap_or(72_000), options.seed.unwrap_or(1));
     }

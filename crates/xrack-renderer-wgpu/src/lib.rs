@@ -3532,6 +3532,22 @@ impl Renderer {
                 display.submit(self)?;
                 continue;
             }
+            // MLIR has certified a passive rectangle repeat. Keep the
+            // prepared sibling order and reject live unsupported brushes
+            // or clips before joining the existing GPU instance stream.
+            if square_batch
+                && damage.is_none()
+                && node.is_instance_fill()
+                && let Some(mut rect) = rectangle::Solid::from_node(node, layout, scale)
+                && rect.collect_square(batch_clip, scale)
+            {
+                if rect.visible() {
+                    rect.planned = true;
+                    display.push(Primitive::Rectangle(rect));
+                    self.display_batch_stats.planned_fill_instances += 1;
+                }
+                continue;
+            }
             if batch_opacity_groups && Self::is_batchable_opacity_group(node, layout, scale) {
                 display.submit(self)?;
                 opacity_run.push((i, node, layout, in_layout));

@@ -14935,6 +14935,7 @@ fn ao_quality_properties_are_verified_in_source_and_mlir() {
 #[test]
 fn screen_indirect_bounce_options_are_typed_in_source_and_mlir() {
     for (property, placeholder, value) in [
+        ("ray-tracing", "ssgi-strength", "0.5"),
         ("ssgi-indirect-light-enabled", "ssgi-strength", "0.5"),
         ("ssgi-simulated-bounce-enabled", "ssgi-strength", "0.5"),
         ("ssgi-simulated-bounce-factor", "ambient-occlusion", "true"),

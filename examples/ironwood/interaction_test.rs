@@ -190,7 +190,7 @@ fn interpreter_and_generated_orders_match() -> Result<(), Box<dyn std::error::Er
     let mut interpreted = live.clone();
     let route = a
         .input()
-        .wheel_route(a.scene(), a.layout(), event.clone())
+        .wheel_route(a.scene(), a.layout(), event)
         .ok_or("missing AOT wheel route")?;
     assert_eq!(
         route.dispatch(&mut generated, a.scene()),
@@ -751,6 +751,17 @@ fn studio_terrain_and_ability_overrides_survive_recording() -> Result<(), Box<dy
 #[test]
 fn two_live_drivers_share_the_clock_but_not_selection_or_treasuries()
 -> Result<(), Box<dyn std::error::Error>> {
+    check_two_seats(false)
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[test]
+fn threaded_duel_retains_seat_ownership_and_command_order() -> Result<(), Box<dyn std::error::Error>>
+{
+    check_two_seats(true)
+}
+
+fn check_two_seats(threaded: bool) -> Result<(), Box<dyn std::error::Error>> {
     use ironwood_game::{Arena, House};
     use std::{
         net::TcpListener,
@@ -760,7 +771,7 @@ fn two_live_drivers_share_the_clock_but_not_selection_or_treasuries()
     let addr = TcpListener::bind("127.0.0.1:0")?.local_addr()?;
     let run = move |join: bool| -> Result<_, String> {
         let begin = Instant::now();
-        let (game, _scope) = loop {
+        let (mut game, _scope) = loop {
             match ironwood_game::duel_play(
                 false,
                 addr,
@@ -781,6 +792,8 @@ fn two_live_drivers_share_the_clock_but_not_selection_or_treasuries()
                 Err(e) => return Err(e.to_string()),
             }
         };
+        game.set_threaded_simulation(threaded);
+        game.set_smooth_motion(threaded);
         let mut ui = UiDriver::headless(game, Size::new(1280., 720.));
         assert!(ui.component().get_duel());
         ui.click("key-base");
@@ -808,7 +821,7 @@ fn two_live_drivers_share_the_clock_but_not_selection_or_treasuries()
     };
     let server = thread::spawn(move || run(false));
     let east = run(true)?;
-    let west = server.join().unwrap()?;
+    let west = server.join().map_err(|_| "west duel client panicked")??;
     assert_eq!((west.0, east.0), (1., 1.));
     assert_eq!((west.1, east.1), (90, 160));
     assert_eq!(west.2, "Wind Court");
@@ -1262,5 +1275,143 @@ fn projectile_motion_and_impact_match_in_both_hosts() -> Result<(), Box<dyn std:
         }
         prior = Some((transform.clone(), left.length("x")));
     }
+    Ok(())
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[test]
+fn threaded_battle_commits_before_pause_and_never_replays_a_late_step()
+-> Result<(), Box<dyn std::error::Error>> {
+    use std::{cell::Cell, rc::Rc, time::Duration};
+    let (mut parallel, _owner) = ironwood_game::play(false, None, Some(33471), None)?;
+    let (mut serial, _reference) = ironwood_game::play(false, None, Some(33471), None)?;
+    parallel.set_smooth_motion(true);
+    parallel.set_threaded_simulation(true);
+    serial.set_smooth_motion(true);
+    serial.set_threaded_simulation(false);
+    let submitted = Rc::new(Cell::new(0));
+    let counter = submitted.clone();
+    let _spy = parallel
+        .frame()
+        .connect_component(parallel.as_weak(), move |ui, ()| {
+            if ui.get_step_pending() {
+                counter.set(counter.get() + 1);
+            }
+        });
+    let mut a = UiDriver::headless(parallel, Size::new(1280., 720.));
+    let mut b = UiDriver::headless(serial, Size::new(1280., 720.));
+    for ui in [&mut a, &mut b] {
+        ui.click("key-1");
+        gesture(ui, ContactButton::Secondary, [194., 623.], [194., 623.])?;
+        for _ in 0..5 {
+            ui.advance_frame(Duration::from_millis(50));
+        }
+        ui.advance_frame(Duration::from_millis(115));
+        ui.click("key-p");
+        assert!(ui.component().get_paused());
+        assert!(!ui.component().get_step_pending());
+        let actors = ui.component().get_figures();
+        ui.advance_frame(Duration::from_millis(150));
+        assert_eq!(actors, ui.component().get_figures());
+    }
+    assert!(
+        submitted.get() > 0,
+        "the real fixed-step callback must use the worker"
+    );
+    assert_eq!(a.component().get_figures(), b.component().get_figures());
+    assert_eq!(
+        a.component().get_world_time(),
+        b.component().get_world_time()
+    );
+    assert_eq!(a.component().get_gold(), b.component().get_gold());
+    for ui in [&mut a, &mut b] {
+        ui.click("key-p");
+        assert!(!ui.component().get_paused());
+        for _ in 0..4 {
+            ui.advance_frame(Duration::from_millis(50));
+        }
+        ui.click("key-p");
+    }
+    assert_eq!(a.component().get_figures(), b.component().get_figures());
+    Ok(())
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[test]
+fn prefetch_never_publishes_the_next_tick_into_the_current_snapshot()
+-> Result<(), Box<dyn std::error::Error>> {
+    use std::{cell::Cell, rc::Rc, time::Duration};
+    let (qa, qb) = (
+        Rc::new(Cell::new(Default::default())),
+        Rc::new(Cell::new(Default::default())),
+    );
+    let (a, _sa) = ironwood_game::measured_battle_replay(32, qa.clone())?;
+    let (mut b, _sb) = ironwood_game::measured_battle_replay(32, qb.clone())?;
+    assert!(a.get_threaded_simulation());
+    b.set_threaded_simulation(false);
+    let mut a = UiDriver::headless(a, Size::new(1280., 720.));
+    let mut b = UiDriver::headless(b, Size::new(1280., 720.));
+    for ms in [50, 50, 16, 17, 17, 100, 50, 10, 40, 50, 50] {
+        for ui in [&mut a, &mut b] {
+            ui.advance_frame(Duration::from_millis(ms));
+        }
+        assert_eq!(qa.get().tick, qb.get().tick);
+        assert_eq!(qa.get().digest, qb.get().digest);
+        assert_eq!(a.component().get_figures(), b.component().get_figures());
+        assert_eq!(
+            a.component().get_world_time(),
+            b.component().get_world_time()
+        );
+    }
+    assert!(qa.get().tick > 5);
+    Ok(())
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[test]
+fn room_applies_orders_after_pending_network_steps_and_can_close_with_a_step_in_flight()
+-> Result<(), Box<dyn std::error::Error>> {
+    use ironwood_game::{Arena, RoomRules, Station};
+    use std::time::{Duration, Instant};
+    let addr = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+    let (mut app, _scope) = ironwood_game::room_play(
+        false,
+        addr,
+        Station::West,
+        Some(RoomRules {
+            seed: 12,
+            arena: Arena::Ford,
+            houses: Default::default(),
+        }),
+    )?;
+    // The room host only advances when both commanders have joined.
+    let (mut east, _east_scope) = ironwood_game::room_play(false, addr, Station::East, None)?;
+    east.set_smooth_motion(true);
+    east.set_threaded_simulation(true);
+    let mut peer = UiDriver::headless(east, Size::new(1280., 720.));
+    app.set_smooth_motion(true);
+    app.set_threaded_simulation(true);
+    let mut ui = UiDriver::headless(app, Size::new(1280., 720.));
+    let start = Instant::now();
+    ui.click("key-base");
+    while ui
+        .component()
+        .get_world_time()
+        .min(peer.component().get_world_time())
+        < 0.2
+    {
+        assert!(
+            start.elapsed() < Duration::from_secs(15),
+            "{}",
+            ui.component().get_hint()
+        );
+        ui.advance_tick();
+        peer.advance_tick();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    ui.click("key-1");
+    assert!(!ui.component().get_step_pending());
+    assert!(!ui.component().get_figures().is_empty());
+    assert!(ui.advance_tick());
     Ok(())
 }

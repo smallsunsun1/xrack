@@ -405,6 +405,8 @@ export component Ironwood inherits Window {
     in property <int> benchmark-ticks: 0;
     in property <bool> benchmark-windowed: false;
     in property <bool> smooth-motion: false;
+    in property <bool> threaded-simulation: false;
+    in property <bool> step-pending: false;
     in property <bool> retain-hud: false;
     signal sample-motion(seconds: float);
     in property <bool> playing: false;
@@ -585,6 +587,13 @@ export component Ironwood inherits Window {
     fall := SoundEffect { source <- root.sounds + "fall.wav"; volume: 0.29; muted <- root.quiet; }
     horns := SoundEffect { source <- root.sounds + "horn.wav"; volume: 0.32; muted <- root.quiet; }
     private property <bool> advancing <- root.playing && (root.spectator || (!root.setup && !root.paused && root.result == ""));
+    function play-cue() {
+        if !root.quiet && !root.spectator {
+            if root.cue == 3 { horns.play(); }
+            if root.cue == 2 && !fall.playing { fall.play(); }
+            if root.cue == 1 && !clash.playing { clash.play(); }
+        }
+    }
     clock := GameClock {
         steps-per-second: 20;
         running <- root.advancing;
@@ -598,11 +607,7 @@ export component Ironwood inherits Window {
             if root.benchmark-ticks > 0 && tick == 134 { root.action("f1"); root.action("f1"); }
             root.frame.emit();
             if root.benchmark-ticks > 0 && tick >= root.benchmark-ticks { root.close(); }
-            if !root.quiet && !root.spectator {
-                if root.cue == 3 { horns.play(); }
-                if root.cue == 2 && !fall.playing { fall.play(); }
-                if root.cue == 1 && !clash.playing { clash.play(); }
-            }
+            if !root.step-pending { root.play-cue(); }
         }
     }
     // The fixed game clock alone advances simulation and emits orders.
@@ -662,7 +667,7 @@ export component Ironwood inherits Window {
                 }
                 Light3D {
                     kind: "directional"; intensity <- 2.52 - root.darkness * 1.96; casts-shadow: true;
-                    shadow-filter: "pcf16"; shadow-strength: 0.85;
+                    shadow-filter: "pcf16"; shadow-strength: 0.85; shadow-lock-texels: true;
                     color: #ffe5bb; orientation: Quaternion3D.look-rotation(Vector3D.new(0.78, -0.86, -0.49));
                 }
                 for lamp in 20 : Light3D {

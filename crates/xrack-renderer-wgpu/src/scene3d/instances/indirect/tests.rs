@@ -793,6 +793,7 @@ fn direct_visibility_does_not_shift_indirect_offsets() {
     let mut packet = Packet::default();
     packet.direct(0..8);
     packet.draws.push(ColorDraw {
+        shared_skin: false,
         source: 8,
         instances: 8..13,
         compacted: true,

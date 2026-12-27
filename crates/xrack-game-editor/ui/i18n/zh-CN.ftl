@@ -2221,3 +2221,12 @@ pattern-seed = 随机种子
 pattern-note = 按顺序使用第一条匹配的规则
 pattern-delete = 删除规则
 pattern-apply = 应用规则
+
+viewport-project = 跟随项目
+viewport-low = 低画质
+viewport-medium = 中画质
+viewport-high = 高画质
+viewport-rays = 光线追踪
+viewport-wait = GPU 采样中…
+viewport-no-time = GPU 计时不可用
+viewport-partial = GPU 采样不完整

@@ -1,7 +1,7 @@
 //! Prepare poses once for all consumers. The light and occlusion textures
 //! become bind groups here. Their mutable caches can then be released.
 use super::*;
-use xrack_runtime::{ImageIdentity, PhysicsDebugVertex, scene3d::SceneLight};
+use xrack_runtime::{ImageIdentity, PhysicsDebugVertex};
 
 pub(super) struct LightingInputs<'a> {
     pub illumination: surfaces::Illumination,
@@ -28,7 +28,7 @@ pub(super) struct Shading<'a> {
     pub transmitted: Option<wgpu::BindGroup>,
     pub linked: Option<wgpu::BindGroup>,
     pub replay: opaque::Replay,
-    pub ray_lights: Option<Vec<SceneLight>>,
+    pub ray_lights: Option<ray::RasterLighting>,
     pub guides: Option<Arc<[PhysicsDebugVertex]>>,
 }
 
@@ -278,7 +278,14 @@ impl<'a> Passes<'_, 'a> {
             global_directional_count: illumination.global_directional_count,
             ..output
         };
-        let ray_lights = plan.trace_rays.then(|| lights.lights().to_vec());
+        let ray_lights = plan.trace_rays.then(|| ray::RasterLighting {
+            lights: lights.lights().to_vec(),
+            mapped: shadow.atlas.slots[..lights.lights().len()]
+                .iter()
+                .map(|&slot| slot != 0)
+                .collect(),
+            occlusion: ao_frame.is_some(),
+        });
         let auxiliary::Lighting {
             lights,
             shadow,

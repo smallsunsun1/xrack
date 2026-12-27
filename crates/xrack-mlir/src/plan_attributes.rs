@@ -101,6 +101,13 @@ impl OperationRef<'_> {
         self.integer_attribute("xr.static_repeat_count")
     }
 
+    pub fn planned_fill_instances(self, enabled: bool) -> bool {
+        enabled
+            && self.kind() == OperationKind::Element
+            && self.attribute("xr.repeat_instances") == Some("fill")
+            && self.children_of(OperationKind::Repeat).next().is_some()
+    }
+
     pub fn is_empty_repeat(self) -> bool {
         self.attribute("xr.empty_repeat") == Some("true")
     }

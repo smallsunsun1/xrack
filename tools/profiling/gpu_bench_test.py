@@ -127,6 +127,23 @@ class GpuLab(unittest.TestCase):
         with self.assertRaises(ValueError):
             lab.verify_backend("metal", "wave", report)
         lab.verify_backend("metal", "query", report)
+        with self.assertRaises(ValueError):
+            lab.verify_backend("metal", "path-query", report)
+        report["rays"]["path_frames"] = 1
+        lab.verify_backend("metal", "path-query", report)
+        with self.assertRaises(ValueError):
+            lab.verify_backend("metal", "path-compute", report)
+        env = lab.environment(self.options, "path-query")
+        self.assertEqual(env["XRACK_RT_MODE"], "path")
+        self.assertEqual(env["XRACK_RAY_TRACING"], "query")
+
+    def test_recorded_path_work_requires_visible_hits(self) -> None:
+        baseline = {"sha256": "raster"}
+        with self.assertRaises(ValueError):
+            lab.check_path_pixels({"study-off": baseline, "study-path-query": baseline})
+        lab.check_path_pixels(
+            {"study-off": baseline, "study-path-query": {"sha256": "lit"}}
+        )
 
     def test_compute_refit_requires_work_and_a_matching_full_upload(self) -> None:
         self.options.no_refit = True

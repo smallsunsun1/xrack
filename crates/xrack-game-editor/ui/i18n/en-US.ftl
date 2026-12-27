@@ -2224,3 +2224,12 @@ pattern-seed = Seed
 pattern-note = First matching rule wins
 pattern-delete = Delete rule
 pattern-apply = Apply rule
+
+viewport-project = Project settings
+viewport-low = Low
+viewport-medium = Medium
+viewport-high = High
+viewport-rays = Ray tracing
+viewport-wait = GPU sampling…
+viewport-no-time = GPU timer unavailable
+viewport-partial = Incomplete GPU sample

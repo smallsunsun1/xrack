@@ -16,11 +16,15 @@ struct Bone {
 // The table contains only active candidates. A collision loses reuse,
 // never a pose. Elect a deterministic representative before sampling.
 @group(0) @binding(10) var<storage,read_write> ownership:array<atomic<u32>>;
-fn bucket(a:Actor)->u32{
+fn buckets(a:Actor, flag:u32)->vec2u{
     let words=bitcast<vec4u>(a.clip);
     var key=(words.x*2654435761u)^(words.y*2246822519u)^(words.z*3266489917u)^words.w;
     key=(key^(key>>16u))*2246822519u;
-    return 2u+((key^(key>>13u))%frame.scene.x);
+    // Coarse and full-rate poses use different clocks. Keep two independent
+    // candidates per key, in the same bounded ownership table.
+    key=key^select(0u,0x9e3779b9u,reduced(a,flag));
+    let other=(key^(key>>15u))*0x85ebca6bu;
+    return vec2u(2u)+vec2u(key^(key>>13u),other^(other>>16u))%vec2u(frame.scene.x);
 }
 fn reduced(a:Actor,flag:u32)->bool{
     return frame.work.z!=0u && (flag&0x80000000u)==0u && flag>u32(abs(a.material.w));
@@ -33,10 +37,18 @@ fn clock(a:Actor,flag:u32)->f32{
     return floor(step)/hz;
 }
 fn owns(id:u32,a:Actor,first:bool)->bool{
-    let winner=atomicLoad(&ownership[bucket(a)])-1u;
-    let same=all(bitcast<vec4u>(actors[winner].clip)==bitcast<vec4u>(a.clip))
-        && reduced(a,flags[id])==reduced(actors[winner],flags[winner]);
-    let owner=select(id,winner,same);
+    let candidates=buckets(a,flags[id]);
+    var owner=id;
+    for(var k=0u;k<2u;k++){
+        let winner=atomicLoad(&ownership[candidates[k]]);
+        if winner==0u {continue;}
+        let slot=winner-1u;
+        if all(bitcast<vec4u>(actors[slot].clip)==bitcast<vec4u>(a.clip))
+            && reduced(a,flags[id])==reduced(actors[slot],flags[slot]) {
+            owner=slot;
+            break;
+        }
+    }
     if first{
         atomicStore(&ownership[2u+frame.scene.x+id],owner);
         atomicAdd(&ownership[select(1u,0u,id==owner)],1u);
@@ -143,7 +155,11 @@ fn classify(@builtin(global_invocation_id) gid:vec3u){
     let a=actors[id];
     let flag=desired_level(id);
     flags[id]=flag;
-    if (frame.work.w&16u)==0u && (flag!=0u||(frame.work.w&2u)!=0u){atomicMax(&ownership[bucket(a)],id+1u);}
+    if (frame.work.w&16u)==0u && (flag!=0u||(frame.work.w&2u)!=0u){
+        let candidates=buckets(a,flag);
+        atomicMax(&ownership[candidates.x],id+1u);
+        if candidates.y!=candidates.x {atomicMax(&ownership[candidates.y],id+1u);}
+    }
 }
 // Baked transforms already include hierarchy and inverse bind. Keep this
 // kernel free of rig lookups, dynamic track searches and group memory.

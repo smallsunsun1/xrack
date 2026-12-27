@@ -521,6 +521,7 @@ impl InstanceBuffers {
         self.materials.last = None;
         // A cancelled encoder may contain unpublished local-matrix edits.
         self.transfers.parents.invalidate_local();
+        self.transfers.interpolation.release();
         self.tables.clear();
         self.lod_commands = None;
         self.sets.clear();
@@ -543,6 +544,11 @@ impl InstanceBuffers {
         stats.gpu_local_transform_bytes = self.transfers.parents.local_bytes;
         stats.interpolated_position_words = self.transfers.interpolation.words;
         stats.motion_dispatches = self.transfers.interpolation.dispatches;
+        stats.motion_packet_bytes = self.transfers.interpolation.packet_bytes;
+        stats.motion_keyframe_bytes = self.transfers.interpolation.keyframe_bytes;
+        stats.motion_phase_only = self.transfers.interpolation.phase_only;
+        stats.motion_allocations = self.transfers.interpolation.allocations;
+        stats.motion_binding_reuses = self.transfers.interpolation.binding_reuses;
         stats.motion_track_reuses = self.transfers.interpolation.reuses;
         stats.partial_instance_uploads = self.transfers.patches;
         stats.instance_buffer_allocations = self.transfers.allocations;
@@ -725,6 +731,7 @@ impl InstanceBuffers {
                 }
                 let end = offset.checked_add(range.len() as u32)?;
                 draws.push(ColorDraw {
+                    shared_skin: false,
                     source: range.start,
                     instances: offset..end,
                     compacted: true,
@@ -816,6 +823,7 @@ impl InstanceBuffers {
                 .draw_ranges()
                 .iter()
                 .map(|range| ColorDraw {
+                    shared_skin: false,
                     source: range.start,
                     instances: range.clone(),
                     compacted: true,
@@ -1051,8 +1059,9 @@ impl InstanceBuffers {
                             .and_then(|set| {
                                 sample
                                     .and_then(|sample| {
-                                        self.transfers
-                                            .interpolate(device, encoder, set, vertices, sample)
+                                        self.transfers.interpolate(
+                                            device, encoder, uploads, set, vertices, sample,
+                                        )
                                     })
                                     .or_else(|| {
                                         self.transfers.move_rows(device, encoder, set, vertices)
@@ -1177,6 +1186,8 @@ pub(super) struct ColorPlan {
 
 #[derive(Clone)]
 pub(super) struct ColorDraw {
+    /// Only set by the live pose coalescer after comparing palettes.
+    pub shared_skin: bool,
     pub source: u32,
     pub instances: Range<u32>,
     pub compacted: bool,
@@ -1239,6 +1250,7 @@ impl ColorPlan {
             };
             let Some(second) = ranges.next() else {
                 draws.push(ColorDraw {
+                    shared_skin: false,
                     source: first.start,
                     instances: first,
                     compacted: false,
@@ -1248,6 +1260,7 @@ impl ColorPlan {
             if !allow_compaction {
                 draws.extend([first, second].into_iter().chain(ranges).map(|instances| {
                     ColorDraw {
+                        shared_skin: false,
                         source: instances.start,
                         instances,
                         compacted: false,
@@ -1269,6 +1282,7 @@ impl ColorPlan {
             }
             let end = indices.len() as u32;
             draws.push(ColorDraw {
+                shared_skin: false,
                 source: original.start,
                 instances: start..end,
                 compacted: true,
@@ -1705,6 +1719,7 @@ impl InstanceSet {
             .iter()
             .filter(move |_| direct)
             .map(|range| ColorDraw {
+                shared_skin: false,
                 source: range.start,
                 instances: range.clone(),
                 compacted: false,

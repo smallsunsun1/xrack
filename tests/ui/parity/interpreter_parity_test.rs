@@ -35946,3 +35946,45 @@ fn branch_drop_moves_the_entire_subtree_in_both_backends() {
         assert_same_scene(&live, &aot);
     }
 }
+
+#[test]
+fn repeat_instance_plan_tracks_membership_without_changing_scene_or_hit_order() {
+    let document = xrack_compiler::parse(include_str!("../../language/expressions.xr")).unwrap();
+    let raw = xrack_compiler::mlir::lower_module(&document, "expressions.xr").unwrap();
+    let reference = Program::from_module(&raw)
+        .unwrap()
+        .create("InstanceFillRows")
+        .unwrap();
+    let module = raw.optimize().unwrap();
+    let live = Program::from_module(&module)
+        .unwrap()
+        .create("InstanceFillRows")
+        .unwrap();
+    let mut generated = expressions_ui::InstanceFillRows::new();
+    for n in [32, 1, 17] {
+        reference.set("count", Value::Int(n)).unwrap();
+        live.set("count", Value::Int(n)).unwrap();
+        generated.set_count(n);
+        let input = reference.try_render().unwrap();
+        let interpreted = live.try_render().unwrap();
+        let native = generated.render();
+        assert_same_scene(&input, &interpreted);
+        assert_same_scene(&interpreted, &native);
+        for scene in [&interpreted, &native] {
+            assert_eq!(scene.children[0].children.len(), n as usize);
+            assert!(
+                scene.children[0]
+                    .children
+                    .iter()
+                    .all(Node::is_instance_fill)
+            );
+            assert!(
+                scene.children[1]
+                    .children
+                    .iter()
+                    .all(|r| !r.is_instance_fill())
+            );
+        }
+        assert!(!input.children[0].children[0].is_instance_fill());
+    }
+}

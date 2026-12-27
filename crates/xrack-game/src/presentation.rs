@@ -38,12 +38,18 @@ pub struct ClipSample {
 /// local prop index. Reset the projection when the source identity changes.
 pub struct SceneRows<T, K = Entity> {
     ids: Vec<K>,
+    order: SceneOrder,
     rows: xrack_runtime::VecModel<T>,
 }
+/// A cheap proof of membership and row order. Held samples cannot be
+/// applied after a reorder or transferred into another projection.
+#[derive(Clone, Default)]
+pub struct SceneOrder(std::rc::Rc<()>);
 impl<T, K> Default for SceneRows<T, K> {
     fn default() -> Self {
         Self {
             ids: Vec::new(),
+            order: SceneOrder::default(),
             rows: Default::default(),
         }
     }
@@ -68,10 +74,27 @@ impl<T: PartialEq, K: Copy + Eq + std::hash::Hash> SceneRows<T, K> {
         &mut self,
         ids: &[K],
         indices: &[usize],
+        sample: impl FnMut(usize) -> T,
+    ) -> Result<usize, String> {
+        if ids != self.ids {
+            return Err("stale entity order or invalid changed rows".into());
+        }
+        self.update_slots(&self.order, indices, sample)
+    }
+
+    pub fn order(&self) -> SceneOrder {
+        self.order.clone()
+    }
+
+    /// Apply a sparse sample in O(changed rows), independent of model size.
+    pub fn update_slots(
+        &self,
+        order: &SceneOrder,
+        indices: &[usize],
         mut sample: impl FnMut(usize) -> T,
     ) -> Result<usize, String> {
-        if ids != self.ids
-            || indices.last().is_some_and(|&last| last >= ids.len())
+        if !std::rc::Rc::ptr_eq(&order.0, &self.order.0)
+            || indices.last().is_some_and(|&last| last >= self.ids.len())
             || indices.windows(2).any(|pair| pair[0] >= pair[1])
         {
             return Err("stale entity order or invalid changed rows".into());
@@ -96,6 +119,7 @@ impl<T: PartialEq, K: Copy + Eq + std::hash::Hash> SceneRows<T, K> {
         if present.len() != ids.len() {
             return Err("duplicate entity in scene projection".into());
         }
+        self.order = SceneOrder::default();
         let mut remaining = self.ids.iter();
         self.rows
             .retain(|_| remaining.next().is_some_and(|id| present.contains(id)));
@@ -678,4 +702,31 @@ mod tests {
         assert_eq!(mix[0].gain, 0.25);
         assert!(audible([0.; 3], 0, &[], &[voice], 1).is_empty());
     }
+}
+
+#[test]
+fn sparse_snapshot_cannot_cross_an_order_change_or_another_world() {
+    let mut scene = SceneRows::<u32, u32>::default();
+    let ids: Vec<_> = (0..10000).collect();
+    scene.update(ids.clone(), ids.clone()).unwrap();
+    let order = scene.order();
+    let mut sampled = 0;
+    assert_eq!(
+        scene
+            .update_slots(&order, &[8012], |_| {
+                sampled += 1;
+                77
+            })
+            .unwrap(),
+        1
+    );
+    assert_eq!(sampled, 1);
+    assert_eq!(scene.model().row(8012), Some(77));
+    let mut other = SceneRows::<u32, u32>::default();
+    other.update(ids.clone(), ids.clone()).unwrap();
+    assert!(other.update_slots(&order, &[0], |_| panic!()).is_err());
+    let mut reordered = ids.clone();
+    reordered.swap(4, 5);
+    scene.update(reordered, ids).unwrap();
+    assert!(scene.update_slots(&order, &[4], |_| panic!()).is_err());
 }

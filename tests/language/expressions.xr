@@ -3533,3 +3533,21 @@ export component FrameMountParity inherits Window {
         }
     }
 }
+
+export component InstanceFillRows inherits Window {
+    in-out property <int> count: 32;
+    for row in root.count : Rectangle {
+        x <- row * 6px;
+        y: 2px;
+        width: 4px;
+        height: 8px;
+        background: #6a9cde;
+    }
+    for row in root.count : Rectangle {
+        x <- row * 6px;
+        width: 4px;
+        height: 8px;
+        background: #6a9cde;
+        border-radius: 1px;
+    }
+}

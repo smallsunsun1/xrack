@@ -1101,6 +1101,7 @@ struct Element {
     paint_plan: Option<Arc<[usize]>>,
     static_subtree: Option<StaticCache<Node>>,
     fixed_instance_placement: bool,
+    instance_fill: bool,
     update_plan: xrack_runtime::UpdatePlan,
     literal_properties: Option<Box<xrack_runtime::NodeProperties>>,
     static_hidden: bool,

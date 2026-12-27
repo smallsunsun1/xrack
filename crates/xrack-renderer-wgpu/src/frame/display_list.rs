@@ -4229,6 +4229,7 @@ impl Renderer {
 /// Batches emitted by the renderer's display lists, accumulated since creation.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct DisplayBatchStats {
+    pub planned_fill_instances: u64,
     /// Small repeated rectangles replayed with the current layout clips.
     pub replayed_fill_stacks: u64,
     /// New or changed sets of layered rectangle fills.

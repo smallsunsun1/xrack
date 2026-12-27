@@ -992,7 +992,11 @@ impl Renderer {
         // A substantial offscreen viewport can render while the CPU records
         // the remaining UI. Keep captures and interdependent passes queued
         // together, and use at most one extra submission per frame.
+        // The window worker owns the command encoder until submission.
+        // Keep the scene producer and its UI consumers in that ordered job
+        // instead of finishing the 3D encoder synchronously on the UI thread.
         let submit_early = self.overlap_viewports
+            && !self.detach_composition()
             && !self.viewport_submitted_early
             && frame.damage.is_none()
             && self.custom_encoder.is_none()

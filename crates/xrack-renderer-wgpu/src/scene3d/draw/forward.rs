@@ -414,7 +414,8 @@ impl Passes<'_, '_> {
         let plan = &self.frame.plan;
         let view = &self.frame.view;
         let motion_history =
-            presentation::motion_history(source.sample(), plan.reconstruction.as_ref());
+            presentation::motion_history(source.sample(), plan.reconstruction.as_ref())
+                .or(plan.ray_motion.as_ref());
         let motion = motion_history.and_then(|history| {
             view.record_motion(
                 &mut gpu,

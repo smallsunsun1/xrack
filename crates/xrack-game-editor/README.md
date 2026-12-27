@@ -15,7 +15,14 @@ demonstrates custom project factories and game-specific modules.
 Open [Game sessions](../../docs/game-sessions.md) to try the Field kit, a four-scene project with its own HUD, portable inventory, script traces and player packaging.
 
 For [ray diagnostics](../../docs/ray-tracing.md) launch with `--ray-tracing auto --ray-debug instances`.
-The default renderer keeps ray tracing disabled. This choice applies to the current launcher process.
+The project preview inherits the launcher selection. In the 3D view,
+open **View** and cycle **Project settings**, **Low**, **Medium**, **High**
+and **Ray tracing**. The preview overrides do not dirty the scene or change
+the exported player. Low and medium use 60% and 85% linear resolution.
+High enables screen reflections and high-quality screen GI. Ray tracing
+requests the per-view backend. The timing readout requests a new sample every
+500 ms and distinguishes incomplete or unavailable timestamps from a valid
+GPU duration. A process-wide `--ray-tracing off` takes precedence.
 
 ```sh
 bazel run //:studio

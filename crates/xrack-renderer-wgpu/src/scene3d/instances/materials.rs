@@ -116,6 +116,7 @@ impl Layout {
                 }
             }
             draws.push(ColorDraw {
+                shared_skin: false,
                 source: range.start,
                 instances: first..first + range.len() as u32,
                 compacted: true,

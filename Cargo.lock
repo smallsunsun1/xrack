@@ -6588,6 +6588,7 @@ dependencies = [
 name = "xrack-renderer-wgpu"
 version = "0.16.0"
 dependencies = [
+ "ash",
  "base64",
  "flate2",
  "fontdb",
@@ -6595,6 +6596,7 @@ dependencies = [
  "image",
  "imgref",
  "js-sys",
+ "libloading",
  "moxcms 0.7.11",
  "objc2-core-foundation",
  "objc2-core-graphics",

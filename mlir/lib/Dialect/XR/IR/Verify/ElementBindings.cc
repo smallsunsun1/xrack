@@ -370,7 +370,7 @@ LogicalResult ElementVerifier::verifySceneView(BindOp bind) {
          name == "bloom-bicubic-upscale" ||
          name == "screen-space-reflections" || name == "ssr-clip-depth" ||
          name == "screen-space-global-illumination" || name == "ao-dither" ||
-         name == "ssgi-indirect-light-enabled" ||
+         name == "ray-tracing" || name == "ssgi-indirect-light-enabled" ||
          name == "ssgi-simulated-bounce-enabled" || name == "scene-dithering" ||
          name == "fxaa" || name == "lens-flare" ||
          name == "lens-flare-aspect-corrected" ||

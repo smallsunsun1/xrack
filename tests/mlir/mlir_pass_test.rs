@@ -820,6 +820,43 @@ fn window_layers_are_planned_only_when_the_stacking_band_is_known() {
 }
 
 #[test]
+fn passive_repeats_get_a_checked_instance_route() {
+    let optimized=raw(r#"
+        component App inherits Window {
+            in property <int> count: 20;
+            for i in root.count : Rectangle { x <- i * 5px; width: 3px; height: 3px; background: #13cfed; }
+            for i in root.count : Rectangle { x <- i * 5px; width: 3px; height: 3px; background: #13cfed; border-width: 1px; }
+            for i in root.count : Rectangle { x <- i * 5px; background: #13cfed; Text { text <- "" + i; } }
+        }
+    "#, "repeat-instances.xr").optimize().unwrap();
+    let root = optimized
+        .operations()
+        .next()
+        .unwrap()
+        .children()
+        .find(|op| op.name() == "xr.element")
+        .unwrap();
+    let rows: Vec<_> = root
+        .children()
+        .filter(|op| op.name() == "xr.element")
+        .collect();
+    assert_eq!(rows.len(), 3);
+    assert!(rows[0].planned_fill_instances(true));
+    assert!(!rows[0].planned_fill_instances(false));
+    assert!(
+        rows[1..]
+            .iter()
+            .all(|row| !row.planned_fill_instances(true))
+    );
+    assert!(
+        codegen::generate(&optimized)
+            .unwrap()
+            .to_string()
+            .contains("mark_instance_fill")
+    );
+}
+
+#[test]
 fn empty_repeat_plan_keeps_virtual_templates_and_normalizes_known_paint_order() {
     let optimized = raw(
         r#"

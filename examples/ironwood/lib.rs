@@ -45,6 +45,7 @@ mod heroes;
 mod link;
 mod maps;
 mod orders;
+mod player_thread;
 mod quartermaster;
 mod realm;
 mod room;
@@ -234,8 +235,11 @@ struct PublishedFigures {
     motion: Motion,
     selection: Option<(Vec<xrack_ecs::Entity>, Option<Kind>, usize, usize)>,
     sample_phase: f64,
+    ready_phase: Option<f64>,
     #[cfg(not(feature = "live-ui"))]
     projection: xrack_game::presentation::SceneRows<Figure>,
+    #[cfg(not(feature = "live-ui"))]
+    order: Option<xrack_game::presentation::SceneOrder>,
 }
 impl PublishedFigures {
     fn publish(
@@ -253,12 +257,24 @@ impl PublishedFigures {
             } else {
                 // The final step can directly publish the pose that the
                 // following animation callback will sample on this frame.
-                xrack_runtime::current_step_interpolation().unwrap_or(0.)
+                self.ready_phase
+                    .or_else(xrack_runtime::current_step_interpolation)
+                    .unwrap_or(0.)
             };
             // Both clocks are permanent root children. The companion callback
             // samples these same poses without reading the intermediate layout.
             xrack_runtime::coalesce_frame_presentation();
+            #[cfg(not(feature = "live-ui"))]
+            let stable = self.motion.tick.is_some()
+                && self.motion.ids == ids
+                && ui.model_figures() == self.projection.model();
             self.motion.advance(ids, rows, tick);
+            #[cfg(not(feature = "live-ui"))]
+            if stable && self.patch(ui, phase, &self.motion.changed) {
+                self.sample_phase = phase;
+                self.publish_tracks();
+                return;
+            }
             self.sample_full(ui, phase);
         } else {
             self.motion = Motion::default();
@@ -268,32 +284,37 @@ impl PublishedFigures {
 
     fn sample(&mut self, ui: &mut Ironwood, alpha: f64) {
         #[cfg(not(feature = "live-ui"))]
-        if let Some(tick) = self.motion.tick
-            && ui.model_figures() == self.projection.model()
+        if ui.model_figures() == self.projection.model()
+            && self.patch(ui, alpha, &self.motion.moving)
         {
-            // A fixed step already published identity, appearance, status
-            // and stationary poses. Change only interpolated transforms.
-            let motion = &self.motion;
             self.sample_phase = alpha;
-            if !motion.flight.is_empty() {
-                let flying = motion
-                    .flight
-                    .iter()
-                    .map(|&index| motion.row(index, alpha))
-                    .collect();
-                publish_rows(ui, true, Ironwood::get_flight, Ironwood::set_flight, flying);
-            }
-            ui.set_world_time((f64::from(tick.saturating_sub(1)) + alpha) / 20.);
-            if self
-                .projection
-                .update_changed(&motion.ids, &motion.moving, |i| motion.row(i, alpha))
-                .is_ok()
-            {
-                self.publish_tracks();
-                return;
-            }
+            self.publish_tracks();
+            return;
         }
         self.sample_full(ui, alpha);
+    }
+
+    #[cfg(not(feature = "live-ui"))]
+    fn patch(&self, ui: &mut Ironwood, alpha: f64, indices: &[usize]) -> bool {
+        let (Some(tick), Some(order)) = (self.motion.tick, self.order.as_ref()) else {
+            return false;
+        };
+        let motion = &self.motion;
+        let projection = &self.projection;
+        if projection
+            .update_slots(order, indices, |i| motion.row(i, alpha))
+            .is_err()
+        {
+            return false;
+        }
+        let flying = motion
+            .flight
+            .iter()
+            .map(|&i| motion.row(i, alpha))
+            .collect();
+        publish_rows(ui, true, Ironwood::get_flight, Ironwood::set_flight, flying);
+        ui.set_world_time((f64::from(tick.saturating_sub(1)) + alpha) / 20.);
+        true
     }
 
     #[cfg(not(feature = "live-ui"))]
@@ -331,6 +352,7 @@ impl PublishedFigures {
                 return;
             }
             self.publish_tracks();
+            self.order = Some(self.projection.order());
             let model = self.projection.model();
             if ui.model_figures() != model {
                 ui.bind_model_figures(model);
@@ -357,6 +379,8 @@ struct Motion {
     target: Vec<Figure>,
     #[cfg(not(feature = "live-ui"))]
     moving: Vec<usize>,
+    #[cfg(not(feature = "live-ui"))]
+    changed: Vec<usize>,
     #[cfg(not(feature = "live-ui"))]
     flight: Vec<usize>,
 }
@@ -417,6 +441,22 @@ impl Motion {
         *self = Self {
             tick: Some(tick),
             ids,
+            #[cfg(not(feature = "live-ui"))]
+            changed: if old.is_some() {
+                Vec::new()
+            } else {
+                // Include rows settling after their previous moving interval,
+                // even when the new fixed-step target did not change.
+                rows.iter()
+                    .enumerate()
+                    .filter_map(|(i, b)| {
+                        (self.target[i] != *b
+                            || self.start[i] != Pose::from(b)
+                            || start[i] != Pose::from(b))
+                        .then_some(i)
+                    })
+                    .collect()
+            },
             #[cfg(not(feature = "live-ui"))]
             moving: start
                 .iter()
@@ -2776,20 +2816,6 @@ fn bind_player(
     }
     game.draw_updates(&mut ui, published.borrow_mut().as_mut());
     ui.set_profiling_allowed(record.is_none() && feed.is_none());
-    let sampling = published.clone();
-    scope.keep(
-        ui.sample_motion()
-            .connect_component(ui.as_weak(), move |ui, seconds| {
-                if let Some(projection) = sampling.borrow_mut().as_mut() {
-                    // FrameAnimation and the fixed clock share the same
-                    // monotonic sample. Use integer substeps at tick boundaries.
-                    let phase = display_fraction(*seconds);
-                    if projection.sample_phase != phase {
-                        projection.sample(ui, phase);
-                    }
-                }
-            }),
-    );
     let mut feed = feed;
     let mut last_hero = None;
     let shared = Rc::new(RefCell::new(game));
@@ -2798,110 +2824,202 @@ fn bind_player(
         game: shared.clone(),
         published: published.clone(),
     };
-    let apply = Rc::new(RefCell::new(
-        move |ui: &mut Ironwood, input: Option<(&str, Pos, Pos)>| {
-            let mut guard = shared.borrow_mut();
-            let game = &mut *guard;
-            // Only a consecutive repeat of the same hero key with no
-            // intervening tick, or command is a pure recenter.
-            let prior = last_hero.take();
-            let event = match input {
-                None => Event::Step,
-                Some((code, a, p)) => {
-                    if code == "ecs-panel"
-                        || (ui.get_system_open() && code.eq_ignore_ascii_case("escape"))
-                    {
-                        if !ui.get_profiling_allowed() {
-                            return;
-                        }
-                        let open = !ui.get_system_open();
-                        ui.set_system_open(open);
-                        game.simulation.set_profiling(open);
-                        if open {
-                            game.publish_profile(ui);
-                        }
-                        return;
+    let mut player = player_thread::Player::new(shared);
+    let mut pending_phase = 0.;
+    enum Turn<'a> {
+        Step,
+        Input(&'a str, Pos, Pos),
+        Sample(f64),
+    }
+    let apply = Rc::new(RefCell::new(move |ui: &mut Ironwood, turn: Turn<'_>| {
+        let phase = match turn {
+            Turn::Sample(alpha) => Some(alpha),
+            _ => None,
+        };
+        if let Some(alpha) = phase {
+            pending_phase = alpha;
+        }
+        match player.collect(phase.is_none()) {
+            Ok(true) => {
+                let Some(owner) = player.ready() else { return };
+                let game = owner.borrow();
+                {
+                    let mut cache = published.borrow_mut();
+                    if let Some(p) = cache.as_mut() {
+                        p.ready_phase = Some(if matches!(turn, Turn::Step) {
+                            1.
+                        } else {
+                            pending_phase
+                        });
                     }
-                    if ui.get_system_open() && code == "configure" {
-                        ui.set_system_open(false);
-                        game.simulation.set_profiling(false);
+                    if ui.get_system_open() {
+                        game.publish_profile(ui);
                     }
-                    let Some(event) = Event::input(code, a, p) else {
-                        return;
-                    };
-                    event
+                    game.draw_updates(ui, cache.as_mut());
+                    if let Some(p) = cache.as_mut() {
+                        p.ready_phase = None;
+                    }
+                    landscape.update(&game, ui);
                 }
-            };
-            if let Some(file) = &mut record
-                && let Err(e) = event.write(file)
-            {
-                record = None;
-                eprintln!("Recording stopped: {e}");
-                game.hint = "Could not write replay, Recording stopped".into();
-            }
-            if feed.as_ref().is_some_and(|tx| tx.try_send(event).is_err()) {
-                // Never omit an event and continue an already divergent replay.
-                feed = None;
-                eprintln!("Spectator disconnected. Continuing locally.");
-            }
-            let view_only = input.is_some_and(|(code, _, _)| {
-                if game.setup || ui.get_system_open() {
-                    return false;
+                ui.set_step_pending(false);
+                ui.invoke_play_cue();
+                // A catch-up delivery may have been scheduled before the
+                // completed step ended the match. Never record a phantom step.
+                if matches!(turn, Turn::Step)
+                    && (game.paused || game.setup || !game.result.is_empty())
+                {
+                    ui.set_cue(0);
+                    return;
                 }
-                last_hero = ["f1", "f2", "f3"]
-                    .iter()
-                    .position(|v| code.eq_ignore_ascii_case(v));
-                (last_hero.is_some() && last_hero == prior)
-                    || [
-                        "pan",
-                        "map",
-                        "wheel",
-                        "z",
-                        "arrowleft",
-                        "arrowright",
-                        "arrowup",
-                        "arrowdown",
-                    ]
-                    .iter()
-                    .any(|v| code.eq_ignore_ascii_case(v))
-            });
-            if let Err(error) = authored::event(game, &mut runner, event) {
-                game.paused = true;
+            }
+            Err(error) => {
+                ui.set_step_pending(false);
                 ui.set_playing(false);
-                ui.set_hint(error.to_string());
+                ui.set_hint(format!("Simulation stopped: {error}"));
                 return;
             }
-            if let Some(r) = &runner {
-                r.present(
-                    game,
-                    published
-                        .borrow_mut()
-                        .get_or_insert_with(PublishedFigures::default),
-                );
+            Ok(false) => {}
+        }
+        let input = match turn {
+            Turn::Step => None,
+            Turn::Input(code, a, p) => Some((code, a, p)),
+            Turn::Sample(alpha) => {
+                // Hold the last target while the new interval is pending.
+                let alpha = if player.ready().is_some() { alpha } else { 1. };
+                if let Some(p) = published.borrow_mut().as_mut()
+                    && p.sample_phase != alpha
+                {
+                    p.sample(ui, alpha);
+                }
+                return;
             }
-            if ui.get_system_open() {
-                game.simulation.set_profiling(true);
-                game.publish_profile(ui);
+        };
+        let Some(owner) = player.ready() else { return };
+        let mut guard = owner.borrow_mut();
+        let game = &mut *guard;
+        // Only a consecutive repeat of the same hero key with no
+        // intervening tick, or command is a pure recenter.
+        let prior = last_hero.take();
+        let event = match input {
+            None => Event::Step,
+            Some((code, a, p)) => {
+                if code == "ecs-panel"
+                    || (ui.get_system_open() && code.eq_ignore_ascii_case("escape"))
+                {
+                    if !ui.get_profiling_allowed() {
+                        return;
+                    }
+                    let open = !ui.get_system_open();
+                    ui.set_system_open(open);
+                    game.simulation.set_profiling(open);
+                    if open {
+                        game.publish_profile(ui);
+                    }
+                    return;
+                }
+                if ui.get_system_open() && code == "configure" {
+                    ui.set_system_open(false);
+                    game.simulation.set_profiling(false);
+                }
+                let Some(event) = Event::input(code, a, p) else {
+                    return;
+                };
+                event
             }
-            if view_only {
-                game.draw_view(ui);
-            } else {
-                game.draw_updates(ui, published.borrow_mut().as_mut());
+        };
+        if let Some(file) = &mut record
+            && let Err(e) = event.write(file)
+        {
+            record = None;
+            eprintln!("Recording stopped: {e}");
+            game.hint = "Could not write replay, Recording stopped".into();
+        }
+        if feed.as_ref().is_some_and(|tx| tx.try_send(event).is_err()) {
+            // Never omit an event and continue an already divergent replay.
+            feed = None;
+            eprintln!("Spectator disconnected. Continuing locally.");
+        }
+        let view_only = input.is_some_and(|(code, _, _)| {
+            if game.setup || ui.get_system_open() {
+                return false;
             }
-            landscape.update(game, ui);
-        },
-    ));
+            last_hero = ["f1", "f2", "f3"]
+                .iter()
+                .position(|v| code.eq_ignore_ascii_case(v));
+            (last_hero.is_some() && last_hero == prior)
+                || [
+                    "pan",
+                    "map",
+                    "wheel",
+                    "z",
+                    "arrowleft",
+                    "arrowright",
+                    "arrowup",
+                    "arrowdown",
+                ]
+                .iter()
+                .any(|v| code.eq_ignore_ascii_case(v))
+        });
+        let can_dispatch = event == Event::Step
+            && runner.is_none()
+            && !game.paused
+            && !game.setup
+            && game.result.is_empty()
+            && ui.get_threaded_simulation()
+            && ui.get_smooth_motion()
+            && published.borrow().is_some();
+        drop(guard);
+        if can_dispatch && player.start() {
+            pending_phase = xrack_runtime::current_step_interpolation().unwrap_or(0.);
+            xrack_runtime::coalesce_frame_presentation();
+            ui.set_step_pending(true);
+            return;
+        }
+        let Some(owner) = player.ready() else { return };
+        let mut guard = owner.borrow_mut();
+        let game = &mut *guard;
+        if let Err(error) = authored::event(game, &mut runner, event) {
+            game.paused = true;
+            ui.set_playing(false);
+            ui.set_hint(error.to_string());
+            return;
+        }
+        if let Some(r) = &runner {
+            r.present(
+                game,
+                published
+                    .borrow_mut()
+                    .get_or_insert_with(PublishedFigures::default),
+            );
+        }
+        if ui.get_system_open() {
+            game.simulation.set_profiling(true);
+            game.publish_profile(ui);
+        }
+        if view_only {
+            game.draw_view(ui);
+        } else {
+            game.draw_updates(ui, published.borrow_mut().as_mut());
+        }
+        landscape.update(game, ui);
+    }));
+    let sampling = apply.clone();
+    scope.keep(
+        ui.sample_motion()
+            .connect_component(ui.as_weak(), move |ui, seconds| {
+                sampling.borrow_mut()(ui, Turn::Sample(display_fraction(*seconds)));
+            }),
+    );
     let input = apply.clone();
     scope.keep(
         ui.issue()
             .connect_component(ui.as_weak(), move |ui, (code, x, y, tx, ty)| {
-                input.borrow_mut()(ui, Some((code, Pos(*x, *y), Pos(*tx, *ty))));
+                input.borrow_mut()(ui, Turn::Input(code, Pos(*x, *y), Pos(*tx, *ty)));
             }),
     );
-    scope.keep(
-        ui.frame()
-            .connect_component(ui.as_weak(), move |ui, ()| apply.borrow_mut()(ui, None)),
-    );
+    scope.keep(ui.frame().connect_component(ui.as_weak(), move |ui, ()| {
+        apply.borrow_mut()(ui, Turn::Step)
+    }));
     ui.set_playing(true);
     (ui, scope, access)
 }
@@ -2992,6 +3110,10 @@ fn mount_duel(
     assets: Rc<xrack_game_editor::assets::Assets>,
 ) -> std::io::Result<(Ironwood, SceneScope)> {
     let runner = authored::Runner::new(&mut game.game, assets)?;
+    if runner.is_none() {
+        let link = player_thread::Link::Duel(Box::new((game, socket.worker()?)));
+        return player_thread::network(uhd, link);
+    }
     let mut rows = PublishedFigures::default();
     let mut ui = Ironwood::new();
     let mut scope = SceneScope::new();
@@ -3081,7 +3203,7 @@ pub fn measured_battle_replay(
 }
 
 fn battle_driver(
-    mut session: impl room::endurance::Source + 'static,
+    session: impl room::endurance::Source + Send + 'static,
     seconds: Option<u32>,
     smooth: bool,
     trace: Option<Rc<std::cell::Cell<BattleSample>>>,
@@ -3106,66 +3228,90 @@ fn battle_driver(
         &mut landscape,
         &mut projection.borrow_mut(),
     );
-    let sample = projection.clone();
-    scope.keep(
-        ui.sample_motion()
-            .connect_component(ui.as_weak(), move |ui, seconds| {
-                let ns = Duration::from_secs_f64(*seconds).as_nanos();
-                let phase = (ns % 50_000_000) as f64 / 50_000_000.;
-                let mut state = sample.borrow_mut();
-                if state.sample_phase != phase {
-                    state.sample(ui, phase);
-                }
-            }),
-    );
+    let network = seconds.is_some();
+    ui.set_threaded_simulation(cfg!(not(target_family = "wasm")));
+    let mut clock = player_thread::Clock::new(session, trace.is_some());
     let mut start = None;
     let mut report = 0;
     let mut last = Duration::ZERO;
-    let update = RefCell::new(move |ui: &mut Ironwood| {
-        let elapsed = start.get_or_insert_with(Instant::now).elapsed();
-        let mut end = seconds.is_some_and(|s| elapsed >= Duration::from_secs(s.into()));
-        let mut sample = trace.as_ref().map(|_| BattleSample::default());
-        let started = sample.as_ref().map(|_| Instant::now());
-        match session.advance(sample.as_mut()) {
-            Ok(true) => {
-                let advanced = started.map(|_| Instant::now());
-                publish(
-                    ui,
-                    session.battle(),
-                    &mut landscape,
-                    &mut projection.borrow_mut(),
-                );
-                if let (Some(trace), Some(mut row), Some(start), Some(advanced)) =
-                    (&trace, sample, started, advanced)
-                {
-                    row.simulation_ns = (advanced - start).as_nanos();
-                    row.publish_ns = advanced.elapsed().as_nanos();
-                    trace.set(row);
-                }
-                last = elapsed;
+    let mut stopped = false;
+    let update = Rc::new(RefCell::new(
+        move |ui: &mut Ironwood, phase: Option<f64>| {
+            if stopped {
+                return;
             }
-            Ok(false) => {}
-            Err(e) => {
+            let elapsed = start.get_or_insert_with(Instant::now).elapsed();
+            let mut end = phase.is_none()
+                && seconds.is_some_and(|s| elapsed >= Duration::from_secs(s.into()));
+            let threaded = cfg!(not(target_family = "wasm")) && ui.get_threaded_simulation();
+            let tick = phase.is_none();
+            let result = (|| -> std::io::Result<()> {
+                // Interactive network snapshots may be published between steps.
+                // Deterministic playback publishes only on exact tick boundaries.
+                if (tick && (clock.pending() || !network || !threaded))
+                    || (!tick && network && clock.pending())
+                {
+                    let (changed, sample) = clock.finish(tick)?;
+                    if changed {
+                        let at = trace.as_ref().map(|_| Instant::now());
+                        let mut poses = projection.borrow_mut();
+                        if network {
+                            poses.ready_phase = Some(phase.unwrap_or(1.));
+                        }
+                        publish(ui, clock.session()?.battle(), &mut landscape, &mut poses);
+                        poses.ready_phase = None;
+                        if let (Some(trace), Some(mut row), Some(at)) = (&trace, sample, at) {
+                            row.publish_ns = at.elapsed().as_nanos();
+                            trace.set(row);
+                        }
+                        last = elapsed;
+                    }
+                }
+                if let Some(alpha) = phase {
+                    let mut state = projection.borrow_mut();
+                    let alpha = if network && clock.pending() {
+                        1.
+                    } else {
+                        alpha
+                    };
+                    if state.sample_phase != alpha {
+                        state.sample(ui, alpha);
+                    }
+                    return Ok(());
+                }
+                if elapsed.saturating_sub(last) > Duration::from_secs(10) {
+                    return Err(std::io::Error::other("no verified steps"));
+                }
+                if network && (elapsed.as_secs() >= report || end) {
+                    clock.session()?.report(elapsed, ui.get_figures().len());
+                    report = elapsed.as_secs() + 1;
+                }
+                if threaded && !end {
+                    clock.submit()?;
+                }
+                Ok(())
+            })();
+            if let Err(e) = result {
                 eprintln!("match_error,{e}");
+                ui.set_hint(e.to_string());
                 end = true;
             }
-        }
-        if elapsed.saturating_sub(last) > Duration::from_secs(10) {
-            eprintln!("match_error,no verified steps");
-            end = true;
-        }
-        if seconds.is_some() && (elapsed.as_secs() >= report || end) {
-            session.report(elapsed, ui.get_figures().len());
-            report = elapsed.as_secs() + 1;
-        }
-        if end {
-            ui.set_benchmark_ticks(1);
-        }
-    });
+            if end {
+                stopped = true;
+                ui.set_benchmark_ticks(1);
+            }
+        },
+    ));
+    let sampling = update.clone();
     scope.keep(
-        ui.frame()
-            .connect_component(ui.as_weak(), move |ui, ()| update.borrow_mut()(ui)),
+        ui.sample_motion()
+            .connect_component(ui.as_weak(), move |ui, seconds| {
+                sampling.borrow_mut()(ui, Some(display_fraction(*seconds)));
+            }),
     );
+    scope.keep(ui.frame().connect_component(ui.as_weak(), move |ui, ()| {
+        update.borrow_mut()(ui, None);
+    }));
     ui.set_playing(true);
     Ok((ui, scope))
 }
@@ -3177,67 +3323,6 @@ pub fn room_play(
     seat: Station,
     rules: Option<RoomRules>,
 ) -> std::io::Result<(Ironwood, SceneScope)> {
-    let mut session = room::Room::open(addr, seat, rules)?;
-    let mut ui = Ironwood::new();
-    let mut scope = SceneScope::new();
-    ui.set_uhd(uhd);
-    let mut landscape = Landscape::default();
-    session.view(|b| {
-        landscape.update(b, &mut ui);
-        b.draw(&mut ui);
-    });
-    ui.set_seat(session.label());
-    let state = Rc::new(RefCell::new((session, landscape)));
-    let input = state.clone();
-    scope.keep(
-        ui.issue()
-            .connect_component(ui.as_weak(), move |ui, (code, x, y, tx, ty)| {
-                let mut pair = input.borrow_mut();
-                let (session, landscape) = &mut *pair;
-                if seat == Station::Watch {
-                    if code.eq_ignore_ascii_case("f6") {
-                        session.cycle();
-                        *landscape = Landscape::default();
-                        session.view(|b| {
-                            landscape.update(b, ui);
-                            b.draw(ui);
-                        });
-                        ui.set_seat(session.label());
-                    }
-                } else if let Some(e) = Event::input(code, Pos(*x, *y), Pos(*tx, *ty)) {
-                    if session.input(e) {
-                        session.view(|b| {
-                            landscape.update(b, ui);
-                            b.draw(ui);
-                        });
-                    } else {
-                        ui.set_hint("Order unavailable in this room, or input queue full".into());
-                    }
-                }
-            }),
-    );
-    scope.keep(ui.frame().connect_component(ui.as_weak(), move |ui, ()| {
-        let mut state = state.borrow_mut();
-        let (session, landscape) = &mut *state;
-        match session.poll() {
-            Ok(changed) => {
-                if changed {
-                    session.view(|b| {
-                        landscape.update(b, ui);
-                        b.draw(ui);
-                    });
-                }
-                ui.set_seat(session.label());
-                if let Some(note) = session.notice() {
-                    ui.set_hint(note.into());
-                }
-            }
-            Err(e) => {
-                ui.set_playing(false);
-                ui.set_hint(format!("Room stopped · {e}"));
-            }
-        }
-    }));
-    ui.set_playing(true);
-    Ok((ui, scope))
+    let session = room::Room::open(addr, seat, rules)?;
+    player_thread::network(uhd, player_thread::Link::Room(Box::new(session), seat))
 }

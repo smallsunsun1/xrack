@@ -93,8 +93,22 @@ fn finish(@builtin(workgroup_id) group:vec3u,@builtin(local_invocation_index) la
     if lane!=0u{return;}
     let raw=highs[0]-lows[0];
     let pad=max(vec3f(rounded(raw.x*0.02),rounded(raw.y*0.02),rounded(raw.z*0.02)),vec3f(0.005));
-    let a=lows[0]-pad;
-    let b=highs[0]+pad;
+    var a=lows[0]-pad;
+    var b=highs[0]+pad;
+    let resolution=fit.axes[group.x].x.w;
+    if resolution>=128. {
+        // DirectionalShadowSpace::locked_projection on the resident rows.
+        for(var i=0u;i<3u;i++){
+            let padded=raw[i]+2.*pad[i];
+            let q=bitcast<f32>(bitcast<u32>(padded)&0x7f800000u)/128.;
+            let width=ceil(padded/q)*q;
+            let texel=quotient(width,resolution);
+            let center=lows[0][i]+0.5*raw[i];
+            let snapped=rounded(floor(quotient(center,texel)+0.5)*texel);
+            a[i]=snapped-0.5*width;
+            b[i]=snapped+0.5*width;
+        }
+    }
     let w=vec3f(rounded(b.x)-rounded(a.x),rounded(b.y)-rounded(a.y),rounded(b.z)-rounded(a.z));
     let axes=fit.axes[group.x];
     let view=group.x*6u;

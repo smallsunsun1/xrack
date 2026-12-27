@@ -262,6 +262,7 @@ rust_binary(
         "//crates/xrack-runtime:xrack_runtime",
         "//crates/xrack-testing:xrack_testing",
         "//examples/puzzle3d:lod_fade_ui",
+        "//examples/puzzle3d:material_study_ui",
         "//examples/puzzle3d:screen_indirect_ui",
         "//examples/puzzle3d:screen_reflections_ui",
         "//examples/puzzle3d:shadow_atlas_ui",

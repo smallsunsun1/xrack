@@ -31,7 +31,7 @@ pub use materials::{
 };
 mod forces;
 mod motion;
-pub use motion::{MotionWave, ResidentMotion};
+pub use motion::{MotionWave, ResidentMotion, RootSegment};
 mod scene;
 pub use forces::{Force, ParticleProgram};
 pub use graph::WorldPass;
@@ -316,6 +316,10 @@ pub struct Statistics {
     pub shared_shadow_bounds: u64,
     pub shared_light_frames: u64,
     pub native_shadow_casters: u32,
+    /// Host caster rows inspected when rebuilding dirty bounds.
+    pub caster_rows_scanned: u64,
+    /// Rebuilds of the GPU candidate list after caster membership changes.
+    pub caster_list_uploads: u64,
     /// Completed recording of fine shadow views, sampled at the next prepare.
     pub virtual_shadow_draws: u64,
     /// Fine page selections informed by actual GPU receiver coverage.
@@ -377,6 +381,9 @@ impl Batch {
         self.validate_vertices(&self.vertices)
     }
     fn validate_vertices(&self, vertices: &[Vertex]) -> Result<(), String> {
+        Self::validate_joints(vertices, self.skin.joints())
+    }
+    fn validate_joints(vertices: &[Vertex], joints: u32) -> Result<(), String> {
         if vertices.iter().any(|v| {
             !finite(v.position)
                 || !finite(v.normal)
@@ -385,7 +392,7 @@ impl Batch {
                 || v.normal.iter().map(|x| x * x).sum::<f32>() < 1e-9
                 || v.weights.iter().any(|&x| x < 0.)
                 || (v.weights.iter().sum::<f32>() - 1.).abs() > 0.0001
-                || v.bones.iter().any(|&i| i >= self.skin.joints())
+                || v.bones.iter().any(|&i| i >= joints)
         }) {
             return Err("invalid skinned vertex".into());
         }
@@ -529,6 +536,7 @@ impl WorldReservation {
             s.vertex_capacity() as u64 * VERTEX_BYTES + tables + ordered
         });
         let buffers = geometry
+            + if cat.native_shadows { 4 * (cap + 1) } else { 0 }
             + cat.cloth.map_or(0, ClothGrid::bytes)
             + pool
             + if cat.indexed && !cat.scene.meshlets {
@@ -563,7 +571,7 @@ impl WorldReservation {
             + gpu::LIGHT_GRID_BYTES
             + 24 * 1024
             + if cat.scene.voxelize { 70 * 1024 } else { 0 };
-        let tracks = cat.motion.len() as u64 * 64;
+        let tracks = (cat.motion.len() + cat.segments.len()) as u64 * 64;
         WorldReservation {
             source_bytes: geometry
                 + tracks
@@ -1369,6 +1377,7 @@ impl GpuWorld {
             return Ok(());
         }
         let refresh = !state.catalog.motion.is_empty()
+            || !state.catalog.segments.is_empty()
             || state.changes.animated > 0
             || state.catalog.response.windy()
             || state.catalog.scene.particles.is_some();

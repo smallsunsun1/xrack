@@ -7,6 +7,7 @@ use xrack_runtime::scene3d::{SceneCamera, SceneObject};
 
 type V = [f32; 3];
 type Rows = [[f32; 4]; 3];
+#[cfg(test)]
 type Face = ([V; 3], [f32; 4]);
 const MAX_FACES: usize = 800_000;
 const MAX_OBJECTS: usize = 32768;
@@ -59,7 +60,7 @@ impl Bounds {
 trait Bounded {
     fn bounds(&self) -> Bounds;
 }
-impl Bounded for Face {
+impl<T> Bounded for ([V; 3], T) {
     fn bounds(&self) -> Bounds {
         let mut b = Bounds::empty();
         for p in self.0 {
@@ -261,9 +262,28 @@ impl Mesh {
         query: bool,
         previous: Option<&Mesh>,
     ) -> Self {
+        let path = super::path::enabled();
+        let smooth = path
+            && o.skin_palette().is_none()
+            && o.morph_weights().is_none()
+            && o.mesh.model_blend().is_none();
+        let mut indices = o.ray_sections(path).flat_map(|(range, _)| range.step_by(3));
         let mut faces: Vec<_> = o
-            .ray_triangles()
-            .filter(|(p, c)| p.iter().flatten().chain(c).all(|v| v.is_finite()))
+            .ray_section_triangles(path)
+            .map(|(p, m)| {
+                let (c, mut emission) = super::path::material(m);
+                if path {
+                    let first = if smooth { indices.next() } else { None };
+                    for (i, channel) in emission.iter_mut().enumerate() {
+                        let normal = first
+                            .and_then(|v| o.mesh.vertices().get(v + i))
+                            .map(|v| v.normal);
+                        *channel = super::path::vertex_data(*channel, normal);
+                    }
+                }
+                (p, (c, emission))
+            })
+            .filter(|(p, (c, e))| p.iter().flatten().chain(c).chain(e).all(|v| v.is_finite()))
             .collect();
         let mut hierarchy = previous.map(|m| m.hierarchy.clone()).unwrap_or_default();
         let blas = if faces.is_empty() {
@@ -280,9 +300,9 @@ impl Mesh {
         };
         let count = faces.len();
         let mut packed = Vec::with_capacity(count * 64);
-        for (tri, c) in faces {
-            for [x, y, z] in tri {
-                floats(&mut packed, [x, y, z, 0.]);
+        for (tri, (c, emission)) in faces {
+            for ([x, y, z], radiance) in tri.into_iter().zip(emission) {
+                floats(&mut packed, [x, y, z, radiance]);
             }
             floats(&mut packed, c);
         }
@@ -422,6 +442,11 @@ pub(super) fn masked(blas: &w::Blas) -> w::TlasInstance {
 }
 
 impl Scene {
+    pub fn visible_instances(&self) -> impl Iterator<Item = (&SceneObject, Rows, V)> {
+        self.instances
+            .iter()
+            .map(|i| (&self.meshes[i.mesh].source, i.world, i.color))
+    }
     pub fn count(&self) -> usize {
         self.instances.len()
     }
@@ -468,7 +493,8 @@ impl Scene {
         for o in objects {
             if o.layers & camera.layer_mask() == 0
                 || o.opacity() < 0.999
-                || !o.mesh.has_opaque_parts()
+                || (!o.mesh.has_opaque_parts()
+                    && !(super::path::enabled() && o.mesh.transmission_blur().is_some()))
             {
                 continue;
             }
@@ -635,6 +661,17 @@ impl Scene {
         }
         let unchanged = same && self.instances == instances;
         if unchanged && self.idle.iter().all(|(_, age)| *age < 32) {
+            // On Metal a previously submitted TLAS can return only misses
+            // on later frames of a static view. Refresh its existing slots
+            // without reuploading meshes or resetting the radiance history.
+            #[cfg(target_vendor = "apple")]
+            if let Some(top) = self.gpu.as_ref().and_then(|gpu| gpu.top.as_ref()) {
+                let mut cmd = d.create_command_encoder(&w::CommandEncoderDescriptor {
+                    label: Some("Refresh retained Metal TLAS"),
+                });
+                cmd.build_acceleration_structures([], [top]);
+                queue.submit([cmd.finish()]);
+            }
             for (_, age) in &mut self.idle {
                 *age += 1;
             }
@@ -926,7 +963,7 @@ fn verify_poses(
     let mut worst = 0f32;
     let mut outside = 0;
     for m in meshes.iter().filter(|m| m.pose.is_some()) {
-        for (points, _) in m.source.ray_triangles() {
+        for (points, _) in m.source.ray_section_triangles(super::path::enabled()) {
             for point in points {
                 let vertex = vertices.next().ok_or("Missing skinned vertex")?;
                 for (bytes, x) in vertex.as_chunks::<4>().0.iter().zip(point) {

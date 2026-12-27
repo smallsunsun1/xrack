@@ -76,7 +76,7 @@ impl ReflectionSettings {
 pub(super) struct IndirectSettings {
     radius: f32,
     thickness: f32,
-    strength: f32,
+    pub strength: f32,
     pub occlusion: f32,
     bounce: f32,
     scale: f32,

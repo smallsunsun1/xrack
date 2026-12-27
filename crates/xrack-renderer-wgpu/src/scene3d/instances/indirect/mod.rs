@@ -50,6 +50,7 @@ impl Packet {
     fn direct(&mut self, instances: Range<u32>) {
         self.offsets.push(0);
         self.draws.push(ColorDraw {
+            shared_skin: false,
             source: instances.start,
             instances,
             compacted: false,
@@ -67,6 +68,7 @@ impl Packet {
             } else {
                 for instances in visibility.runs(draw.instances.clone()) {
                     draws.push(ColorDraw {
+                        shared_skin: false,
                         source: instances.start,
                         instances,
                         compacted: false,
@@ -100,6 +102,7 @@ impl Packet {
         self.candidates += range.len();
         self.offsets.push(first);
         self.draws.push(ColorDraw {
+            shared_skin: false,
             source: range.start,
             instances: range,
             compacted: true,

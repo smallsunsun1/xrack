@@ -105,6 +105,7 @@ impl Default for GpuScene {
 }
 pub(super) struct Catalog {
     pub motion: Vec<super::ResidentMotion>,
+    pub segments: Vec<super::RootSegment>,
     pub cloth: Option<ClothGrid>,
     pub stream: Option<GeometryStream>,
     pub arena: Option<paging::arena::Member>,
@@ -232,6 +233,7 @@ impl Catalog {
             arena: None,
             program: Default::default(),
             motion: Vec::new(),
+            segments: Vec::new(),
             native_shadows: false,
             virtual_shadows: false,
             cluster_occlusion: ClusterOcclusion::Disabled,
@@ -289,6 +291,7 @@ impl Catalog {
 }
 #[derive(Default)]
 pub(super) struct Changes {
+    pub segments: std::collections::BTreeSet<usize>,
     pub cloth: Option<ClothStep>,
     // Persistent translation, not a dirty bit. committed() leaves this intact.
     pub actor_offset: Float3,
@@ -346,6 +349,7 @@ impl Changes {
         }
     }
     pub fn committed(&mut self) {
+        self.segments.clear();
         self.cloth = None;
         self.fragmented.clear();
         self.actors.clear();

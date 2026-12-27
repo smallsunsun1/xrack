@@ -27,6 +27,9 @@ struct Options {
     /// Optional frame rate cap. Zero follows the display.
     #[arg(long,default_value_t=0,value_parser=clap::value_parser!(u16).range(0..=1000))]
     fps: u16,
+    /// Run local fixed steps on the UI thread for comparison.
+    #[arg(long)]
+    inline_simulation: bool,
     /// Use only the current simulation pose for comparison.
     #[arg(long)]
     fixed_poses: bool,
@@ -111,6 +114,7 @@ fn main() -> Result<(), String> {
             ironwood_game::issue_benchmark_orders(&mut ui)?;
             (ui, scope)
         };
+        ui.set_threaded_simulation(!options.inline_simulation);
         ui.set_benchmark_windowed(!options.uhd);
         let profile = FrameProfileOptions {
             presentation: if options.gpu_timing {
@@ -216,6 +220,11 @@ fn main() -> Result<(), String> {
         })
     }
     .map_err(|e| e.to_string())?;
-    ui.set_smooth_motion(local_motion && !options.fixed_poses);
+    let network = options.room_host.is_some()
+        || options.room_join.is_some()
+        || options.duel_host.is_some()
+        || options.join.is_some();
+    ui.set_threaded_simulation((local_motion || network) && !options.inline_simulation);
+    ui.set_smooth_motion((local_motion || network) && !options.fixed_poses);
     run_game_window_with_quality(ui, pacing, FrameProfileOptions::default(), options.quality)
 }

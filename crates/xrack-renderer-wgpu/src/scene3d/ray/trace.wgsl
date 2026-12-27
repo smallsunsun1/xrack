@@ -1,9 +1,10 @@
 // World-space queries over the opaque raster depth. Matrices are rows on
 // the host, so all homogeneous points multiply the matrix on the left.
+struct TriangleLight { a:vec4f,b:vec4f,c:vec4f,emission:vec4f }
 struct Params {
     inv:mat4x4f,previous:mat4x4f,clip:mat4x4f,
     viewport:vec4f,sun:vec4f,control:vec4f,options:vec4f,
-    lights:array<vec4f,64>,
+    lights:array<vec4f,64>,sun_color:vec4f,emitters:array<TriangleLight,32>,
 }
 struct Row { x:vec4f,y:vec4f,z:vec4f,tint:vec4f,span:vec4u }
 struct Face {a:vec4f,b:vec4f,c:vec4f,color:vec4f}
@@ -105,7 +106,7 @@ struct Receiver {
     primary:Hit, old_pixel:vec2i, accept:bool, stable:bool, change:f32, live:bool,
 }
 struct ResultSet { sun:Hit, diffuse:Hit, mirror:Hit }
-struct Shading { delta:vec3f, shadow:f32, ao:f32, bounce:vec3f, reflected:vec3f }
+struct Shading { delta:vec3f, shadow:f32, ao:f32, bounce:vec3f, reflected:vec3f, diffuse_weight:vec3f }
 
 fn prepare_receiver(gid:vec3u)->Receiver {
     let dims=textureDimensions(output_signal);
@@ -113,19 +114,33 @@ fn prepare_receiver(gid:vec3u)->Receiver {
     let k=vec2i(gid.xy);
     let stride=u32(u.viewport.z);
     let pixel=vec2i(min(gid.xy*stride+stride/2u,vec2u(u.viewport.xy)-1u));
-    let z=textureLoad(depth,pixel,0);
+    var z=textureLoad(depth,pixel,0);
+    let path=(u32(u.control.y)&32u)!=0u;
     let use_lights=(u32(u.control.y)&16u)!=0u || u.control.z==6.;
     if use_lights {textureStore(new_samples,k,vec4f(0.));}
-    if z==1.-u.options.y {
+    if !path && z==1.-u.options.y {
         textureStore(guide,k,vec4f(0.));
         textureStore(output_signal,k,vec4f(0.));return Receiver();
     }
     let uv=(vec2f(pixel)+0.5)/u.viewport.xy;
-    let p=world(uv,z);
-    let view=normalize(p-world(uv,u.options.y));
+    let near=world(uv,u.options.y);
+    let view=normalize(world(uv,0.5)-near);
+    var primary=miss(0.);
+    var p=world(uv,z);
+    if path {
+        // Glass may not have written raster depth. Start the camera ray
+        // at the near plane for both perspective and ortho projections.
+        primary=intersect(near,view,u.options.x,4u);
+        if !valid(primary){
+            textureStore(guide,k,vec4f(0.));
+            textureStore(output_signal,k,vec4f(0.));return Receiver();
+        }
+        p=near+view*primary.t;
+        let projected=vec4f(p,1.)*u.clip;
+        z=projected.z/projected.w;
+    }
     let opts=u32(u.options.w);
     let bias=clamp(distance(p,world(uv+vec2f(1./u.viewport.x,0.),z))*0.4,0.002,0.04);
-    var primary=miss(0.);
     var n=vec3f(0.);
     var roughness=1.;
     if (opts&1u)!=0u {
@@ -136,17 +151,18 @@ fn prepare_receiver(gid:vec3u)->Receiver {
     // A receiver missing from the raster surface may be procedural or a
     // cutout. Preserve the narrow depth-constrained query for these pixels.
     if dot(n,n)<0.5 {
-        primary=intersect(p-view*(bias*2.),view,bias*4.,4u);
+        if !path {primary=intersect(p-view*(bias*2.),view,bias*4.,4u);}
         if !valid(primary){
             textureStore(guide,k,vec4f(0.));
             textureStore(output_signal,k,vec4f(0.));return Receiver();
         }
         n=normal(primary,view);
-        roughness=clamp(faces[primary.tri].color.w,0.,1.);
+        if path {n=pt_normal(primary,p,n);}
+        roughness=select(clamp(faces[primary.tri].color.w,0.,1.),path_material(primary).roughness,path);
     }else{
         n=normalize(select(n,-n,dot(n,view)>0.));
     }
-    let origin=p+n*bias;
+    let origin=select(p+n*bias,p,path);
     let flags=u32(u.control.y);
     let debug=u32(u.control.z);
     let frame=u32(u.viewport.w);
@@ -217,9 +233,19 @@ fn cast_one(r:Receiver,kind:u32)->Hit {
 fn lighting(r:Receiver,hits:ResultSet,base:vec3f)->Shading {
     var result:Shading;
     let flags=u32(u.control.y);
+    // Source is the lit raster result. A mirror hit replaces a fraction
+    // of that signal. Only the remaining fraction receives diffuse GI.
+    var mirror=0.;
+    if valid(hits.mirror){
+        let dir=specular_direction(r);
+        result.reflected=shade_hit(hits.mirror,dir,r.origin+dir*hits.mirror.t);
+        mirror=ray_fresnel(clamp(dot(r.n,-r.view),0.,1.),r.roughness);
+    }
+    result.diffuse_weight=min(max(base,vec3f(0.)),vec3f(1.))*(0.36*(1.-mirror));
+    var visibility=1.;
     if valid(hits.sun){
         result.shadow=1.-smoothstep(2.,4.,hits.sun.t);
-        result.delta-=base*max(0.,dot(r.n,u.sun.xyz))*result.shadow*0.21;
+        visibility*=1.-max(0.,dot(r.n,u.sun.xyz))*result.shadow*0.21;
     }
     if valid(hits.diffuse){
         let d=hemisphere(r.n,r.seed);
@@ -227,16 +253,11 @@ fn lighting(r:Receiver,hits:ResultSet,base:vec3f)->Shading {
         result.ao=1.-smoothstep(0.,1.5,hit.t);
         if (flags&8u)!=0u || u.control.z==4.{
             result.bounce=shade_hit(hit,d,r.origin+d*hit.t)*ray_attenuation(hit.t);
-            result.delta+=result.bounce*min(base,vec3f(1.))*0.36;
         }
-        if (flags&2u)!=0u {result.delta-=base*result.ao*0.22;}
+        if (flags&2u)!=0u {visibility*=1.-result.ao*0.22;}
     }
-    if valid(hits.mirror){
-        let dir=specular_direction(r);
-        result.reflected=shade_hit(hits.mirror,dir,r.origin+dir*hits.mirror.t);
-        let f=ray_fresnel(clamp(dot(r.n,-r.view),0.,1.),r.roughness);
-        result.delta+=(result.reflected-base)*f;
-    }
+    result.delta=base*(visibility-1.)*(1.-mirror)
+        +(result.reflected-base)*mirror+result.bounce*result.diffuse_weight;
     return result;
 }
 fn accumulate(k:vec2i,r:Receiver,base:vec3f,light:vec3f){
@@ -246,7 +267,18 @@ fn accumulate(k:vec2i,r:Receiver,base:vec3f,light:vec3f){
     let accept=r.accept;let stable=r.stable;let change=r.change;let z=r.z;
     var delta=light;
     if accept && (flags&32u)!=0u {
-        delta=mix(old.xyz,delta,1./min(1024.,u.viewport.w+1.));
+        let options=u32(u.options.w);
+        if (options&32u)!=0u {
+            let bound=0.035+0.35*abs(delta);
+            let prior=clamp(old.xyz,delta-bound,delta+bound);
+            // A new occluder may leave the receiver's depth unchanged.
+            let error=abs(old.xyz-delta)/bound;
+            let trusted=1.-smoothstep(1.,3.,max(error.r,max(error.g,error.b)));
+            delta=mix(delta,prior,select(0.35,0.65,stable)*trusted);
+        } else {
+            let history_limit=select(4.,1024.,stable);
+            delta=mix(old.xyz,delta,1./min(history_limit,f32(options>>12u)+1.));
+        }
     }else if accept && debug!=5u {
         let span=0.04+0.3*abs(base);
         let trust=select(0.58,0.84,stable)*(1.-smoothstep(0.035,0.12,change));
@@ -268,6 +300,12 @@ fn trace(@builtin(global_invocation_id) gid:vec3u){
     if !r.live {return;}
     let k=vec2i(gid.xy);
     let base=textureLoad(source,r.pixel,0).rgb;
+    if (u32(u.control.y)&32u)!=0u && u.control.z==0. {
+        // Accumulate radiance, never a difference from a potentially
+        // much brighter raster highlight in a different pixel.
+        accumulate(k,r,vec3f(0.),path_radiance(r));
+        return;
+    }
     finish_trace(k,r,base,lighting(r,trace_lobes(r),base));
 }
 fn finish_trace(k:vec2i,r:Receiver,base:vec3f,lit:Shading){
@@ -285,9 +323,11 @@ fn finish_trace(k:vec2i,r:Receiver,base:vec3f,lit:Shading){
         let sample=sample_direct(origin,n,seed,select(vec4f(0.),reservoir,accept),
             select(vec4f(0.),neighbor_sample,accept&&abs(neighbor_depth-old.w)<0.0008));
         textureStore(new_samples,k,sample);
-        delta+=direct_light(origin,n,sample)*base;
+        // Raster already evaluated these point lights. Only subtract
+        // the occluded estimate for lights without a shadow map.
+        delta-=blocked_direct(origin,n,sample)*base;
     }
-    if (flags&32u)!=0u {delta=path_radiance(origin,n,primary,seed)-base;}
+    if (flags&32u)!=0u {delta=path_radiance(r)-base;}
     switch debug {
         case 1u:{delta=vec3f(1.-lit.shadow)-base;}
         case 2u:{delta=vec3f(1.-lit.ao)-base;}
@@ -329,24 +369,10 @@ fn sample_direct(p:vec3f,n:vec3f,seed:u32,reused:vec4f,neighbor:vec4f)->vec4f{
     if density<=0. {return vec4f(0.);}
     return vec4f(f32(selected+1u),min(sum/(density*m),1024.),m,min(density,65000.));
 }
-fn direct_light(p:vec3f,n:vec3f,sample:vec4f)->vec3f{
+fn blocked_direct(p:vec3f,n:vec3f,sample:vec4f)->vec3f{
     if sample.x<1.{return vec3f(0.);}
     let id=u32(sample.x)-1u;
     let d=u.lights[id*2u].xyz-p;
-    if length(d)<0.005||valid(intersect(p,normalize(d),max(length(d)-0.002,0.002),1u)){return vec3f(0.);}
+    if length(d)<0.005||!valid(intersect(p,normalize(d),max(length(d)-0.002,0.002),1u)){return vec3f(0.);}
     return min(contribution(p,n,id)*sample.y,vec3f(1.))*0.18;
-}
-fn path_radiance(start:vec3f,first:vec3f,primary:Hit,seed:u32)->vec3f{
-    var p=start;var n=first;var throughput=albedo(primary);var sum=vec3f(0.);
-    for(var i=0u;i<3u;i++){
-        let nl=max(0.,dot(n,u.sun.xyz));
-        if nl>0. && u.sun.w>0. && !valid(intersect(p,u.sun.xyz,u.options.x,1u)){
-            sum+=throughput*nl*0.8;
-        }
-        let d=hemisphere(n,seed+2u*i);
-        let h=intersect(p,d,u.options.x,4u);
-        if !valid(h){sum+=throughput*vec3f(0.25,0.32,0.45);break;}
-        n=normal(h,d);p+=d*h.t+n*0.003;throughput*=albedo(h);
-    }
-    return sum;
 }

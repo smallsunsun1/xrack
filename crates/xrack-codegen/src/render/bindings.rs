@@ -30,6 +30,9 @@ impl<'a> Generator<'a> {
                 let #action_enabled = #name.boolean("enabled", true);
             });
         }
+        if element.planned_fill_instances(self.use_visual_plan) {
+            out.extend(quote!(#name.mark_instance_fill();));
+        }
         let update_plan = element.element_update_plan(self.use_visual_plan);
         if update_plan != ::xrack_runtime::UpdatePlan::NONE {
             let bits = update_plan.bits();

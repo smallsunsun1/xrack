@@ -3,7 +3,7 @@
 use super::*;
 use xrack_runtime::{
     PhysicsDebugVertex,
-    scene3d::{ReflectionProbe, SceneLight, SceneModel},
+    scene3d::{ReflectionProbe, SceneModel},
 };
 
 pub(super) struct Display<'a> {
@@ -27,7 +27,8 @@ pub(super) struct RayScene<'a> {
     pub models: &'a CaptureModels,
     pub source_filter: CaptureRenderables,
     pub lod_fade: bool,
-    pub lights: &'a [SceneLight],
+    pub lighting: &'a ray::RasterLighting,
+    pub screen: ScreenSettings,
     pub ray_surface: bool,
 }
 
@@ -188,7 +189,8 @@ impl Display<'_> {
                 depth: &depth.view,
                 camera: *camera,
                 objects,
-                lights: source.lights,
+                lighting: source.lighting,
+                screen: source.screen,
                 path: source.path,
                 motion: self.motion.map(|m| &m.vectors),
             },
@@ -213,7 +215,9 @@ impl Display<'_> {
                 self.clear,
                 self.post.reconstruction_exposure(),
                 self.motion,
+                self.depth,
             );
+            renderer.stats.dlss_frames += u64::from(renderer.reconstruction.used_dlss());
             renderer.stats.reconstructed_frames += 1;
             renderer.stats.history_frames += u64::from(used);
             None
@@ -251,7 +255,7 @@ pub(super) struct Completed {
     pub motion: Option<MotionInputs>,
     pub composited: bool,
     pub ray_surface: bool,
-    pub ray_lights: Option<Vec<SceneLight>>,
+    pub ray_lights: Option<ray::RasterLighting>,
     pub guides: Option<Arc<[PhysicsDebugVertex]>>,
     pub effects: ScreenSettings,
 }
@@ -299,9 +303,7 @@ impl Completed {
             clear: surroundings.clear,
         };
         display.set_identity_region(load_color, supersampled, effects, composited);
-        if plan.trace_rays
-            && let Some(objects) = objects
-        {
+        if let (Some(lighting), Some(objects)) = (ray_lights.as_ref(), objects) {
             display.trace(
                 renderer,
                 ctx,
@@ -313,7 +315,8 @@ impl Completed {
                     models: source.models,
                     source_filter: source.source_filter,
                     lod_fade,
-                    lights: ray_lights.as_deref().unwrap_or_default(),
+                    lighting,
+                    screen: effects,
                     ray_surface,
                 },
             );

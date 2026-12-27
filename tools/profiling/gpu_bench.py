@@ -16,8 +16,8 @@ import subprocess
 import sys
 from typing import Any
 
-SCENES = ("shadow", "reflection", "indirect", "lod", "ironwood")
-MODES = ("off", "compute", "auto", "query", "wave")
+SCENES = ("shadow", "reflection", "indirect", "lod", "ironwood", "study")
+MODES = ("off", "compute", "auto", "query", "wave", "path-query", "path-compute")
 SCHEMA = 1
 Json = dict[str, Any]
 
@@ -42,10 +42,13 @@ def environment(args: argparse.Namespace, mode: str) -> dict[str, str]:
         if not k.startswith(
             (
                 "XRACK_RT_",
+                "XRACK_PT_",
+                "XRACK_UPSCALER",
                 "XRACK_GPU_",
                 "XRACK_RAY_TRACING",
                 "XRACK_XRG",
                 "XRACK_RENDER_SCALE",
+                "XRACK_RENDER_QUALITY",
                 "WGPU_BACKEND",
             )
         )
@@ -59,11 +62,18 @@ def environment(args: argparse.Namespace, mode: str) -> dict[str, str]:
         env["XRACK_GPU_ADAPTER"] = args.adapter
     env["XRACK_GPU_POWER"] = args.power
     require = args.require
-    if mode in ("off", "compute") and require in ("query", "dedicated"):
+    if mode in ("off", "compute", "path-compute") and require in ("query", "dedicated"):
         require = "hardware"
     env.update(
         XRACK_GPU_REQUIRE=require,
-        XRACK_RAY_TRACING="query" if mode == "wave" else mode,
+        XRACK_RAY_TRACING="query" if mode == "wave" else mode.removeprefix("path-"),
+        XRACK_RT_MODE="path" if mode.startswith("path-") else "hybrid",
+        XRACK_PT_BOUNCES=str(getattr(args, "bounces", 3)),
+        XRACK_PT_DENOISE="0" if getattr(args, "no_denoise", False) else "1",
+        XRACK_RT_TEMPORAL="0"
+        if mode.startswith("path-") and getattr(args, "no_denoise", False)
+        else "1",
+        XRACK_UPSCALER=getattr(args, "upscaler", "native"),
         XRACK_RT_STRIDE=str(args.stride),
         XRACK_RT_REFIT="0" if args.no_refit else "1",
         XRACK_RT_WAVEFRONT="1" if mode == "wave" else "0",
@@ -158,6 +168,8 @@ def verify_backend(requested: str, mode: str, device: Json) -> None:
         "compute": {"compute"},
         "query": {"query"},
         "wave": {"query"},
+        "path-query": {"query"},
+        "path-compute": {"compute"},
         "auto": {"compute", "query"},
     }
     if rays["active"] not in acceptable[mode] or bool(rays["wave"]) != (mode == "wave"):
@@ -166,6 +178,8 @@ def verify_backend(requested: str, mode: str, device: Json) -> None:
         raise ValueError("No ray work was recorded")
     if rays["active"] == "query" and not a["enabled"]["ray_query"]:
         raise ValueError("Native queries were not enabled")
+    if mode.startswith("path-") and rays.get("path_frames") != rays["frames"]:
+        raise ValueError("Path integrator did not run for every ray frame")
     if not device["scene"]["color_draws"]:
         raise ValueError("Empty scene")
 
@@ -187,7 +201,7 @@ def inspect_device(args: argparse.Namespace, program: Path, folder: Path) -> Jso
     mode = (
         "query"
         if args.require in ("query", "dedicated")
-        or {"query", "wave"}.intersection(args.modes)
+        or {"query", "wave", "path-query"}.intersection(args.modes)
         else "auto"
         if "auto" in args.modes
         else "off"
@@ -330,6 +344,13 @@ def run_scene(
             intervals = info["sample_ns"]
             memory = info["peak_bytes"]
         verify_backend(args.backend, mode, device)
+        if args.upscaler == "dlss" and not device["rays"].get("dlss_frames"):
+            raise ValueError("DLSS was requested but no NGX frame ran")
+        if mode.startswith("path-"):
+            if device["rays"].get("path_bounces") != args.bounces:
+                raise ValueError("Incorrect path bounce count")
+            if bool(device["rays"].get("denoised_frames")) == args.no_denoise:
+                raise ValueError("Incorrect path denoiser selection")
         if fingerprint(device["adapter"]) != expected:
             raise ValueError("Adapter or driver changed between runs")
         if len(intervals) != args.frames or any(
@@ -573,6 +594,11 @@ def arguments() -> argparse.Namespace:
         default=1,
         help="Fixture scale. Ironwood always renders at native 4K.",
     )
+    p.add_argument(
+        "--upscaler", choices=("auto", "native", "temporal", "dlss"), default="native"
+    )
+    p.add_argument("--bounces", type=int, choices=range(1, 9), default=3)
+    p.add_argument("--no-denoise", action="store_true")
     p.add_argument("--stride", type=int, choices=range(1, 5), default=2)
     p.add_argument(
         "--units", type=int, choices=range(8, 97), default=24, metavar="8..96"
@@ -621,6 +647,8 @@ def arguments() -> argparse.Namespace:
         or "compute" not in args.modes
     ):
         p.error("--check-refit requires --baseline and the reflection-compute case")
+    if args.upscaler == "dlss" and (args.scenes != ["study"] or args.scale < 3):
+        p.error("Use --scenes study --scale 3 or 4 for DLSS validation")
     if args.quality_only and not args.baseline:
         p.error("--quality-only requires a baseline")
     if any(
@@ -629,6 +657,17 @@ def arguments() -> argparse.Namespace:
     ):
         p.error("Thresholds must be finite and nonnegative")
     return args
+
+
+def check_path_pixels(cases: Json) -> None:
+    """Catch a retained TLAS which reports work but produces only misses."""
+    off = cases.get("study-off")
+    if off is None:
+        return
+    for mode in ("path-compute", "path-query"):
+        path = cases.get(f"study-{mode}")
+        if path is not None and path["sha256"] == off["sha256"]:
+            raise ValueError(f"{mode} material output is identical to raster")
 
 
 def main() -> int:
@@ -658,6 +697,9 @@ def main() -> int:
             for k in (
                 "scale",
                 "stride",
+                "bounces",
+                "no_denoise",
+                "upscaler",
                 "units",
                 "warmup",
                 "frames",
@@ -696,6 +738,7 @@ def main() -> int:
                 )
                 result["cases"][key] = case
                 print(key, case["active"], f"{case['fps']:.2f} FPS", flush=True)
+        check_path_pixels(result["cases"])
         if args.baseline:
             baseline = json.loads(
                 (args.baseline / "summary.json").read_text(encoding="utf-8")

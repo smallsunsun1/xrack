@@ -30,7 +30,7 @@ pub(super) struct Residency {
     again: bool,
     blocks: BTreeMap<usize, Block>,
     rejected: BTreeSet<usize>,
-    jobs: AssetPool<Key, Vec<Vertex>>,
+    jobs: AssetPool<Key, Vec<u8>>,
     scope: SceneScope,
     forest: Option<forest::Cut>,
 }
@@ -43,6 +43,31 @@ pub(super) fn pack(data: &mut Vec<u8>, level: usize, vertices: &[Vertex]) {
         words(data, v.bones);
         floats(data, v.weights);
     }
+}
+
+// Validate and pack on the IO worker, before the page competes for a
+// resident slot. Never retain both representations in the CPU page pool.
+fn ready_page(
+    vertices: Vec<Vertex>,
+    expected: usize,
+    level: usize,
+    joints: u32,
+    skinned: bool,
+    kind: &str,
+) -> Result<Vec<u8>> {
+    if expected > PAGE_VERTICES
+        || vertices.len() != expected
+        || Batch::validate_joints(&vertices, joints).is_err()
+        || (!skinned
+            && vertices
+                .iter()
+                .any(|v| v.weights != [1., 0., 0., 0., 0., 0., 0., 0.]))
+    {
+        return Err(format!("invalid {kind} page"));
+    }
+    let mut bytes = Vec::with_capacity(expected * RECORD);
+    pack(&mut bytes, level, &vertices);
+    Ok(bytes)
 }
 
 impl Residency {
@@ -298,17 +323,7 @@ impl Residency {
                 let Some(vertices) = self.jobs.get(&(i, page)) else {
                     break;
                 };
-                let expected = (c.ranges[i][1] as usize - page * PAGE_VERTICES).min(PAGE_VERTICES);
-                if vertices.len() != expected
-                    || batch.validate_vertices(&vertices).is_err()
-                    || vertices
-                        .iter()
-                        .any(|v| v.weights != [1., 0., 0., 0., 0., 0., 0., 0.])
-                {
-                    self.fail(i, "invalid rigid geometry page".into(), stats);
-                    break;
-                }
-                pack(&mut bytes, i, &vertices);
+                bytes.extend_from_slice(&vertices);
                 block.uploaded += 1;
                 left -= 1;
                 changed |= block.complete();
@@ -341,12 +356,24 @@ impl Residency {
                 continue;
             }
             let load = self.source.read.clone();
+            let count = c.ranges[i][1] as usize;
+            let joints = batch.skin.joints();
             self.jobs.preload_group(&jobs, move |(_, page), _| {
-                load(GeometryRequest {
-                    mesh: root,
-                    level,
-                    page,
-                })
+                let expected = count
+                    .saturating_sub(page * PAGE_VERTICES)
+                    .min(PAGE_VERTICES);
+                ready_page(
+                    load(GeometryRequest {
+                        mesh: root,
+                        level,
+                        page,
+                    })?,
+                    expected,
+                    i,
+                    joints,
+                    false,
+                    "rigid geometry",
+                )
             })?;
             stats.geometry_requested += jobs.len() as u64;
         }

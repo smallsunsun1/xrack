@@ -28152,6 +28152,260 @@ fn lightmaps_keep_the_original_chart_and_batch_distinct_atlas_regions() -> TestR
 }
 
 #[test]
+fn path_materials_integrate_emission_transmission_and_history() -> TestResult {
+    // The backend is selected before the first device. Keep this experiment
+    // isolated from other fixtures, including concurrent Rust test workers.
+    if std::env::var_os("XRACK_TEST_PT_CHILD").is_none() {
+        let status = std::process::Command::new(std::env::current_exe()?)
+            .args([
+                "--exact",
+                "path_materials_integrate_emission_transmission_and_history",
+                "--nocapture",
+            ])
+            .env("XRACK_TEST_PT_CHILD", "1")
+            .env("XRACK_RAY_TRACING", "compute")
+            .env("XRACK_RT_MODE", "path")
+            .env("XRACK_PT_BOUNCES", "3")
+            .env("XRACK_RT_TEMPORAL", "1")
+            .env("XRACK_PT_DENOISE", "1")
+            .env("XRACK_RT_DEBUG", "off")
+            .env("XRACK_RT_STATS", "1")
+            .status()?;
+        assert!(status.success());
+        return Ok(());
+    }
+    use material_study_ui::MaterialStudy;
+    let app = MaterialStudy::new();
+    let weak = app.as_weak();
+    let mut preview = PreviewScene::new(Box::new(app));
+    let mut gpu = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut frame = |lamp: bool, glass: f64| -> TestResult<Vec<u8>> {
+        let mut ui = weak.upgrade().ok_or("lost study")?;
+        ui.set_area_light(lamp);
+        ui.set_glass(glass);
+        let before = gpu.scene_draw_stats();
+        let image = preview.render(&mut gpu)?.to_vec();
+        let after = gpu.scene_draw_stats();
+        assert_eq!(after.path_frames - before.path_frames, 1);
+        assert_eq!(after.path_bounces, 3);
+        assert_eq!(after.path_denoised_frames - before.path_denoised_frames, 1);
+        assert_eq!(after.path_emitters > before.path_emitters, lamp);
+        if let Some(dir) = std::env::var_os("TEST_UNDECLARED_OUTPUTS_DIR") {
+            std::fs::write(
+                std::path::PathBuf::from(dir).join(format!("pt-{lamp}-{glass}.png")),
+                &image,
+            )?;
+        }
+        Ok(xrack_assets::decode_png(&image)?.rgba[..800 * 240 * 4].to_vec())
+    };
+    let unlit = frame(false, 0.94)?;
+    let lit = frame(true, 0.94)?;
+    let opaque = frame(true, 0.)?;
+    let changed = |a: &[u8], b: &[u8], range: std::ops::Range<usize>| {
+        a.chunks_exact(4)
+            .zip(b.chunks_exact(4))
+            .enumerate()
+            .filter(|(i, (x, y))| range.contains(&(i % 800)) && x[0].abs_diff(y[0]) > 4)
+            .count()
+    };
+    assert!(changed(&unlit, &lit, 400..600) > 100);
+    assert!(changed(&lit, &opaque, 200..400) > 100);
+    let mut previous = opaque;
+    let mut deltas = Vec::new();
+    for _ in 0..12 {
+        let image = frame(true, 0.)?;
+        deltas.push(
+            image
+                .iter()
+                .zip(&previous)
+                .map(|(a, b)| u64::from(a.abs_diff(*b)))
+                .sum::<u64>(),
+        );
+        previous = image;
+    }
+    assert!(
+        deltas[11] < deltas[0],
+        "stationary samples did not converge: {deltas:?}"
+    );
+    eprintln!("Path successive frame absolute differences: {deltas:?}");
+    assert!(gpu.scene_draw_stats().ray_history_frames > 0);
+    assert!(gpu.scene_draw_stats().ray_motion_frames > 0);
+    Ok(())
+}
+
+#[test]
+fn shared_hdr_material_spheres_isolate_skin_diffusion_in_both_hosts() -> TestResult {
+    use material_study_ui::MaterialStudy;
+    const NAME: &str = "examples/puzzle3d/material_study.xr";
+    let preview =
+        xrack_compiler::prepare_preview(&std::fs::read_to_string(NAME)?, NAME, Default::default())?;
+    let (program, _) =
+        xrack_interpreter::Program::from_module_with_file_resources(&preview.module, NAME, None)?;
+    let dynamic = program.create("MaterialStudy")?;
+    let generated = MaterialStudy::new();
+    let weak = generated.as_weak();
+    let mut aot = PreviewScene::new(Box::new(generated));
+    let mut live = PreviewScene::new(Box::new(dynamic.clone()));
+    let renderer = || {
+        pollster::block_on(Renderer::new(
+            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+            None,
+        ))
+    };
+    let (mut gpu, mut other) = (renderer()?, renderer()?);
+    let mut draw = |scatter: bool, power: f64, angle: f64| -> TestResult<Vec<u8>> {
+        let mut demo = weak.upgrade().ok_or("missing study")?;
+        demo.set_scatter(scatter);
+        demo.set_environment_power(power);
+        demo.set_angle(angle);
+        dynamic.set("scatter", Value::Bool(scatter))?;
+        dynamic.set("environment-power", Value::Float(power))?;
+        dynamic.set("angle", Value::Float(angle))?;
+        let image = aot.render(&mut gpu)?.to_vec();
+        assert!(
+            image.as_slice() == live.render(&mut other)?,
+            "material study disagrees at {scatter} {power} {angle}"
+        );
+        if let Some(dir) = std::env::var_os("TEST_UNDECLARED_OUTPUTS_DIR") {
+            std::fs::write(
+                std::path::PathBuf::from(dir).join(format!("study-{scatter}-{power}-{angle}.png")),
+                &image,
+            )?;
+        }
+        Ok(xrack_assets::decode_png(&image)?.rgba[..800 * 240 * 4].to_vec())
+    };
+    let differences = |a: &[u8], b: &[u8]| {
+        let mut changes = [0usize; 4];
+        for (i, (left, right)) in a.chunks_exact(4).zip(b.chunks_exact(4)).enumerate() {
+            if left[..3]
+                .iter()
+                .zip(right)
+                .any(|(&l, &r)| l.abs_diff(r) > 1)
+            {
+                changes[(i % 800) / 200] += 1;
+            }
+        }
+        changes
+    };
+    let plain = draw(false, 0.6, 72.)?;
+    let skin = draw(true, 0.6, 72.)?;
+    let [metal, glass, skin_pixels, cloth] = differences(&plain, &skin);
+    assert_eq!([metal, glass, cloth], [0; 3]);
+    assert!(skin_pixels > 100, "skin pixels {skin_pixels}");
+    let environment = differences(&skin, &draw(true, 0., 72.)?);
+    assert!(
+        environment.iter().all(|&v| v > 100),
+        "HDR response {environment:?}"
+    );
+    let rotated = differences(&skin, &draw(true, 0.6, -72.)?);
+    assert!(
+        rotated.iter().all(|&v| v > 25),
+        "light rotation {rotated:?}"
+    );
+    assert!(skin == draw(true, 0.6, 72.)?);
+    eprintln!(
+        "skin pixels {skin_pixels}, HDR response {environment:?}, light rotation {rotated:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn indirect_door_rejects_stale_light_and_keeps_screen_effects_single_counted() -> TestResult {
+    use screen_indirect_ui::ScreenIndirectDemo;
+    const NAME: &str = "examples/puzzle3d/screen_indirect.xr";
+    let preview =
+        xrack_compiler::prepare_preview(&std::fs::read_to_string(NAME)?, NAME, Default::default())?;
+    let (program, _) =
+        xrack_interpreter::Program::from_module_with_file_resources(&preview.module, NAME, None)?;
+    let dynamic = program.create("ScreenIndirectDemo")?;
+    let generated = ScreenIndirectDemo::new();
+    let weak = generated.as_weak();
+    let mut native = PreviewScene::new(Box::new(generated));
+    let mut live = PreviewScene::new(Box::new(dynamic.clone()));
+    let renderer = || {
+        pollster::block_on(Renderer::new(
+            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+            None,
+        ))
+    };
+    let (mut gpu, mut reference) = (renderer()?, renderer()?);
+    let mut draw =
+        |closed: bool, rays: bool, screen: bool, warm: bool| -> TestResult<(Vec<u8>, u64)> {
+            let mut app = weak.upgrade().ok_or("missing room")?;
+            app.set_door_closed(closed);
+            app.set_trace_rays(rays);
+            app.set_shadow_map(true);
+            app.set_global_light(screen);
+            app.set_reflect_screen(screen);
+            app.set_warm_panel(warm);
+            for (name, value) in [
+                ("door-closed", closed),
+                ("trace-rays", rays),
+                ("shadow-map", true),
+                ("global-light", screen),
+                ("reflect-screen", screen),
+                ("warm-panel", warm),
+            ] {
+                dynamic.set(name, Value::Bool(value))?;
+            }
+            let before = gpu.scene_draw_stats();
+            let png = native.render(&mut gpu)?.to_vec();
+            let after = gpu.scene_draw_stats();
+            assert!(
+                png.as_slice() == live.render(&mut reference)?,
+                "host mismatch door={closed} rays={rays} screen={screen}"
+            );
+            Ok((
+                xrack_assets::decode_png(&png)?.rgba[..600 * 340 * 4].to_vec(),
+                after.ray_frames - before.ray_frames,
+            ))
+        };
+    // Compare the same receivers, excluding all pixels seeing the emitter
+    // directly. The door sits between the wall and the rest of the room.
+    let mut spill = [0; 2];
+    for (i, closed) in [false, true].into_iter().enumerate() {
+        let (red, _) = draw(closed, false, false, true)?;
+        let (blue, _) = draw(closed, false, false, false)?;
+        let (a, _) = draw(closed, false, true, true)?;
+        let (b, _) = draw(closed, false, true, false)?;
+        spill[i] = red
+            .chunks_exact(4)
+            .zip(blue.chunks_exact(4))
+            .zip(a.chunks_exact(4).zip(b.chunks_exact(4)))
+            .filter(|((x, y), (r, c))| {
+                x == y && r[0] > c[0].saturating_add(3) && c[2] > r[2].saturating_add(3)
+            })
+            .count();
+        let (combined, passes) = draw(closed, true, true, false)?;
+        assert_eq!(passes, 0, "all four channels already have raster owners");
+        assert!(
+            b == combined,
+            "adding a fully covered ray pass changed radiance"
+        );
+    }
+    eprintln!(
+        "indirect receiver pixels, open {} closed {}",
+        spill[0], spill[1]
+    );
+    assert!(spill[0] > 100 && spill[1] < spill[0] / 2, "spill={spill:?}");
+    let (open, passes) = draw(false, true, false, true)?;
+    assert_eq!(passes, 1, "expected live ray traversal");
+    let (closed, passes) = draw(true, true, false, true)?;
+    assert_eq!(passes, 1);
+    assert!(open != closed);
+    let (reopened, passes) = draw(false, true, false, true)?;
+    assert_eq!(passes, 1);
+    assert!(
+        reopened == open,
+        "previous occluder leaked into the reopened view"
+    );
+    Ok(())
+}
+
+#[test]
 fn screen_indirect_light_bounces_color_and_shares_the_opaque_pass() -> TestResult {
     use screen_indirect_ui::ScreenIndirectDemo;
 

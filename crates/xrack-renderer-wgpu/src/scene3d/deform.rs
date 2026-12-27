@@ -325,7 +325,12 @@ impl DeformationBuffers {
                     .count()
                     == 1
         });
-        let mut poses: Vec<(&JointPalette, wgpu::Buffer)> = Vec::new();
+        // Exact equality remains the authority after the cheap joint probe.
+        // The probe indexes just this viewport and never carries a live
+        // palette into a different frame or upload pool.
+        let mut poses: std::collections::HashMap<_, Vec<(&JointPalette, wgpu::Buffer)>> =
+            Default::default();
+        let mut packed = Vec::new();
         objects
             .iter()
             .enumerate()
@@ -337,26 +342,35 @@ impl DeformationBuffers {
                     if let Some((encoder, uploads, true)) = uploads.as_mut() {
                         // Multiple material subsets and actors sharing a pose
                         // use a single upload slot for this viewport.
-                        if let Some((_, buffer)) = poses
+                        let probe = |i: usize| {
+                            pose.get(i)
+                                .map(|r| r[0].map(|x| if x == 0. { 0 } else { x.to_bits() }))
+                        };
+                        let key = (
+                            pose.len(),
+                            probe(0),
+                            probe(pose.len() / 2),
+                            probe(pose.len().saturating_sub(1)),
+                        );
+                        let bucket = poses.entry(key).or_default();
+                        if let Some((_, buffer)) = bucket
                             .iter()
                             .find(|(p, _)| Arc::ptr_eq(p, pose) || *p == pose)
                         {
                             return buffer.clone();
                         }
-                        let mut bytes = Vec::with_capacity(MAX_SKIN_JOINTS * 48);
-                        append_floats(&mut bytes, pose.iter().flatten().flatten().copied());
-                        bytes.resize(MAX_SKIN_JOINTS * 48, 0);
+                        packed.clear();
+                        append_floats(&mut packed, pose.iter().flatten().flatten().copied());
+                        packed.resize(MAX_SKIN_JOINTS * 48, 0);
                         let (buffer, changed) = self.live_skins.upload(
                             device,
                             encoder,
                             uploads,
                             "XRack live joint palette",
-                            &bytes,
+                            &packed,
                         );
                         self.skin_uploads += u64::from(changed);
-                        if poses.len() < 128 {
-                            poses.push((pose, buffer.clone()));
-                        }
+                        bucket.push((pose, buffer.clone()));
                         buffer
                     } else {
                         self.palette_buffer(device, pose)

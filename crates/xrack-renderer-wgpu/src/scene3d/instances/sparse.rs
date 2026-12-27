@@ -312,6 +312,7 @@ impl InstanceBuffers {
             }
             starts.push(offset);
             draws.push(ColorDraw {
+                shared_skin: false,
                 source: span.start,
                 instances: span.clone(),
                 compacted: true,

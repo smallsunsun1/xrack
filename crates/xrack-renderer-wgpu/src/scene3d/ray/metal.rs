@@ -8,30 +8,105 @@ use wgpu::{
     util::DeviceExt,
 };
 
-#[derive(Default)]
-pub(super) struct Refits {
-    scratch: Vec<w::Buffer>,
+use std::sync::Arc;
+
+// A wgpu buffer and a BLAS/TLAS cannot have simultaneous as_hal guards:
+// both take the same non-recursive device lock. Keep scratch and staging
+// allocations owned by the Metal device outside that lock.
+struct Allocation {
+    device: w::Device,
+    buffer: Option<hal::metal::Buffer>,
+    size: u64,
 }
-impl Refits {
-    fn reserve(&mut self, d: &w::Device, index: usize, size: u64) -> Option<&w::Buffer> {
-        let n = size.max(256).checked_next_multiple_of(256)?;
-        if n > d.limits().max_buffer_size {
+impl Allocation {
+    fn new(d: &w::Device, size: u64, usage: w::BufferUses) -> Option<Arc<Self>> {
+        if size == 0 || size > d.limits().max_buffer_size {
             return None;
         }
-        if self.scratch.get(index).is_none_or(|s| s.size() < n) {
-            let slot = d.create_buffer(&w::BufferDescriptor {
-                label: Some("Ray Metal refit scratch"),
-                size: n,
-                usage: w::BufferUsages::STORAGE,
-                mapped_at_creation: false,
-            });
+        // SAFETY: Metal-only private storage. The queue completion closure
+        // retains the allocation through its final use.
+        let buffer = unsafe {
+            d.as_hal::<Metal>()?
+                .create_buffer(&hal::BufferDescriptor {
+                    label: Some("XRack Metal AS temporary"),
+                    size,
+                    usage,
+                    memory_flags: hal::MemoryFlags::empty(),
+                })
+                .ok()?
+        };
+        Some(Arc::new(Self {
+            device: d.clone(),
+            buffer: Some(buffer),
+            size,
+        }))
+    }
+    fn stage(
+        d: &w::Device,
+        encoder: &mut w::CommandEncoder,
+        source: &w::Buffer,
+        usage: w::BufferUses,
+    ) -> Option<Arc<Self>> {
+        let size = w::BufferSize::new(source.size())?;
+        if !source.usage().contains(w::BufferUsages::COPY_SRC) {
+            return None;
+        }
+        let output = Self::new(d, size.get(), w::BufferUses::COPY_DST | usage)?;
+        let destination = output.buffer.as_ref()?;
+        // SAFETY: Same device, distinct equal-sized allocations. End the
+        // source guard before acquiring the acceleration structure guard.
+        unsafe {
+            let src = source.as_hal::<Metal>()?;
+            encoder.as_hal_mut::<Metal, _, _>(|raw| {
+                let raw = raw?;
+                raw.copy_buffer_to_buffer(
+                    &*src,
+                    destination,
+                    std::iter::once(hal::BufferCopy {
+                        src_offset: 0,
+                        dst_offset: 0,
+                        size,
+                    }),
+                );
+                raw.transition_buffers(std::iter::once(hal::BufferBarrier {
+                    buffer: destination,
+                    usage: hal::StateTransition {
+                        from: w::BufferUses::COPY_DST,
+                        to: usage,
+                    },
+                }));
+                Some(())
+            })?;
+        }
+        Some(output)
+    }
+}
+impl Drop for Allocation {
+    fn drop(&mut self) {
+        // SAFETY: The last strong owner releases the buffer exactly once.
+        unsafe {
+            if let (Some(device), Some(raw)) = (self.device.as_hal::<Metal>(), self.buffer.take()) {
+                device.destroy_buffer(raw);
+            }
+        }
+    }
+}
+#[derive(Default)]
+pub(super) struct Refits {
+    scratch: Vec<Arc<Allocation>>,
+}
+impl Refits {
+    fn reserve(&mut self, d: &w::Device, index: usize, size: u64) -> Option<&hal::metal::Buffer> {
+        let n = size.max(256).checked_next_multiple_of(256)?;
+        if self.scratch.get(index).is_none_or(|s| s.size < n) {
+            let slot = Allocation::new(d, n, w::BufferUses::ACCELERATION_STRUCTURE_SCRATCH)?;
             if index == self.scratch.len() {
                 self.scratch.push(slot);
             } else {
                 self.scratch[index] = slot;
             }
         }
-        self.scratch.get(index)
+        self.scratch.get(index)?.buffer.as_ref()
     }
 
     // Only the same Pose allocation used for the initial completed submission
@@ -60,11 +135,19 @@ impl Refits {
         let mut blases = Vec::new();
         for (vertex_buffer, source, count) in updates {
             let mut blas = source.clone();
+            let Some(staged) = Allocation::stage(
+                d,
+                &mut raw,
+                vertex_buffer,
+                w::BufferUses::BOTTOM_LEVEL_ACCELERATION_STRUCTURE_INPUT,
+            ) else {
+                return false;
+            };
             // SAFETY: No handles escape these guards. This encoder has no
             // wgpu commands. Metal command buffers use one ordered queue.
             // The vertex data was written by an earlier compute submission.
             let ok = unsafe {
-                let Some(vertices) = vertex_buffer.as_hal::<Metal>() else {
+                let Some(vertices) = staged.buffer.as_ref() else {
                     return false;
                 };
                 let Some(dst) = blas.as_hal::<Metal>() else {
@@ -72,7 +155,7 @@ impl Refits {
                 };
                 let entries = hal::AccelerationStructureEntries::Triangles(vec![
                     hal::AccelerationStructureTriangles {
-                        vertex_buffer: Some(&*vertices),
+                        vertex_buffer: Some(vertices),
                         vertex_format: w::VertexFormat::Float32x3,
                         first_vertex: 0,
                         vertex_count: count,
@@ -87,7 +170,7 @@ impl Refits {
             if !ok {
                 return false;
             }
-            inputs.push(vertex_buffer.clone());
+            inputs.push((vertex_buffer.clone(), staged));
             blases.push(blas);
         }
         if blases.is_empty() {
@@ -129,13 +212,21 @@ impl Refits {
         let input = d.create_buffer_init(&w::util::BufferInitDescriptor {
             label: Some("Ray refit instances"),
             contents: &bytes,
-            usage: w::BufferUsages::TLAS_INPUT,
+            usage: w::BufferUsages::TLAS_INPUT | w::BufferUsages::COPY_SRC,
         });
         let mut raw = d.create_command_encoder(&Default::default());
+        let Some(staged) = Allocation::stage(
+            d,
+            &mut raw,
+            &input,
+            w::BufferUses::TOP_LEVEL_ACCELERATION_STRUCTURE_INPUT,
+        ) else {
+            return false;
+        };
         // SAFETY: Exactly refs.len() Metal descriptors were initialized above.
         // The Metal resource is updated in place with its original count.
         let ok = unsafe {
-            let Some(data) = input.as_hal::<Metal>() else {
+            let Some(data) = staged.buffer.as_ref() else {
                 return false;
             };
             let Some(dst) = t.as_hal::<Metal>() else {
@@ -143,7 +234,7 @@ impl Refits {
             };
             let entries =
                 hal::AccelerationStructureEntries::Instances(hal::AccelerationStructureInstances {
-                    buffer: Some(&*data),
+                    buffer: Some(data),
                     offset: 0,
                     count: refs.len() as u32,
                 });
@@ -157,7 +248,7 @@ impl Refits {
         unsafe {
             raw.mark_acceleration_structures_built([], [&*t]);
         }
-        let keep = (input, self.scratch[0].clone(), refs.to_vec());
+        let keep = (input, staged, self.scratch[0].clone(), refs.to_vec());
         q.submit([raw.finish()]);
         q.on_submitted_work_done(move || drop(keep));
         true
@@ -182,10 +273,7 @@ impl Refits {
             let sizes = device.get_acceleration_structure_build_sizes(
                 &hal::GetAccelerationStructureBuildSizesDescriptor { entries, flags },
             );
-            let Some(scratch) = self.reserve(d, index, sizes.update_scratch_size) else {
-                return false;
-            };
-            let Some(buffer) = scratch.as_hal::<Metal>() else {
+            let Some(buffer) = self.reserve(d, index, sizes.update_scratch_size) else {
                 return false;
             };
             raw.as_hal_mut::<Metal, _, _>(|e| {
@@ -198,7 +286,7 @@ impl Refits {
                         flags,
                         source_acceleration_structure: Some(dst),
                         destination_acceleration_structure: dst,
-                        scratch_buffer: &*buffer,
+                        scratch_buffer: buffer,
                         scratch_buffer_offset: 0,
                     }],
                 );
@@ -227,7 +315,7 @@ fn refit_moves_instance_and_geometry() -> Result<(), Box<dyn std::error::Error>>
     let verts = device.create_buffer_init(&w::util::BufferInitDescriptor {
         label: None,
         contents: &triangle(0.),
-        usage: w::BufferUsages::BLAS_INPUT | w::BufferUsages::COPY_DST,
+        usage: w::BufferUsages::BLAS_INPUT | w::BufferUsages::COPY_DST | w::BufferUsages::COPY_SRC,
     });
     let mut encoder = device.create_command_encoder(&Default::default());
     let blas = native::dynamic(&device, 3);

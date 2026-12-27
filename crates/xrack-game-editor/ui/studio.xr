@@ -1404,6 +1404,22 @@ export component Studio inherits Window {
     in property <float> axis-y;
     in property <[AxisArrow]> axes;
     private property <bool> camera-tools;
+    in property <bool> default-rays;
+    in-out property <int> preview-quality;
+    private property <bool> preview-metrics <- root.camera-tools && root.preview && !root.playing && root.panel == 0 && !root.divided;
+    private property <int> quality-ticket: 1;
+    private property <int> viewport-ticket <- root.preview-metrics ? root.quality-ticket : root.sample-revision;
+    private property <string> quality-label <- root.preview-quality == 1 ? @tr("viewport-low")
+        : root.preview-quality == 2 ? @tr("viewport-medium")
+        : root.preview-quality == 3 ? @tr("viewport-high")
+        : root.preview-quality == 4 ? @tr("viewport-rays") : @tr("viewport-project");
+    function cycle-preview-quality() {
+        root.preview-quality = (root.preview-quality + 1) % 5;
+        root.quality-ticket = root.quality-ticket + 1;
+    }
+    quality-clock := Timer { running <- root.preview-metrics; repeat:true; interval:500;
+        triggered => { root.quality-ticket = root.quality-ticket + 1; }
+    }
     in property <bool> colliders;
     in property <CollisionLines> collision-lines;
     in property <[ShapeView]> sensor-shapes;
@@ -1987,7 +2003,9 @@ export component Studio inherits Window {
                     player <- root.player;
                     colliders <- root.colliders;
                     clean-view <- root.clean-view;
-                    sample-revision <- root.sample-revision;
+                    quality <- root.playing ? 0 : root.preview-quality;
+                    default-rays <- root.default-rays;
+                    sample-revision <- root.viewport-ticket;
                 }
                 for m in root.points : Rectangle {
                     visible <- !root.clean-view && root.preview && !root.player && root.colliders && m.collider-size > 0;
@@ -2237,6 +2255,15 @@ export component Studio inherits Window {
                     axis-one := Tool { x: 477px; y: 6px; width: 65px; title <- @tr("along-x"); active <- root.tool == 5; run => {root.send("tool",5,0,0,0);} }
                     axis-two := Tool { x: 548px; y: 6px; width: 65px; title <- @tr("along-y"); active <- root.tool == 6; run => {root.send("tool",6,0,0,0);} }
                     axis-three := Tool { x: 619px; y: 6px; width: 73px; title <- @tr("along-z"); active <- root.tool == 7; run => {root.send("tool",7,0,0,0);} }
+                }
+                Rectangle { visible <- root.preview-metrics; x:10px; y <- root.online ? 100px : 146px; width:338px; height:40px; background:#101920eb; border-radius:7px;
+                    viewport-quality := Tool { x:7px; y:4px; width:158px; height:32px; active <- root.preview-quality!=0;
+                        title <- root.quality-label+"  ›"; run => { root.cycle-preview-quality(); } }
+                    viewport-gpu := Text { x:174px; width:158px; height:40px; font-size:12px; color:#b5c9e1; vertical-alignment:center;
+                        text <- !root.view-sample.valid || root.view-sample.revision!=root.viewport-ticket ? @tr("viewport-wait")
+                            : !root.view-sample.gpu-supported ? @tr("viewport-no-time")
+                            : root.view-sample.gpu-truncated ? @tr("viewport-partial")
+                            : root.view-sample.gpu-valid ? "GPU  "+Math.round(root.view-sample.gpu-nanos/10000.0)/100.0+" ms" : @tr("viewport-wait"); }
                 }
                 immersive-exit := Tool { visible <- root.immersive; x:612px; y:10px; width:98px; title <- @tr("reset-f11"); run => {root.toggle-immersive();} }
                 Rectangle { visible <- root.camera-tools && root.preview && !root.playing && root.panel == 0; x:10px; y:54px; width:700px; height:42px; background:#101920ee;
@@ -2622,7 +2649,7 @@ export component Studio inherits Window {
                         span-x <- root.span-x;span-z <- root.span-z;ground-x <- root.ground-x;ground-z <- root.ground-z;
                         has-terrain <- root.has-terrain;terrain <- root.terrain;
                         terrain-tiles <- root.terrain-tiles;distant-batches <- root.distant-batches;
-                        player:true;clean-view:true;sample-revision <- root.sample-revision;
+                        player:true;clean-view:true;sample-revision <- root.sample-revision;default-rays <- root.default-rays;
                     }
                 for lens in root.player-views : PlayerPointer {
                     lens <- lens;x <- lens.left*1px;y <- lens.top*1px;

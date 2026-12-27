@@ -5,6 +5,11 @@ export component LevelSurface inherits Rectangle {
     in property <[string]> extensions;
     in property <[SceneLamp]> scene-lamps;
     in property <int> gi;
+    // 0 follows the project. 1–4 are temporary editor previews.
+    in property <int> quality;
+    in property <bool> default-rays;
+    private property <int> indirect <- root.quality == 0 ? root.gi
+        : root.quality == 2 ? 1 : root.quality == 3 ? 2 : 0;
     in property <[FxLayer]> effects;
     in property <float> effect-time;
     in property <bool> full;
@@ -39,17 +44,21 @@ export component LevelSurface inherits Rectangle {
     lens := SceneView3D { width:100%; height:100%; visible <- root.enabled-view;
         render-extensions <- root.extensions;
         render-stats-revision <- root.sample-revision;
-        screen-space-global-illumination <- root.full && root.gi>0;
-        ssgi-indirect-light-enabled <- root.gi>0;
-        ssgi-scale <- root.gi==2?1:0.5;
-        ssgi-rays <- root.gi==2?8:4;
-        ssgi-steps <- root.gi==2?16:8;
+        ray-tracing <- root.full && (root.quality == 0 ? root.default-rays : root.quality == 4);
+        render-scale <- root.quality == 1 ? 0.6 : root.quality == 2 ? 0.85 : 1.0;
+        shadow-map-size <- root.quality == 1 ? 512 : root.quality >= 3 ? 2048 : 1024;
+        screen-space-reflections <- root.full && root.quality == 3;
+        screen-space-global-illumination <- root.full && root.indirect>0;
+        ssgi-indirect-light-enabled <- root.indirect>0;
+        ssgi-scale <- root.indirect==2?1:0.5;
+        ssgi-rays <- root.indirect==2?8:4;
+        ssgi-steps <- root.indirect==2?16:8;
         ssgi-radius:1.8;
         ssgi-strength:1.0;
-        ssgi-simulated-bounce-enabled <- root.gi==2;
+        ssgi-simulated-bounce-enabled <- root.indirect==2;
         ssgi-simulated-bounce-factor:0.4;
         particle-emitters <- root.effects; particle-time <- root.effect-time;
-        camera: "eye"; scene-background <- root.full ? #1a2532 : #131b25; ambient-intensity: 0.78; shadows <- root.full; multisampling <- root.full;
+        camera: "eye"; scene-background <- root.full ? #1a2532 : #131b25; ambient-intensity: 0.78; shadows <- root.full; multisampling <- root.full && root.quality != 1;
         eye := Camera3D { position <- Point3D.new(root.eye-x,root.eye-y,root.eye-z); look-at-point <- Point3D.new(root.aim-x,root.aim-y,root.aim-z); field-of-view <- root.camera-fov; orthographic-height <- root.perspective ? 0 : root.view-height; }
         Light3D { kind: "directional"; intensity: 1.8; casts-shadow: true;
             orientation: Quaternion3D.look-rotation(Vector3D.new(0.6,-1,0.5)); }

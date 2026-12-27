@@ -104,6 +104,8 @@ pub struct GameProfile {
     )>,
     sounds: std::sync::Arc<crate::assets::Sounds>,
     #[cfg(feature = "desktop")]
+    pub(crate) preview_rays: bool,
+    #[cfg(feature = "desktop")]
     pub(crate) templates: &'static [crate::desktop::ProjectTemplate],
     #[cfg(feature = "desktop")]
     pub(crate) starters: Vec<crate::desktop::ProjectStarter>,
@@ -125,6 +127,11 @@ impl GameProfile {
     pub fn new() -> io::Result<Self> {
         Ok(Self {
             #[cfg(feature = "desktop")]
+            preview_rays: matches!(
+                std::env::var("XRACK_RAY_TRACING").as_deref(),
+                Ok("auto" | "query" | "compute" | "1")
+            ),
+            #[cfg(feature = "desktop")]
             templates: &[],
             #[cfg(feature = "desktop")]
             starters: vec![],
@@ -138,6 +145,13 @@ impl GameProfile {
         })
     }
 
+    /// Default for the editor's project view. A temporary preview preset
+    /// must never be serialized into game data or change exported players.
+    #[cfg(feature = "desktop")]
+    pub fn with_preview_rays(mut self, enabled: bool) -> Self {
+        self.preview_rays = enabled;
+        self
+    }
     #[cfg(feature = "desktop")]
     pub(crate) fn registry_mut(&mut self) -> &mut Registry {
         self.native.registry_mut()

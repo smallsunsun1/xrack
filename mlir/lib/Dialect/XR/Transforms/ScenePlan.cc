@@ -345,6 +345,29 @@ struct SpecializeEmptyRepeats
   }
 };
 
+// Prove the paint vocabulary once. Layout, clipping, blend and runtime
+// material eligibility remain checked against the current frame.
+bool repeatFill(ElementOp element) {
+  if (element.getItemKind() != ItemKind::Rectangle || !element.getId().empty() ||
+      element.getDelegateAttr() || element.getBody().front().getOps<RepeatOp>().empty() ||
+      !ordinaryPassiveRepeat(element))
+    return false;
+  bool background = false;
+  for (auto &op : element.getBody().front()) {
+    if (auto bind = dyn_cast<BindOp>(op)) {
+      auto key = bind.getName();
+      if (key == "background")
+        background = true;
+      else if (key != "x" && key != "y" && key != "width" &&
+               key != "height" && key != "visible")
+        return false;
+    } else if (!isa<RepeatOp, EndOp>(op) && op.getNumResults() != 1) {
+      return false;
+    }
+  }
+  return background;
+}
+
 struct PlanUpdateEffects : impl::XrPlanUpdateEffectsBase<PlanUpdateEffects> {
   void runOnOperation() override {
     MarkerChanges markers;
@@ -352,6 +375,12 @@ struct PlanUpdateEffects : impl::XrPlanUpdateEffectsBase<PlanUpdateEffects> {
     auto name = StringAttr::get(&getContext(), "xr.update_effect");
     auto guard = StringAttr::get(&getContext(), "xr.layout_guard");
     auto paint = StringAttr::get(&getContext(), "paint");
+    auto instances = StringAttr::get(&getContext(), "xr.repeat_instances");
+    getOperation()->walk([&](ElementOp element) {
+      markers.clear(element, instances);
+      if (repeatFill(element))
+        markers.set(element, instances, StringAttr::get(&getContext(), "fill"));
+    });
     getOperation()->walk([&](BindOp binding) {
       markers.clear(binding, name);
       markers.clear(binding, guard);

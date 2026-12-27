@@ -513,6 +513,16 @@ fn check_transform_motion_and_project_hub(
         live.set("preview", Value::Bool(true))?;
         live.set("focus-id", Value::Int(23))?;
         b.update(|_| {});
+        a.click("camera-tools");
+        b.click("camera-tools");
+        for level in [1, 2, 3, 4, 0] {
+            a.click("viewport-quality");
+            b.click("viewport-quality");
+            assert_eq!(a.component().get_preview_quality(), level);
+            assert_eq!(live.get("preview-quality")?, Value::Int(level));
+        }
+        a.click("camera-tools");
+        b.click("camera-tools");
         a.click("enable-spatial");
         b.click("enable-spatial");
         assert_eq!(

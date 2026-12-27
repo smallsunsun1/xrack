@@ -1000,6 +1000,38 @@ impl DirectionalShadowSpace {
         ]
     }
 
+    /// Stable fit for a single directional map. Keep both the scale and
+    /// the center on a grid. Snapping only the center still makes every
+    /// texel drift when a moving caster changes the extent of the scene.
+    /// Keep the resident-table fit in shadow/fit.wgsl in sync.
+    #[doc(hidden)]
+    pub fn locked_projection(self, corners: &[[f32; 3]], resolution: u32) -> Option<[[f32; 4]; 4]> {
+        if resolution < 128 {
+            return None;
+        }
+        let [mut lo, mut hi] = self.bounds(corners)?;
+        for axis in 0..3 {
+            let span = hi[axis] - lo[axis];
+            let padded = span + 2. * (span * 0.02).max(0.005);
+            if !padded.is_finite() {
+                return None;
+            }
+            // At most 1/128 of the span is lost to rounding. Two percent
+            // padding on each side still covers a half-texel center shift.
+            let quantum = f32::from_bits(padded.to_bits() & 0x7f80_0000) / 128.;
+            let width = (padded / quantum).ceil() * quantum;
+            let texel = width / resolution as f32;
+            let center = lo[axis] + 0.5 * span;
+            let snapped = ((center / texel) + 0.5).floor() * texel;
+            lo[axis] = snapped - 0.5 * width;
+            hi[axis] = snapped + 0.5 * width;
+            if !lo[axis].is_finite() || !hi[axis].is_finite() || hi[axis] <= lo[axis] {
+                return None;
+            }
+        }
+        Some(self.orthographic(lo, hi))
+    }
+
     pub fn cascade(
         self,
         camera: &SceneCamera,
@@ -1313,4 +1345,24 @@ pub fn viewport_ambient(node: &Node) -> [f32; 3] {
         .max(0.0);
     linear_color(node.color("ambient-color").unwrap_or(Color(0xffffffff)))
         .map(|channel| channel * intensity)
+}
+
+#[test]
+fn single_map_locks_subtexel_changes_without_clipping_extrema() {
+    let light = DirectionalShadowSpace::new([0., 0., 1.]);
+    let fit = |dx: f32| {
+        light
+            .locked_projection(&[[-5., -3., -2.], [5. + dx, 3., 2.]], 1024)
+            .unwrap()
+    };
+    assert_eq!(fit(0.), fit(0.001));
+    assert_ne!(fit(0.), fit(0.2));
+    for dx in [-2., -0.04, 0., 0.002, 0.2, 8.] {
+        let rows = fit(dx);
+        for x in [-5., 5. + dx] {
+            assert!((rows[0][0] * x + rows[0][3]).abs() <= 1.);
+        }
+    }
+    assert!(light.locked_projection(&[], 1024).is_none());
+    assert!(light.locked_projection(&[[0.; 3]], 0).is_none());
 }

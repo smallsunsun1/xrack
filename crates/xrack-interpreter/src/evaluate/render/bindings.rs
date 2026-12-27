@@ -19,6 +19,9 @@ impl Instance {
         is_instance: bool,
     ) -> Result<DeferredBindings> {
         let mut pending = DeferredBindings::default();
+        if element.instance_fill {
+            node.mark_instance_fill();
+        }
         node.apply_update_plan(element.update_plan);
         if element.render_plan.is_some() {
             node.set_render_plan(element.render_plan);

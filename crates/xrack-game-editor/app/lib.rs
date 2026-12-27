@@ -648,12 +648,15 @@ pub fn run(profile: studio::GameProfile, default_template: &str) -> Result<(), S
         )
         .map_err(|e| e.to_string());
     }
-    if let Some(mode) = options.ray_tracing.as_deref() {
+    let profile = if let Some(mode) = options.ray_tracing.as_deref() {
         xrack_renderer_wgpu::configure_ray_tracing(
             mode,
             options.ray_debug.as_deref().unwrap_or("off"),
         )?;
-    }
+        profile.with_preview_rays(mode != "off")
+    } else {
+        profile
+    };
     let catalog = xrack_templates::catalog().map_err(|e| e.to_string())?;
     let profile = profile
         .with_project_starters(catalog.iter().map(|item| studio::ProjectStarter {

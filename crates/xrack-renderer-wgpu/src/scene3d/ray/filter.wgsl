@@ -9,6 +9,33 @@ struct Params {inv:mat4x4f,previous:mat4x4f,clip:mat4x4f,viewport:vec4f,sun:vec4
 @fragment fn filter_delta(@builtin(position) pos:vec4f)->@location(0) vec4f{
     let pixel=vec2i(pos.xy);
     let z=textureLoad(depth,pixel,0);
+    if (u32(u.control.y)&32u)!=0u && u.control.z==0. {
+        let at=vec2i(pos.xy/u.viewport.z);
+        let target_signal=textureLoad(signal,at,0);
+        if target_signal.w<=0. {return vec4f(0.);}
+        if (u32(u.options.w)&16u)==0u {return vec4f(target_signal.rgb,1.);}
+        // Denoise the HDR path result with depth, normal and raster
+        // luminance as edge guides. Misses retain the raster background.
+        let g=textureLoad(guide,at,0);
+        var color=target_signal.rgb;
+        var total=1.;
+        let radius=select(1,2,(u32(u.options.w)>>12u)<8u);
+        for(var y=-radius;y<=radius;y++){
+            for(var x=-radius;x<=radius;x++){
+                let q=at+vec2i(x,y);
+                if (x==0 && y==0)||any(q<vec2i(0))||any(q>=vec2i(textureDimensions(signal))){continue;}
+                let a=textureLoad(signal,q,0);
+                if a.w<=0. {continue;}
+                let other=textureLoad(guide,q,0);
+                let weight=smoothstep(0.82,1.,dot(other.xyz,g.xyz))
+                    * (1.-smoothstep(0.0002,0.001,abs(a.w-target_signal.w)))
+                    / ((1.+8.*abs(other.w-g.w))*f32(1+x*x+y*y));
+                color+=a.rgb*weight;
+                total+=weight;
+            }
+        }
+        return vec4f(color/total,1.);
+    }
     if z==1.-u.options.y {return vec4f(0.);}
     let k=pos.xy/u.viewport.z-0.5;
     let start=vec2i(floor(k));let f=fract(k);

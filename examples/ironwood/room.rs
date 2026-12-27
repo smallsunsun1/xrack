@@ -944,6 +944,24 @@ pub(crate) mod endurance {
         next: [u32; 4],
     }
     impl Replay {
+        #[cfg(not(target_family = "wasm"))]
+        pub(crate) fn threaded(
+            n: u16,
+        ) -> io::Result<xrack_game::simulation::SimulationThread<(), io::Result<(u32, u64)>>>
+        {
+            xrack_game::simulation::SimulationThread::spawn(
+                std::num::NonZeroUsize::new(2).unwrap_or(std::num::NonZeroUsize::MIN),
+                move || {
+                    let mut simulation = Self::start(n)?;
+                    Ok(move |()| {
+                        let mut sample = crate::battle::BattleSample::default();
+                        simulation
+                            .advance(Some(&mut sample))
+                            .map(|_| (sample.tick, sample.digest))
+                    })
+                },
+            )
+        }
         pub(crate) fn start(n: u16) -> io::Result<Self> {
             Ok(Self {
                 game: Game::scenario(rules(n)?, n),
@@ -1104,6 +1122,26 @@ mod tests {
             houses: [House::Grove, House::Ember],
         }
     }
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn independent_replay_matches_every_local_tick() -> io::Result<()> {
+        use super::endurance::{Replay, Source};
+        let mut local = Replay::start(96)?;
+        let mut remote = Replay::threaded(96)?;
+        for _ in 0..40 {
+            remote.try_step(()).unwrap();
+            remote.try_step(()).unwrap();
+            for _ in 0..2 {
+                local.advance(None)?;
+                assert_eq!(
+                    remote.receive().unwrap()?,
+                    (local.battle().tick, Duel::battle_digest(local.battle()))
+                );
+            }
+        }
+        Ok(())
+    }
+
     #[test]
     fn measured_replay_tracks_live_navigation_and_combat_without_changing_the_game()
     -> io::Result<()> {

@@ -77,5 +77,27 @@ fn a_saved_layout_edit_keeps_the_match_and_signal_connections() -> Result {
         ui.update(|_| job());
     }
     assert_eq!(ui.component().get_gold(), 135);
+    // A reload must preserve both host callbacks and the simulation barrier.
+    ui.update(|app| {
+        app.set_smooth_motion(true);
+        app.set_threaded_simulation(true);
+    });
+    let submitted = std::rc::Rc::new(std::cell::Cell::new(false));
+    let observed = submitted.clone();
+    let _spy =
+        ui.component()
+            .frame()
+            .connect_component(ui.component().as_weak(), move |game, ()| {
+                if game.get_step_pending() {
+                    observed.set(true);
+                }
+            });
+    for _ in 0..4 {
+        ui.advance_frame(Duration::from_millis(50));
+    }
+    ui.click("key-p");
+    assert!(submitted.get());
+    assert!(ui.component().get_paused());
+    assert!(!ui.component().get_step_pending());
     Ok(())
 }

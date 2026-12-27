@@ -495,6 +495,32 @@ rust_binary(
 
 exports_files(["content_layers.xr"], visibility = ["//tests:__pkg__"])
 
+exports_files(
+    ["material_study.xr", "effects/skin_diffusion.wgsl"],
+    visibility = ["//tests:__pkg__"],
+)
+
+xr_ui_library(
+    name = "material_study_ui",
+    src = "material_study.xr",
+    assets = [
+        "models/probe-sphere.gltf",
+        "models/studio.hdr",
+        "effects/skin_diffusion.wgsl",
+    ],
+    visibility = ["//benchmarks:__pkg__", "//tests:__pkg__"],
+)
+
+rust_binary(
+    name = "play_material_study",
+    srcs = ["play_material_study.rs"],
+    edition = "2024",
+    deps = [
+        ":material_study_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
 exports_files(["probe_background.xr"], visibility = ["//tests:__pkg__"])
 
 xr_ui_library(

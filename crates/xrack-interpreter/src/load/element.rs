@@ -495,6 +495,7 @@ impl<'m> Loader<'m> {
             static_subtree: static_subtree
                 .then(|| static_cache(op.static_subtree_group(), &self.assets.subtrees)),
             fixed_instance_placement,
+            instance_fill: op.planned_fill_instances(self.use_visual_plan),
             update_plan: op.element_update_plan(self.use_visual_plan),
             literal_properties,
             static_hidden,

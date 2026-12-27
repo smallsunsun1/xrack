@@ -101,6 +101,7 @@ pub(in crate::scene3d) fn precompile(device: &Device, particles: bool) {
 }
 
 struct MotionPass {
+    tracks: Buffer,
     rest: Buffer,
     kernel: Compute,
 }
@@ -234,6 +235,7 @@ pub(super) struct Resources {
     transfer: Transfer,
     meshlets: Option<meshlet::Meshlets>,
     shadow: Option<shadow::ShadowBatch>,
+    caster_index: shadow::CasterIndex,
     flags: Buffer,
     ranges: Buffer,
     picker: Option<pick::Picker>,
@@ -431,7 +433,7 @@ impl Resources {
             Use::UNIFORM | Use::COPY_DST,
         );
         let actors = alloc("Crowd roots", n * 80, input);
-        let motion = if catalog.motion.is_empty() {
+        let motion = if catalog.motion.is_empty() && catalog.segments.is_empty() {
             None
         } else {
             let rest = alloc("Resident rest transforms", n * 80, input);
@@ -442,15 +444,26 @@ impl Resources {
                     xyz(&mut bytes, wave.cosine, wave.speed);
                 }
             }
-            let tracks = buffer(d, "Resident motion tracks", &bytes, storage);
+            for segment in catalog.segments.iter().take(n as usize) {
+                segment.pack(&mut bytes);
+            }
+            let tracks = buffer(d, "Resident motion tracks", &bytes, input);
             let program = shader(d, "Resident world motion", include_str!("../motion.wgsl"));
             let kernel = Compute::new(
                 d,
                 &program,
-                "sample_root_motion",
+                if catalog.segments.is_empty() {
+                    "sample_root_motion"
+                } else {
+                    "sample_root_segments"
+                },
                 &[&[(0, &uniforms), (1, &rest), (2, &tracks), (3, &actors)]],
             );
-            Some(MotionPass { rest, kernel })
+            Some(MotionPass {
+                rest,
+                tracks,
+                kernel,
+            })
         };
         let poses = alloc("Visible skeletal poses", pose_bytes, storage);
         let groups = catalog.ranges.len() as u32;
@@ -1006,6 +1019,7 @@ impl Resources {
             transfer,
             meshlets,
             shadow: None,
+            caster_index: Default::default(),
             flags,
             ranges,
             picker: None,
@@ -1220,6 +1234,21 @@ impl Resources {
         if let Some(motion) = &self.motion {
             if !self.initialized {
                 stats.motion_bytes += u64::from(inputs.batch.capacity) * 64;
+            } else if !inputs.changes.segments.is_empty() {
+                let mut dirty = inputs.changes.segments.iter().copied().peekable();
+                let mut data = Vec::new();
+                while let Some(first) = dirty.next() {
+                    data.clear();
+                    inputs.catalog.segments[first].pack(&mut data);
+                    let mut end = first + 1;
+                    while dirty.next_if_eq(&end).is_some() {
+                        inputs.catalog.segments[end].pack(&mut data);
+                        end += 1;
+                    }
+                    ctx.queue
+                        .write_buffer(&motion.tracks, first as u64 * 64, &data);
+                    stats.motion_bytes += data.len() as u64;
+                }
             }
             if !inputs.frame.actors.is_empty() && (frame.moved || !self.initialized) {
                 motion.kernel.dispatch(
@@ -1240,7 +1269,7 @@ impl Resources {
     fn finish_frame(
         &mut self,
         ctx: SceneExtensionPrepare<'_>,
-        inputs: Inputs<'_>,
+        mut inputs: Inputs<'_>,
         frame: frame::FramePlan,
         uploads: upload::Uploads,
         stats: &mut Statistics,
@@ -1251,9 +1280,9 @@ impl Resources {
             focus,
             frame: f,
             catalog,
-            bindings,
+            bindings: _,
             changes,
-            picks,
+            ref mut picks,
         } = inputs;
         // Keep feedback for exactly the current view. An idle retained
         // frame must not pin a formerly popular page after a camera cut.
@@ -1296,11 +1325,11 @@ impl Resources {
         self.casting = casting;
         stats.native_shadow_casters = 0;
         if !casting {
+            self.caster_index = Default::default();
             self.shadow = None;
         } else if let Some(mut shadow) = self.prepare_shadows(
-            f,
-            bindings,
-            catalog,
+            &inputs,
+            stats,
             frame.moved || changes.material_layout || frame.work.classify && catalog.coarse_hz != 0,
             frame.residency.changed,
         ) {

@@ -171,6 +171,70 @@ The GPU keeps the rest poses and motion parameters resident. A slot adds 64 byte
 
 With `--resident --benchmark`, both paths use the parallel CPU scheduler. The reference also updates every particle transform on the CPU. The GPU path only changes the clock after setup. Compare the four rendered regions, excluding the different reservation labels. Check that motion dispatches occurred and that warm actor uploads stayed at zero. The example tolerates at most 0.1% differing viewport pixels per pair because CPU and GPU trigonometry round differently. The default serial/parallel test still requires identical full frames.
 
+### Keyframed GPU roots
+
+[`GpuWorld::with_root_segments`](../crates/xrack-renderer-wgpu/src/scene3d/world/motion.rs)
+is the fixed-step counterpart of the wave API. Install one segment per allocated
+slot on a fresh, non-voxelized batch. Each segment holds two world-space offsets
+relative to the submitted rest position, two absolute XYZW rotations and the
+interval in seconds. Offsets interpolate linearly. Rotations use normalized
+linear interpolation with quaternion sign correction. Outside the interval the
+nearest endpoint is held.
+
+```rust
+use xrack::renderer::gpu_world::{GpuWorld, RootSegment};
+
+fn prepare(world: GpuWorld) -> Result<GpuWorld, String> {
+    let tracks = vec![RootSegment::default(); world.capacity() as usize];
+    world.with_root_segments(tracks)
+}
+
+fn advance(world: &GpuWorld) -> Result<(), String> {
+    let step = RootSegment {
+        offsets: [[0., 0., 0.], [1., 0., 0.]],
+        seconds: [1., 1.05],
+        ..Default::default()
+    };
+    world.update_root_segments(&[(0, step)])?;
+    world.set_time(1.025)
+}
+```
+
+Submit rest actors after `prepare`. Publish sorted, unique slot edits at the
+simulation boundary. A bad index, nonfinite value, invalid rotation or
+non-increasing interval rejects the whole edit. A slot keeps its track after
+reuse. Replace it on spawn. A time-only frame resamples the resident buffers
+without resending the actor array. One edited track costs 64 bytes. Camera
+classification, GPU picking and native shadow selection consume the sampled
+transforms. Only the original simulation owns collision and gameplay state.
+
+Native shadows maintain a mask and a conservative envelope per 64 physical
+actors. A sparse edit repairs the touched leaves, then reduces their bounds
+with the other cached leaves. A membership change can replace the candidate
+index buffer. The light pass still considers camera-invisible casters. Check
+`caster_rows_scanned`, `caster_list_uploads`, `motion_bytes` and
+`actor_bytes` separately. For streamed geometry, the asset workers check
+and pack vertex pages before the renderer spends its upload allowance.
+A refinement remains unavailable until all its data is queued.
+
+### Bounded simulation ownership
+
+On native hosts, [`SimulationThread`](../crates/xrack-game/src/simulation.rs)
+constructs its world on a dedicated worker. Submit one command batch per
+fixed step with `try_step`. The outstanding limit includes unread snapshots.
+On `SubmitError::Full(input)`, keep that input and retry it after receiving a
+snapshot. Use `poll` in a window and retain the last complete snapshot on
+`Ok(None)`. The blocking `receive` path is intended for deterministic tests.
+`finish` joins the worker and leaves all accepted snapshots available.
+Step closures should finish without waiting for the UI thread, including
+during shutdown.
+
+For [`SceneRows`](../crates/xrack-game/src/presentation.rs), save `order()`
+after publishing membership. Use `update_slots` for sparse samples from
+that snapshot. A new order invalidates the token, even after a reorder and
+undo. The projection checks the token and all indices before calling the
+sampler. Keep the full-key `update_changed` path for callers without a token.
+
 ### Sample fixed-step translations on an instance stream
 
 A native host that already owns two simulation snapshots can call
@@ -192,11 +256,25 @@ projection.set_translation_sample(Some(sample));
 
 The renderer accepts translations whose shader arithmetic can reproduce
 the current CPU words with and without fused multiply-add. Other edits
-travel as literal data. A position lookup is only a compression hint. It
+travel as literal data. A position lookup is only a compression hint. The renderer retains the slot mapping for the current immutable endpoints and checks each reconstructed word even when slots move. It
 never defines identity or handles selection. Changes to the mesh, yaw,
 animation palette or a transformed attachment still use their normal paths.
 The first eligible repeat supplies the motion segment for a view. A stream
 without a compatible previous buffer uses ordinary instance upload.
+
+The instance renderer keeps the root buffer, sparse edit buffer and bind
+group across samples and fixed steps. It uploads the changed span of the
+next root table. A pure, exactly reproducible translation can use a 16-byte
+phase packet. A mixed pose can also carry axis exclusions and masked rows
+of literal values. Ordered buffer copies keep queued frames independent.
+CPU scene preparation and validation still run for these models.
+
+In [Ironwood](../examples/ironwood/README.md#interactive-simulation-and-replay),
+check `frame_bench` stderr for `keyframe_bytes` and `packet_bytes` (uploads),
+`phase_only` (dispatches with just the phase header), `binding_reuses` and
+`motion_allocations` (root and packet buffers). Counts include warm-up.
+A binding reuse can still upload data. The typed native host supplies the
+translation hint. The live interpreter keeps ordinary value snapshots.
 
 ### Game window submission
 

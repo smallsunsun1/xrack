@@ -33,6 +33,7 @@ pub(super) struct Plan<'a> {
     pub allow_msaa: bool,
     pub retain_display: bool,
     pub trace_rays: bool,
+    pub ray_motion: Option<Rc<RefCell<motion::MotionHistory>>>,
     pub retain_depth: bool,
     pub post: PostSettings<'a>,
     pub reconstruction: Option<reconstruct::Plan>,
@@ -165,10 +166,7 @@ impl<'a> Surroundings<'a> {
             && source.inline_origin().is_none()
             && !source.load_color()
             && contents.has_objects
-            && ray::enabled();
-        if trace_rays {
-            post.require_linear_intermediate();
-        }
+            && ray::enabled(source.node, ctx.device);
         let retain_depth = trace_rays
             || source.depth.shared.is_some()
             || !source.target.panels.is_empty()
@@ -194,6 +192,12 @@ impl<'a> Surroundings<'a> {
         } else {
             None
         };
+        // A ray pass needs linear color, which the reconstruction input
+        // already provides. Decide eligibility before forcing the intermediate.
+        if trace_rays {
+            post.require_linear_intermediate();
+        }
+        let retain_depth = retain_depth || reconstruction.as_ref().is_some_and(|p| p.vendor);
         let (size, region) = reconstruction.as_ref().map_or((size, region), |plan| {
             (
                 plan.size,
@@ -212,6 +216,7 @@ impl<'a> Surroundings<'a> {
             region,
             retain_display,
             trace_rays,
+            ray_motion: None,
             retain_depth,
             post,
             reconstruction,

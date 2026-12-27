@@ -2174,6 +2174,7 @@ pub struct Node(Rc<NodeStorage>);
 
 #[derive(Clone, Debug)]
 struct NodeStorage {
+    instance_fill: bool,
     render_plan: Option<RenderPlan>,
     layout_dependencies: Option<LayoutDependencies>,
     render_inputs: Option<property::RenderInputs>,
@@ -2745,6 +2746,7 @@ impl Node {
                 .unwrap_or_default(),
         };
         Self(Rc::new(NodeStorage {
+            instance_fill: false,
             render_plan: None,
             layout_dependencies: None,
             render_inputs: None,
@@ -2759,6 +2761,17 @@ impl Node {
             height_independent_metrics: OnceCell::new(),
             spatial_leaf: Default::default(),
         }))
+    }
+
+    /// Compiler hint only. The renderer must still validate live eligibility.
+    #[doc(hidden)]
+    pub fn mark_instance_fill(&mut self) {
+        Rc::make_mut(&mut self.0).instance_fill = true;
+    }
+
+    #[doc(hidden)]
+    pub fn is_instance_fill(&self) -> bool {
+        self.0.instance_fill
     }
 
     /// Mark a subtree for scene caches that retain explicitly frozen nodes.

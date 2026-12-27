@@ -116,6 +116,7 @@ struct History {
 #[derive(Default)]
 pub(crate) struct Reconstruction {
     initialized: bool,
+    upscaler: super::upscaler::Upscaler,
     quality: Option<RenderQuality>,
     motion: Option<Rc<RefCell<MotionHistory>>>,
     scale: u32,
@@ -128,6 +129,7 @@ pub(crate) struct Reconstruction {
     programs: [Option<Program>; 2],
 }
 pub(super) struct Plan {
+    pub vendor: bool,
     pub size: [u32; 2],
     pub offset: [f32; 2],
     pub motion: Option<Rc<RefCell<MotionHistory>>>,
@@ -171,7 +173,10 @@ impl Reconstruction {
     ) {
         if !self.initialized {
             self.initialized = true;
-            let quality = self.quality();
+            let configured = self.quality.is_some()
+                || std::env::var_os("XRACK_RENDER_QUALITY").is_some()
+                || std::env::var_os("XRACK_RENDER_SCALE").is_some();
+            let quality = self.upscaler.start(device, self.quality(), configured);
             self.quality = Some(quality);
             if quality == RenderQuality::Auto
                 && device.features().contains(wgpu::Features::TIMESTAMP_QUERY)
@@ -248,7 +253,14 @@ impl Reconstruction {
         if self.scale == 100 {
             return None;
         }
-        let raster = size.map(|n| (n * self.scale / 100).max(1));
+        let vendor = self.upscaler.available() && region == CaptureRegion::Full;
+        let raster = size.map(|n| {
+            if vendor {
+                n * 2 / 3
+            } else {
+                (n * self.scale / 100).max(1)
+            }
+        });
         let offset = if self.index == 0 {
             [-0.25, 0.25]
         } else {
@@ -278,12 +290,13 @@ impl Reconstruction {
         if previous.is_none() {
             self.motion = None;
         }
-        let motion = self.quality().motion().then(|| {
+        let motion = (vendor || self.quality().motion()).then(|| {
             self.motion
                 .get_or_insert_with(|| Rc::new(RefCell::new(MotionHistory::tracking_depth())))
                 .clone()
         });
         Some(Plan {
+            vendor,
             motion,
             size: raster,
             offset,
@@ -321,6 +334,9 @@ impl Reconstruction {
         });
         targets[self.index].clone()
     }
+    pub(super) fn used_dlss(&self) -> bool {
+        self.upscaler.used
+    }
     pub(super) fn resolve(
         &mut self,
         ctx: &mut GpuPaintContext<'_>,
@@ -328,21 +344,49 @@ impl Reconstruction {
         clear: wgpu::Color,
         reinhard: Option<f32>,
         motion: Option<&MotionInputs>,
+        depth: Option<&super::FocusDepth>,
     ) -> bool {
+        self.upscaler.used = false;
         let Some((_, targets)) = &self.targets else {
             return false;
         };
-        let motion = motion.and_then(|m| Some((m, m.previous_vectors.as_ref()?)));
+        let enhanced = if plan.vendor
+            && let (Some(m), Some(depth)) = (motion, depth)
+        {
+            self.upscaler.resolve(
+                ctx,
+                &targets[self.index],
+                &m.vectors,
+                depth,
+                plan.offset,
+                plan.previous.is_none(),
+            )
+        } else {
+            None
+        };
+        let motion = motion
+            .filter(|_| enhanced.is_none())
+            .and_then(|m| Some((m, m.previous_vectors.as_ref()?)));
         let program = self.programs[usize::from(motion.is_some())]
             .get_or_insert_with(|| Program::new(ctx.device, motion.is_some()));
-        let use_history = plan.previous.is_some() && (plan.motion.is_none() || motion.is_some());
+        let use_history = enhanced.is_none()
+            && plan.previous.is_some()
+            && (plan.motion.is_none() || motion.is_some());
         let previous = plan.previous.unwrap_or_default();
         let [w, h] = ctx.size.map(|v| v as f32);
         let values = [
             1. / w,
             1. / h,
-            plan.offset[0],
-            plan.offset[1],
+            if enhanced.is_some() {
+                0.
+            } else {
+                plan.offset[0]
+            },
+            if enhanced.is_some() {
+                0.
+            } else {
+                plan.offset[1]
+            },
             previous[0],
             previous[1],
             f32::from(use_history),
@@ -362,7 +406,9 @@ impl Reconstruction {
         let entries = [
             wgpu::BindGroupEntry {
                 binding: 0,
-                resource: wgpu::BindingResource::TextureView(&targets[self.index]),
+                resource: wgpu::BindingResource::TextureView(
+                    enhanced.as_ref().unwrap_or(&targets[self.index]),
+                ),
             },
             wgpu::BindGroupEntry {
                 binding: 1,
@@ -418,8 +464,9 @@ impl Reconstruction {
             pass.set_bind_group(0, &bind, &[]);
             pass.draw(0..3, 0..1);
         }
+        let reused = use_history || (enhanced.is_some() && plan.previous.is_some());
         self.pending = Some(plan.history);
-        use_history
+        reused
     }
 }
 struct Program {
@@ -484,6 +531,15 @@ fn current(uv:vec2f)->vec3f { return textureSampleLevel(image,linear_sampler,uv,
 fn reconstruct(p:vec4f, prior:vec4f)->vec4f {
     let uv = p.xy*params.scale;
     let extent = vec2f(textureDimensions(image));
+    // A vendor reconstruction already produced display-resolution pixels.
+    if all(params.jitter==vec2f(0.)) && params.valid==0. {
+        var result=textureLoad(image,vec2i(p.xy),0).rgb;
+        if params.exposure>=0. {
+            let e=max(vec3f(0.),result*params.exposure);
+            result=e/(1.+max(e.x,max(e.y,e.z)));
+        }
+        return vec4f(clamp(result,vec3f(0.),vec3f(1.)),1.);
+    }
     let v = uv*extent + params.jitter;
     let center = floor(v-0.5)+0.5;
     let t = v-center;

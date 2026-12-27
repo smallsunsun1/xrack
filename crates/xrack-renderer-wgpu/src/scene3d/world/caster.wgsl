@@ -9,6 +9,14 @@ fn shadow_outside(plane:vec4f,p:vec4f,r:f32)->bool{
 }
 // Preserve independent light-frustum selection. A camera-invisible actor
 // can still cast into this view. Return a sentinel for inactive lanes.
+// Compute binds the persistent source candidates at binding 5. The
+// vertex stage binds the compacted light-visible indices there instead.
+fn source_caster(slot:u32)->u32{
+    let size=light_visible[0];
+    if size==0u {return slot;}
+    if slot>=size {return frame.counts.x;}
+    return light_visible[slot+1u];
+}
 fn caster_level(id:u32)->u32{
     if id>=frame.counts.x{return 32u;}
     let actor=actors[id];
@@ -29,7 +37,8 @@ var<workgroup> counts:array<atomic<u32>,32>;
 var<workgroup> starts:array<u32,32>;
 @compute @workgroup_size(64)
 fn cull_casters(@builtin(global_invocation_id) gid:vec3u,@builtin(local_invocation_index) lane:u32){
-    let level=caster_level(gid.x);
+    let id=source_caster(gid.x);
+    let level=caster_level(id);
     var slot=0u;
     if level<32u {slot=atomicAdd(&counts[level],1u);}
     workgroupBarrier();
@@ -45,7 +54,7 @@ fn cull_casters(@builtin(global_invocation_id) gid:vec3u,@builtin(local_invocati
         }
     }
     workgroupBarrier();
-    if level<32u {light_slots[level*frame.scene.x+starts[level]+slot]=gid.x;}
+    if level<32u {light_slots[level*frame.scene.x+starts[level]+slot]=id;}
 }
 @vertex fn shadow_vertex(@builtin(vertex_index) vi:u32, @builtin(instance_index) ii:u32)->@builtin(position) vec4f{
     let v=mesh[vi];
@@ -67,7 +76,7 @@ fn light_ready(page:u32)->bool{
 }
 @compute @workgroup_size(64)
 fn cull_light_cut(@builtin(workgroup_id) g:vec3u,@builtin(local_invocation_index) lane:u32){
-    let id=g.x;
+    let id=source_caster(g.x);
     if caster_level(id)>=32u{return;}
     let a=actors[id];
     for(var i=lane;i<frame.work.x;i+=64u){

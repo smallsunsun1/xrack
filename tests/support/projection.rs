@@ -24,6 +24,16 @@ pub fn scene_fixture(
     meshlets: bool,
     texel: [u8; 4],
 ) -> Result<GpuWorld, String> {
+    configured_fixture(key, capacity, meshlets, texel, true)
+}
+
+pub fn configured_fixture(
+    key: &str,
+    capacity: u32,
+    meshlets: bool,
+    texel: [u8; 4],
+    voxelize: bool,
+) -> Result<GpuWorld, String> {
     let vertices = [
         [-1., -1.],
         [1., -1.],
@@ -73,6 +83,7 @@ pub fn scene_fixture(
         batch,
         GpuScene {
             meshlets,
+            voxelize,
             ..Default::default()
         },
         |_| Ok(None),

@@ -109,7 +109,7 @@ fn trace_gi(@builtin(global_invocation_id) gid:vec3u){
     let hits=trace_lobes(r);
     var lit=lighting(r,hits,base);
     let gi=indirect(gid.xy,r,hits.diffuse,lit.bounce);
-    lit.delta+=(gi-lit.bounce)*min(base,vec3f(1.))*0.36;
+    lit.delta+=(gi-lit.bounce)*lit.diffuse_weight;
     lit.bounce=gi;
     finish_trace(vec2i(gid.xy),r,base,lit);
 }

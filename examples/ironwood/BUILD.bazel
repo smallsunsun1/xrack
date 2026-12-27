@@ -188,7 +188,7 @@ _SIM_DEPS = [
     "//crates/xrack-runtime:xrack_runtime",
 ]
 
-_GAME_SOURCES = [ "atlas.rs", "debug_seat.rs","bindings.rs", "lib.rs"] + _SIM_SOURCES
+_GAME_SOURCES = [ "atlas.rs", "debug_seat.rs","bindings.rs", "lib.rs", "player_thread.rs"] + _SIM_SOURCES
 
 _GAME_DEPS = _SIM_DEPS + ["//crates/xrack-assets:xrack_assets", "@crates//:clap"]
 

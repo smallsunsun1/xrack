@@ -15,6 +15,7 @@ pub(super) fn mount_session(
     }
     let path = editor.file.path();
     let mut ui = Studio::new();
+    ui.set_default_rays(editor.inspector.profile().preview_rays);
     ui.set_project_examples(
         editor
             .inspector

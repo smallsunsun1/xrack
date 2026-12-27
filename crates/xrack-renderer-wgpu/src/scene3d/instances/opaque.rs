@@ -194,6 +194,7 @@ impl BatchView {
                         indices.push(draws[begin + bits.trailing_zeros() as usize].source);
                         bits &= bits - 1;
                     }
+                    draw.shared_skin = objects[draw.source as usize].skin_palette().is_some();
                     draw.compacted = true;
                     draw.instances = start..indices.len() as u32;
                 }
@@ -226,6 +227,7 @@ mod tests {
     fn draws(n: u32) -> Vec<ColorDraw> {
         (0..n)
             .map(|i| ColorDraw {
+                shared_skin: false,
                 source: i,
                 instances: i..i + 1,
                 compacted: false,

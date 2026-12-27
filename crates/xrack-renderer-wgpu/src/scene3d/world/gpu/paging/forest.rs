@@ -378,18 +378,6 @@ impl Residency {
                 }
                 continue;
             };
-            let first = tree.nodes[i].children.ok_or("invalid leaf request")? as usize;
-            let expected = tree.nodes[first].vertices + tree.nodes[first + 1].vertices;
-            if vertices.len() != expected as usize
-                || batch.validate_vertices(&vertices).is_err()
-                || !self.source.skinned
-                    && vertices
-                        .iter()
-                        .any(|v| v.weights != [1., 0., 0., 0., 0., 0., 0., 0.])
-            {
-                self.fail(i, "invalid cluster refinement page".into(), stats);
-                continue;
-            }
             if self
                 .forest
                 .as_ref()
@@ -412,15 +400,13 @@ impl Residency {
                 .blocks
                 .get_mut(&i)
                 .ok_or("missing cluster allocation")?;
-            bytes.clear();
-            pack(&mut bytes, 0, &vertices);
             q.write_buffer(
                 mesh,
                 ((self.base + b.start * PAGE_VERTICES) * RECORD) as u64,
-                &bytes,
+                vertices.as_slice(),
             );
             stats.geometry_page_uploads += 1;
-            stats.geometry_upload_bytes += bytes.len() as u64;
+            stats.geometry_upload_bytes += vertices.len() as u64;
             b.uploaded = 1;
             changed = true;
             left -= 1;
@@ -452,12 +438,24 @@ impl Residency {
             && self.jobs.usage().loading_bytes + jobs.len() * PAGE_BYTES <= self.source.cpu_bytes()
         {
             let read = self.source.read.clone();
+            let tree = tree.clone();
+            let joints = batch.skin.joints();
+            let skinned = self.source.skinned;
             self.jobs.preload_group(&jobs, move |(page, _), _| {
-                read(GeometryRequest {
-                    mesh: 0,
-                    level: 0,
-                    page,
-                })
+                let first = tree.nodes[page].children.ok_or("invalid leaf request")? as usize;
+                let expected = tree.nodes[first].vertices + tree.nodes[first + 1].vertices;
+                ready_page(
+                    read(GeometryRequest {
+                        mesh: 0,
+                        level: 0,
+                        page,
+                    })?,
+                    expected as usize,
+                    0,
+                    joints,
+                    skinned,
+                    "cluster refinement",
+                )
             })?;
             if speculative_read && let Some(cut) = self.forest.as_mut() {
                 cut.warm_reads.extend(jobs.iter().map(|((i, _), _, _)| *i));

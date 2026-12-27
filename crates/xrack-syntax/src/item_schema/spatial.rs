@@ -848,6 +848,7 @@ builtin_item!(
         "scene-vignette-strength": Float => Binding affects Paint,
         "scene-white-point": Float => Binding affects Paint,
         "scissor-rect": Record("SceneScissorRect") => Binding affects Paint via Scissor,
+        "ray-tracing": Bool => Binding affects Paint,
         "screen-space-global-illumination": Bool => Binding affects Paint,
         "screen-space-reflections": Bool => Binding affects Paint,
         "section-cap-color": Color => Binding,

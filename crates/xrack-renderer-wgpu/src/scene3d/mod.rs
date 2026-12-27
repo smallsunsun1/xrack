@@ -136,6 +136,7 @@ mod temporal;
 mod texture_budget_tests;
 mod transmission;
 mod transparency;
+mod upscaler;
 mod vertex_program;
 pub(crate) mod viewport_assets;
 mod viewport_statistics;
@@ -240,8 +241,20 @@ pub struct SceneDrawStats {
     pub interpolated_position_words: u64,
     pub motion_dispatches: u64,
     pub motion_track_reuses: u64,
+    pub motion_packet_bytes: u64,
+    pub motion_keyframe_bytes: u64,
+    pub motion_phase_only: u64,
+    pub motion_allocations: u64,
+    pub motion_binding_reuses: u64,
     /// Optional scene-query work. These counters never require a GPU readback.
     pub ray_frames: u64,
+    pub path_frames: u64,
+    pub path_bounces: u32,
+    pub path_emitters: u64,
+    pub path_denoised_frames: u64,
+    pub ray_motion_frames: u64,
+    pub dlss_frames: u64,
+    pub ray_history_frames: u64,
     pub ray_instances: u64,
     pub ray_triangles: u64,
     pub ray_mesh_builds: u64,
@@ -4284,6 +4297,7 @@ impl MeshColorDraws<'_> {
             .flatten()
             .flat_map(|range| self.visibility.runs(range.clone()))
             .map(|range| instances::ColorDraw {
+                shared_skin: false,
                 source: range.start,
                 instances: range,
                 compacted: false,
@@ -4507,9 +4521,14 @@ impl MeshColorDraws<'_> {
                 continue;
             }
             let deformation = self.geometry.deformation_for(draw.source, output.raster);
+            let shared_skin = draw.shared_skin
+                && draw.compacted
+                && self.plan.is_some_and(|p| p.indirect.is_none())
+                && deformation.is_some_and(|binding| binding.mode == Deformation::Skin);
             if !bundle_mesh_compatible(&object.mesh)
                 || deformation.is_some_and(|binding| binding.wide.is_some())
-                || (deformation.is_some() && (view.is_some() || draw.instances.len() != 1))
+                || (deformation.is_some()
+                    && (view.is_some() || (draw.instances.len() != 1 && !shared_skin)))
             {
                 return None;
             }
@@ -4602,6 +4621,7 @@ impl MeshColorDraws<'_> {
             (
                 cmd.ordinal,
                 instances::ColorDraw {
+                    shared_skin: false,
                     source: cmd.source,
                     compacted: cmd.compacted,
                     instances: cmd.instances.clone(),

@@ -17,6 +17,7 @@ enum Scene {
     Reflection,
     Indirect,
     Lod,
+    Study,
 }
 
 #[derive(Parser)]
@@ -180,12 +181,27 @@ fn run(args: Args) -> Result<Value> {
             set_offset,
             |n: u32| -1.5 + f64::from(n % 60) * 0.05
         ),
-        Scene::Indirect => exercise!(
-            screen_indirect_ui::ScreenIndirectDemo,
-            [600, 394],
-            set_ambient_level,
-            |n: u32| 0.28 + f64::from(n % 16) * 0.005
-        ),
+        Scene::Indirect => {
+            let mut app = screen_indirect_ui::ScreenIndirectDemo::new();
+            app.set_trace_rays(matches!(
+                std::env::var("XRACK_RAY_TRACING").as_deref(),
+                Ok("compute" | "auto" | "1" | "query")
+            ));
+            benchmark(
+                &mut gpu,
+                app,
+                [600, 394],
+                |window, n| window.set_ambient_level(0.28 + f64::from(n % 16) * 0.005),
+                &args,
+            )
+        }
+        Scene::Study => {
+            let mut app = material_study_ui::MaterialStudy::new();
+            app.set_area_light(true);
+            // The camera and lighting stay fixed so temporal convergence
+            // can be compared separately from dynamic workloads.
+            benchmark(&mut gpu, app, [800, 320], |_, _| {}, &args)
+        }
         Scene::Lod => exercise!(
             lod_fade_ui::DistanceLodDemo,
             [320, 307],

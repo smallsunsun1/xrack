@@ -2,6 +2,7 @@
 #[cfg(target_vendor = "apple")]
 mod metal;
 pub(crate) mod native;
+mod path;
 mod scene;
 mod skin;
 mod wave;
@@ -14,6 +15,7 @@ use xrack_runtime::scene3d::{SceneLight, SceneLightSource};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Backend {
+    Default,
     Off,
     Auto,
     Compute,
@@ -54,21 +56,64 @@ fn backend() -> Backend {
         Ok("auto" | "1") => Backend::Auto,
         Ok("query") => Backend::Query,
         Ok("compute") => Backend::Compute,
+        Ok("off" | "0") => Backend::Off,
+        Err(_) if std::env::var("XRACK_RT_MODE").as_deref() == Ok("path") => Backend::Auto,
+        Err(_) => Backend::Default,
         _ => Backend::Off,
     })
 }
-pub(super) fn enabled() -> bool {
-    backend() != Backend::Off
+// An authored viewport can opt into the portable BVH without requesting
+// device extensions. Native queries still require startup-time negotiation.
+pub(super) fn enabled(node: &xrack_runtime::Node, device: &w::Device) -> bool {
+    let mode = backend();
+    let inherited = mode != Backend::Default
+        || device
+            .features()
+            .contains(w::Features::EXPERIMENTAL_RAY_QUERY);
+    mode != Backend::Off && node.boolean("ray-tracing", inherited)
+}
+
+fn auto_query(info: &w::AdapterInfo) -> bool {
+    info.vendor == 0x10de
+        && info.device_type == w::DeviceType::DiscreteGpu
+        && matches!(info.backend, w::Backend::Vulkan | w::Backend::Dx12)
+}
+
+pub(super) fn motion_requested() -> bool {
+    let s = settings();
+    s.flags & PATH != 0 && s.denoise && s.temporal
 }
 pub(crate) async fn device(
     adapter: &w::Adapter,
     standard: w::DeviceDescriptor<'_>,
 ) -> Result<(w::Device, w::Queue), String> {
-    if matches!(backend(), Backend::Auto | Backend::Query) {
+    let mode = backend();
+    if matches!(mode, Backend::Auto | Backend::Query)
+        || (mode == Backend::Default && auto_query(&adapter.get_info()))
+    {
         let mut desc = standard.clone();
         if native::request(&mut desc, adapter) {
-            match adapter.request_device(&desc).await {
-                Ok(pair) => return Ok(pair),
+            match super::upscaler::request_device(adapter, &desc).await {
+                Ok(pair) => {
+                    #[cfg(not(target_family = "wasm"))]
+                    if let Err(e) = native::verify(&pair.0, &pair.1) {
+                        if mode == Backend::Query {
+                            return Err(format!("Native Ray Query probe failed: {e}"));
+                        }
+                        eprintln!("XRack native Ray Query probe failed: {e}, falling back");
+                    } else {
+                        if settings().log {
+                            eprintln!(
+                                "XRack RT verified {:?} hit and miss on {}",
+                                adapter.get_info().backend,
+                                adapter.get_info().name
+                            );
+                        }
+                        return Ok(pair);
+                    }
+                    #[cfg(target_family = "wasm")]
+                    return Ok(pair);
+                }
                 Err(err) if backend() == Backend::Query => return Err(err.to_string()),
                 Err(err) => eprintln!("XRack Ray Query unavailable ({err}), using compute BVH"),
             }
@@ -76,11 +121,52 @@ pub(crate) async fn device(
             return Err("Ray Query is not supported by the selected adapter".into());
         }
     }
-    adapter
-        .request_device(&standard)
+    super::upscaler::request_device(adapter, &standard)
         .await
         .map_err(|e| format!("GPU device creation failed: {e}"))
 }
+const SHADOW: u32 = 1;
+const AO: u32 = 2;
+const REFLECTION: u32 = 4;
+const GI: u32 = 8;
+const PATH: u32 = 32;
+
+/// The ray pass sees an already shaded image. Each correction has one
+/// owner, determined from the passes and atlas slots actually allocated.
+#[derive(Default, PartialEq)]
+pub(super) struct RasterLighting {
+    pub lights: Vec<SceneLight>,
+    pub mapped: Vec<bool>,
+    pub occlusion: bool,
+}
+
+impl RasterLighting {
+    fn remaining(&self, requested: u32, screen: super::ScreenSettings, layers: u64) -> u32 {
+        if requested & PATH != 0 {
+            return PATH;
+        }
+        let sun = self.lights.iter().position(|l| {
+            l.layers & layers != 0
+                && l.casts_shadow
+                && matches!(l.source, SceneLightSource::Directional { .. })
+        });
+        let mut flags = requested;
+        if sun.is_none_or(|slot| self.mapped[slot]) {
+            flags &= !SHADOW;
+        }
+        if self.occlusion || screen.indirect.is_some_and(|s| s.occlusion > 0.) {
+            flags &= !AO;
+        }
+        if screen.indirect.is_some_and(|s| s.strength > 0.) {
+            flags &= !GI;
+        }
+        if screen.reflection.is_some() {
+            flags &= !REFLECTION;
+        }
+        flags
+    }
+}
+
 pub(super) struct Inputs<'a> {
     pub surface: Option<&'a w::TextureView>,
     pub queue: &'a w::Queue,
@@ -88,7 +174,8 @@ pub(super) struct Inputs<'a> {
     pub depth: &'a w::TextureView,
     pub camera: SceneCamera,
     pub objects: &'a [SceneObject],
-    pub lights: &'a [SceneLight],
+    pub lighting: &'a RasterLighting,
+    pub screen: super::ScreenSettings,
     pub path: &'a [usize],
     pub motion: Option<&'a w::TextureView>,
 }
@@ -98,13 +185,24 @@ pub(super) struct View {
     scene: Scene,
     pipelines: [Option<Programs>; 2],
     history: Option<History>,
+    motion: Option<std::rc::Rc<std::cell::RefCell<super::motion::MotionHistory>>>,
 }
+// Treat large edits and individual changes to very small scenes as cuts.
+// Minor churn in a crowd still needs the pixel's depth, normal, radiance
+// and velocity to agree before any sample can be reused.
+fn population_cut(old: usize, new: usize) -> bool {
+    old.abs_diff(new) > old.min(new) / 8
+}
+
 struct History {
     size: [u32; 2],
     extent: [u32; 2],
     path: Vec<usize>,
     frame: u32,
-    lights: Vec<SceneLight>,
+    still_frames: u32,
+    geometry: [usize; 2],
+    lighting: RasterLighting,
+    flags: u32,
     clip: [[f32; 4]; 4],
     queues: Option<wave::Queues>,
     indirect: Option<[w::Buffer; 2]>,
@@ -202,7 +300,13 @@ impl Programs {
                         color: w::BlendComponent {
                             operation: w::BlendOperation::Add,
                             src_factor: w::BlendFactor::One,
-                            dst_factor: w::BlendFactor::One,
+                            // Hybrid lighting adds a signed correction. The path
+                            // integrator replaces covered pixels with radiance.
+                            dst_factor: if path::enabled() && settings().debug == 0 {
+                                w::BlendFactor::OneMinusSrcAlpha
+                            } else {
+                                w::BlendFactor::One
+                            },
                         },
                         alpha: w::BlendComponent::REPLACE,
                     }),
@@ -253,6 +357,8 @@ struct Settings {
     wave: bool,
     indirect: bool,
     stable_slots: bool,
+    bounces: u32,
+    denoise: bool,
     range: f32,
     flags: u32,
     debug: u32,
@@ -269,19 +375,23 @@ fn settings() -> Settings {
     static CFG: OnceLock<Settings> = OnceLock::new();
     *CFG.get_or_init(|| {
         let number = |k: &str| std::env::var(k).ok().and_then(|v| v.parse::<u32>().ok());
-        let flags = std::env::var("XRACK_RT_EFFECTS").map_or(15, |s| {
-            s.split(',').fold(0, |b, v| {
-                b | match v.trim() {
-                    "shadow" => 1,
-                    "ao" => 2,
-                    "reflection" => 4,
-                    "gi" => 8,
-                    "direct" => 16,
-                    "path" => 32,
-                    _ => 0,
-                }
+        let flags = if std::env::var("XRACK_RT_MODE").as_deref() == Ok("path") {
+            PATH
+        } else {
+            std::env::var("XRACK_RT_EFFECTS").map_or(15, |s| {
+                s.split(',').fold(0, |b, v| {
+                    b | match v.trim() {
+                        "shadow" => 1,
+                        "ao" => 2,
+                        "reflection" => 4,
+                        "gi" => 8,
+                        "direct" => 16,
+                        "path" => 32,
+                        _ => 0,
+                    }
+                })
             })
-        });
+        };
         let debug = *DEBUG.get_or_init(|| {
             std::env::var("XRACK_RT_DEBUG")
                 .ok()
@@ -298,8 +408,12 @@ fn settings() -> Settings {
                 .clamp(0.125, 16.0),
             indirect: std::env::var("XRACK_RT_RESTIR_GI").as_deref() == Ok("1"),
             wave: std::env::var("XRACK_RT_WAVEFRONT").as_deref() == Ok("1"),
+            bounces: number("XRACK_PT_BOUNCES").unwrap_or(3).clamp(1, 8),
+            denoise: std::env::var("XRACK_PT_DENOISE").as_deref() != Ok("0"),
             stable_slots: std::env::var("XRACK_RT_SLOTS").as_deref() == Ok("1"),
-            step: number("XRACK_RT_STRIDE").unwrap_or(2).clamp(1, 4),
+            step: number("XRACK_RT_STRIDE")
+                .unwrap_or(if flags & PATH != 0 { 1 } else { 2 })
+                .clamp(1, 4),
             range: number("XRACK_RT_DISTANCE").unwrap_or(250).clamp(1, 100000) as f32,
             flags,
             debug,
@@ -310,7 +424,8 @@ fn settings() -> Settings {
             refit: std::env::var("XRACK_RT_REFIT").as_deref() != Ok("0"),
             gbuffer: std::env::var("XRACK_RT_GBUFFER").as_deref() != Ok("0"),
             adaptive: std::env::var("XRACK_RT_ADAPTIVE").as_deref() != Ok("0"),
-            temporal: std::env::var("XRACK_RT_TEMPORAL").as_deref() != Ok("0"),
+            temporal: std::env::var("XRACK_RT_TEMPORAL").as_deref() != Ok("0")
+                && (flags & PATH == 0 || std::env::var("XRACK_PT_DENOISE").as_deref() != Ok("0")),
         }
     })
 }
@@ -350,7 +465,20 @@ impl View {
             .sum::<u64>();
         (queues, textures + buffers)
     }
+    pub(super) fn motion(
+        &mut self,
+        path: &[usize],
+    ) -> std::rc::Rc<std::cell::RefCell<super::motion::MotionHistory>> {
+        if self.recorded || self.history.as_ref().is_none_or(|h| h.path != path) {
+            self.motion = None;
+        }
+        self.motion.get_or_insert_with(Default::default).clone()
+    }
     pub fn begin_frame(&mut self) {
+        if !self.recorded {
+            self.motion = None;
+            self.history = None;
+        }
         self.recorded = false;
     }
     pub fn record(
@@ -367,7 +495,8 @@ impl View {
             depth,
             camera,
             objects,
-            lights,
+            lighting,
+            screen,
             path,
             motion,
         } = input;
@@ -375,13 +504,20 @@ impl View {
             return;
         };
         let cfg = settings();
+        let lights = &lighting.lights;
+        let flags = if cfg.debug == 0 {
+            lighting.remaining(cfg.flags, screen, camera.layer_mask())
+        } else {
+            cfg.flags
+        };
         if color.texture().format() != HDR_FORMAT
             || d.limits().max_storage_buffers_per_shader_stage < 5
             || d.limits().max_storage_textures_per_shader_stage < 3
             || !d.features().contains(w::Features::EXPERIMENTAL_RAY_QUERY)
                 && backend() == Backend::Query
-            || cfg.flags == 0
+            || flags == 0
         {
+            self.history = None;
             return;
         }
         let size = [color.texture().width(), color.texture().height()];
@@ -443,7 +579,10 @@ impl View {
                 clip,
                 path: path.to_vec(),
                 frame: 0,
-                lights: vec![],
+                still_frames: 0,
+                geometry: [0; 2],
+                lighting: RasterLighting::default(),
+                flags,
                 radiance: std::array::from_fn(|_| {
                     d.create_buffer(&w::BufferDescriptor {
                         label: Some("Ray world radiance history"),
@@ -492,14 +631,42 @@ impl View {
         let Some(h) = self.history.as_mut() else {
             return;
         };
-        if cfg.flags & 32 != 0 && (h.clip != clip || self.scene.changed || h.lights != lights) {
-            h.lights = lights.to_vec();
+        // Reprojection checks the receiver, not the visibility of its light
+        // paths. A moving door can invalidate a stationary floor's irradiance.
+        let lighting_changed = h.lighting != *lighting;
+        let light_cut = population_cut(h.lighting.lights.len(), lights.len());
+        if lighting_changed {
+            h.lighting.lights.clone_from(lights);
+            h.lighting.mapped.clone_from(&lighting.mapped);
+            h.lighting.occlusion = lighting.occlusion;
+        }
+        // A changing number of attack effects is normal in an RTS.
+        // Discard long accumulation on every change, but allow short
+        // reprojection with per-pixel rejection after small edits.
+        let geometry = [self.scene.count(), self.scene.triangles];
+        let moving =
+            self.scene.changed || lighting_changed || (flags & PATH != 0 && h.clip != clip);
+        let cut = light_cut
+            || h.geometry
+                .into_iter()
+                .zip(geometry)
+                .any(|(a, b)| population_cut(a, b));
+        let short_history = flags & PATH != 0 && cfg.denoise && motion.is_some() && !cut;
+        if flags != h.flags || cut || (moving && !short_history) {
             h.frame = 0;
         }
+        h.geometry = geometry;
+        h.flags = flags;
+        h.still_frames = if moving || h.frame == 0 {
+            0
+        } else {
+            (h.still_frames + 1).min(1023)
+        };
+        let resample = flags & GI != 0 && h.indirect.is_some();
         let curr = (h.frame & 1) as usize;
         if cfg.log && (cfg.log_all || h.frame < 2 || h.frame.is_multiple_of(30)) {
             eprintln!(
-                "XRack RT backend={} frame={} pixels={}x{} meshes={} triangles={} instances={} rebuilt={} skin={} refits={} top_refit={} slots={} skipped={} lights={} motion={} gbuffer={} adaptive={} wave={} lod_bias={} restir_gi={}",
+                "XRack RT backend={} frame={} pixels={}x{} meshes={} triangles={} instances={} rebuilt={} skin={} refits={} top_refit={} slots={} skipped={} lights={} motion={} gbuffer={} adaptive={} wave={} lod_bias={} restir_gi={} active_effects={flags}",
                 if query { "query" } else { "compute" },
                 h.frame,
                 extent[0],
@@ -519,7 +686,7 @@ impl View {
                 cfg.adaptive,
                 h.queues.is_some(),
                 cfg.lod_bias,
-                h.indirect.is_some()
+                resample
             );
         }
         let mut u = Vec::new();
@@ -539,19 +706,20 @@ impl View {
             .iter()
             .filter(|l| l.layers & camera.layer_mask() != 0)
             .find_map(|l| match l.source {
-                SceneLightSource::Directional { toward_light } if l.casts_shadow => {
-                    Some(toward_light)
+                SceneLightSource::Directional { toward_light }
+                    if l.casts_shadow || flags & PATH != 0 =>
+                {
+                    Some((toward_light, l.radiance))
                 }
                 _ => None,
             });
-        floats(&mut u, sun.unwrap_or([0., 1., 0.]));
+        floats(&mut u, sun.map_or([0., 1., 0.], |v| v.0));
         floats(&mut u, [f32::from(u8::from(sun.is_some()))]);
         let mut points = [[0.; 4]; 64];
         let mut n = 0;
-        for l in lights
-            .iter()
-            .filter(|l| l.layers & camera.layer_mask() != 0)
-        {
+        for (_, l) in lights.iter().enumerate().filter(|(slot, l)| {
+            l.layers & camera.layer_mask() != 0 && (flags & PATH != 0 || !lighting.mapped[*slot])
+        }) {
             if let SceneLightSource::Point {
                 position,
                 inverse_range_squared,
@@ -567,12 +735,7 @@ impl View {
         }
         floats(
             &mut u,
-            [
-                gpu.roots as f32,
-                cfg.flags as f32,
-                cfg.debug as f32,
-                n as f32,
-            ],
+            [gpu.roots as f32, flags as f32, cfg.debug as f32, n as f32],
         );
         floats(
             &mut u,
@@ -583,10 +746,30 @@ impl View {
                 (u32::from(surface.is_some())
                     | u32::from(cfg.adaptive) << 1
                     | u32::from(cfg.temporal) << 2
-                    | u32::from(h.indirect.is_some()) << 3) as f32,
+                    | u32::from(resample) << 3
+                    | u32::from(flags & PATH != 0 && cfg.denoise) << 4
+                    | u32::from(moving) << 5
+                    | cfg.bounces << 8
+                    | h.still_frames << 12) as f32,
             ],
         );
         floats(&mut u, points.into_iter().flatten());
+        let emitters =
+            path::append_emitters(&mut u, &self.scene, h.frame, sun.map_or([0.; 3], |s| s.1));
+        stats.ray_motion_frames += u64::from(motion.is_some());
+        stats.ray_history_frames += u64::from(h.frame > 0 && cfg.temporal);
+        if flags & PATH != 0 {
+            stats.path_frames += 1;
+            stats.path_bounces = cfg.bounces;
+            stats.path_emitters += emitters as u64;
+            stats.path_denoised_frames += u64::from(cfg.denoise);
+        }
+        if cfg.log && flags & PATH != 0 && (cfg.log_all || h.frame == 0) {
+            eprintln!(
+                "XRack PT spp=1 bounces={} emitters={} denoise={} history={}",
+                cfg.bounces, emitters, cfg.denoise, h.frame
+            );
+        }
         let params = d.create_buffer_init(&w::util::BufferInitDescriptor {
             label: Some("Ray shading inputs"),
             contents: &u,
@@ -619,7 +802,7 @@ impl View {
             tex(14, &h.guide[1 - curr]),
             tex(15, &h.guide[curr]),
         ];
-        if let (Some([age, trace]), Some(gi)) = (&pipeline.indirect, &h.indirect) {
+        if resample && let (Some([age, trace]), Some(gi)) = (&pipeline.indirect, &h.indirect) {
             if h.frame > 0 {
                 let group = d.create_bind_group(&w::BindGroupDescriptor {
                     label: Some("Ray cache history"),
@@ -708,4 +891,115 @@ impl View {
         h.frame = h.frame.wrapping_add(1);
         h.clip = clip;
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scene3d::screen_lighting::{IndirectSettings, ReflectionSettings, ScreenSettings};
+    use xrack_runtime::{Node, Value};
+
+    #[test]
+    fn a_door_invalidates_a_room_but_one_projectile_does_not_clear_an_army() {
+        assert!(population_cut(6, 7));
+        assert!(population_cut(7, 6));
+        assert!(population_cut(800, 1200));
+        assert!(!population_cut(800, 801));
+        assert!(!population_cut(0, 0));
+    }
+    #[test]
+    fn raster_and_ray_effects_share_one_owner_per_channel() {
+        let mut node = Node::new("SceneView3D", None);
+        node.set_property("screen-space-global-illumination", Value::Bool(true));
+        node.set_property("screen-space-reflections", Value::Bool(true));
+        let screen = |n: &Node| ScreenSettings {
+            indirect: IndirectSettings::from_node(n),
+            reflection: ReflectionSettings::from_node(n),
+        };
+        let mut raster = RasterLighting::default();
+        assert_eq!(raster.remaining(15, screen(&node), !0), 0);
+        node.set_property("ssgi-strength", Value::Float(0.));
+        assert_eq!(raster.remaining(15, screen(&node), !0), GI);
+        node.set_property("ssgi-occlusion", Value::Float(0.));
+        assert_eq!(raster.remaining(15, screen(&node), !0), GI | AO);
+        node.set_property("ssr-strength", Value::Float(0.));
+        raster.occlusion = true;
+        assert_eq!(raster.remaining(15, screen(&node), !0), GI | REFLECTION);
+        assert_eq!(raster.remaining(15 | PATH, screen(&node), !0), PATH);
+    }
+}
+
+/// A query counter alone does not prove a retained acceleration structure
+/// still yields visible hits in subsequent submissions.
+#[cfg(all(test, target_vendor = "apple"))]
+#[test]
+fn native_path_keeps_stationary_objects_visible() -> Result<(), Box<dyn std::error::Error>> {
+    if std::env::var_os("XRACK_STATIONARY_CHILD").is_none() {
+        let api = w::Instance::new(w::InstanceDescriptor::new_without_display_handle_from_env());
+        let Ok(adapter) = pollster::block_on(api.request_adapter(&Default::default())) else {
+            return Ok(());
+        };
+        if native::query_blocker(&adapter).is_some() {
+            return Ok(());
+        }
+        let result = std::process::Command::new(std::env::current_exe()?)
+            .args([
+                "native_path_keeps_stationary_objects_visible",
+                "--nocapture",
+            ])
+            .env("XRACK_STATIONARY_CHILD", "1")
+            .env("XRACK_RAY_TRACING", "query")
+            .env("XRACK_RT_MODE", "path")
+            .env("XRACK_RT_DEBUG", "off")
+            .status()?;
+        assert!(result.success());
+        return Ok(());
+    }
+    use xrack_runtime::{
+        Color, Length, Node, RecordList, RecordValue, Value, scene3d::record_objects,
+    };
+    let mut gpu = pollster::block_on(crate::Renderer::new(
+        w::Instance::new(w::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let props = [
+        ("id", Value::String("sphere".into())),
+        ("mesh", Value::String("primitive:sphere".into())),
+        ("x", Value::Float(0.)),
+        ("y", Value::Float(0.)),
+        ("z", Value::Float(0.)),
+        ("scale-x", Value::Float(3.)),
+        ("scale-y", Value::Float(3.)),
+        ("scale-z", Value::Float(3.)),
+        ("yaw", Value::Float(0.)),
+        ("pitch", Value::Float(0.)),
+        ("roll", Value::Float(0.)),
+        ("color", Value::Color(Color(0xf88a48ff))),
+    ];
+    let row = RecordValue::new(
+        "Object",
+        props.into_iter().map(|(k, v)| (k.into(), v)).collect(),
+    );
+    let model = record_objects(&RecordList::new("Object", vec![row]), |_| None, |_| None);
+    let mut scene = Node::new("Window", None);
+    let mut view = Node::new("SceneView3D", None);
+    view.properties.insert("width", Length(320.).into());
+    view.properties.insert("height", Length(180.).into());
+    view.properties.insert("model", Value::SceneObjects(model));
+    view.properties.insert("ray-tracing", Value::Bool(false));
+    scene.children.push(view);
+    let mut draw =
+        |scene: &Node| gpu.snapshot(scene, 320, 180, 1., &xrack_layout::Interaction::default());
+    let base = draw(&scene)?.rgba;
+    scene.children[0].set_property("ray-tracing", Value::Bool(true));
+    for step in 0..4 {
+        let pixels = draw(&scene)?.rgba;
+        let changed = pixels
+            .iter()
+            .zip(&base)
+            .filter(|(x, y)| x.abs_diff(**y) > 3)
+            .count();
+        assert!(changed > 100, "frame {step}, changed {changed}");
+    }
+    Ok(())
 }

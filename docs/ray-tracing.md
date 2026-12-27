@@ -2,9 +2,14 @@
 
 XRack can trace opaque scene meshes with either inline wgpu Ray Query or a
 GPU compute shader that traverses a software BVH. Both are experimental.
-The default renderer requests no experimental features and allocates no
-ray buffers. Keep this default for production unless a measured target
-meets your frame and memory budgets.
+On a discrete NVIDIA adapter selected through Vulkan or DX12, XRack requests
+native inline queries and runs a small hit/miss probe before using them.
+The default stays raster on other devices and after a failed automatic
+probe. Explicit `auto` may use a compute BVH instead. An explicit `query`
+request fails if the probe fails. Choosing `off` disables every view.
+An authored `SceneView3D { ray-tracing: true; }` may opt in to portable
+traversal without changing device features. The boolean overrides the
+inherited view setting, subject to the process-wide off switch.
 
 ```sh
 bazel build --config=fast-ui //examples/ironwood:play //examples/ironwood:frame_bench //:studio
@@ -24,9 +29,13 @@ Explicit `query` mode returns an unsupported-adapter error.
 
 | Setting | Values |
 | --- | --- |
-| `XRACK_RAY_TRACING` | `off` (default), `auto` (request inline queries and fall back to compute if unavailable), `query` (require the experimental device feature), `compute` (portable shader traversal) |
-| `XRACK_RT_EFFECTS` | Comma-separated `shadow,ao,reflection,gi` by default. `direct` adds experimental reservoir-sampled point lighting. Use `path` alone for a diffuse reference view. |
-| `XRACK_RT_STRIDE` | Integer 1 to 4, default 2. A stride of two traces one sample per 2×2 raster pixels. The primary raster, depth, postprocessing and UI retain their own resolution. |
+| `XRACK_RAY_TRACING` | `off`, `auto`, `query` or `compute`. Omit for the adapter policy above. |
+| `XRACK_RT_MODE` | `hybrid` (default) or `path`. Selecting `path` implicitly requests `auto` when no backend was supplied. |
+| `XRACK_RT_EFFECTS` | Comma-separated `shadow,ao,reflection,gi` by default. `direct` adds experimental point-light visibility. `path` selects the reference integrator. |
+| `XRACK_PT_BOUNCES` | Secondary segments per camera sample, 1–8, default 3. |
+| `XRACK_PT_DENOISE` | 1 by default. Set to 0 to turn off both the spatial filter and temporal accumulation in path mode. |
+| `XRACK_RT_STRIDE` | 1–4, default 1 for path mode and 2 for hybrid. Each traced pixel gets one camera sample. Stride 2 uses a quarter of the raster sample count. |
+| `XRACK_UPSCALER` | `auto`, `native`, `temporal` or `dlss`. See [NGX setup](../bindings/sdk/dlss-vulkan/README.md). |
 | `XRACK_RT_DISTANCE` | Camera-to-bounds admission distance and upper limit for secondary rays in world units, default 250 |
 | `XRACK_RT_DEBUG` | `off`, `instances`, `shadow`, `ao`, `reflection`, `gi`, `lights`. The Studio equivalent is `--ray-debug` with `--ray-tracing`. |
 | `XRACK_RT_STATS` | Set to 1 to sample pose and acceleration structure updates, instance counts, skipped geometry, surface and sampling modes. Use `all` for every ray frame. |
@@ -87,22 +96,33 @@ renderer recovery.
   drives contact tests. Screen hits reuse raster shading. For offscreen hits
   a small previous-frame world-space radiance cache precedes a normal and
   base-color approximation. The cache stores quantized RGB565 and a hash tag.
-  It can miss, collide or lag changes. This is an approximate enhancement over
-  existing raster shading and can double-count occlusion or lighting.
-- The temporal filter reprojects by camera and uses motion vectors when the
-  host already produced them. Depth, normal, luminance and motion reject
-  stale samples. Stable rough surfaces may reuse alternating 4×4 groups.
-  Moving receivers, glossy materials and history misses trace every frame.
-  Bilateral reconstruction also uses surface similarity and brightness.
-  Only one viewport history is retained.
-  Alternating views reset history. Fast motion can still produce noise.
-- The optional direct-light experiment samples at most 32 point lights, with
-  four fresh candidates, a temporal and a neighboring reservoir and a fresh
-  visibility test. It adds a bounded contribution over the raster lights.
-  The path experiment traces up to three diffuse segments with a simple sky
-  and sun. It accumulates stationary frames and resets when the camera, lights
-  or geometry change. Both are research modes, with approximate materials
-  and no general emissive, glass or participating-medium transport.
+  Raster shadow slots, SSAO, screen reflections and screen diffuse
+  lighting each suppress the matching hybrid correction. The two screen GI
+  strengths are tested independently. Reflection replaces a share of the
+  shaded result and the remaining share receives diffuse bounce. This is
+  viewport-level arbitration with approximate material weights.
+- Reprojection checks depth, normal, luminance and motion. Changing owners,
+  viewport or a large change in the light, instance or triangle count
+  clears history. Hybrid traversal also rejects lighting and geometry
+  changes. In denoised path mode motion vectors can retain a short, clamped
+  estimate across small changes. Strong radiance disagreement rejects it. Static views accumulate up to 1,024 observations.
+- The optional point-light experiment samples up to 32 lights without
+  raster shadow maps. It subtracts a bounded estimate of occluded light
+  after testing visibility. Unoccluded lights keep the raster result.
+- [Path integration](../crates/xrack-renderer-wgpu/src/scene3d/ray/path.wgsl)
+  uses the same retained geometry and acceleration structures. Three spare
+  vertex lanes store RGB emission. The path material word carries metallic,
+  transmission, roughness and IOR. A camera ray tests glass even when it
+  did not write opaque depth. Each hit evaluates directional and point
+  lighting plus one sample from emissive triangle lights. Up to 32 triangles
+  are chosen with reservoir sampling. Subsequent segments sample diffuse,
+  GGX reflection or dielectric refraction with total internal reflection.
+  A signed hybrid correction and a full path radiance use distinct blend
+  rules. The path output passes through a spatial depth, normal and
+  luminance filter. Limitations include scalar material factors, geometric normals for animated meshes,
+  an analytic sky, a single main directional source, and approximate thin
+  glass. Texture evaluation at secondary hits, nested dielectric media,
+  participating volumes and general multi-lobe MIS remain open.
 - A normal build has no dependency on the XRG optimizer. In a separate
   `--define=xrg_live=true` build of `//examples/ironwood:xrg_frame_bench`,
   `XRACK_XRG=live-mlir` routes scalar Fresnel and distance attenuation through
@@ -207,3 +227,35 @@ count measures image difference only. Check shadows, reflected content and
 temporal stability visually. For presentation measurements use the
 [window benchmark](../examples/ironwood/README.md) and record the actual
 display size and frame cadence separately.
+
+## Reproducing the lighting checks
+
+```sh
+bazel run --config=fast-ui //examples/puzzle3d:play_material_study
+bazel build --config=fast-ui //benchmarks:gpu_bench //examples/ironwood:frame_bench
+```
+
+The four spheres use the same glTF and HDR light. Rotate the key or toggle
+the area emitter. The skin material uses an analytic diffusion approximation
+for a local sphere. Its shader broadens the diffuse terminator per color
+channel and keeps specular sharp. It assumes constant local curvature and
+does not integrate transport through an arbitrary mesh. See the existing
+`authored_texture.xr` for parallax height mapping.
+
+On Windows, use a current driver and a working DXC installation. Run the
+following commands from PowerShell. Use a new report directory per run.
+The GPU lab checks the actual device identity and native hit/miss result
+and rejects fallback or a path run with zero integrator frames.
+
+```powershell
+foreach ($backend in @("dx12", "vulkan")) {
+    python tools/profiling/gpu_bench.py --backend $backend --adapter "RTX 4080" --require dedicated --scenes study,ironwood --modes off,query,path-query,path-compute --bounces 3 --stride 2 --frames 32 --warmup 8 --rounds 3 --output ".tools/rtx4080-$backend"
+}
+```
+
+Compare the same scene, device, driver, stride and bounce count. The reports
+contain cold and steady times, allocation counters, ray counts and captured
+pixels. Use `--stride 1` for one sample per full-resolution pixel. Use
+`--no-denoise` to capture the unfiltered path result. These measurements
+end at offscreen completion. The benchmark never substitutes an onscreen
+presentation rate.

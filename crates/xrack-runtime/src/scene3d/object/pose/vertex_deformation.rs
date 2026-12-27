@@ -21,22 +21,55 @@ impl SceneObject {
     /// for GPU skinning and the CPU fallback.
     #[doc(hidden)]
     pub fn ray_triangle_indices(&self) -> impl Iterator<Item = (usize, [f32; 4])> + '_ {
-        self.mesh
-            .triangle_sections()
-            .filter(|(_, m)| {
-                m.is_none_or(|m| {
+        self.ray_sections(false).flat_map(|(range, material)| {
+            let mut response = material.map_or([1.0; 4], |m| m.base_color);
+            response[3] = material
+                .and_then(|m| m.pbr.as_ref())
+                .map_or(0.8, |p| p.roughness);
+            range.step_by(3).map(move |vertex| (vertex, response))
+        })
+    }
+
+    /// The reference path integrator also traces transmissive surfaces.
+    /// Keep the face order identical for rigid geometry and GPU skinning.
+    #[doc(hidden)]
+    pub fn ray_sections(
+        &self,
+        glass: bool,
+    ) -> impl Iterator<
+        Item = (
+            std::ops::Range<usize>,
+            Option<&crate::scene3d::MeshMaterial>,
+        ),
+    > {
+        self.mesh.triangle_sections().filter(move |(_, m)| {
+            m.is_none_or(|m| {
+                if glass && m.transmission_blur().is_some() {
+                    m.is_visible()
+                        && !m.is_blended()
+                        && m.opacity == 1.
+                        && m.opacity_texture.is_none()
+                } else {
                     m.depth_coverage() == Some(crate::scene3d::MeshDepthCoverage::Opaque)
                         && !m.is_blended()
                         && m.transmission_blur().is_none()
-                })
+                }
             })
-            .flat_map(|(range, material)| {
-                let mut response = material.map_or([1.0; 4], |m| m.base_color);
-                response[3] = material
-                    .and_then(|m| m.pbr.as_ref())
-                    .map_or(0.8, |p| p.roughness);
-                range.step_by(3).map(move |vertex| (vertex, response))
+        })
+    }
+
+    #[doc(hidden)]
+    pub fn ray_section_triangles(
+        &self,
+        glass: bool,
+    ) -> impl Iterator<Item = ([[f32; 3]; 3], Option<&crate::scene3d::MeshMaterial>)> {
+        self.ray_sections(glass).flat_map(move |(range, m)| {
+            let deformation = self.vertex_deformation();
+            range.step_by(3).map(move |i| {
+                let tri = deformation.deform::<false>(i, *self.mesh.triangle_at(i));
+                (tri.map(|v| v.position), m)
             })
+        })
     }
 
     /// Local triangles share the picking pose. Keep instance transforms out of the BLAS.

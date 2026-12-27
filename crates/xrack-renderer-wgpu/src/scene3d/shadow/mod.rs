@@ -89,6 +89,7 @@ struct LightSlot {
     resolution: u32,
     precision: Precision,
     cascades: Option<CascadeRequest>,
+    lock_single: bool,
 }
 
 impl LightSlot {
@@ -460,6 +461,7 @@ impl<'a> ShadowRequest<'a> {
                 far: if directional { None } else { overrides.far },
                 resolution: overrides.resolution.unwrap_or(resolution),
                 precision: overrides.precision.unwrap_or(default_precision),
+                lock_single: directional && overrides.lock_texels == Some(true),
                 cascades: directional
                     .then(|| CascadeRequest::new(node, cascade_camera, overrides))
                     .flatten(),
@@ -1747,7 +1749,12 @@ impl<'a> ShadowPlan<'a> {
                         &particles,
                     );
                 }
-            } else if let Some(rows) = projection.planar_projection(corners, light.far) {
+            } else if let Some(rows) = match projection {
+                ShadowLight::Directional(axis) if light.lock_single => {
+                    DirectionalShadowSpace::new(axis).locked_projection(corners, sizes[slot])
+                }
+                _ => projection.planar_projection(corners, light.far),
+            } {
                 let (draws, particle_batches) = if let (
                     ShadowLight::Spot { position, .. },
                     Some(far),
@@ -2042,7 +2049,7 @@ fn light_sizes(
         if lights
             .iter()
             .flatten()
-            .any(|light| light.cascades.is_some())
+            .any(|light| light.cascades.is_some() || light.lock_single)
         {
             return (
                 sizes.map(|size| budget_resolution(size, counts.iter().sum(), formats.native)),

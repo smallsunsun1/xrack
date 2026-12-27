@@ -58,6 +58,7 @@ fn scene_viewport_options_have_viewport_specific_types() {
         ("progressive-a", "progressive-aa", "int"),
         ("temporal-a", "temporal-aa", "bool"),
         ("temporal-aa-m", "temporal-aa-mode", "string"),
+        ("ray-tr", "ray-tracing", "bool"),
         ("screen-space-refl", "screen-space-reflections", "bool"),
         ("ssr-clip", "ssr-clip-depth", "bool"),
         ("ssr-st", "ssr-steps", "int"),

@@ -9,6 +9,13 @@ fn orbit_and_pan_keep_gizmo_alignment_and_do_not_edit_the_document()
     ui.click("save");
     ui.click("model");
     ui.click("camera-tools");
+    let authored = ui.component().get_indirect_mode();
+    for expected in [1, 2, 3, 4, 0] {
+        ui.click("viewport-quality");
+        assert_eq!(ui.component().get_preview_quality(), expected);
+        assert_eq!(ui.component().get_indirect_mode(), authored);
+        assert!(!ui.component().get_dirty());
+    }
     ui.click("orbit");
     drag(&mut ui, [555., 360.], [650., 321.])?;
     assert!(ui.component().get_eye_x().abs() > 1.);

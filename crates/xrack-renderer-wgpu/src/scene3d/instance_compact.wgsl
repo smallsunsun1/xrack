@@ -323,17 +323,32 @@ fn compose_parents(@builtin(global_invocation_id) id:vec3u) {
     }
 }
 
-// [phase, destination, payload, ...]. Every invocation owns a distinct word.
+// A resident record owns the three XYZ translation lanes of a single
+// physical instance. Excluded axes are left for the literal patch list.
 @compute @workgroup_size(32)
 fn interpolate_rows(@builtin(global_invocation_id) lane: vec3u) {
-    let i = 1u + lane.x * 2u;
-    if i + 1u >= arrayLength(&original) { return; }
-    let dst = original[i];
-    var value = original[i + 1u];
-    if (dst & 0x80000000u) != 0u {
-        let base = (value / 3u) * 2u;
-        let k = value % 3u;
-        value = bitcast<u32>(local_poses[base][k] + bitcast<f32>(original[0]) * local_poses[base + 1u][k]);
+    let i=lane.x;
+    let masks=original[3];
+    if i<original[1] {
+        let a=local_poses[i*2u];
+        let b=local_poses[i*2u+1u];
+        let first=u32(a.w)*18u;
+        let p=a.xyz+b.xyz*bitcast<f32>(original[0]);
+        var skip=0u;
+        if masks>0u {skip=original[4u+i/10u]>>((i%10u)*3u);}
+        if (skip&1u)==0u {compacted[first+3u]=bitcast<u32>(p.x);}
+        if (skip&2u)==0u {compacted[first+7u]=bitcast<u32>(p.y);}
+        if (skip&4u)==0u {compacted[first+11u]=bitcast<u32>(p.z);}
     }
-    compacted[dst & 0x7fffffffu] = value;
+    if i<original[2] {
+        let at=4u+masks+i*3u;
+        let base=original[at];
+        var dirty=original[at+1u];
+        var src=4u+masks+3u*original[2]+original[at+2u];
+        while dirty!=0u {
+            compacted[base+firstTrailingBit(dirty)]=original[src];
+            src++;
+            dirty&=dirty-1u;
+        }
+    }
 }

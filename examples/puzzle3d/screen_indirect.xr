@@ -12,6 +12,9 @@ export component ScreenIndirectDemo inherits Window {
     background <- #141d29;
 
     in-out property <bool> global-light: true;
+    in-out property <bool> door-closed: false;
+    in-out property <bool> trace-rays: false;
+    in-out property <bool> shadow-map: false;
     in-out property <bool> indirect-light: true;
     in-out property <bool> second-bounce: false;
     in-out property <float> bounce-factor: 0.5;
@@ -49,6 +52,11 @@ export component ScreenIndirectDemo inherits Window {
             ..root.base
         },
         IndirectActor {
+            id: "door", x: -1.55, y: 0.53, z: -0.6,
+            scale-x: 0.18, scale-y: 2.06, scale-z: 3.1,
+            color: #474a50, visible: root.door-closed, ..root.base
+        },
+        IndirectActor {
             id: "column", x: -0.35, y: 0.0, z: -0.6,
             scale-x: 0.85, scale-y: 1.0, scale-z: 1.0, yaw: -10,
             color: #e0dfd5, ..root.base
@@ -73,7 +81,9 @@ export component ScreenIndirectDemo inherits Window {
         light-yaw <- 27; light-elevation <- 65;
         ambient-intensity <- root.ambient-level;
         scene-background <- #172538;
-        cache-rendering <- true;
+        cache-rendering <- !root.trace-rays;
+        shadows <- root.shadow-map;
+        ray-tracing <- root.trace-rays;
         multisampling <- root.msaa;
         multisample-count <- root.msaa-count;
         ambient-occlusion <- root.ambient-occlusion;

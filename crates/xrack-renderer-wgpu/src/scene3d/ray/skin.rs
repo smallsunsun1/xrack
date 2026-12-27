@@ -24,7 +24,13 @@ impl BindPose {
         let mut data = Vec::new();
         let mut joints = 0;
         let limit = d.limits().max_storage_buffer_binding_size as usize;
-        for (idx, color) in o.ray_triangle_indices() {
+        for (idx, (color, emission)) in
+            o.ray_sections(super::path::enabled())
+                .flat_map(|(range, m)| {
+                    let material = super::path::material(m);
+                    range.step_by(3).map(move |idx| (idx, material))
+                })
+        {
             if data.len() + 208 > limit {
                 return None;
             }
@@ -40,7 +46,10 @@ impl BindPose {
                     }
                 }
                 floats(&mut data, point);
-                floats(&mut data, [1.]);
+                floats(
+                    &mut data,
+                    [super::path::vertex_data(emission[i - idx], None)],
+                );
                 data.extend_from_slice(&skin.packed());
             }
             floats(&mut data, color);

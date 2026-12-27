@@ -3985,3 +3985,90 @@ fn renderer_emits_gpu_release_only_when_its_last_owner_retires() -> TestResult {
     assert!(reader.next().is_none());
     Ok(())
 }
+
+#[test]
+fn resident_intervals_seek_patch_and_share_caster_and_pick_transforms() -> TestResult {
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut app = SceneExtensionProbe::new();
+    app.set_world_shadows(true);
+    let segment = RootSegment {
+        offsets: [[-0.75, 0., 0.], [0.75, 0., 0.]],
+        rotations: [[0., 0., 0., 1.], [0., 0., 0., -1.]],
+        ..Default::default()
+    };
+    let mut tracks = vec![RootSegment::default(); 130];
+    tracks[65] = segment;
+    let world =
+        projection_fixtures::configured_fixture("resident/segments", 130, false, [255; 4], false)?
+            .with_root_segments(tracks)?;
+    world.set_native_shadows(true)?;
+    let mut actors = vec![
+        Actor {
+            position: [6., 0., 0.],
+            scale: 0.1,
+            radius: 1.6,
+            ..Default::default()
+        };
+        130
+    ];
+    actors[65] = Actor {
+        position: [0., 0., 1.25],
+        scale: 0.23,
+        radius: 1.6,
+        ..Default::default()
+    };
+    let mut bindings = vec![
+        Instance {
+            voxelize: false,
+            ..Default::default()
+        };
+        130
+    ];
+    bindings[65].voxelize = true;
+    world.submit_scene(
+        Frame {
+            actors,
+            ambient: [1.; 3],
+            ..Default::default()
+        },
+        bindings,
+    )?;
+    app.set_extensions(vec![world.name().into()]);
+    let mut draw = || renderer.snapshot(&app.render_shared(), 96, 80, 1., &Interaction::default());
+    let left = draw()?.rgba;
+    let initial = world.statistics();
+    assert_eq!(initial.native_shadow_casters, 1);
+    assert_eq!(initial.caster_rows_scanned, 130);
+    for (t, x) in [(0.5, 0.), (1., 0.75), (0., -0.75)] {
+        world.set_time(t)?;
+        let hit = world.pick(ray(x), &[])?;
+        let frame = draw()?;
+        assert!(matches!(hit.poll(), Poll::Ready(Ok(Some(_)))));
+        assert_eq!(left == frame.rgba, t == 0.);
+        let current = world.statistics();
+        assert_eq!(current.actor_bytes, initial.actor_bytes);
+        assert_eq!(current.motion_bytes, initial.motion_bytes);
+        assert_eq!(current.caster_rows_scanned, initial.caster_rows_scanned);
+    }
+    let shifted = RootSegment {
+        offsets: [[0.75, 0., 0.]; 2],
+        ..segment
+    };
+    assert!(
+        world
+            .update_root_segments(&[(65, shifted), (130, shifted)])
+            .is_err()
+    );
+    assert_eq!(world.update_root_segments(&[(65, shifted)])?, 1);
+    assert_eq!(world.update_root_segments(&[(65, shifted)])?, 0);
+    assert!(draw()?.rgba != left);
+    let after = world.statistics();
+    assert_eq!(after.actor_bytes, initial.actor_bytes);
+    assert_eq!(after.motion_bytes - initial.motion_bytes, 64);
+    assert_eq!(after.caster_rows_scanned - initial.caster_rows_scanned, 64);
+    assert_eq!(after.caster_list_uploads, initial.caster_list_uploads);
+    Ok(())
+}

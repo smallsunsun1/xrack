@@ -941,6 +941,43 @@ The final version measured two additional full-size frames with dimensions of 38
 
 The results for the short period of time do not represent the long-term stability of physical 4K screens. They also do not include data from initial cold starts. The examples used in the comparison period underwent other localization adjustments. The measurements were taken from the same Ironwood source code at the beginning of this round.
 
+### Interactive simulation and replay
+
+Native play uses a simulation worker for smooth local games, ordinary duels
+and rooms. Compare the same starting position with simulation on the window
+thread by adding `--inline-simulation`. The switch leaves interpolation enabled.
+Use `--fixed-poses` to inspect fixed steps without display interpolation.
+
+```sh
+bazel run --config=fast-ui //examples/ironwood:play -- --seed 33471
+bazel run --config=fast-ui //examples/ironwood:play -- --seed 33471 --inline-simulation
+```
+
+[The player](player_thread.rs) transfers ownership of the battle for one
+step at a time. Display samples poll for completion and can keep drawing
+the last published scene. An order, pause or catch-up tick waits for the
+previous step before touching the world. UI callbacks, the HUD and audio
+stay on the window thread. A Studio inspector that shares the battle
+keeps stepping locally. Network sessions process packets on actual ticks
+and never speculate about future orders.
+
+A deterministic four-seat replay already knows the command stream. It can
+compute one tick ahead and publish the result at the next fixed boundary.
+The benchmark reports worker time separately from publication time. Do
+not add them to estimate input latency. Compare `frame_bench` runs with
+and without `--inline-simulation` to isolate scheduling from rendering.
+The headless simulator also has a separate throughput test.
+
+```sh
+bazel run --config=fast-ui //examples/ironwood:simulate -- --threaded-battle 96 --ticks 80
+```
+
+The worker creates the same four-seat battle as the frame benchmark. The
+host permits two outstanding ticks and verifies the returned tick numbers.
+The final digest describes simulation state. The reported duration excludes
+rendering. The interactive game still owns its live UI projection. A
+headless worker can run without hosting a window.
+
 ### Retained HUD and local visibility updates
 
 Repeated HUD rows such as health bars can replay an ordered stack of rectangle fills. The renderer checks the immutable row identity, paint order, geometry and visibility and applies the current clips. An unsupported material or effect takes the normal paint path. The `fill_stacks` line from `frame_bench` reports recorded and replayed stacks including warm-up. These are CPU paint commands. A replay still incurs raster and GPU submission work.
@@ -948,6 +985,12 @@ Repeated HUD rows such as health bars can replay an ordered stack of rectangle f
 [Visibility](vision.rs) keeps each stationary observer's contribution. When an observer departs, only the old footprint's row spans need repair. Newly visible observers can compute line of sight in parallel. A terrain or canopy edit discards stale footprints. The tactical map uses horizontal spans and the separable fog filter expands damage by two pixels on each axis. Map images are still published as complete snapshots.
 
 The typed host shares fixed-step translation segments with the instance renderer. The renderer can sample position words on the GPU while retaining exact scene values for the rest of the frame. The live host keeps the value-snapshot path. Animated shaded passes can reuse pages of 32 commands when a neighboring model or joint binding changes. Teleports, roster changes and clip switches continue to follow the original pose rules.
+
+The MLIR scene plan can annotate a passive rectangle repeat with
+`xr.repeat_instances = "fill"`. AOT and the interpreter preserve its row
+order and visibility. Runtime validation selects the instanced path only for
+eligible fills. `planned_fills` counts accepted declarations across rows,
+while `gpu_markers` counts actual GPU instances. These counts can differ.
 
 The replay log reports actual activity. Check `motion dispatches`, `words` and `track_reuses` for the compute path, `opaque_pages` for partial bundle replay and `gpu_markers` for instanced opaque markers. The marker path is restricted to small, unclipped square-corner fills on supported transforms. Rounded bars, gradients, text and unsupported clips retain the painter path.
 

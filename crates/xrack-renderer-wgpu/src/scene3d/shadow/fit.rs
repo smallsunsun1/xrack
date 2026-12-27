@@ -36,15 +36,20 @@ impl Dispatch {
             ..Default::default()
         };
         let mut params = Vec::new();
-        for light in lights.iter().flatten() {
+        for (slot, light) in lights.iter().flatten().enumerate() {
             let ShadowLight::Directional(axis) = light.source else {
                 return None;
             };
             if light.cascades.is_some() {
                 return None;
             }
+            let resolution = if light.lock_single {
+                sizes[slot] as f32
+            } else {
+                0.
+            };
             for row in DirectionalShadowSpace::new(axis).axes() {
-                append_floats(&mut params, row.into_iter().chain([0.]));
+                append_floats(&mut params, row.into_iter().chain([resolution]));
             }
         }
         params.resize(48 * MAX_SHADOW_MAPS, 0);
