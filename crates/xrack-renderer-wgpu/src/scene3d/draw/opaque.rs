@@ -73,7 +73,7 @@ impl<'a> OpaqueStage<'a> {
                 ColorOutput {
                     hdr: true,
                     screen_reflections: effects.reflection.is_some(),
-                    screen_indirect_light: effects.indirect.is_some(),
+                    screen_indirect_light: surfaces.indirect,
                     ..color.output
                 },
             )

@@ -116,6 +116,7 @@ mod particles;
 mod physics_debug;
 mod pipeline;
 mod postprocess;
+pub(crate) use postprocess::DisplayDraw;
 mod preload;
 mod primitive_raster;
 mod probe_debug;
@@ -2520,6 +2521,15 @@ impl SceneRenderer {
         self.item_textures = Arc::new(items);
     }
 
+    pub(super) fn arm_window_display(&mut self, target: &wgpu::TextureView) {
+        self.postprocess.window_target = Some(target.clone());
+    }
+
+    pub(super) fn take_window_display(&mut self) -> Option<DisplayDraw> {
+        self.postprocess.window_target = None;
+        self.postprocess.window_display.take()
+    }
+
     pub(super) fn resolve_viewport_display(
         &mut self,
         device: &wgpu::Device,
@@ -2661,6 +2671,7 @@ impl SceneRenderer {
     }
 
     pub(super) fn discard_recorded_passes(&mut self) {
+        self.take_window_display();
         if let Some(scene) = &mut self.scene {
             scene.camera_uploads = Default::default();
             scene.shadow_uploads = Default::default();

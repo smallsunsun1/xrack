@@ -35,20 +35,28 @@ impl OwnedProgram {
     }
 }
 
+fn warm_variant(reflections: bool, indirect: super::screen_lighting::IndirectLayout) -> u8 {
+    if cfg!(target_os = "windows") {
+        1 << (2 * indirect as u8 + u8::from(reflections))
+    } else {
+        1
+    }
+}
+
 const LIMIT: usize = 4;
 pub(crate) struct Batch {
     scope: SceneScope,
     pool: AssetPool<usize, ()>,
     // An offscreen mirror can compile most of the scene before the
     // primary color pass. Keep one opportunity for each distinct target.
-    attempted: [bool; 2],
+    attempted: [u8; 2],
 }
 impl Default for Batch {
     fn default() -> Self {
         Self {
             scope: SceneScope::new(),
             pool: AssetPool::new(2 * LIMIT, LIMIT),
-            attempted: [false; 2],
+            attempted: [0; 2],
         }
     }
 }
@@ -63,7 +71,10 @@ impl Batch {
         offscreen: bool,
     ) -> bool {
         let target = usize::from(offscreen);
-        if self.attempted[target]
+        // New lighting combinations have different fragment entry points
+        // and MRT formats. Warm each once, even if a simpler view came first.
+        let variant = warm_variant(output.screen_reflections, output.screen_indirect_light);
+        if self.attempted[target] & variant != 0
             || output.attachment_blends.is_some()
             || output.capture_geometry.is_some()
             || draws.material_override.is_some()
@@ -72,7 +83,6 @@ impl Batch {
         {
             return false;
         }
-        self.attempted[target] = true;
         // Completed jobs free their worker slots even when the main view
         // reuses the same material list as the mirror.
         let _ = self.pool.poll();
@@ -117,6 +127,7 @@ impl Batch {
                 break;
             }
         }
+        self.attempted[target] |= variant;
         // Leave the first draw to the encoder thread. The device cache joins
         // identical requests, and cold misses retain normal on-demand creation.
         let mut launched = false;
@@ -131,17 +142,22 @@ impl Batch {
             };
             if self
                 .pool
-                .preload(target * LIMIT + slot, 1, self.scope.token(), move |_| {
-                    let mut local = Pipelines::new(&device);
-                    let _ = local.get(
-                        &device,
-                        surface,
-                        out,
-                        mode,
-                        program.as_ref().map(OwnedProgram::program),
-                    );
-                    Ok(())
-                })
+                .preload(
+                    (usize::from(variant) * 2 + target) * LIMIT + slot,
+                    1,
+                    self.scope.token(),
+                    move |_| {
+                        let mut local = Pipelines::new(&device);
+                        let _ = local.get(
+                            &device,
+                            surface,
+                            out,
+                            mode,
+                            program.as_ref().map(OwnedProgram::program),
+                        );
+                        Ok(())
+                    },
+                )
                 .is_ok()
             {
                 launched = true;
@@ -183,4 +199,22 @@ fn preparation_keeps_distinct_material_texture_interfaces() {
                 ..program
             })
     );
+}
+
+#[cfg(all(test, target_os = "windows"))]
+#[test]
+fn prewarm_distinguishes_opaque_lighting_variants() {
+    use super::screen_lighting::IndirectLayout::*;
+    let mut mask = 0;
+    for (reflection, layout) in [
+        (false, Off),
+        (true, Off),
+        (false, Full),
+        (true, Full),
+        (false, Diffuse),
+    ] {
+        let variant = warm_variant(reflection, layout);
+        assert_eq!(mask & variant, 0);
+        mask |= variant;
+    }
 }

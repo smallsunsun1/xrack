@@ -643,6 +643,18 @@ impl<C: Component> Application<C> {
         let acquire_us = acquire_start.map_or(0, |start| {
             xrack_runtime::frame_profile::micros(start.elapsed())
         });
+        // A handoff can precede the next simulation step by less than the
+        // swapchain wait. Fill that otherwise duplicate frame with the tick
+        // which became due during acquisition. No speculative advancement.
+        #[cfg(target_os = "windows")]
+        let early_callbacks = if std::mem::take(&mut state.pipeline.missed_step)
+            && pipeline
+            && self.session.timers.fixed_step_due(Instant::now())
+        {
+            None
+        } else {
+            early_callbacks
+        };
         // If we sampled the callbacks while checking for visual changes, use
         // those results for this draw. Other frames sample after acquisition.
         #[cfg(not(target_os = "ios"))]
@@ -1024,6 +1036,10 @@ impl<C: Component> Application<C> {
                 #[cfg(target_os = "macos")]
                 if let Some(pacer) = &mut state.game_pacer {
                     pacer.gate.prepared_for_handoff(ran);
+                }
+                #[cfg(target_os = "windows")]
+                {
+                    state.pipeline.missed_step = !ran && !changed;
                 }
                 if ran {
                     state.pipeline.prepared(start, Instant::now());

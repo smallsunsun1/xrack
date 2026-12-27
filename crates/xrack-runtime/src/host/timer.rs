@@ -674,6 +674,32 @@ impl TimerQueue {
             })
     }
 
+    /// A second poll after waiting for a drawable is safe only for fixed
+    /// clocks. Frame animations are delivered once per display frame.
+    pub fn fixed_step_due(&self, now: Instant) -> bool {
+        let mut due = false;
+        for entry in self.frames.values() {
+            let TimerSchedule::Fixed { rate, scale, .. } = entry.registration.config.0 else {
+                return false;
+            };
+            if scale == 0
+                || entry
+                    .clock
+                    .fixed_tick
+                    .as_ref()
+                    .is_none_or(|tick| tick.get() == i64::MAX)
+            {
+                continue;
+            }
+            if let Some(last) = entry.clock.last {
+                let elapsed = now.saturating_duration_since(last).as_nanos();
+                let remaining = FIXED_STEP_DENOMINATOR - u128::from(entry.clock.fixed_fraction);
+                due |= elapsed >= remaining.div_ceil(u128::from(rate) * u128::from(scale));
+            }
+        }
+        due
+    }
+
     /// Time to the next fixed tick across the active clocks. Keep the same
     /// fractional accumulator and scale as FrameClock::fixed_steps.
     pub fn next_game_step(&self) -> Option<Duration> {
@@ -970,6 +996,28 @@ mod tests {
         assert_eq!(run(true, true, false), (3, vec![1, 2, -1]));
         assert_eq!(run(true, false, true), (2, vec![1, 2]));
     }
+    #[test]
+    fn fixed_step_retry_respects_fraction_pause_and_frame_animations() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let clock = TimerSlot::frame();
+        let register =
+            |scale| clock.register(TimerConfig::scaled_fixed_step(100, 4, scale), |_| true);
+        let frame = TimerSlot::frame().register(TimerConfig::frame(), |_| true);
+        let mut queue = TimerQueue::default();
+        queue.sync(start, [&register(0.5)]);
+        queue.set_frame_baselines(start);
+        assert!(queue.frame_deliveries(at(12)).is_empty());
+        assert!(!queue.fixed_step_due(at(19)));
+        assert!(queue.fixed_step_due(at(20)));
+        assert_eq!(queue.frame_deliveries(at(20)).len(), 1);
+        assert!(!queue.fixed_step_due(at(20)));
+        queue.sync(at(20), [&register(0.5), &frame]);
+        assert!(!queue.fixed_step_due(at(40)));
+        queue.sync(at(40), [&register(0.0)]);
+        assert!(!queue.fixed_step_due(at(60)));
+    }
+
     #[test]
     fn fixed_clock_keeps_delivered_ticks_and_fraction_when_paused_or_rescaled() {
         let start = Instant::now();

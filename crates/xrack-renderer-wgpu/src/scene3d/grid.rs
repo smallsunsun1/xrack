@@ -43,7 +43,7 @@ struct PipelineKey {
     samples: u32,
     reverse_depth: bool,
     screen_data: bool,
-    indirect: bool,
+    indirect: super::screen_lighting::IndirectLayout,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -118,7 +118,7 @@ impl GridPass {
             format: output.format(),
             samples: output.samples(),
             reverse_depth: output.reverse_depth,
-            screen_data: output.screen_reflections || output.screen_indirect_light,
+            screen_data: output.screen_reflections || output.screen_indirect_light.enabled(),
             indirect: output.screen_indirect_light,
         };
         let pipeline = self

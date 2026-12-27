@@ -19,6 +19,7 @@ pub(crate) struct WindowJob {
     source: Option<CoverageDraw>,
     opacity: Option<CanvasPacket>,
     scene: Option<wgpu::CommandEncoder>,
+    display: Option<crate::scene3d::DisplayDraw>,
     passes: Vec<super::composition::Pass>,
     coverage: Option<CoverageDraw>,
     canvas: Option<CanvasPacket>,
@@ -41,7 +42,7 @@ impl Renderer {
             .rectangle_batches
             .take_rounded_packet(self.canvas.renderer());
         let (source, opacity) = self.take_opacity_packet();
-        let scene = self.custom_encoder.take();
+        let (scene, display) = self.custom_encoder.handoff();
         if let Some(encoder) = scene.as_ref() {
             self.scene3d.finish_uploads(encoder);
         }
@@ -56,6 +57,7 @@ impl Renderer {
             source,
             opacity,
             scene,
+            display,
             passes: std::mem::take(&mut self.window_passes),
             coverage,
             canvas,
@@ -67,6 +69,11 @@ impl Renderer {
 }
 
 impl WindowJob {
+    #[cfg(test)]
+    pub(crate) fn has_display(&self) -> bool {
+        self.display.is_some()
+    }
+
     pub(crate) fn submit<T>(
         self,
         backend: &mut RenderBackend,
@@ -80,6 +87,9 @@ impl WindowJob {
         let source = self.source.map(|p| p.encode(device, queue));
         let opacity = self.opacity.and_then(|p| backend.encode(p));
         let mut scene = self.scene;
+        if let (Some(encoder), Some(draw)) = (&mut scene, self.display) {
+            draw.encode(encoder);
+        }
         for pass in self.passes {
             pass.encode(
                 device,

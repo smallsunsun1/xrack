@@ -2,7 +2,7 @@ override SSR_CLIP_DEPTH: bool = false;
 
 struct Settings {
     depth_mapping: ClipDepthMapping,
-    // Reflection strength, additional diffuse bounce factor, and reserved lanes.
+    // Reflection strength, additional diffuse bounce factor, diffuse-only layout, reserved.
     reflection: vec4<f32>,
     // Travel, depth thickness, roughness cutoff, maximum steps.
     trace: vec4<f32>,

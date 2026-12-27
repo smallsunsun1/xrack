@@ -44,7 +44,7 @@ use super::volumetric_fog::FogMode;
 use super::wireframe::{self, RasterMode};
 use super::{
     linked_transparency::{self, LinkedSamples},
-    screen_lighting::surface_targets,
+    screen_lighting::{IndirectLayout, surface_targets},
     vertex_program::ShaderValues,
 };
 
@@ -445,7 +445,7 @@ pub(super) struct ColorOutput<'a> {
     pub reverse_depth: bool,
     pub lod_fade: bool,
     pub screen_reflections: bool,
-    pub screen_indirect_light: bool,
+    pub screen_indirect_light: IndirectLayout,
     pub capture_geometry: Option<GeometryOutput>,
     pub named_geometry: bool,
     pub lightmapped: bool,
@@ -483,7 +483,7 @@ impl ColorOutput<'_> {
     }
 
     fn screen_data(self) -> bool {
-        self.screen_reflections || self.screen_indirect_light
+        self.screen_reflections || self.screen_indirect_light.enabled()
     }
 
     pub(super) fn depth_format(self) -> wgpu::TextureFormat {
@@ -605,7 +605,7 @@ pub(super) struct Pipelines {
     panorama_shaders: [Option<wgpu::ShaderModule>; 12],
     variants: [[Option<wgpu::RenderPipeline>; 64]; 24],
     weighted: [[Option<wgpu::RenderPipeline>; 32]; 24],
-    skybox: [Option<wgpu::RenderPipeline>; 48 * FogMode::COUNT],
+    skybox: [Option<wgpu::RenderPipeline>; 64 * FogMode::COUNT],
     skybox_formats: HashMap<
         (
             usize,
@@ -627,7 +627,7 @@ type VariantKey = (
     (usize, SampleCount),
     usize,
     bool,
-    bool,
+    IndirectLayout,
     bool,
     bool,
     bool,
@@ -1879,7 +1879,7 @@ impl Pipelines {
             panorama_shaders: Default::default(),
             variants: [const { [const { None }; 64] }; 24],
             weighted: [const { [const { None }; 32] }; 24],
-            skybox: [const { None }; 48 * FogMode::COUNT],
+            skybox: [const { None }; 64 * FogMode::COUNT],
             skybox_formats: HashMap::new(),
             specialized: HashMap::new(),
             custom: CustomMaterials::default(),
@@ -2531,7 +2531,11 @@ impl Pipelines {
                 ("FOG_DENSITY_NOISE", f64::from(u8::from(output.fog.noisy()))),
                 (
                     "SCREEN_INDIRECT_LIGHT",
-                    f64::from(u8::from(output.screen_indirect_light)),
+                    f64::from(output.screen_indirect_light.enabled()),
+                ),
+                (
+                    "COMPACT_INDIRECT",
+                    f64::from(output.screen_indirect_light == IndirectLayout::Diffuse),
                 ),
                 (
                     "PACK_REFLECTION_ATTRIBUTES",
@@ -2688,7 +2692,7 @@ impl Pipelines {
                         }
                         Some(GeometryOutput::Surface) => "fragment_main",
                         None => match (
-                            output.screen_indirect_light,
+                            output.screen_indirect_light.enabled(),
                             output.screen_reflections,
                             output.weighted(),
                             surface.clearcoat,
@@ -2965,18 +2969,20 @@ impl Pipelines {
             color_write_mask: state.color_write_mask,
             ..CapturePipelineState::default()
         });
-        let stage = if output.screen_indirect_light {
+        let stage = if output.screen_indirect_light == IndirectLayout::Diffuse {
+            3
+        } else if output.screen_indirect_light.enabled() {
             2
         } else {
             usize::from(output.screen_reflections)
         };
         let ignore_depth = ignore_depth && output.fog != FogMode::Off;
-        let index = 2 * (stage + 3 * output.fog as usize)
+        let index = 2 * (stage + 4 * output.fog as usize)
             + usize::from(output.multisampling())
-            + 6 * FogMode::COUNT * usize::from(output.hdr)
-            + 12 * FogMode::COUNT * usize::from(ignore_depth)
-            + 24 * FogMode::COUNT * usize::from(output.stenciled())
-            + 48 * FogMode::COUNT * usize::from(output.reverse_depth);
+            + 8 * FogMode::COUNT * usize::from(output.hdr)
+            + 16 * FogMode::COUNT * usize::from(ignore_depth)
+            + 32 * FogMode::COUNT * usize::from(output.stenciled())
+            + 64 * FogMode::COUNT * usize::from(output.reverse_depth);
         let create = || {
             let targets = surface_targets(output.multisampling(), output.screen_indirect_light);
             let ordinary = [Some(wgpu::ColorTargetState {
@@ -3007,7 +3013,7 @@ impl Pipelines {
                 },
                 fragment: Some(wgpu::FragmentState {
                     module: self.shader.get_or_init(|| standard_mesh_shader(device)),
-                    entry_point: Some(if output.screen_indirect_light {
+                    entry_point: Some(if output.screen_indirect_light.enabled() {
                         "sky_with_indirect"
                     } else if output.screen_reflections {
                         "sky_with_surfaces"

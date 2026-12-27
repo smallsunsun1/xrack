@@ -133,6 +133,7 @@ override VOLUME_MATERIAL: bool = false;
 override DISPERSION_MATERIAL: bool = false;
 override SCREEN_REFLECTIONS: bool = false;
 override SCREEN_INDIRECT_LIGHT: bool = false;
+override COMPACT_INDIRECT: bool = false;
 override PACK_REFLECTION_ATTRIBUTES: bool = false;
 override BAKED_LIGHTMAP: bool = false;
 override MODEL_PARTICLES: bool = false;
@@ -2429,6 +2430,16 @@ fn with_indirect(color: vec4<f32>) -> IndirectColor {
         flags |= 32768u;
     }
     let ambient = pack_ambient(screen_diffuse.ambient);
+    if COMPACT_INDIRECT {
+        // Preserve the diffuse validity bit and normal in their usual lanes.
+        let rgb = pack_response(screen_diffuse.response);
+        return IndirectColor(
+            color,
+            vec4<u32>(rgb.r | (rgb.g << 8u), diff_code, (flags & 32768u) | rgb.b, ambient & 65535u),
+            vec4<u32>(ambient >> 16u, 0u, 0u, 0u),
+            vec4<f32>(max(color.r, max(color.g, color.b)), 0.0, 0.0, 0.0),
+        );
+    }
     let factors = pack_response(screen_reflection.response) | (pack_response(screen_diffuse.response) << vec3<u32>(8u));
     return IndirectColor(
         color,

@@ -113,6 +113,8 @@ struct Pending {
 
 #[derive(Default)]
 pub(crate) struct WindowPipeline {
+    #[cfg(target_os = "windows")]
+    pub missed_step: bool,
     pending: Option<Pending>,
 }
 
@@ -283,6 +285,8 @@ mod tests {
         let signal = Arc::<SubmissionSignal>::default();
         let (send, done) = mpsc::sync_channel(1);
         let mut pipeline = WindowPipeline {
+            #[cfg(target_os = "windows")]
+            missed_step: false,
             pending: Some(Pending {
                 signal: signal.clone(),
                 done,

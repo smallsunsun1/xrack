@@ -4,6 +4,54 @@ use super::layer_compositor::{ImageDraw, begin_composition};
 use std::ops::Range;
 use xrack_runtime::Color;
 
+/// Only the final display transform may travel with the unfinished scene
+/// encoder. Recording any subsequent producer first drains that transform:
+/// the next viewport may recycle its HDR, bloom or effect attachments.
+#[derive(Default)]
+pub(crate) struct SceneEncoder {
+    encoder: Option<wgpu::CommandEncoder>,
+    display: Option<crate::scene3d::DisplayDraw>,
+}
+
+impl SceneEncoder {
+    pub(crate) fn is_none(&self) -> bool {
+        self.encoder.is_none()
+    }
+
+    pub(crate) fn defer_display(&mut self, draw: crate::scene3d::DisplayDraw) {
+        debug_assert!(self.encoder.is_some() && self.display.is_none());
+        self.display = Some(draw);
+    }
+
+    pub(crate) fn commands(&mut self) -> &mut Option<wgpu::CommandEncoder> {
+        if let (Some(encoder), Some(draw)) = (&mut self.encoder, self.display.take()) {
+            draw.encode(encoder);
+        }
+        &mut self.encoder
+    }
+
+    pub(crate) fn get_or_insert_with(
+        &mut self,
+        create: impl FnOnce() -> wgpu::CommandEncoder,
+    ) -> &mut wgpu::CommandEncoder {
+        self.commands().get_or_insert_with(create)
+    }
+
+    pub(crate) fn take(&mut self) -> Option<wgpu::CommandEncoder> {
+        self.commands().take()
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn handoff(
+        &mut self,
+    ) -> (
+        Option<wgpu::CommandEncoder>,
+        Option<crate::scene3d::DisplayDraw>,
+    ) {
+        (self.encoder.take(), self.display.take())
+    }
+}
+
 pub(crate) enum Pass {
     Shader(crate::items::shader_effect::ShaderDraw),
     Images(wgpu::Texture, Color, ImageDraw),

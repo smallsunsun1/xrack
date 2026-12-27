@@ -498,12 +498,12 @@ impl ViewportGpuTimer {
     pub fn finish_scene(
         &mut self,
         device: &wgpu::Device,
-        encoder: &mut Option<wgpu::CommandEncoder>,
+        encoder: &mut super::composition::SceneEncoder,
     ) {
         if self.include_ui() {
             self.resolve_after_ui = true;
-        } else {
-            self.finish(device, encoder);
+        } else if let Some(resolve) = self.take_resolve() {
+            resolve.encode(device, encoder.commands());
         }
     }
     pub(crate) fn take_ui_resolve(&mut self) -> Option<Resolve> {
@@ -512,6 +512,7 @@ impl ViewportGpuTimer {
         }
         self.take_resolve()
     }
+    #[cfg(test)]
     pub fn finish(&mut self, device: &wgpu::Device, encoder: &mut Option<wgpu::CommandEncoder>) {
         if let Some(resolve) = self.take_resolve() {
             resolve.encode(device, encoder);

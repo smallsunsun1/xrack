@@ -515,7 +515,10 @@ impl SceneRenderer {
                 ctx.device,
                 raster_size,
                 sample_count,
-                effects.indirect.is_some(),
+                super::screen_lighting::IndirectLayout::select(
+                    effects,
+                    self.sample_support.compact_diffuse(sample_count),
+                ),
             )
         });
         let post_target = frame.plan.post_target(

@@ -480,7 +480,7 @@ impl Illumination {
             attachment_blends,
             raster,
             screen_reflections: false,
-            screen_indirect_light: false,
+            screen_indirect_light: Default::default(),
             capture_geometry: None,
             named_geometry: false,
             lightmapped: false,

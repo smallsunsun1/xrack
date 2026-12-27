@@ -23,18 +23,25 @@ fn indirect_normal(pixel: vec2<i32>, sample: u32) -> vec3<f32> {
 }
 
 fn diffuse_response(pixel: vec2<i32>, sample: u32) -> vec3<f32> {
+    if settings.reflection.z > 0.0 {
+        let data = textureLoad(surfaces, pixel, sample);
+        let encoded = vec3<f32>(vec3<u32>(data.x & 255u, data.x >> 8u, data.z & 255u)) / 255.0;
+        return encoded * encoded;
+    }
     let encoded = vec3<f32>(textureLoad(factors, pixel, sample).rgb >> vec3<u32>(8u)) / 255.0;
     return encoded * encoded;
 }
 
 fn ambient_at(pixel: vec2<i32>, sample: u32) -> vec3<f32> {
     let low = textureLoad(surfaces, pixel, sample).w;
-    let high = textureLoad(factors, pixel, sample).w;
+    let data = textureLoad(factors, pixel, sample);
+    let high = select(data.w, data.x, settings.reflection.z > 0.0);
     return unpack_ambient(low | (high << 16u));
 }
 
-// The fourth probe lane carries the original scene-linear color peak,
+// The last probe lane (first for diffuse-only) carries the original scene-linear color peak,
 // which bounds signed additive blending into a half-float MSAA sample.
 fn sample_headroom(pixel: vec2<i32>, sample: u32) -> f32 {
-    return max(65000.0 - textureLoad(probe, pixel, sample).a, 0.0);
+    let data = textureLoad(probe, pixel, sample);
+    return max(65000.0 - select(data.a, data.r, settings.reflection.z > 0.0), 0.0);
 }

@@ -1768,7 +1768,7 @@ impl Renderer {
             let Some([x, y]) = atlas.tile(
                 image,
                 &self.device,
-                &mut self.custom_encoder,
+                self.custom_encoder.commands(),
                 cache.frame_number,
             ) else {
                 continue;

@@ -127,7 +127,7 @@ struct PipelineKey {
     format: wgpu::TextureFormat,
     sample_count: SampleCount,
     surfaces: bool,
-    indirect: bool,
+    indirect: super::screen_lighting::IndirectLayout,
     geometry: Option<GeometryOutput>,
     reverse_depth: bool,
 }
@@ -161,7 +161,7 @@ impl CompositeInputs {
             depth_format: output.depth_format(),
             format: output.format(),
             sample_count: output.sample_count,
-            surfaces: output.screen_reflections || output.screen_indirect_light,
+            surfaces: output.screen_reflections || output.screen_indirect_light.enabled(),
             indirect: output.screen_indirect_light,
             geometry: output.capture_geometry.filter(|_| output.named_geometry),
             reverse_depth: output.reverse_depth,

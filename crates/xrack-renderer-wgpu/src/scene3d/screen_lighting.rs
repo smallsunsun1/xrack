@@ -131,11 +131,36 @@ impl ScreenSettings {
     }
 }
 
+/// The producer, pipeline caches and resolve must agree on the auxiliary MRTs.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash)]
+pub(super) enum IndirectLayout {
+    #[default]
+    Off,
+    Full,
+    Diffuse,
+}
+
+impl IndirectLayout {
+    pub fn enabled(self) -> bool {
+        self != Self::Off
+    }
+
+    pub fn select(settings: ScreenSettings, compact_supported: bool) -> Self {
+        if settings.indirect.is_none() {
+            Self::Off
+        } else if settings.reflection.is_none() && compact_supported {
+            Self::Diffuse
+        } else {
+            Self::Full
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct ScreenLighting {
     radiance: Option<Attachment>,
     data: [Option<Attachment>; 3],
-    layout: (bool, bool),
+    layout: (bool, IndirectLayout),
     reflection: [Option<Attachment>; 2],
     indirect: [Option<Attachment>; 2],
     filtered: Option<Attachment>,
@@ -148,6 +173,7 @@ pub(super) struct ScreenLighting {
 }
 
 pub(super) struct OpaqueSurfaces {
+    pub indirect: IndirectLayout,
     radiance: wgpu::TextureView,
     data: [wgpu::TextureView; 3],
 }
@@ -218,7 +244,7 @@ impl ScreenLighting {
         device: &wgpu::Device,
         size: [u32; 2],
         samples: SampleCount,
-        indirect: bool,
+        indirect: IndirectLayout,
     ) -> OpaqueSurfaces {
         let layout = (samples.multisampled(), indirect);
         if self.layout != layout {
@@ -227,6 +253,7 @@ impl ScreenLighting {
         }
         let formats = surface_formats(samples.multisampled(), indirect);
         OpaqueSurfaces {
+            indirect,
             radiance: Attachment::get(&mut self.radiance, device, size, HDR_FORMAT, 1, true)
                 .clone(),
             data: std::array::from_fn(|index| {
@@ -266,7 +293,7 @@ impl ScreenLighting {
                     .reflection
                     .map_or(0.0, |settings| settings.strength),
                 bounce,
-                0.0,
+                f32::from(surfaces.indirect == IndirectLayout::Diffuse),
                 0.0,
             ],
         );
@@ -559,7 +586,7 @@ fn color_attachment(
 
 pub(super) fn surface_targets(
     multisampled: bool,
-    indirect: bool,
+    indirect: IndirectLayout,
 ) -> [Option<wgpu::ColorTargetState>; 4] {
     surface_formats(multisampled, indirect).map(|format| {
         Some(wgpu::ColorTargetState {
@@ -570,8 +597,18 @@ pub(super) fn surface_targets(
     })
 }
 
-fn surface_formats(multisampled: bool, indirect: bool) -> [wgpu::TextureFormat; 4] {
-    let metadata = if indirect {
+fn surface_formats(multisampled: bool, indirect: IndirectLayout) -> [wgpu::TextureFormat; 4] {
+    if indirect == IndirectLayout::Diffuse {
+        // Keep the normal, response, ambient and per-sample peak at full
+        // precision. Without SSR the specular and probe RGB lanes are dead.
+        return [
+            HDR_FORMAT,
+            INDIRECT_METADATA_FORMAT,
+            wgpu::TextureFormat::R16Uint,
+            wgpu::TextureFormat::R16Float,
+        ];
+    }
+    let metadata = if indirect.enabled() {
         INDIRECT_METADATA_FORMAT
     } else if multisampled {
         REFLECTION_METADATA_FORMAT
@@ -684,4 +721,27 @@ impl PassPipeline {
         pass.set_bind_group(0, &bind, &[]);
         pass.draw(0..3, 0..1);
     }
+}
+
+#[test]
+fn diffuse_layout_requires_supported_targets_and_no_specular_trace() {
+    let mut node = Node::new("SceneView3D", None);
+    node.set_property(
+        "screen-space-global-illumination",
+        xrack_runtime::Value::Bool(true),
+    );
+    node.set_property("screen-space-reflections", xrack_runtime::Value::Bool(true));
+    let mut settings = ScreenSettings::default();
+    assert_eq!(IndirectLayout::select(settings, true), IndirectLayout::Off);
+    settings.indirect = IndirectSettings::from_node(&node);
+    assert_eq!(
+        IndirectLayout::select(settings, false),
+        IndirectLayout::Full
+    );
+    assert_eq!(
+        IndirectLayout::select(settings, true),
+        IndirectLayout::Diffuse
+    );
+    settings.reflection = ReflectionSettings::from_node(&node);
+    assert_eq!(IndirectLayout::select(settings, true), IndirectLayout::Full);
 }

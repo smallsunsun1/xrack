@@ -324,6 +324,11 @@ impl Completed {
         let prepared = display.resolve(renderer, ctx, queue, plan.reconstruction);
         #[cfg(all(xrg_experiment, xrg_live))]
         trace_stages.mark("display");
+        if (guides.is_some() || surroundings.debug_probes)
+            && let Some(draw) = renderer.take_window_display()
+        {
+            draw.encode(ctx.encoder);
+        }
         view.debug_overlays(
             renderer,
             ctx,

@@ -506,7 +506,7 @@ pub struct Renderer {
     fill_commands: frame::fill_commands::Cache,
     mixed_trees: frame::mixed_tree::Cache,
     sprites: frame::sprites::Cache,
-    custom_encoder: Option<wgpu::CommandEncoder>,
+    custom_encoder: frame::composition::SceneEncoder,
     shader_effects: shader_effect::ShaderEffects,
     overlap_viewports: bool,
     viewport_submitted_early: bool,
@@ -1001,7 +1001,7 @@ impl Renderer {
             fill_commands: Default::default(),
             mixed_trees: Default::default(),
             sprites: Default::default(),
-            custom_encoder: None,
+            custom_encoder: Default::default(),
             shader_effects: Default::default(),
             overlap_viewports,
             viewport_submitted_early: false,
@@ -2001,7 +2001,7 @@ impl Renderer {
                 self.window_commands = None;
             }
             self.viewport_gpu_timing.start_frame(None);
-            self.custom_encoder = None;
+            self.custom_encoder = Default::default();
             self.scene3d.discard_recorded_passes();
             if let Some(compositor) = &mut self.layer_compositor {
                 compositor.discard_pending_instances();
@@ -2168,7 +2168,7 @@ impl Renderer {
             &mut self.scene3d.stats,
         );
         let _ui_timing = self.viewport_gpu_timing.ui_scope(&self.device);
-        self.custom_encoder = None;
+        self.custom_encoder = Default::default();
         self.viewport_submitted_early = false;
         #[cfg(any(target_os = "android", target_os = "ios"))]
         self.text.begin_color_glyph_frame(canvas_changed);

@@ -311,6 +311,8 @@ struct DisplayInputs {
 
 #[derive(Default)]
 pub(super) struct PostProcess {
+    pub(super) window_target: Option<wgpu::TextureView>,
+    pub(super) window_display: Option<DisplayDraw>,
     display_inputs: Option<(DisplayInputs, wgpu::BindGroup)>,
     colors: [VecDeque<Attachment>; 4],
     supersampling: Option<Supersampling>,
@@ -948,7 +950,12 @@ impl PostProcess {
         if let Some((old, bindings)) = &self.display_inputs
             && *old == key
         {
-            tone_map.draw(ctx, bindings);
+            tone_map.draw(
+                ctx,
+                bindings,
+                self.window_target.as_ref(),
+                &mut self.window_display,
+            );
             return result;
         }
         let uniform = buffer(
@@ -1006,7 +1013,12 @@ impl PostProcess {
             layout: &tone_map.layout,
             entries: &inputs,
         });
-        tone_map.draw(ctx, &bindings);
+        tone_map.draw(
+            ctx,
+            &bindings,
+            self.window_target.as_ref(),
+            &mut self.window_display,
+        );
         self.display_inputs = Some((key, bindings));
         result
     }
@@ -1054,7 +1066,12 @@ impl PostProcess {
                 group,
             }
         });
-        tone_map.draw(ctx, &entry.group);
+        tone_map.draw(
+            ctx,
+            &entry.group,
+            self.window_target.as_ref(),
+            &mut self.window_display,
+        );
         self.reinhard_bindings.truncate(1);
         self.reinhard_bindings.push_front(entry);
         PostStats {
@@ -1127,7 +1144,14 @@ impl IdentityResolve {
             self.bindings.push_front((source.clone(), group));
         }
         if let Some((_, group)) = self.bindings.front() {
-            self.map.draw_region(ctx, group, region);
+            ToneMap::encode(
+                &self.map.pipeline,
+                ctx.encoder,
+                ctx.target,
+                ctx.size,
+                group,
+                region,
+            );
         }
     }
 }
@@ -1285,6 +1309,28 @@ fn display_shader_selection() {
     assert_eq!(display_shader(None).1, "fragment_reinhard");
 }
 
+/// Immutable final viewport operation. Intermediate FXAA targets and capture
+/// views must remain in the original stream.
+pub(crate) struct DisplayDraw {
+    pipeline: wgpu::RenderPipeline,
+    target: wgpu::TextureView,
+    bindings: wgpu::BindGroup,
+    size: [u32; 2],
+}
+
+impl DisplayDraw {
+    pub(crate) fn encode(self, encoder: &mut wgpu::CommandEncoder) {
+        ToneMap::encode(
+            &self.pipeline,
+            encoder,
+            &self.target,
+            self.size,
+            &self.bindings,
+            None,
+        );
+    }
+}
+
 struct ToneMap {
     layout: wgpu::BindGroupLayout,
     pipeline: wgpu::RenderPipeline,
@@ -1356,22 +1402,47 @@ impl ToneMap {
             pipeline,
         }
     }
-    fn draw(&self, ctx: &mut GpuPaintContext<'_>, bindings: &wgpu::BindGroup) {
-        self.draw_region(ctx, bindings, None)
-    }
-    fn draw_region(
+    fn draw(
         &self,
         ctx: &mut GpuPaintContext<'_>,
+        bindings: &wgpu::BindGroup,
+        window_target: Option<&wgpu::TextureView>,
+        pending: &mut Option<DisplayDraw>,
+    ) {
+        if window_target == Some(ctx.target) {
+            debug_assert!(pending.is_none());
+            *pending = Some(DisplayDraw {
+                pipeline: self.pipeline.clone(),
+                target: ctx.target.clone(),
+                bindings: bindings.clone(),
+                size: ctx.size,
+            });
+        } else {
+            Self::encode(
+                &self.pipeline,
+                ctx.encoder,
+                ctx.target,
+                ctx.size,
+                bindings,
+                None,
+            );
+        }
+    }
+    fn encode(
+        pipeline: &wgpu::RenderPipeline,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        size: [u32; 2],
         bindings: &wgpu::BindGroup,
         region: Option<(super::CaptureRegion, wgpu::Color)>,
     ) {
         let (region, clear) = region.unwrap_or((super::CaptureRegion::Full, wgpu::Color::BLACK));
         let mut pass = crate::viewport_gpu_timing::render_pass(
-            ctx.encoder,
+            encoder,
             &wgpu::RenderPassDescriptor {
                 label: Some("XRack 3D HDR resolve"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: ctx.target,
+                    view: target,
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
@@ -1384,11 +1455,11 @@ impl ToneMap {
         );
         static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         if *TRACE.get_or_init(|| std::env::var("XRACK_VIEWPORT_TRACE").as_deref() == Ok("1")) {
-            let [_, _, w, h] = region.pixels(ctx.size).unwrap_or([0; 4]);
+            let [_, _, w, h] = region.pixels(size).unwrap_or([0; 4]);
             eprintln!("display width={w} height={h}");
         }
         if region.clip(&mut pass) {
-            pass.set_pipeline(&self.pipeline);
+            pass.set_pipeline(pipeline);
             pass.set_bind_group(0, bindings, &[]);
             pass.draw(0..3, 0..1);
         }

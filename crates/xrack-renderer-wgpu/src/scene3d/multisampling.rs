@@ -71,6 +71,7 @@ pub(super) struct SampleSupport {
     weighted: FormatFlags,
     reflection: FormatFlags,
     indirect: FormatFlags,
+    diffuse: FormatFlags,
     capture_formats: HashMap<TextureFormat, FormatFlags>,
     capture_geometry_formats: HashMap<TextureFormat, FormatFlags>,
 }
@@ -84,6 +85,7 @@ impl Default for SampleSupport {
             weighted: FormatFlags::empty(),
             reflection: FormatFlags::empty(),
             indirect: FormatFlags::empty(),
+            diffuse: FormatFlags::empty(),
             capture_formats: HashMap::new(),
             capture_geometry_formats: HashMap::new(),
         }
@@ -91,6 +93,15 @@ impl Default for SampleSupport {
 }
 
 impl SampleSupport {
+    #[cfg(test)]
+    pub(in crate::scene3d) fn disable_compact_diffuse(&mut self) {
+        self.diffuse = FormatFlags::empty();
+    }
+
+    pub fn compact_diffuse(&self, samples: SampleCount) -> bool {
+        samples.multisampled() && self.diffuse.sample_count_supported(samples.get())
+    }
+
     pub fn new(adapter: &wgpu::Adapter, features: Features) -> Self {
         let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
         let flags = |format: TextureFormat, resolve: bool| {
@@ -132,6 +143,7 @@ impl SampleSupport {
             weighted: flags(ACCUMULATION, false) & flags(REVEALAGE, false),
             reflection: flags(screen_lighting::REFLECTION_METADATA_FORMAT, false),
             indirect: flags(screen_lighting::INDIRECT_METADATA_FORMAT, false),
+            diffuse: flags(TextureFormat::R16Uint, false) & flags(TextureFormat::R16Float, false),
             capture_formats: capture_formats
                 .clone()
                 .map(|format| (format, flags(format, !format.is_depth_stencil_format())))

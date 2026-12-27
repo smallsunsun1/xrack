@@ -1366,6 +1366,21 @@ impl Renderer {
             }
         };
         let view = output.attachment();
+        let defer = self.detach_composition()
+            && _gpu_scope.is_none()
+            && recording.is_none()
+            && internal_passes
+            && !export
+            && !feedback
+            && output.revision == 0
+            && size.scissor.is_none()
+            && panels.is_empty()
+            && node.strings("render-extensions").is_empty()
+            && !node.boolean("collision-debug", false)
+            && !node.properties.contains_key("__xr-physics-debug-lines");
+        if defer {
+            self.scene3d.arm_window_display(view);
+        }
         let encoder = native_encoder(&mut self.custom_encoder, &self.device);
         let (frame, extension_redraw) = self.scene3d.draw(
             node,
@@ -1387,6 +1402,9 @@ impl Renderer {
                 &panels,
             ),
         );
+        if defer && let Some(draw) = self.scene3d.take_window_display() {
+            self.custom_encoder.defer_display(draw);
+        }
         if extension_redraw {
             self.scene3d
                 .extension_redraws
@@ -1621,7 +1639,7 @@ impl Renderer {
 }
 
 pub(crate) fn native_encoder<'a>(
-    encoder: &'a mut Option<wgpu::CommandEncoder>,
+    encoder: &'a mut crate::frame::composition::SceneEncoder,
     device: &wgpu::Device,
 ) -> &'a mut wgpu::CommandEncoder {
     encoder.get_or_insert_with(|| {

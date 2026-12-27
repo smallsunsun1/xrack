@@ -245,6 +245,60 @@ fn parent_transform_composition_matches_cold_rows_and_resets_after_rotation() ->
 }
 
 #[test]
+fn compact_diffuse_msaa_matches_full_metadata() -> Result<()> {
+    use crate::scene3d::multisampling::SampleCount;
+    let mut renderer = setup()?;
+    if !renderer
+        .scene3d
+        .sample_support
+        .compact_diffuse(SampleCount::X4)
+    {
+        return Ok(());
+    }
+    let mut window = scene(360, false);
+    let view = &mut window.children[0];
+    view.set_property("screen-space-global-illumination", Value::Bool(true));
+    view.set_property("ssgi-simulated-bounce-enabled", Value::Bool(true));
+    view.set_property("multisampling", Value::Bool(true));
+    view.set_property("scene-background", Value::Color(Color(0x172b44ff)));
+    renderer.set_render_quality(crate::RenderQuality::Native);
+    let input = Interaction::default();
+    let render = |renderer: &mut Renderer| -> Result<Vec<u8>> {
+        let before = renderer.scene_draw_stats().screen_indirect_resolves;
+        let pixels = renderer.snapshot(&window, 640, 360, 1., &input)?.rgba;
+        let stats = renderer.scene_draw_stats();
+        assert_eq!(stats.last_sample_count, 4);
+        assert!(stats.screen_indirect_resolves > before);
+        Ok(pixels)
+    };
+    // Native ray queries can contribute temporally accumulated lighting
+    // even to a static view. Compare matching frames with separate histories.
+    let mut full = setup()?;
+    full.set_render_quality(crate::RenderQuality::Native);
+    full.scene3d.sample_support.disable_compact_diffuse();
+    for frame in 0..2 {
+        let compact = render(&mut renderer)?;
+        let reference = render(&mut full)?;
+        assert!(reference.chunks_exact(4).any(|p| p != &reference[..4]));
+        assert!(
+            compact == reference,
+            "diffuse packing changed frame {frame}"
+        );
+    }
+    // Exercise a live switch on the same device with a deterministic raster view.
+    window.children[0].set_property("ray-tracing", Value::Bool(false));
+    camera(&mut window, 6., true);
+    let compact = renderer.snapshot(&window, 640, 360, 1., &input)?.rgba;
+    renderer.scene3d.sample_support.disable_compact_diffuse();
+    let reference = renderer.snapshot(&window, 640, 360, 1., &input)?.rgba;
+    assert!(
+        compact == reference,
+        "diffuse layout switch changed the MSAA output"
+    );
+    Ok(())
+}
+
+#[test]
 fn fused_supersampling_preserves_half_float_rounding_and_skips_effects() -> Result<()> {
     let mut renderer = setup()?;
     if renderer.device.adapter_info().backend != wgpu::Backend::Metal {
@@ -1313,8 +1367,16 @@ fn game_window_handoff_preserves_hud_pixels_and_timing() -> Result<()> {
     hud.set_property("color", Value::Color(Color(0xe82d50ff)));
     root.children.push(hud);
     let input = Interaction::default();
-    renderer.set_lod_timing_enabled(true);
     for yaw in [2., 5., -2., 7., 12.] {
+        // Start with an untimed HDR frame. Its terminal transform belongs
+        // to the worker. Later frames must preserve the timing path.
+        let hdr = yaw == 2.;
+        renderer.set_lod_timing_enabled(!hdr);
+        root.children[0].set_property("scene-hdr", Value::Bool(hdr));
+        root.children[0].set_property(
+            "scene-brightness",
+            Value::Float(if hdr { 0.86 } else { 1. }),
+        );
         camera(&mut root, yaw, true);
         let layout = Rc::new(renderer.layout_with_input(&root, Size::new(1280., 832.), &input));
         let expected =
@@ -1330,6 +1392,14 @@ fn game_window_handoff_preserves_hud_pixels_and_timing() -> Result<()> {
             &input,
             &StackTransitions::default(),
         )?;
+        if hdr {
+            assert!(
+                renderer
+                    .window_commands
+                    .as_ref()
+                    .is_some_and(|job| job.has_display())
+            );
+        }
         renderer.dispatch_window(move |_, _| tx.send(std::thread::current().id()).unwrap());
         assert_ne!(
             rx.recv_timeout(Duration::from_secs(15))?,
