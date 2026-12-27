@@ -42,7 +42,7 @@ fn clock(a:Actor,flag:u32)->f32{
     if abs(step)>16777216.{return frame.params.x;}
     return floor(step)/hz;
 }
-fn owns(id:u32,a:Actor,first:bool)->bool{
+fn owns(id:u32,a:Actor,first:bool,queued:bool)->bool{
     let candidates=buckets(a,flags[id]);
     var owner=id;
     for(var k=0u;k<2u;k++){
@@ -57,10 +57,15 @@ fn owns(id:u32,a:Actor,first:bool)->bool{
     }
     if first{
         atomicStore(&ownership[2u+frame.scene.x+id],owner);
-        let index=atomicAdd(&ownership[select(1u,0u,id==owner)],1u);
-        // Only the large-batch path reserves the optional owner queue.
-        if id==owner && arrayLength(&ownership)>2u+2u*frame.scene.x {
-            atomicStore(&ownership[2u+2u*frame.scene.x+index],id);
+        // Only elect_poses has queue storage. Keep the queue index local
+        // to the owner branch even when a workgroup has inactive lanes.
+        if id==owner {
+            let index=atomicAdd(&ownership[0],1u);
+            if queued {
+                atomicStore(&ownership[2u+2u*frame.scene.x+index],id);
+            }
+        }else{
+            atomicAdd(&ownership[1],1u);
         }
     }
     return id==owner;
@@ -177,7 +182,7 @@ fn classify(@builtin(global_invocation_id) gid:vec3u){
 fn animate(@builtin(workgroup_id) id:vec3u,@builtin(local_invocation_index) lane:u32){
     let actor=actors[id.x];
     if flags[id.x]==0u&&(frame.work.w&2u)==0u{return;}
-    if !owns(id.x,actor,lane==0u){return;}
+    if !owns(id.x,actor,lane==0u,false){return;}
     sample_baked(id.x,actor,lane);
 }
 fn sample_baked(slot:u32,actor:Actor,lane:u32){
@@ -204,7 +209,7 @@ fn animate_rig(@builtin(global_invocation_id) gid:vec3u){
     let actor=actors[id];
     let j=gid.x%count;
     if flags[id]==0u&&(frame.work.w&2u)==0u{return;}
-    if !owns(id,actor,j==0u){return;}
+    if !owns(id,actor,j==0u,false){return;}
     transforms[gid.x]=sample_local(actor,j,clock(actor,flags[id]));
 }
 @compute @workgroup_size(64)
@@ -250,7 +255,7 @@ fn classify_streamed(@builtin(global_invocation_id) gid:vec3u){
 fn elect_poses(@builtin(global_invocation_id) gid:vec3u){
     let id=gid.x;
     if id>=frame.counts.x || (flags[id]==0u && (frame.work.w&2u)==0u) {return;}
-    _ = owns(id,actors[id],true);
+    _ = owns(id,actors[id],true,true);
 }
 fn pose_owner(job:u32)->u32{
     return atomicLoad(&ownership[2u+2u*frame.scene.x+job]);
