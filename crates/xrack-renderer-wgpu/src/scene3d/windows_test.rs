@@ -5,8 +5,6 @@ pub(super) fn warp_worker(case: &str) -> Result<bool, Box<dyn std::error::Error>
     let Some(path) = option_env!("XRACK_TEST_WARP_DLL") else {
         return Ok(true);
     };
-    use std::os::windows::ffi::OsStrExt;
-    use std::path::Path;
     use std::process::Command;
 
     if !std::env::args_os().any(|arg| arg == case) {
@@ -22,6 +20,15 @@ pub(super) fn warp_worker(case: &str) -> Result<bool, Box<dyn std::error::Error>
         );
         return Ok(false);
     }
+    load_warp(path)?;
+    Ok(true)
+}
+
+/// Call only in the isolated test process, before creating a DXGI adapter.
+pub(super) fn load_warp(path: &str) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::Path;
+
     let path = Path::new(path);
     assert!(path.is_absolute() && path.is_file());
     let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
@@ -32,7 +39,7 @@ pub(super) fn warp_worker(case: &str) -> Result<bool, Box<dyn std::error::Error>
     // SAFETY: CI supplies the absolute build-time path from a checksum-verified
     // Microsoft package. The DLL stays loaded until this test process exits.
     if unsafe { LoadLibraryW(wide.as_ptr()) }.is_null() {
-        return Err(std::io::Error::last_os_error().into());
+        return Err(std::io::Error::last_os_error());
     }
-    Ok(true)
+    Ok(())
 }

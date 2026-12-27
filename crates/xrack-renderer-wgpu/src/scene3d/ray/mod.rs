@@ -1307,6 +1307,10 @@ fn native_path_keeps_stationary_objects_visible() -> Result<(), Box<dyn std::err
         assert!(result.success());
         return Ok(());
     }
+    #[cfg(windows)]
+    if let Some(path) = option_env!("XRACK_TEST_WARP_DLL") {
+        super::windows_test::load_warp(path)?;
+    }
     use xrack_runtime::{
         Color, Length, Node, RecordList, RecordValue, Value, scene3d::record_objects,
     };
@@ -1335,16 +1339,39 @@ fn native_path_keeps_stationary_objects_visible() -> Result<(), Box<dyn std::err
     let model = record_objects(&RecordList::new("Object", vec![row]), |_| None, |_| None);
     let mut scene = Node::new("Window", None);
     let mut view = Node::new("SceneView3D", None);
-    view.properties.insert("width", Length(320.).into());
-    view.properties.insert("height", Length(180.).into());
+    // Limit software ray dispatches on WARP while checking the same four
+    // submissions, camera aspect ratio and minimum number of changed channels.
+    let info = gpu.device.adapter_info();
+    let (width, height) =
+        if info.backend == w::Backend::Dx12 && info.device_type == w::DeviceType::Cpu {
+            (160, 90)
+        } else {
+            (320, 180)
+        };
+    view.properties
+        .insert("width", Length(f64::from(width)).into());
+    view.properties
+        .insert("height", Length(f64::from(height)).into());
     view.properties.insert("model", Value::SceneObjects(model));
     view.properties.insert("ray-tracing", Value::Bool(false));
     scene.children.push(view);
-    let mut draw =
-        |scene: &Node| gpu.snapshot(scene, 320, 180, 1., &xrack_layout::Interaction::default());
+    let mut draw = |scene: &Node| {
+        gpu.snapshot(
+            scene,
+            width,
+            height,
+            1.,
+            &xrack_layout::Interaction::default(),
+        )
+    };
+    eprintln!(
+        "Stationary object on {:?} {} at {width}x{height}",
+        info.backend, info.name
+    );
     let base = draw(&scene)?.rgba;
     scene.children[0].set_property("ray-tracing", Value::Bool(true));
     for step in 0..4 {
+        eprintln!("Ray query frame {step}");
         let pixels = draw(&scene)?.rgba;
         let changed = pixels
             .iter()
