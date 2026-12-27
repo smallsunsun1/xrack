@@ -1,4 +1,4 @@
-load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library")
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
 load("@crates//:defs.bzl", "aliases", "all_crate_deps")
 
 rust_library(
@@ -54,4 +54,10 @@ rust_binary(
         "@crates//:proc-macro2",
         "@crates//:serde_json",
     ],
+)
+
+rust_test(
+    name = "rust_emit_test",
+    size = "small",
+    crate = ":xrack_codegen_driver",
 )

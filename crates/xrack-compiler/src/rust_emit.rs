@@ -210,15 +210,37 @@ pub(super) fn rust_source(tokens: proc_macro2::TokenStream) -> String {
 
     fn emit(tokens: TokenStream, out: &mut String, start: &mut usize) {
         let mut joint = false;
+        let mut after_ident = false;
         for token in tokens {
             if !joint && out.len() > *start && !out.ends_with(['(', '[']) {
                 if out.len() - *start >= 160 || out.ends_with([';', '{', '}']) {
                     out.push('\n');
                     *start = out.len();
                 } else {
-                    out.push(' ');
+                    // Use normal Rust paths, field accesses and calls instead of
+                    // inserting spaces at every token boundary. Never join a
+                    // pair of independent operators or turn tuple fields into
+                    // a floating-point literal.
+                    let adjacent = match &token {
+                        TokenTree::Ident(_) => out.ends_with("::") || out.ends_with('.'),
+                        TokenTree::Punct(p) => match p.as_char() {
+                            ',' | ';' => true,
+                            ':' | '.' => after_ident || out.ends_with([')', ']']),
+                            '!' => after_ident && p.spacing() == Spacing::Alone,
+                            _ => false,
+                        },
+                        TokenTree::Group(g) => {
+                            g.delimiter() == Delimiter::Parenthesis
+                                && (after_ident || out.ends_with([')', ']', '!']))
+                        }
+                        TokenTree::Literal(_) => false,
+                    };
+                    if !adjacent {
+                        out.push(' ');
+                    }
                 }
             }
+            after_ident = matches!(&token, TokenTree::Ident(_));
             joint = matches!(&token, TokenTree::Punct(p) if p.spacing() == Spacing::Joint);
             if let TokenTree::Group(group) = token {
                 let (open, close) = match group.delimiter() {
@@ -282,4 +304,30 @@ pub(super) fn write_output(output: Option<PathBuf>, text: String) -> Result<(), 
         println!("{text}");
     }
     Ok(())
+}
+
+#[test]
+fn formatting_preserves_operators_paths_and_literal_contents() {
+    use proc_macro2::TokenStream;
+    let example = r###"
+        fn invoke<'a>(x: &'a ::std::string::String) -> usize {
+            let path = r#":: x :: y () ; { 1.0 }   not a token path"#;
+            let tuple = ((x.len(),),);
+            if tuple.0.0 >= 1 && (1..=2).contains(&1) {
+                ::std::cmp::max::<usize>(x.len(), path.len())
+            } else {
+                0
+            }
+        }
+        macro_rules! test { ($name:ident) => { $name!() }; }
+        const _: () = assert!(1 < 2);
+    "###;
+    let input: TokenStream = example.parse().unwrap();
+    let output = rust_source(input.clone());
+    assert!(output.contains("::std::cmp::max"));
+    assert!(output.contains("x.len()"));
+    assert_eq!(
+        input.to_string(),
+        output.parse::<TokenStream>().unwrap().to_string()
+    );
 }

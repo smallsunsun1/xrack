@@ -151,6 +151,33 @@ impl<'a> Generator<'a> {
         }
     }
 
+    // Keep the source path and the trace boilerplate once per file in each
+    // component's own output. A separately compiled AOT unit stays self-contained.
+    // Every invocation still owns a distinct static and a block-scoped guard.
+    pub(super) fn statement_macros(&self) -> TokenStream {
+        let mut macros = TokenStream::new();
+        for (file, name) in self.statement_files.borrow().iter() {
+            let source = trace_file(self.trace_entry, file);
+            macros.extend(quote! {
+                macro_rules! #name {
+                    ($line:literal, $column:literal) => {
+                        #[cfg(any(test, debug_assertions))]
+                        let _xr_statement = {
+                            static LOCATION: ::xrack_runtime::action_trace::SourceLocation =
+                                ::xrack_runtime::action_trace::SourceLocation {
+                                    file: ::std::borrow::Cow::Borrowed(#source),
+                                    line: $line,
+                                    column: $column,
+                                };
+                            ::xrack_runtime::action_trace::enter_statement(&LOCATION)
+                        };
+                    };
+                }
+            });
+        }
+        macros
+    }
+
     fn statement_block(
         &self,
         operations: &mut dyn Iterator<Item = OperationRef<'a>>,
@@ -162,16 +189,17 @@ impl<'a> Generator<'a> {
         for statement in operations {
             if !matches!(statement.kind(), OperationKind::Return | OperationKind::End)
                 && !statement.kind().is_expression()
-                && let Some(loc) = statement.source_location()
+                && let Some((file, line, column)) = statement.source_location()
             {
-                let source = trace_location(self.trace_entry, loc);
-                statements.extend(quote! {
-                    #[cfg(any(test,debug_assertions))]
-                    let _xr_statement = {
-                        static LOCATION: ::xrack_runtime::action_trace::SourceLocation = #source;
-                        ::xrack_runtime::action_trace::enter_statement(&LOCATION)
-                    };
-                });
+                let mut files = self.statement_files.borrow_mut();
+                let trace = if let Some(name) = files.get(file) {
+                    name.clone()
+                } else {
+                    let name = format_ident!("__xr_stmt_{}", files.len());
+                    files.insert(file.to_owned(), name.clone());
+                    name
+                };
+                statements.extend(quote!(#trace!(#line, #column);));
             }
             match statement.kind() {
                 OperationKind::LoopBreak => statements.extend(quote!(break;)),

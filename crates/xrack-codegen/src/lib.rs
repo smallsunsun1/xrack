@@ -223,11 +223,11 @@ fn getter(owner: &str, name: &str, value_type: &Type) -> Ident {
     }
 }
 
-fn trace_location(entry: &str, (file, line, column): (&str, usize, usize)) -> TokenStream {
+fn trace_file(entry: &str, file: &str) -> TokenStream {
     // Trace paths are literal .xr strings, outside rustc's path remapping.
     // Desktop tools need the physical file. A browser needs a portable label.
     let path = std::path::Path::new(file);
-    let file = if path.is_absolute() {
+    if path.is_absolute() {
         let label = std::path::Path::new(entry)
             .parent()
             .filter(|base| base.is_absolute() && base.parent().is_some())
@@ -244,7 +244,11 @@ fn trace_location(entry: &str, (file, line, column): (&str, usize, usize)) -> To
         })
     } else {
         quote!(#file)
-    };
+    }
+}
+
+fn trace_location(entry: &str, (file, line, column): (&str, usize, usize)) -> TokenStream {
+    let file = trace_file(entry, file);
     quote!(::xrack_runtime::action_trace::SourceLocation {
         file: ::std::borrow::Cow::Borrowed(#file),
         line: #line,
@@ -575,6 +579,7 @@ struct Generator<'a> {
     // Relative trace labels follow the original component, even when the
     // optimized module is loaded from another directory.
     trace_entry: &'a str,
+    statement_files: RefCell<BTreeMap<String, Ident>>,
     with_fonts: bool,
     with_locale: bool,
     with_appearance: bool,
@@ -1273,6 +1278,7 @@ fn generate_with_resources(
             paths: &path_names,
             entry_file,
             trace_entry: op.source_file().unwrap_or(entry_file),
+            statement_files: RefCell::default(),
             with_fonts: !fonts.is_empty(),
             with_locale,
             with_appearance,
@@ -1310,6 +1316,9 @@ fn generate_with_resources(
         let mut api = TokenStream::new();
         let mut tokens = generator.component(op, &mut api)?;
         let registration = generator.emit_root_bindings(op, &mut api, &mut tokens)?;
+        let mut component = generator.statement_macros();
+        component.extend(tokens);
+        let tokens = component;
         if let Some(units) = &mut outputs {
             if let Some(key) = cache_key {
                 units.remember(symbol, key, &tokens, &api, &registration)?;
