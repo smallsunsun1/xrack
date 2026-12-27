@@ -43,6 +43,32 @@ impl SceneObject {
         Some(self)
     }
 
+    pub(crate) fn with_placement_skin(
+        mut self,
+        placement: &crate::scene3d::mesh::animation::MeshPlacement,
+    ) -> Option<Self> {
+        let palette = placement.skin.as_ref()?;
+        if self.morph.is_some() {
+            return self.with_skin(palette.clone());
+        }
+        // World transform, tint and styled blend centers belong to the
+        // instance. Joint bounds are immutable in mesh space.
+        let pose = placement.prepared_skin.get_or_init(|| {
+            let mut pose = SkinPose::new(self.mesh.skin_geometry()?, palette.clone(), None)?;
+            pose.frame = placement.frame.clone();
+            Some(Arc::new(pose))
+        });
+        self.skin = Some(pose.as_ref()?.clone());
+        self.update_styled_blend_centers(true);
+        Some(self)
+    }
+
+    /// Joint world matrices and inverse bind transforms, in skin slot order.
+    #[doc(hidden)]
+    pub fn skin_frame(&self) -> Option<&(JointPalette, JointPalette)> {
+        self.skin.as_ref()?.frame.as_ref()
+    }
+
     pub fn skin_palette(&self) -> Option<&JointPalette> {
         self.skin.as_ref().map(|skin| &skin.palette)
     }

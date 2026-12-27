@@ -149,6 +149,11 @@ impl<'a> Passes<'_, 'a> {
             reuse,
         );
 
+        let skeletons = &scene.deformations.skeletons;
+        stats.skeleton_dispatches = skeletons.dispatches;
+        stats.skeleton_hits = skeletons.hits;
+        stats.skeleton_palettes = skeletons.palettes;
+        stats.skeleton_bytes = skeletons.bytes;
         let geometry = poses.bindings(
             &scene.instances,
             instances.map(Arc::as_ref),

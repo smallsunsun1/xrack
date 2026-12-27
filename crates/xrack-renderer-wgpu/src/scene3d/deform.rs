@@ -247,7 +247,7 @@ pub(super) struct DeformationBinding {
 
 #[derive(PartialEq)]
 struct BindingKey {
-    palette: Option<wgpu::Buffer>,
+    palette: Option<(wgpu::Buffer, u64)>,
     morph: Option<(wgpu::Buffer, wgpu::Buffer, Option<wgpu::Buffer>)>,
     lines: Option<wgpu::Buffer>,
 }
@@ -258,6 +258,8 @@ pub(super) struct DeformationBuffers {
     morphs: VecDeque<(([u32; 3], MorphWeights), wgpu::Buffer)>,
     live_morphs: UniformUploads<128>,
     live_skins: UniformUploads<128>,
+    pub gpu_palettes: bool,
+    pub skeletons: super::skeleton::Skeletons,
     bindings: VecDeque<(BindingKey, DeformationBinding)>,
     pub skin_uploads: u64,
     pub morph_uploads: u64,
@@ -271,6 +273,8 @@ impl DeformationBuffers {
             morphs: VecDeque::new(),
             live_morphs: UniformUploads::default(),
             live_skins: Default::default(),
+            gpu_palettes: false,
+            skeletons: Default::default(),
             bindings: VecDeque::new(),
             skin_uploads: 0,
             morph_uploads: 0,
@@ -280,11 +284,13 @@ impl DeformationBuffers {
     pub fn begin_frame(&mut self) {
         self.live_morphs.next = 0;
         self.live_skins.next = 0;
+        self.skeletons.begin_frame();
     }
 
     pub fn discard_staged_morphs(&mut self) {
         self.live_morphs = UniformUploads::default();
         self.live_skins = Default::default();
+        self.skeletons.discard();
     }
 
     pub fn prepare(
@@ -328,10 +334,16 @@ impl DeformationBuffers {
         // Exact equality remains the authority after the cheap joint probe.
         // The probe indexes just this viewport and never carries a live
         // palette into a different frame or upload pool.
-        let mut poses: std::collections::HashMap<_, Vec<(&JointPalette, wgpu::Buffer)>> =
+        let mut poses: std::collections::HashMap<_, Vec<(&JointPalette, (wgpu::Buffer, u64))>> =
             Default::default();
         let mut packed = Vec::new();
-        objects
+        let crowd = self.gpu_palettes
+            && objects
+                .iter()
+                .filter(|o| o.skin_frame().is_some())
+                .nth(7)
+                .is_some();
+        let bindings = objects
             .iter()
             .enumerate()
             .map(|(index, object)| {
@@ -359,6 +371,14 @@ impl DeformationBuffers {
                         {
                             return buffer.clone();
                         }
+                        if crowd
+                            && let Some(frame) = object.skin_frame()
+                            && let Some(buffer) =
+                                self.skeletons.stage(device, encoder, uploads, pose, frame)
+                        {
+                            bucket.push((pose, buffer.clone()));
+                            return buffer;
+                        }
                         packed.clear();
                         append_floats(&mut packed, pose.iter().flatten().flatten().copied());
                         packed.resize(MAX_SKIN_JOINTS * 48, 0);
@@ -370,10 +390,11 @@ impl DeformationBuffers {
                             &packed,
                         );
                         self.skin_uploads += u64::from(changed);
+                        let buffer = (buffer, 0);
                         bucket.push((pose, buffer.clone()));
                         buffer
                     } else {
-                        self.palette_buffer(device, pose)
+                        (self.palette_buffer(device, pose), 0)
                     }
                 });
                 let mut geometry_source = None;
@@ -434,10 +455,14 @@ impl DeformationBuffers {
                     },
                     |key| {
                         let mut entries = Vec::new();
-                        if let Some(palette) = &key.palette {
+                        if let Some((palette, offset)) = &key.palette {
                             entries.push(wgpu::BindGroupEntry {
                                 binding: 0,
-                                resource: palette.as_entire_binding(),
+                                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                                    buffer: palette,
+                                    offset: *offset,
+                                    size: wgpu::BufferSize::new(MAX_SKIN_JOINTS as u64 * 48),
+                                }),
                             });
                         }
                         if let Some((weights, data, remap)) = &key.morph {
@@ -481,7 +506,11 @@ impl DeformationBuffers {
                     },
                 ))
             })
-            .collect()
+            .collect();
+        if let Some((encoder, uploads, true)) = uploads {
+            self.skeletons.flush(device, encoder, uploads);
+        }
+        bindings
     }
 
     fn palette_buffer(&mut self, device: &wgpu::Device, pose: &JointPalette) -> wgpu::Buffer {

@@ -461,6 +461,7 @@ impl SceneRenderer {
         });
 
         scene.instances.reference = self.reference_batches;
+        scene.deformations.gpu_palettes = self.compute_instances && !self.cpu_palettes;
         let defaults = CaptureShaderConstants::default();
         let shader_constants = frame
             .source

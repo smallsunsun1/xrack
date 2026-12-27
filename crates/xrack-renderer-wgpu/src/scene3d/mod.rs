@@ -72,6 +72,7 @@ mod draw;
 pub(super) mod effect_history;
 pub(super) mod extensions;
 mod fxaa;
+mod skeleton;
 pub mod world;
 pub(super) use custom_effect::{has_history as has_effect_history, uses_clock as has_effect_clock};
 pub(crate) mod capabilities;
@@ -238,6 +239,10 @@ pub(super) fn texture_slots(limits: &wgpu::Limits) -> u32 {
 /// Cumulative counters for SceneView3D color passes on this renderer.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SceneDrawStats {
+    pub skeleton_dispatches: u64,
+    pub skeleton_palettes: u64,
+    pub skeleton_hits: u64,
+    pub skeleton_bytes: u64,
     pub interpolated_position_words: u64,
     pub motion_dispatches: u64,
     pub motion_track_reuses: u64,
@@ -769,6 +774,7 @@ impl SceneDrawStats {
 #[derive(Default)]
 pub(super) struct SceneRenderer {
     reference_batches: bool,
+    cpu_palettes: bool,
     instance_budget: Option<u64>,
     gpu_shadow_fitting: bool,
     pub(super) reconstruction: reconstruct::Reconstruction,
@@ -2409,6 +2415,16 @@ impl crate::Renderer {
         if let Some(scene) = &mut renderer.scene {
             scene.instances.enforce_budget(bytes, &mut renderer.stats);
         }
+    }
+
+    /// Keep the same drawing path with reference CPU joint palettes.
+    #[doc(hidden)]
+    pub fn use_cpu_joint_palettes(&mut self) -> Result<(), String> {
+        if self.scene3d.scene.is_some() {
+            return Err("select palette synthesis before drawing".into());
+        }
+        self.scene3d.cpu_palettes = true;
+        Ok(())
     }
 
     /// Compare with the nonresident submission path on a fresh renderer.

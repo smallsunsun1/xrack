@@ -1206,3 +1206,69 @@ fn interpolated_battle_dispatches_motion_and_instanced_markers()
     }
     Ok(())
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn skeletal_pages_match_cpu_palettes_across_ticks_and_repeated_samples()
+-> Result<(), Box<dyn std::error::Error>> {
+    use xrack_testing::{Size, UiDriver};
+    let (mut game, _session) = ironwood_game::battle_replay(96)?;
+    game.set_benchmark_windowed(true);
+    game.set_benchmark_ticks(i64::MAX);
+    let mut driver = UiDriver::headless(game, Size::new(1280., 720.));
+    let make = || {
+        pollster::block_on(Renderer::new(
+            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+            None,
+        ))
+    };
+    let mut reference = make()?;
+    reference.use_cpu_joint_palettes()?;
+    let mut animated = make()?;
+    for _ in 0..6 {
+        driver.advance_frame(std::time::Duration::from_millis(50));
+    }
+    for frame in 0..10 {
+        if frame != 1 {
+            driver.advance_frame(std::time::Duration::from_nanos(
+                [16_666_666, 16_666_667, 16_666_667][frame % 3],
+            ));
+        }
+        let draw = |gpu: &mut Renderer| {
+            gpu.snapshot_prepared(
+                driver.scene(),
+                driver.layout().clone(),
+                1280,
+                720,
+                1.,
+                driver.input(),
+            )
+        };
+        let a = draw(&mut reference)?.rgba;
+        let b = draw(&mut animated)?.rgba;
+        assert_eq!(a.len(), b.len());
+        // Cross-device f32 contraction can move isolated edge samples.
+        let mut changed = 0;
+        let mut large = 0;
+        for (left, right) in a.chunks_exact(4).zip(b.chunks_exact(4)) {
+            if left != right {
+                changed += 1;
+                large += usize::from(left.iter().zip(right).any(|(x, y)| x.abs_diff(*y) > 8));
+            }
+        }
+        assert!(
+            changed <= 92 && large <= 9,
+            "frame {frame}: {changed} changed pixels, {large} above 8"
+        );
+    }
+    assert_eq!(reference.scene_draw_stats().skeleton_dispatches, 0);
+    if animated.device.adapter_info().backend == wgpu::Backend::Metal {
+        let stats = animated.scene_draw_stats();
+        assert!(
+            stats.skeleton_dispatches > 0 && stats.skeleton_palettes > stats.skeleton_dispatches
+        );
+        assert!(stats.skeleton_hits > 0 && stats.skeleton_bytes > 0);
+        assert!(animated.use_cpu_joint_palettes().is_err());
+    }
+    Ok(())
+}

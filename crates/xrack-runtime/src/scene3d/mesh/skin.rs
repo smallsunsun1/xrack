@@ -344,13 +344,22 @@ fn posed_bounds(bounds: &JointBounds, palette: &[JointRows], displacement: Bound
     (min, max)
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug)]
 pub(crate) struct SkinPose {
+    // Optional GPU synthesis inputs. They do not affect CPU scene equality.
+    pub frame: Option<(JointPalette, JointPalette)>,
     pub palette: JointPalette,
     pub bounds: Bounds,
     pub blended_parts: Vec<(usize, [f32; 3])>,
 }
 
+impl PartialEq for SkinPose {
+    fn eq(&self, other: &Self) -> bool {
+        self.palette == other.palette
+            && self.bounds == other.bounds
+            && self.blended_parts == other.blended_parts
+    }
+}
 impl SkinPose {
     pub(crate) fn new(
         geometry: &SkinGeometry,
@@ -383,6 +392,7 @@ impl SkinPose {
             .collect();
         Some(Self {
             palette,
+            frame: None,
             bounds,
             blended_parts,
         })

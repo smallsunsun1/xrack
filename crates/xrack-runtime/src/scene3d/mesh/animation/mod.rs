@@ -1521,6 +1521,7 @@ pub struct AnimatedMesh {
     pub(crate) rest_bounds: OnceLock<crate::Bounds3D>,
     subtrees: Arc<OnceLock<Vec<Range<u16>>>>,
     skins: Arc<[MeshSkin]>,
+    inverse_binds: Arc<[OnceLock<JointPalette>]>,
     lights: Arc<[MeshLight]>,
     cameras: Arc<[MeshCamera]>,
     camera_settings: Arc<[SceneCameraSettings]>,
@@ -1530,6 +1531,8 @@ pub struct AnimatedMesh {
 
 #[derive(Debug)]
 pub(crate) struct MeshPlacement {
+    pub prepared_skin: OnceLock<Option<Arc<crate::scene3d::mesh::skin::SkinPose>>>,
+    pub frame: Option<(JointPalette, JointPalette)>,
     pub mesh: usize,
     pub source: (u32, Option<u32>),
     pub transform: Matrix4<f32>,
@@ -1624,6 +1627,7 @@ impl AnimatedMesh {
             material_selectors: OnceLock::new(),
             rest_bounds: OnceLock::new(),
             subtrees: Arc::new(OnceLock::new()),
+            inverse_binds: (0..skins.len()).map(|_| OnceLock::new()).collect(),
             skins: skins.into(),
             lights: lights.into(),
             cameras: cameras.into(),
@@ -1690,6 +1694,7 @@ impl AnimatedMesh {
             rest_bounds: OnceLock::new(),
             subtrees: self.subtrees.clone(),
             skins: self.skins.clone(),
+            inverse_binds: self.inverse_binds.clone(),
             lights: self.lights.clone(),
             cameras: self.cameras.clone(),
             camera_settings: self.camera_settings.clone(),
@@ -2337,6 +2342,32 @@ impl AnimatedMesh {
         let mut morph_channels =
             channel_pairs(from.morph_tracks(), to.morph_tracks(), |track| track.node).peekable();
         let palettes: Vec<_> = self.skins.iter().map(|skin| skin.palette(world)).collect();
+        // World rows are shared by every primitive using the same skin.
+        // CPU queries keep their exact glTF palette and animated bounds.
+        let frames: Vec<_> = self
+            .skins
+            .iter()
+            .enumerate()
+            .map(|(i, skin)| {
+                palettes[i].as_ref()?;
+                let rows = skin
+                    .joints
+                    .iter()
+                    .map(|joint| crate::scene3d::mesh::skin::joint_rows(world[joint.node]?))
+                    .collect::<Option<JointPalette>>()?;
+                let binds = self.inverse_binds[i].get_or_init(|| {
+                    skin.joints
+                        .iter()
+                        .map(|joint| {
+                            std::array::from_fn(|r| {
+                                std::array::from_fn(|c| joint.inverse_bind[c][r])
+                            })
+                        })
+                        .collect()
+                });
+                Some((rows, binds.clone()))
+            })
+            .collect();
         let mut placements = Vec::with_capacity(self.placements);
         for (index, (node, matrix)) in self.nodes.iter().zip(world.iter().copied()).enumerate() {
             let Some(mesh) = node.mesh else {
@@ -2410,6 +2441,8 @@ impl AnimatedMesh {
             let push = |placements: &mut Vec<MeshPlacement>, instance, transform, skin| {
                 let attributes = node.instances.as_ref().zip(instance);
                 placements.push(MeshPlacement {
+                    prepared_skin: OnceLock::new(),
+                    frame: node.skin.and_then(|i| frames[i].clone()),
                     mesh,
                     source: (node.source_node, instance),
                     transform,

@@ -724,16 +724,76 @@ struct SharedSampleKey {
     orientations: bool,
 }
 
-type Samples = HashMap<SharedSampleKey, (Arc<AnimatedMesh>, SampledMesh)>;
+type Samples = HashMap<SharedSampleKey, (Arc<AnimatedMesh>, Arc<SampledMesh>)>;
 
-/// Retain exactly the last mounted viewport traversal, never world transforms,
-/// socket poses or live camera/lighting state. The pinned rig guards pointer IDs.
+/// The front map contains the last viewport traversal. A bounded second
+/// generation stores exact phases of still-mounted rigs across animation loops.
 #[derive(Debug, Default)]
-pub(crate) struct SpatialSamples(std::cell::RefCell<Samples>);
+pub(crate) struct SpatialSamples(
+    std::cell::RefCell<Samples>,
+    std::cell::RefCell<PhaseHistory>,
+);
+
+#[derive(Debug, Default)]
+struct PhaseHistory {
+    rigs: std::collections::HashSet<usize>,
+    poses: Samples,
+    order: std::collections::VecDeque<SharedSampleKey>,
+    placements: usize,
+}
+impl PhaseHistory {
+    // FIFO of immutable phases. A change of the current cast is the
+    // only reason to scan old entries. A hot frame looks up just its keys.
+    fn rotate(&mut self, last: Samples, current: &Samples) {
+        if current.is_empty() {
+            *self = Self::default();
+            return;
+        }
+        let rigs: std::collections::HashSet<_> = current.keys().map(|key| key.rig).collect();
+        if !self.rigs.is_subset(&rigs) {
+            self.poses.retain(|key, (_, sample)| {
+                if rigs.contains(&key.rig) {
+                    return true;
+                }
+                self.placements -= sample.placements.len();
+                false
+            });
+            self.order.retain(|key| self.poses.contains_key(key));
+        }
+        self.rigs = rigs;
+        for (key, entry) in last {
+            if key.clip.is_none()
+                || !self.rigs.contains(&key.rig)
+                || entry.1.placements.is_empty()
+                || entry.1.placements.len() > 32
+                || entry
+                    .1
+                    .pose
+                    .as_ref()
+                    .is_some_and(|p| p.matrices.len() > 128)
+                || self.poses.contains_key(&key)
+            {
+                continue;
+            }
+            self.placements += entry.1.placements.len();
+            self.poses.insert(key, entry);
+            self.order.push_back(key);
+        }
+        while self.order.len() > 2048 || self.placements > 8192 {
+            let Some(old) = self.order.pop_front() else {
+                break;
+            };
+            if let Some((_, sample)) = self.poses.remove(&old) {
+                self.placements -= sample.placements.len();
+            }
+        }
+    }
+}
 
 #[derive(Debug, Default)]
 struct SceneMeshCache {
     previous: Samples,
+    history: PhaseHistory,
     // Pin the rig so neither it nor the selected clip can reuse an address
     // during this traversal. Only local-space placements are shared.
     samples: Samples,
@@ -1194,7 +1254,8 @@ impl SceneNode {
                             cache
                                 .previous
                                 .remove(&key)
-                                .unwrap_or_else(|| (rig.clone(), sample(lights, cameras)))
+                                .or_else(|| cache.history.poses.get(&key).cloned())
+                                .unwrap_or_else(|| (rig.clone(), Arc::new(sample(lights, cameras))))
                         })
                         .1
                 } else {
@@ -1309,7 +1370,13 @@ fn placed_mesh(
     world: SceneTransform,
     make_object: impl FnOnce(Mesh3D, SceneTransform) -> SceneObject,
 ) -> Option<SceneObject> {
-    let transform = world.mesh_node(&placement.transform)?;
+    // Uninstanced glTF skins use scene-space joints. The local placement
+    // of the skinned mesh is identity, so the actor already has its inverse.
+    let transform = if placement.skin.is_some() && placement.transform == Matrix4::identity() {
+        world.checked()?
+    } else {
+        world.mesh_node(&placement.transform)?
+    };
     let mesh = rig.meshes().get(placement.mesh)?.clone();
     let mut object = make_object(mesh, transform);
     object.imported_placement = Some(placement.source);
@@ -1320,8 +1387,8 @@ fn placed_mesh(
     if let Some(weights) = &placement.morph {
         object = object.with_morph(weights.clone())?;
     }
-    if let Some(palette) = &placement.skin {
-        object = object.with_skin(palette.clone())?;
+    if placement.skin.is_some() {
+        object = object.with_placement_skin(placement)?;
     }
     Some(object)
 }
@@ -6097,6 +6164,7 @@ pub(super) fn project_spatial_nodes(
     let mut cache = SceneMeshCache::default();
     if let Some(history) = history {
         cache.previous = history.0.take();
+        cache.history = history.1.take();
     }
     let mut scene =
         prepare_scene_with_physics(nodes, count, true, &mut cache, BranchAppearance::default());
@@ -6112,6 +6180,8 @@ pub(super) fn project_spatial_nodes(
                 false
             }
         });
+        cache.history.rotate(cache.previous, &cache.samples);
+        history.1.replace(cache.history);
         history.0.replace(cache.samples);
     }
     scene.placement_source = Some(Box::new(source));
@@ -7502,7 +7572,10 @@ mod preparation_tests {
 
     #[test]
     fn mounted_pose_history_reuses_local_samples_but_not_placements_or_reloaded_rigs() {
-        use crate::scene3d::mesh::animation::{MeshAnimationNode, MeshNodeTransform};
+        use crate::scene3d::mesh::animation::{
+            MeshAnimationClip, MeshAnimationNode, MeshAnimationProperty, MeshAnimationTrack,
+            MeshInterpolation, MeshNodeTransform,
+        };
         let asset = || {
             Arc::new(
                 AnimatedMesh::new(
@@ -7520,7 +7593,18 @@ mod preparation_tests {
                             scale: [1.; 3],
                         },
                     }],
-                    vec![],
+                    vec![MeshAnimationClip {
+                        index: 0,
+                        name: Some("walk".into()),
+                        morph_tracks: vec![],
+                        tracks: vec![MeshAnimationTrack {
+                            node: 0,
+                            property: MeshAnimationProperty::Translation,
+                            interpolation: MeshInterpolation::Linear,
+                            times: vec![0., 1.],
+                            values: vec![[0.; 4], [1., 0., 0., 0.]],
+                        }],
+                    }],
                     vec![],
                     vec![],
                     vec![],
@@ -7529,8 +7613,8 @@ mod preparation_tests {
             )
         };
         let history = SpatialSamples::default();
-        let project = |rig: &Arc<AnimatedMesh>, x| {
-            let node = SceneNodeDefinition {
+        let project = |rig: &Arc<AnimatedMesh>, x, time| {
+            let mut node = SceneNodeDefinition {
                 id: "actor".into(),
                 mesh: "asset:actor.glb",
                 position: [x, 0., 0.],
@@ -7542,6 +7626,8 @@ mod preparation_tests {
             }
             .prepare(|_| Some(MeshAsset::Animated(rig.clone())), true)
             .unwrap();
+            node.animation.from.clip = "walk".into();
+            node.animation.from.time = time;
             let reference = prepare_spatial_nodes(vec![node.clone()], None);
             let scene = project_spatial_nodes(vec![node], None, Some(&history));
             assert_eq!(scene.objects(), reference.objects());
@@ -7554,8 +7640,13 @@ mod preparation_tests {
             sample.placements.as_ptr()
         };
         let rig = asset();
-        assert_eq!(project(&rig, 0.), project(&rig, 2.));
-        project(&asset(), 2.);
+        let initial = project(&rig, 0., 0.);
+        assert_eq!(initial, project(&rig, 2., 0.));
+        assert_ne!(initial, project(&rig, 2., 0.5));
+        assert_eq!(history.1.borrow().poses.len(), 1);
+        assert_eq!(initial, project(&rig, 4., 0.));
+        project(&asset(), 2., 0.);
+        assert!(history.1.borrow().poses.is_empty());
         let _ = project_spatial_nodes(vec![], None, Some(&history));
         assert!(history.0.borrow().is_empty());
     }

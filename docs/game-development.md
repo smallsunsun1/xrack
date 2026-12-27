@@ -276,6 +276,32 @@ check `frame_bench` stderr for `keyframe_bytes` and `packet_bytes` (uploads),
 A binding reuse can still upload data. The typed native host supplies the
 translation hint. The live interpreter keeps ordinary value snapshots.
 
+### Retained character poses and GPU skeletal animation
+
+Mounted 3D views retain exact rig-local samples by asset identity, clip,
+sample time, instance range and attachment requirements. Characters with
+the same sampled phase share mesh placements, joint bounds and skin poses.
+The viewport keeps the previous traversal and a bounded history for active
+rigs (up to 2,048 older samples and 8,192 placements). Actor transforms,
+tints, visibility, source rows and picking remain per instance. A replacement
+asset has a different identity. A removed rig loses its viewport history.
+Layered motion, blends and overrides that need individual evaluation keep
+the regular sampling path.
+
+For eligible live shaded crowds, a compute pass multiplies joint world
+transforms by the skeleton's inverse bind matrices. The pass writes directly
+into stable draw slots used by color and shadow passes. It also caches
+completed palettes on the device. Storage for 2,048 pages of 128 joints
+uses 12 MiB plus the input, rig and draw buffers. It is allocated on demand.
+The batch accepts up to 128 distinct poses and 32 rigs. Smaller groups,
+unsupported devices, morph combinations and overflow use CPU palettes.
+The vertex shader performs skinning in either case. CPU clip sampling,
+animated bounds, picking and the reference palette for a cache miss remain
+available. The renderer invalidates pending GPU state on discarded encoders.
+
+See [Ironwood's comparison commands](../examples/ironwood/README.md#skeletal-animation-and-retained-character-poses)
+for the two execution hosts and upload counters.
+
 ### Game window submission
 
 On macOS with Metal, a double-buffered, uncapped game with `prepare_ahead`

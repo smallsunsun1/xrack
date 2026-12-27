@@ -311,21 +311,22 @@ rust_test(
     ],
 )
 
-# The same deterministic game replay, with only the renderer dependency varied.
+# Keep one deterministic replay for both hosts and the experimental renderer.
 [
     rust_binary(
         name = name,
         srcs = ["frame_bench.rs"],
         crate_root = "frame_bench.rs",
         edition = "2024",
+        crate_features = ["live-ui"] if live else [],
         rustc_flags = select({
             "//mlir/bindings/rust:live": ["--cfg=xrg_frame_bench"],
             "//conditions:default": [],
         }) if renderer == "xrg_renderer" else [],
         tags = ["manual"],
         deps = [
-            ":ironwood_game",
-            ":ironwood_ui",
+            ":ironwood_game_live" if live else ":ironwood_game",
+            ":ironwood_ui_live" if live else ":ironwood_ui",
             "//crates/xrack-renderer-wgpu:" + renderer,
             "//crates/xrack-testing:xrack_testing",
             "@crates//:clap",
@@ -333,9 +334,10 @@ rust_test(
             "@crates//:wgpu",
         ],
     )
-    for name, renderer in [
-        ("frame_bench", "xrack_renderer_wgpu"),
-        ("xrg_frame_bench", "xrg_renderer"),
+    for name, renderer, live in [
+        ("frame_bench", "xrack_renderer_wgpu", False),
+        ("frame_bench_live", "xrack_renderer_wgpu", True),
+        ("xrg_frame_bench", "xrg_renderer", False),
     ]
 ]
 

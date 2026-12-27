@@ -9,6 +9,9 @@ use std::{
 use xrack_renderer_wgpu::Renderer;
 use xrack_testing::{ContactButton, ContactPhase, PointerDevice, PointerStep, Size, UiDriver};
 
+#[cfg(feature = "live-ui")]
+use ironwood_ui_live as ironwood_ui;
+
 type Game = UiDriver<ironwood_ui::Ironwood>;
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -32,6 +35,9 @@ struct Args {
     /// Step on the window thread instead of preparing the next battle tick concurrently.
     #[arg(long)]
     inline_simulation: bool,
+    /// Upload CPU-composed joint palettes, leaving vertex skinning unchanged.
+    #[arg(long)]
+    cpu_palettes: bool,
     /// Select the same rendering preset as the native game window.
     #[arg(long)]
     quality: Option<xrack_renderer_wgpu::RenderQuality>,
@@ -459,6 +465,9 @@ fn main() -> Result<()> {
     if let Some(quality) = args.quality {
         gpu.set_render_quality(quality);
     }
+    if args.cpu_palettes {
+        gpu.use_cpu_joint_palettes()?;
+    }
     gpu.set_triangle_path(args.triangles.into());
     if args.isolate_opacity {
         gpu.set_opacity_atlas_enabled(false);
@@ -746,6 +755,14 @@ fn geometry_stats(gpu: &Renderer, args: &Args) {
         stats.motion_packet_bytes,
         stats.motion_phase_only,
         stats.motion_binding_reuses
+    );
+    eprintln!(
+        "skeleton dispatches={} palettes={} hits={} bytes={} legacy_uploads={}",
+        stats.skeleton_dispatches,
+        stats.skeleton_palettes,
+        stats.skeleton_hits,
+        stats.skeleton_bytes,
+        gpu.scene_skin_uploads()
     );
     eprintln!("motion_allocations={}", stats.motion_allocations);
     eprintln!("gpu_markers={}", gpu.gpu_marker_instances());

@@ -1004,6 +1004,42 @@ bazel run --config=fast-ui //examples/ironwood:frame_bench -- \
 
 This records 129 measured samples. The two-deep queue overlaps CPU and GPU work. Use the native presentation trace below to assess display deadlines. For a serial diagnostic, omit the last three options and add `--battle-csv /tmp/ironwood-battle.csv` to separate simulation, routing and publication.
 
+### Skeletal animation and retained character poses
+
+Use the same fixed four-seat battle for a native and an interpreted replay.
+Run these commands from the repository root. The second target links the
+live interpreter directly. Add `--cpu-palettes` to either invocation for
+the reference joint matrices. All three paths keep vertex skinning enabled.
+
+```sh
+args=(--window-replay --uhd --surface 1280x720@1 --battle-size 96 --skip 4 --warmup 32 --frames 43 --queue-depth 2 --samples-per-tick 3)
+bazel run --config=fast-ui //examples/ironwood:frame_bench -- "${args[@]}"
+XRACK_LIVE_FILE="$PWD/examples/ironwood/ironwood.xr" bazel run --config=fast-ui //examples/ironwood:frame_bench_live -- "${args[@]}"
+```
+
+The `skeleton` line includes warm-up. `dispatches` counts batches of GPU
+jobs, `palettes` counts newly composed poses and `hits` counts resident
+poses. `bytes` covers the job list, joint samples and inverse bind uploads.
+`legacy_uploads` counts reference palette uploads. Check these counters
+before attributing a timing difference to GPU animation.
+
+For native presentation feedback, start a separate window for each host.
+Keep the display unlocked and avoid running a build during measurement.
+
+```sh
+for host in play play_live; do
+    dir="$PWD/.tools/ironwood-window/$host"
+    mkdir -p "$dir"
+    XRACK_FRAME_STREAM=1 XRACK_FRAME_PROFILE_DIR="$dir" bazel run --config=fast-ui "//examples/ironwood:$host" -- --window-bench 14 --battle-size 96 --queue-depth 2 --quality native
+    python3 tools/profiling/ironwood_session.py "$dir" --target-fps 60 --warmup 4
+done
+```
+
+The window includes real loopback network scheduling. Compare its
+presentation intervals and missed deadlines across runs. Use the fixed
+replay for pixel comparisons because live matches can advance at different
+times.
+
 ### Four-player combat and sustained performance
 
 The `--battle-size` field specifies the number of combat units for each faction, with values ranging from 8 to 96. The official game window displays from the Western Commander's perspective. The command, battle, verification, and rollback logic for a single server and four independent TCP clients are reused in a normal room. Four seats are controlled by commands sent by the script, while the three background clients do not have separate rendering windows. The port is assigned by the system using the IPv4 loop address, and no test rules are enabled in normal rooms.

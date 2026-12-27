@@ -80,6 +80,7 @@ filegroup(
         "src/scene3d/material_sampling.wgsl",
         "src/scene3d/depth.wgsl",
         "src/scene3d/skin.wgsl",
+        "src/scene3d/skeleton.wgsl",
         "src/scene3d/supersampling.wgsl",
         "src/scene3d/temporal.wgsl",
         "src/scene3d/tone_map.wgsl",
