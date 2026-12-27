@@ -6,6 +6,7 @@ from pathlib import Path
 import shutil
 import sys
 import tempfile
+import tomllib
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -14,9 +15,37 @@ release = importlib.import_module("version")
 
 
 class ReleaseVersionTest(unittest.TestCase):
+    def test_platform_dependencies_are_pinned_for_bazel(self) -> None:
+        # An existing transitive crate can mask a missing direct dependency on
+        # the developer's host. Check all targets, including cross builds.
+        lock = json.loads((ROOT / "Cargo.Bazel.lock").read_text(encoding="utf-8"))
+        workspace = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))
+        shared = workspace["workspace"]["dependencies"]
+        for member, folder in lock["workspace_members"].items():
+            manifest = ROOT / folder / "Cargo.toml"
+            cargo = tomllib.loads(manifest.read_text(encoding="utf-8"))
+            deps = lock["crates"][member]["common_attrs"].get("deps", [])
+            if isinstance(deps, list):
+                deps = {"common": deps}
+            for cfg, target in cargo.get("target", {}).items():
+                common = deps.get("common", [])
+                selected = deps.get("selects", {}).get(cfg, [])
+                pinned = {entry["id"].split()[0] for entry in common + selected}
+                for alias, value in target.get("dependencies", {}).items():
+                    spec = value if isinstance(value, dict) else {}
+                    if spec.get("workspace") and isinstance(shared[alias], dict):
+                        spec = {**shared[alias], **spec}
+                    if "path" in spec or spec.get("optional"):
+                        continue
+                    with self.subTest(member=member, cfg=cfg, dependency=alias):
+                        self.assertIn(
+                            spec.get("package", alias),
+                            pinned,
+                            "Refresh Cargo.Bazel.lock with CARGO_BAZEL_REPIN=workspace",
+                        )
+
     def test_compiler_payloads_have_matching_tail_crates(self) -> None:
         import compiler_bundles as bundles
-        import tomllib
 
         hosts = bundles.hosts()
         self.assertEqual(len(hosts), 5)
