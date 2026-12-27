@@ -253,13 +253,24 @@ pub(crate) mod tests {
             return Ok(());
         }
         let (d, q) = pollster::block_on(a.request_device(&desc))?;
-        verify(&d, &q)?;
+        // Exercise the same acceleration structures across submissions,
+        // including on software adapters using portable path traversal.
+        verify_submissions(&d, &q, 4)?;
         Ok(())
     }
 }
 
 #[cfg(not(target_family = "wasm"))]
 pub(crate) fn verify(d: &w::Device, q: &w::Queue) -> Result<(), Box<dyn std::error::Error>> {
+    verify_submissions(d, q, 1)
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn verify_submissions(
+    d: &w::Device,
+    q: &w::Queue,
+    count: u32,
+) -> Result<(), Box<dyn std::error::Error>> {
     if !d.features().contains(w::Features::EXPERIMENTAL_RAY_QUERY) {
         return Err("Native ray queries are not enabled".into());
     }
@@ -278,9 +289,14 @@ pub(crate) fn verify(d: &w::Device, q: &w::Queue) -> Result<(), Box<dyn std::err
     ));
     enc.build_acceleration_structures([], [&top]);
     q.submit([enc.finish()]);
-    let result = probe(d, q, &top)?;
-    if result != [7, 0] {
-        return Err(format!("Expected a triangle hit and a miss, got {result:?}").into());
+    for frame in 0..count {
+        let result = probe(d, q, &top)?;
+        if result != [7, 0] {
+            return Err(format!(
+                "Expected a triangle hit and a miss on frame {frame}, got {result:?}"
+            )
+            .into());
+        }
     }
     Ok(())
 }

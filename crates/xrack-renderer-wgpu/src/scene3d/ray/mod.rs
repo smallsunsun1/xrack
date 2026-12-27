@@ -83,13 +83,71 @@ pub(super) fn motion_requested() -> bool {
     let s = settings();
     s.flags & PATH != 0 && s.denoise && s.temporal
 }
+
+// ARM64 WARP passes the triangle probe but loses the D3D12 device on
+// the first full path dispatch. Decide before submitting any path work.
+fn warp_path_mode(
+    mode: Backend,
+    path: bool,
+    windows_arm64: bool,
+    api: w::Backend,
+    kind: w::DeviceType,
+) -> Result<Backend, &'static str> {
+    if windows_arm64 && path && api == w::Backend::Dx12 && kind == w::DeviceType::Cpu {
+        match mode {
+            Backend::Auto => return Ok(Backend::Compute),
+            Backend::Query => {
+                return Err(
+                    "Native path tracing loses the device on Windows ARM64 WARP. Use auto or compute.",
+                );
+            }
+            _ => {}
+        }
+    }
+    Ok(mode)
+}
+
+#[test]
+fn warp_path_policy_only_changes_arm64_software_path_tracing() {
+    use w::Backend::{Dx12, Vulkan};
+    use w::DeviceType::{Cpu, DiscreteGpu};
+    let mode = |backend| warp_path_mode(backend, true, true, Dx12, Cpu);
+    assert!(matches!(mode(Backend::Auto), Ok(Backend::Compute)));
+    assert!(mode(Backend::Query).is_err());
+    for explicit in [Backend::Off, Backend::Compute, Backend::Default] {
+        assert!(mode(explicit) == Ok(explicit));
+    }
+    for (path, arm, api, kind) in [
+        (false, true, Dx12, Cpu),
+        (true, false, Dx12, Cpu),
+        (true, true, Vulkan, Cpu),
+        (true, true, Dx12, DiscreteGpu),
+    ] {
+        for requested in [Backend::Auto, Backend::Query] {
+            assert!(warp_path_mode(requested, path, arm, api, kind) == Ok(requested));
+        }
+    }
+}
+
 pub(crate) async fn device(
     adapter: &w::Adapter,
     standard: w::DeviceDescriptor<'_>,
 ) -> Result<(w::Device, w::Queue), String> {
+    let info = adapter.get_info();
     let mode = backend();
+    let mode = if matches!(mode, Backend::Auto | Backend::Query) {
+        warp_path_mode(
+            mode,
+            path::enabled(),
+            cfg!(all(windows, target_arch = "aarch64")),
+            info.backend,
+            info.device_type,
+        )?
+    } else {
+        mode
+    };
     if matches!(mode, Backend::Auto | Backend::Query)
-        || (mode == Backend::Default && auto_query(&adapter.get_info()))
+        || (mode == Backend::Default && auto_query(&info))
     {
         let mut desc = standard.clone();
         if native::request(&mut desc, adapter) {
@@ -1296,13 +1354,17 @@ fn native_path_keeps_stationary_objects_visible() -> Result<(), Box<dyn std::err
         if native::query_blocker(&adapter).is_some() {
             return Ok(());
         }
+        let info = adapter.get_info();
+        let fallback = cfg!(all(windows, target_arch = "aarch64"))
+            && info.backend == w::Backend::Dx12
+            && info.device_type == w::DeviceType::Cpu;
         let result = std::process::Command::new(std::env::current_exe()?)
             .args([
                 "native_path_keeps_stationary_objects_visible",
                 "--nocapture",
             ])
             .env("XRACK_STATIONARY_CHILD", "1")
-            .env("XRACK_RAY_TRACING", "query")
+            .env("XRACK_RAY_TRACING", if fallback { "auto" } else { "query" })
             .env("XRACK_RT_MODE", "path")
             .env("XRACK_RT_DEBUG", "off")
             .status()?;
@@ -1344,6 +1406,11 @@ fn native_path_keeps_stationary_objects_visible() -> Result<(), Box<dyn std::err
     // Limit software ray dispatches on WARP while checking the same four
     // submissions, camera aspect ratio and minimum number of changed channels.
     let info = gpu.device.adapter_info();
+    let native = gpu
+        .device
+        .features()
+        .contains(w::Features::EXPERIMENTAL_RAY_QUERY);
+    assert_eq!(native, backend() == Backend::Query);
     gpu.device.set_device_lost_callback(|reason, message| {
         eprintln!("Stationary ray test device lost: {reason:?} {message}");
     });
@@ -1376,7 +1443,7 @@ fn native_path_keeps_stationary_objects_visible() -> Result<(), Box<dyn std::err
     let base = draw(&scene)?.rgba;
     scene.children[0].set_property("ray-tracing", Value::Bool(true));
     for step in 0..4 {
-        eprintln!("Ray query frame {step}");
+        eprintln!("Path frame {step}, native query={native}");
         let pixels = draw(&scene)?.rgba;
         let changed = pixels
             .iter()
@@ -1386,5 +1453,6 @@ fn native_path_keeps_stationary_objects_visible() -> Result<(), Box<dyn std::err
         eprintln!("Frame {step} changed {changed} channels");
         assert!(changed > 100, "frame {step}, changed {changed}");
     }
+    assert_eq!(gpu.scene_draw_stats().path_frames, 4);
     Ok(())
 }
