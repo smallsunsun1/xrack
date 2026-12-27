@@ -1,0 +1,42 @@
+name: Linux renderer diagnosis
+on:
+  push:
+    branches: ['verify/xrack-0.16.0-linux']
+    paths: ['.github/workflows/diagnose-renderer.yml']
+permissions:
+  contents: read
+jobs:
+  renderer:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - name: Prepare the software Vulkan environment
+        run: |
+          bash tools/release/install_ci_linux_deps.sh libvulkan1 mesa-vulkan-drivers gdb
+          dpkg-query -W mesa-vulkan-drivers
+          df -h .
+      - name: Build the renderer tests and retain symbols
+        shell: bash
+        run: |
+          cargo test --locked --release --no-run --message-format=json -p xrack-renderer-wgpu --lib > "$RUNNER_TEMP/tests.json"
+          bin=$(jq -r 'select(.executable and .profile.test) | .executable' "$RUNNER_TEMP/tests.json" | tail -1)
+          test -x "$bin"
+          echo "RENDER_TEST=$bin" >> "$GITHUB_ENV"
+      - name: Exercise managed pressure and all renderer cases
+        shell: bash
+        env:
+          RUST_TEST_THREADS: 1
+          RUST_BACKTRACE: 1
+        run: |
+          rc=0
+          "$RENDER_TEST" --nocapture > "$RUNNER_TEMP/result" 2>&1 || rc=$?
+          tail -32 "$RUNNER_TEMP/result"
+          if [[ "$rc" -ne 0 ]]; then
+            last=$(grep '^test ' "$RUNNER_TEMP/result" | tail -1 | awk '{print $2}')
+            echo "Reproducing $last"
+            gdb --batch -q -ex 'set pagination off' -ex 'set print thread-events off' -ex run -ex 'bt 32' -ex 'thread apply all bt 6' --args "$RENDER_TEST" --exact "$last" --nocapture || true
+          fi
+          exit "$rc"
