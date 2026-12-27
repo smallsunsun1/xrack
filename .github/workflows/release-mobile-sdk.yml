@@ -45,7 +45,13 @@ jobs:
         id: source
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 tools/release/mobile_artifacts.py
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == push && -f tools/release/candidate.py && "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            run_id=$(python3 tools/release/candidate.py)
+            printf 'android=%s\nios=%s\nplatforms=[]\n' "$run_id" "$run_id" >> "$GITHUB_OUTPUT"
+          else
+            python3 tools/release/mobile_artifacts.py
+          fi
 
   build:
     needs: plan

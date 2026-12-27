@@ -104,6 +104,7 @@ jobs:
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: mobile-sdk-${{ matrix.platform }}
+          overwrite: true
           path: .tools/mobile-sdk-release/*
           if-no-files-found: error
           # The SDKs and their nested binaries are already compressed.

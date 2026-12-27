@@ -94,8 +94,8 @@ Each of the five compiler crates depends on a matching, version-pinned `-tail` c
 
 1. Freeze the intended changes. Run `python3 tools/release/version.py set 0.16.0` when changing versions. This updates package manifests, templates, examples and lockfiles, including the separate Emberwatch workspace. Review both Cargo and Bazel locks for unrelated upgrades.
 2. Run the checks below with Python 3.11 or later. The package command shares `BOOTSTRAP_CRATES` with CI and the publisher, including `xrack-core`, `xrack-macros`, `xrack-ecs` and `xrack-game`. It compiles the archived sources. Use `--allow-dirty` only for a local rehearsal. Use `--no-verify` only for archive inventory.
-3. After merging, require successful **CI** and **Python wheels** push runs for the exact main commit. If a hosted runner never acquired a job, retry the failed jobs on that commit.
-4. Run [Release candidate checks](../.github/workflows/release-preflight.yml) manually on main. The read-only workflow verifies five compiler bundles, staged Cargo packages, C++ SDKs, VSIX files and wheels. It [builds and tests both mobile SDKs](../.github/workflows/build-mobile-sdk.yml) without publishing or tagging. Wait for the entire run to pass, then tag that exact commit. The [tag workflow](../.github/workflows/release-mobile-sdk.yml) reuses the successful preflight archives and builds only missing or expired platforms. Repeat preflight if the commit changes.
+3. Once the intended commit is on main, start [Release candidate checks](../.github/workflows/release-preflight.yml) with `gh workflow run release-preflight.yml --ref main`. Check the commit in the run title. This read-only workflow pins that commit and starts full desktop CI, Python wheels and both mobile SDKs in parallel. Later main pushes only run [quick checks](../tools/ci/README.md#choose-a-run) and cannot supersede this run.
+4. Wait for the complete candidate to pass. If a job never got a runner or failed for an infrastructure reason, retry the failed jobs in that run with `gh run rerun RUN_ID --failed`. A code fix requires a fresh candidate. Stable tag workflows require one successful candidate for the exact commit with all 23 release artifacts present and unexpired. Tag that verified commit explicitly, even if main has advanced.
 5. Check mobile consumer results and the [device matrix](testing/mobile.md). Confirm the registry token can create new crate names. Tag only the verified commit. After publication, verify Gradle and SwiftPM consumers against the public registries.
 
 ```sh
@@ -114,13 +114,13 @@ Run [Release XRack](../.github/workflows/release-crates.yml) manually with the w
 
 Configure the `CARGO_REGISTRY_TOKEN` secret in the GitHub `crates-io` environment and allow deployment from release tags. For a first release, the token must permit publishing new crates. If an upload stops partway through, rerun the same workflow. It verifies published versions and their source commits. Keep the workspace version, internal crate dependencies, host package versions, Bazel target versions, and Cargo consumer examples in sync.
 
-When release tooling has changed since an existing stable tag, run **Release XRack** on `main`, enter the version, and select **Publish an existing release tag from main**. The `crates-io` environment must allow deployments from `main`. The job reads the tagged source, reuses artifacts from its successful main CI run, then verifies and publishes Cargo packages and GitHub archives with the current packaging tools. Main CI checks compiler and MLIR crate sizes on each platform.
+When release tooling has changed since an existing stable tag, run **Release XRack** on `main`, enter the version, and select **Publish an existing release tag from main**. The `crates-io` environment must allow deployments from `main`. The job reads the tagged source, reuses artifacts from its successful candidate run (or the original main workflows for legacy tags), then verifies and publishes Cargo packages and GitHub archives with the current packaging tools. The candidate checks compiler and MLIR crate sizes on each platform.
 
 ## VS Code Marketplace
 
 Run `bazel build --config=vsix //crates/xrack-lsp:vsix` from the repository root. The output is `bazel-bin/tools/xrack-<version>-<platform>.vsix`. Bazel uses `aspect_rules_js` to resolve dependencies from the pnpm lockfile. Packaging and publishing call the generated `vsce_binary` using the Bazel Node.js and npm toolchain. Bazel also provides the native binaries, fallback SDK, and licenses. CI runs `//tools:vscode_js_test` and `//tools:vscode_vsix_test` to verify the extension and its packaged binaries.
 
-Stable Marketplace and Cargo releases use the same `vX.Y.Z` tag. Update the Cargo workspace and `crates/xrack-lsp/vscode/package.json` together and verify that main CI passed on the target commit. The workflow reuses the five platform VSIX packages from CI and publishes through the `vscode-marketplace` environment and the Marketplace's GitHub OIDC trust policy. [Release XRack](../.github/workflows/release-crates.yml) · [Marketplace](https://marketplace.visualstudio.com/items?itemName=SunJiahe.xrack)
+Stable Marketplace and Cargo releases use the same `vX.Y.Z` tag. Update the Cargo workspace and `crates/xrack-lsp/vscode/package.json` together and verify that Release candidate checks passed on the target commit. The workflow reuses the five platform VSIX packages from the candidate and publishes through the `vscode-marketplace` environment and the Marketplace's GitHub OIDC trust policy. [Release XRack](../.github/workflows/release-crates.yml) · [Marketplace](https://marketplace.visualstudio.com/items?itemName=SunJiahe.xrack)
 
 If the Marketplace environment permits only version tags, rerun the original tag workflow after completing the Cargo release. The workflow verifies the published crate provenance and skips duplicate uploads. If `main` is allowed to deploy, run **Release XRack** on `main`, enter the stable version, and select **Publish the verified VSIX packages for an existing stable Cargo release**. This reuses CI artifacts from the tagged commit and verifies that the Cargo release succeeded. The `vscode-marketplace` environment must allow deployments from `main` for this action.
 
@@ -128,9 +128,9 @@ If the Marketplace environment permits only version tags, rerun the original tag
 
 Run `bazel build //bindings/python:wheel` to produce wheels under `bazel-bin/bindings/python/dist/`. Bazel repairs Linux wheels with pinned auditwheel and patchelf versions. CI uses `//bindings/python:wheel_test` to install and test the final wheel in an isolated directory.
 
-Before pushing `vX.Y.Z`, check that the **Python wheels** workflow passed on the target commit on `main`. A stable tag triggers the [Python wheels](../.github/workflows/python.yml) publication job. It reuses the five platform wheels from that commit, verifies their versions and platforms, and uploads through Trusted Publishing in the `pypi` environment.
+Before pushing `vX.Y.Z`, check that **Release candidate checks** verified all five wheels for the target commit. A stable tag triggers the [Python wheels](../.github/workflows/python.yml) publication job. It reuses the five platform wheels from that commit, verifies their versions and platforms, and uploads through Trusted Publishing in the `pypi` environment.
 
-To resume a stable PyPI release, manually run **Python wheels** on `main` and pass the original tag as `release-tag`. The publication job uses the tagged commit and its wheels verified by the main workflow.
+To resume a stable PyPI release, manually run **Python wheels** on `main` and pass the original tag as `release-tag`. The publication job uses the tagged commit and its wheels verified by the candidate workflow.
 
 ## C++ SDK
 
@@ -144,7 +144,7 @@ and uploads them to the existing GitHub Release. See the [C++ bindings guide](..
 
 ## GitHub Actions
 
-[CI](../.github/workflows/ci.yml) tests Cargo desktop dependencies and the Bazel compiler on macOS arm64, Linux x64 and arm64, and Windows x64 and arm64. Each platform runs AOT and interpreter examples outside the checkout with staged release artifacts and uploads archives and checksums. The Linux x64 job also uploads Cargo-verified runtime packages. Use `//tests:gpu_test` for local hardware GPU tests.
+Full [CI](../.github/workflows/ci.yml) tests Cargo desktop dependencies and the Bazel compiler on macOS arm64, Linux x64 and arm64, and Windows x64 and arm64. Each platform runs AOT and interpreter examples outside the checkout with staged release artifacts and uploads archives and checksums. The Linux x64 job also uploads Cargo-verified runtime packages. Use `//tests:gpu_test` for local hardware GPU tests.
 
 Windows Cargo jobs verify a pinned [DirectX Shader Compiler archive](https://github.com/microsoft/DirectXShaderCompiler/releases/tag/v1.10.2611) and select the runner's native DLLs for wgpu. The test harness runs one case at a time to avoid contention between WARP devices. The depth and shadow comparison logs each camera angle and rendering path before readback. These settings apply only to the CI job.
 

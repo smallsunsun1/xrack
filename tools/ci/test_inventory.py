@@ -73,7 +73,7 @@ def main() -> int:
     )
     workflow = "\n".join(
         (ROOT / ".github/workflows" / filename).read_text(encoding="utf-8")
-        for filename in ("ci.yml", "python.yml")
+        for filename in ("ci.yml", "ci-host.yml", "build-python.yml")
     )
     errors = audit(data, workflow)
     if errors:

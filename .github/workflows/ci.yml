@@ -8,6 +8,11 @@ on:
     - cron: "20 18 * * *"
   workflow_dispatch:
     inputs:
+      focus:
+        description: Run all desktop checks or isolate the Windows ARM64 ray test
+        type: choice
+        options: [full, windows-arm64-ray]
+        default: full
       package-vsix:
         description: Build and smoke-test the five VSIX packages
         type: boolean
@@ -35,19 +40,43 @@ permissions:
   contents: read
 
 concurrency:
-  # First attempts share a moving branch tip. Keep reruns on their original
-  # commit, separate from new pushes and the legacy ci-refs/heads/main group.
+  # Only lightweight push checks and superseded PRs follow a moving ref.
+  # A manual or reusable run owns its commit for its entire lifetime.
   group: >-
-    ci-${{ github.event_name == 'schedule' && 'nightly' ||
-           inputs.source-sha ||
-           github.ref == 'refs/heads/main' && github.run_attempt > 1 && format('main-rerun-{0}', github.run_id) ||
-           github.ref == 'refs/heads/main' && 'main-tip' ||
-           github.ref }}
-  cancel-in-progress: true
+    xrack-ci-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'quick-main' ||
+      github.event_name == 'pull_request' && github.ref ||
+      github.event_name == 'schedule' && 'nightly' || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
 
 jobs:
+  quick:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    name: Main checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check whitespace and formatting across this push
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          if ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+            BEFORE=$(git hash-object -t tree -w /dev/null)
+          fi
+          git diff --check "$BEFORE" HEAD
+          git diff --diff-filter=ACMR --name-only -z "$BEFORE" HEAD -- '*.rs' |
+            xargs -0 -r -n 50 rustfmt --edition 2024 --config skip_children=true --check --
+      - name: Verify release metadata, module layout and CI tooling
+        run: python3 tools/ci/quick.py
+      - name: Test the core and syntax crates
+        run: cargo test --locked --lib -p xrack-core -p xrack-syntax
+
   runtime:
-    if: github.event_name != 'schedule'
+    if: github.event_name != 'schedule' && (github.event_name != 'push' || github.ref != 'refs/heads/main')
     name: Cargo runtime (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     # A cold release build plus the Linux package verification can exceed 30 minutes.
@@ -55,7 +84,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-26, ubuntu-24.04, ubuntu-24.04-arm, windows-2025, windows-11-arm]
+        os: ${{ fromJSON(inputs.focus == 'windows-arm64-ray' && '["windows-11-arm"]' || '["macos-26","ubuntu-24.04","ubuntu-24.04-arm","windows-2025","windows-11-arm"]') }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
@@ -110,7 +139,36 @@ jobs:
           $arch = $env:RUNNER_ARCH.ToLowerInvariant()
           $dll = Get-Item (Join-Path $root "build/native/bin/$arch/d3d10warp.dll")
           "XRACK_TEST_WARP_DLL=$($dll.FullName)" >> $env:GITHUB_ENV
+      - name: Restore isolated renderer dependencies
+        if: inputs.focus == 'windows-arm64-ray'
+        id: renderer-cache
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: &renderer_cache |
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
+            .tools/cargo-build/release
+          key: ray-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml', 'Cargo.toml', 'crates/*/Cargo.toml') }}
+      - name: Compile the isolated ARM64 regression
+        if: inputs.focus == 'windows-arm64-ray'
+        run: cargo test --locked --release -p xrack-renderer-wgpu --lib --no-run
+      - name: Save the compiled dependencies even if the GPU later fails
+        if: inputs.focus == 'windows-arm64-ray' && steps.renderer-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: *renderer_cache
+          key: ${{ steps.renderer-cache.outputs.cache-primary-key }}
+      - name: Check all four native path frames on ARM64 WARP
+        if: inputs.focus == 'windows-arm64-ray'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --locked --release -p xrack-renderer-wgpu --lib -- \
+            --exact scene3d::ray::native_path_keeps_stationary_objects_visible --nocapture 2>&1 | tee ray.log
+          grep -F 'test result: ok. 1 passed' ray.log
+          grep -F 'Frame 3 changed' ray.log
       - name: Test Cargo runtime and desktop host
+        if: inputs.focus != 'windows-arm64-ray'
         shell: bash
         run: |
           renderer=(-p xrack-painter -p xrack-renderer-wgpu)
@@ -137,20 +195,14 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: cargo-packages
+          overwrite: true
           path: .tools/cargo-build/package/*.crate
           include-hidden-files: true
           if-no-files-found: error
 
   compiler:
-    if: github.event_name != 'schedule'
-    name: Bazel compiler (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    # Cold LLVM builds need time for the release checks and cache upload on every runner.
-    timeout-minutes: 360
-    env:
-      CARGO_BAZEL_ISOLATED: "false"
-      PACKAGE_VSIX: ${{ inputs.package-vsix || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
-    strategy: &compiler_platforms
+    if: github.event_name != 'schedule' && (github.event_name != 'push' || github.ref != 'refs/heads/main') && inputs.focus != 'windows-arm64-ray'
+    strategy:
       fail-fast: false
       matrix:
         include:
@@ -164,433 +216,14 @@ jobs:
             target: x86_64-pc-windows-msvc
           - os: windows-11-arm
             target: aarch64-pc-windows-msvc
-    steps:
-      - &checkout_release_source
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-        with:
-          ref: ${{ inputs.source-sha || github.sha }}
-          persist-credentials: false
-      # Reusable release jobs can build a commit from before the tools reorganization.
-      - &locate_release_scripts
-        name: Locate release scripts in the selected checkout
-        shell: bash
-        run: |
-          scripts=tools
-          if [[ -f tools/release/package_xrackc.py ]]; then scripts=tools/release; fi
-          echo "RELEASE_SCRIPTS=$scripts" >> "$GITHUB_ENV"
-      - name: Configure Windows shell and SDK license settings
-        if: runner.os == 'Windows'
-        shell: pwsh
-        env:
-          BAZEL_MSVC_RUNTIME_VISUAL_STUDIO_EULA: ${{ vars.BAZEL_MSVC_RUNTIME_VISUAL_STUDIO_EULA }}
-          BAZEL_WINDOWS_SDK_EULA: ${{ vars.BAZEL_WINDOWS_SDK_EULA }}
-        run: |
-          if ($env:BAZEL_MSVC_RUNTIME_VISUAL_STUDIO_EULA -ne '1' -or $env:BAZEL_WINDOWS_SDK_EULA -ne '1') {
-            throw 'Set BAZEL_MSVC_RUNTIME_VISUAL_STUDIO_EULA and BAZEL_WINDOWS_SDK_EULA to 1 after confirming the Microsoft licenses.'
-          }
-          "BAZEL_SH=C:/msys64/usr/bin/bash.exe" >> $env:GITHUB_ENV
-          "BAZEL_MSVC_RUNTIME_VISUAL_STUDIO_EULA=$env:BAZEL_MSVC_RUNTIME_VISUAL_STUDIO_EULA" >> $env:GITHUB_ENV
-          "BAZEL_WINDOWS_SDK_EULA=$env:BAZEL_WINDOWS_SDK_EULA" >> $env:GITHUB_ENV
-      - &native_windows_rust
-        name: Select native Rust on Windows arm64
-        if: matrix.os == 'windows-11-arm'
-        run: rustup set default-host aarch64-pc-windows-msvc
-      - &check_compiler_host
-        name: Check compiler packaging host
-        shell: bash
-        env:
-          XRACK_TARGET: ${{ matrix.target }}
-        run: |
-          rustc -vV | tr -d '\r' | grep -Fx "host: $XRACK_TARGET"
-      - uses: bazel-contrib/setup-bazel@c5acdfb288317d0b5c0bbd7a396a3dc868bb0f86 # 0.19.0
-        with:
-          bazelisk-cache: true
-          repository-cache: |
-            - .bazelversion
-            - MODULE.bazel
-            - Cargo.lock
-          disk-cache: true
-          # PR merge refs and release tags can restore main's cache.
-          cache-save: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-          bazelrc: |
-            build --jobs=${{ runner.os == 'macOS' && '3' || '4' }}
-            build --experimental_disk_cache_gc_max_size=100G
-      - name: Enforce the 1,000-line function limit
-        if: matrix.os == 'ubuntu-24.04'
-        run: bazel run --lockfile_mode=update //tools/ci:function_length
-      - name: Check Rust formatting through Bazel
-        if: runner.os == 'macOS'
-        run: |
-          bazel build --config=fmt --lockfile_mode=update //... //tests:gpu_test //benchmarks:ui_frame_benchmark
-          bazel run @xrack_rust_host_tools//:rustfmt -- --check --edition 2024 \
-            "$GITHUB_WORKSPACE/examples/cargo-consumer/build.rs" \
-            "$GITHUB_WORKSPACE/examples/cargo-consumer/src/main.rs" \
-            "$GITHUB_WORKSPACE/examples/cargo-consumer/tests/ui_test.rs" \
-            "$GITHUB_WORKSPACE/examples/desktop-notes/build.rs" \
-            "$GITHUB_WORKSPACE/examples/desktop-notes/src/lib.rs" \
-            "$GITHUB_WORKSPACE/examples/desktop-notes/src/main.rs" \
-            "$GITHUB_WORKSPACE/examples/desktop-notes/tests/editor.rs" \
-            "$GITHUB_WORKSPACE/examples/inspection-workbench/build.rs" \
-            "$GITHUB_WORKSPACE/examples/inspection-workbench/src/lib.rs" \
-            "$GITHUB_WORKSPACE/examples/inspection-workbench/src/main.rs" \
-            "$GITHUB_WORKSPACE/examples/inspection-workbench/tests/workflows.rs"
-      - name: Install software Vulkan for pixel regression tests
-        if: matrix.os == 'ubuntu-24.04'
-        run: bash ${{ env.RELEASE_SCRIPTS }}/install_ci_linux_deps.sh libvulkan1 mesa-vulkan-drivers fonts-dejavu-core fonts-noto-cjk
-      - name: Check offscreen pixels and software Vulkan rendering
-        id: pixels
-        if: matrix.os == 'ubuntu-24.04'
-        shell: bash
-        run: |
-          suites=( //tests:ci_pixels )
-          if [[ "$GITHUB_EVENT_NAME" != pull_request ]]; then
-            suites+=( //tests:ci_gpu )
-          fi
-          # Each Rust harness starts multiple tests unless explicitly serialized.
-          # On lavapipe every independent device shares the runner's CPU cores.
-          bazel test --lockfile_mode=update --test_output=errors --keep_going \
-            --nocache_test_results --test_env=WGPU_BACKEND=vulkan \
-            --test_env=RUST_TEST_THREADS=1 --test_timeout=1200 \
-            --test_env=XRACK_PEER_VERIFY_ONLY=1 --local_test_jobs=1 "${suites[@]}"
-      - name: Retain mismatched HUD images
-        if: failure() && steps.pixels.outcome == 'failure'
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        with:
-          name: frame-comparison-${{ github.run_attempt }}
-          path: bazel-testlogs/tests/frame_golden_test/
-          retention-days: 7
-          if-no-files-found: ignore
-      - name: Report oversized GPU failures
-        if: failure() && steps.pixels.outcome == 'failure'
-        shell: bash
-        run: |
-          # Bazel suppresses test output over 1 MiB. Keep panic locations and
-          # test names visible even when a dependency prints a full image.
-          for log in bazel-testlogs/{tests,benchmarks}/*/test.log; do
-            [[ -f "$log" && $(stat -Lc %s "$log") -ge 1048576 ]] || continue
-            echo "$log"
-            awk '/FAILED|panicked at|^Error: / { print substr($0, 1, 300) }' "$log"
-          done
-      - name: Test media playback, sound effects, and voice audio
-        run: >-
-          bazel test --config=media --lockfile_mode=update --nocache_test_results --keep_going
-          //tests:ci_media
-          //examples/voice:voice
-      - name: Check mobile voice on its supported hosts
-        if: runner.os != 'Windows'
-        run: bazel test --config=media --lockfile_mode=update //tests:ci_voice
-      - name: Check test inventory and compiler dependencies
-        if: matrix.os == 'ubuntu-24.04'
-        run: |
-          python3 tools/ci/test_inventory.py
-          python3 tools/ci/check_boundaries.py
-          python3 tools/ci/host_types.py
-          python3 -m unittest discover -s tools/ci
-      - name: Verify Windows allocator DLLs and Rust heap ownership
-        if: runner.os == 'Windows'
-        run: bazel test --lockfile_mode=update --test_output=errors //bazel/allocator:allocator_test
-      - name: Verify native controls and document editing
-        run: >-
-          bazel test --lockfile_mode=update --test_output=errors
-          //examples/rust-native:items_test //examples/code-editor:editor_test
-          //examples/document-editor:editor_test
-      - name: Test language, runtime and desktop behavior
-        run: bazel test --announce_rc --lockfile_mode=update //tests:ci_core //tests:ci_regression
-      - name: Test host contracts, game smoke tests and mobile scaffolding
-        id: host_contracts
-        if: matrix.os == 'ubuntu-24.04'
-        run: >-
-          bazel test --lockfile_mode=update --test_output=errors
-          --noruns_per_test_detects_flakes
-          '--runs_per_test=//examples/(game-editor:watchtower_test|emberwatch:playthrough_test)$@2'
-          '--flaky_test_attempts=//examples/(game-editor:watchtower_test|emberwatch:playthrough_test)$@1'
-          //tests:ci_hosts //tests:ci_games_smoke //tests:ci_editor
-      - name: Retain game failure logs and rehearsal inputs
-        if: failure() && steps.host_contracts.outcome == 'failure'
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        with:
-          name: game-reproduction-${{ github.run_attempt }}
-          if-no-files-found: ignore
-          retention-days: 7
-          path: |
-            bazel-testlogs/examples/game-editor/watchtower_test/
-            bazel-testlogs/examples/emberwatch/playthrough_test/
-      - name: Run all remaining game groups on main
-        if: matrix.os == 'ubuntu-24.04' && github.event_name != 'pull_request'
-        run: bazel test --lockfile_mode=update //tests:ci_games
-      - name: Verify generated GPU passes on Vulkan
-        if: matrix.os == 'ubuntu-24.04' && hashFiles('crates/xrack-renderer-wgpu/xrs_pixels_test.rs') != ''
-        run: >-
-          bazel test --define=xrg_live=true --lockfile_mode=update --test_output=errors
-          --test_env=WGPU_BACKEND=vulkan //tests:ci_gpu_compiler
-      - name: Verify generated source sizes and headless update budgets
-        if: runner.os == 'macOS'
-        run: |
-          bazel build --lockfile_mode=update --profile="$RUNNER_TEMP/ui-profile.gz" --generate_json_trace_profile \
-            //crates/xrack-compiler:xrack_codegen_driver //crates/xrack-compiler:xrackc \
-            //tests:table_workload_ui //tests:table_workload_probes
-          bazel test --lockfile_mode=update --nocache_test_results --test_output=all \
-            --test_arg=headless_table_preparation_work_stays_bounded --test_arg=table_batches_with_known_rows \
-            --test_arg=--exact --test_arg=--nocapture //benchmarks:ui_frame_benchmark
-          bazel test --lockfile_mode=update --nocache_test_results --test_output=all \
-            --test_arg=--nocapture //benchmarks:item_property_benchmark
-          python3 tools/ci/performance.py --output "$RUNNER_TEMP/ui-performance.json" --profile "$RUNNER_TEMP/ui-profile.gz"
-      - name: Check compiler benchmarks and compile hardware-only harnesses
-        if: runner.os == 'macOS'
-        run: |
-          bazel test --lockfile_mode=error --test_output=errors \
-            --test_arg=--ignored --test_arg=benchmark_transform_binding //benchmarks:compiler_benchmark
-          bazel build --lockfile_mode=error //benchmarks:drawing_benchmark //benchmarks:paint_nodes_benchmark
-      - name: Check dynamic frame work and record rendering baselines
-        if: hashFiles('benchmarks/gpu/regions.rs') != '' && (runner.os == 'macOS' || matrix.os == 'ubuntu-24.04' || (github.event_name == 'workflow_dispatch' && inputs.spatial-gpu))
-        shell: bash
-        run: |
-          if [[ "$RUNNER_OS" == Linux ]]; then export WGPU_BACKEND=vulkan; fi
-          bazel test --lockfile_mode=error --test_output=errors --nocache_test_results \
-            --test_env=WGPU_BACKEND --test_env=RUST_TEST_THREADS=1 //benchmarks:frame_regions_gpu_test
-          bazel run --lockfile_mode=error //benchmarks:frame_regions_bench -- --check-work \
-            > "$RUNNER_TEMP/render-baseline.jsonl"
-      - name: Verify repeated 3D workloads on the selected backend
-        if: hashFiles('benchmarks/gpu/gpu_bench.rs') != '' && (runner.os == 'macOS' || matrix.os == 'ubuntu-24.04' || (github.event_name == 'workflow_dispatch' && inputs.spatial-gpu))
-        shell: bash
-        run: |
-          case "$RUNNER_OS" in
-            macOS) backend=metal ;;
-            Windows) backend=dx12 ;;
-            Linux) backend=vulkan ;;
-            *) exit 1 ;;
-          esac
-          bazel build --lockfile_mode=error //benchmarks:gpu_bench
-          args=(--backend "$backend" --require any --scenes shadow,reflection,indirect,lod --modes off,compute --warmup 3 --frames 8)
-          python3 tools/profiling/gpu_bench.py "${args[@]}" --no-refit --output "$RUNNER_TEMP/scene-baseline"
-          python3 tools/profiling/gpu_bench.py "${args[@]}" --output "$RUNNER_TEMP/scene-repeat" \
-            --quality-only --check-refit --baseline "$RUNNER_TEMP/scene-baseline"
-      - name: Archive adapter-specific frame measurements
-        if: always() && hashFiles('benchmarks/gpu/regions.rs') != '' && (runner.os == 'macOS' || matrix.os == 'ubuntu-24.04' || (github.event_name == 'workflow_dispatch' && inputs.spatial-gpu))
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
-        with:
-          name: render-baseline-${{ matrix.target }}
-          if-no-files-found: ignore
-          path: |
-            ${{ runner.temp }}/render-baseline.jsonl
-            ${{ runner.temp }}/scene-baseline
-            ${{ runner.temp }}/scene-repeat
-      - name: Archive UI performance and build trace
-        if: runner.os == 'macOS' && always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
-        with:
-          name: ui-performance-${{ matrix.target }}
-          path: |
-            ${{ runner.temp }}/ui-performance.json
-            ${{ runner.temp }}/ui-profile.gz
-      - name: Check spatial scenes on a hardware GPU
-        if: github.event_name == 'workflow_dispatch' && inputs.spatial-gpu
-        run: >-
-          bazel test --lockfile_mode=update --nocache_test_results --test_output=all
-          --test_arg=--nocapture
-          --test_env=XRACK_SPATIAL_REQUIRE_HARDWARE=1
-          //tests:ci_hardware
-      - name: Measure hardware crowd rendering
-        if: github.event_name == 'workflow_dispatch' && inputs.spatial-gpu && hashFiles('benchmarks/world/world_gpu_bench.rs') != ''
-        shell: bash
-        run: |
-          bazel run --lockfile_mode=update //benchmarks:world_gpu_bench -- \
-            --uhd --actors 100000 --shard-size 25000 --frames 300 --unique-poses \
-            --materials --pbr --lod --distant --single-sided --voxelize --voxel-proxy \
-            --distant-voxels --levels 2 --completion --csv "$RUNNER_TEMP/world-completion.csv"
-      - name: Measure the mixed 4K city workload
-        if: github.event_name == 'workflow_dispatch' && inputs.spatial-gpu && hashFiles('benchmarks/world/city_gpu_bench.rs') != ''
-        shell: bash
-        run: |
-          bazel run --lockfile_mode=update //benchmarks:city_gpu_bench -- \
-            --frames 600 --warmup 36 --in-flight 2 --csv "$RUNNER_TEMP/city-full.csv"
-          bazel run --lockfile_mode=update //benchmarks:city_gpu_bench -- \
-            --frames 600 --warmup 36 --in-flight 2 --shadow-proxy --probe-shadows \
-            --lod-scale 0.45 --csv "$RUNNER_TEMP/city-balanced.csv"
-      - name: Upload hardware frame samples
-        if: github.event_name == 'workflow_dispatch' && inputs.spatial-gpu && always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
-        with:
-          name: world-completion-${{ matrix.target }}
-          path: |
-            ${{ runner.temp }}/world-completion.csv
-            ${{ runner.temp }}/city-full.csv
-            ${{ runner.temp }}/city-balanced.csv
-      - name: Run Clippy through Bazel
-        run: bazel build --config=lint --lockfile_mode=error --keep_going //... //tests:gpu_test //benchmarks:ui_frame_benchmark
-      - name: Run Clippy on the media backend
-        run: bazel build --config=lint --config=media --lockfile_mode=error //crates/xrack-media:xrack_media
-      - name: Check the Cargo dependency lock
-        run: git diff --exit-code -- Cargo.lock
-      - name: Test Cargo release planning and retries
-        if: matrix.os == 'ubuntu-24.04' && hashFiles('tools/release/test_publish_crates.py') != ''
-        run: bazel test --lockfile_mode=error //tools:publish_crates_test
-      - name: Package xrackc
-        run: python ${{ env.RELEASE_SCRIPTS }}/package_xrackc.py
-      - &linux_desktop_dependencies
-        name: Install Linux desktop SDK dependencies
-        if: runner.os == 'Linux'
-        run: bash ${{ env.RELEASE_SCRIPTS }}/install_ci_linux_deps.sh xz-utils
-      - name: Upload xrackc archive and checksum
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        with:
-          name: xrackc-${{ matrix.os }}
-          overwrite: true
-          path: |
-            .tools/dist/xrackc-*.tar.gz
-            .tools/dist/xrackc-*.sha256
-            .tools/dist/xrack-media-source-*.tar.gz
-          include-hidden-files: true
-          if-no-files-found: error
-          compression-level: 0
-      - name: Ensure CMake is installed for the macOS SDK consumer
-        if: runner.os == 'macOS' && hashFiles('tools/release/package_cpp_sdk.py', 'tools/package_cpp_sdk.py') != ''
-        shell: bash
-        run: if ! command -v cmake >/dev/null; then brew install cmake; fi
-      - name: Package and test the standalone C++ SDK
-        if: >-
-          hashFiles('tools/release/package_cpp_sdk.py', 'tools/package_cpp_sdk.py') != '' &&
-          (matrix.target == 'aarch64-apple-darwin' || hashFiles('bindings/sdk/cpp/cmake/XRackConfig.cmake.in') != '')
-        run: python ${{ env.RELEASE_SCRIPTS }}/package_cpp_sdk.py build
-      - name: Upload the verified C++ SDK and checksum
-        if: >-
-          hashFiles('tools/release/package_cpp_sdk.py', 'tools/package_cpp_sdk.py') != '' &&
-          (matrix.target == 'aarch64-apple-darwin' || hashFiles('bindings/sdk/cpp/cmake/XRackConfig.cmake.in') != '')
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        with:
-          name: xrack-cpp-sdk-${{ matrix.target }}
-          overwrite: true
-          path: |
-            .tools/cpp-dist/xrack-cpp-sdk-*.tar.gz
-            .tools/cpp-dist/xrack-cpp-sdk-*.tar.gz.sha256
-          include-hidden-files: true
-          if-no-files-found: error
-          compression-level: 0
-      - name: Package and smoke-test the native VSIX
-        if: env.PACKAGE_VSIX == 'true'
-        id: vsix
-        shell: bash
-        env:
-          # Preserve Bazel labels when Git Bash launches the Windows executable.
-          MSYS2_ARG_CONV_EXCL: "//"
-        run: |
-          bazel test --config=vsix --lockfile_mode=error --remote_download_outputs=toplevel \
-            //tools:vscode_js_test //tools:vscode_vsix_test //tools:vscode_vsix
-          bin="$(bazel info --config=vsix --lockfile_mode=error bazel-bin | tr -d '\r')"
-          echo "path=$bin/tools/xrack-*.vsix" >> "$GITHUB_OUTPUT"
-      - name: Upload the native VSIX
-        if: env.PACKAGE_VSIX == 'true'
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        with:
-          name: vscode-vsix-${{ matrix.target }}
-          overwrite: true
-          path: ${{ steps.vsix.outputs.path }}
-          include-hidden-files: true
-          if-no-files-found: error
-          compression-level: 0
-
-
-      - name: Check native game runtime for iOS and Android
-        if: github.event_name == 'workflow_dispatch' && inputs.game-mobile && matrix.os == 'macos-26'
-        run: |
-          bazel build --config=ios-device-check --lockfile_mode=update //crates/xrack:xrack_with_game
-          bazel build --config=android --lockfile_mode=update //crates/xrack:xrack_with_game
-
-  # A cold LLVM build and all the independent Cargo builds can exceed the
-  # hosted runner limit. Verify the uploaded archive on a clean machine.
-  consumer:
-    needs: compiler
-    if: github.event_name != 'schedule'
-    name: Cargo consumers (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 180
-    strategy: *compiler_platforms
-    env:
-      CARGO_TARGET_DIR: ${{ github.workspace }}/.tools/cargo-consumer
-    steps:
-      - *checkout_release_source
-      - *locate_release_scripts
-      - *native_windows_rust
-      - *check_compiler_host
-      - *linux_desktop_dependencies
-      - name: Download the compiler and native libraries from this run
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
-        with:
-          name: xrackc-${{ matrix.os }}
-          path: .tools/dist
-      - name: Ensure XZ supports the ARM64 filter on macOS
-        if: runner.os == 'macOS'
-        shell: bash
-        run: |
-          if ! xz --arm64 --lzma2=preset=0 --stdout </dev/null >/dev/null 2>&1; then
-            brew install xz
-            echo "$(brew --prefix xz)/bin" >> "$GITHUB_PATH"
-          fi
-      - name: Check compiler and MLIR crate sizes and test the standalone interpreter
-        run: python ${{ env.RELEASE_SCRIPTS }}/test_cargo_consumer.py .tools/dist ${{ matrix.target }} --interpreter
-      - name: Run the standalone Cargo consumer with the bundled compiler
-        run: python ${{ env.RELEASE_SCRIPTS }}/test_cargo_consumer.py .tools/dist ${{ matrix.target }}
-      - name: Verify the Rust UI, SDK widgets and optional ECS in a clean consumer
-        if: hashFiles('tools/release/version.py') != ''
-        run: python tools/release/test_cargo_consumer.py .tools/dist ${{ matrix.target }} --native
-      - name: Build and test the standalone desktop notes app
-        run: python ${{ env.RELEASE_SCRIPTS }}/test_cargo_consumer.py .tools/dist ${{ matrix.target }} --desktop-notes
-      - name: Build and test the standalone inspection workbench
-        run: python ${{ env.RELEASE_SCRIPTS }}/test_cargo_consumer.py .tools/dist ${{ matrix.target }} --inspection-workbench
-      - name: Run the standalone Cargo media consumer
-        run: python ${{ env.RELEASE_SCRIPTS }}/test_cargo_consumer.py .tools/dist ${{ matrix.target }} --media
-
-  web:
-    needs: compiler
-    if: github.event_name != 'schedule'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 90
-    steps:
-      - *checkout_release_source
-      - name: Download the Linux host compiler
-        if: hashFiles('examples/web/build.sh') != ''
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
-        with:
-          name: xrackc-ubuntu-24.04
-          path: .tools/dist
-      - name: Build the Chrome playground and both 2D variants
-        if: hashFiles('examples/web/build.sh') != ''
-        run: |
-          mkdir -p .tools/web-compiler
-          tar -xzf .tools/dist/xrackc-*-x86_64-unknown-linux-gnu.tar.gz --strip-components=1 -C .tools/web-compiler
-          export XRACKC="$PWD/.tools/web-compiler/xrackc"
-          rustup target add wasm32-unknown-unknown
-          cargo check --locked -p xrack --features game --target wasm32-unknown-unknown
-          if [[ -f examples/web/measure.cjs ]]; then
-            bash examples/web/build.sh all
-            bash examples/web/build.sh contract
-          else
-            bash examples/web/build.sh
-          fi
-      - name: Check public TypeScript declarations and run Chrome
-        if: hashFiles('examples/web/test.cjs') != ''
-        env:
-          XRACK_SOFTWARE_GPU: "1"
-          XRACK_WEB_ROUNDS: "0"
-        run: |
-          npm install --prefix .tools/web-tests --no-save --ignore-scripts playwright-core@1.62.1 typescript@5.9.3
-          export NODE_PATH="$PWD/.tools/web-tests/node_modules"
-          if [[ -f examples/web/measure.cjs ]]; then
-            .tools/web-tests/node_modules/.bin/tsc --noEmit --strict --target es2022 --module esnext \
-              --moduleResolution bundler --lib es2022,dom,esnext.disposable examples/web/tests/contracts.ts
-            node examples/web/measure.cjs | tee "$RUNNER_TEMP/web-sizes.jsonl"
-            node tests/web/test.cjs
-            node examples/web/test.cjs 2d
-            node examples/web/test.cjs 2d-gl
-          fi
-          node examples/web/test.cjs
-      - name: Archive Wasm size measurements
-        if: always() && hashFiles('examples/web/measure.cjs') != ''
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        with:
-          name: web-sizes
-          path: ${{ runner.temp }}/web-sizes.jsonl
-          if-no-files-found: warn
+    uses: ./.github/workflows/ci-host.yml
+    with:
+      os: ${{ matrix.os }}
+      target: ${{ matrix.target }}
+      source-sha: ${{ inputs.source-sha || github.sha }}
+      package-vsix: ${{ inputs.package-vsix || false }}
+      game-mobile: ${{ inputs.game-mobile || false }}
+      spatial-gpu: ${{ inputs.spatial-gpu || false }}
 
   nightly:
     if: github.event_name == 'schedule'

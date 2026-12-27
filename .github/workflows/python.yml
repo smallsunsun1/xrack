@@ -2,11 +2,11 @@ name: Python wheels
 
 on:
   push:
-    branches: [main]
     tags: ['v[0-9]*']
   pull_request:
     paths:
       - '.github/workflows/python.yml'
+      - '.github/workflows/build-python.yml'
       - 'bindings/python/**'
       - 'crates/**'
       - 'grammar/**'
@@ -30,9 +30,8 @@ permissions:
   contents: read
 
 concurrency:
-  # Retrying a release candidate must not cancel (or be cancelled by) a newer main push.
-  group: python-wheels-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == 1 && 'main-tip' || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == 1 }}
+  group: python-wheels-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   wheel:
@@ -40,75 +39,7 @@ jobs:
       (github.event_name != 'workflow_dispatch' || inputs.release-tag == '') &&
       (github.event_name != 'push' || !startsWith(github.ref, 'refs/tags/v') ||
       contains(github.ref_name, '-') || contains(github.ref_name, '+'))
-    name: Wheel (${{ matrix.target }})
-    runs-on: ${{ matrix.os }}
-    # Allow the Windows x64 job to finish linking and testing after a cold LLVM build.
-    timeout-minutes: ${{ matrix.os == 'windows-2025' && 300 || 180 }}
-    env:
-      CARGO_BAZEL_ISOLATED: "false"
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: macos-26
-            target: aarch64-apple-darwin
-          - os: ubuntu-24.04
-            target: x86_64-unknown-linux-gnu
-          - os: ubuntu-24.04-arm
-            target: aarch64-unknown-linux-gnu
-          - os: windows-2025
-            target: x86_64-pc-windows-msvc
-          - os: windows-11-arm
-            target: aarch64-pc-windows-msvc
-    steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-        with:
-          persist-credentials: false
-      - name: Configure the Windows LLVM toolchain
-        if: runner.os == 'Windows'
-        shell: pwsh
-        env:
-          BAZEL_MSVC_RUNTIME_VISUAL_STUDIO_EULA: ${{ vars.BAZEL_MSVC_RUNTIME_VISUAL_STUDIO_EULA }}
-          BAZEL_WINDOWS_SDK_EULA: ${{ vars.BAZEL_WINDOWS_SDK_EULA }}
-        run: |
-          if ($env:BAZEL_MSVC_RUNTIME_VISUAL_STUDIO_EULA -ne '1' -or $env:BAZEL_WINDOWS_SDK_EULA -ne '1') {
-            throw 'Set the two Windows LLVM toolchain license variables first.'
-          }
-          "BAZEL_SH=C:/msys64/usr/bin/bash.exe" >> $env:GITHUB_ENV
-          "BAZEL_MSVC_RUNTIME_VISUAL_STUDIO_EULA=$env:BAZEL_MSVC_RUNTIME_VISUAL_STUDIO_EULA" >> $env:GITHUB_ENV
-          "BAZEL_WINDOWS_SDK_EULA=$env:BAZEL_WINDOWS_SDK_EULA" >> $env:GITHUB_ENV
-      - name: Select native Rust on Windows ARM64
-        if: matrix.os == 'windows-11-arm'
-        run: rustup set default-host aarch64-pc-windows-msvc
-      - uses: bazel-contrib/setup-bazel@c5acdfb288317d0b5c0bbd7a396a3dc868bb0f86 # 0.19.0
-        with:
-          bazelisk-cache: true
-          repository-cache: |
-            - .bazelversion
-            - MODULE.bazel
-            - Cargo.lock
-          disk-cache: true
-          cache-save: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-          bazelrc: |
-            build --jobs=${{ runner.os == 'macOS' && '3' || '4' }}
-      - name: Test the Python bindings and build the wheel
-        id: wheel
-        shell: bash
-        env:
-          MSYS2_ARG_CONV_EXCL: "//"
-        run: |
-          bazel test --lockfile_mode=update --repo_env=CARGO_BAZEL_ISOLATED=false \
-            --remote_download_outputs=toplevel \
-            //tests:ci_python //bindings/python:wheel.dist
-          bazel_bin="$(bazel info --lockfile_mode=update --repo_env=CARGO_BAZEL_ISOLATED=false bazel-bin | tr -d '\r')"
-          printf 'path=%s/bindings/python/wheel_dist/*.whl\n' "$bazel_bin" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        with:
-          name: xrack-python-${{ matrix.target }}
-          path: ${{ steps.wheel.outputs.path }}
-          include-hidden-files: true
-          if-no-files-found: error
-          compression-level: 0
+    uses: ./.github/workflows/build-python.yml
 
   publish:
     if: >-
@@ -149,12 +80,17 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_COMMIT: ${{ steps.release-source.outputs.commit }}
         run: |
-          run_id=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/python.yml/runs" \
-            -f branch=main -f event=push -f status=success -f head_sha="$RELEASE_COMMIT" \
-            --jq '.workflow_runs[0].id // empty')
-          if [[ -z "$run_id" ]]; then
-            echo "::error::The release commit must pass the Python wheel build on main."
-            exit 1
+          if [[ -f tools/release/candidate.py ]]; then
+            run_id=$(python3 tools/release/candidate.py)
+          else
+            # Legacy tags were verified by separate main push workflows.
+            run_id=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/python.yml/runs" \
+              -f branch=main -f event=push -f status=success -f head_sha="$RELEASE_COMMIT" \
+              --jq '.workflow_runs[0].id // empty')
+            if [[ -z "$run_id" ]]; then
+              echo "::error::The release commit must pass the Python wheel build on main."
+              exit 1
+            fi
           fi
           printf 'run-id=%s\n' "$run_id" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7

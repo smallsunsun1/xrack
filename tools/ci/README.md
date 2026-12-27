@@ -15,10 +15,20 @@ The inventory queries actual Bazel rules including generated and manual targets.
 
 | Stage | Selection |
 | --- | --- |
-| PR and main | Core, regression, media, host tests, editor, game smoke tests, software Vulkan pixel checks and macOS headless performance |
-| Main and non-PR runs | Remaining game groups, GPU and damage tests |
+| Push to main | Check changed Rust files, release metadata, module layout, host types, CI tools and core and syntax tests |
+| PR, manual full CI and release candidates | Core, regression, media, host tests, editor, game smoke tests, software Vulkan pixel checks and macOS headless performance |
+| Manual full CI and release candidates | Remaining game groups, GPU and damage tests |
 | Scheduled Linux run | Examples, playthroughs, 3D and GPU examples using Vulkan software rendering |
 | Specific environments | Mobile device tests and desktop window tests require their platform harnesses. Hardware spatial testing uses the `spatial-gpu` workflow input. Packaging and Python have separate steps. |
+
+## Choose a run
+
+- For local feedback run `python3 tools/ci/quick.py` and `cargo test --locked --lib -p xrack-core -p xrack-syntax`.
+- To reproduce Windows ARM64 ray query failures, run `gh workflow run ci.yml --ref main -f focus=windows-arm64-ray`. This only builds the renderer regression on that host. It saves the dependency cache before the test, checks the exact test name and requires a fourth frame.
+- To run all desktop tests use `gh workflow run ci.yml --ref main -f focus=full`. On each platform, the compiler produces its archive before the independent Clippy and consumer jobs start. The Web build follows the Linux x64 compiler.
+- For a stable release use [Release candidate checks](../../docs/release.md#check-a-candidate-before-tagging). This includes full desktop CI, Python wheels, both mobile SDKs and release verification. Each manual run keeps its original commit even when main advances.
+
+For a failed or cancelled job in a completed run, use `gh run rerun RUN_ID --failed`. Retrying that run preserves successful jobs and artifacts. A source fix creates a new candidate. Do not mix artifacts between commits.
 
 ## Verify a game change locally
 
