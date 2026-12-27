@@ -31,6 +31,19 @@ in place, pools rows still in the model and retires missing keys. A new source
 generation discards the old identities. Coalescing GPU upload ranges does not
 invalidate unaffected paint slots between sparse edits.
 
+### Comparing native mesh replay
+
+Build `//crates/xrack-renderer-wgpu:texture_budget_test` in optimized mode and
+run its executable with `--ignored benchmark_native_batches --nocapture --test-threads=1`.
+For a raster comparison set `XRACK_RAY_TRACING=off` and pin `WGPU_BACKEND` to
+`vulkan` or `dx12`. Alternate processes with `XRACK_STAGED_BUNDLES=0` and the
+default. Keep viewport command inspection disabled during both runs. The
+`batch` rows contain the case, frame number, host time through submission and
+elapsed time through the GPU completion wait in nanoseconds, followed by work
+counters. Each case draws 80 frames at 640 × 360 and excludes the first 16.
+The `lights` case changes ambient intensity with 8,192 instances. The numeric
+cases move the camera. These offscreen intervals exclude presentation.
+
 ### Sparse 3D updates
 
 Subtract consecutive `Renderer::scene_draw_stats()` snapshots. The counters

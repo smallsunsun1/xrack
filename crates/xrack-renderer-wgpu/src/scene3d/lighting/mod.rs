@@ -194,9 +194,14 @@ pub(super) struct LightSet {
 
 impl PartialEq for LightSet {
     fn eq(&self, other: &Self) -> bool {
+        self.ambient == other.ambient && self.same_sources(other)
+    }
+}
+
+impl LightSet {
+    fn same_sources(&self, other: &Self) -> bool {
         self.lights.is_some() == other.lights.is_some()
             && self.shadow_slots == other.shadow_slots
-            && self.ambient == other.ambient
             && self.shadow_bias == other.shadow_bias
             && self.lights().len() == other.lights().len()
             && self
@@ -424,6 +429,7 @@ pub(super) struct LightBuffers {
     encoded: Option<(LightSet, Vec<u8>)>,
     entries: VecDeque<(LightSet, wgpu::Buffer)>,
     pub uploads: u64,
+    pub header_updates: u64,
     bins: Option<bins::Builder>,
     pub dispatches: u64,
 }
@@ -458,6 +464,29 @@ impl LightBuffers {
             return self.get(device, state, slots);
         }
         state.shadow_slots = slots;
+        // Shared descriptors are keyed by buffer identity. An ambient edit
+        // only touches Lighting.ambient, provided this view still owns the
+        // matching contents. Another viewport can occupy the same ordinal
+        // on a later frame. A reordered view must fall back to full encoding.
+        if count <= MAX_DIRECT_LIGHTS
+            && let Some((previous, bytes)) = &mut self.encoded
+            && previous.ambient != state.ambient
+            && previous.same_sources(&state)
+            && let Some(slot) = self.resident.buffers.get_mut(self.resident.next)
+            && slot.contents == *bytes
+            && let Some(size) = wgpu::BufferSize::new(16)
+        {
+            for (out, value) in bytes[..12].chunks_exact_mut(4).zip(state.ambient) {
+                out.copy_from_slice(&value.to_ne_bytes());
+            }
+            uploads.copy(device, encoder, &slot.buffer, 0, &bytes[..16], size);
+            slot.contents[..16].copy_from_slice(&bytes[..16]);
+            previous.ambient = state.ambient;
+            self.resident.next += 1;
+            self.header_updates += 1;
+            self.uploads += 1;
+            return slot.buffer.clone();
+        }
         let gpu = Policy::selected() == Policy::Gpu
             && count > MAX_DIRECT_LIGHTS
             && supports_gpu_grid(&device.limits())

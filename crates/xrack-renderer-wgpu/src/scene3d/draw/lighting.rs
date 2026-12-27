@@ -119,7 +119,7 @@ impl<'a> Passes<'_, 'a> {
             frame,
             &illumination,
             blend,
-            ctx.device,
+            scene.uploads.replay,
             auxiliary::ReplayConditions {
                 has_shadows,
                 has_ao: ao.is_some(),
@@ -291,6 +291,30 @@ impl<'a> Passes<'_, 'a> {
                 .collect(),
             occlusion: ao_frame.is_some(),
         });
+        // Direct camera batches can replay the same bindings when only
+        // illumination changes. Retained views keep their immutable sets.
+        let storage = if shaded_replay {
+            auxiliary::LightStorage::Shaded {
+                cache_rendering: source.node.boolean("cache-rendering", false),
+            }
+        } else if scene.uploads.replay
+            && direct_lighting
+            && illumination.global_directional_count.is_some()
+            && !view.offscreen
+            && !view.depthless
+            && view.inline_origin.is_none()
+            && !source.node.boolean("cache-rendering", false)
+            && (illumination.compact_view
+                || rows
+                    .plans
+                    .color
+                    .as_ref()
+                    .is_some_and(|plan| plan.indirect.is_some()))
+        {
+            auxiliary::LightStorage::Direct
+        } else {
+            auxiliary::LightStorage::Immutable
+        };
         let auxiliary::Lighting {
             lights,
             shadow,
@@ -306,8 +330,7 @@ impl<'a> Passes<'_, 'a> {
             ),
             illumination.lights,
             shadow,
-            shaded_replay,
-            shaded_replay && source.node.boolean("cache-rendering", false),
+            storage,
         );
         if !joint.ao_first {
             occlusion.record(ctx, &mut gpu, &mut scene.occlusion);
@@ -417,6 +440,7 @@ impl<'a> Passes<'_, 'a> {
             lightmaps: lightmaps.map(|l| l.mapped),
             base: bind_group,
             replay: opaque::Replay {
+                supported: scene.uploads.replay,
                 known_inputs,
                 shaded_replay,
                 has_shadows,

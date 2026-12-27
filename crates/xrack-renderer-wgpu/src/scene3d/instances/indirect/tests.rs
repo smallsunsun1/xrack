@@ -381,6 +381,7 @@ fn relighting_reuses_only_valid_visibility() -> Result<()> {
     // Ray-query adapters accumulate temporal history. Match sample indices
     // by advancing each renderer exactly once per edit.
     let mut uncull = setup()?;
+    let replay = super::super::SceneUploads::supports_replay(&renderer.device);
     let input = Interaction::default();
     let mut window = scene(4096, false);
     for (i, (yaw, hit)) in [
@@ -413,9 +414,19 @@ fn relighting_reuses_only_valid_visibility() -> Result<()> {
             after.gpu_frustum_dispatches - before.gpu_frustum_dispatches,
             u64::from(!hit)
         );
+        if replay && i > 0 {
+            assert_eq!(
+                after.light_header_updates,
+                before.light_header_updates + 1,
+                "redraw {i}"
+            );
+        }
         camera(&mut window, yaw, false);
         let reference = uncull.snapshot(&window, 640, 360, 1., &input)?.rgba;
         assert!(reference == actual, "stale draw after edit {i}");
+    }
+    if replay {
+        assert!(renderer.scene_draw_stats().viewport_bundle_hits > 0);
     }
     Ok(())
 }
@@ -516,7 +527,7 @@ fn indirect_material_runs_preserve_order_offsets_and_boundaries() -> Result<()> 
 fn native_indirect_reuses_commands_across_camera_changes() -> Result<()> {
     let mut renderer = setup()?;
     if !supported(&renderer.device, 4096 * INSTANCE_STRIDE)
-        || !super::super::SceneUploads::supported(&renderer.device)
+        || !super::super::SceneUploads::supports_replay(&renderer.device)
     {
         return Ok(());
     }
@@ -749,6 +760,49 @@ fn two_views_never_alias_mixed_color_outputs() -> Result<()> {
                 expected = Some(image);
             }
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn reordered_views_never_patch_another_light_set() -> Result<()> {
+    let mut renderer = setup()?;
+    if !super::super::SceneUploads::supports_replay(&renderer.device)
+        || !supported(&renderer.device, 4096 * INSTANCE_STRIDE)
+    {
+        return Ok(());
+    }
+    let mut window = scene(4096, false);
+    camera(&mut window, 4., true);
+    window.children[0].set_property("ray-tracing", Value::Bool(false));
+    let mut bottom = window.children[0].clone();
+    bottom.set_property("y", Length(360.).into());
+    window.children.push(bottom);
+    let input = Interaction::default();
+    let mut last = None;
+    for (i, yaws) in [[35., -65.], [-65., 35.], [35., -65.]]
+        .into_iter()
+        .enumerate()
+    {
+        // The last light set of frame N has the same direction as the first
+        // set of N+1, but the ordinal's resident buffer has a different one.
+        for (index, yaw) in yaws.into_iter().enumerate() {
+            let node = &mut window.children[index];
+            node.set_property("light-yaw", Value::Float(yaw));
+            node.set_property(
+                "ambient-intensity",
+                Value::Float(0.25 + (i * 2 + index) as f64 * 0.08),
+            );
+        }
+        let before = renderer.scene_draw_stats();
+        let image = renderer.snapshot(&window, 640, 720, 1., &input)?.rgba;
+        let after = renderer.scene_draw_stats();
+        assert_eq!(after.light_header_updates, before.light_header_updates);
+        assert!(after.light_buffer_uploads >= before.light_buffer_uploads + 2);
+        let reference = setup()?.snapshot(&window, 640, 720, 1., &input)?.rgba;
+        assert!(image == reference, "incorrect light buffer on frame {i}");
+        assert!(last.as_ref() != Some(&image));
+        last = Some(image);
     }
     Ok(())
 }
@@ -1297,7 +1351,7 @@ fn game_window_handoff_preserves_hud_pixels_and_timing() -> Result<()> {
     }
     assert!(renderer.viewport_statistics().is_none());
     if supported(&renderer.device, 4096 * INSTANCE_STRIDE)
-        && super::super::SceneUploads::supported(&renderer.device)
+        && super::super::SceneUploads::supports_replay(&renderer.device)
     {
         assert!(stats.viewport_bundle_hits > 0);
     }

@@ -171,6 +171,12 @@ pub(super) struct Lighting<'a> {
     pub guides: Option<Arc<[xrack_runtime::PhysicsDebugVertex]>>,
 }
 
+pub(super) enum LightStorage {
+    Immutable,
+    Direct,
+    Shaded { cache_rendering: bool },
+}
+
 impl<'a> Lighting<'a> {
     pub(super) fn upload(
         ctx: &mut GpuPaintContext<'_>,
@@ -182,23 +188,28 @@ impl<'a> Lighting<'a> {
         ),
         lights: LightSet,
         shadow: shadow::ShadowFrame<'a>,
-        shaded_replay: bool,
-        cache_rendering: bool,
+        storage: LightStorage,
     ) -> Self {
         stats.last_forward_lights = lights.lights().len() as u32;
-        let lights = if shaded_replay {
+        let lights = if !matches!(storage, LightStorage::Immutable) {
             buffers.live(
                 ctx.device,
                 ctx.encoder,
                 uploads,
                 lights,
                 shadow.atlas.slots,
-                cache_rendering,
+                matches!(
+                    storage,
+                    LightStorage::Shaded {
+                        cache_rendering: true
+                    }
+                ),
             )
         } else {
             buffers.get(ctx.device, lights, shadow.atlas.slots)
         };
         stats.light_buffer_uploads = buffers.uploads;
+        stats.light_header_updates = buffers.header_updates;
         stats.cluster_build_dispatches = buffers.dispatches;
         stats.particle_shadow_draws = shadow.particle_draws;
         stats.shadow_fit_bounds = shadow.fit_bounds;
@@ -206,7 +217,7 @@ impl<'a> Lighting<'a> {
         stats.shadow_packed_passes = shadow.packed_passes;
         let guides = shadow.guides;
         let shadow = shadow.atlas;
-        let matrices = if shaded_replay && !shadow.device_fit {
+        let matrices = if matches!(storage, LightStorage::Shaded { .. }) && !shadow.device_fit {
             projections
                 .upload(
                     ctx.device,
@@ -279,7 +290,7 @@ impl PoseReuse {
         frame: &Frame<'_>,
         illumination: &surfaces::Illumination,
         blend: &Blending,
-        device: &wgpu::Device,
+        replay: bool,
         c: ReplayConditions,
     ) -> Self {
         let view = &frame.view;
@@ -299,7 +310,7 @@ impl PoseReuse {
             && !env.has_material_probes
             && !c.has_lightmaps
             && !c.has_replays
-            && SceneUploads::supported(device);
+            && replay;
         let morph = blend.sorted_meshes
             && !view.offscreen
             && !blend.weighted

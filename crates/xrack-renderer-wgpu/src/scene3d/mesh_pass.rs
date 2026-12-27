@@ -45,7 +45,6 @@ impl MeshPass<'_> {
             && !policy.has_shadows
             && !policy.has_occlusion;
         let compatible = (ordinary || shaded)
-            && SceneUploads::supported(self.bundle.device)
             && policy.standalone
             && (shaded || draws.region == CaptureRegion::Full)
             && self.lightmaps.is_none()

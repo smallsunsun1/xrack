@@ -42,6 +42,7 @@ pub(super) struct MeshCacheState<'a> {
 }
 
 pub(super) struct Replay {
+    pub supported: bool,
     pub known_inputs: bool,
     pub shaded_replay: bool,
     pub has_shadows: bool,
@@ -320,7 +321,8 @@ impl<'a> OpaqueStage<'a> {
         let transparent_draw = if !view.depthless
             && let Some(draws) = color.draws
         {
-            let standalone = !view.offscreen
+            let standalone = replay.supported
+                && !view.offscreen
                 && view.inline_origin.is_none()
                 && self.surfaces.is_none()
                 && !color.targets.capturing

@@ -789,6 +789,19 @@ XRACK_XRG=live-mlir XRACK_XRG_DUMP=1 "$(bazel info bazel-bin)/benchmarks/xrg_wor
 
 ### Command replay with animation, shadows and ambient occlusion
 
+Desktop Vulkan and Direct3D 12 renderers on discrete and integrated GPUs keep
+uniform buffers in stable slots. Each changed slot receives an ordered staging
+copy before the owning view draws. The mesh bundle can then keep its bind groups
+across camera and lighting changes. Direct CPU mapping of vertex streams remains
+a separate device capability. Set `XRACK_STAGED_BUNDLES=0` before creating the
+renderer to compare with the old path. Metal keeps its existing device policy.
+
+For direct lights, a change confined to the ambient color can update just the
+first 16 bytes. Before taking this path the renderer checks both the light
+sources and the contents of the destination slot. Switching views can put a
+different set in that slot. In that case the complete lighting data is checked
+again. Inspect `light_header_updates` and `viewport_bundle_hits` as deltas.
+
 [The main color channel in regular scenarios](../crates/xrack-renderer-wgpu/src/scene3d/mod.rs) can create a Render Bundle for opaque rendering with skinning, deformation, dynamic lighting, shadows, and environmental light occlusion. Joint matrices, deformation weights, lighting, and shadow projection are written to the bounded constant buffer pool in the order specified by the frame. Model components that share the same joint pose within a view share the same upload slot. GPU data is still updated when the animation content changes. Additional checks are performed on AO depth to ensure that joint poses and deformation weights are respected, preventing the reuse of old depth results when the same bind group points to a new pose.
 
 Each signature includes the viewport clipping area, attachment format and number of samples, the shading path for receiving shadows, materials and mesh, deformation binding, instance flow and indirect rendering parameters, etc. The shadow atlas may be rotated between two textures, each retaining the corresponding binding and commands. If the signature changes, resources are replaced, or command recording fails, the process will be redone or proceed step by step. Scenes with procedural materials, real-time capture, local reflection probes, additional attachments, or special pipeline states are still subject to the original conditions. Transparent sorting is still processed independently. Direct rendering continues when the device does not support the required buffer update path.

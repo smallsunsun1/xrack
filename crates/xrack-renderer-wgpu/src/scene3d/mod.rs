@@ -354,6 +354,8 @@ pub struct SceneDrawStats {
     pub raster_pixels: u64,
     /// Prepared light buffers uploaded for changed lights or shadow assignments.
     pub light_buffer_uploads: u64,
+    /// Light updates that only copied the 16-byte ambient header.
+    pub light_header_updates: u64,
     pub cluster_build_dispatches: u64,
     /// Instances rejected by the camera frustum, excluding shadow queries.
     pub culled_instances: u64,
@@ -1470,6 +1472,9 @@ struct ImportedMesh {
 /// Copies recorded by the scene pass share staging memory until submission.
 #[derive(Default)]
 pub(super) struct SceneUploads {
+    // Replay needs stable binding identities and ordered updates. Only
+    // instance streams that are mapped on the host require MAP_WRITE.
+    replay: bool,
     staging: Option<wgpu::util::StagingBelt>,
     direct_writes: u64,
     // Only probe primary memory once after a busy map. Subsequent writes
@@ -1478,6 +1483,26 @@ pub(super) struct SceneUploads {
 }
 
 impl SceneUploads {
+    fn supports_replay(device: &wgpu::Device) -> bool {
+        if Self::supported(device) {
+            return true;
+        }
+        if cfg!(any(
+            target_family = "wasm",
+            target_os = "ios",
+            target_os = "android"
+        )) {
+            return false;
+        }
+        let info = device.adapter_info();
+        matches!(info.backend, wgpu::Backend::Vulkan | wgpu::Backend::Dx12)
+            && matches!(
+                info.device_type,
+                wgpu::DeviceType::DiscreteGpu | wgpu::DeviceType::IntegratedGpu
+            )
+            && std::env::var_os("XRACK_STAGED_BUNDLES").is_none_or(|v| v != "0")
+    }
+
     fn supported(device: &wgpu::Device) -> bool {
         device
             .features()
@@ -1572,8 +1597,7 @@ impl<const LIMIT: usize> UniformUploads<LIMIT> {
         bytes: &[u8],
     ) -> (wgpu::Buffer, bool) {
         let size = wgpu::BufferSize::new(bytes.len() as u64);
-        let Some(size) = size.filter(|_| self.next < LIMIT && SceneUploads::supported(device))
-        else {
+        let Some(size) = size.filter(|_| self.next < LIMIT && uploads.replay) else {
             return (
                 buffer(
                     device,
@@ -1943,7 +1967,10 @@ impl SceneGpu {
             opaque_bundles: VecDeque::new(),
             transparent_bundles: VecDeque::new(),
             default_bindings: VecDeque::new(),
-            uploads: Default::default(),
+            uploads: SceneUploads {
+                replay: SceneUploads::supports_replay(device),
+                ..Default::default()
+            },
             camera_uploads: Default::default(),
             shadow_uploads: Default::default(),
             shadows: Shadows::new(
