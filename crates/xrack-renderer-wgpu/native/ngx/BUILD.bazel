@@ -1,5 +1,4 @@
 load("@rules_cc//cc:defs.bzl", "cc_binary")
-load("@rules_python//python:defs.bzl", "py_binary")
 
 _WINDOWS_X64 = ["@platforms//os:windows", "@platforms//cpu:x86_64"]
 
@@ -21,15 +20,9 @@ filegroup(
         ":xrack_ngx.dll",
         "@xrack_dlss_sdk//:LICENSE.txt",
         "@xrack_dlss_sdk//:lib/Windows_x86_64/rel/nvngx_dlss.dll",
+        "@xrack_dlss_sdk//:lib/Windows_x86_64/rel/nvngx_dlssd.dll",
     ],
     tags = ["manual"],
     target_compatible_with = _WINDOWS_X64,
-    visibility = ["//visibility:public"],
-)
-
-py_binary(
-    name = "stage",
-    srcs = ["stage.py"],
-    tags = ["manual"],
     visibility = ["//visibility:public"],
 )

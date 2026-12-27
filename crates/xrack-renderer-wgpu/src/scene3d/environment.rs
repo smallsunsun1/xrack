@@ -643,15 +643,28 @@ impl EnvironmentGpu {
         }
     }
 
+    pub fn ray_probe(
+        &self,
+        view: wgpu::TextureView,
+        input: Option<&EnvironmentInput<'_>>,
+    ) -> super::ray::Probe {
+        super::ray::Probe {
+            view,
+            sampler: self.sampler.clone(),
+            orientation: input.map_or([[0.; 3]; 3], |i| i.orientation.rows()),
+            intensity: input.map_or(-1., |i| i.intensity),
+        }
+    }
+
     pub fn bind(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         input: Option<&EnvironmentInput<'_>>,
-    ) -> wgpu::BindGroup {
+    ) -> (wgpu::BindGroup, wgpu::TextureView) {
         let Some(input) = input else {
-            return self.fallback.clone();
+            return (self.fallback.clone(), self.empty_cube.clone());
         };
         match input.source {
             EnvironmentSource::Panorama(probe) => {
@@ -661,8 +674,9 @@ impl EnvironmentGpu {
                 let mut entry = self.resident_sky(device, encoder, sky, input.horizon);
                 let binding =
                     self.global_binding(device, input, &entry.view, &mut entry.binding, None);
+                let view = entry.view.clone();
                 self.retain_sky(entry);
-                binding
+                (binding, view)
             }
             EnvironmentSource::Program(program) => {
                 let mut entry = self.resident_program(
@@ -677,8 +691,9 @@ impl EnvironmentGpu {
                     .map(|diffuse| (&mut *encoder, diffuse));
                 let binding =
                     self.global_binding(device, input, &entry.view, &mut entry.binding, diffuse);
+                let view = entry.view.clone();
                 self.retain_program(entry);
-                binding
+                (binding, view)
             }
         }
     }
@@ -689,7 +704,7 @@ impl EnvironmentGpu {
         input: &EnvironmentInput<'_>,
         probe: &Arc<EnvironmentProbe>,
         material: bool,
-    ) -> wgpu::BindGroup {
+    ) -> (wgpu::BindGroup, wgpu::TextureView) {
         if input.horizon > 0.0 {
             let mut entry = self.resident_masked(device, queue, encoder, probe, input.horizon);
             let cache = if material {
@@ -699,8 +714,9 @@ impl EnvironmentGpu {
             };
             let group = self.global_binding(device, input, &entry.view, cache, None);
             self.masked_probes.truncate(3);
+            let view = entry.view.clone();
             self.masked_probes.push_front(entry);
-            group
+            (group, view)
         } else {
             let mut entry = self.resident(device, queue, probe);
             let cache = if material {
@@ -709,8 +725,9 @@ impl EnvironmentGpu {
                 &mut entry.binding
             };
             let group = self.global_binding(device, input, &entry.view, cache, None);
+            let view = entry.view.clone();
             self.retain(entry);
-            group
+            (group, view)
         }
     }
 
@@ -738,6 +755,7 @@ impl EnvironmentGpu {
                 .entry(Arc::as_ptr(probe))
                 .or_insert_with(|| {
                     self.bind_panorama((device, queue, encoder), &input, probe, true)
+                        .0
                 });
         }
         result

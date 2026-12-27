@@ -9,3 +9,11 @@ fn intersect(p:vec3f,d:vec3f,limit:f32,mask:u32)->Hit {
     let id=hit.instance_custom_data;
     return Hit(hit.t,id,rows[id].span.x+hit.primitive_index);
 }
+
+// Shadow rays only need a blocker, never a closest primitive or hit normal.
+fn pt_blocked(p:vec3f,d:vec3f,limit:f32,mask:u32)->bool {
+    var rq:ray_query;
+    rayQueryInitialize(&rq,accel,RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT,mask,.001,limit,p,d));
+    while rayQueryProceed(&rq) {}
+    return rayQueryGetCommittedIntersection(&rq).kind!=0u;
+}

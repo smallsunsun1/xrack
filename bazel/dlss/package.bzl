@@ -37,7 +37,7 @@ def _bundle(target, ctx):
 dlss_bundle = aspect(
     implementation = _bundle,
     attrs = {
-        "_runtime": attr.label(default = "//bindings/sdk/dlss-vulkan:runtime"),
-        "_stage": attr.label(default = "//bindings/sdk/dlss-vulkan:stage", executable = True, cfg = "exec"),
+        "_runtime": attr.label(default = "//crates/xrack-renderer-wgpu/native/ngx:runtime"),
+        "_stage": attr.label(default = "//bazel/dlss:stage", executable = True, cfg = "exec"),
     },
 )

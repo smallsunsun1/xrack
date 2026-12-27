@@ -231,6 +231,10 @@ fn inverse_square_only(lights: &[SceneLight]) -> bool {
 }
 
 impl LightSet {
+    pub(super) fn viewport_ambient(&self) -> [f32; 3] {
+        self.ambient
+    }
+
     pub(super) fn has_ambient(&self) -> bool {
         self.ambient != [0.0; 3] || self.has_light_ambient()
     }

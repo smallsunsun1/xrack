@@ -107,7 +107,8 @@ fn trace_gi(@builtin(global_invocation_id) gid:vec3u){
     }
     let base=textureLoad(source,r.pixel,0).rgb;
     let hits=trace_lobes(r);
-    var lit=lighting(r,hits,base);
+    ray_guide(vec2i(gid.xy),r,hits.mirror);
+    var lit=shade_receiver(r,hits,base);
     let gi=indirect(gid.xy,r,hits.diffuse,lit.bounce);
     lit.delta+=(gi-lit.bounce)*lit.diffuse_weight;
     lit.bounce=gi;

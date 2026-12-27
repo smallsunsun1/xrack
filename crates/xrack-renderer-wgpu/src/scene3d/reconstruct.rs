@@ -287,7 +287,7 @@ impl Reconstruction {
         let vendor = self.upscaler.available() && region == CaptureRegion::Full;
         let raster = size.map(|n| {
             if vendor {
-                n * 2 / 3
+                self.upscaler.vendor_raster(n)
             } else {
                 (n * self.scale / 100).max(1)
             }
@@ -372,6 +372,12 @@ impl Reconstruction {
         self.upscaler.prefix.take()
     }
 
+    pub(super) fn rr_available(&self) -> bool {
+        self.upscaler.rr_available()
+    }
+    pub(super) fn used_rr(&self) -> bool {
+        self.upscaler.used_rr
+    }
     pub(super) fn used_dlss(&self) -> bool {
         self.upscaler.used
     }
@@ -383,8 +389,10 @@ impl Reconstruction {
         reinhard: Option<f32>,
         motion: Option<&MotionInputs>,
         depth: Option<&super::FocusDepth>,
+        guides: Option<&super::upscaler::RayGuides>,
     ) -> bool {
         self.upscaler.used = false;
+        self.upscaler.used_rr = false;
         let Some((_, targets)) = &self.targets else {
             return false;
         };
@@ -398,6 +406,7 @@ impl Reconstruction {
                 depth,
                 plan.offset,
                 plan.previous.is_none() || m.previous_vectors.is_none(),
+                guides,
             )
         } else {
             None

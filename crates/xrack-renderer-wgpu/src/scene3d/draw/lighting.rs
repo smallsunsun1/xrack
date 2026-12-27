@@ -28,7 +28,7 @@ pub(super) struct Shading<'a> {
     pub transmitted: Option<wgpu::BindGroup>,
     pub linked: Option<wgpu::BindGroup>,
     pub replay: opaque::Replay,
-    pub ray_lights: Option<ray::RasterLighting>,
+    pub ray_lights: Option<ray::FrameLights>,
     pub guides: Option<Arc<[PhysicsDebugVertex]>>,
 }
 
@@ -285,6 +285,14 @@ impl<'a> Passes<'_, 'a> {
         };
         let ray_lights = plan.trace_rays.then(|| ray::RasterLighting {
             lights: lights.lights().to_vec(),
+            ambient: lights.viewport_ambient(),
+            fog: [
+                illumination.fog.color_density,
+                illumination.fog.depth,
+                illumination.fog.height,
+            ],
+            background: surroundings.rgb.map(|v| v as f32),
+            probe: None,
             mapped: shadow.atlas.slots[..lights.lights().len()]
                 .iter()
                 .map(|&slot| slot != 0)
@@ -447,7 +455,10 @@ impl<'a> Passes<'_, 'a> {
                 has_occlusion: ao_frame.is_some(),
             },
             guides,
-            ray_lights,
+            ray_lights: ray_lights.map(|state| ray::FrameLights {
+                state,
+                buffer: lights.clone(),
+            }),
         }
     }
 }

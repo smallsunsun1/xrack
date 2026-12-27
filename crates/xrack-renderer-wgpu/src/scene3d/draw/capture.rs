@@ -171,23 +171,64 @@ impl GeometryPass<'_> {
             ray::trace_size(raster_size)
         };
 
-        let surface =
-            postprocess
-                .effects
-                .prepare_surface(ctx.device, surface_size, raster_camera)?;
-        let mut pass = viewport_pass(
-            ctx.encoder,
-            &surface.view,
-            None,
-            Some(&surface.depth.view),
-            true,
-            (
-                Some(wgpu::Color::TRANSPARENT),
-                wgpu::LoadOp::Clear(raster_camera.depth_clear()),
+        // Share the normal, base-color and emission capture with custom
+        // effects. The mesh pipeline evaluates UV transforms, alpha tests,
+        // normal maps, authored WGSL and deformed vertices in a single pass.
+        let material = ray_surface && ray::needs_material();
+        let surface = postprocess.effects.prepare_surface(
+            ctx.device,
+            surface_size,
+            raster_camera,
+            material,
+        )?;
+        let mut pass = if let Some([base, emissive]) = &surface.material {
+            let colors = [&surface.view, base, emissive].map(|view| {
+                Some(wgpu::RenderPassColorAttachment {
+                    view,
+                    resolve_target: None,
+                    depth_slice: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })
+            });
+            crate::viewport_gpu_timing::render_pass(
+                ctx.encoder,
+                &wgpu::RenderPassDescriptor {
+                    label: Some("XRack ray material capture"),
+                    color_attachments: &[
+                        colors[0].clone(),
+                        colors[1].clone(),
+                        colors[2].clone(),
+                        None,
+                    ],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &surface.depth.view,
+                        depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(raster_camera.depth_clear()),
+                            store: wgpu::StoreOp::Store,
+                        }),
+                        stencil_ops: None,
+                    }),
+                    ..Default::default()
+                },
+            )
+        } else {
+            viewport_pass(
+                ctx.encoder,
+                &surface.view,
                 None,
-            ),
-            false,
-        );
+                Some(&surface.depth.view),
+                true,
+                (
+                    Some(wgpu::Color::TRANSPARENT),
+                    wgpu::LoadOp::Clear(raster_camera.depth_clear()),
+                    None,
+                ),
+                false,
+            )
+        };
         pass.set_bind_group(0, self.globals, &[]);
         pass.set_bind_group(2, self.environment, &[]);
         if surface_size == raster_size {
@@ -198,7 +239,15 @@ impl GeometryPass<'_> {
         let capture = ColorOutput {
             hdr: true,
             sample_count: multisampling::SampleCount::Single,
-            capture_geometry: Some(GeometryOutput::Surface),
+            capture_geometry: Some(if material {
+                GeometryOutput::Named(
+                    (1 << CaptureAttachment::NormalRoughness.index())
+                        | (1 << CaptureAttachment::BaseColorMetalness.index())
+                        | (1 << CaptureAttachment::EmissiveOcclusion.index()),
+                )
+            } else {
+                GeometryOutput::Surface
+            }),
             ..self.output
         };
         gpu.stats.custom_effect_surface_passes += 1;

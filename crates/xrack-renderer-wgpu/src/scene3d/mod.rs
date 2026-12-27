@@ -264,6 +264,8 @@ pub struct SceneDrawStats {
     pub path_denoised_frames: u64,
     pub ray_motion_frames: u64,
     pub dlss_frames: u64,
+    /// Successful NVIDIA Ray Reconstruction evaluations (included in dlss_frames).
+    pub dlss_rr_frames: u64,
     pub ray_history_frames: u64,
     pub ray_instances: u64,
     pub ray_triangles: u64,

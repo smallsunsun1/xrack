@@ -1,4 +1,4 @@
-//! Optional Vulkan interop with bindings/sdk/dlss-vulkan. Only the renderer
+//! Vulkan interop with the native/ngx bridge. Only the renderer
 //! owns these images. No handles to an application-supplied target escape.
 use super::{FocusDepth, GpuPaintContext};
 use ash::vk::Handle;
@@ -6,6 +6,7 @@ use libloading::Library;
 use std::{ffi::c_void, path::PathBuf};
 use wgpu::{self as w, hal::api::Vulkan};
 
+#[derive(Clone, Copy)]
 #[repr(C)]
 struct Image {
     image: u64,
@@ -22,6 +23,7 @@ impl Image {
         }
     }
 }
+#[derive(Clone, Copy)]
 #[repr(C)]
 struct Frame {
     command: u64,
@@ -46,12 +48,29 @@ struct Extensions {
 type Start = unsafe extern "C" fn(u64, u64, u64, *const c_void, *const Extensions) -> *mut c_void;
 type Record = unsafe extern "C" fn(*mut c_void, *const Frame) -> i32;
 type Stop = unsafe extern "C" fn(*mut c_void);
+type SelectProfile = unsafe extern "C" fn(*mut c_void, u32) -> i32;
+type SupportsRr = unsafe extern "C" fn(*mut c_void) -> i32;
+type RecordRr = unsafe extern "C" fn(*mut c_void, *mut RayFrame) -> i32;
+#[repr(C)]
+struct RayFrame {
+    frame: Frame,
+    diffuse: Image,
+    specular: Image,
+    normals: Image,
+    distance: Image,
+    view: [[f32; 4]; 4],
+    projection: [[f32; 4]; 4],
+}
+const _: () = assert!(std::mem::size_of::<RayFrame>() == 296);
 
 pub(super) struct Bridge {
     _library: Library,
     handle: usize,
     device: w::Device,
     record: Record,
+    rr: Option<RecordRr>,
+    last_rr: bool,
+    pub(super) profile: super::Profile,
     stop: Stop,
     resources: Option<Surfaces>,
     pub failed: bool,
@@ -124,6 +143,9 @@ pub(super) fn open(
 }
 
 impl Bridge {
+    pub(super) fn supports_rr(&self) -> bool {
+        self.rr.is_some()
+    }
     pub(super) fn load(device: &w::Device) -> Option<Self> {
         let file = plugin_file()?;
         // SAFETY: Load only the application's own versioned NGX bridge
@@ -171,7 +193,31 @@ impl Bridge {
             if context.is_null() {
                 return None;
             }
+            let mut profile = super::Profile::requested();
+            if profile != super::Profile::Quality
+                && !library
+                    .get::<SelectProfile>(b"xrack_dlss_profile_v1")
+                    .is_ok_and(|select| select(context, profile as u32) == 1)
+            {
+                eprintln!("XRack NGX bridge cannot select {profile:?}, using Quality");
+                profile = super::Profile::Quality;
+            }
+            let rr = if super::rr_requested()
+                && library
+                    .get::<SupportsRr>(b"xrack_rr_available_v1")
+                    .is_ok_and(|available| available(context) == 1)
+            {
+                library
+                    .get::<RecordRr>(b"xrack_rr_record_v1")
+                    .ok()
+                    .map(|f| *f)
+            } else {
+                None
+            };
             Some(Self {
+                rr,
+                last_rr: false,
+                profile,
                 _library: library,
                 device: device.clone(),
                 handle: context as usize,
@@ -191,7 +237,8 @@ impl Bridge {
         depth: &FocusDepth,
         jitter: [f32; 2],
         reset: bool,
-    ) -> Option<(w::TextureView, w::CommandBuffer)> {
+        guides: Option<&super::RayGuides>,
+    ) -> Option<(w::TextureView, w::CommandBuffer, bool)> {
         let size = [color.texture().width(), color.texture().height()];
         let target = ctx.size;
         let reverse = depth.camera.reverse_depth();
@@ -214,6 +261,13 @@ impl Bridge {
             .resources
             .get_or_insert_with(|| Surfaces::new(ctx.device, key));
         s.prepare(ctx, vectors, &depth.view);
+        let guides = guides.filter(|g| {
+            self.rr.is_some()
+                && [&g.base, &g.normals, &g.hits].iter().all(|v| {
+                    let t = v.texture();
+                    [t.width(), t.height()] == size && t.format() == w::TextureFormat::Rgba16Float
+                })
+        });
         let mut frame = Frame {
             command: 0,
             color: Image::new(color)?,
@@ -223,7 +277,7 @@ impl Bridge {
             size,
             target,
             jitter,
-            reset: u32::from(reset),
+            reset: u32::from(reset || self.last_rr != guides.is_some()),
             reverse: u32::from(reverse),
         };
         let transition = |texture, state| w::TextureTransition {
@@ -241,6 +295,29 @@ impl Bridge {
             ]
             .into_iter(),
         );
+        let mut ray_frame = if let Some(g) = guides {
+            let aux = s
+                .guides
+                .get_or_insert_with(|| GuidePass::new(ctx.device, size));
+            aux.prepare(ctx, g);
+            ctx.encoder.transition_resources(
+                std::iter::empty(),
+                [&aux.diffuse, &aux.specular, &g.normals, &aux.distance]
+                    .into_iter()
+                    .map(|v| transition(v.texture(), w::TextureUses::RESOURCE)),
+            );
+            Some(RayFrame {
+                frame,
+                diffuse: Image::new(&aux.diffuse)?,
+                specular: Image::new(&aux.specular)?,
+                normals: Image::new(&g.normals)?,
+                distance: Image::new(&aux.distance)?,
+                view: g.view,
+                projection: g.projection,
+            })
+        } else {
+            None
+        };
         // SAFETY: Only raw Vulkan commands go on this encoder. The wgpu
         // prefix above tracks the inputs and transitions them before NGX.
         // Its output remains live through the dependent sampled read. The
@@ -250,16 +327,28 @@ impl Bridge {
             .create_command_encoder(&w::CommandEncoderDescriptor {
                 label: Some("XRack NGX evaluation"),
             });
+        let mut used_rr = false;
         let ok = unsafe {
             native.as_hal_mut::<Vulkan, _, _>(|cmd| {
                 let Some(cmd) = cmd else {
                     return false;
                 };
                 frame.command = cmd.raw_handle().as_raw();
+                if let (Some(record), Some(ray)) = (self.rr, ray_frame.as_mut()) {
+                    ray.frame.command = frame.command;
+                    if record(self.handle as *mut c_void, ray) == 1 {
+                        used_rr = true;
+                        return true;
+                    }
+                    self.rr = None;
+                    frame.reset = 1;
+                    eprintln!("XRack NGX RR evaluation failed, switching to Super Resolution");
+                }
                 (self.record)(self.handle as *mut c_void, &frame) == 1
             })
         };
-        ok.then(|| (s.output.clone(), native.finish()))
+        self.last_rr = used_rr;
+        ok.then(|| (s.output.clone(), native.finish(), used_rr))
     }
     fn release(&mut self) {
         if self.handle != 0 {
@@ -282,6 +371,7 @@ impl Drop for Bridge {
 
 type Key = ([u32; 2], [u32; 2], bool, bool);
 struct Surfaces {
+    guides: Option<GuidePass>,
     key: Key,
     output: w::TextureView,
     motion: w::TextureView,
@@ -362,6 +452,7 @@ impl Surfaces {
             cache: None,
         });
         Self {
+            guides: None,
             key,
             motion,
             depth,
@@ -424,3 +515,122 @@ struct Inputs { @location(0) depth:f32, @location(1) motion:vec2f }
     return Inputs(textureLoad(z,at,0),select(pixels,vec2f(0.),m.z < -60.));
 }
 "#;
+
+struct GuidePass {
+    pipeline: w::RenderPipeline,
+    diffuse: w::TextureView,
+    specular: w::TextureView,
+    distance: w::TextureView,
+}
+impl GuidePass {
+    fn new(device: &w::Device, [width, height]: [u32; 2]) -> Self {
+        let make = |format| {
+            device
+                .create_texture(&w::TextureDescriptor {
+                    label: Some("XRack RR guide"),
+                    size: w::Extent3d {
+                        width,
+                        height,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: w::TextureDimension::D2,
+                    format,
+                    usage: w::TextureUsages::TEXTURE_BINDING | w::TextureUsages::RENDER_ATTACHMENT,
+                    view_formats: &[],
+                })
+                .create_view(&Default::default())
+        };
+        let hdr = w::TextureFormat::Rgba16Float;
+        let distance = w::TextureFormat::R32Float;
+        let shader = device.create_shader_module(w::ShaderModuleDescriptor {
+            label: Some("NGX reflectance guides"),
+            source: w::ShaderSource::Wgsl(GUIDES.into()),
+        });
+        let pipeline = device.create_render_pipeline(&w::RenderPipelineDescriptor {
+            label: Some("NGX reflectance and distance"),
+            layout: None,
+            vertex: w::VertexState {
+                module: &shader,
+                entry_point: Some("vertex"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(w::FragmentState {
+                module: &shader,
+                entry_point: Some("fragment"),
+                compilation_options: Default::default(),
+                targets: &[Some(hdr.into()), Some(hdr.into()), Some(distance.into())],
+            }),
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        Self {
+            pipeline,
+            diffuse: make(hdr),
+            specular: make(hdr),
+            distance: make(distance),
+        }
+    }
+
+    fn prepare(&self, ctx: &mut GpuPaintContext<'_>, guides: &super::RayGuides) {
+        let entries =
+            [(0, &guides.base), (1, &guides.hits)].map(|(binding, view)| w::BindGroupEntry {
+                binding,
+                resource: w::BindingResource::TextureView(view),
+            });
+        let group = ctx.device.create_bind_group(&w::BindGroupDescriptor {
+            label: Some("RR guide inputs"),
+            layout: &self.pipeline.get_bind_group_layout(0),
+            entries: &entries,
+        });
+        let colors = [&self.diffuse, &self.specular, &self.distance].map(|view| {
+            Some(w::RenderPassColorAttachment {
+                view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: w::Operations {
+                    load: w::LoadOp::Clear(w::Color::TRANSPARENT),
+                    store: w::StoreOp::Store,
+                },
+            })
+        });
+        let mut pass = ctx.encoder.begin_render_pass(&w::RenderPassDescriptor {
+            label: Some("XRack RR material guides"),
+            color_attachments: &colors,
+            ..Default::default()
+        });
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &group, &[]);
+        pass.draw(0..3, 0..1);
+    }
+}
+
+const GUIDES: &str = r#"
+@group(0) @binding(0) var base:texture_2d<f32>;
+@group(0) @binding(1) var hits:texture_2d<f32>;
+@vertex fn vertex(@builtin(vertex_index) i:u32)->@builtin(position) vec4f {
+    return vec4f(f32((i<<1u)&2u)*2.-1.,f32(i&2u)*2.-1.,0.,1.);
+}
+struct Outputs { @location(0) diffuse:vec4f, @location(1) specular:vec4f, @location(2) distance:f32 }
+@fragment fn fragment(@builtin(position) p:vec4f)->Outputs{
+    let at=vec2i(p.xy);
+    let mat=clamp(textureLoad(base,at,0),vec4f(0.),vec4f(1.));
+    let hit=textureLoad(hits,at,0);
+    let f0=mix(vec3f(0.04),mat.rgb,mat.a);
+    return Outputs(vec4f(mat.rgb*(1.-mat.a),1.),vec4f(f0,1.),max(hit.w,0.));
+}
+"#;
+
+#[test]
+fn ray_reconstruction_guide_shader() -> Result<(), Box<dyn std::error::Error>> {
+    use wgpu::naga::{front::wgsl, valid};
+    let module = wgsl::parse_str(GUIDES)?;
+    valid::Validator::new(valid::ValidationFlags::all(), valid::Capabilities::empty())
+        .validate(&module)?;
+    Ok(())
+}

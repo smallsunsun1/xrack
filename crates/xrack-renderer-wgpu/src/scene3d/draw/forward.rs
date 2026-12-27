@@ -94,7 +94,7 @@ impl Passes<'_, '_> {
             linked: linked_group,
             replay,
             guides,
-            ray_lights,
+            mut ray_lights,
         } = shading;
         let lightmaps = lightmaps.map(|mapped| LightmapBindings {
             base: &bind_group,
@@ -124,10 +124,13 @@ impl Passes<'_, '_> {
             soft_depth: soft_depth.as_ref(),
             has_particles,
         };
-        let environment_bindings =
+        let (environment_bindings, probe_view) =
             scene
                 .environment
                 .bind(ctx.device, queue, ctx.encoder, environment);
+        if let Some(rays) = &mut ray_lights {
+            rays.state.probe = Some(scene.environment.ray_probe(probe_view, environment));
+        }
         let local_bindings = probe_slots.as_ref().zip(probes).map(|(slots, probes)| {
             scene.environment.local_bindings(
                 (ctx.device, queue, ctx.encoder),

@@ -9,7 +9,7 @@ fn inside(origin:vec3f,inv:vec3f,node:Node,limit:f32)->bool{
     let lo=min(a,b);let hi=max(a,b);
     return max(max(lo.x,lo.y),max(lo.z,0.))<=min(min(hi.x,hi.y),min(hi.z,limit));
 }
-fn intersect(p:vec3f,d:vec3f,limit:f32,mask:u32)->Hit {
+fn traverse(p:vec3f,d:vec3f,limit:f32,mask:u32,any_hit:bool)->Hit {
     var hit=miss(limit);
     let inv=reciprocal(d);
     var root=0u;
@@ -50,10 +50,20 @@ fn intersect(p:vec3f,d:vec3f,limit:f32,mask:u32)->Hit {
                     let y=dot(b,q)/det;
                     if y<0.||x+y>1.{continue;}
                     let t=dot(w,q)/det;
-                    if t>0.001 && t<hit.t {hit=Hit(t,id,node.start+j);}
+                    if t>0.001 && t<hit.t {
+                        hit=Hit(t,id,node.start+j);
+                        if any_hit{return hit;}
+                    }
                 }
             }
         }
     }
     return hit;
+}
+
+fn intersect(p:vec3f,d:vec3f,limit:f32,mask:u32)->Hit {
+    return traverse(p,d,limit,mask,false);
+}
+fn pt_blocked(p:vec3f,d:vec3f,limit:f32,mask:u32)->bool{
+    return valid(traverse(p,d,limit,mask,true));
 }

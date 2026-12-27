@@ -1,10 +1,13 @@
 // World-space queries over the opaque raster depth. Matrices are rows on
 // the host, so all homogeneous points multiply the matrix on the left.
+override PT_ONLY:bool=false;
 struct TriangleLight { a:vec4f,b:vec4f,c:vec4f,emission:vec4f }
 struct Params {
     inv:mat4x4f,previous:mat4x4f,clip:mat4x4f,
     viewport:vec4f,sun:vec4f,control:vec4f,options:vec4f,
-    lights:array<vec4f,64>,sun_color:vec4f,emitters:array<TriangleLight,32>,
+    lights:array<vec4f,64>,area_info:vec4f,emitters:array<TriangleLight,32>,
+    path_options:vec4f, background:vec4f, probe:array<vec4f,3>,
+    fog:vec4f,fog_depth:vec4f,fog_height:vec4f,view_depth:vec4f,
 }
 struct Row { x:vec4f,y:vec4f,z:vec4f,tint:vec4f,span:vec4u }
 struct Face {a:vec4f,b:vec4f,c:vec4f,color:vec4f}
@@ -108,6 +111,12 @@ struct Receiver {
 struct ResultSet { sun:Hit, diffuse:Hit, mirror:Hit }
 struct Shading { delta:vec3f, shadow:f32, ao:f32, bounce:vec3f, reflected:vec3f, diffuse_weight:vec3f }
 
+// The RR composite only tests history alpha for coverage. Storing Z
+// near 1.0 with the usual +.01 sentinel discards almost all depth
+// resolution in fp16. Encode distance from the far device-depth plane.
+fn pt_history_z(z:f32)->f32{
+    return max(.000001,select(1.-z,z,u.options.y==1.));
+}
 fn prepare_receiver(gid:vec3u)->Receiver {
     let dims=textureDimensions(output_signal);
     if any(gid.xy>=dims){return Receiver();}
@@ -115,8 +124,8 @@ fn prepare_receiver(gid:vec3u)->Receiver {
     let stride=u32(u.viewport.z);
     let pixel=vec2i(min(gid.xy*stride+stride/2u,vec2u(u.viewport.xy)-1u));
     var z=textureLoad(depth,pixel,0);
-    let path=(u32(u.control.y)&32u)!=0u;
-    let use_lights=(u32(u.control.y)&16u)!=0u || u.control.z==6.;
+    let path=PT_ONLY || (u32(u.control.y)&32u)!=0u;
+    let use_lights=!PT_ONLY && ((u32(u.control.y)&16u)!=0u || u.control.z==6.);
     if use_lights {textureStore(new_samples,k,vec4f(0.));}
     if !path && z==1.-u.options.y {
         textureStore(guide,k,vec4f(0.));
@@ -130,8 +139,31 @@ fn prepare_receiver(gid:vec3u)->Receiver {
     if path {
         // Glass may not have written raster depth. Start the camera ray
         // at the near plane for both perspective and ortho projections.
-        primary=intersect(near,view,u.options.x,4u);
+        let opaque=u.path_options.w>1.;
+        if opaque && z==1.-u.options.y {
+            textureStore(guide,k,vec4f(0.));
+            textureStore(output_signal,k,vec4f(0.));return Receiver();
+        }
+        // On opaque views raster depth bounds the first query. Keep
+        // tracing the actual triangle for IOR, emission and geometric normal.
+        let bound=distance(p,near);
+        let span=max(.008,2.*distance(p,world(uv+1./u.viewport.xy,z)));
+        let start=select(0.,max(0.,bound-span),opaque);
+        let end=select(u.options.x,min(u.options.x,bound+span),opaque);
+        if end>start+.001 {
+            primary=intersect(near+view*start,view,end-start,4u);
+            primary.t+=start;
+        }
+        if opaque && !valid(primary) && start>0. {
+            primary=intersect(near,view,u.options.x,4u);
+        }
         if !valid(primary){
+            textureStore(guide,k,vec4f(0.));
+            textureStore(output_signal,k,vec4f(0.));return Receiver();
+        }
+        // Alpha-tested hair and other raster-only silhouettes do not exist
+        // in the opaque BLAS. Never paint the object behind them on top.
+        if z!=1.-u.options.y && distance(p,near)+max(.003,distance(p,near)*.0002)<primary.t {
             textureStore(guide,k,vec4f(0.));
             textureStore(output_signal,k,vec4f(0.));return Receiver();
         }
@@ -143,7 +175,7 @@ fn prepare_receiver(gid:vec3u)->Receiver {
     let bias=clamp(distance(p,world(uv+vec2f(1./u.viewport.x,0.),z))*0.4,0.002,0.04);
     var n=vec3f(0.);
     var roughness=1.;
-    if (opts&1u)!=0u {
+    if (opts&1u)!=0u && (!path || abs(textureLoad(depth,pixel,0)-z)<0.0001) {
         let packed=textureLoad(surface_data,vec2i(uv*vec2f(textureDimensions(surface_data))),0);
         n=packed.xyz;
         roughness=clamp(packed.w,0.,1.);
@@ -186,19 +218,25 @@ fn prepare_receiver(gid:vec3u)->Receiver {
     }
     let old_pixel=clamp(vec2i(prior*vec2f(dims)),vec2i(0),vec2i(dims)-1);
     let old=textureLoad(history,old_pixel,0);
-    accept=accept&&on_screen(prior)&&old.w>0.&&abs(old.w-(prev.z/prev.w+0.01))<0.001;
+    let cache_depth=path && u.path_options.z>0.;
+    let expected=select(prev.z/prev.w+.01,pt_history_z(prev.z/prev.w),cache_depth);
+    let dz=abs(old.w-expected);
+    accept=accept && on_screen(prior) && old.w>0. && dz<select(.001,max(.000002,.018*expected),cache_depth);
     let prior_guide=textureLoad(previous_guide,old_pixel,0);
     let luminance=log2(1.+dot(base,vec3f(0.2126,0.7152,0.0722)));
-    let change=abs(luminance-prior_guide.w);
+    let change=select(abs(luminance-prior_guide.w),0.,(opts&128u)!=0u);
     let similarity=dot(n,prior_guide.xyz);
     let movement=length((uv-prior)*vec2f(dims));
-    accept=accept && similarity>select(.92,.97,pose) && change<select(.12,.065,pose) && movement<24.;
+    accept=accept && similarity>select(.92,.97,pose) && change<select(.12,.065,pose) && movement<select(24.,select(96.,192.,u.path_options.z>0.),path && u.options.z!=0.);
+    if path && movement>=24. {
+        accept=accept && similarity>.98 && change<.045 && dz<select(.00015,max(.000002,.012*expected),cache_depth);
+    }
     if pose {
         // Reprojection uses the camera transform, not skeletal motion.
         // Reject depth discontinuities before history can cross a silhouette.
         accept=accept && abs(old.w-(prev.z/prev.w+0.01))<0.00015;
     }
-    textureStore(guide,k,vec4f(n,luminance));
+    if !path || (opts&128u)==0u {textureStore(guide,k,vec4f(n,luminance));}
     // Interleave only stable, low-variance receivers. Never reuse an
     // unverified disocclusion, or skip consecutive samples at a fixed pixel.
     let stable=accept && !pose && movement<0.4 && change<0.016 && similarity>0.997;
@@ -239,7 +277,7 @@ fn cast_one(r:Receiver,kind:u32)->Hit {
         default:{return intersect(r.origin,specular_direction(r),u.options.x,2u);}
     }
 }
-fn lighting(r:Receiver,hits:ResultSet,base:vec3f)->Shading {
+fn shade_receiver(r:Receiver,hits:ResultSet,base:vec3f)->Shading {
     var result:Shading;
     let flags=u32(u.control.y);
     // Source is the lit raster result. A mirror hit replaces a fraction
@@ -269,7 +307,18 @@ fn lighting(r:Receiver,hits:ResultSet,base:vec3f)->Shading {
         +(result.reflected-base)*mirror+result.bounce*result.diffuse_weight;
     return result;
 }
+fn ray_guide(k:vec2i,r:Receiver,hit:Hit) {
+    if (u32(u.options.w)&128u)!=0u {
+        textureStore(guide,k,vec4f(r.n,select(0.,min(hit.t,65000.),valid(hit))));
+    }
+}
 fn accumulate(k:vec2i,r:Receiver,base:vec3f,light:vec3f){
+    if (u32(u.options.w)&128u)!=0u {
+        // NGX needs the original noisy radiance, not the temporal filter output.
+        let z=select(r.z+.01,pt_history_z(r.z),u.path_options.z>0.);
+        textureStore(output_signal,k,vec4f(clamp(light,-base,vec3f(65000.)),z));
+        return;
+    }
     let flags=u32(u.control.y);
     let debug=u32(u.control.z);
     let old=textureLoad(history,r.old_pixel,0);
@@ -283,7 +332,9 @@ fn accumulate(k:vec2i,r:Receiver,base:vec3f,light:vec3f){
             // A new occluder may leave the receiver's depth unchanged.
             let error=abs(old.xyz-delta)/bound;
             let trusted=1.-smoothstep(1.,3.,max(error.r,max(error.g,error.b)));
-            delta=mix(delta,prior,select(0.35,0.65,stable)*trusted);
+            let confidence=1.-smoothstep(.015,.085,change);
+            let history_weight=mix(.35,.76,confidence)*mix(.45,1.,trusted);
+            delta=mix(delta,prior,history_weight);
         } else {
             let history_limit=select(4.,1024.,stable);
             delta=mix(old.xyz,delta,1./min(history_limit,f32(options>>12u)+1.));
@@ -308,15 +359,57 @@ fn trace_lobes(r:Receiver)->ResultSet{
 fn trace(@builtin(global_invocation_id) gid:vec3u){
     let r=prepare_receiver(gid);
     if !r.live {return;}
-    let k=vec2i(gid.xy);
-    let base=textureLoad(source,r.pixel,0).rgb;
-    if (u32(u.control.y)&32u)!=0u && u.control.z==0. {
+    trace_one(r,vec2i(gid.xy));
+}
+
+// Queue only tile-local pixel indices. Keep receiver state in registers.
+// Sort likely refreshes (smooth materials and the rotating update set)
+// ahead of likely cache hits. Validation still runs after compaction.
+var<workgroup> pt_order:array<u32,128>;
+var<workgroup> pt_long:atomic<u32>;
+var<workgroup> pt_short:atomic<u32>;
+@compute @workgroup_size(16,8)
+fn trace_queued(@builtin(global_invocation_id) gid:vec3u,@builtin(local_invocation_index) lane:u32,
+                @builtin(workgroup_id) tile:vec3u){
+    if all(gid.xy<textureDimensions(output_signal)){
+        let k=vec2i(gid.xy);
+        let refresh=((gid.x/8u+gid.y/4u*3u+u32(u.viewport.w))&3u)==0u;
+        var slot=0u;
+        if u.path_options.z>0. && !refresh && textureLoad(surface_data,k,0).w>.32 {
+            slot=127u-atomicAdd(&pt_short,1u);
+        }else{
+            slot=atomicAdd(&pt_long,1u);
+        }
+        pt_order[slot]=lane;
+    }
+    workgroupBarrier();
+    if lane<128u-atomicLoad(&pt_short) && lane>=atomicLoad(&pt_long){return;}
+    let at=pt_order[lane];
+    let xy=tile.xy*vec2u(16,8)+vec2u(at%16u,at/16u);
+    let r=prepare_receiver(vec3u(xy,0u));
+    if r.live {trace_one(r,vec2i(xy));}
+}
+fn trace_one(r:Receiver,k:vec2i){
+    if PT_ONLY || ((u32(u.control.y)&32u)!=0u && u.control.z==0.) {
         // Accumulate radiance, never a difference from a potentially
         // much brighter raster highlight in a different pixel.
-        accumulate(k,r,vec3f(0.),path_radiance(r));
+        let prior=pt_lookup(r,k);
+        let result=pt_resolve(r,k,prior);
+        pt_store_cache(r,k,result,prior);
+        if u.path_options.z>1.5 {
+            atomicAdd(&next_radiance[0],1u);
+            if prior.w>0. && result.cacheable {atomicAdd(&next_radiance[1],1u);}
+        }
+        if (u32(u.options.w)&128u)!=0u {
+            textureStore(guide,k,vec4f(r.n,min(result.specular_distance,65000.)));
+        }
+        accumulate(k,r,vec3f(0.),pt_fog(result.radiance,r.origin));
         return;
     }
-    finish_trace(k,r,base,lighting(r,trace_lobes(r),base));
+    let base=textureLoad(source,r.pixel,0).rgb;
+    let hits=trace_lobes(r);
+    ray_guide(k,r,hits.mirror);
+    finish_trace(k,r,base,shade_receiver(r,hits,base));
 }
 fn finish_trace(k:vec2i,r:Receiver,base:vec3f,lit:Shading){
     let flags=u32(u.control.y);
@@ -339,7 +432,6 @@ fn finish_trace(k:vec2i,r:Receiver,base:vec3f,lit:Shading){
         // the occluded estimate for lights without a shadow map.
         delta-=blocked_direct(origin,n,sample)*base;
     }
-    if (flags&32u)!=0u {delta=path_radiance(r)-base;}
     switch debug {
         case 1u:{delta=vec3f(1.-lit.shadow)-base;}
         case 2u:{delta=vec3f(1.-lit.ao)-base;}

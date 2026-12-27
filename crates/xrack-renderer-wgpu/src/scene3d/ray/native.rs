@@ -164,6 +164,7 @@ pub(crate) fn shaders(multi: bool, query: bool, wave: bool, gi: bool) -> [String
     [
         [
             header,
+            include_str!("../light_eval.wgsl"),
             include_str!("trace.wgsl"),
             include_str!("path.wgsl"),
             backend,

@@ -3,12 +3,24 @@ struct Params {inv:mat4x4f,previous:mat4x4f,clip:mat4x4f,viewport:vec4f,sun:vec4
 @group(0) @binding(1) var signal:texture_2d<f32>;
 @group(0) @binding(2) var depth:DEPTH_TYPE;
 @group(0) @binding(3) var guide:texture_2d<f32>;
+@group(0) @binding(4) var path_base:texture_2d<f32>;
+fn modulation(at:vec2i)->vec3f {
+    if (u32(u.options.w)&1u)==0u {return vec3f(1.);}
+    let uv=(vec2f(at)+.5)*u.viewport.z/u.viewport.xy;
+    let pixel=vec2i(uv*vec2f(textureDimensions(path_base)));
+    let m=textureLoad(path_base,pixel,0);
+    return mix(vec3f(1.),clamp(m.rgb,vec3f(.08),vec3f(1.)),.8*(1.-m.a));
+}
 @vertex fn vertex(@builtin(vertex_index) i:u32)->@builtin(position) vec4f{
     return vec4f(f32((i<<1u)&2u)*2.-1.,f32(i&2u)*2.-1.,0.,1.);
 }
 @fragment fn filter_delta(@builtin(position) pos:vec4f)->@location(0) vec4f{
     let pixel=vec2i(pos.xy);
     let z=textureLoad(depth,pixel,0);
+    if (u32(u.options.w)&128u)!=0u {
+        let value=textureLoad(signal,pixel,0);
+        return vec4f(value.rgb,select(0.,1.,value.a>0. && (u32(u.control.y)&32u)!=0u));
+    }
     if (u32(u.control.y)&32u)!=0u && u.control.z==0. {
         let at=vec2i(pos.xy/u.viewport.z);
         let target_signal=textureLoad(signal,at,0);
@@ -17,7 +29,12 @@ struct Params {inv:mat4x4f,previous:mat4x4f,clip:mat4x4f,viewport:vec4f,sun:vec4
         // Denoise the HDR path result with depth, normal and raster
         // luminance as edge guides. Misses retain the raster background.
         let g=textureLoad(guide,at,0);
-        var color=target_signal.rgb;
+        // Filter irradiance instead of blurring the authored albedo.
+        let base=modulation(at);
+        let center_color=target_signal.rgb/base;
+        var color=vec3f(0.);
+        var second_moment=0.;
+        let luma=vec3f(.2126,.7152,.0722);
         var total=1.;
         let radius=select(1,2,(u32(u.options.w)>>12u)<8u);
         for(var y=-radius;y<=radius;y++){
@@ -30,11 +47,23 @@ struct Params {inv:mat4x4f,previous:mat4x4f,clip:mat4x4f,viewport:vec4f,sun:vec4
                 let weight=smoothstep(0.82,1.,dot(other.xyz,g.xyz))
                     * (1.-smoothstep(0.0002,0.001,abs(a.w-target_signal.w)))
                     / ((1.+8.*abs(other.w-g.w))*f32(1+x*x+y*y));
-                color+=a.rgb*weight;
+                let sample=a.rgb/modulation(q);
+                let light=dot(sample,luma);
+                second_moment+=weight*light*light;
+                color+=sample*weight;
                 total+=weight;
             }
         }
-        return vec4f(color/total,1.);
+        // Exclude the center from its own variance estimate. A real
+        // highlight supported by similar neighbors retains its energy.
+        var current=center_color;
+        if total>=2.5 {
+            let average=dot(color,luma)/(total-1.);
+            let deviation=sqrt(max(0.,second_moment/(total-1.)-average*average));
+            let ceiling=.04+average*1.5+2.5*deviation;
+            current*=min(1.,ceiling/max(dot(current,luma),.00001));
+        }
+        return vec4f(base*(color+current)/total,1.);
     }
     if z==1.-u.options.y {return vec4f(0.);}
     let k=pos.xy/u.viewport.z-0.5;

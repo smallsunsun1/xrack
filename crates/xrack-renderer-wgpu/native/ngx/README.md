@@ -1,10 +1,16 @@
-# Optional NVIDIA DLSS Super Resolution bridge
+# Optional NVIDIA DLSS Vulkan bridge
 
 This is an experimental Vulkan plug-in for x86-64 Windows and Linux. It
-implements Super Resolution through the [NVIDIA DLSS SDK](https://github.com/NVIDIA/DLSS).
+implements Super Resolution (SR) and Ray Reconstruction (RR) through the [NVIDIA DLSS SDK](https://github.com/NVIDIA/DLSS).
 NVIDIA binaries and headers are not part of XRack. Read the
 [NVIDIA RTX SDK license](https://github.com/NVIDIA/DLSS/blob/9981c6350dc58c0ce21f024fd65e31e851c31689/LICENSE.txt)
 before opting in. A local build does not perform the distribution steps.
+
+The [Bazel module](../../../../bazel/dlss.MODULE.bazel) pins the SDK revision.
+[Repository and packaging rules](../../../../bazel/dlss/) fetch verified inputs
+and stage the runtime. The renderer owns the [Vulkan resources and NGX
+dispatch](../../src/scene3d/upscaler/vulkan.rs). The bridge implements the
+native calls and manages feature handles.
 
 ## Optional Bazel bundle on Windows x86-64
 
@@ -26,11 +32,11 @@ $env:XRACK_GPU_CAPABILITIES = "1"
 
 The config applies a packaging aspect to each requested `rust_binary`.
 It writes a separate `<target>.dlss/` directory containing the executable,
-DLL runfiles, `xrack_ngx.dll`, the release `nvngx_dlss.dll` and NVIDIA's
+DLL runfiles, `xrack_ngx.dll`, `nvngx_dlss.dll`, `nvngx_dlssd.dll` and NVIDIA's
 license. Keep the game's regular assets and any separately packaged runtime
 components with that staged executable. Run the staged copy directly.
 `bazel run` still selects the original program. The runtime alone is also
-available as `bazel build --config=dlss //bindings/sdk/dlss-vulkan:runtime`.
+available as `bazel build --config=dlss //crates/xrack-renderer-wgpu/native/ngx:runtime`.
 
 The repository rule fetches only the required NGX files and Vulkan headers,
 verifies their pinned SHA-256 digests and generates the project header.
@@ -39,11 +45,12 @@ Vulkan SDK installation is unnecessary for this Bazel target.
 
 ## Building the application plug-in with CMake
 
-Install Vulkan development headers and the loader. Supply the SDK checkout,
-matching native library and project GUID.
+Supply the SDK checkout, matching native library and project GUID. On Windows,
+set VULKAN_SDK or pass -DVulkan_INCLUDE_DIR to point at the directory
+containing vulkan/vulkan.h. Linux needs both the headers and the loader.
 
 ```powershell
-cmake -S bindings/sdk/dlss-vulkan -B .tools/ngx -DNGX_ROOT="$env:NGX_ROOT" -DNGX_LIBRARY="$env:NGX_LIBRARY" -DNGX_PROJECT_ID="$env:NGX_PROJECT_ID"
+cmake -S crates/xrack-renderer-wgpu/native/ngx -B .tools/ngx -DNGX_ROOT="$env:NGX_ROOT" -DNGX_LIBRARY="$env:NGX_LIBRARY" -DNGX_PROJECT_ID="$env:NGX_PROJECT_ID"
 cmake --build .tools/ngx --config Release
 cmake --install .tools/ngx --config Release --prefix .tools/ngx-install
 ```
@@ -55,6 +62,10 @@ specified by the SDK. Do not load a bridge from a project, mod or asset
 directory. For Bazel benchmarks stage a copy of the executable in a separate
 directory, for example `.tools/rtx-bin/benchmarks/gpu_bench.exe`, along with
 the plug-in and runtime. This keeps the Bazel output tree unchanged.
+
+For RR, build against headers that include `nvsdk_ngx_helpers_dlssd_vk.h`
+and stage the matching Ray Reconstruction runtime next to the executable.
+Optional RR and profile entry points preserve compatibility with SR-only bridges.
 
 ## Selection and verification
 
@@ -82,10 +93,50 @@ ineligible views retain their regular path. UI remains at display size.
 With `XRACK_GPU_CAPABILITIES=1`, look for `XRack DLSS Super Resolution active`
 and the input and output extents. `XRACK_UPSCALER=dlss` alone does not
 verify NGX execution. Count `dlss_frames` in a completed GPU capture.
-At 4K output the Quality input is 2560 × 1440. Report this separately
-from native 4K. DX12 can run native Ray Query independently. The NGX
-bridge here uses Vulkan only. Frame Generation and Ray Reconstruction are
-outside this bridge.
+For explicit DLSS, `XRACK_DLSS_PROFILE` selects the requested input
+size and matching NGX feature preset. The setting applies to SR and RR.
+
+| Setting | 3840 × 2160 output uses | NGX preset |
+| --- | --- | --- |
+| `quality` (default) | 2560 × 1440 | MaxQuality |
+| `balanced` | 2228 × 1252 | Balanced |
+| `performance` | 1920 × 1080 | MaxPerf |
+
+Quality uses two thirds per axis. Balanced uses 58% rounded to even
+dimensions. Performance uses half the output dimensions. The UI remains
+at display resolution. Old bridges without `xrack_dlss_profile_v1`
+retain Quality. Always report both sizes and check actual evaluation
+before comparing frame times. DX12 can run native Ray Query independently. The NGX
+bridge here uses Vulkan only. Frame Generation is outside this bridge.
+
+### Ray Reconstruction
+
+Use the same SDK bundle. For a full-frame view with motion vectors and
+material guides, request the following settings before launch.
+
+```powershell
+$env:XRACK_GPU_BACKEND = "vulkan"
+$env:XRACK_UPSCALER = "dlss"
+$env:XRACK_DLSS_RR = "1"
+$env:XRACK_RAY_TRACING = "query"
+$env:XRACK_RT_MODE = "path"
+$env:XRACK_RT_STRIDE = "1"
+$env:XRACK_GPU_CAPABILITIES = "1"
+```
+
+Hybrid mode also supports RR with stride 1. Disable debug channels and
+wavefront tracing. RR replaces the XRack ray filter and SR evaluation
+for this frame. The renderer passes linear HDR color, depth, motion,
+jitter, camera matrices, material reflectance, world normal and roughness,
+and an estimate of specular hit distance. Diffuse and specular guides use
+metallic workflow approximations. Hair, clearcoat, transmission and custom
+layered BRDFs can differ from the guide model.
+
+Check for `XRack DLSS Ray Reconstruction active` and nonzero
+`dlss_rr_frames`. Every RR evaluation also counts toward `dlss_frames`.
+An unsupported device, old bridge, missing guides or RR evaluation failure
+selects SR when available. Set `XRACK_DLSS_RR=0` to request SR alone.
+The resolver resets history when changing between features.
 
 ```powershell
 python tools/profiling/gpu_bench.py --bin-dir .tools/rtx-bin --backend vulkan --adapter "RTX 4080" --require dedicated --scenes study --scale 3 --modes query --upscaler dlss --rounds 3 --output .tools/rtx-dlss

@@ -29,10 +29,57 @@ impl Request {
         }
     }
 }
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[repr(u32)]
+enum Profile {
+    #[default]
+    Quality = 0,
+    Balanced = 1,
+    Performance = 2,
+}
+impl Profile {
+    #[cfg(all(
+        target_arch = "x86_64",
+        any(target_os = "linux", target_os = "windows")
+    ))]
+    fn requested() -> Self {
+        if Request::environment() != Request::Dlss {
+            return Self::Quality;
+        }
+        match std::env::var("XRACK_DLSS_PROFILE").as_deref() {
+            Ok("balanced") => Self::Balanced,
+            Ok("performance") => Self::Performance,
+            Err(_) | Ok("quality") => Self::Quality,
+            Ok(v) => {
+                eprintln!("Unknown DLSS profile {v}, using Quality");
+                Self::Quality
+            }
+        }
+    }
+    fn raster(self, n: u32) -> u32 {
+        match self {
+            Self::Quality => n * 2 / 3,
+            // Round the 58% extent to the nearest even pixel.
+            Self::Balanced => (n * 29 + 50) / 100 * 2,
+            Self::Performance => n / 2,
+        }
+        .max(1)
+    }
+}
+
+#[test]
+fn vendor_profile_extents_are_explicit() {
+    let size = [3840, 2160];
+    assert_eq!(size.map(|n| Profile::default().raster(n)), [2560, 1440]);
+    assert_eq!(size.map(|n| Profile::Balanced.raster(n)), [2228, 1252]);
+    assert_eq!(size.map(|n| Profile::Performance.raster(n)), [1920, 1080]);
+}
+
 #[derive(Default)]
 pub(super) struct Upscaler {
     pub allow_postprocessing: bool,
     pub used: bool,
+    pub used_rr: bool,
     logged: bool,
     pub prefix: Option<Box<[wgpu::CommandBuffer; 2]>>,
     #[cfg(all(
@@ -42,7 +89,52 @@ pub(super) struct Upscaler {
     bridge: Option<vulkan::Bridge>,
 }
 
+pub(super) struct RayGuides {
+    pub normals: wgpu::TextureView,
+    pub base: wgpu::TextureView,
+    pub hits: wgpu::TextureView,
+    pub view: [[f32; 4]; 4],
+    pub projection: [[f32; 4]; 4],
+}
+
+pub(super) fn rr_requested() -> bool {
+    static REQUEST: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *REQUEST.get_or_init(|| {
+        Request::environment() == Request::Dlss
+            && std::env::var_os("XRACK_DLSS_RR").is_some_and(|v| v == "1")
+    })
+}
+
 impl Upscaler {
+    pub(super) fn vendor_raster(&self, n: u32) -> u32 {
+        #[cfg(all(
+            target_arch = "x86_64",
+            any(target_os = "linux", target_os = "windows")
+        ))]
+        if let Some(bridge) = &self.bridge {
+            return bridge.profile.raster(n);
+        }
+        Profile::Quality.raster(n)
+    }
+    pub fn rr_available(&self) -> bool {
+        #[cfg(all(
+            target_arch = "x86_64",
+            any(target_os = "linux", target_os = "windows")
+        ))]
+        {
+            self.bridge
+                .as_ref()
+                .is_some_and(|b| !b.failed && b.supports_rr())
+        }
+        #[cfg(not(all(
+            target_arch = "x86_64",
+            any(target_os = "linux", target_os = "windows")
+        )))]
+        {
+            false
+        }
+    }
+
     pub fn available(&self) -> bool {
         #[cfg(all(
             target_arch = "x86_64",
@@ -88,6 +180,11 @@ impl Upscaler {
             self.bridge = vulkan::Bridge::load(_device);
         }
         if self.available() {
+            if rr_requested() && !self.rr_available() {
+                eprintln!(
+                    "XRack DLSS Ray Reconstruction unavailable, retaining engine denoising and Super Resolution"
+                );
+            }
             return RenderQuality::Quality;
         }
         if source == Request::Dlss {
@@ -106,6 +203,7 @@ impl Upscaler {
         _depth: &FocusDepth,
         _jitter: [f32; 2],
         _reset: bool,
+        _guides: Option<&RayGuides>,
     ) -> Option<wgpu::TextureView> {
         #[cfg(all(
             target_arch = "x86_64",
@@ -113,8 +211,8 @@ impl Upscaler {
         ))]
         {
             let bridge = self.bridge.as_mut()?;
-            if let Some((output, native)) =
-                bridge.record(_ctx, _color, _motion, _depth, _jitter, _reset)
+            if let Some((output, native, rr)) =
+                bridge.record(_ctx, _color, _motion, _depth, _jitter, _reset, _guides)
             {
                 let tail = _ctx
                     .device
@@ -125,13 +223,19 @@ impl Upscaler {
                 debug_assert!(self.prefix.is_none());
                 self.prefix = Some(Box::new([before, native]));
                 self.used = true;
+                self.used_rr = rr;
                 if !self.logged {
                     self.logged = true;
                     if std::env::var_os("XRACK_GPU_CAPABILITIES").is_some()
                         || std::env::var_os("XRACK_RT_STATS").is_some()
                     {
                         eprintln!(
-                            "XRack DLSS Super Resolution active: {}x{} -> {}x{}",
+                            "XRack DLSS {} active: {}x{} -> {}x{}",
+                            if rr {
+                                "Ray Reconstruction"
+                            } else {
+                                "Super Resolution"
+                            },
                             _color.texture().width(),
                             _color.texture().height(),
                             _ctx.size[0],

@@ -109,6 +109,6 @@ fn resolve_wave(@builtin(global_invocation_id) gid:vec3u){
     if (bits&4u)!=0u {hits.diffuse=read_contact(1u,key);}
     if (bits&8u)!=0u {hits.mirror=read_contact(4u,key);}
     let base=textureLoad(source,r.pixel,0).rgb;
-    let lit=lighting(r,hits,base);
+    let lit=shade_receiver(r,hits,base);
     accumulate(vec2i(coords(key)),r,base,lit.delta);
 }

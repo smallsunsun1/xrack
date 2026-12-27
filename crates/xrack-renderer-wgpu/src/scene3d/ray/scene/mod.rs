@@ -1,5 +1,6 @@
 //! World-space top-level BVH and cached mesh-space leaves. All traversal
 //! runs in the shader. Native and portable paths share instance and face IDs.
+mod path_maps;
 use super::{native, skin};
 use std::{collections::HashMap, rc::Rc};
 use wgpu::{self as w, util::DeviceExt};
@@ -249,6 +250,7 @@ struct Mesh {
     hierarchy: Hierarchy,
     blas: Option<w::Blas>,
 }
+
 impl Mesh {
     fn matches(&self, o: &SceneObject) -> bool {
         self.source.mesh == o.mesh
@@ -331,6 +333,7 @@ struct Instance {
     hi: V,
     color: V,
     mask: u8,
+    lighting_index: u16,
 }
 fn world_bounds(object: &SceneObject) -> Bounds {
     let mut b = Bounds::empty();
@@ -375,6 +378,8 @@ pub(super) struct Buffers {
     pub top: Option<w::Tlas>,
     top_deps: Vec<w::Blas>,
     pub faces: w::Buffer,
+    pub path_maps: Option<w::Buffer>,
+    pub path_textures: bool,
     pub rows: w::Buffer,
     pub tree: w::Buffer,
     pub roots: u32,
@@ -640,6 +645,7 @@ impl Scene {
                 lo,
                 hi,
                 mask,
+                lighting_index: o.lighting_index(),
                 color: std::array::from_fn(|i| {
                     (o.color.0.to_be_bytes()[i] as f32 / 255.).powf(2.2)
                 }),
@@ -823,7 +829,7 @@ impl Scene {
         for (i, o) in ordered.iter().enumerate() {
             floats(&mut rows, o.local.into_iter().flatten());
             floats(&mut rows, o.color);
-            words(&mut rows, [0]);
+            floats(&mut rows, [f32::from(o.lighting_index)]);
             words(&mut rows, offsets[o.mesh]);
             words(&mut rows, [o.mask as u32]);
             if let (Some(t), Some(b)) = (&mut top, &meshes[o.mesh].blas) {
@@ -904,7 +910,25 @@ impl Scene {
                 usage: w::BufferUsages::STORAGE | w::BufferUsages::COPY_DST,
             })
         };
+        let path_maps = if !super::path::enabled() {
+            None
+        } else if reuse_faces
+            && meshes.len() == self.meshes.len()
+            && meshes.iter().zip(&self.meshes).all(|(a, b)| {
+                Rc::ptr_eq(a, b)
+                    || (a.count == b.count
+                        && a.source.mesh == b.source.mesh
+                        && a.hierarchy.order == b.hierarchy.order)
+            })
+        {
+            // A new skeleton pose changes positions, not the UV stream.
+            self.gpu.as_ref().and_then(|g| g.path_maps.clone())
+        } else {
+            path_maps::upload(d, &meshes, base as usize)
+        };
         self.gpu = Some(Buffers {
+            path_textures: path_maps.is_some() && path_maps::has_textures(&meshes),
+            path_maps,
             top,
             top_deps,
             faces,

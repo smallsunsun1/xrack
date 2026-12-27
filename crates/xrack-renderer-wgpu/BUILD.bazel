@@ -299,7 +299,7 @@ rust_test(
     name = "ray_query_test",
     srcs = ["src/gpu_test.rs","src/gpu.rs","src/scene3d/ray/native.rs"],
     crate_root = "src/gpu_test.rs",
-    compile_data = glob(["src/scene3d/ray/*.wgsl"]),
+    compile_data = glob(["src/scene3d/ray/*.wgsl"]) + ["src/scene3d/light_eval.wgsl"],
     edition = "2024",
     tags = ["manual", "local"],
     deps = [

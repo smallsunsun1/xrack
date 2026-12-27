@@ -27,7 +27,7 @@ pub(super) struct RayScene<'a> {
     pub models: &'a CaptureModels,
     pub source_filter: CaptureRenderables,
     pub lod_fade: bool,
-    pub lighting: &'a ray::RasterLighting,
+    pub lighting: &'a ray::FrameLights,
     pub screen: ScreenSettings,
     pub ray_surface: bool,
 }
@@ -157,10 +157,12 @@ impl Display<'_> {
         ctx: &mut GpuPaintContext<'_>,
         queue: &wgpu::Queue,
         source: RayScene<'_>,
-    ) {
+        rr: bool,
+    ) -> Option<upscaler::RayGuides> {
         let (Some(color), Some(depth)) = (self.source, self.depth) else {
-            return;
+            return None;
         };
+        let matrices = rr.then(|| self.view.camera.effect_matrix_rows()).flatten();
         let bias = ray::lod_bias();
         let camera = self.view.raster_camera;
         let ray_lod = source
@@ -179,12 +181,14 @@ impl Display<'_> {
                     .with_section_caps(camera, source.source_filter)
             });
         let objects = ray_lod.as_ref().map_or(source.objects, |g| g.objects());
-        renderer.ray.get_or_insert_with(Default::default).record(
+        let hits = renderer.ray.get_or_insert_with(Default::default).record(
             ctx.device,
             ctx.encoder,
             ray::Inputs {
                 queue,
                 surface: self.surface.filter(|_| source.ray_surface).map(|s| &s.view),
+                material: self.surface.and_then(|s| s.material.as_ref()),
+                rr: matrices.is_some() && self.motion.is_some(),
                 color,
                 depth: &depth.view,
                 camera: *camera,
@@ -195,7 +199,16 @@ impl Display<'_> {
                 motion: self.motion.map(|m| &m.vectors),
             },
             &mut renderer.stats,
-        );
+        )?;
+        let surface = self.surface?;
+        let [view, projection, _] = matrices?;
+        Some(upscaler::RayGuides {
+            base: surface.material.as_ref()?[0].clone(),
+            normals: surface.view.clone(),
+            hits,
+            view,
+            projection,
+        })
     }
 
     pub(super) fn resolve(
@@ -204,6 +217,7 @@ impl Display<'_> {
         ctx: &mut GpuPaintContext<'_>,
         queue: &wgpu::Queue,
         plan: Option<reconstruct::Plan>,
+        guides: Option<upscaler::RayGuides>,
     ) -> Option<Rc<DisplayFrame>> {
         if let Some(plan) = plan {
             if self.motion.is_some_and(|m| m.previous_vectors.is_some()) {
@@ -230,7 +244,9 @@ impl Display<'_> {
                 self.post.reconstruction_exposure(),
                 self.motion,
                 self.depth,
+                guides.as_ref(),
             );
+            renderer.stats.dlss_rr_frames += u64::from(renderer.reconstruction.used_rr());
             renderer.stats.dlss_frames += u64::from(renderer.reconstruction.used_dlss());
             renderer.stats.reconstructed_frames += 1;
             renderer.stats.history_frames += u64::from(used);
@@ -282,7 +298,7 @@ pub(super) struct Completed {
     pub motion: Option<MotionInputs>,
     pub composited: bool,
     pub ray_surface: bool,
-    pub ray_lights: Option<ray::RasterLighting>,
+    pub ray_lights: Option<ray::FrameLights>,
     pub guides: Option<Arc<[PhysicsDebugVertex]>>,
     pub effects: ScreenSettings,
 }
@@ -330,7 +346,9 @@ impl Completed {
             clear: surroundings.clear,
         };
         display.set_identity_region(load_color, supersampled, effects, composited);
-        if let (Some(lighting), Some(objects)) = (ray_lights.as_ref(), objects) {
+        let rr = plan.reconstruction.as_ref().is_some_and(|p| p.vendor)
+            && renderer.reconstruction.rr_available();
+        let ray_guides = if let (Some(lighting), Some(objects)) = (ray_lights.as_ref(), objects) {
             display.trace(
                 renderer,
                 ctx,
@@ -346,9 +364,12 @@ impl Completed {
                     screen: effects,
                     ray_surface,
                 },
-            );
-        }
-        let prepared = display.resolve(renderer, ctx, queue, plan.reconstruction);
+                rr,
+            )
+        } else {
+            None
+        };
+        let prepared = display.resolve(renderer, ctx, queue, plan.reconstruction, ray_guides);
         #[cfg(all(xrg_experiment, xrg_live))]
         trace_stages.mark("display");
         if (guides.is_some() || surroundings.debug_probes)

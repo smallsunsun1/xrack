@@ -33,9 +33,15 @@ Explicit `query` mode returns an unsupported-adapter error.
 | `XRACK_RT_MODE` | `hybrid` (default) or `path`. Selecting `path` implicitly requests `auto` when no backend was supplied. |
 | `XRACK_RT_EFFECTS` | Comma-separated `shadow,ao,reflection,gi` by default. `direct` adds experimental point-light visibility. `path` selects the reference integrator. |
 | `XRACK_PT_BOUNCES` | Secondary segments per camera sample, 1–8, default 3. |
+| `XRACK_PT_ROULETTE` | Default 1. Keep the first indirect segment and probabilistically terminate low-energy suffixes. Set to 0 for a fixed bounce limit. |
+| `XRACK_PT_RESTIR` | Set to `1` for temporal random replay or `spatial` to add a compatible neighbor's path. Requires path mode, denoising and temporal history. Off by default. |
+| `XRACK_PT_CACHE` | Reuse short-lived indirect radiance on rough dielectric surfaces in full-grid RR views with motion vectors. Enabled by default. Set to 0 for a fresh indirect path at each hit. |
+| `XRACK_PT_QUEUE` | Set to 1 for the bounded tile-local path queue. The default uses direct dispatch. |
+| `XRACK_DLSS_PROFILE` | `quality` (default), `balanced` or `performance` for explicit DLSS. See the [Vulkan integration](../crates/xrack-renderer-wgpu/native/ngx/README.md). |
 | `XRACK_PT_DENOISE` | 1 by default. Set to 0 to turn off both the spatial filter and temporal accumulation in path mode. |
 | `XRACK_RT_STRIDE` | 1–4, default 1 for path mode and 2 for hybrid. Each traced pixel gets one camera sample. Stride 2 uses a quarter of the raster sample count. |
-| `XRACK_UPSCALER` | `auto`, `native`, `temporal` or `dlss`. See [NGX setup](../bindings/sdk/dlss-vulkan/README.md). |
+| `XRACK_UPSCALER` | `auto`, `native`, `temporal` or `dlss`. See [NGX setup](../crates/xrack-renderer-wgpu/native/ngx/README.md). |
+| `XRACK_DLSS_RR` | Set to 1 with explicit DLSS, Vulkan, stride 1 and motion vectors to request Ray Reconstruction. Verify `dlss_rr_frames`. |
 | `XRACK_RT_DISTANCE` | Camera-to-bounds admission distance and upper limit for secondary rays in world units, default 250 |
 | `XRACK_RT_DEBUG` | `off`, `instances`, `shadow`, `ao`, `reflection`, `gi`, `lights`. The Studio equivalent is `--ray-debug` with `--ray-tracing`. |
 | `XRACK_RT_STATS` | Set to 1 to sample pose and acceleration structure updates, instance counts, skipped geometry, surface and sampling modes. Use `all` for every ray frame. |
@@ -57,7 +63,7 @@ the required buffer size and storage binding. At stride 1 the pair costs
 the 96 MiB per-buffer ceiling. If a history cannot fit, hybrid tracing
 continues without resampling. Verify `restir_gi=true` and `pixels=` with
 `XRACK_RT_STATS=1`. Path mode uses its own integrator and history, and
-does not run ReSTIR GI. The optional [DLSS Bazel bundle](../bindings/sdk/dlss-vulkan/README.md)
+does not run ReSTIR GI. The optional [DLSS Bazel bundle](../crates/xrack-renderer-wgpu/native/ngx/README.md)
 can be used with either ray mode. Stride applies to the raster size before
 super resolution.
 
@@ -75,7 +81,7 @@ renderer recovery.
   Captures, inline geometry and the dedicated GPU World resolve keep their
   existing behavior. Ray effects run before final display postprocessing.
 - [Local mesh extraction](../crates/xrack-runtime/src/scene3d/object/pose/vertex_deformation.rs)
-  follows the current skin, morph and model-blend pose. [Scene preparation](../crates/xrack-renderer-wgpu/src/scene3d/ray/scene.rs)
+  follows the current skin, morph and model-blend pose. [Scene preparation](../crates/xrack-renderer-wgpu/src/scene3d/ray/scene/mod.rs)
   shares rigid geometry. [GPU skinning](../crates/xrack-renderer-wgpu/src/scene3d/ray/skin.rs)
   retains bind poses and weights, uploads joint matrices and writes BLAS
   input and face data in a single compute pass. Combined morph or model
@@ -124,16 +130,58 @@ renderer recovery.
   uses the same retained geometry and acceleration structures. Three spare
   vertex lanes store RGB emission. The path material word carries metallic,
   transmission, roughness and IOR. A camera ray tests glass even when it
-  did not write opaque depth. Each hit evaluates directional and point
-  lighting plus one sample from emissive triangle lights. Up to 32 triangles
-  are chosen with reservoir sampling. Subsequent segments sample diffuse,
+  did not write opaque depth. Each hit reuses the forward light buffer,
+  scope checks, directional lights, spot cones and punctual falloff. Shadow
+  rays terminate at the first blocker. Each vertex also samples a triangle
+  from a 32-entry stratified table weighted by world area and luminance.
+  Temporary selection storage is bounded to 4096 records. Subsequent segments sample diffuse,
   GGX reflection or dielectric refraction with total internal reflection.
-  A signed hybrid correction and a full path radiance use distinct blend
-  rules. The path output passes through a spatial depth, normal and
-  luminance filter. Limitations include scalar material factors, geometric normals for animated meshes,
-  an analytic sky, a single main directional source, and approximate thin
-  glass. Texture evaluation at secondary hits, nested dielectric media,
-  participating volumes and general multi-lobe MIS remain open.
+  Emissive triangle and BSDF samples share a solid-angle power heuristic.
+  Ray misses sample the viewport lighting cube with the raster orientation
+  and intensity. Without a probe, the clear color is visible to glossy
+  and transmitted rays only. Authored ambient fill and material occlusion
+  apply at the first hit. Camera depth and height fog run once on the
+  resulting radiance before the common display exposure and tone mapper.
+- The material capture uses the raster surface shader. Primary hits and
+  depth-matched visible secondary hits reuse base color, metalness,
+  emission, roughness and normals. A closer raster-only silhouette remains
+  visible over the opaque ray scene. Off-screen hits can use transformed
+  UV0 or UV1 coordinates for base color, emissive, metalness, roughness,
+  tangent normal and transmission textures. These level-zero samples use
+  per-map transforms, wrapping and filtering from a shared sparse table,
+  capped at the lesser of 96 MiB and the adapter buffer limits. Overflow
+  falls back to scalar values. Glass transmittance uses authored thickness
+  and attenuation distance. Off-screen procedural shaders, deformed UVs,
+  layered skin and hair scattering, nested dielectrics and participating
+  media remain approximations or unsupported.
+- The built-in filter stabilizes reprojection with depth, normal and
+  luminance tests and filters detail relative to diffuse albedo.
+  The opt-in RR path submits unfiltered ray results and guide buffers
+  to NGX. Confirm successful RR with the dedicated counter.
+- Path resampling is separate from ReSTIR GI. A fresh sample competes
+  with a temporal representative and optionally one randomly chosen
+  neighbor of the reprojected pixel. Both replay candidates re-evaluate
+  the complete path with current visibility and material data. Duplicate
+  seeds and invalid depth or normal matches are rejected. Spatial replay
+  is experimental. It can trace three paths per refreshed pixel.
+- The indirect cache stores albedo-demodulated secondary radiance. The
+  camera intersection and direct shadows are still evaluated every frame.
+  Age is capped at three reused frames. Refreshes rotate across 8 × 4
+  blocks. Depth, normal, material, camera and illumination checks reject
+  unreliable history. Glossy surfaces and glass always trace fresh paths.
+  Minor movement of a local light can leave a short indirect response.
+  Both the cache and the path reservoir use 16 bytes per traced pixel for
+  two RGBA16F histories. Above the texture width limit or a combined
+  160 MiB budget, the cache is disabled and explicit replay is preserved.
+- Each optional queue holds at most 128 pixel indices and two counters in
+  520 bytes of workgroup memory. A 16 × 8 tile separates likely refreshes
+  from potential cache hits before checking visibility. There is no
+  device-wide queue, global sort, or CPU synchronization. The extra
+  workgroup barrier can outweigh the scheduling savings.
+- `XRACK_RT_STATS=1` reports selected paths. Set `XRACK_RT_STATS=all`
+  to audit GPU counts for primary hits, indirect cache hits and accepted
+  temporal and spatial proposals. Exclude these diagnostic readbacks
+  from timing runs.
 - A normal build has no dependency on the XRG optimizer. In a separate
   `--define=xrg_live=true` build of `//examples/ironwood:xrg_frame_bench`,
   `XRACK_XRG=live-mlir` routes scalar Fresnel and distance attenuation through

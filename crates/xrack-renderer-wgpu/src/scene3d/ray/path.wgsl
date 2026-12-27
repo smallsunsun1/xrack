@@ -1,6 +1,41 @@
 // One camera sample per pixel. The mesh and instance indices match
 // native inline queries and portable traversal, including posed vertices.
 const PT_PI=3.14159265;
+// Specialize away unused material sampling and replay before GPU compilation.
+override PT_TEXTURES:bool=true;
+override PT_REPLAY:bool=false;
+@group(0) @binding(26) var<uniform> lighting:Lighting;
+@group(0) @binding(22) var path_base: texture_2d<f32>;
+@group(0) @binding(23) var path_emissive: texture_2d<f32>;
+@group(0) @binding(24) var path_probe:texture_cube<f32>;
+@group(0) @binding(25) var path_sampler:sampler;
+// Camera fog follows the viewport's depth and height transfer functions.
+// Apply exactly once, before display exposure. Secondary segments are
+// surface transport and do not accumulate this artistic screen effect.
+fn pt_fog(color:vec3f,p:vec3f)->vec3f{
+    if u.fog.a<=0. {return color;}
+    var depth=0.;
+    var amount=0.;
+    if u.fog_depth.y>0. {
+        depth=clamp((dot(u.view_depth,vec4f(p,1.))-u.fog_depth.x)*u.fog_depth.y,0.,1.);
+        amount=pow(depth,u.fog_depth.z);
+    }
+    if u.fog_height.y!=0. {
+        let h=smoothstep(0.,1.,(p.y-u.fog_height.x)*u.fog_height.y);
+        amount=max(amount,pow(h,u.fog_height.z));
+    }
+    var tint=u.fog.rgb;
+    if u.fog_depth.w>0. {
+        tint+=max(color-tint,vec3f(0.))*(1.-pow(depth,u.fog_depth.w));
+    }
+    return mix(color,tint,amount*u.fog.a);
+}
+fn pt_environment(direction:vec3f,specular:bool)->vec3f{
+    // The clear color is a visible backdrop, not an emissive sky.
+    if u.probe[0].w<0. {return select(vec3f(0.),u.background.rgb,specular);}
+    let lookup=vec3f(dot(u.probe[0].xyz,direction),dot(u.probe[1].xyz,direction),dot(u.probe[2].xyz,direction));
+    return textureSampleLevel(path_probe,path_sampler,lookup,0.).rgb*u.probe[0].w;
+}
 struct PathMaterial {
     color:vec3f, roughness:f32, emission:vec3f, metal:f32, transmission:f32, ior:f32,
 }
@@ -39,6 +74,97 @@ fn path_material(hit:Hit)->PathMaterial {
     return PathMaterial(albedo(hit),f32(bits&255u)/255.,vec3f(pt_emission(face.a.w),pt_emission(face.b.w),pt_emission(face.c.w)),
         f32((bits>>8u)&255u)/255.,f32((bits>>16u)&255u)/255.,1.+(f32(bits>>24u)-1.)/40.);
 }
+// Binding 11 contains the sparse map table only in the dedicated path pass.
+// The first word per triangle points to a descriptor and transformed UVs.
+fn pt_wrap(i:i32,size:i32,mode:u32)->i32{
+    if mode==0u {return clamp(i,0,size-1);}
+    let span=select(size,2*size,mode==2u);
+    let x=((i%span)+span)%span;
+    return select(x,span-1-x,x>=size);
+}
+fn pt_texel(p:vec2i,size:vec2i,offset:u32,flags:u32,color:bool)->vec4f{
+    let x=pt_wrap(p.x,size.x,flags&3u);
+    let y=pt_wrap(p.y,size.y,(flags>>2u)&3u);
+    let raw=unpack4x8unorm(previous_radiance[offset+u32(y*size.x+x)]);
+    if !color{return raw;}
+    let c=raw.rgb;
+    return vec4f(select(c/12.92,pow((c+.055)/1.055,vec3f(2.4)),c>vec3f(.04045)),raw.a);
+}
+fn pt_float(i:u32)->f32{return bitcast<f32>(previous_radiance[i]);}
+fn pt_uv(face:u32,map:u32)->vec2f{
+    let index=face+1u+((previous_radiance[map+2u]>>5u)&1u)*2u;
+    let uv=vec3f(pt_float(index),pt_float(index+1u),1.);
+    return vec2f(dot(uv,vec3f(pt_float(map+3u),pt_float(map+4u),pt_float(map+5u))),
+                 dot(uv,vec3f(pt_float(map+6u),pt_float(map+7u),pt_float(map+8u))));
+}
+fn pt_barycentric(hit:Hit,p:vec3f)->vec3f{
+    let face=faces[hit.tri];
+    let e1=face.b.xyz-face.a.xyz;
+    let e2=face.c.xyz-face.a.xyz;
+    let axis=cross(e1,e2);
+    let scaled=axis/max(dot(axis,axis),1e-20);
+    let local=to_local(rows[hit.id],vec4f(p,1.))-face.a.xyz;
+    let v=clamp(dot(cross(local,e2),scaled),0.,1.);
+    let w=clamp(dot(cross(e1,local),scaled),0.,1.-v);
+    return vec3f(1.-v-w,v,w);
+}
+fn pt_sample(face:u32,map:u32,b:vec3f,color:bool)->vec4f{
+    let offset=previous_radiance[map];
+    if offset==0u {return vec4f(1.);}
+    let uv=pt_uv(face,map)*b.x+pt_uv(face+5u,map)*b.y+pt_uv(face+10u,map)*b.z;
+    let dims=previous_radiance[map+1u];
+    let flags=previous_radiance[map+2u];
+    let size=vec2i(vec2u(dims&65535u,dims>>16u));
+    let point=uv*vec2f(size);
+    var value:vec4f;
+    if (flags&16u)==0u {
+        value=pt_texel(vec2i(floor(point)),size,offset,flags,color);
+    }else{
+        let a=vec2i(floor(point-.5));
+        let f=fract(point-.5);
+        let c00=pt_texel(a,size,offset,flags,color);
+        let c10=pt_texel(a+vec2i(1,0),size,offset,flags,color);
+        let c01=pt_texel(a+vec2i(0,1),size,offset,flags,color);
+        let c11=pt_texel(a+vec2i(1,1),size,offset,flags,color);
+        value=mix(mix(c00,c10,f.x),mix(c01,c11,f.x),f.y);
+    }
+    let channel=flags>>6u;
+    if channel<4u{return vec4f(value[channel]);}
+    return value;
+}
+// Recover the tangent frame from deformed edges. The cofactor columns
+// invert the instance transform up to a scale removed by normalization.
+fn pt_mapped_normal(hit:Hit,n:vec3f,face:u32,map:u32,detail:vec3f)->vec3f{
+    let uv=pt_uv(face,map);
+    let ab=pt_uv(face+5u,map)-uv;
+    let ac=pt_uv(face+10u,map)-uv;
+    let det=ab.x*ac.y-ab.y*ac.x;
+    if abs(det)<1e-10{return n;}
+    let r=rows[hit.id];
+    let basis=mat3x3f(cross(r.y.xyz,r.z.xyz),cross(r.z.xyz,r.x.xyz),cross(r.x.xyz,r.y.xyz));
+    let tri=faces[hit.tri];
+    let x=basis*(tri.b.xyz-tri.a.xyz);
+    let y=basis*(tri.c.xyz-tri.a.xyz);
+    let orientation=sign(det*dot(r.x.xyz,basis[0]));
+    let tx=(x*ac.y-y*ab.y)*orientation;
+    let ty=(y*ab.x-x*ac.x)*orientation;
+    let tangent=tx-n*dot(n,tx);
+    if dot(tangent,tangent)<1e-20{return n;}
+    let t=normalize(tangent);
+    let b=cross(n,t)*sign(dot(cross(n,t),ty));
+    let mapped=t*detail.x+b*detail.y+n*detail.z;
+    if dot(mapped,mapped)<1e-12{return n;}
+    return normalize(mapped);
+}
+// Reproject a secondary intersection only onto the same visible surface.
+// The depth comparison excludes occluders, transparent glass and cutouts.
+fn pt_visible(uv:vec2f, p:vec3f)->bool {
+    if u.path_options.w == 0. || !on_screen(uv) {return false;}
+    let pixel=vec2i(uv*u.viewport.xy);
+    let z=textureLoad(depth,pixel,0);
+    let limit=max(0.003,distance(p,world(uv+1./u.viewport.xy,z))*2.);
+    return z!=1.-u.options.y && distance(world(uv,z),p)<=limit;
+}
 fn path_f0(m:PathMaterial)->vec3f {
     let f=(m.ior-1.)/(m.ior+1.);
     return mix(vec3f(f*f),m.color,m.metal);
@@ -46,9 +172,6 @@ fn path_f0(m:PathMaterial)->vec3f {
 fn path_fresnel(f0:vec3f,c:f32)->vec3f {
     let a=clamp(1.-c,0.,1.);
     return f0+(1.-f0)*a*a*a*a*a;
-}
-fn path_smith(c:f32,a2:f32)->f32{
-    return (2.*c)/max(1e-6,c+sqrt(a2+(1.-a2)*c*c));
 }
 fn path_brdf(m:PathMaterial,n:vec3f,v:vec3f,l:vec3f)->vec3f{
     let nl=dot(n,l);
@@ -60,29 +183,91 @@ fn path_brdf(m:PathMaterial,n:vec3f,v:vec3f,l:vec3f)->vec3f{
     let a2=a*a;
     let nh=clamp(dot(n,h),0.,1.);
     let q=nh*nh*(a2-1.)+1.;
-    let specular=f*(a2*path_smith(nv,a2)*path_smith(nl,a2)/(4.*PT_PI*nv*q*q));
+    let smith=nl*sqrt(nv*nv*(1.-a2)+a2)+nv*sqrt(nl*nl*(1.-a2)+a2);
+    let specular=f*(a2*nl*.5/(PT_PI*q*q*max(smith,1e-5)));
     let diffuse=(1.-f)*m.color*((1.-m.metal)*(1.-m.transmission)*nl/PT_PI);
     return diffuse+specular;
 }
-fn pt_direct(m:PathMaterial,origin:vec3f,n:vec3f,v:vec3f,seed:u32)->vec3f{
-    var result=vec3f(0.);
-    if u.sun.w>0. && dot(n,u.sun.xyz)>0. && !valid(intersect(origin,u.sun.xyz,u.options.x,1u)){
-        result+=u.sun_color.rgb*path_brdf(m,n,v,u.sun.xyz);
+// Sample the same diffuse/GGX mixture in both directions. PDFs are per
+// steradian, including lobe selection, excluding the discrete glass event.
+fn pt_spec(m:PathMaterial,n:vec3f,v:vec3f)->f32{
+    let f=path_fresnel(path_f0(m),dot(n,v));
+    return clamp(max(f.x,max(f.y,f.z)),.025,.975);
+}
+fn pt_pdf(m:PathMaterial,n:vec3f,v:vec3f,l:vec3f)->f32{
+    let h=normalize(l+v);
+    let nh=clamp(dot(n,h),0.,1.);
+    let a=max(.0025,m.roughness*m.roughness);
+    let q=nh*nh*(a*a-1.)+1.;
+    let ggx=a*a*nh/(4.*PT_PI*q*q*max(dot(h,v),1e-6));
+    let diffuse=max(dot(n,l),0.)*(1.-(1.-m.metal)*m.transmission)/PT_PI;
+    return mix(diffuse,ggx,pt_spec(m,n,v));
+}
+fn pt_mis(a:f32,b:f32)->f32{
+    let scale=max(max(a,b),1e-20);
+    let x=a/scale;
+    let y=b/scale;
+    return x*x/max(1e-20,x*x+y*y);
+}
+// Sampling probability per square world unit. The triangle area in
+// the selection weight cancels the conditional density on that triangle.
+fn pt_light_pdf(emission:vec3f,d2:f32,cosine:f32)->f32{
+    let luminance=dot(emission,vec3f(.2126,.7152,.0722));
+    return d2*luminance/max(1e-20,cosine*u.area_info.x);
+}
+fn pt_in_scope(scope:u32,node:u32)->bool{
+    return scope==0u || (node>=(scope&65535u) && node<=(scope>>16u));
+}
+fn pt_fill(node:u32)->vec3f{
+    var fill=lighting.ambient.rgb*.22+lighting.ambient_fill.color;
+    for(var i=0u;i<lighting.ambient_fill.scoped_count;i++){
+        let entry=lighting.scoped_fill[i];
+        if pt_in_scope(entry.scope,node){fill+=entry.color;}
     }
-    for(var i=0u;i<u32(u.control.w);i++){
-        let light=u.lights[2u*i];
-        let offset=light.xyz-origin;
-        let d2=dot(offset,offset);
-        if d2<0.0001 || d2*light.w>=1. || dot(n,offset)<=0. {continue;}
-        let l=normalize(offset);
-        if !valid(intersect(origin,l,sqrt(d2)-0.002,1u)){
-            let k=1.-d2*light.w;
-            result+=path_brdf(m,n,v,l)*u.lights[2u*i+1u].rgb*(k*k/max(1.,d2));
+    return fill;
+}
+fn pt_direct(m:PathMaterial,p:vec3f,geom:vec3f,n:vec3f,v:vec3f,node:u32,seed:u32,more:bool,secondary:bool)->vec3f{
+    var result=vec3f(0.);
+    let origin=p+geom*.002;
+    // Same light records, spot cone and distance falloff as the forward pass.
+    // Sample one visibility ray at secondary vertices, with probability
+    // proportional to the unoccluded RGB contribution. Primary shadows
+    // remain exact. Store the sum in luminance units for normalization.
+    var weight_sum=0.;
+    var chosen=vec3f(0.);
+    var direction=vec3f(0.);
+    var distance_limit=0.;
+    let count=u32(lighting.settings.x);
+    let bits=cluster_mask(p,count);
+    for(var i=next_light(bits,0u,count);i<count;i=next_light(bits,i+1u,count)){
+        let light=lighting.lights[i];
+        if !pt_in_scope(light.scope,node){continue;}
+        let incident=incident_light(light,p);
+        let l=incident.axis;
+        if dot(n,l)<=0. || dot(geom,l)<=0. || incident.attenuation<=0. {continue;}
+        var limit=u.options.x;
+        if light.position_kind.w!=0. {limit=distance(light.position_kind.xyz,p)-.003;}
+        if limit<=.001 {continue;}
+        let value=path_brdf(m,n,v,l)*incident.radiance;
+        if !secondary || count<4u {
+            if !pt_blocked(origin,l,limit,1u) {result+=value;}
+            continue;
+        }
+        let mass=dot(value,vec3f(.2126,.7152,.0722));
+        if mass<=0. {continue;}
+        weight_sum+=mass;
+        if hash(seed+71u+i)*weight_sum<mass {
+            chosen=value/mass;
+            direction=l;
+            distance_limit=limit;
         }
     }
-    if u.sun_color.w>0. {
-        let count=min(32u,u32(u.sun_color.w));
-        let t=u.emitters[min(count-1u,u32(hash(seed)*f32(count)))];
+    if weight_sum>0. && distance_limit>.001 && !pt_blocked(origin,direction,distance_limit,1u){
+        result+=chosen*weight_sum;
+    }
+    if u.area_info.x>0. {
+        let triangles=32u;
+        let t=u.emitters[min(triangles-1u,u32(hash(seed)*f32(triangles)))];
         let x=sqrt(hash(seed+1u));
         let y=hash(seed+2u);
         let ab=t.b.xyz-t.a.xyz;
@@ -91,10 +276,12 @@ fn pt_direct(m:PathMaterial,origin:vec3f,n:vec3f,v:vec3f,seed:u32)->vec3f{
         let d2=dot(offset,offset);
         if d2>0.0001 && dot(n,offset)>0. {
             let l=normalize(offset);
-            // Two-sided emitter. The cross product carries twice its area.
-            let projected=0.5*abs(dot(cross(ab,ac),l));
-            if projected>0. && !valid(intersect(origin,l,sqrt(d2)-0.003,4u)){
-                result+=path_brdf(m,n,v,l)*t.emission.rgb*(projected*u.sun_color.w/d2);
+            // Both sides emit. Reject samples behind the geometric surface.
+            let projected=abs(dot(normalize(cross(ab,ac)),l));
+            if projected>0. && dot(geom,l)>0. && !pt_blocked(origin,l,sqrt(d2)-0.003,4u){
+                let pdf=pt_light_pdf(t.emission.rgb,d2,projected);
+                let mis=select(1.,pt_mis(pdf,pt_pdf(m,n,v,l)),more);
+                result+=path_brdf(m,n,v,l)*t.emission.rgb*(mis/pdf);
             }
         }
     }
@@ -107,65 +294,279 @@ fn pt_half_vector(n:vec3f,a:f32,seed:u32)->vec3f{
     let c=sqrt((1.-u1)/(1.+(a*a-1.)*u1));
     return normalize(c*n+sqrt(max(0.,1.-c*c))*(t*cos(phi)+cross(n,t)*sin(phi)));
 }
-fn path_radiance(r:Receiver)->vec3f{
+struct PathResult {
+    radiance:vec3f, specular_distance:f32,
+    indirect:vec3f, cacheable:bool,
+}
+fn path_radiance(r:Receiver,sequence:u32,cached:vec4f)->PathResult{
+    var direct=vec3f(0.);
+    var cacheable=false;
+    var specular_distance=0.;
     var p=r.origin;
     var view=-r.view;
     var hit=r.primary;
     var weight=vec3f(1.);
     var sum=vec3f(0.);
-    var specular_chain=true;
+    var previous_pdf=0.;
     let bounces=(u32(u.options.w)>>8u)&15u;
     for(var i=0u;i<=bounces;i++){
-        let seed=r.seed+i*32771u+181u;
+        let seed=sequence+i*32771u+181u;
         let geom=normal(hit,-view);
-        let shading=pt_normal(hit,p,geom);
-        let n=select(geom,shading,dot(shading,view)>1e-4);
-        let m=path_material(hit);
-        // Direct illumination samples emissive triangles explicitly. Only
-        // camera, glass and delta reflection paths collect emission on hit.
-        if specular_chain {sum+=weight*m.emission;}
-        sum+=weight*pt_direct(m,p+geom*0.002,n,view,seed);
+        var n=geom;
+        var m=path_material(hit);
+        let emitter=m.emission;
+        let projected=vec4f(p,1.)*u.clip;
+        let uv=select(project(projected),(vec2f(r.pixel)+.5)/u.viewport.xy,i==0u);
+        var captured=false;
+        var occlusion=1.;
+        if projected.w>0. && pt_visible(uv,p) && m.transmission==0. {
+            let pixel=vec2i(uv*vec2f(textureDimensions(path_base)));
+            let nr=textureLoad(surface_data,pixel,0);
+            if dot(nr.xyz,nr.xyz)>0.5 {
+                captured=true;
+                let base=textureLoad(path_base,pixel,0);
+                let emission=textureLoad(path_emissive,pixel,0);
+                m.color=clamp(base.rgb,vec3f(0.),vec3f(1.));
+                m.metal=clamp(base.a,0.,1.);
+                m.emission=emission.rgb;
+                occlusion=clamp(emission.a,0.,1.);
+                m.roughness=clamp(nr.a,0.,1.);
+                n=normalize(select(-nr.xyz,nr.xyz,dot(nr.xyz,view)>0.));
+            }
+        }
+        if !captured {
+            let shading=pt_normal(hit,p,geom);
+            n=select(geom,shading,dot(shading,view)>1e-4);
+        }
+        var absorption=vec3f(1.);
+        if !captured && u.background.w>0. {
+            let record=previous_radiance[hit.tri];
+            if record!=0u {
+                let descriptor=previous_radiance[record];
+                let map=descriptor+4u;
+                let bary=pt_barycentric(hit,p);
+                absorption=unpack4x8unorm(previous_radiance[descriptor]).rgb;
+                if previous_radiance[descriptor+3u]!=0u {
+                    m.color*=(unpack4x8unorm(previous_radiance[record+5u])*bary.x+
+                        unpack4x8unorm(previous_radiance[record+10u])*bary.y+
+                        unpack4x8unorm(previous_radiance[record+15u])*bary.z).rgb;
+                }
+                if PT_TEXTURES {
+                    m.color*=pt_sample(record,map,bary,true).rgb;
+                    m.emission*=pt_sample(record,map+9u,bary,true).rgb;
+                    let rough=pt_sample(record,map+18u,bary,false).r;
+                    m.roughness=select(m.roughness*rough,1.-(1.-m.roughness)*rough,
+                        previous_radiance[descriptor+2u]!=0u);
+                    m.metal*=pt_sample(record,map+27u,bary,false).r;
+                    if previous_radiance[map+36u]!=0u {
+                        let scale=pt_float(descriptor+1u);
+                        let detail=(2.*pt_sample(record,map+36u,bary,false).rgb-1.)*vec3f(scale,scale,1.);
+                        let mapped=pt_mapped_normal(hit,n,record,map+36u,detail);
+                        if dot(mapped,view)>.0001 && dot(mapped,geom)>0. {n=mapped;}
+                    }
+                    m.transmission*=pt_sample(record,map+45u,bary,false).r;
+                }
+            }
+        }
+        if (bitcast<u32>(faces[hit.tri].color.w)>>24u)==125u {
+            sum+=weight*(m.color+m.emission);
+            break;
+        }
+        // Ambient approximates unresolved indirect lighting. Adding it at
+        // every vertex makes even a sealed room brighter with bounce count.
+        let node=u32(rows[hit.id].tint.w);
+        if i==0u {
+            let diffuse=(1.-path_f0(m))*m.color*((1.-m.metal)*(1.-m.transmission));
+            sum+=diffuse*pt_fill(node)*occlusion;
+        }
+        var mis=1.;
+        if previous_pdf>0. && u.area_info.x>0. && any(emitter>vec3f(0.)) {
+            mis=pt_mis(previous_pdf,pt_light_pdf(emitter,hit.t*hit.t,abs(dot(view,geom))));
+        }
+        sum+=weight*(m.emission*mis+pt_direct(m,p,geom,n,view,node,seed,(i<bounces),(i>0u)));
+        if i==0u && u.path_options.z>0. {
+            direct=sum;
+            cacheable=captured && m.transmission==0. && m.metal<.18 &&
+                m.roughness>.32 && dot(view,n)>.22 && dot(n,r.n)>.995;
+            if cacheable && cached.w>0. {
+                // Only the indirect term may be reused. The primary ray,
+                // emission, light sampling and visibility remain current.
+                sum+=cached.rgb;
+                break;
+            }
+        }
         if i==bounces {break;}
-        let alpha=max(0.0025,m.roughness*m.roughness);
-        let h=pt_half_vector(n,alpha,seed+4u);
-        let vh=dot(view,h);
-        let nv=max(0.0001,dot(n,view));
-        let f=path_fresnel(path_f0(m),max(vh,0.));
-        let spec=clamp(max(f.r,max(f.g,f.b)),0.025,0.975);
+        let spec=pt_spec(m,n,view);
         let glass=(1.-m.metal)*m.transmission;
         var wi=vec3f(0.);
-        specular_chain=false;
-        if hash(seed+6u)<spec {
+        let glossy=hash(seed+6u)<spec;
+        // Glossy reflections need a stable parallax guide even when this
+        // frame's stochastic path chose the diffuse lobe.
+        if i==0u && !glossy && m.roughness<.22 && (u32(u.options.w)&128u)!=0u {
+            let mirror=intersect(p+geom*.002,reflect(-view,n),u.options.x,4u);
+            if valid(mirror){specular_distance=mirror.t;}
+        }
+        let through=!glossy && hash(seed+7u)<glass;
+        previous_pdf=0.;
+        if glossy {
+            let h=pt_half_vector(n,max(.0025,m.roughness*m.roughness),seed+4u);
             wi=reflect(-view,h);
-            let nl=dot(n,wi);
-            if nl<=0. || vh<=0. {break;}
-            let g=path_smith(nv,alpha*alpha)*path_smith(nl,alpha*alpha);
-            weight*=f*(g*vh/max(1e-6,spec*nv*dot(n,h)));
-            specular_chain=m.roughness<0.08;
-        }else if hash(seed+7u)<glass {
+            if dot(n,wi)<=0. || dot(view,h)<=0. {break;}
+        }else if through {
             let face=faces[hit.tri];
             let outward=cross(face.b.xyz-face.a.xyz,face.c.xyz-face.a.xyz);
             let local_view=to_local(rows[hit.id],vec4f(view,0.));
-            let eta=select(m.ior,1./m.ior,dot(local_view,outward)>0.);
+            let entering=dot(local_view,outward)>0.;
+            let eta=select(m.ior,1./m.ior,entering);
             wi=refract(-view,n,eta);
             let transmitted=dot(wi,wi)>0.5;
             if !transmitted {wi=reflect(-view,n);}
-            weight*=(1.-f)*select(vec3f(1.),m.color,transmitted)/(1.-spec);
-            specular_chain=true;
+            let f=path_fresnel(path_f0(m),dot(view,n));
+            weight*=(1.-f)*select(vec3f(1.),m.color*absorption,transmitted && entering)/(1.-spec);
         }else{
             wi=hemisphere(n,seed+8u);
-            let kd=(1.-m.metal)*(1.-m.transmission);
-            weight*=(1.-f)*m.color*(kd/max(1e-6,(1.-spec)*(1.-glass)));
         }
-        if max(weight.x,max(weight.y,weight.z))<0.0001 {break;}
+        // A shading normal can point below the geometric tangent plane.
+        // Reflections must not leak to the opposite side of the surface.
+        if !through {
+            if dot(wi,geom)<=0. {break;}
+            previous_pdf=pt_pdf(m,n,view,wi);
+            weight*=path_brdf(m,n,view,wi)/max(previous_pdf,1e-8);
+        }
+        let peak=max(weight.x,max(weight.y,weight.z));
+        if !(peak>0.) {break;}
+        // Always keep the first indirect bounce and all primary highlights.
+        if i>=1u && u.path_options.y!=0. {
+            let survival=clamp(peak,.12,.98);
+            if hash(seed+11u)>=survival {break;}
+            weight/=survival;
+        }
         p+=geom*select(-0.002,0.002,dot(wi,geom)>0.);
         hit=intersect(p,wi,u.options.x,4u);
+        if i==0u && valid(hit) && glossy {specular_distance=hit.t;}
         if !valid(hit){
-            sum+=weight*mix(vec3f(0.08,0.09,0.12),vec3f(0.45,0.58,0.85),clamp(wi.y*0.5+0.5,0.,1.));
+            sum+=weight*pt_environment(wi,glossy || through);
             break;
         }
         p+=wi*hit.t;
         view=-wi;
     }
-    return clamp(sum,vec3f(0.),vec3f(100.));
+    return PathResult(clamp(sum,vec3f(0.),vec3f(100.)),specular_distance,clamp(sum-direct,vec3f(0.),vec3f(100.)),cacheable);
+}
+
+// Reservoirs are double buffered. The left plane holds path samples
+// when replay is on. Cache entries occupy the last width of the image.
+fn pt_cache_offset()->vec2i {
+    return vec2i(i32(textureDimensions(old_samples).x)-i32(textureDimensions(history).x),0);
+}
+fn pt_material_key(base:vec3f)->u32 {
+    let q=vec3u(round(sqrt(clamp(base,vec3f(0.),vec3f(1.)))*7.));
+    return q.x|(q.y<<3u)|(q.z<<6u);
+}
+fn pt_modulation(base:vec3f)->vec3f{
+    return .15+.85*clamp(base,vec3f(0.),vec3f(1.));
+}
+fn pt_compatible(r:Receiver,at:vec2i)->bool {
+    let z=textureLoad(history,at,0).w;
+    let projected=vec4f(r.origin,1.)*u.previous;
+    let depth=projected.z/projected.w;
+    let expected=select(depth+.01,pt_history_z(depth),u.path_options.z>0.);
+    let error=abs(z-expected);
+    let limit=select(.0005,max(.000002,.012*expected),u.path_options.z>0.);
+    return z>0. && error<limit && dot(textureLoad(previous_guide,at,0).xyz,r.n)>.985;
+}
+fn pt_lookup(r:Receiver,k:vec2i)->vec4f{
+    if u.path_options.z==0. || !r.accept || r.roughness<=.32 || dot(r.n,-r.view)<=.22 {
+        return vec4f(0.);
+    }
+    // Rotate updates, with a hard expiry even under camera motion that
+    // follows the update pattern. Newly visible pixels always trace.
+    if ((u32(k.x)/8u+u32(k.y)/4u*3u+u32(u.viewport.w))&3u)==0u ||
+        !pt_compatible(r,r.old_pixel){return vec4f(0.);}
+    let cache=textureLoad(old_samples,r.old_pixel+pt_cache_offset(),0);
+    if cache.w<1. {return vec4f(0.);}
+    let key=u32(cache.w)-1u;
+    let mat=textureLoad(path_base,r.pixel,0);
+    if (key&3u)>=3u || (key>>2u)!=pt_material_key(mat.rgb) || mat.a>=.18 {return vec4f(0.);}
+    return vec4f(cache.rgb*pt_modulation(mat.rgb),cache.w+1.);
+}
+fn pt_store_cache(r:Receiver,k:vec2i,result:PathResult,prior:vec4f) {
+    if u.path_options.z==0. {return;}
+    var entry=vec4f(0.);
+    if result.cacheable {
+        let base=textureLoad(path_base,r.pixel,0).rgb;
+        // 9-bit material signature and a two-bit age are exact in fp16.
+        let fresh=f32(1u+(pt_material_key(base)<<2u));
+        entry=vec4f(result.indirect/pt_modulation(base),max(prior.w,fresh));
+    }
+    textureStore(new_samples,k+pt_cache_offset(),entry);
+}
+fn pt_valid_reservoir(v:vec4f)->bool{
+    return v.w>=1. && v.z>0. && v.z<65504.;
+}
+// Random replay maps the selected sequence to the current surface.
+// No radiance from the neighbor is copied. Every accepted proposal
+// repeats the BSDF, visibility tests, MIS and roulette at this receiver.
+fn pt_spatial(r:Receiver)->vec4f{
+    if u.path_options.x<2. || !r.accept || r.roughness<.3 {return vec4f(0.);}
+    let dirs=array<vec2i,8>(vec2i(2,0),vec2i(-2,0),vec2i(0,2),vec2i(0,-2),
+                            vec2i(1,1),vec2i(-1,1),vec2i(1,-1),vec2i(-1,-1));
+    let j=min(7u,u32(hash(r.seed+903u)*8.));
+    let q=r.old_pixel+dirs[j];
+    if any(q<vec2i(0)) || any(q>=vec2i(textureDimensions(history))) || !pt_compatible(r,q){
+        return vec4f(0.);
+    }
+    return textureLoad(old_samples,q,0);
+}
+fn pt_resolve(r:Receiver,k:vec2i,prior:vec4f)->PathResult{
+    if !PT_REPLAY || u.path_options.x==0. {return path_radiance(r,r.seed,prior);}
+    var temporal=vec4f(0.);
+    if r.accept && r.change<.045 {temporal=textureLoad(old_samples,r.old_pixel,0);}
+    if prior.w>0. {
+        // Carry the previous representative forward without pretending
+        // that a cached frame provided an independent proposal.
+        textureStore(new_samples,k,temporal);
+        return path_radiance(r,r.seed,prior);
+    }
+    let spatial=pt_spatial(r);
+    let fresh=u32(hash(r.seed+901u)*4194304.)&4194303u;
+    var total=0.;
+    var count=0.;
+    var selected=fresh;
+    var density=1.;
+    var result=PathResult();
+    let candidates=select(2u,3u,u.path_options.x>=2.);
+    for(var j=0u;j<candidates;j++){
+        let old=select(temporal,spatial,j==2u);
+        if j>0u && !pt_valid_reservoir(old){continue;}
+        let seed=select(fresh,u32(old.x)|(u32(old.y)<<11u),j>0u);
+        if j>0u && seed==fresh {continue;}
+        if j==2u && pt_valid_reservoir(temporal) && all(temporal.xy==spatial.xy){continue;}
+        if u.path_options.z>1.5 && j>0u {atomicAdd(&next_radiance[1u+j],1u);}
+        let sample=path_radiance(r,seed,vec4f(0.));
+        let target_pdf=max(.0001,dot(sample.radiance,vec3f(.2126,.7152,.0722)));
+        let limit=select(select(2.,5.,r.stable),1.,j==2u);
+        let m=select(1.,min(old.w,limit),j>0u);
+        let multiplicity=select(1.,m*old.z,j>0u);
+        let w=target_pdf*multiplicity;
+        count+=m;
+        total+=w;
+        if j==0u || hash(r.seed+904u+j)*total<w {
+            selected=seed;
+            density=target_pdf;
+            result.specular_distance=sample.specular_distance;
+        }
+        result.radiance+=sample.radiance*multiplicity;
+        result.indirect+=sample.indirect*multiplicity;
+        result.cacheable=sample.cacheable;
+    }
+    let normalized=total/(density*count);
+    var next=vec4f(0.);
+    if normalized<65504. {
+        next=vec4f(f32(selected&2047u),f32(selected>>11u),normalized,count);
+    }
+    textureStore(new_samples,k,next);
+    result.radiance=clamp(result.radiance/count,vec3f(0.),vec3f(100.));
+    result.indirect=clamp(result.indirect/count,vec3f(0.),vec3f(100.));
+    return result;
 }

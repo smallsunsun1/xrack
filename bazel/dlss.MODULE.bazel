@@ -1,0 +1,7 @@
+# Only the optional Windows NGX payload requests this repository.
+# Update the file digests in dlss/repository.bzl with the pinned revision.
+dlss_sdk = use_repo_rule("//bazel/dlss:repository.bzl", "dlss_sdk")
+dlss_sdk(
+    name = "xrack_dlss_sdk",
+    revision = "9981c6350dc58c0ce21f024fd65e31e851c31689",
+)

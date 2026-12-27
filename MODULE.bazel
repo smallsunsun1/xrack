@@ -27,10 +27,7 @@ bazel_dep(name = "mimalloc", version = "3.5.3")
 bazel_dep(name = "fontconfig", version = "2.16.0")
 
 include("//bazel:media.MODULE.bazel")
-
-# Lazily fetched only by the explicit Windows DLSS payload.
-dlss_sdk = use_repo_rule("//bindings/sdk/dlss-vulkan:repository.bzl", "dlss_sdk")
-dlss_sdk(name = "xrack_dlss_sdk")
+include("//bazel:dlss.MODULE.bazel")
 
 bazel_dep(name = "rules_perl", version = "2.1.0")
 

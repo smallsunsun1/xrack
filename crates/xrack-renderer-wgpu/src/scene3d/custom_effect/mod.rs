@@ -261,9 +261,11 @@ pub(super) struct Effects {
     pub projections: SharedProjectionBuffers,
     surface: Option<Attachment>,
     surface_depth: Option<Attachment>,
+    ray_material: [Option<Attachment>; 2],
 }
 
 pub(super) struct EffectSurface {
+    pub material: Option<[wgpu::TextureView; 2]>,
     pub view: wgpu::TextureView,
     pub depth: FocusDepth,
     inverse: wgpu::Buffer,
@@ -331,6 +333,7 @@ impl Effects {
         device: &wgpu::Device,
         size: [u32; 2],
         camera: SceneCamera,
+        material: bool,
     ) -> Option<EffectSurface> {
         let inverse = camera.inverse_clip_rows()?;
         let view = Attachment::get(&mut self.surface, device, size, HDR_FORMAT, 1, true).clone();
@@ -349,7 +352,14 @@ impl Effects {
             &bytes,
             wgpu::BufferUsages::UNIFORM,
         );
+        let material = material.then(|| {
+            std::array::from_fn(|i| {
+                Attachment::get(&mut self.ray_material[i], device, size, HDR_FORMAT, 1, true)
+                    .clone()
+            })
+        });
         Some(EffectSurface {
+            material,
             view,
             depth,
             inverse,

@@ -27,6 +27,10 @@ pub(super) fn material(m: Option<&MeshMaterial>) -> ([f32; 4], [f32; 3]) {
         .and_then(|p| p.dielectric.as_ref())
         .map_or(1.5, |d| d.ior);
     c[3] = pack(c[3], metallic, transmission, ior);
+    if m.is_some() && pbr.is_none() {
+        // IOR codes end at 121. An unlit material carries its own radiance.
+        c[3] = f32::from_bits((c[3].to_bits() & 0x00ff_ffff) | (125 << 24));
+    }
     (c, pbr.map_or([0.; 3], |p| p.emissive))
 }
 
@@ -59,17 +63,47 @@ pub(super) fn vertex_data(emission: f32, normal: Option<[f32; 3]>) -> f32 {
     f32::from_bits(radiance | (v << 8) | u)
 }
 const MAX_AREA: usize = 32;
-/// The last uniform block holds up to 32 uniformly selected world triangles.
-/// For larger meshes use reservoir sampling and compensate by the true count.
-pub(super) fn append_emitters(
-    out: &mut Vec<u8>,
-    scene: &Scene,
-    frame: u32,
-    sun: [f32; 3],
-) -> usize {
-    let mut areas = [[[0f32; 4]; 4]; MAX_AREA];
-    let mut count = 0usize;
+type Emitter = [[f32; 4]; 4];
+
+fn power(tri: &Emitter) -> f32 {
+    let [a, b, c, [r, g, blue, _]] = *tri;
+    let x = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+    let y = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+    let twice_area = [
+        x[1] * y[2] - x[2] * y[1],
+        x[2] * y[0] - x[0] * y[2],
+        x[0] * y[1] - x[1] * y[0],
+    ];
+    0.5 * twice_area.iter().map(|v| v * v).sum::<f32>().sqrt()
+        * (r * 0.2126 + g * 0.7152 + blue * 0.0722)
+}
+
+// A fixed-size stratified draw from the emitted power CDF. Subdividing
+// a lamp must not give it more samples than an equally bright quad.
+fn stratify(cdf: &[(f64, Emitter)], frame: u32) -> [Emitter; MAX_AREA] {
+    let mut samples = [[[0.; 4]; 4]; MAX_AREA];
+    let Some(&(total, _)) = cdf.last() else {
+        return samples;
+    };
     let mut state = u64::from(frame) + 1;
+    for (i, entry) in samples.iter_mut().enumerate() {
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        let u = (state >> 32) as f64 / 4294967296.;
+        let target = total * (i as f64 + u) / MAX_AREA as f64;
+        let slot = cdf
+            .partition_point(|&(v, _)| v <= target)
+            .min(cdf.len() - 1);
+        *entry = cdf[slot].1;
+    }
+    samples
+}
+
+pub(super) fn append_emitters(out: &mut Vec<u8>, scene: &Scene, frame: u32) -> usize {
+    let mut cdf = Vec::new();
+    let mut total = 0.;
+    let mut count = 0usize;
     if enabled() {
         for (object, world, _) in scene.visible_instances() {
             if !object
@@ -84,34 +118,57 @@ pub(super) fn append_emitters(
                 let Some(p) = material.and_then(|m| m.pbr.as_ref()) else {
                     continue;
                 };
-                if p.emissive == [0.; 3] || !tri.iter().flatten().all(|v| v.is_finite()) {
+                if p.emissive == [0.; 3] {
                     continue;
                 }
-                count += 1;
-                let slot = if count <= MAX_AREA {
-                    count - 1
-                } else {
-                    state = state
-                        .wrapping_mul(6364136223846793005)
-                        .wrapping_add(1442695040888963407);
-                    ((u128::from(state) * count as u128) >> 64) as usize
-                };
-                if slot >= MAX_AREA {
-                    continue;
-                }
+                let mut light = [[0.; 4]; 4];
                 for (i, [x, y, z]) in tri.into_iter().enumerate() {
                     for (j, [a, b, c, d]) in world.into_iter().enumerate() {
-                        areas[slot][i][j] = a * x + b * y + c * z + d;
+                        light[i][j] = a * x + b * y + c * z + d;
                     }
                 }
-                areas[slot][3][..3].copy_from_slice(&p.emissive);
+                light[3][..3].copy_from_slice(&p.emissive);
+                let weight = power(&light);
+                if weight > 0. && weight.is_finite() {
+                    total += f64::from(weight);
+                    cdf.push((total, light));
+                    count += 1;
+                    // Instanced lights can far outnumber unique BLAS faces.
+                    // Bound temporary storage, keeping each stratum's mass.
+                    if cdf.len() == 4096 {
+                        let batch = stratify(&cdf, frame.wrapping_add(count as u32));
+                        cdf.clear();
+                        for (idx, sample) in batch.into_iter().enumerate() {
+                            cdf.push((total * (idx + 1) as f64 / MAX_AREA as f64, sample));
+                        }
+                    }
+                }
             }
         }
     }
-    floats(out, sun);
-    floats(out, [count as f32]);
-    floats(out, areas.into_iter().flatten().flatten());
+    floats(out, [total as f32, 0., 0., 0.]);
+    floats(out, stratify(&cdf, frame).into_iter().flatten().flatten());
     count
+}
+
+#[test]
+fn area_samples_follow_world_area_and_radiance() {
+    let mut a = [[0.; 4]; 4];
+    a[1][0] = 2.;
+    a[2][1] = 1.;
+    a[3] = [1.; 4];
+    let mut b = a;
+    b[1][0] *= 1.5;
+    b[3] = [2.; 4];
+    assert_eq!(power(&a), 1.);
+    assert_eq!(power(&b), 3.);
+    for f in 0..20 {
+        let samples = stratify(&[(1., a), (4., b)], f);
+        assert_eq!(samples.iter().filter(|&&t| t == a).count(), 8);
+    }
+    b[2][1] = 0.;
+    assert_eq!(power(&b), 0.);
+    assert_eq!(stratify(&[], 0), [[[0.; 4]; 4]; MAX_AREA]);
 }
 
 #[test]
@@ -138,4 +195,36 @@ fn vertex_words_preserve_black_and_separate_missing_normals() {
         f32::from_bits(b.to_bits() & 0xffff0000) - 1. / 65536.,
         6. - 1. / 65536.
     );
+}
+
+// Path mode has no world-radiance writes. Use the first four words
+// of the unused destination buffer for diagnostics on explicit request.
+pub(super) fn audit(
+    d: &wgpu::Device,
+    e: &mut wgpu::CommandEncoder,
+    source: &wgpu::Buffer,
+    frame: u32,
+) {
+    let buffer = d.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("Path replay audit"),
+        size: 16,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    e.copy_buffer_to_buffer(source, 0, &buffer, 0, 16);
+    let read = buffer.clone();
+    e.map_buffer_on_submit(&buffer, wgpu::MapMode::Read, .., move |result| {
+        if result.is_ok()
+            && let Ok(bytes) = read.slice(..).get_mapped_range()
+            && let [primary, cached, temporal, spatial] = bytes.as_chunks::<4>().0
+        {
+            eprintln!(
+                "XRack PT audit frame={frame} primary={} cache_hits={} temporal={} spatial={}",
+                u32::from_le_bytes(*primary),
+                u32::from_le_bytes(*cached),
+                u32::from_le_bytes(*temporal),
+                u32::from_le_bytes(*spatial)
+            );
+        }
+    });
 }
