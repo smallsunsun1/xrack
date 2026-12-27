@@ -165,6 +165,25 @@ pub(super) fn has_active_emitters(node: &Node) -> bool {
     ) && particle_budget(node) != 0
 }
 
+/// Standalone sprites have their own instance stream. A mesh particle,
+/// a hierarchy-scoped emitter, or an affector can inspect live scene data.
+pub(super) fn needs_live_geometry(node: &Node) -> bool {
+    if particle_budget(node) == 0 {
+        return false;
+    }
+    let Some(Value::SceneParticleEmitters(emitters)) = node.properties.get("particle-emitters")
+    else {
+        return false;
+    };
+    if !emitters.iter().any(|emitter| emitter.max_particles != 0) {
+        return false;
+    }
+    emitters
+        .iter()
+        .any(|e| e.node_rank() != 0 || e.model.is_some() || !e.follow_emitter.is_empty())
+        || matches!(node.properties.get("particle-affectors"),Some(Value::SceneParticleAffectors(a)) if !a.is_empty())
+}
+
 pub(super) struct FollowSources<'a> {
     emitters: &'a [ParticleEmitter],
     ids: Option<HashMap<&'a str, Option<&'a ParticleEmitter>>>,

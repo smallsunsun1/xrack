@@ -1014,7 +1014,6 @@ impl Renderer {
                 self.inline_target.as_ref() == Some(*texture)
                     && !self.using_capture_canvas()
                     && frame.damage.is_none()
-                    && self.allow_offscreen_alias
                     && camera.is_some()
                     && self.scene_item_textures.is_idle()
                     && !self.viewport_submitted_early
@@ -1232,7 +1231,7 @@ impl Renderer {
         };
         let automatic = regular_window
             && fps == 0
-            && underlay.is_none()
+            && (underlay.is_none() || !self.allow_offscreen_alias)
             && self
                 .viewport_textures
                 .admit_stable(node, effect_owner, size, false);

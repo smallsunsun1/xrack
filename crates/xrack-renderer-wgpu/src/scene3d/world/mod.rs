@@ -489,6 +489,42 @@ pub struct WorldReservation {
     pub buffer_bytes: u64,
     pub atlas_bytes: u64,
 }
+impl Catalog {
+    fn visibility_scratch(&self, capacity: u32) -> u64 {
+        graph::visibility_scratch(
+            capacity,
+            self.ranges.len(),
+            if self.scene.meshlets {
+                self.max_triangles.div_ceil(64)
+            } else {
+                0
+            },
+        )
+    }
+}
+
+const PALETTE_STRIDE: u64 = 48;
+fn pose_storage(batch: &Batch, cat: &Catalog) -> [u64; 2] {
+    let joints = u64::from(batch.capacity) * u64::from(batch.skin.joints());
+    let palette = if cat.rigid {
+        PALETTE_STRIDE
+    } else {
+        joints * PALETTE_STRIDE
+    };
+    let local = if matches!(batch.skin, Skin::Gltf(_)) {
+        joints * 64
+    } else {
+        0
+    };
+    [palette, local]
+}
+
+fn queue_poses(b: &Batch, cat: &Catalog) -> bool {
+    !cat.rigid && b.capacity >= 2048 && (!matches!(b.skin, Skin::Gltf(_)) || b.skin.joints() >= 16)
+}
+
+const PARALLEL_ROWS: u32 = 16_384;
+const PARALLEL_CLUSTERS: u32 = 16_384;
 impl WorldReservation {
     fn calculate(b: &Batch, cat: &Catalog) -> Self {
         let cap = u64::from(b.capacity);
@@ -500,17 +536,8 @@ impl WorldReservation {
             + (cat.palette.layers.len() + 1) as u64 * 64
             + cat.palette.surfaces.len() as u64 * 48
             + cat.palette.triangles.len() as u64 * 4;
-        let poses = if cat.rigid {
-            64
-        } else {
-            cap * u64::from(b.skin.joints())
-                * 64
-                * if matches!(b.skin, Skin::Gltf(_)) {
-                    2
-                } else {
-                    1
-                }
-        };
+        let [palette, local] = pose_storage(b, cat);
+        let poses = palette + local;
         let clusters = if cat.scene.meshlets {
             cap * (20 * u64::from(cat.max_triangles.div_ceil(64)) + 16)
                 + cat.ranges.len() as u64 * 20
@@ -547,8 +574,10 @@ impl WorldReservation {
             + cat.depth_index_bytes()
             + cat.ranges.len() as u64 * 32
             + poses
+            + if queue_poses(b, cat) { 4 * cap + 12 } else { 0 }
             + clusters
             + particles
+            + cat.visibility_scratch(b.capacity)
             + cap * (128 + 4 * cat.ranges.len() as u64)
             + grids * (48 + layers * if cat.scene.voxelize { 20 } else { 16 })
             + if cat.light_group.is_some() {
@@ -604,9 +633,14 @@ impl BatchLimits {
     fn fit(self, batch: &Batch, catalog: &Catalog) -> Result<u32, String> {
         let joints = u64::from(batch.skin.joints());
         let bindings = self.storage;
+        let joint_stride = if matches!(batch.skin, Skin::Gltf(_)) {
+            64
+        } else {
+            PALETTE_STRIDE
+        };
         let mut limit = u64::from(self.groups.min(batch.capacity))
             .min(bindings / 80)
-            .min(bindings / (64 * joints))
+            .min(bindings / (joint_stride * joints))
             .min((bindings / (4 * catalog.ranges.len() as u64)).saturating_sub(1));
         if matches!(batch.skin, Skin::Gltf(_)) {
             limit = limit.min(u64::from(self.groups) * 64 / joints);

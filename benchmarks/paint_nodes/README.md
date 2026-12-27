@@ -525,8 +525,10 @@ For a contiguous projection the repeater keeps the overlap and trims the
 departing edges. Sparse, reordered and duplicate indices retain their
 original iteration order.
 
-Unexpected order, missing plans and trees above 4096 declarations can always
-take the general paint path.
+Above 4,096 declarations, fixed top-level siblings are grouped into up to
+eight pages of 4,096 declarations. Dirty ranges retain their offsets relative
+to the window. A subtree crossing the page size or exceeding the page budget
+uses general painting. Overlapping declarations invalidate the index.
 
 `Renderer::render_dirty_ranges()` reports changes to scene inputs in the
 last recorded frame. Pointer-only changes can redraw controls with empty

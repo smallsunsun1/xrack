@@ -394,7 +394,15 @@ impl<C: Component> Application<C> {
             target_os = "ios",
             target_family = "wasm"
         )))]
-        let game_pipeline = false;
+        let game_pipeline = self
+            .game_window
+            .is_some_and(GameWindowOptions::overlaps_submission)
+            && self.state.as_ref().is_some_and(|state| {
+                matches!(
+                    state.renderer.adapter.get_info().backend,
+                    wgpu::Backend::Dx12 | wgpu::Backend::Vulkan
+                )
+            });
         #[cfg(not(any(target_os = "android", target_os = "ios", target_family = "wasm")))]
         let pipeline = (self.game_window.is_none() || game_pipeline)
             && self
@@ -404,20 +412,21 @@ impl<C: Component> Application<C> {
         #[cfg(any(target_os = "android", target_os = "ios", target_family = "wasm"))]
         let pipeline = false;
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
-        let early_callbacks = if pipeline && self.game_window.is_none() {
-            Some(false)
-        } else if self.game_window.is_some()
-            && self.state.as_ref().is_some_and(|s| {
-                let size = drawable_size(&s.window);
-                size.width > 0 && size.height > 0
-            })
-        {
-            // The previous GPU submission may still own the drawable. Run
-            // the frame work in that interval, after draining input events.
-            Some(resumed.unwrap_or_else(|| self.run_frame_animations().0))
-        } else {
-            None
-        };
+        let early_callbacks =
+            if pipeline && (self.game_window.is_none() || !cfg!(target_os = "macos")) {
+                Some(false)
+            } else if self.game_window.is_some()
+                && self.state.as_ref().is_some_and(|s| {
+                    let size = drawable_size(&s.window);
+                    size.width > 0 && size.height > 0
+                })
+            {
+                // The previous GPU submission may still own the drawable. Run
+                // the frame work in that interval, after draining input events.
+                Some(resumed.unwrap_or_else(|| self.run_frame_animations().0))
+            } else {
+                None
+            };
         let Some(state) = &mut self.state else {
             return Ok(());
         };
@@ -713,6 +722,14 @@ impl<C: Component> Application<C> {
         if pipeline {
             state.renderer.arm_window_handoff();
         }
+        if state.config.format == wgpu::TextureFormat::Rgba8Unorm
+            && state
+                .config
+                .view_formats
+                .contains(&wgpu::TextureFormat::Rgba8UnormSrgb)
+        {
+            state.renderer.arm_window_underlay(target);
+        }
         let mut draw = || {
             state
                 .renderer
@@ -766,6 +783,14 @@ impl<C: Component> Application<C> {
         let feedback = profile.map(|inspector| inspector.presentation_feedback());
         #[cfg(not(any(target_os = "android", target_os = "ios", target_family = "wasm")))]
         let frame_number = self.frame_profiler.as_ref().map_or(0, |p| p.next_frame().1);
+        if frame.is_some()
+            && let Some(budget) = self.game_budget
+        {
+            self.game_budget_frames = self.game_budget_frames.wrapping_add(1);
+            if self.game_budget_frames.is_multiple_of(120) {
+                let _ = state.renderer.maintain_game_gpu_budget(budget);
+            }
+        }
         #[cfg(not(any(target_os = "android", target_os = "ios", target_family = "wasm")))]
         let frame = if pipeline && let Some(drawable) = frame {
             let queue = state.renderer.queue.clone();
@@ -781,12 +806,6 @@ impl<C: Component> Application<C> {
         };
         if let Some(frame) = frame {
             state.renderer.queue.present(frame);
-            if let Some(budget) = self.game_budget {
-                self.game_budget_frames = self.game_budget_frames.wrapping_add(1);
-                if self.game_budget_frames.is_multiple_of(120) {
-                    let _ = state.renderer.maintain_game_gpu_budget(budget);
-                }
-            }
             #[cfg(target_os = "ios")]
             if let Some(binding) = &mut state._ios_scene_binding {
                 binding.finish_launch();

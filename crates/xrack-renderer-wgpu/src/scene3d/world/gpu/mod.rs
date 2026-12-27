@@ -10,6 +10,8 @@ mod index;
 pub(crate) mod lighting;
 pub(crate) mod meshlet;
 mod paging;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod parallel_tests;
 mod particles;
 pub(crate) mod pick;
 pub mod resolve;
@@ -156,6 +158,18 @@ impl Compute {
             label,
         }
     }
+    fn indirect(&self, encoder: &mut wgpu::CommandEncoder, jobs: &Buffer) {
+        let mut pass = crate::viewport_gpu_timing::compute_pass(
+            encoder,
+            &wgpu::ComputePassDescriptor {
+                label: Some(self.label),
+                timestamp_writes: None,
+            },
+        );
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &self.groups[0], &[]);
+        pass.dispatch_workgroups_indirect(jobs, 0);
+    }
     fn dispatch(&self, encoder: &mut wgpu::CommandEncoder, set: usize, [x, y, z]: [u32; 3]) {
         if x == 0 {
             return;
@@ -246,6 +260,7 @@ pub(super) struct Resources {
     casting: bool,
     classify: Compute,
     pose: Compute,
+    pose_jobs: Option<(Compute, Buffer)>,
     voxels: Buffer,
     linked: Option<lighting::Link>,
     damage_mask: Buffer,
@@ -259,6 +274,7 @@ pub(super) struct Resources {
     groups: u32,
     viewport: Option<[u32; 2]>,
     compact: Compute,
+    parallel_bins: Option<[Compute; 3]>,
     assemble: Option<Compute>,
     #[cfg(xrg_experiment)]
     xrg_kernels: xrg::Kernels,
@@ -362,14 +378,11 @@ impl Resources {
         let probes = b.volume.size.map(u64::from).iter().product::<u64>() * 16;
         let cache_bytes = probes * u64::from(catalog.scene.light_levels);
         let (keys, nodes) = b.skin.encode();
-        let pose_bytes = if catalog.rigid {
-            64
-        } else {
-            n * u64::from(b.skin.joints()) * 64
-        };
+        let [pose_bytes, local_bytes] = pose_storage(b, catalog);
         let light_bytes = 128 * 32 + LIGHT_GRID_BYTES + catalog.shadow_storage(probes);
         if [
             pose_bytes,
+            local_bytes,
             light_bytes,
             cache_bytes,
             (catalog.vertices
@@ -526,7 +539,7 @@ impl Resources {
         let flags = alloc("Visibility, LOD and voxel flags", n * 4, storage);
         let pose_map = alloc(
             "Pose counters, hash slots and owners",
-            8 + 8 * n,
+            8 + 8 * n + if queue_poses(b, catalog) { 4 * n } else { 0 },
             input | Use::COPY_SRC,
         );
         let mut paging = catalog
@@ -560,9 +573,44 @@ impl Resources {
             64
         };
         let compact_source = format!("const LANES={lanes}u;\n{}", include_str!("../compact.wgsl"));
+        let bins = shader(d, "Stable draw bins", &compact_source);
+        let scratch_bytes = catalog.visibility_scratch(b.capacity);
+        let masks =
+            (scratch_bytes > 0).then(|| alloc("World visibility scratch", scratch_bytes, storage));
+        let parallel_bins = masks
+            .as_ref()
+            .filter(|_| b.capacity >= PARALLEL_ROWS)
+            .map(|masks| {
+                [
+                    Compute::new(
+                        d,
+                        &bins,
+                        "mask_bins",
+                        &[&[(0, &uniforms), (1, &flags), (5, masks)]],
+                    ),
+                    Compute::new(
+                        d,
+                        &bins,
+                        "prefix_bins",
+                        &[&[
+                            (0, &uniforms),
+                            (2, &ranges),
+                            (3, &visible),
+                            (4, &indirect),
+                            (5, masks),
+                        ]],
+                    ),
+                    Compute::new(
+                        d,
+                        &bins,
+                        "scatter_bins",
+                        &[&[(0, &uniforms), (1, &flags), (3, &visible), (5, masks)]],
+                    ),
+                ]
+            });
         let compact = Compute::new(
             d,
-            &shader(d, "Stable draw bins", &compact_source),
+            &bins,
             "compact",
             &[&[
                 (0, &uniforms),
@@ -572,17 +620,33 @@ impl Resources {
                 (4, &indirect),
             ]],
         );
+        let pose_jobs = queue_poses(b, catalog).then(|| {
+            let elect = Compute::new(
+                d,
+                &animation,
+                "elect_poses",
+                &[&[(0, &uniforms), (1, &actors), (8, &flags), (10, &pose_map)]],
+            );
+            let indirect = buffer(
+                d,
+                "Pose dispatch",
+                &[0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0],
+                Use::INDIRECT | Use::COPY_DST,
+            );
+            (elect, indirect)
+        });
+        let queued = pose_jobs.is_some();
         let (pose, assemble) = if let Some(bones) = &rig {
             if (b.capacity * b.skin.joints()).div_ceil(64)
                 > limits.max_compute_workgroups_per_dimension
             {
                 return Err("raw animation exceeds fixed dispatch limit, split the batch".into());
             }
-            let local = alloc("GPU local joint transforms", pose_bytes, storage);
+            let local = alloc("GPU local joint transforms", local_bytes, storage);
             let sample = Compute::new(
                 d,
                 &animation,
-                "animate_rig",
+                if queued { "sample_rigs" } else { "animate_rig" },
                 &[&[
                     (0, &uniforms),
                     (1, &actors),
@@ -593,25 +657,28 @@ impl Resources {
                     (7, &local),
                 ]],
             );
+            let mut bindings = vec![
+                (0, &uniforms),
+                (3, &poses),
+                (10, &pose_map),
+                (6, bones),
+                (7, &local),
+            ];
+            if !queued {
+                bindings.push((8, &flags));
+            }
             let propagate = Compute::new(
                 d,
                 &animation,
-                "assemble",
-                &[&[
-                    (0, &uniforms),
-                    (3, &poses),
-                    (8, &flags),
-                    (10, &pose_map),
-                    (6, bones),
-                    (7, &local),
-                ]],
+                if queued { "assemble_rigs" } else { "assemble" },
+                &[&bindings],
             );
             (sample, Some(propagate))
         } else {
             let sample = Compute::new(
                 d,
                 &animation,
-                "animate",
+                if queued { "sample_poses" } else { "animate" },
                 &[&[
                     (0, &uniforms),
                     (1, &actors),
@@ -630,6 +697,7 @@ impl Resources {
                 catalog,
                 b.capacity,
                 meshlet::Inputs {
+                    masks: masks.as_ref(),
                     uniforms: &uniforms,
                     actors: &actors,
                     mesh: &mesh,
@@ -1030,6 +1098,7 @@ impl Resources {
             casting: false,
             classify,
             pose,
+            pose_jobs,
             voxels,
             linked,
             damage_mask,
@@ -1043,6 +1112,7 @@ impl Resources {
             plan: None,
             viewport: None,
             compact,
+            parallel_bins,
             assemble,
             #[cfg(xrg_experiment)]
             xrg_kernels,

@@ -43,6 +43,7 @@ fn adaptive_occlusion_hysteresis_is_relative_to_the_drawn_cut() {
 }
 
 pub(super) struct Inputs<'a> {
+    pub masks: Option<&'a Buffer>,
     pub uniforms: &'a Buffer,
     pub actors: &'a Buffer,
     pub mesh: &'a Buffer,
@@ -482,6 +483,7 @@ pub(super) struct Meshlets {
     selection: Vec<(u32, Buffer)>,
     grid: Buffer,
     pack: Compute,
+    parallel_pack: Option<[Compute; 4]>,
     inputs: Vec<(u32, Buffer)>,
     pyramid: Option<Pyramid>,
     view: Option<wgpu::TextureView>,
@@ -675,6 +677,39 @@ impl Meshlets {
         ]
         .map(|(k, b)| (k, b.clone()))
         .to_vec();
+        let parallel_pack = i
+            .masks
+            .filter(|_| count >= u64::from(PARALLEL_CLUSTERS))
+            .map(|masks| {
+                debug_assert!(masks.size() >= count.div_ceil(32) * 8);
+                let kernel = |name, bindings: &[(u32, &Buffer)]| {
+                    Compute::new(device, &src, name, &[bindings])
+                };
+                [
+                    kernel(
+                        "mark_meshlets",
+                        &[(0, i.uniforms), (8, &clusters), (9, &args), (15, masks)],
+                    ),
+                    kernel(
+                        "prefix_meshlets",
+                        &[(0, i.uniforms), (9, &args), (15, masks)],
+                    ),
+                    kernel(
+                        "scatter_meshlets",
+                        &[(0, i.uniforms), (10, &order), (15, masks)],
+                    ),
+                    kernel(
+                        "publish_meshlets",
+                        &[
+                            (0, i.uniforms),
+                            (6, i.ranges),
+                            (8, &clusters),
+                            (9, &args),
+                            (10, &order),
+                        ],
+                    ),
+                ]
+            });
         let pack = Compute::new(
             device,
             &src,
@@ -716,6 +751,7 @@ impl Meshlets {
             period,
             test,
             pack,
+            parallel_pack,
             inputs,
             pyramid: None,
             view: None,
@@ -844,11 +880,21 @@ impl Meshlets {
         // the selection and rejection statistics from the two prior passes.
         enc.clear_buffer(&self.args, 0, Some(16));
         enc.clear_buffer(&self.args, 36, Some(4));
-        self.pack_selected(enc);
+        self.pack_selected(enc, count);
         Ok(())
     }
-    pub(super) fn pack_selected(&self, enc: &mut wgpu::CommandEncoder) {
-        self.pack.dispatch(enc, 0, [1; 3]);
+    pub(super) fn pack_selected(&self, enc: &mut wgpu::CommandEncoder, count: u32) {
+        let n = count * self.stride;
+        if n >= PARALLEL_CLUSTERS
+            && let Some([mark, prefix, scatter, publish]) = &self.parallel_pack
+        {
+            mark.dispatch(enc, 0, [n.div_ceil(32), 1, 1]);
+            prefix.dispatch(enc, 0, [1; 3]);
+            scatter.dispatch(enc, 0, [n.div_ceil(64), 1, 1]);
+            publish.dispatch(enc, 0, [1; 3]);
+        } else {
+            self.pack.dispatch(enc, 0, [1; 3]);
+        }
     }
     pub fn cull(&self, enc: &mut wgpu::CommandEncoder, count: u32) -> Result<()> {
         let p = self.pyramid.as_ref().ok_or("missing meshlet pyramid")?;
@@ -873,7 +919,7 @@ impl Meshlets {
             pass.set_bind_group(0, &p.test, &[]);
             pass.dispatch_workgroups_indirect(&self.grid, 0);
         }
-        self.pack.dispatch(enc, 0, [1; 3]);
+        self.pack_selected(enc, count);
         Ok(())
     }
 }

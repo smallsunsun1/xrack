@@ -34,7 +34,7 @@ impl GameGpuBudget {
             || self.upload_bytes_per_frame < 4
             || self.upload_bytes_per_frame > self.atlas_bytes
             || self.transient_cache_bytes > self.world_bytes
-            || self.transient_cache_bytes > (24 << 20)
+            || self.transient_cache_bytes > crate::transient_textures::MAX_BYTES
             || !(1_000_000..=1_000_000_000).contains(&self.target.as_nanos())
         {
             return Err("Invalid GPU world, upload, transient or frame budget".into());

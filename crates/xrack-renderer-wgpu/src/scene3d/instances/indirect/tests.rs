@@ -106,6 +106,42 @@ fn camera(node: &mut Node, yaw: f64, cull: bool) {
     properties.insert("camera-yaw", Value::Float(yaw));
 }
 
+fn table_scene(
+    table: &xrack_runtime::InstanceTable3D,
+    x: f64,
+    yaw: f64,
+    sx: f64,
+    tint: Color,
+) -> Node {
+    let record = RecordValue::new(
+        "Group",
+        [
+            ("id", Value::String("group".to_owned())),
+            ("mesh", Value::String("primitive:box".to_owned())),
+            ("instance-table", Value::InstanceTable3D(table.clone())),
+            ("x", Value::Float(x)),
+            ("y", Value::Float(0.)),
+            ("z", Value::Float(0.)),
+            ("yaw", Value::Float(yaw)),
+            ("pitch", Value::Float(0.)),
+            ("roll", Value::Float(0.)),
+            ("scale-x", Value::Float(sx)),
+            ("scale-y", Value::Float(1.)),
+            ("scale-z", Value::Float(1.)),
+            ("color", Value::Color(tint)),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_owned(), v))
+        .collect(),
+    );
+    let model = record_objects(&RecordList::new("Group", vec![record]), |_| None, |_| None);
+    let mut window = scene(1, false);
+    window.children[0]
+        .properties
+        .insert("model", Value::SceneObjects(model));
+    window
+}
+
 #[test]
 fn parent_transform_composition_matches_cold_rows_and_resets_after_rotation() -> Result<()> {
     use xrack_runtime::InstanceTable3D;
@@ -119,35 +155,7 @@ fn parent_transform_composition_matches_cold_rows_and_resets_after_rotation() ->
         ]
     }))
     .unwrap();
-    let scene_at = |x: f64, yaw: f64, sx: f64, tint: Color| {
-        let record = RecordValue::new(
-            "Group",
-            [
-                ("id", Value::String("group".to_owned())),
-                ("mesh", Value::String("primitive:box".to_owned())),
-                ("instance-table", Value::InstanceTable3D(table.clone())),
-                ("x", Value::Float(x)),
-                ("y", Value::Float(0.)),
-                ("z", Value::Float(0.)),
-                ("yaw", Value::Float(yaw)),
-                ("pitch", Value::Float(0.)),
-                ("roll", Value::Float(0.)),
-                ("scale-x", Value::Float(sx)),
-                ("scale-y", Value::Float(1.)),
-                ("scale-z", Value::Float(1.)),
-                ("color", Value::Color(tint)),
-            ]
-            .into_iter()
-            .map(|(k, v)| (k.to_owned(), v))
-            .collect(),
-        );
-        let model = record_objects(&RecordList::new("Group", vec![record]), |_| None, |_| None);
-        let mut window = scene(1, false);
-        window.children[0]
-            .properties
-            .insert("model", Value::SceneObjects(model));
-        window
-    };
+    let scene_at = |x, yaw, sx, tint| table_scene(&table, x, yaw, sx, tint);
     let mut renderer = setup()?;
     if !super::super::super::instance_compact::eligible(&renderer.device, 1024 * INSTANCE_STRIDE)
         || !renderer
@@ -370,6 +378,9 @@ fn relighting_reuses_only_valid_visibility() -> Result<()> {
     if !supported(&renderer.device, 4096 * INSTANCE_STRIDE) {
         return Ok(());
     }
+    // Ray-query adapters accumulate temporal history. Match sample indices
+    // by advancing each renderer exactly once per edit.
+    let mut uncull = setup()?;
     let input = Interaction::default();
     let mut window = scene(4096, false);
     for (i, (yaw, hit)) in [
@@ -403,7 +414,7 @@ fn relighting_reuses_only_valid_visibility() -> Result<()> {
             u64::from(!hit)
         );
         camera(&mut window, yaw, false);
-        let reference = renderer.snapshot(&window, 640, 360, 1., &input)?.rgba;
+        let reference = uncull.snapshot(&window, 640, 360, 1., &input)?.rgba;
         assert!(reference == actual, "stale draw after edit {i}");
     }
     Ok(())
@@ -1209,5 +1220,143 @@ fn shared_skin_batches_recheck_live_poses_and_preserve_pixels() -> Result<()> {
             assert!(merged > 0 && merged < original);
         }
     }
+    Ok(())
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[test]
+fn game_window_handoff_preserves_hud_pixels_and_timing() -> Result<()> {
+    use std::{rc::Rc, time::Duration};
+    use xrack_layout::{Size, StackTransitions};
+    let mut renderer = setup()?;
+    let mut reference = setup()?;
+    renderer.set_render_thread(true)?;
+    if !renderer.supports_window_handoff() {
+        return Ok(());
+    }
+    let target = renderer.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("Certified game window"),
+        size: wgpu::Extent3d {
+            width: 1280,
+            height: 832,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[wgpu::TextureFormat::Rgba8UnormSrgb],
+    });
+    let mut root = scene(4096, false);
+    let view = &mut root.children[0];
+    view.set_property("width", Length(1280.).into());
+    view.set_property("height", Length(832.).into());
+    view.set_property("cache-rendering", Value::Bool(false));
+    let mut hud = Node::new("Rectangle", None);
+    hud.set_property("width", Length(64.).into());
+    hud.set_property("height", Length(32.).into());
+    hud.set_property("color", Value::Color(Color(0xe82d50ff)));
+    root.children.push(hud);
+    let input = Interaction::default();
+    renderer.set_lod_timing_enabled(true);
+    for yaw in [2., 5., -2., 7., 12.] {
+        camera(&mut root, yaw, true);
+        let layout = Rc::new(renderer.layout_with_input(&root, Size::new(1280., 832.), &input));
+        let expected =
+            reference.snapshot_prepared(&root, layout.as_ref().clone(), 1280, 832, 1., &input)?;
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        renderer.arm_window_handoff();
+        renderer.arm_window_underlay(&target);
+        renderer.draw_window_prepared(
+            &root,
+            &layout,
+            &target,
+            1.,
+            &input,
+            &StackTransitions::default(),
+        )?;
+        renderer.dispatch_window(move |_, _| tx.send(std::thread::current().id()).unwrap());
+        assert_ne!(
+            rx.recv_timeout(Duration::from_secs(15))?,
+            std::thread::current().id()
+        );
+        let actual = crate::PixelReadback::begin(&renderer.device, &renderer.queue, &target)
+            .wait(&renderer.device)?;
+        assert!(actual == expected.rgba, "window mismatch at {yaw}");
+        renderer.poll_viewport_gpu_timing();
+    }
+    let stats = renderer.scene_draw_stats();
+    assert_eq!(stats.direct_underlays, 5);
+    if renderer
+        .device
+        .features()
+        .contains(wgpu::Features::TIMESTAMP_QUERY)
+    {
+        assert!(renderer.lod_gpu_span().is_some());
+    }
+    assert!(renderer.viewport_statistics().is_none());
+    if supported(&renderer.device, 4096 * INSTANCE_STRIDE)
+        && super::super::SceneUploads::supported(&renderer.device)
+    {
+        assert!(stats.viewport_bundle_hits > 0);
+    }
+    renderer.set_lod_timing_enabled(false);
+    assert!(renderer.lod_gpu_span().is_none());
+    Ok(())
+}
+
+#[test]
+fn standalone_sprites_keep_the_resident_table_and_match_cold_draws() -> Result<()> {
+    use xrack_runtime::{InstanceTable3D, scene3d::ParticleEmitterDefinition};
+    let mut renderer = setup()?;
+    if !super::super::super::instance_compact::eligible(&renderer.device, 4096 * INSTANCE_STRIDE)
+        || !super::super::batch_materials()
+    {
+        return Ok(());
+    }
+    let table = InstanceTable3D::from_rows((0..4096).map(|row| {
+        [
+            [0.04, 0., 0., (row % 64) as f32 * 0.25 - 8.],
+            [0., 0.04, 0., (row / 64) as f32 * 0.1 - 3.2],
+            [0., 0., 0.04, 0.],
+            [1., 0.2, 0.6, 1.],
+            [0.; 4],
+        ]
+    }))
+    .unwrap();
+    let mut window = table_scene(&table, 0., 0., 1., Color(0xffffffff));
+    // Ray tracing consumes the full live geometry and deliberately opts out
+    // of resident table replay, even on hardware where it is the default.
+    window.children[0].set_property("ray-tracing", Value::Bool(false));
+    let Some(Value::SceneObjects(model)) = window.children[0].properties.get("model") else {
+        panic!("model");
+    };
+    assert!(model.table_projection().is_some(), "table did not project");
+    let emitter = ParticleEmitterDefinition {
+        rate: 24.,
+        max_particles: 16,
+        ..Default::default()
+    }
+    .prepare(|_, _| None, |_, _, _| None, |_| None)
+    .unwrap();
+    window.children[0].set_property(
+        "particle-emitters",
+        Value::SceneParticleEmitters(vec![emitter].into()),
+    );
+    let input = Interaction::default();
+    assert!(!crate::scene3d::particles::needs_live_geometry(
+        &window.children[0]
+    ));
+    for (yaw, time) in [(1., 0.25), (2., 0.5), (3., 0.6)] {
+        camera(&mut window, yaw, true);
+        window.children[0].set_property("particle-time", Value::Float(time));
+        let actual = renderer.snapshot(&window, 640, 360, 1., &input)?.rgba;
+        let expected = setup()?.snapshot(&window, 640, 360, 1., &input)?.rgba;
+        assert!(actual == expected, "sprite and table mismatch at yaw {yaw}");
+    }
+    let stats = renderer.scene_draw_stats();
+    assert!(stats.particle_instances > 0);
+    assert!(stats.resident_table_views > 0);
     Ok(())
 }

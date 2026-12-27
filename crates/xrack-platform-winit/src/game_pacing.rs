@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 pub struct GameWindowOptions {
     /// 1 minimizes queueing. 2 lets the CPU prepare a frame while the GPU draws.
     pub max_frames_in_flight: u8,
-    /// On macOS, allow CPU preparation while both GPU slots are occupied.
+    /// Allow next-frame preparation while the previous submission is in progress.
     /// Disable to sample control input closer to submission without reducing
     /// the number of outstanding GPU frames.
     pub prepare_ahead: bool,
@@ -31,7 +31,10 @@ impl Default for GameWindowOptions {
     }
 }
 impl GameWindowOptions {
-    #[cfg(any(target_os = "macos", test))]
+    #[cfg(any(
+        test,
+        not(any(target_os = "android", target_os = "ios", target_family = "wasm"))
+    ))]
     pub(crate) fn overlaps_submission(self) -> bool {
         self.max_frames_in_flight == 2
             && self.frame_rate_limit == 0

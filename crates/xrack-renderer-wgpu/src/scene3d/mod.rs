@@ -773,6 +773,7 @@ impl SceneDrawStats {
 
 #[derive(Default)]
 pub(super) struct SceneRenderer {
+    pub(crate) bundle_builds: Option<crate::viewport_gpu_timing::BundleBuilds>,
     reference_batches: bool,
     cpu_palettes: bool,
     instance_budget: Option<u64>,
@@ -1712,7 +1713,7 @@ struct MeshBundle<K> {
 }
 
 struct RecordedMeshBundle {
-    commands: wgpu::RenderBundle,
+    commands: crate::viewport_gpu_timing::BundleHandle,
     merged: u64,
     triangle_batches: u64,
     indirect: u64,
@@ -1722,6 +1723,7 @@ struct RecordedMeshBundle {
 }
 
 struct MeshBundlePass<'a> {
+    builds: Option<&'a crate::viewport_gpu_timing::BundleBuilds>,
     device: &'a wgpu::Device,
     bindings: (&'a wgpu::BindGroup, &'a wgpu::BindGroup),
     output: ColorOutput<'a>,
@@ -1755,7 +1757,15 @@ impl MeshBundlePass<'_> {
             && let Some(recorded) = &bundle.recorded
         {
             bundle.frame = self.frame;
-            pass.execute_bundle(&recorded.commands);
+            let Some(commands) = recorded.commands.get() else {
+                // The previous job may still be warming this signature.
+                // Draw immediately using current bindings, without blocking.
+                paint(pass, stats, Some(&key));
+                bundle.frame = self.frame;
+                cache.push_front(bundle);
+                return false;
+            };
+            pass.execute_bundle(commands);
             pass.set_bind_group(0, self.bindings.0, &[]);
             pass.set_bind_group(2, self.bindings.1, &[]);
             stats.color_draws += recorded.draws;
@@ -1779,6 +1789,7 @@ impl MeshBundlePass<'_> {
                 self.output.format(),
                 self.output.depth_format(),
                 self.output.samples(),
+                self.builds,
             )
             .map(|commands| RecordedMeshBundle {
                 commands,
@@ -5829,7 +5840,29 @@ struct Attachment {
     view: wgpu::TextureView,
 }
 
+fn attachment_usage(readable: bool) -> wgpu::TextureUsages {
+    wgpu::TextureUsages::RENDER_ATTACHMENT
+        | if readable {
+            wgpu::TextureUsages::TEXTURE_BINDING
+        } else {
+            wgpu::TextureUsages::TRANSIENT_ATTACHMENT
+        }
+}
+
 impl Attachment {
+    fn matches(
+        &self,
+        size: [u32; 2],
+        format: wgpu::TextureFormat,
+        samples: u32,
+        usage: wgpu::TextureUsages,
+    ) -> bool {
+        let texture = self.view.texture();
+        self.size == size
+            && texture.format() == format
+            && texture.sample_count() == samples
+            && texture.usage() == usage
+    }
     fn get<'a>(
         slot: &'a mut Option<Self>,
         device: &wgpu::Device,
@@ -5839,9 +5872,7 @@ impl Attachment {
         readable: bool,
     ) -> &'a wgpu::TextureView {
         if slot.as_ref().is_some_and(|attachment| {
-            attachment.size != size
-                || attachment.view.texture().sample_count() != sample_count
-                || attachment.view.texture().format() != format
+            !attachment.matches(size, format, sample_count, attachment_usage(readable))
         }) {
             *slot = None;
         }
@@ -5853,12 +5884,7 @@ impl Attachment {
                     size,
                     format,
                     sample_count,
-                    wgpu::TextureUsages::RENDER_ATTACHMENT
-                        | if readable {
-                            wgpu::TextureUsages::TEXTURE_BINDING
-                        } else {
-                            wgpu::TextureUsages::TRANSIENT_ATTACHMENT
-                        },
+                    attachment_usage(readable),
                     "XRack 3D viewport attachment",
                 ),
             })

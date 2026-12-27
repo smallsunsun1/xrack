@@ -1,7 +1,11 @@
 struct Vertex { p:vec4f, normal:vec4f, uv:vec4f, bones:array<vec4u,2>, weights:array<vec4f,2> }
 @group(0) @binding(1) var<storage,read> actors:array<Actor>;
 @group(0) @binding(2) var<storage,read> mesh:array<Vertex>;
-@group(0) @binding(3) var<storage,read> poses:array<mat4x4f>;
+@group(0) @binding(3) var<storage,read> poses:array<mat3x4f>;
+fn joint_matrix(index:u32)->mat4x4f {
+    let rows=poses[index];
+    return transpose(mat4x4f(rows[0],rows[1],rows[2],vec4f(0.,0.,0.,1.)));
+}
 @group(0) @binding(14) var<storage,read> pose_map:array<u32>;
 fn skin_matrix(id:u32,v:Vertex)->mat4x4f{
     if (frame.work.w&16u)!=0u {
@@ -9,9 +13,9 @@ fn skin_matrix(id:u32,v:Vertex)->mat4x4f{
     }
     let owner=pose_map[2u+frame.scene.x+id];
     if all(v.weights[1]==vec4f(0.)) && all(v.weights[0].zw==vec2f(0.)) {
-        var pair=poses[owner*frame.counts.y+v.bones[0].x]*v.weights[0].x;
+        var pair=joint_matrix(owner*frame.counts.y+v.bones[0].x)*v.weights[0].x;
         if v.weights[0].y>0. {
-            pair+=poses[owner*frame.counts.y+v.bones[0].y]*v.weights[0].y;
+            pair+=joint_matrix(owner*frame.counts.y+v.bones[0].y)*v.weights[0].y;
         }
         return pair;
     }
@@ -19,7 +23,7 @@ fn skin_matrix(id:u32,v:Vertex)->mat4x4f{
     for(var k=0u;k<8u;k++){
         let weight=v.weights[k/4u][k%4u];
         if weight>0.{
-            skin+=poses[owner*frame.counts.y+v.bones[k/4u][k%4u]]*weight;
+            skin+=joint_matrix(owner*frame.counts.y+v.bones[k/4u][k%4u])*weight;
         }
     }
     return skin;

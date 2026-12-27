@@ -733,7 +733,8 @@ impl WindowState {
             let game_worker = game_window.is_some_and(GameWindowOptions::overlaps_submission)
                 && renderer.adapter.get_info().backend == wgpu::Backend::Metal;
             #[cfg(not(target_os = "macos"))]
-            let game_worker = false;
+            let game_worker = game_window.is_some_and(GameWindowOptions::overlaps_submission)
+                && std::env::var_os("XRACK_GAME_PREPARE_AHEAD").is_none_or(|v| v != "0");
             if (game_window.is_none() || game_worker)
                 && std::env::var_os("XRACK_RENDER_THREAD").is_none()
                 && matches!(
@@ -797,6 +798,22 @@ impl WindowState {
         }
         if let Some(options) = game_window {
             config.desired_maximum_frame_latency = options.max_frames_in_flight.into();
+            // Require an explicitly configured compatible sRGB view. Native
+            // Metal drawables are acquired separately and have no such view.
+            if matches!(
+                renderer.adapter.get_info().backend,
+                wgpu::Backend::Dx12 | wgpu::Backend::Vulkan
+            ) && renderer
+                .adapter
+                .get_downlevel_capabilities()
+                .flags
+                .contains(wgpu::DownlevelFlags::SURFACE_VIEW_FORMATS)
+                && caps.formats.contains(&wgpu::TextureFormat::Rgba8Unorm)
+                && std::env::var_os("XRACK_WINDOW_RESOLVE").is_none_or(|v| v != "0")
+            {
+                config.format = wgpu::TextureFormat::Rgba8Unorm;
+                config.view_formats = vec![wgpu::TextureFormat::Rgba8UnormSrgb];
+            }
         }
         #[cfg(target_os = "macos")]
         if renderer.adapter.get_info().backend == wgpu::Backend::Metal {

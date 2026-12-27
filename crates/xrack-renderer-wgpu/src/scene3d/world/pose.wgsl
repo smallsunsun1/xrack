@@ -8,7 +8,13 @@ struct Bone {
 }
 @group(0) @binding(1) var<storage,read> actors:array<Actor>;
 @group(0) @binding(2) var<storage,read> keys:array<vec4f>;
-@group(0) @binding(3) var<storage,read_write> poses:array<mat4x4f>;
+@group(0) @binding(3) var<storage,read_write> poses:array<mat3x4f>;
+// Every consumer uses only xyz of the final transform. Keep the hierarchy
+// in full precision and pack only after applying the inverse bind.
+fn palette_rows(m:mat4x4f)->mat3x4f{
+    let rows=transpose(m);
+    return mat3x4f(rows[0],rows[1],rows[2]);
+}
 @group(0) @binding(6) var<storage,read> rig:array<Bone>;
 @group(0) @binding(7) var<storage,read_write> transforms:array<mat4x4f>;
 @group(0) @binding(8) var<storage,read_write> flags:array<u32>;
@@ -51,7 +57,11 @@ fn owns(id:u32,a:Actor,first:bool)->bool{
     }
     if first{
         atomicStore(&ownership[2u+frame.scene.x+id],owner);
-        atomicAdd(&ownership[select(1u,0u,id==owner)],1u);
+        let index=atomicAdd(&ownership[select(1u,0u,id==owner)],1u);
+        // Only the large-batch path reserves the optional owner queue.
+        if id==owner && arrayLength(&ownership)>2u+2u*frame.scene.x {
+            atomicStore(&ownership[2u+2u*frame.scene.x+index],id);
+        }
     }
     return id==owner;
 }
@@ -168,7 +178,10 @@ fn animate(@builtin(workgroup_id) id:vec3u,@builtin(local_invocation_index) lane
     let actor=actors[id.x];
     if flags[id.x]==0u&&(frame.work.w&2u)==0u{return;}
     if !owns(id.x,actor,lane==0u){return;}
-    let t=clock(actor,flags[id.x])*actor.clip.z+actor.clip.w;
+    sample_baked(id.x,actor,lane);
+}
+fn sample_baked(slot:u32,actor:Actor,lane:u32){
+    let t=clock(actor,flags[slot])*actor.clip.z+actor.clip.w;
     for(var j=lane;j<frame.counts.y;j+=64u){
         let n=actor.clip.y;
         let sample=t-floor(t/n)*n;
@@ -176,7 +189,7 @@ fn animate(@builtin(workgroup_id) id:vec3u,@builtin(local_invocation_index) lane
         let b=(a+1u)%u32(n);
         let i=2u*((u32(actor.clip.x)+a)*frame.counts.y+j);
         let k=2u*((u32(actor.clip.x)+b)*frame.counts.y+j);
-        poses[id.x*frame.counts.y+j]=trs(mix(keys[i+1u].xyz,keys[k+1u].xyz,fract(sample)),rotation_mix(keys[i],keys[k],fract(sample)),vec3f(1.));
+        poses[slot*frame.counts.y+j]=palette_rows(trs(mix(keys[i+1u].xyz,keys[k+1u].xyz,fract(sample)),rotation_mix(keys[i],keys[k],fract(sample)),vec3f(1.)));
 
     }
 }
@@ -200,15 +213,18 @@ fn assemble(@builtin(global_invocation_id) gid:vec3u){
     let slot=gid.x/count;
     if slot>=frame.counts.x||(flags[slot]==0u&&(frame.work.w&2u)==0u){return;}
     if atomicLoad(&ownership[2u+frame.scene.x+slot])!=slot{return;}
+    assemble_joint(slot,gid.x%count);
+}
+fn assemble_joint(slot:u32,j:u32){
+    let count=frame.counts.y;
     let base=slot*count;
-    let j=gid.x%count;
     var result=transforms[base+j];
     var parent=rig[j].info.x;
     for(var depth=0u;parent<count&&depth<count;depth++){
         result=transforms[base+parent]*result;
         parent=rig[parent].info.x;
     }
-    poses[base+j]=result*rig[j].inverse_bind;
+    poses[base+j]=palette_rows(result*rig[j].inverse_bind);
 }
 
 // Only streamed batches create this pipeline. Keep requested LOD separate
@@ -226,4 +242,35 @@ fn classify_streamed(@builtin(global_invocation_id) gid:vec3u){
     while level<last && ranges[level].count==0u{level++;}
     if level!=wanted-1u {atomicAdd(&geometry_demand[frame.scene.y],1u);}
     flags[gid.x]=(original&0x80000000u)|(level+1u);
+}
+
+// Elect once per active actor. Keep the original palette addresses so every
+// geometry consumer, including off-camera shadow casters, uses the same pose.
+@compute @workgroup_size(64)
+fn elect_poses(@builtin(global_invocation_id) gid:vec3u){
+    let id=gid.x;
+    if id>=frame.counts.x || (flags[id]==0u && (frame.work.w&2u)==0u) {return;}
+    _ = owns(id,actors[id],true);
+}
+fn pose_owner(job:u32)->u32{
+    return atomicLoad(&ownership[2u+2u*frame.scene.x+job]);
+}
+@compute @workgroup_size(64)
+fn sample_poses(@builtin(workgroup_id) job:vec3u,@builtin(local_invocation_index) lane:u32){
+    let id=pose_owner(job.x);
+    sample_baked(id,actors[id],lane);
+}
+@compute @workgroup_size(64)
+fn sample_rigs(@builtin(workgroup_id) job:vec3u,@builtin(local_invocation_index) lane:u32){
+    let id=pose_owner(job.x);
+    let actor=actors[id];
+    let seconds=clock(actor,flags[id]);
+    for(var j=lane;j<frame.counts.y;j+=64u){
+        transforms[id*frame.counts.y+j]=sample_local(actor,j,seconds);
+    }
+}
+@compute @workgroup_size(64)
+fn assemble_rigs(@builtin(workgroup_id) job:vec3u,@builtin(local_invocation_index) lane:u32){
+    let id=pose_owner(job.x);
+    for(var j=lane;j<frame.counts.y;j+=64u){assemble_joint(id,j);}
 }

@@ -225,7 +225,7 @@ impl SceneRenderer {
             || !source.target.panels.is_empty()
             || node.properties.contains_key("reflection-probes")
             || retained_view::Sampling::from_node(node).is_active()
-            || particles::has_active_emitters(node)
+            || particles::needs_live_geometry(node)
             || [
                 "screen-space-reflections",
                 "screen-space-global-illumination",
@@ -526,6 +526,7 @@ impl SceneRenderer {
         );
         let target = post_target.as_ref().unwrap_or(ctx.target);
         let pool = attachments::Pool {
+            scratch: &mut self.transient_textures,
             inline_depth: &mut self.inline_depth,
             depth: &mut self.depth,
             sampled_depth: &mut self.sampled_depth,
@@ -632,6 +633,7 @@ impl SceneRenderer {
             &mut self.stats,
             shading,
             forward::ColorInputs {
+                builds: self.bundle_builds.as_ref(),
                 particles: &mut self.particles,
                 batches: particles,
                 particle_view,

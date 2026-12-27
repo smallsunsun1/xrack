@@ -121,20 +121,40 @@ impl Resources {
                     }
                 }
                 Animate => {
-                    if !work.classify {
-                        enc.clear_buffer(&self.pose_map, 0, Some(8));
+                    if let Some((elect, jobs)) = &self.pose_jobs {
+                        if work.classify {
+                            elect.dispatch(enc, 0, [count.div_ceil(64), 1, 1]);
+                            enc.copy_buffer_to_buffer(&self.pose_map, 0, jobs, 0, 4);
+                        }
+                        // With only a clock change the owner list remains valid.
+                        self.pose.indirect(enc, jobs);
+                    } else {
+                        if !work.classify {
+                            enc.clear_buffer(&self.pose_map, 0, Some(8));
+                        }
+                        self.pose.dispatch(enc, 0, pose_grid);
                     }
-                    self.pose.dispatch(enc, 0, pose_grid);
                 }
                 Compact => {
                     enc.clear_buffer(&self.indirect, 4, Some(8));
-                    self.compact.dispatch(enc, 0, [self.groups, 1, 1]);
+                    if count >= PARALLEL_ROWS
+                        && let Some([mask, prefix, scatter]) = &self.parallel_bins
+                    {
+                        mask.dispatch(enc, 0, [count.div_ceil(32), 1, 1]);
+                        prefix.dispatch(enc, 0, [self.groups, 1, 1]);
+                        scatter.dispatch(enc, 0, [count.div_ceil(64), 1, 1]);
+                    } else {
+                        self.compact.dispatch(enc, 0, [self.groups, 1, 1]);
+                    }
                 }
-                Assemble => self
-                    .assemble
-                    .as_ref()
-                    .ok_or("missing hierarchy pass")?
-                    .dispatch(enc, 0, pose_grid),
+                Assemble => {
+                    let hierarchy = self.assemble.as_ref().ok_or("missing hierarchy pass")?;
+                    if let Some((_, jobs)) = &self.pose_jobs {
+                        hierarchy.indirect(enc, jobs);
+                    } else {
+                        hierarchy.dispatch(enc, 0, pose_grid);
+                    }
+                }
                 Occluders => {
                     if let Some(stream) = self.paging.as_mut().filter(|p| p.clustered()) {
                         let m = self

@@ -9,7 +9,7 @@ thread automatically. `XRACK_RENDER_THREAD=0` selects inline rendering.
 `XRACK_RENDER_THREAD=1` also enables worker encoding for direct native renderer
 clients. A screenshot or an explicit offscreen flush must return an encoded
 buffer to its caller. It waits for that flush once, even when it contains
-multiple intermediate passes. Paced games keep their own frame gate. Embedded
+multiple intermediate passes. Uncapped game windows on Vulkan and Direct3D 12 can hand off a frame when two frames are allowed, preparation ahead is enabled and late input is disabled. Single-frame or rate-limited games keep inline submission. Metal games use their display gate. Embedded
 views, mobile hosts and WebAssembly retain their existing defaults.
 
 The GUI thread evaluates components, lays out items, resolves interaction
@@ -21,6 +21,7 @@ the final window composition and damage transfer, and submits the batch.
 Commands for a native custom GPU callback or a 3D viewport can already be
 recorded during synchronization. Their command encoder travels with the
 batch. Producer flushes required before a readback remain ordering barriers.
+For a threaded window the worker can build up to 32 new 3D mesh bundles from immutable commands after scheduling presentation. Until a bundle is ready the UI emits direct draws. Component callbacks and the live scene stay on the UI thread.
 The window owns at most one in-flight CPU handoff and drains it before
 acquiring another drawable, reconfiguring the surface or closing.
 The scene index keeps node identities and logical paths across frames. Shared

@@ -886,7 +886,9 @@ impl Renderer {
             scene3d.frame_controller = scene3d::xrg_frame::Controller::new(&device);
         }
         scene3d.world_textures = gpu_world::budget::Pool::for_device(&device);
-        let backend = adapter.get_info().backend;
+        let info = adapter.get_info();
+        scene3d.transient_textures.configure(info.device_type);
+        let backend = info.backend;
         let overlap_viewports = backend == wgpu::Backend::Metal;
         #[cfg(not(target_arch = "wasm32"))]
         let compilation = compilation::Scheduler::for_device(&device, programs.active());
@@ -1281,6 +1283,12 @@ impl Renderer {
     ) {
         self.window_handoff = false;
         let commands = self.window_commands.take();
+        let builds = self
+            .scene3d
+            .bundle_builds
+            .take()
+            .map(|jobs| jobs.into_inner())
+            .unwrap_or_default();
         let transfer = self.window_transfer.take();
         let queue = self.queue.clone();
         let device = self.device.clone();
@@ -1309,6 +1317,11 @@ impl Renderer {
                 PipelineActivity::current().since(before),
                 token,
             );
+            // The displayed frame already contains direct draws. Prepare
+            // command replay for future frames after scheduling presentation.
+            for build in builds {
+                build.run(&device);
+            }
         });
     }
 
@@ -1368,7 +1381,7 @@ impl Renderer {
         self.scene3d.transient_textures.reuses
     }
 
-    /// Limit reuse to the remaining GPU budget, with a 24 MiB ceiling.
+    /// Limit reuse to the remaining GPU budget and the device-class ceiling.
     /// In-flight attachments retire only after their queue fence completes.
     pub fn set_transient_cache_limit(&mut self, bytes: u64) {
         self.scene3d.transient_textures.set_limit(bytes);
@@ -1821,14 +1834,24 @@ impl Renderer {
         input: &Interaction,
         transitions: &StackTransitions,
     ) -> Result<WindowDamage, String> {
-        self.draw_window_with_layout(
+        let result = self.draw_window_with_layout(
             scene,
             (layout, Some(layout)),
             target,
             scale,
             input,
             transitions,
-        )
+        );
+        self.queue_underlay = None;
+        result
+    }
+
+    /// Host certification for this drawable only. Its surface must have
+    /// declared the matching sRGB view format at configuration.
+    #[doc(hidden)]
+    pub fn arm_window_underlay(&mut self, target: &wgpu::Texture) {
+        self.queue_underlay =
+            (target.format() == wgpu::TextureFormat::Rgba8Unorm).then(|| target.clone());
     }
 
     fn draw_window_with_layout(
@@ -1920,6 +1943,7 @@ impl Renderer {
             && layout.child_clip_shape().is_none()
             && !frame.transitions.is_some_and(StackTransitions::is_active))
         .then(|| target.clone());
+        self.scene3d.bundle_builds = self.detach_composition().then(Default::default);
         let result = self.record_frame(scene, layout, target, frame, transfer, capture_damage);
         #[cfg(all(xrg_experiment, xrg_live))]
         trace_stages.mark("whole-record");
@@ -2160,7 +2184,9 @@ impl Renderer {
         let textures_changed = other_textures_changed || !changed_captures.is_empty();
         if textures_changed {
             self.retained_layers
-                .invalidate_live_image_layers(&mut self.canvas);
+                .invalidate_layers_where(&mut self.canvas, |node| {
+                    self.scene_item_textures.affects_images(node)
+                });
         }
         let regions = capture_damage
             .as_mut()

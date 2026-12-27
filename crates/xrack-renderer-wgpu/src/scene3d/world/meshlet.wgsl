@@ -205,6 +205,10 @@ fn pack_meshlets(@builtin(local_invocation_index) lane:u32){
         if clusters[i].z!=0u{order[dst]=i;dst++;}
     }
     storageBarrier();
+    finish_meshlet_bins(lane);
+}
+
+fn finish_meshlet_bins(lane:u32){
     // The final 32 words (at most) point to disjoint LOD subranges. Encode
     // the level in firstVertex so firstInstance remains zero on all adapters.
     if lane<frame.scene.y{
@@ -221,4 +225,59 @@ fn pack_meshlets(@builtin(local_invocation_index) lane:u32){
         atomicStore(&args[base+3u],0u);
         atomicAdd(&args[9],(right-left)*vertices);
     }
+}
+
+// Two words per 32 candidates. A separate final dispatch makes all writes
+// to order visible before the per-LOD lower-bound searches.
+@group(0) @binding(15) var<storage,read_write> cluster_masks:array<vec2u>;
+var<workgroup> alive:atomic<u32>;
+var<workgroup> longest_piece:atomic<u32>;
+@compute @workgroup_size(32)
+fn mark_meshlets(@builtin(global_invocation_id) id:vec3u,@builtin(local_invocation_index) lane:u32){
+    if id.x<frame.counts.x*frame.work.x {
+        let n=clusters[id.x].z;
+        if n!=0u {
+            atomicOr(&alive,1u<<lane);
+            atomicMax(&longest_piece,n);
+        }
+    }
+    workgroupBarrier();
+    if lane==0u {
+        cluster_masks[id.x/32u]=vec2u(atomicLoad(&alive),0u);
+        atomicMax(&args[0],atomicLoad(&longest_piece));
+    }
+}
+@compute @workgroup_size(64)
+fn prefix_meshlets(@builtin(local_invocation_index) lane:u32){
+    let n=(frame.counts.x*frame.work.x+31u)/32u;
+    let width=(n+63u)/64u;
+    let start=lane*width;
+    let end=min(start+width,n);
+    var count=0u;
+    for(var i=start;i<end;i++){
+        cluster_masks[i].y=count;
+        count+=countOneBits(cluster_masks[i].x);
+    }
+    ranks[lane]=count;
+    workgroupBarrier();
+    var prefix=count;
+    for(var stride=1u;stride<64u;stride*=2u){
+        if lane>=stride {prefix+=ranks[lane-stride];}
+        workgroupBarrier();
+        ranks[lane]=prefix;
+        workgroupBarrier();
+    }
+    if lane==63u {atomicStore(&args[1],prefix);}
+    for(var i=start;i<end;i++){cluster_masks[i].y+=prefix-count;}
+}
+@compute @workgroup_size(64)
+fn scatter_meshlets(@builtin(global_invocation_id) id:vec3u){
+    if id.x>=frame.counts.x*frame.work.x {return;}
+    let mask=cluster_masks[id.x/32u];
+    let bit=1u<<(id.x%32u);
+    if (mask.x&bit)!=0u {order[mask.y+countOneBits(mask.x&(bit-1u))]=id.x;}
+}
+@compute @workgroup_size(32)
+fn publish_meshlets(@builtin(local_invocation_index) lane:u32){
+    finish_meshlet_bins(lane);
 }

@@ -3,6 +3,7 @@
 use super::*;
 
 pub(super) struct ColorInputs<'a> {
+    pub builds: Option<&'a crate::viewport_gpu_timing::BundleBuilds>,
     pub particles: &'a mut ParticlePipelines,
     pub batches: &'a ParticleBatches,
     pub particle_view: Option<&'a wgpu::Buffer>,
@@ -367,6 +368,7 @@ impl Passes<'_, '_> {
         #[cfg(all(xrg_experiment, xrg_live))]
         trace_stages.mark("bindings");
         let mut cache = opaque::MeshCacheState {
+            builds: input.builds,
             planner: scene.planner.as_mut(),
             opaque: &mut scene.opaque_bundles,
             transparent: &mut scene.transparent_bundles,

@@ -361,6 +361,8 @@ pub(crate) struct ItemTextures {
     native: BTreeMap<String, native::NativeTexture>,
     captures: BTreeMap<String, outputs::PublishedCapture>,
     capture_changes: BTreeSet<String>,
+    source_changes: BTreeSet<String>,
+    full_invalidation: bool,
     reset: bool,
     revision: u64,
     next_allocation: u64,
@@ -511,6 +513,22 @@ impl ItemTextures {
         self.native.clear();
         self.captures.clear();
         self.capture_changes.clear();
+        self.source_changes.clear();
+        self.full_invalidation = true;
+    }
+
+    pub(crate) fn affects_images(&self, node: &Node) -> bool {
+        if !node.contains_scene_feature(SceneFeature::SceneImageTexture) {
+            return false;
+        }
+        // A viewport may also sample indirectly through a programmable
+        // material or an extension, which cannot be inferred from Image nodes.
+        self.full_invalidation
+            || node.contains_scene_feature(SceneFeature::SceneViewport)
+            || node.sampled_texture_inputs().any(|name| {
+                self.source_changes.contains(name) || self.capture_changes.contains(name)
+            })
+            || node.children.iter().any(|child| self.affects_images(child))
     }
 
     pub(crate) fn capture_changes(&self) -> &BTreeSet<String> {
@@ -1338,9 +1356,10 @@ impl Renderer {
         cache: &mut ItemTextures,
         previous: &mut BTreeMap<String, Capture>,
         TextureSchedule { sources, native }: TextureSchedule<'_>,
-        mut changed: bool,
+        reset: bool,
         fallback: Option<&ItemTextureViews>,
     ) -> Result<bool, String> {
+        cache.source_changes.clear();
         let mut budget = MAX_BYTES;
         let mut previous_viewports = std::mem::take(&mut cache.viewports);
         let mut previous_captures = std::mem::take(&mut cache.captures);
@@ -1432,7 +1451,9 @@ impl Renderer {
             let Some((plan, bytes)) =
                 producer.plan(&self.device, previous.as_ref(), display, budget)
             else {
-                changed |= had_previous;
+                if had_previous {
+                    cache.source_changes.insert(name.to_owned());
+                }
                 continue;
             };
             if let Some((texture, updated)) = native::NativeTexture::update(
@@ -1444,12 +1465,16 @@ impl Renderer {
             ) {
                 budget -= bytes;
                 cache.native.insert(name.to_owned(), texture);
-                changed |= updated;
+                if updated {
+                    cache.source_changes.insert(name.to_owned());
+                }
             } else {
-                changed |= had_previous;
+                if had_previous {
+                    cache.source_changes.insert(name.to_owned());
+                }
             }
         }
-        changed |= !previous_native.is_empty();
+        cache.source_changes.extend(previous_native.into_keys());
         for (
             ScheduledSource {
                 name,
@@ -1538,7 +1563,9 @@ impl Renderer {
                     }
                 }
                 let Some(output) = output else {
-                    changed |= old.is_some();
+                    if old.is_some() {
+                        cache.source_changes.insert(name.to_owned());
+                    }
                     continue;
                 };
                 self.scene_texture_sizes.record(
@@ -1556,7 +1583,7 @@ impl Renderer {
                         old
                     }
                     old => {
-                        changed = true;
+                        cache.source_changes.insert(name.to_owned());
                         self.scene3d.stats.item_texture_captures += 1;
                         let (existing_view, old_mipmaps) = old.map_or((None, None), |old| {
                             (
@@ -1639,10 +1666,12 @@ impl Renderer {
                         },
                     )?
                     else {
-                        changed |= old.is_some();
+                        if old.is_some() {
+                            cache.source_changes.insert(name.to_owned());
+                        }
                         continue;
                     };
-                    changed = true;
+                    cache.source_changes.insert(name.to_owned());
                     let (image, old_mipmaps) = old.map_or((None, None), |entry| {
                         (
                             (entry.texture == texture).then_some(entry.image),
@@ -1696,7 +1725,10 @@ impl Renderer {
             self.retained_layers
                 .invalidate_feature_layers(&mut self.canvas, SceneFeature::SceneViewport);
         }
-        changed |= !previous.is_empty() || !previous_viewports.is_empty();
+        cache.source_changes.extend(previous.keys().cloned());
+        cache.source_changes.extend(previous_viewports.into_keys());
+        let changed = reset || !cache.source_changes.is_empty();
+        cache.full_invalidation = reset;
         if changed || published_changed {
             cache.revision = cache.revision.wrapping_add(1).max(1);
         }
@@ -1920,4 +1952,22 @@ impl Renderer {
             output_mode,
         )
     }
+}
+
+#[test]
+fn retained_images_follow_only_changed_producers() {
+    let mut textures = ItemTextures::default();
+    let mut panel = Node::new("Rectangle", None);
+    let mut image = Node::new("Image", None);
+    image.set_property("texture-input", Value::String("minimap".into()));
+    panel.children.push(image);
+    textures.source_changes.insert("inventory".into());
+    assert!(!textures.affects_images(&panel));
+    textures.source_changes.insert("minimap".into());
+    assert!(textures.affects_images(&panel));
+    textures.source_changes.clear();
+    textures.capture_changes.insert("minimap".into());
+    assert!(textures.affects_images(&panel));
+    textures.clear();
+    assert!(textures.affects_images(&panel));
 }

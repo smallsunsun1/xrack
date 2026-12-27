@@ -395,7 +395,9 @@ fn main() -> Result {
                         let k = match pass.name.as_str() {
                             "XRack 3D viewport" => 1,
                             "XRack 3D shadow depth" | "cull_casters" => 2,
-                            "animate" | "animate_rig" | "assemble" | "classify" | "compact" => 3,
+                            "animate" | "animate_rig" | "assemble" | "classify" | "compact"
+                            | "mask_bins" | "prefix_bins" | "scatter_bins" | "elect_poses"
+                            | "sample_poses" | "sample_rigs" | "assemble_rigs" => 3,
                             "voxelize"
                             | "voxelize_view"
                             | "restore_owners"

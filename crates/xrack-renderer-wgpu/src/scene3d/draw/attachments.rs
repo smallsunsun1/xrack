@@ -1,11 +1,42 @@
 //! Select the producer of depth and multisampled color. Inline views use
 //! window-sized attachments. Transparency owns its pair for the entire resolve.
 use super::*;
+use crate::transient_textures::{Scratch, TransientTextures};
 use setup::Source;
+
+fn acquire_view<'a>(
+    slot: &'a mut Option<Attachment>,
+    scratch: &mut TransientTextures,
+    role: Scratch,
+    device: &wgpu::Device,
+    size: [u32; 2],
+    format: wgpu::TextureFormat,
+    sample_count: u32,
+    readable: bool,
+) -> &'a wgpu::TextureView {
+    let usage = attachment_usage(readable);
+    if slot
+        .as_ref()
+        .is_some_and(|a| !a.matches(size, format, sample_count, usage))
+        && let Some(previous) = slot.take()
+        && let Some(view) = scratch.swap_scratch(
+            role,
+            previous.view.texture().clone(),
+            size,
+            format,
+            sample_count,
+            usage,
+        )
+    {
+        *slot = Some(Attachment { size, view });
+    }
+    Attachment::get(slot, device, size, format, sample_count, readable)
+}
 
 type Pair = [Option<Attachment>; 2];
 
 pub(super) struct Pool<'a> {
+    pub scratch: &'a mut TransientTextures,
     pub inline_depth: &'a mut Pair,
     pub depth: &'a mut Pair,
     pub sampled_depth: &'a mut Pair,
@@ -55,8 +86,10 @@ impl Allocation<'_> {
         let device = ctx.device;
         if source.inline_origin().is_some() {
             let target = ctx.target.texture();
-            let depth = Attachment::get(
+            let depth = acquire_view(
                 &mut pool.inline_depth[usize::from(self.opaque_prepass)],
+                pool.scratch,
+                Scratch::InlineDepth,
                 device,
                 [target.width(), target.height()],
                 DEPTH_FORMAT,
@@ -80,8 +113,10 @@ impl Allocation<'_> {
         };
         let output = self.output;
         let depth = source.depth.supplied.unwrap_or_else(|| {
-            Attachment::get(
+            acquire_view(
                 &mut depths[usize::from(output.multisampling())],
+                pool.scratch,
+                Scratch::Depth,
                 device,
                 self.size,
                 source.depth.format,
@@ -97,8 +132,10 @@ impl Allocation<'_> {
                 } else {
                     &mut *pool.multisampled_color
                 };
-                Attachment::get(
+                acquire_view(
                     &mut colors[usize::from(output.hdr)],
+                    pool.scratch,
+                    Scratch::Multisample,
                     device,
                     self.size,
                     output.format(),

@@ -165,7 +165,7 @@ impl Residency {
         enc.clear_buffer(&self.demand, 0, None);
         enc.clear_buffer(&m.args, 0, None);
         kernel.dispatch(enc, 0, [count, 1, 1]);
-        m.pack_selected(enc);
+        m.pack_selected(enc, count);
         if feedback {
             self.readback(enc);
         }

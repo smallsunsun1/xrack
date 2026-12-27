@@ -6,6 +6,7 @@ use xrack_painter::renderer::DirtyRanges;
 use xrack_runtime::{Node, RenderPlan};
 
 const MAX_SLOTS: usize = 4096;
+const MAX_PAGES: usize = 8;
 
 #[derive(Default, Clone, Copy, Debug)]
 pub struct RenderGraphStats {
@@ -30,6 +31,9 @@ pub struct RenderGraphStats {
 pub(crate) struct RenderGraph {
     first: u32,
     slots: Vec<Option<Slot>>,
+    // Oversized windows split at fixed sibling boundaries. A page never
+    // owns a partial subtree or addresses a live row by its declaration.
+    pages: Vec<RenderGraph>,
     dirty: DirtyRanges,
     pending: Rc<RefCell<BTreeSet<usize>>>,
     // Preorder produces sorted, nested or disjoint spans. Keep the exact
@@ -67,9 +71,16 @@ impl RenderGraph {
         for &index in self.pending.borrow().iter() {
             ranges.mark(index..index + 1);
         }
+        for page in &self.pages {
+            let base = (page.first - self.first) as usize;
+            for &index in page.pending.borrow().iter() {
+                ranges.mark(base + index..base + index + 1);
+            }
+        }
         ranges.intervals().to_vec()
     }
     fn reset(&mut self) {
+        self.pages.clear();
         self.slots.clear();
         self.pending.borrow_mut().clear();
     }
@@ -91,10 +102,94 @@ impl RenderGraph {
             return;
         };
         let span = plan.declarations();
-        if span.len() > MAX_SLOTS || plan.local() & RenderPlan::STRUCTURE != 0 {
+        if plan.local() & RenderPlan::STRUCTURE != 0 {
             self.reset();
             return;
         }
+        if span.len() > MAX_SLOTS {
+            self.sync_pages(root, span);
+            return;
+        }
+        self.pages.clear();
+        self.sync_nodes(std::slice::from_ref(root), span);
+        if !self.slots.is_empty() {
+            if self.stats.skipped == self.slots.len() {
+                self.stats.regions = previous_regions;
+            } else {
+                self.partition(root);
+            }
+        }
+    }
+
+    fn sync_pages(&mut self, root: &Node, span: Range<u32>) {
+        self.first = span.start;
+        self.slots.clear();
+        self.pending.borrow_mut().clear();
+        if root.list.is_some() {
+            self.pages.clear();
+            return;
+        }
+        let mut i = 0;
+        let mut count = 0;
+        let mut next = span.start.saturating_add(1);
+        while i < root.children.len() && count < MAX_PAGES {
+            let Some(plan) = root.children[i].render_plan() else {
+                i += 1;
+                continue;
+            };
+            let mut page_span = plan.declarations();
+            if page_span.is_empty() || page_span.start < next || page_span.end > span.end {
+                self.reset();
+                self.dirty.clear();
+                self.stats = RenderGraphStats::default();
+                return;
+            }
+            let first = i;
+            next = page_span.end;
+            i += 1;
+            if page_span.len() > MAX_SLOTS {
+                continue;
+            }
+            while let Some(plan) = root.children.get(i).and_then(Node::render_plan) {
+                let child = plan.declarations();
+                if child.start != next
+                    || child.is_empty()
+                    || child.end > span.end
+                    || (child.end - page_span.start) as usize > MAX_SLOTS
+                {
+                    break;
+                }
+                next = child.end;
+                page_span.end = next;
+                i += 1;
+            }
+            if count == self.pages.len() {
+                self.pages.push(Self::default());
+            }
+            let page = &mut self.pages[count];
+            count += 1;
+            page.stats = RenderGraphStats::default();
+            page.invalid.clear();
+            page.dirty.clear();
+            let base = (page_span.start - span.start) as usize;
+            page.sync_nodes(&root.children[first..i], page_span);
+            for range in page.dirty() {
+                self.dirty.mark(base + range.start..base + range.end);
+            }
+            let stats = page.stats();
+            self.stats.slots += stats.slots;
+            self.stats.skipped += stats.skipped;
+            self.stats.compared += stats.compared;
+            self.stats.dependency_invalidations += stats.dependency_invalidations;
+            self.stats.dirty += stats.dirty;
+            self.stats.regions += usize::from(stats.slots != 0);
+            self.stats.dirty_regions += usize::from(stats.dirty != 0);
+        }
+        self.pages.truncate(count);
+        self.stats.ranges = self.dirty.intervals().len();
+    }
+
+    fn sync_nodes(&mut self, nodes: &[Node], span: Range<u32>) {
         if span.start != self.first || span.len() != self.slots.len() {
             self.first = span.start;
             self.reset();
@@ -103,7 +198,7 @@ impl RenderGraph {
         self.stats.dependency_invalidations = self.pending.borrow().len();
         // Static sharing, delegates and hand-modified trees can invalidate
         // declaration order. Never address an unrelated slot in that case.
-        if self.visit(root, 0) != Some(span.len()) {
+        if nodes.iter().try_fold(0, |i, node| self.visit(node, i)) != Some(span.len()) {
             self.reset();
             self.dirty.clear();
             self.stats = RenderGraphStats::default();
@@ -121,11 +216,6 @@ impl RenderGraph {
             }
         }
         self.stats.ranges = self.dirty.intervals().len();
-        if self.stats.skipped == self.slots.len() {
-            self.stats.regions = previous_regions;
-        } else {
-            self.partition(root);
-        }
     }
 
     // Top-level declaration spans never overlap. Descendants of a dynamic
@@ -283,6 +373,14 @@ impl RenderGraph {
     }
 
     fn slot(&mut self, node: &Node) -> Option<&mut Slot> {
+        if !self.pages.is_empty() {
+            let start = node.render_plan()?.declarations().start;
+            let page = self
+                .pages
+                .partition_point(|p| p.first <= start)
+                .checked_sub(1)?;
+            return self.pages[page].slot(node);
+        }
         let index = node
             .render_plan()?
             .declarations()
@@ -325,6 +423,34 @@ fn planned_root(node: &Node) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn large_windows_keep_sparse_changes_relative_to_the_mount() {
+        let mut root = Node::new("Window", None);
+        root.set_render_plan(RenderPlan::new(40, 4141, 0, RenderPlan::PAINT));
+        for i in 41..4141 {
+            let mut node = Node::new("Rectangle", None);
+            node.set_render_plan(RenderPlan::new(
+                i,
+                i + 1,
+                RenderPlan::PAINT,
+                RenderPlan::PAINT,
+            ));
+            root.children.push(node);
+        }
+        let mut graph = RenderGraph::default();
+        graph.synchronize(&root);
+        assert_eq!(graph.stats().slots, 4100);
+        root.children[4097].set_property("opacity", xrack_runtime::Value::Float(0.5));
+        graph.synchronize(&root);
+        assert_eq!(graph.stats().dirty_regions, 1);
+        assert_eq!(graph.dirty(), &[4098..4099]);
+        assert!(graph.visual(&root.children[4097]).is_some());
+        assert!(graph.visual(&root).is_none());
+        root.children.swap(0, 1);
+        graph.synchronize(&root);
+        assert_eq!(graph.stats().slots, 0);
+    }
 
     #[test]
     fn world_and_hud_keep_independent_paint_regions() {

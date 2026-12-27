@@ -25,6 +25,7 @@ const QUERY_COUNT: u32 = 2 * MAX_PASSES as u32;
 #[derive(Default)]
 pub(crate) struct ViewportGpuTimer {
     trace: Option<FrameTrace>,
+    lod: SceneBudgetTiming,
     resolve_after_ui: bool,
     frame_feedback: Option<mpsc::SyncSender<(u64, u64)>>,
     capture: Option<Request>,
@@ -33,6 +34,61 @@ pub(crate) struct ViewportGpuTimer {
     recording: Option<Recording>,
     frame: Option<u64>,
     epoch: u64,
+}
+
+// Only accept measurements recorded since the current controller was enabled.
+// Never publish an older readback after a newer slot has completed.
+#[derive(Default)]
+struct SceneBudgetTiming {
+    since: Option<u64>,
+    latest: Option<(u64, u64)>,
+}
+
+impl SceneBudgetTiming {
+    fn observe(&mut self, frame: u64, span: Option<u64>) {
+        if let Some(ns) = span.filter(|&ns| ns > 0)
+            && self.since.is_some_and(|first| frame >= first)
+            && self.latest.is_none_or(|(last, _)| frame > last)
+        {
+            self.latest = Some((frame, ns));
+        }
+    }
+}
+
+impl crate::Renderer {
+    /// Request scene timestamps without enabling draw-command inspection.
+    #[doc(hidden)]
+    pub fn set_lod_timing_enabled(&mut self, enabled: bool) {
+        let lod = &mut self.viewport_gpu_timing.lod;
+        if enabled != lod.since.is_some() {
+            lod.since = enabled.then(|| self.scene3d.viewport_collector.frame().saturating_add(1));
+            lod.latest = None;
+        }
+    }
+
+    /// Newest complete scene interval. UI passes are excluded.
+    #[doc(hidden)]
+    pub fn lod_gpu_span(&self) -> Option<(u64, u64)> {
+        let current = self.scene3d.viewport_collector.frame();
+        self.viewport_gpu_timing
+            .lod
+            .latest
+            .filter(|(frame, _)| current.saturating_sub(*frame) <= 8)
+    }
+}
+
+#[test]
+fn lod_timing_rejects_stale_empty_and_out_of_order_results() {
+    let mut t = SceneBudgetTiming::default();
+    t.observe(1, Some(123));
+    t.since = Some(5);
+    t.observe(4, Some(100));
+    t.observe(5, None);
+    t.observe(6, Some(0));
+    assert_eq!(t.latest, None);
+    t.observe(8, Some(101));
+    t.observe(7, Some(103));
+    assert_eq!(t.latest, Some((8, 101)));
 }
 
 /// Independent of command inspection, so profiling can observe bundle hits.
@@ -163,6 +219,7 @@ impl Resolve {
 }
 
 struct Passes {
+    inspected: bool,
     labels: Arc<Mutex<Labels>>,
     spans: Vec<profile::Span>,
     queries: wgpu::QuerySet,
@@ -285,6 +342,14 @@ impl ViewportGpuTimer {
     pub(crate) fn measure_frame(&mut self, tx: mpsc::SyncSender<(u64, u64)>) {
         self.frame_feedback = Some(tx);
     }
+    /// Let a new raster size settle before changing the second quality knob.
+    pub(crate) fn resolution_changed(&mut self) {
+        if let (Some(frame), Some(first)) = (self.frame, self.lod.since.as_mut()) {
+            *first = frame.saturating_add(8);
+            self.lod.latest = None;
+        }
+    }
+
     fn include_ui(&self) -> bool {
         self.capture.is_some()
             || self.frame_feedback.is_some()
@@ -311,6 +376,7 @@ impl ViewportGpuTimer {
         self.capture = None;
         self.start_frame(None);
         self.epoch = self.epoch.wrapping_add(1);
+        self.lod.latest = None;
     }
 
     pub fn enter(
@@ -322,6 +388,9 @@ impl ViewportGpuTimer {
         commands: &ViewportCommands,
     ) -> ViewportScope {
         let timing = self.timed_view(device, path, id, samples);
+        if let Some(timing) = &timing {
+            timing.passes.borrow_mut().inspected = true;
+        }
         ViewportScope(ACTIVE.with(|active| {
             active.replace(Some(ActiveViewport {
                 commands: Some(commands.clone()),
@@ -338,7 +407,10 @@ impl ViewportGpuTimer {
         path: &[usize],
         id: Option<&str>,
     ) -> Option<ViewportScope> {
-        if self.trace.is_none() && !self.include_ui() {
+        if self.trace.is_none()
+            && !self.include_ui()
+            && (self.lod.since.is_none() || self.frame.is_none())
+        {
             self.feedback.as_ref()?;
         }
         let timing = self.timed_view(d, path, id, &[])?;
@@ -383,6 +455,7 @@ impl ViewportGpuTimer {
                 slot: index,
                 frame,
                 passes: Rc::new(RefCell::new(Passes {
+                    inspected: false,
                     labels: Default::default(),
                     spans: Vec::new(),
                     queries: slot.queries.clone(),
@@ -545,13 +618,18 @@ impl ViewportGpuTimer {
                     }
                     let timeline = (pending.capture.is_some()
                         || pending.frame_feedback.is_some()
-                            && (pending.feedback.is_some() || self.trace.is_some()))
+                            && (pending.feedback.is_some()
+                                || self.trace.is_some()
+                                || self.lod.since.is_some()))
                     .then(|| capture::timeline(&pending.passes.entries, &mapped, period));
                     let span = if let Some(rows) = &timeline {
                         capture::scene_span(rows)
                     } else {
                         gpu_span(&mapped, period)
                     };
+                    if !pending.passes.truncated && !pending.private {
+                        self.lod.observe(pending.frame, span);
+                    }
                     if let Some(Feedback {
                         tx,
                         single_view,
@@ -579,6 +657,15 @@ impl ViewportGpuTimer {
                             ns,
                             pending.passes.entries.len()
                         );
+                    }
+                    if !pending.passes.inspected
+                        && pending.capture.is_none()
+                        && pending.passes.spans.is_empty()
+                    {
+                        // Timing-only consumers need no command report or per-pass maps.
+                        drop(mapped);
+                        slot.readback.unmap();
+                        continue;
                     }
                     let (frame, published) = sum_passes(
                         pending.frame,
@@ -714,6 +801,67 @@ fn observe_pass(
     })
 }
 
+/// A bundle is speculative. A window never waits for compilation to render
+/// a frame. Only immutable device handles cross the worker boundary.
+pub(crate) enum BundleHandle {
+    Ready(wgpu::RenderBundle),
+    #[cfg(not(target_family = "wasm"))]
+    Pending(Arc<std::sync::OnceLock<wgpu::RenderBundle>>),
+}
+impl BundleHandle {
+    pub(crate) fn get(&self) -> Option<&wgpu::RenderBundle> {
+        match self {
+            Self::Ready(bundle) => Some(bundle),
+            #[cfg(not(target_family = "wasm"))]
+            Self::Pending(slot) => slot.get(),
+        }
+    }
+}
+
+pub(crate) type BundleBuilds = RefCell<Vec<BundleBuild>>;
+pub(crate) struct BundleBuild {
+    #[cfg(not(target_family = "wasm"))]
+    recording: BundleRecording,
+    #[cfg(not(target_family = "wasm"))]
+    slot: Arc<std::sync::OnceLock<wgpu::RenderBundle>>,
+}
+#[cfg(not(target_family = "wasm"))]
+impl BundleBuild {
+    pub(crate) fn run(self, device: &wgpu::Device) {
+        if Arc::strong_count(&self.slot) > 1 {
+            let _ = self.slot.set(self.recording.encode(device));
+        }
+    }
+}
+
+struct BundleRecording {
+    commands: Vec<BundleCommand>,
+    color: wgpu::TextureFormat,
+    depth: wgpu::TextureFormat,
+    samples: u32,
+}
+impl BundleRecording {
+    fn encode(&self, device: &wgpu::Device) -> wgpu::RenderBundle {
+        let (color, depth, samples) = (self.color, self.depth, self.samples);
+        let mut encoder =
+            device.create_render_bundle_encoder(&wgpu::RenderBundleEncoderDescriptor {
+                label: Some("XRack opaque geometry commands"),
+                color_formats: &[Some(color)],
+                depth_stencil: Some(wgpu::RenderBundleDepthStencil {
+                    format: depth,
+                    depth_read_only: false,
+                    stencil_read_only: true,
+                }),
+                sample_count: samples,
+                multiview: None,
+            });
+        for command in &self.commands {
+            command.encode(&mut encoder);
+        }
+        encoder.finish(&wgpu::RenderBundleDescriptor::default())
+    }
+}
+
 enum BundleCommand {
     Bind(u32, wgpu::BindGroup, Vec<u32>),
     Pipeline(wgpu::RenderPipeline),
@@ -769,24 +917,29 @@ impl<'a> RecordedRenderPass<'a> {
         color: wgpu::TextureFormat,
         depth: wgpu::TextureFormat,
         samples: u32,
-    ) -> Option<wgpu::RenderBundle> {
+        deferred: Option<&BundleBuilds>,
+    ) -> Option<BundleHandle> {
         let commands = self.bundle_commands.take()?;
-        let mut encoder =
-            device.create_render_bundle_encoder(&wgpu::RenderBundleEncoderDescriptor {
-                label: Some("XRack opaque geometry commands"),
-                color_formats: &[Some(color)],
-                depth_stencil: Some(wgpu::RenderBundleDepthStencil {
-                    format: depth,
-                    depth_read_only: false,
-                    stencil_read_only: true,
-                }),
-                sample_count: samples,
-                multiview: None,
+        let recording = BundleRecording {
+            commands,
+            color,
+            depth,
+            samples,
+        };
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(queue) = deferred
+            && queue.borrow().len() < 32
+        {
+            let slot = Arc::new(std::sync::OnceLock::new());
+            queue.borrow_mut().push(BundleBuild {
+                recording,
+                slot: slot.clone(),
             });
-        for command in &commands {
-            command.encode(&mut encoder);
+            return Some(BundleHandle::Pending(slot));
         }
-        Some(encoder.finish(&wgpu::RenderBundleDescriptor::default()))
+        #[cfg(target_family = "wasm")]
+        let _ = deferred;
+        Some(BundleHandle::Ready(recording.encode(device)))
     }
 
     pub fn execute_bundle(&mut self, bundle: &wgpu::RenderBundle) {

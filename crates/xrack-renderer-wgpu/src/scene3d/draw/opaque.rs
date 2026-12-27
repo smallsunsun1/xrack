@@ -33,6 +33,7 @@ pub(super) struct OpaqueStage<'a> {
 }
 
 pub(super) struct MeshCacheState<'a> {
+    pub builds: Option<&'a crate::viewport_gpu_timing::BundleBuilds>,
     pub planner: Option<&'a mut render_world::Planner>,
     pub opaque: &'a mut VecDeque<MeshBundle<OpaqueBundleKey>>,
     pub transparent: &'a mut VecDeque<MeshBundle<TransparentBundleKey>>,
@@ -303,6 +304,7 @@ impl<'a> OpaqueStage<'a> {
         let view = color.view;
         let mesh_pass = mesh_pass::MeshPass {
             bundle: MeshBundlePass {
+                builds: cache.builds,
                 device: gpu.device,
                 bindings: (color.globals, color.environment),
                 output: opaque_output,

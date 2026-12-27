@@ -211,7 +211,11 @@ impl Reconstruction {
                     && current.saturating_sub(frame) <= 8
                 {
                     controller.gpu_frame = frame;
+                    let before = self.scale;
                     controller.observe(ns, &mut self.scale);
+                    if before != self.scale {
+                        timer.resolution_changed();
+                    }
                 }
             }
             if self.requested {

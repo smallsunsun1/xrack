@@ -2,6 +2,32 @@
 //! drops unused work and rejects missing producers, cycles and backwards
 //! edges across the boundary of SceneView3D's opaque render pass.
 use crate::render_graph::PassGraph;
+/// Scratch is initialized and consumed inside its producer. The Compact
+/// pass finishes scatter before either Occluders or MeshletCull starts.
+/// Only their private masks alias. Draw indices and counters remain live.
+pub(super) fn visibility_scratch(capacity: u32, ranges: usize, cluster_stride: u32) -> u64 {
+    let rows = u64::from(capacity);
+    let clusters = rows * u64::from(cluster_stride);
+    let actor_blocks = if capacity >= super::PARALLEL_ROWS {
+        rows.div_ceil(32) * ranges as u64
+    } else {
+        0
+    };
+    let meshlet_blocks = if clusters >= u64::from(super::PARALLEL_CLUSTERS) {
+        clusters.div_ceil(32)
+    } else {
+        0
+    };
+    actor_blocks.max(meshlet_blocks) * 8
+}
+
+#[test]
+fn visibility_work_uses_the_larger_live_mask() {
+    assert_eq!(visibility_scratch(1, 32, 1), 0);
+    assert_eq!(visibility_scratch(16_385, 3, 0), 513 * 3 * 8);
+    assert_eq!(visibility_scratch(16_385, 3, 8), 4097 * 8);
+}
+
 #[cfg(xrg_experiment)]
 mod live;
 

@@ -212,7 +212,8 @@ impl<H: GameHost, S: WorldStage> GameRuntime<H, S> {
     pub fn configure_renderer(&self, renderer: &mut Renderer) -> Result<(), String> {
         renderer.set_world_memory_limit(self.limits.gpu_bytes)?;
         renderer.set_world_texture_limits(self.limits.textures)?;
-        renderer.set_viewport_statistics_enabled(self.profiling || self.detail.is_some());
+        renderer.set_viewport_statistics_enabled(self.profiling);
+        renderer.set_lod_timing_enabled(self.detail.is_some());
         Ok(())
     }
     pub fn limits(&self) -> MemoryLimits {
@@ -405,15 +406,8 @@ impl<H: GameHost, S: WorldStage> GameRuntime<H, S> {
         sample.submit = Some(at.elapsed());
         sample.capture_graphics(renderer, &self.render);
         if let Some(detail) = &mut self.detail
-            && let Some(gpu) = sample
-                .graphics
-                .as_ref()
-                .and_then(|g| g.viewports.as_ref()?.gpu.as_ref())
-            && !gpu.truncated
-            && let Some(scale) = detail.observe(
-                gpu.frame,
-                Duration::from_nanos(gpu.views.iter().map(|v| v.gpu_nanos).sum()),
-            )
+            && let Some((frame, nanos)) = renderer.lod_gpu_span()
+            && let Some(scale) = detail.observe(frame, Duration::from_nanos(nanos))
         {
             self.render.set_lod_scale(scale).map_err(GameError::Host)?;
         }

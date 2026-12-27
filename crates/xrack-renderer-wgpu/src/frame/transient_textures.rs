@@ -6,10 +6,29 @@ use std::{
     },
 };
 
-const MAX_BYTES: u64 = 24 * 1024 * 1024;
+const BASE_BYTES: u64 = 24 << 20;
+pub(crate) const MAX_BYTES: u64 = if cfg!(any(
+    target_os = "android",
+    target_os = "ios",
+    target_family = "wasm"
+)) {
+    BASE_BYTES
+} else {
+    128 << 20
+};
 const MAX_TEXTURES: usize = 32;
 
+/// Only ordered, renderer-private view attachments may be recycled within
+/// one recording. Exported images, canvas sources and history require a fence.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Scratch {
+    Depth,
+    InlineDepth,
+    Multisample,
+}
+
 struct Entry {
+    scratch: Option<Scratch>,
     texture: wgpu::Texture,
     size: [u32; 2],
     render_format: wgpu::TextureFormat,
@@ -18,7 +37,7 @@ struct Entry {
 
 impl Entry {
     fn bytes(&self) -> u64 {
-        render_bytes(self.size, self.render_format)
+        render_bytes(self.size, self.render_format) * u64::from(self.texture.sample_count())
     }
 }
 
@@ -51,6 +70,7 @@ pub(crate) struct TransientTextures {
     submitted: VecDeque<Submitted>,
     resident_bytes: u64,
     resident_count: usize,
+    ceiling: Option<u64>,
     cache_limit: Option<u64>,
     active_uncached: u64,
     uncached: u64,
@@ -61,7 +81,17 @@ pub(crate) struct TransientTextures {
 
 impl TransientTextures {
     fn limit(&self) -> u64 {
-        self.cache_limit.unwrap_or(MAX_BYTES)
+        self.cache_limit
+            .unwrap_or(u64::MAX)
+            .min(self.ceiling.unwrap_or(BASE_BYTES))
+    }
+
+    pub(crate) fn configure(&mut self, kind: wgpu::DeviceType) {
+        self.ceiling = Some(match kind {
+            wgpu::DeviceType::DiscreteGpu => MAX_BYTES,
+            wgpu::DeviceType::IntegratedGpu => MAX_BYTES.min(64 << 20),
+            _ => BASE_BYTES,
+        });
     }
     pub(crate) fn usage(&self) -> TransientUsage {
         let idle = self.available.iter().map(Entry::bytes).sum::<u64>();
@@ -145,11 +175,9 @@ impl TransientTextures {
         size: [u32; 2],
         render_format: wgpu::TextureFormat,
     ) -> (wgpu::Texture, bool) {
-        if let Some(index) = self
-            .available
-            .iter()
-            .position(|entry| entry.size == size && entry.render_format == render_format)
-        {
+        if let Some(index) = self.available.iter().position(|entry| {
+            entry.scratch.is_none() && entry.size == size && entry.render_format == render_format
+        }) {
             let mut entry = self.available.swap_remove(index);
             entry.last_use = self.frame;
             let texture = entry.texture.clone();
@@ -170,6 +198,7 @@ impl TransientTextures {
             self.resident_count += 1;
             self.resident_bytes += bytes;
             self.active.push(Entry {
+                scratch: None,
                 texture: attachment.clone(),
                 last_use: self.frame,
                 size,
@@ -181,6 +210,54 @@ impl TransientTextures {
         }
         self.peak = self.peak.max(self.resident_bytes + self.uncached);
         (attachment, false)
+    }
+
+    // The previous view is fully encoded. Its private scratch has reached
+    // last use. The next owner must clear it, and all view encoders submit in
+    // order. Across frames keep the normal retirement fence.
+    pub(crate) fn swap_scratch(
+        &mut self,
+        role: Scratch,
+        previous: wgpu::Texture,
+        size: [u32; 2],
+        format: wgpu::TextureFormat,
+        samples: u32,
+        usage: wgpu::TextureUsages,
+    ) -> Option<wgpu::TextureView> {
+        let matches = |entry: &Entry| {
+            entry.scratch == Some(role)
+                && entry.size == size
+                && entry.render_format == format
+                && entry.texture.sample_count() == samples
+                && entry.texture.usage() == usage
+        };
+        let next = [&mut self.active, &mut self.available]
+            .into_iter()
+            .find_map(|list| list.iter().position(matches).map(|i| list.swap_remove(i)));
+        if let Some(entry) = &next {
+            self.resident_bytes -= entry.bytes();
+            self.resident_count -= 1;
+            self.reuses += 1;
+        }
+        let old = Entry {
+            scratch: Some(role),
+            size: [previous.width(), previous.height()],
+            render_format: previous.format(),
+            texture: previous,
+            last_use: self.frame,
+        };
+        let bytes = old.bytes();
+        // Auxiliary sizes use only spare capacity. Never evict a canvas
+        // working set just because the user resized the window.
+        if self.resident_count < MAX_TEXTURES
+            && self.resident_bytes.saturating_add(bytes) <= self.limit()
+        {
+            self.active.push(old);
+            self.resident_count += 1;
+            self.resident_bytes += bytes;
+            self.peak = self.peak.max(self.resident_bytes + self.uncached);
+        }
+        next.map(|entry| entry.texture.create_view(&Default::default()))
     }
 
     pub(crate) fn finish_frame(&mut self, queue: &wgpu::Queue) {
@@ -285,4 +362,77 @@ pub(crate) fn bytes([width, height]: [u32; 2]) -> u64 {
 pub(crate) fn render_bytes(size: [u32; 2], format: wgpu::TextureFormat) -> u64 {
     size.into_iter().map(u64::from).product::<u64>()
         * u64::from(format.block_copy_size(None).unwrap_or(4))
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn view_scratch_reuses_only_compatible_retired_sizes() -> Result<(), Box<dyn std::error::Error>> {
+    let gpu = pollster::block_on(crate::RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut pool = TransientTextures::default();
+    pool.configure(wgpu::DeviceType::DiscreteGpu);
+    let format = wgpu::TextureFormat::Depth32Float;
+    let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
+    let depth = |width| {
+        gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d {
+                width,
+                height: 16,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage,
+            view_formats: &[],
+        })
+    };
+    let a = depth(16);
+    assert!(
+        pool.swap_scratch(Scratch::Depth, a.clone(), [32, 16], format, 1, usage)
+            .is_none()
+    );
+    assert!(
+        pool.swap_scratch(Scratch::InlineDepth, depth(32), [16, 16], format, 1, usage)
+            .is_none()
+    );
+    assert!(
+        pool.swap_scratch(Scratch::Depth, depth(64), [16, 16], format, 4, usage)
+            .is_none()
+    );
+    let restored = pool
+        .swap_scratch(Scratch::Depth, depth(32), [16, 16], format, 1, usage)
+        .unwrap();
+    assert_eq!(restored.texture(), &a);
+    let done = pool.take_retirement().unwrap();
+    assert!(
+        pool.swap_scratch(Scratch::Depth, depth(16), [32, 16], format, 1, usage)
+            .is_none()
+    );
+    done.store(true, Ordering::Release);
+    pool.begin_frame();
+    assert!(
+        pool.swap_scratch(Scratch::Depth, depth(16), [32, 16], format, 1, usage)
+            .is_some()
+    );
+    Ok(())
+}
+
+#[test]
+fn desktop_attachment_limits_allow_uhd_and_respect_smaller_budgets() {
+    let mut pool = TransientTextures::default();
+    pool.configure(wgpu::DeviceType::DiscreteGpu);
+    assert_eq!(pool.limit(), MAX_BYTES);
+    if MAX_BYTES > BASE_BYTES {
+        assert!(pool.limit() >= render_bytes([3840, 2160], wgpu::TextureFormat::Rgba16Float));
+    }
+    pool.set_limit(8 << 20);
+    assert_eq!(pool.limit(), 8 << 20);
+    pool.configure(wgpu::DeviceType::Cpu);
+    pool.set_limit(u64::MAX);
+    assert_eq!(pool.limit(), BASE_BYTES);
 }

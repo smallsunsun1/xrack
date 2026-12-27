@@ -1246,10 +1246,6 @@ impl Default for RetainedLayers {
 }
 
 impl RetainedLayers {
-    pub(crate) fn invalidate_live_image_layers(&mut self, canvas: &mut Canvas<WGPURenderer>) {
-        self.invalidate_feature_layers(canvas, xrack_runtime::SceneFeature::SceneImageTexture);
-    }
-
     pub(crate) fn invalidate_feature_layers(
         &mut self,
         canvas: &mut Canvas<WGPURenderer>,

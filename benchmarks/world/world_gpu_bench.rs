@@ -669,7 +669,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .map(|p| p.gpu_nanos)
                     .sum::<u64>()
             };
-            let pose = sum(&["classify", "animate", "animate_rig", "compact", "assemble"]);
+            let pose = sum(&[
+                "classify",
+                "animate",
+                "animate_rig",
+                "elect_poses",
+                "sample_poses",
+                "sample_rigs",
+                "assemble_rigs",
+                "compact",
+                "mask_bins",
+                "prefix_bins",
+                "scatter_bins",
+                "assemble",
+            ]);
             let vox = sum(&[
                 "clear_bricks",
                 "select_occupants",
@@ -696,7 +709,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let main = sum(&["XRack 3D viewport"]);
             let depth = sum(&["Occluder depth", "Hi-Z reduce"]);
             pyramid.push(sum(&["Hi-Z reduce"]));
-            let cluster = sum(&["Meshlet bounds", "Meshlet test", "pack_meshlets"]);
+            let cluster = sum(&[
+                "Meshlet bounds",
+                "Meshlet test",
+                "pack_meshlets",
+                "mark_meshlets",
+                "prefix_meshlets",
+                "scatter_meshlets",
+                "publish_meshlets",
+            ]);
             if let Some(f) = &mut file {
                 writeln!(
                     f,

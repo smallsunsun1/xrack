@@ -19,9 +19,11 @@ fn frame_targets(
     // Only our own textures are certified for a second view format.
     // A caller-supplied texture or a surface may not have this usage.
     static DIRECT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    let srgb_view = renderer.device.adapter_info().backend == wgpu::Backend::Metal
-        && *DIRECT
-            .get_or_init(|| std::env::var_os("XRACK_WINDOW_RESOLVE").is_none_or(|v| v != "0"));
+    let srgb_view = matches!(
+        renderer.device.adapter_info().backend,
+        wgpu::Backend::Metal | wgpu::Backend::Dx12 | wgpu::Backend::Vulkan
+    ) && *DIRECT
+        .get_or_init(|| std::env::var_os("XRACK_WINDOW_RESOLVE").is_none_or(|v| v != "0"));
     let targets = (0..depth)
         .map(|_| {
             renderer.device.create_texture(&wgpu::TextureDescriptor {
