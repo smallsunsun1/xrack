@@ -1344,9 +1344,12 @@ fn native_path_keeps_stationary_objects_visible() -> Result<(), Box<dyn std::err
     // Limit software ray dispatches on WARP while checking the same four
     // submissions, camera aspect ratio and minimum number of changed channels.
     let info = gpu.device.adapter_info();
+    gpu.device.set_device_lost_callback(|reason, message| {
+        eprintln!("Stationary ray test device lost: {reason:?} {message}");
+    });
     let (width, height) =
         if info.backend == w::Backend::Dx12 && info.device_type == w::DeviceType::Cpu {
-            (160, 90)
+            (64, 36)
         } else {
             (320, 180)
         };
@@ -1380,6 +1383,7 @@ fn native_path_keeps_stationary_objects_visible() -> Result<(), Box<dyn std::err
             .zip(&base)
             .filter(|(x, y)| x.abs_diff(**y) > 3)
             .count();
+        eprintln!("Frame {step} changed {changed} channels");
         assert!(changed > 100, "frame {step}, changed {changed}");
     }
     Ok(())
