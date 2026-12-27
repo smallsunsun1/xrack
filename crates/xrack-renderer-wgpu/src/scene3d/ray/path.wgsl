@@ -159,11 +159,14 @@ fn pt_mapped_normal(hit:Hit,n:vec3f,face:u32,map:u32,detail:vec3f)->vec3f{
 // Reproject a secondary intersection only onto the same visible surface.
 // The depth comparison excludes occluders, transparent glass and cutouts.
 fn pt_visible(uv:vec2f, p:vec3f)->bool {
-    if u.path_options.w == 0. || !on_screen(uv) {return false;}
-    let pixel=vec2i(uv*u.viewport.xy);
+    // Keep the depth read out of divergent early returns on D3D12 WARP.
+    // Clamp only the read address. Off-screen hits still fail the test.
+    let in_view=u.path_options.w!=0. && on_screen(uv);
+    let pixel=clamp(vec2i(uv*u.viewport.xy),vec2i(0),vec2i(u.viewport.xy)-1);
     let z=textureLoad(depth,pixel,0);
     let limit=max(0.003,distance(p,world(uv+1./u.viewport.xy,z))*2.);
-    return z!=1.-u.options.y && distance(world(uv,z),p)<=limit;
+    let close=distance(world(uv,z),p)<=limit;
+    return in_view && close && z!=1.-u.options.y;
 }
 fn path_f0(m:PathMaterial)->vec3f {
     let f=(m.ior-1.)/(m.ior+1.);
