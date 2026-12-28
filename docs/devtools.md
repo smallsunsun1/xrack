@@ -102,6 +102,15 @@ A truncated report retains the totals. Positions use zero-based lines and
 UTF-16 columns with an exclusive end. Human-readable CLI diagnostics start
 at 1.
 
+To speed up repeated checks and navigation, the MCP process keeps parsed
+documents from the last collected import graph when its source text totals
+at most 2 MiB. This limits the input size retained for reuse. In-memory
+syntax trees can be larger. Each call rechecks paths, reads current bytes
+and compares content digests before reusing a parse. It walks imports and
+recomputes semantic results for the current request. The cache is private to
+one workspace and process, never written to disk or client state, and cleared
+when a larger graph is collected.
+
 When navigating, pass `source.snapshotId` back as `snapshotId` or `--snapshot`.
 The snapshot covers entry path, relative paths and source bytes. Compare
 snapshots within one workspace and engine build. Choose `file` from this

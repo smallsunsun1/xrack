@@ -6,6 +6,7 @@ use std::{
     fs::File,
     io::Read,
     path::{Path, PathBuf},
+    sync::{Arc, Mutex},
 };
 use xrack_ir::modules::{ModuleError, resolve_indexed_document};
 use xrack_syntax::{
@@ -99,10 +100,49 @@ const MAX_FILE: u64 = 8 << 20;
 const MAX_TOTAL: usize = 32 << 20;
 const MAX_FILES: usize = 512;
 const MAX_ERRORS: usize = 32;
+const MAX_CACHED_INPUT: usize = 2 << 20;
+
+// Retain at most one small import graph per MCP workspace. Only immutable
+// parser output is reusable. Paths, bytes, import edges and semantic results
+// must be established again for every operation, including a cache hit.
+struct ParsedFile {
+    digest: [u8; 32],
+    document: Arc<Document>,
+}
+
+#[derive(Default)]
+pub(crate) struct ParseCache(Mutex<BTreeMap<PathBuf, ParsedFile>>);
+
+impl ParseCache {
+    fn lookup(&self, path: &Path, digest: &[u8; 32]) -> Option<Arc<Document>> {
+        let entries = self.0.lock().ok()?;
+        let cached = entries.get(path)?;
+        (&cached.digest == digest).then(|| Arc::clone(&cached.document))
+    }
+
+    fn replace(&self, view: &Snapshot) {
+        let mut entries = BTreeMap::new();
+        if view.size <= MAX_CACHED_INPUT {
+            for (path, doc) in &view.parsed {
+                entries.insert(
+                    path.clone(),
+                    ParsedFile {
+                        digest: view.sources[path].digest,
+                        document: Arc::clone(doc),
+                    },
+                );
+            }
+        }
+        if let Ok(mut previous) = self.0.lock() {
+            std::mem::swap(&mut *previous, &mut entries);
+        }
+    }
+}
 
 struct Source {
     path: String,
     text: String,
+    digest: [u8; 32],
     lines: Vec<usize>,
 }
 impl Source {
@@ -153,7 +193,7 @@ impl Source {
 #[derive(Default)]
 struct Snapshot {
     sources: BTreeMap<PathBuf, Source>,
-    parsed: BTreeMap<PathBuf, Document>,
+    parsed: BTreeMap<PathBuf, Arc<Document>>,
     size: usize,
     diagnostics: Vec<Value>,
     errors: usize,
@@ -198,12 +238,18 @@ impl Snapshot {
             let lines = std::iter::once(0)
                 .chain(text.match_indices('\n').map(|(i, _)| i + 1))
                 .collect();
-            let parsed = xrack_parser::parse(&text);
+            let digest: [u8; 32] = Sha256::digest(text.as_bytes()).into();
+            let cached = workspace
+                .parse_cache
+                .as_ref()
+                .and_then(|c| c.lookup(&file, &digest));
+            let parsed = cached.map_or_else(|| xrack_parser::parse(&text).map(Arc::new), Ok);
             self.sources.insert(
                 file.clone(),
                 Source {
                     path: workspace.relative(&file)?,
                     text,
+                    digest,
                     lines,
                 },
             );
@@ -246,6 +292,9 @@ impl Snapshot {
             }
             self.parsed.insert(file, doc);
         }
+        if let Some(cache) = &workspace.parse_cache {
+            cache.replace(self);
+        }
         Ok(())
     }
 
@@ -257,7 +306,12 @@ impl Snapshot {
             .parsed
             .remove(entry)
             .ok_or_else(|| Failure::invalid("Missing entry source"))?;
-        let parsed = self.parsed.iter().map(|(p, d)| (p.clone(), d)).collect();
+        let main = Arc::unwrap_or_clone(main);
+        let parsed = self
+            .parsed
+            .iter()
+            .map(|(p, d)| (p.clone(), d.as_ref()))
+            .collect();
         let mut files = Vec::new();
         let resolved =
             resolve_indexed_document(main, entry, &parsed, &mut BTreeMap::new(), &mut files);
@@ -349,7 +403,7 @@ fn check_disk(
     for item in view.sources.values() {
         hash.update(item.path.as_bytes());
         hash.update([0]);
-        hash.update(Sha256::digest(item.text.as_bytes()));
+        hash.update(item.digest);
     }
     source["snapshotId"] = json!(crate::workspace::digest_id(&hash.finalize()));
     if args
@@ -399,7 +453,7 @@ impl Snapshot {
         let mut items = Vec::new();
         for (path, doc) in &self.parsed {
             let source = &self.sources[path];
-            let tokens = scan(&source.text);
+            let tokens = std::cell::OnceCell::new();
             let components = doc.components.iter().map(|c| {
                 (
                     &c.name,
@@ -417,7 +471,9 @@ impl Snapshot {
                     continue;
                 }
                 let start = byte_offset(&source.text, &source.lines, span);
-                let range = declaration_range(&tokens, start, name).unwrap_or(start..start);
+                let range =
+                    declaration_range(tokens.get_or_init(|| scan(&source.text)), start, name)
+                        .unwrap_or(start..start);
                 items.push(
                     json!({"path":source.path,"name":name,"kind":kind,"exported":exported,
                     "range":source.range(range.start,range.end)}),
@@ -529,5 +585,109 @@ impl Snapshot {
         );
         result["definition"] = definition;
         Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn collect(ws: &Workspace, entry: &Path) -> Snapshot {
+        let mut view = Snapshot::default();
+        view.collect(ws, entry).unwrap();
+        view
+    }
+
+    #[test]
+    fn mcp_reuses_only_identical_files_in_the_latest_small_import_graph() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let main = root.join("main.xr");
+        let child = root.join("leaf.xr");
+        let body =
+            r#"import { Leaf } from "leaf.xr"; export component App inherits Window { Leaf {} }"#;
+        let leaf = "export component Leaf inherits Rectangle {}";
+        fs::write(&main, body).unwrap();
+        fs::write(&child, leaf).unwrap();
+        let cli = Workspace::open(&root).unwrap();
+        assert!(cli.parse_cache.is_none());
+        let ws = Workspace::open(&root).unwrap().for_mcp().unwrap();
+        let first = collect(&ws, &main);
+        let warm = collect(&ws, &main);
+        assert!(Arc::ptr_eq(&first.parsed[&main], &warm.parsed[&main]));
+        assert!(Arc::ptr_eq(&first.parsed[&child], &warm.parsed[&child]));
+        let initial = ws.check_source("main.xr", "test");
+        assert_eq!(initial.exit, 0);
+        assert_eq!(initial.value, cli.check_source("main.xr", "test").value);
+
+        // An editor can change the bytes without changing file size or mtime.
+        let stamp = child.metadata().unwrap().modified().unwrap();
+        fs::write(&child, leaf.replace("Leaf", "Loaf")).unwrap();
+        File::options()
+            .write(true)
+            .open(&child)
+            .unwrap()
+            .set_modified(stamp)
+            .unwrap();
+        let changed = collect(&ws, &main);
+        assert!(Arc::ptr_eq(&first.parsed[&main], &changed.parsed[&main]));
+        assert!(!Arc::ptr_eq(&first.parsed[&child], &changed.parsed[&child]));
+        let bad = ws.check_source("main.xr", "test");
+        assert_eq!(bad.exit, 1);
+        assert_ne!(
+            initial.value["source"]["snapshotId"],
+            bad.value["source"]["snapshotId"]
+        );
+        assert_eq!(bad.value, cli.check_source("main.xr", "test").value);
+        fs::remove_file(&child).unwrap();
+        let missing = ws.check_source("main.xr", "test");
+        assert_eq!(missing.value["data"]["diagnostics"][0]["code"], "import");
+
+        let next = root.join("next.xr");
+        fs::write(&next, leaf).unwrap();
+        fs::write(&main, body.replace("leaf.xr", "next.xr")).unwrap();
+        let repaired = ws.check_source("main.xr", "test");
+        assert_eq!(repaired.exit, 0);
+        assert_eq!(repaired.value, cli.check_source("main.xr", "test").value);
+        assert_ne!(
+            initial.value["source"]["snapshotId"],
+            repaired.value["source"]["snapshotId"]
+        );
+        let cache = ws.parse_cache.as_ref().unwrap();
+        assert!(
+            cache
+                .lookup(&child, &first.sources[&child].digest)
+                .is_none()
+        );
+        let mut large = collect(&ws, &main);
+        assert!(cache.lookup(&next, &large.sources[&next].digest).is_some());
+        large.size = MAX_CACHED_INPUT + 1;
+        cache.replace(&large);
+        assert!(cache.0.lock().unwrap().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_warm_import_does_not_bypass_path_validation() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("app");
+        fs::create_dir(&root).unwrap();
+        let local = root.join("leaf.xr");
+        let outside = dir.path().join("same.xr");
+        fs::write(
+            root.join("main.xr"),
+            r#"import { Leaf } from "leaf.xr"; export component App inherits Window { Leaf {} }"#,
+        )
+        .unwrap();
+        fs::write(&local, "export component Leaf inherits Rectangle {}").unwrap();
+        let ws = Workspace::open(&root).unwrap().for_mcp().unwrap();
+        assert_eq!(ws.check_source("main.xr", "before").exit, 0);
+        fs::rename(&local, &outside).unwrap();
+        std::os::unix::fs::symlink(&outside, &local).unwrap();
+        assert_eq!(
+            ws.check_source("main.xr", "after").value["error"]["code"],
+            "DENIED"
+        );
     }
 }

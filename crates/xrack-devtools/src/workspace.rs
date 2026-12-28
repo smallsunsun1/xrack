@@ -18,6 +18,7 @@ pub struct Workspace {
     pub(crate) access: Access,
     pub(crate) caller: String,
     pub(crate) tasks: Option<crate::tasks::Registry>,
+    pub(crate) parse_cache: Option<crate::language::ParseCache>,
 }
 
 impl Workspace {
@@ -33,6 +34,7 @@ impl Workspace {
             access: Access::default(),
             caller: "cli".into(),
             tasks: None,
+            parse_cache: None,
         })
     }
 
@@ -42,6 +44,7 @@ impl Workspace {
     }
     pub fn for_mcp(mut self) -> Result<Self, Failure> {
         self.caller = xrack_devtools_bridge::random_id().map_err(Failure::io)?;
+        self.parse_cache = Some(Default::default());
         Ok(self)
     }
     pub fn for_mcp_with_state(mut self, state: &Path) -> Result<Self, Failure> {
@@ -52,6 +55,7 @@ impl Workspace {
                 4,
             )
         })?;
+        self.parse_cache = Some(Default::default());
         Ok(self)
     }
     pub fn with_tasks(mut self, path: Option<&Path>) -> Result<Self, Failure> {
