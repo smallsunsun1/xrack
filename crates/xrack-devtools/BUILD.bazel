@@ -1,0 +1,88 @@
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
+
+rust_library(
+    name = "xrack_devtools",
+    srcs = glob(["src/*.rs"]),
+    crate_root = "src/lib.rs",
+    edition = "2024",
+    version = "0.16.0",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//crates/xrack-devtools-bridge:xrack_devtools_bridge",
+        "//crates/xrack-ir:xrack_ir",
+        "//crates/xrack-parser:xrack_parser",
+        "//crates/xrack-syntax:xrack_syntax",
+        "@crates//:base64",
+        "@crates//:serde",
+        "@crates//:serde_json",
+        "@crates//:sha2",
+        "@crates//:tempfile",
+    ] + select({
+        "@platforms//os:windows": [],
+        "//conditions:default": ["@crates//:libc"],
+    }),
+)
+
+[
+    rust_binary(
+        name = tool,
+        srcs = ["src/bin/" + tool + ".rs"],
+        crate_root = "src/bin/" + tool + ".rs",
+        crate_name = tool.replace("-", "_"),
+        edition = "2024",
+        version = "0.16.0",
+        visibility = ["//visibility:public"],
+        deps = [
+            ":xrack_devtools",
+            "@crates//:clap",
+            "@crates//:serde_json",
+        ],
+    )
+    for tool in ["xrack-dev", "xrack-mcp"]
+]
+
+rust_test(
+    name = "devtools_test",
+    size = "small",
+    crate = ":xrack_devtools",
+)
+
+rust_test(
+    name = "registered_test",
+    size = "medium",
+    srcs = ["integration/registered.rs"],
+    crate_root = "integration/registered.rs",
+    data = [
+        "//crates/xrack-compiler:xrackc",
+        "//crates/xrack-game-editor:xrack-studio",
+    ],
+    edition = "2024",
+    env = {
+        "XRACKC": "$(rootpath //crates/xrack-compiler:xrackc)",
+        "XRACK_STUDIO": "$(rootpath //crates/xrack-game-editor:xrack-studio)",
+    },
+    deps = [
+        ":xrack_devtools",
+        "@crates//:serde_json",
+        "@crates//:tempfile",
+    ],
+)
+
+rust_test(
+    name = "transports_test",
+    size = "small",
+    srcs = ["tests/transports.rs"],
+    crate_root = "tests/transports.rs",
+    data = [":xrack-dev", ":xrack-mcp"],
+    edition = "2024",
+    env = {
+        "XRACK_DEV_CLI": "$(rootpath :xrack-dev)",
+        "XRACK_DEV_MCP": "$(rootpath :xrack-mcp)",
+    },
+    deps = [
+        ":xrack_devtools",
+        "//crates/xrack-devtools-bridge:xrack_devtools_bridge",
+        "@crates//:serde_json",
+        "@crates//:tempfile",
+    ],
+)

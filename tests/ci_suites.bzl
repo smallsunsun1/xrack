@@ -12,6 +12,9 @@ def xrack_test_suites():
         tests = [
             "//tools/dev:dev_test",
             "//crates/xrack-core:core_test",
+            "//crates/xrack-devtools:devtools_test",
+            "//crates/xrack-devtools-bridge:bridge_test",
+            "//crates/xrack-devtools:transports_test",
             "//crates/xrack-ecs:ecs_test",
             "//crates/xrack-game:game_test",
             "//examples/game-plugin:host_test",
@@ -224,6 +227,7 @@ def xrack_test_suites():
             "//crates/xrack-lsp/vscode:tiled_stage_import_test",
             "//crates/xrack-lsp/vscode:ui_replay_test",
             "//crates/xrack-lsp/vscode:world_test",
+            "//crates/xrack-lsp/vscode:xrack_mcp_test",
         ],
     )
     native.test_suite(
@@ -474,6 +478,9 @@ def xrack_test_suites():
             "//crates/xrack-game-editor:player_parity_test",
             "//crates/xrack-game-editor:resource_parity_test",
             "//crates/xrack-game-editor:studio_live_test",
+            "//crates/xrack-game-editor:devtools_test",
+            "//crates/xrack-devtools:registered_test",
+            "//crates/xrack-game-editor:devtools_live_test",
             "//crates/xrack-game-editor:studio_panel_test",
             "//crates/xrack-game-editor:project_starters_test",
             "//crates/xrack-game-editor:project_starters_live_test",

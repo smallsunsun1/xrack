@@ -1,0 +1,20 @@
+load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
+load("@crates//:defs.bzl", "aliases", "all_crate_deps")
+
+rust_library(
+    name = "xrack_devtools_bridge",
+    srcs = glob(["src/*.rs"]),
+    aliases = aliases(),
+    crate_root = "src/lib.rs",
+    edition = "2024",
+    version = "0.16.0",
+    visibility = ["//visibility:public"],
+    deps = all_crate_deps(normal = True),
+)
+
+rust_test(
+    name = "bridge_test",
+    size = "small",
+    crate = ":xrack_devtools_bridge",
+    deps = ["@crates//:tempfile"],
+)

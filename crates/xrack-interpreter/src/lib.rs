@@ -14,11 +14,18 @@ pub use host::RecordRowEdit;
 pub mod live;
 #[cfg(all(feature = "live-reload", unix))]
 mod live_attach;
+#[cfg(all(
+    feature = "live-reload",
+    any(target_os = "linux", target_os = "macos", windows)
+))]
+mod live_bridge;
 #[cfg(all(feature = "live-reload", unix))]
 mod live_editor;
-#[cfg(all(feature = "live-reload", unix))]
+#[cfg(all(feature = "live-reload", any(unix, windows)))]
 mod live_inspect;
-#[cfg(all(feature = "live-reload", unix))]
+#[cfg(all(feature = "live-reload", any(unix, windows)))]
+mod live_query;
+#[cfg(all(feature = "live-reload", any(unix, windows)))]
 mod live_trace;
 mod load;
 mod native_dialog;
@@ -151,7 +158,7 @@ type StaticCache<T> = Rc<OnceCell<Result<T>>>;
 pub struct Program {
     interface: Rc<xrack_mlir::HostInterface>,
     debugger: Option<Rc<debugger::Debugger>>,
-    #[cfg(all(feature = "live-reload", unix))]
+    #[cfg(all(feature = "live-reload", any(unix, windows)))]
     update_plan: Rc<serde_json::Value>,
     components: Rc<BTreeMap<String, Result<Definition>>>,
     initialize_once: bool,
@@ -950,13 +957,15 @@ enum Statement {
 }
 
 #[derive(Clone)]
-struct CallSite(#[cfg(all(feature = "live-reload", unix))] Option<Rc<live_inspect::Source>>);
+struct CallSite(
+    #[cfg(all(feature = "live-reload", any(unix, windows)))] Option<Rc<live_inspect::Source>>,
+);
 
 impl CallSite {
     fn from_operation(op: xrack_mlir::OperationRef<'_>) -> Self {
-        #[cfg(all(feature = "live-reload", unix))]
+        #[cfg(all(feature = "live-reload", any(unix, windows)))]
         return Self(live_inspect::Source::from_operation(op).map(Rc::new));
-        #[cfg(not(all(feature = "live-reload", unix)))]
+        #[cfg(not(all(feature = "live-reload", any(unix, windows))))]
         {
             let _ = op;
             Self()
@@ -971,11 +980,11 @@ struct Function {
     observation: Option<String>,
     private: bool,
     debug_name: Option<String>,
-    #[cfg(all(feature = "live-reload", unix))]
+    #[cfg(all(feature = "live-reload", any(unix, windows)))]
     name: String,
-    #[cfg(all(feature = "live-reload", unix))]
+    #[cfg(all(feature = "live-reload", any(unix, windows)))]
     location: Option<live_inspect::Source>,
-    #[cfg(all(feature = "live-reload", unix))]
+    #[cfg(all(feature = "live-reload", any(unix, windows)))]
     parameter_names: Vec<String>,
     parameters: Vec<ValueType>,
     result: Option<ValueType>,
@@ -989,9 +998,9 @@ struct Function {
 struct PropertyDef {
     item_input: bool,
     item_writable: bool,
-    #[cfg(all(feature = "live-reload", unix))]
+    #[cfg(all(feature = "live-reload", any(unix, windows)))]
     location: Option<live_inspect::Source>,
-    #[cfg(all(feature = "live-reload", unix))]
+    #[cfg(all(feature = "live-reload", any(unix, windows)))]
     visibility: String,
     ty: ValueType,
     source: PropertySource,
@@ -1031,7 +1040,7 @@ type RecordSchemas = BTreeMap<String, RecordSchema>;
 
 struct Definition {
     render_slots: usize,
-    #[cfg(all(feature = "live-reload", unix))]
+    #[cfg(all(feature = "live-reload", any(unix, windows)))]
     source: Option<live_inspect::Source>,
     properties: BTreeMap<Member, Rc<PropertyDef>>,
     callbacks: BTreeMap<Member, Function>,
@@ -1068,7 +1077,7 @@ struct Definition {
 struct Element {
     key: String,
     action_source: Option<xrack_runtime::action_trace::ActionSourceRef>,
-    #[cfg(all(feature = "live-reload", unix))]
+    #[cfg(all(feature = "live-reload", any(unix, windows)))]
     source: Option<live_inspect::Source>,
     media_source_file: Option<String>,
     spatial_editor_source: Option<(Arc<str>, usize, usize)>,

@@ -186,7 +186,7 @@ impl Instance {
             )?;
             Ok(result)
         };
-        #[cfg(all(feature = "live-reload", unix))]
+        #[cfg(all(feature = "live-reload", any(unix, windows)))]
         let result = match self.trace() {
             Some(trace) => trace.record(
                 &self.0.name,
@@ -200,7 +200,7 @@ impl Instance {
             )?,
             None => execute()?,
         };
-        #[cfg(not(all(feature = "live-reload", unix)))]
+        #[cfg(not(all(feature = "live-reload", any(unix, windows))))]
         let result = execute()?;
         // A host handler can return its argument. Release the call's copies
         // before deciding whether the returned model is shared.

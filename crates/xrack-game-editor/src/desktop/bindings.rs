@@ -64,6 +64,9 @@ pub(super) fn mount_session(
     let editor = std::rc::Rc::new(std::cell::RefCell::new(editor));
     Editor::bind_gameplay(&editor, &mut ui)?;
     let link = LinkedStudio(editor.clone());
+    if !play {
+        super::devtools::attach(&editor, &mut ui, &mut scope);
+    }
     bind_player_input(&editor, &mut ui, &mut scope);
     Editor::bind_documents(&editor, &mut ui, &mut scope);
     super::tuning::bind(&editor, &mut ui, &mut scope);

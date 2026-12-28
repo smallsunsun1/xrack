@@ -1,5 +1,7 @@
 pub mod ast;
 pub mod builtins;
+#[doc(hidden)]
+pub mod editor_tokens;
 pub mod field;
 pub mod game_catalog;
 pub mod gltf_metadata;
@@ -8,6 +10,7 @@ pub mod module_manifest;
 pub mod native;
 pub mod operation;
 pub mod property;
+pub mod source;
 pub mod specialize;
 pub mod stage_route;
 pub mod texture_source;

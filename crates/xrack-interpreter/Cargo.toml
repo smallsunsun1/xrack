@@ -18,7 +18,10 @@ xrack-runtime.workspace = true
 xrack-syntax.workspace = true
 xrack-resources.workspace = true
 
+[target.'cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))'.dependencies]
+xrack-devtools-bridge = { workspace = true, optional = true }
+
 
 [features]
 bundled = ["xrack-mlir/bundled"]
-live-reload = ["dep:serde", "dep:serde_json"]
+live-reload = ["dep:serde", "dep:serde_json", "dep:xrack-devtools-bridge"]

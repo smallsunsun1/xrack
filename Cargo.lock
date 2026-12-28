@@ -6268,6 +6268,37 @@ name = "xrack-core"
 version = "0.16.0"
 
 [[package]]
+name = "xrack-devtools"
+version = "0.16.0"
+dependencies = [
+ "base64",
+ "clap",
+ "libc",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "xrack-devtools-bridge",
+ "xrack-ir",
+ "xrack-parser",
+ "xrack-syntax",
+]
+
+[[package]]
+name = "xrack-devtools-bridge"
+version = "0.16.0"
+dependencies = [
+ "getrandom 0.4.3",
+ "libc",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tokio",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "xrack-ecs"
 version = "0.16.0"
 dependencies = [
@@ -6302,6 +6333,7 @@ dependencies = [
  "xrack-assets",
  "xrack-build",
  "xrack-compiler",
+ "xrack-devtools-bridge",
  "xrack-ecs",
  "xrack-game",
  "xrack-interpreter",
@@ -6321,6 +6353,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "xrack-devtools-bridge",
  "xrack-ir",
  "xrack-mlir",
  "xrack-parser",

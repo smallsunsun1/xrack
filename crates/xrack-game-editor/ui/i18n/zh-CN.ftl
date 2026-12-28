@@ -2230,3 +2230,6 @@ viewport-rays = 光线追踪
 viewport-wait = GPU 采样中…
 viewport-no-time = GPU 计时不可用
 viewport-partial = GPU 采样不完整
+devtools-review-title = DevTools · 允许按世界坐标移动当前草稿中的选区吗？操作可撤销，不会保存文件。
+devtools-approve = 允许一次
+devtools-reject = 拒绝

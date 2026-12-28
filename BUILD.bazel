@@ -17,6 +17,18 @@ alias(
 )
 
 alias(
+    name = "xrack-dev",
+    actual = "//crates/xrack-devtools:xrack-dev",
+    visibility = ["//visibility:public"],
+)
+
+alias(
+    name = "xrack-mcp",
+    actual = "//crates/xrack-devtools:xrack-mcp",
+    visibility = ["//visibility:public"],
+)
+
+alias(
     name = "xrackc",
     actual = "//crates/xrack-compiler:xrackc",
     visibility = ["//tools:__pkg__"],

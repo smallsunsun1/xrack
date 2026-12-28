@@ -237,6 +237,7 @@ rust_library(
         version = "0.16.0",
         deps = _DEPS + _GRAPHICS + [
             ":studio_ui" + suffix,
+            "//crates/xrack-devtools-bridge:xrack_devtools_bridge",
             "//crates/xrack-painter:xrack_painter",
             "@crates//:tokio",
         ],
@@ -320,6 +321,35 @@ rust_test(
     crate = ":xrack_game_editor",
     size = "small",
 )
+
+[
+    rust_test(
+        name = "devtools" + suffix + "_test",
+        size = "medium",
+        srcs = ["tests/devtools.rs"],
+        crate_root = "tests/devtools.rs",
+        edition = "2024",
+        rustc_flags = studio_link_flags(),
+        data = [
+            "//crates/xrack-devtools:xrack-dev",
+            "//crates/xrack-devtools:xrack-mcp",
+        ] + ([":studio_sources", ":translations", "ui/studio.xr"] if suffix else []),
+        env = {
+            "XRACK_DEV_CLI": "$(rootpath //crates/xrack-devtools:xrack-dev)",
+            "XRACK_DEV_MCP": "$(rootpath //crates/xrack-devtools:xrack-mcp)",
+        },
+        deps = [
+            ":desktop" + suffix,
+            "//crates/xrack-devtools-bridge:xrack_devtools_bridge",
+            "//crates/xrack-game:xrack_game",
+            "//crates/xrack-runtime:xrack_runtime",
+            "//crates/xrack-testing:xrack_testing",
+            "@crates//:serde_json",
+            "@crates//:tempfile",
+        ],
+    )
+    for suffix in ["", "_live"]
+]
 
 # Same ECS, compiler, interpreter and project readers without graphics/window dependencies.
 rust_library(
@@ -416,7 +446,7 @@ rust_test(
         crate_name = "studio_app",
         crate_features = ["studio_live"] if suffix == "_live" else [],
         version = "0.16.0",
-        srcs = ["app/lib.rs", "app/state.rs"] + glob(["app/connected/*.rs", "app/resources/*.rs", "app/snapshot/*.rs", "app/cargo_project/*.rs"]),
+        srcs = ["app/lib.rs", "app/state.rs", "app/verify.rs"] + glob(["app/connected/*.rs", "app/resources/*.rs", "app/snapshot/*.rs", "app/cargo_project/*.rs"]),
         compile_data = [
             "//templates:cargo_game_scaffold",
             "//bindings/c:host_headers",
@@ -429,6 +459,8 @@ rust_test(
             ":projects_ui",
             ":connected_ui",
             "//crates/xrack-compiler:xrack_compiler",
+            "//crates/xrack-devtools:xrack_devtools",
+            "//crates/xrack-devtools-bridge:xrack_devtools_bridge",
             "//crates/xrack-interpreter:xrack_interpreter",
             ":material_ui",
             ":animation_ui",

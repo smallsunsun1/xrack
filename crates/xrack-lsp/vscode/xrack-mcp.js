@@ -255,6 +255,8 @@ async function serve(project) {
     }
 }
 
+// Keep protocol tests independent of the Unix-only Live transport.
+module.exports = { serve };
 if (require.main === module) {
     const [flag, project, ...extra] = process.argv.slice(2);
     if (flag !== '--project' || !project || extra.length || process.platform === 'win32') {

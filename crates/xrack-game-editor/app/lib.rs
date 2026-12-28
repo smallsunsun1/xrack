@@ -4,11 +4,24 @@ mod connected;
 mod resources;
 mod snapshot;
 mod state;
+mod verify;
 use clap::Parser;
 use std::path::PathBuf;
 
 #[derive(clap::Subcommand)]
 enum Task {
+    /// Check media or a cooked installation without opening the editor.
+    Verify {
+        #[command(subcommand)]
+        check: verify::Check,
+    },
+    /// Check a saved XR entry and local XR imports without opening a window. Prints DevTools JSON.
+    CheckSource {
+        #[arg(long)]
+        workspace: PathBuf,
+        #[arg(long)]
+        entry: String,
+    },
     /// Resolve portable XRack modules, validate the item catalog and assemble a reusable kit.
     BuildKit {
         #[arg(long)]
@@ -631,6 +644,19 @@ fn launch_host(folder: &str, host: &str) -> std::io::Result<std::process::Child>
 /// Run Studio with only the profiles and starters explicitly trusted by the launcher.
 pub fn run(profile: studio::GameProfile, default_template: &str) -> Result<(), String> {
     let options = Options::parse();
+    if let Some(Task::Verify { check }) = &options.task {
+        return check.run(&profile);
+    }
+    if let Some(Task::CheckSource { workspace, entry }) = &options.task {
+        let workspace = xrack_devtools::Workspace::open(workspace).map_err(|e| e.message)?;
+        let report = workspace.check_source(entry, "studio");
+        println!("{}", report.value);
+        return if report.exit == 0 {
+            Ok(())
+        } else {
+            Err("XRack source check failed".into())
+        };
+    }
     if let Some(Task::Cargo { action }) = &options.task {
         return action.execute().map_err(|e| e.to_string());
     }

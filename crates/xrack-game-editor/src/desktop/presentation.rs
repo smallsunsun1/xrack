@@ -28,6 +28,9 @@ struct SceneRows {
 }
 impl Editor {
     pub(super) fn draw(&mut self, ui: &mut Studio, simulation_only: bool) {
+        if self.devtools.is_some() {
+            self.refresh_devtools(ui);
+        }
         if let Err(error) = self.show_project_hud(ui) {
             ui.set_failed(true);
             ui.set_notice(error.to_string());

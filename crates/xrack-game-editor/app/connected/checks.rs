@@ -471,6 +471,33 @@ fn scene_history_survives_host_reconnect_and_rejects_invalid_branches() -> io::R
     until_idle(&mut state, &mut ui)?;
     assert!(ui.get_paused() && !ui.get_can_undo());
     assert!(ui.get_tree().len() > 64);
+    let before = (
+        state.pending.is_some(),
+        state.commands.len(),
+        ui.get_tick(),
+        ui.get_tree().len(),
+    );
+    let snapshot = state
+        .outliner
+        .devtools(&xrack_devtools_bridge::Call {
+            op: "scene.describe@1".into(),
+            caller: "test".into(),
+            args: serde_json::json!({"limit":2}),
+            deadline: std::time::Instant::now() + std::time::Duration::from_secs(2),
+        })
+        .unwrap();
+    assert_eq!(snapshot["editable"], false);
+    assert_eq!(snapshot["objects"].as_array().unwrap().len(), 2);
+    assert_eq!(snapshot["worldId"], state.outliner.world.to_string());
+    assert_eq!(
+        before,
+        (
+            state.pending.is_some(),
+            state.commands.len(),
+            ui.get_tick(),
+            ui.get_tree().len()
+        )
+    );
     let pick = |s: &mut Workspace, u: &mut ConnectedPlayer, id, mode: &str| {
         s.pick(u, id, mode);
         until_idle(s, u)

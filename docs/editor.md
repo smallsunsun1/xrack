@@ -2,6 +2,11 @@
 
 [Back to the project README](../README.md)
 
+See [XRack DevTools](devtools.md) for the native CLI and MCP server, saved
+source checks, local Studio drafts, Windows and Unix Live inspection, and
+registered tests. The Node Live server below retains its original Unix
+protocol and tool names.
+
 ## VS Code
 
 Use **XRack: Run Native Cargo Preview** in a trusted application workspace to run the saved Cargo app and load its registered [native controls](custom-items.md#discover-a-package-and-register-its-implementation). An ordinary source preview only knows the public interface.

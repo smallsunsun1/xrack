@@ -203,7 +203,12 @@ pub(crate) fn sync_targets(instance: &Instance, scene: &Rc<Node>, inspector: &Wi
     );
 }
 
-fn spatial_tree(scene: &Node, tree: &Tree<'_>, inspector: &WindowInspector) -> Json {
+fn spatial_tree(
+    scene: &Node,
+    tree: &Tree<'_>,
+    inspector: &WindowInspector,
+    positions: bool,
+) -> Json {
     let selected = inspector.spatial_selection();
     let mut remaining = 512;
     let mut truncated = false;
@@ -234,10 +239,14 @@ fn spatial_tree(scene: &Node, tree: &Tree<'_>, inspector: &WindowInspector) -> J
         }
         views.push(json!({
             "key": viewport.key, "name": viewport.name, "path": viewport.path,
-            "nodes": rows.iter().map(|row| json!({
-                "row": row.row, "id": shortened(&row.id), "parent": row.parent,
-                "kind": row.kind, "visible": row.visible,
-            })).collect::<Vec<_>>(),
+            "nodes": rows.iter().map(|row| {
+                let mut item = json!({
+                    "row": row.row, "id": shortened(&row.id), "parent": row.parent,
+                    "kind": row.kind, "visible": row.visible,
+                });
+                if positions { item["worldPosition"] = json!(row.world_position); }
+                item
+            }).collect::<Vec<_>>(),
         }));
     }
     json!({
@@ -246,6 +255,24 @@ fn spatial_tree(scene: &Node, tree: &Tree<'_>, inspector: &WindowInspector) -> J
             "viewport": viewport, "object": object, "detail": detail,
         })),
     })
+}
+
+/// A DevTools query must not attach the interactive inspector, enter picking
+/// mode or change a selection. A plain tree is enough to find the viewports.
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+pub(crate) fn spatial_snapshot(ui: &ReloadableInstance) -> Json {
+    let instance = ui.current();
+    let scene = match instance.try_render() {
+        Ok(scene) => scene,
+        Err(err) => return json!({"error":shortened(&err.to_string())}),
+    };
+    let mut tree = Tree::default();
+    tree.collect(&instance, &scene, &scene, None, "root", &mut Vec::new());
+    let mut spatial = spatial_tree(&scene, &tree, ui.inspector(), true);
+    if tree.truncated {
+        spatial["truncated"] = json!(true);
+    }
+    json!({"generation":instance.trace().map(|t|t.generation()),"spatialTree":spatial})
 }
 
 pub(crate) fn snapshot(ui: &ReloadableInstance, versions: SourceVersions) -> Json {
@@ -376,7 +403,7 @@ pub(crate) fn snapshot(ui: &ReloadableInstance, versions: SourceVersions) -> Jso
                             .collect(),
                     );
                 }
-                payload["spatialTree"] = spatial_tree(&scene, &tree, inspector);
+                payload["spatialTree"] = spatial_tree(&scene, &tree, inspector, false);
                 let (key, pick_revision) = inspector.selection();
                 payload["inspection"] = json!({
                     "key": key,
@@ -1092,9 +1119,15 @@ mod tests {
         }
     "#;
 
+    const SEARCH_PATH: &str = if cfg!(windows) {
+        "C:/tmp/xrack-debug/search.xr"
+    } else {
+        "/tmp/xrack-debug/search.xr"
+    };
+
     fn program(source: &str) -> Program {
         let document = xrack_parser::parse(source).unwrap();
-        let module = xrack_mlir::lower_module(&document, "/tmp/xrack-debug/search.xr").unwrap();
+        let module = xrack_mlir::lower_module(&document, SEARCH_PATH).unwrap();
         Program::from_module(&module).unwrap()
     }
 
@@ -1150,7 +1183,7 @@ mod tests {
         assert_eq!(parent["name"], "clicked");
         assert_eq!(call["parameters"][0]["name"], "query");
         assert_eq!(call["parameters"][0]["value"], "XRack");
-        assert_eq!(call["callSite"]["file"], "/tmp/xrack-debug/search.xr");
+        assert_eq!(call["callSite"]["file"], SEARCH_PATH);
         assert!(call["callSite"]["line"].as_u64() > call["source"]["line"].as_u64());
 
         let query = ModelQuery {

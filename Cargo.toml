@@ -35,6 +35,7 @@ xrack-game = { path = "crates/xrack-game", version = "0.16.0" }
 xrack-game-editor = { path = "crates/xrack-game-editor" }
 xrack-parser = { path = "crates/xrack-parser", version = "0.16.0" }
 xrack-core = { path = "crates/xrack-core", version = "0.16.0" }
+xrack-devtools-bridge = { path = "crates/xrack-devtools-bridge", version = "0.16.0" }
 xrack-runtime = { path = "crates/xrack-runtime", version = "0.16.0" }
 xrack-assets = { path = "crates/xrack-assets", version = "0.16.0" }
 xrack-syntax = { path = "crates/xrack-syntax", version = "0.16.0" }

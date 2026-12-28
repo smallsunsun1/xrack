@@ -8,6 +8,7 @@ mod command;
 mod content;
 mod derived;
 mod details;
+mod devtools;
 mod sounds;
 pub use derived::{CacheReport, prepare_assets};
 mod district;
@@ -161,6 +162,7 @@ fn starter(registry: &Registry) -> io::Result<WorldMap> {
     Ok(map)
 }
 struct Editor {
+    devtools: Option<devtools::Review>,
     links: logic::files::Links,
     bench: workbench::Bench,
     film: sequencer::Preview,
@@ -648,6 +650,7 @@ impl Editor {
         }
         Ok(Self {
             links: Default::default(),
+            devtools: None,
             pending_import: None,
             converted_sources: Vec::new(),
             impact: None,

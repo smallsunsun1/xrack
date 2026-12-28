@@ -571,6 +571,8 @@ impl HistoryPoint {
 /// Each accepted operation is a single undo step, including multi-object
 /// brushes. Validate a draft before publishing it to the live preview.
 pub struct History<T> {
+    identity: u64,
+    revision: u64,
     current: T,
     saved: Option<T>,
     undo: VecDeque<Revision<T>>,
@@ -581,12 +583,15 @@ pub struct History<T> {
 }
 impl<T: Clone + PartialEq> History<T> {
     pub fn new(initial: T, limit: usize) -> Self {
+        let initial_point = HistoryPoint::new("Initial state");
         Self {
+            identity: initial_point.id,
+            revision: 0,
             current: initial,
             saved: None,
             undo: VecDeque::new(),
             redo: Vec::new(),
-            points: VecDeque::from([HistoryPoint::new("Initial state")]),
+            points: VecDeque::from([initial_point]),
             saved_id: None,
             limit,
         }
@@ -645,6 +650,14 @@ impl<T: Clone + PartialEq> History<T> {
     pub fn cursor(&self) -> u64 {
         self.points[self.undo.len()].id
     }
+    /// Stable across trimming, unlike the oldest retained history point.
+    pub fn identity(&self) -> u64 {
+        self.identity
+    }
+    /// Unlike a cursor this advances even if undo returns to the original point.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
     /// The authoritative source changed without replacing local undo history.
     pub fn invalidate_saved_revision(&mut self) {
         self.saved_id = None;
@@ -699,9 +712,11 @@ impl<T: Clone + PartialEq> History<T> {
         self.undo.push_back(Revision::Snapshot(before));
         self.points[end].label = label.into();
         self.points.drain(start + 1..end);
+        self.revision += 1;
         true
     }
     fn record(&mut self, entry: Revision<T>, label: impl Into<String>) {
+        self.revision += 1;
         self.points.truncate(self.undo.len() + 1);
         self.points.push_back(HistoryPoint::new(label));
         self.undo.push_back(entry);
@@ -716,6 +731,7 @@ impl<T: Clone + PartialEq> History<T> {
             return false;
         };
         old.swap(&mut self.current);
+        self.revision += 1;
         self.redo.push(old);
         true
     }
@@ -724,6 +740,7 @@ impl<T: Clone + PartialEq> History<T> {
             return false;
         };
         next.swap(&mut self.current);
+        self.revision += 1;
         self.undo.push_back(next);
         true
     }

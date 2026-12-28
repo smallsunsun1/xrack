@@ -1,0 +1,352 @@
+# XRack DevTools
+
+Use **xrack-dev** in a terminal or **xrack-mcp** as a local stdio server. Both
+entry points use the [same operation catalog](../crates/xrack-devtools/src/catalog.rs)
+and workspace checks. Start with a saved file. Add a running host to see
+unsaved scene state or inspect the UI. Grant input, draft edits or trusted
+tasks separately.
+
+## First run
+
+Build the two executables from the XRack checkout. The default tools can run
+without a GPU, a Studio window, MLIR or a game executable.
+
+```sh
+bazel build //:xrack-dev //:xrack-mcp
+bin="$(bazel info bazel-bin)/crates/xrack-devtools"
+"$bin/xrack-dev" --workspace "$PWD" project describe --json
+"$bin/xrack-dev" language components --query button
+"$bin/xrack-dev" language component --component SceneView3D --member fixed-texture-size
+"$bin/xrack-dev" language check --entry templates/basic/main.xr
+```
+
+Use matching Windows flags for the build and the output path query.
+
+```powershell
+bazel build --config=windows //:xrack-dev //:xrack-mcp
+$bin = Join-Path (bazel info --config=windows bazel-bin) "crates/xrack-devtools"
+& "$bin/xrack-dev.exe" --workspace $PWD language check --entry templates/basic/main.xr --json
+```
+
+For Studio and registered workers, also build `//:studio` and `//:xrackc`.
+Keep their platform runtime libraries alongside the executables. The Studio
+launcher provides the same disk report through
+`xrack-studio check-source --workspace /path/to/project --entry ui/main.xr`.
+It prints JSON and returns an unsuccessful process status on a failed check.
+It does not open an editor window. The `xrack new` and `xrack templates`
+entry points remain available.
+
+## Connect an MCP client
+
+Configure one local stdio server per workspace. A JSON server map may look
+like the following.
+
+```json
+{
+  "mcpServers": {
+    "xrack": {
+      "command": "/absolute/path/to/xrack-mcp",
+      "args": ["--workspace", "/absolute/path/to/project"]
+    }
+  }
+}
+```
+
+Use `xrack-mcp.exe` on Windows. Individual tool calls cannot change the
+workspace. The server does not register itself, open an HTTP port or start
+Studio on connection. Stdout is reserved for newline-delimited JSON-RPC.
+The server exits on EOF. Each input line has a 64 KiB limit. Use unique
+in-flight request IDs. Cancellation suppresses the response and asks a running
+foreground task or wait to stop. A parser may finish its current work. A
+cancellation cannot roll back a host operation already dispatched.
+
+The server supports the [2025-11-25 initialization handshake](https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle)
+and [2026-07-28 per-request metadata](https://modelcontextprotocol.io/specification/2026-07-28/basic/versioning)
+with `server/discover`. Both paths expose `tools/list`, `tools/call`,
+`resources/list`, `resources/templates/list` and `resources/read`. Use the
+advertised input and output schemas. The tool list is fixed by startup options.
+`session describe` identifies the subset available on a specific host.
+
+The resource list contains a workspace-specific project URI and
+`xrack://builtin/components`. Expand `xrack://builtin/components/{component}`
+with an exact public name, such as `Button`. Resources return JSON text.
+File URIs, arbitrary path segments and references to other workspaces are
+rejected. A single member lookup through the tool usually needs less context
+than reading a complete component.
+
+## Offline inspection
+
+All paths passed to tools are workspace-relative. Use forward slashes. The
+workspace root and the optional trusted registry are supplied when launching
+the process. The MCP argument names appear in parentheses below.
+
+| CLI command | MCP tool | Use |
+| --- | --- | --- |
+| `project describe` | `xrack_project_describe` | Project markers, enabled operation IDs and source kinds |
+| `language components` | `xrack_language_components` | Search public built-ins by substring (`query`, `offset`, `limit`) |
+| `language component` | `xrack_language_component` | Resolved properties, access flags, events and methods (`component`, optional `member`) |
+| `language check` | `xrack_language_check` | Syntax, local imports, semantics and anchor-size warnings (`entry`, `source` set to `disk`) |
+| `language symbols` | `xrack_language_symbols` | Search declarations in the entry and its local imports (`entry`, optional `query`) |
+| `language definition` | `xrack_language_definition` | Resolve a symbol at `entry`, optional `file`, `line` and `character` |
+| `language references` | `xrack_language_references` | Find compiler-resolved uses of a declaration at the same position |
+
+Check a saved UTF-8 `.xr` file. Disk analysis follows local `.xr` imports
+inside the workspace. It rejects symlinks and Windows reparse points in
+source paths. The limits are 512 files, 8 MiB per file and 32 MiB total.
+Read `data.summary` for diagnostic totals. Up to 32 diagnostics are included.
+A truncated report retains the totals. Positions use zero-based lines and
+UTF-16 columns with an exclusive end. Human-readable CLI diagnostics start
+at 1.
+
+When navigating, pass `source.snapshotId` back as `snapshotId` or `--snapshot`.
+The snapshot covers entry path, relative paths and source bytes. Compare
+snapshots within one workspace and engine build. Choose `file` from this
+entry's import graph. Page results with `offset` and `limit`. A null
+`nextOffset` marks the end. Navigation covers the symbol sites available to
+the compiler. Results can be incomplete for invalid documents. Disk analysis
+does not read unsaved code buffers, search outside SDK roots, compile MLIR,
+decode assets, run a build or execute game code. Use a registered compiler
+check when static resources and translation files matter.
+
+## Live and Studio sessions
+
+Set `XRACK_DEVTOOLS_PROJECT` to the absolute workspace directory **on the
+development host**. Launch an XRack Live executable built with live reload or
+open a saved local project in Studio. The live source or Studio document must
+be inside that root. Point the CLI or MCP server at the same directory.
+
+```powershell
+$project = (Resolve-Path ".").Path
+$env:XRACK_DEVTOOLS_PROJECT = $project
+& $studio --project "$project/game.xrgame"
+```
+
+Here `$studio` is the path of the built Studio executable. In another shell,
+set `$project` to the same root, then run the following commands.
+
+```powershell
+& $dev --workspace $project session list --json
+& $dev --workspace $project session describe --session $id --json
+& $dev --workspace $project studio selection --session $id --json
+```
+
+Use `$dev` for the `xrack-dev.exe` path and copy `$id` from the session
+list. With several instances, choose the requested host by its kind, label,
+process and capabilities. The client never falls back to the first window.
+A new instance has a new ID and epoch. Treat all identifiers as opaque.
+
+New sessions use a local named pipe on Windows and a private Unix socket on
+Linux or macOS. The workspace-scoped registration lives under
+`~/.xrack/devtools-v1`, outside project files. Discovery probes the host.
+Each request is bound to its workspace and epoch. The local transport uses
+bounded length-prefixed messages, a 64 KiB request limit and a 4 MiB reply
+limit. Session IDs do not grant access. The trust boundary is the local OS
+account. Protect this account and the client configuration. The transport
+does not provide isolation from arbitrary code running as the same user.
+
+On Unix, existing `XRACK_LIVE_PROJECT` sessions remain visible as `live-v1`.
+Native compatibility reads use the original private `s` and `q` sockets.
+They require a verified socket in the host temporary directory and a local
+source matched by the returned source versions. Descriptors lacking this
+binding are discovery-only. The native adapter sends no legacy input.
+The [original VS Code and Node Live tools](editor.md#inspect-a-running-application)
+retain their own protocol. A regular player without the development integration
+does not gain a listener from installing the CLI.
+
+### Read the running UI
+
+Use `sessionId` for each call, or `--session` on the CLI. Pass the
+`generation` from the UI tree when available. After a reload, fetch a new
+tree. If a reload fails, `ui diagnostics` reports the issue while the
+previous generation remains active.
+
+| CLI | MCP tool | Behavior |
+| --- | --- | --- |
+| `session list` | `xrack_session_list` | Discover local candidates in this workspace |
+| `session describe` | `xrack_session_describe` | Read identity and host capabilities |
+| `ui tree` | `xrack_ui_tree` | Page through stable node keys and source sites |
+| `ui spatial` | `xrack_ui_spatial` | List visible SceneView3D views. Pass a `viewport` key to read its object hierarchy and available world positions without enabling picking |
+| `ui node` | `xrack_ui_node` | Inspect one exact `nodeKey` |
+| `ui diagnostics` | `xrack_ui_diagnostics` | Observe reload issues and applied source versions |
+| `ui model-read` | `xrack_ui_model_read` | Read one public model by `nodeKey` and `property`. Reuse `generation` and `modelRevision` for later pages when present |
+| `ui wait` | `xrack_ui_wait` | Wait for a scalar property or count. A timeout returns `matched=false` |
+| `ui calls` / `ui stack` | `xrack_ui_calls` / `xrack_ui_stack` | Recent handler calls and a retained parent chain |
+| `ui recording` | `xrack_ui_recording` | Read an enabled action recording |
+| `profile read` | `xrack_profile_read` | Inspect retained plan entries, updates, render samples and presentation records |
+| `profile summary` | `xrack_profile_summary` | Summarize CPU samples and matched presentation timing in the active generation |
+
+Pin both `snapshotId` and `generation` while paging a UI or spatial tree.
+Changing a dynamic list may invalidate the projection without reloading
+the source. The spatial snapshot covers at most 512 retained objects
+across visible views. A moving object may invalidate a page of positions.
+Live source sites retain the interpreter's original one-based line and
+column format. Language navigation uses its own zero-based UTF-16 positions.
+
+Enable extra collection on the host before launch. `XRACK_PROFILE_UI=1`
+enables profiling, `XRACK_RECORD_UI=1` enables recording and
+`XRACK_DEBUG_VALUES=1` permits extra trace values. Public properties, model
+rows, traces and screenshots can contain personal data. Only connect a
+trusted client to a development instance with appropriate test data.
+Profile filters narrow the plan. Timing samples still describe the window.
+A missing presentation callback gives no evidence of display latency. GPU
+feedback may concern a different frame. The summary retains those frame IDs
+and leaves unsupported measurements absent.
+
+To offer `xrack_ui_click` and `xrack_ui_fill`, launch the client with
+`--allow-control` and the Live host with `XRACK_CONTROL_UI=1`. Both operations
+require `sessionId`, `epoch`, `generation` and an unambiguous named `id`.
+Fill also takes up to 2048 UTF-8 bytes of `text`. No arbitrary expressions,
+OS input injection or desktop screenshots are exposed.
+
+### Inspect and edit Studio
+
+`xrack_studio_selection` and `xrack_scene_describe` read the Studio-owned
+draft, including unsaved edits. Page with `documentId` and `expectedRevision`
+to detect changes. `xrack_game_inspect` reads the current Play world. The
+local view covers placement entities and distinguishes authored positions
+from current ECS transforms. Pin `worldId` and `expectedTick` to detect a
+changed world or playhead. An independent game host exposes only the last
+acknowledged scene and live trees through Studio, including the active
+inspector's field names when available. Reads do not change selection,
+subscribe to other objects or write to the player's stdio. A pending command
+can leave the acknowledged view behind the player.
+
+The optional write path handles **one world-space translation of a local 3D
+selection**. Enable `XRACK_DEVTOOLS_EDIT=1` on Studio and `--allow-edit` on
+the client. Connected players remain read-only. Use one client throughout.
+
+1. Call `xrack_studio_selection`. Keep the session epoch, `documentId`,
+   `revision`, ordered `ids` and `selectionToken`. Check `editable`.
+2. Call `xrack_scene_translate_preview` with the session, epoch, document,
+   `expectedRevision`, token, IDs, `space` set to `world` and a three-number
+   `delta`. The preview validates a separate candidate. A zero move creates
+   no plan or history. One plan can be pending for up to 60 seconds.
+3. The user reviews the move in Studio. `xrack_scene_plan_status` reads
+   `pending`, `approved` or `rejected` for the plan. No tool grants approval.
+4. Call `xrack_scene_apply` with `sessionId`, `epoch`, `planId`,
+   `expectedRevision` and a fresh `operationKey`. Studio rechecks the
+   document, selection, deadline and candidate, then commits that candidate
+   as one history step. It does not save the file.
+5. On an uncertain result, call `xrack_transaction_status` with the same
+   session, epoch and key. Repeating the same successful request and key
+   returns the retained receipt. Reusing it with different arguments fails.
+   Studio retains the last 64 successful receipts in memory. By default,
+   MCP ownership lasts for that client process. CLI invocations share the local CLI identity.
+   If a receipt is missing after a disconnect, inspect the scene before doing
+   anything else.
+6. To revert, call `xrack_scene_undo` with the original `transactionId`,
+   current `documentId` and `expectedRevision`, session, epoch and a new
+   operation key. Only that caller's current top edit can be undone.
+   A newer user edit or divergent history stops the operation.
+
+The corresponding CLI commands are `studio selection`, `scene describe`,
+`game inspect`, `scene translate-preview`, `scene plan-status`, `scene apply`,
+`transaction status` and `scene undo`. Use `--help` for their flags.
+The CLI accepts comma-separated IDs and vectors such as `--delta=-1,0,0`.
+
+For recovery across MCP restarts, add `--client-state /private/demo-client.json`
+alongside `--allow-edit` **before the first preview**. Choose a new absolute file
+in a private directory outside the workspace. The server creates it on first
+use. Keep one file per trusted client and workspace. Never commit or share it.
+Reusing it intentionally joins the same logical client. After reconnecting
+to the same Studio session, query the original operation key. The file does
+not preserve receipts across Studio restarts, change permissions or persist jobs.
+
+## Register trusted tasks
+
+Create a local JSON registry outside untrusted project data. Review the
+executables, project and test inputs before passing `--tasks /absolute/path/tasks.json`
+at startup. The server never searches the project for this file. The
+workspace must match the bound canonical root. Executables use absolute paths.
+Case inputs use relative paths inside the workspace. Remove unused cases and
+runners. The following example assumes that every named input exists.
+
+```json
+{
+  "workspace": "/work/demo",
+  "compiler": "/tools/xrackc",
+  "studio": "/tools/xrack-studio",
+  "cases": {
+    "ui": { "kind": "ui", "file": "smoke.xrtest" },
+    "resources": { "kind": "resources", "entry": "ui/main.xr" },
+    "audio": { "kind": "audio", "directory": "ui/audio" },
+    "play": {
+      "kind": "trial", "project": "game.xrgame",
+      "input": "tests/walk.json", "inputScene": "arena"
+    },
+    "installed": {
+      "kind": "release", "index": "cook", "installed": "dist/data",
+      "previous": "previous-cook"
+    }
+  }
+}
+```
+
+Use `xrack_test_list` to discover the registered case IDs and their allowed
+operations. A client supplies a `caseId`, never a program or shell string.
+Only relevant tools are advertised. The native CLI uses the same cases.
+
+| CLI | MCP tool | Evidence |
+| --- | --- | --- |
+| `test list` | `xrack_test_list` | Case kinds, IDs and operation IDs |
+| `test run` | `xrack_test_run` | Interpreter report for a registered `.xrtest` |
+| `assets validate` | `xrack_assets_validate` | Compiler `--check` status and bounded diagnostic text for an XR entry, or stream decoding of regular WAV files directly in one directory. Playback through a device is untested |
+| `game step` | `xrack_game_step` | Clean trial and verified replay for 1–160 fixed steps |
+| `game replay` | `xrack_game_replay` | Registered input batches replayed in strict mode against a fresh world. Requires `input` |
+| `scene snapshot` | `xrack_scene_snapshot` | PNG image from a registered Studio view. Only `play` accepts nonzero `ticks` |
+| `project preflight` | `xrack_project_preflight` | Studio project checks and rehearsal report. Does not publish |
+| `release verify` | `xrack_release_verify` | Compare installed data with a Cook index. An optional `previous` index gives a bounded change list. Publisher authenticity is outside this check |
+
+```sh
+xrack-dev --workspace /work/demo --tasks /tools/tasks.json test list --json
+xrack-dev --workspace /work/demo --tasks /tools/tasks.json assets validate --case resources --json
+xrack-dev --workspace /work/demo --tasks /tools/tasks.json game replay --case play --steps 30 --json
+```
+
+Use `"background": true` on MCP tasks to obtain a `jobId`. Poll
+`xrack_job_status` or request cancellation with `xrack_job_cancel` in the
+same server process. Read the final `state` and nested `result` or `error`.
+The CLI waits for its worker. The server allows up to two concurrent workers
+and retains up to 16 jobs. Completed reports expire after five minutes
+once observed. Worker deadlines are 120 seconds. A worker uses a temporary
+directory, a reduced environment and temporary profile paths. This reduces
+interference with saves. It is **not a sandbox for hostile code**. Only run
+trusted projects. Task output is bounded to 256 KiB per log or report.
+A PNG up to 2 MiB appears as an image content block in MCP and as base64
+inside the CLI JSON. Capturing a scene may need a graphics adapter.
+
+## Results and recovery
+
+CLI `--json` and MCP `structuredContent` use the same `op`, `requestId`,
+`source`, `ok` and `data` or `error` envelope. A completed check can find
+problems. Then `ok` is true, `data.passed` is false, CLI exits 1 and MCP
+returns `isError=false`. Invocation failures use `isError=true` and include a
+code, message, retry hint and details. Malformed JSON-RPC and unknown tools
+produce protocol errors. Standard CLI exit codes follow.
+
+| Exit | Meaning | Next step |
+| --- | --- | --- |
+| 0 | Success | Read the data |
+| 1 | A completed check failed | Inspect the diagnostic or worker report |
+| 2 | Invalid arguments | Check the schema or CLI help |
+| 3 | Missing capability, input, capture or result limit | Discover sessions, enable collection or request a smaller page |
+| 4 | Denied or awaiting approval | Respect a rejection. Check pending approvals in Studio |
+| 5 | Busy or stale state | Read current state. Discard stale plans and cursor values |
+| 6 | Cancelled, timed out or outcome unknown | Check the job or transaction before retrying |
+| 7 | Provider failure | Inspect bounded diagnostics and runner configuration |
+
+## Verify the adapters
+
+```sh
+bazel test //crates/xrack-devtools:devtools_test //crates/xrack-devtools:transports_test
+bazel test //crates/xrack-devtools-bridge:bridge_test //crates/xrack-devtools:registered_test
+bazel test //crates/xrack-game-editor:devtools_test //crates/xrack-game-editor:devtools_live_test
+bazel test //crates/xrack-lsp/vscode:xrack_mcp_test //crates/xrack-lsp:xrack_lsp_test
+```
+
+The registered test uses real compiler and Studio workers in temporary
+projects. The Studio tests launch both adapters, compare candidate changes,
+recover a receipt across process restarts and hit-test the review controls
+with compiled and Live UI implementations. The transport suite checks every
+v1 tool against CLI help, its schemas and the required arguments. Unix-only
+compatibility tests are separate from the native Windows transport tests.

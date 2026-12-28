@@ -34,6 +34,97 @@ pub(super) struct Outliner {
     stroke: Option<[u16; 2]>,
 }
 impl Outliner {
+    /// Observe only the latest acknowledged host projection. Do not subscribe or step.
+    pub(super) fn devtools(
+        &self,
+        call: &xrack_devtools_bridge::Call,
+    ) -> xrack_devtools_bridge::Reply {
+        use serde_json::{Value, json};
+        use xrack_devtools_bridge::Fault;
+        let tree = self
+            .tree
+            .as_ref()
+            .filter(|t| t.world == self.world)
+            .ok_or_else(|| Fault::new("NOT_CAPTURED", "Waiting for an acknowledged scene tree"))?;
+        let revision = self.history.revision().to_string();
+        if call
+            .args
+            .get("worldId")
+            .is_some_and(|id| id != &tree.world.to_string())
+        {
+            return Err(Fault::new("CURSOR_STALE", "The connected world changed"));
+        }
+        if call
+            .args
+            .get("expectedRevision")
+            .is_some_and(|v| v != &revision)
+            || call
+                .args
+                .get("documentId")
+                .is_some_and(|id| id != &self.history.identity().to_string())
+        {
+            return Err(Fault::new(
+                "REVISION_CONFLICT",
+                "The connected scene changed",
+            ));
+        }
+        let mut result = json!({"worldId":tree.world.to_string(),"documentId":self.history.identity().to_string(),
+            "revision":revision,"catalog":tree.catalog.to_string(),"dirty":self.history.dirty(),
+            "scope":if self.live {"live"} else {"draft"},"editable":false,
+            "ids":self.selected.iter().map(u64::to_string).collect::<Vec<_>>()});
+        let selected_only = call.op == "studio.selection@1";
+        let live = call.op == "game.inspect@1" || selected_only && self.live;
+        let offset = call.args["offset"].as_u64().unwrap_or(0) as usize;
+        let limit = if selected_only {
+            MAX_SELECTION
+        } else {
+            call.args["limit"].as_u64().unwrap_or(32).clamp(1, 48) as usize
+        };
+        let rows: Vec<Value> = if live {
+            tree.live
+                .iter()
+                .filter(|o| !selected_only || self.selected.contains(&o.object.id))
+                .skip(offset)
+                .take(limit)
+                .map(|o| {
+                    json!({"id":o.object.id.to_string(),
+                    "parent":o.parent.map(|id|id.to_string()), "label":o.object.label,
+                    "components":o.object.components})
+                })
+                .collect()
+        } else {
+            tree.nodes
+                .iter()
+                .filter(|o| !selected_only || self.selected.contains(&u64::from(o.id)))
+                .skip(offset)
+                .take(limit)
+                .map(|o| {
+                    json!({"id":o.id.to_string(),"kind":o.kind,
+                    "parent":o.parent.map(|id|id.to_string()),"label":o.label,
+                    "tile":o.at,"worldPosition":o.position,"prefab":o.prefab})
+                })
+                .collect()
+        };
+        let count = if selected_only {
+            rows.len()
+        } else if live {
+            tree.live.len()
+        } else {
+            tree.nodes.len()
+        };
+        let next = offset.saturating_add(rows.len());
+        result["objects"] = Value::Array(rows);
+        result["count"] = json!(count);
+        result["nextOffset"] = json!((next < count).then_some(next));
+        result["scope"] = json!(if live { "live" } else { "draft" });
+        result["sampleKind"] = json!(if live {
+            "acknowledgedLiveTree"
+        } else {
+            "acknowledgedSceneTree"
+        });
+        Ok(result)
+    }
+
     pub fn new(document: &super::Document) -> Self {
         let mut history = History::new(
             Snapshot {

@@ -27,7 +27,7 @@ impl Instance {
                 _ => Err(evaluation("callback return type does not match")),
             }
         };
-        #[cfg(all(feature = "live-reload", unix))]
+        #[cfg(all(feature = "live-reload", any(unix, windows)))]
         if let Some(trace) = self.trace() {
             return trace.record(&self.0.name, function, None, args, None, execute);
         }

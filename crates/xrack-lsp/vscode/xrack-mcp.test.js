@@ -8,6 +8,44 @@ const path = require('node:path');
 const readline = require('node:readline');
 const { test } = require('node:test');
 
+test('legacy stdio contract stays available independently of Live sockets', async () => {
+    const { spawnSync } = require('node:child_process');
+    const methods = [
+        ['initialize', { protocolVersion: '2025-11-25' }],
+        ['tools/list'],
+        ['tools/call', { name: 'click', arguments: { session: 's', id: 'b' } }],
+        ['tools/call', { name: 'read_model', arguments: {
+            session: 's', nodeKey: 'root', property: 'rows', limit: 25,
+        } }],
+    ];
+    const input = methods.map(([method, params], id) =>
+        JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n').join('');
+    const server = path.join(__dirname, 'xrack-mcp.js');
+    const child = spawnSync(process.execPath,
+        ['-e', 'require(process.argv[1]).serve(process.cwd())', server],
+        { input, encoding: 'utf8', timeout: 5000 });
+    assert.equal(child.status, 0, child.stderr);
+    const [init, list, missing, invalid] = child.stdout.trim().split('\n').map(JSON.parse);
+    assert.equal(init.result.protocolVersion, '2025-11-25');
+    const required = {
+        click: ['session', 'id', 'generation'], fill: ['session', 'id', 'generation', 'text'],
+        get_recording: ['session'], get_update_profile: ['session'],
+        wait_for_property: ['session', 'property', 'equals'], list_sessions: [],
+        get_ui_tree: ['session'], get_node: ['session', 'nodeKey'],
+        read_model: ['session', 'nodeKey', 'property'], get_diagnostics: ['session'],
+        get_calls: ['session'], get_call_stack: ['session', 'frame'],
+    };
+    assert.equal(list.result.tools.length, 12);
+    assert.deepEqual(Object.fromEntries(list.result.tools.map(tool =>
+        [tool.name, tool.inputSchema.required])), required);
+    for (const tool of list.result.tools) {
+        assert.equal(tool.inputSchema.additionalProperties, false);
+        assert.equal(tool.annotations.readOnlyHint, !['click', 'fill'].includes(tool.name));
+    }
+    assert.match(missing.result.content[0].text, /Missing argument: generation/);
+    assert.match(invalid.result.content[0].text, /Invalid argument: limit/);
+});
+
 test('MCP queries, waits for and interacts with the live session', {
     timeout: 6000, skip: process.platform === 'win32',
 }, async t => {
@@ -24,7 +62,7 @@ test('MCP queries, waits for and interacts with the live session', {
     await fs.writeFile(path.join(project, '.xrack-live', id + '.json'), JSON.stringify({
         version: 1, pid: process.pid, component: 'Search', source, socket, querySocket,
     }));
-    const inspection = net.createServer(client => client.end(JSON.stringify({
+    const snapshot = JSON.stringify({
         version: 1, sourceVersions,
         recording: { version: 1, steps: [{ type: 'click', id: 'submit' }] },
         updatePlan: { pipelineApplied: true, entries: [
@@ -41,7 +79,18 @@ test('MCP queries, waits for and interacts with the live session', {
             { id: 2, parentId: 1, name: 'search', parameters: [{ name: 'query', value: 'xr' }] },
             { id: 1, parentId: null, name: 'clicked' },
         ] },
-    })));
+    });
+    let expiringWait = false;
+    const inspection = net.createServer(client => {
+        if (expiringWait) {
+            // The last wait can hit its 1 ms deadline before this side has
+            // finished sending. Only that test permits a peer cancellation.
+            client.once('error', error => {
+                if (error.code !== 'ECONNRESET' && error.code !== 'EPIPE') throw error;
+            });
+        }
+        client.end(snapshot);
+    });
     const queries = net.createServer(client => {
         client.once('data', chunk => {
             const query = JSON.parse(chunk);
@@ -92,8 +141,6 @@ test('MCP queries, waits for and interacts with the live session', {
         [{ reason: 'CompatibleScene', count: 1 }]);
     const wait = await call('wait_for_property', { session: id, property: 'query', equals: 'xr' });
     assert.equal(wait.structuredContent.matched, true);
-    const unsatisfied = await call('wait_for_property', { session: id, property: 'query', equals: false, timeoutMs: 1 });
-    assert.equal(unsatisfied.structuredContent.matched, false);
     const node = await call('get_node', { session: id, nodeKey: 'root' });
     assert.equal(node.structuredContent.componentProperties[0].value, 'xr');
     assert.deepEqual(node.structuredContent.sourceVersions, sourceVersions);
@@ -106,6 +153,9 @@ test('MCP queries, waits for and interacts with the live session', {
     const invalid = await call('read_model', { session: id, nodeKey: 'root', property: 'results', limit: 25 });
     assert.equal(invalid.isError, true);
     assert.equal((await call('click', { session: id, nodeKey: 'root' })).isError, true);
+    expiringWait = true;
+    const unsatisfied = await call('wait_for_property', { session: id, property: 'query', equals: false, timeoutMs: 1 });
+    assert.equal(unsatisfied.structuredContent.matched, false);
     child.stdin.end();
     assert.equal((await once(child, 'exit'))[0], 0);
 });

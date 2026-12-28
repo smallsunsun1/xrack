@@ -5,6 +5,7 @@ use xrack_game_editor as studio;
 mod checks;
 mod client;
 mod design;
+mod devtools;
 pub(crate) mod lab;
 mod objects;
 mod pair;
@@ -1937,9 +1938,13 @@ fn run_inner(
 
 fn bind(ui: &mut ConnectedPlayer, state: Workspace) {
     let state = Rc::new(RefCell::new(state));
+    let inspection = devtools::listen(ui, &state)
+        .inspect_err(|error| eprintln!("Connected Studio DevTools unavailable: {error}"))
+        .ok();
     let clock = state.clone();
     let weak = ui.as_weak();
     ui.on_pulse(move || {
+        let _keep_inspection_alive = &inspection;
         if let Some(mut ui) = weak.upgrade() {
             let mut runtime = clock.borrow_mut();
             if let Err(e) = runtime.pump(&mut ui) {

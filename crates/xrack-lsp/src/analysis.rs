@@ -290,19 +290,7 @@ impl<'a> Source<'a> {
     }
 
     pub(crate) fn offset(&self, span: Span) -> usize {
-        let line = span.line.saturating_sub(1).min(self.lines.len() - 1);
-        let mut start = self.lines[line];
-        let end = self.lines.get(line + 1).copied().unwrap_or(self.text.len());
-        if line == 0 && self.text.starts_with('\u{feff}') {
-            start += '\u{feff}'.len_utf8(); // The parser strips the initial BOM.
-        }
-        let text = self.text[start..end].trim_end_matches(['\r', '\n']);
-        // ANTLR columns count Unicode scalar values. Convert to bytes first.
-        start
-            + text
-                .char_indices()
-                .nth(span.column.saturating_sub(1))
-                .map_or(text.len(), |(i, _)| i)
+        xrack_syntax::source::byte_offset(self.text, &self.lines, span)
     }
 
     pub(crate) fn coordinates(&self, offset: usize) -> (usize, usize) {
@@ -355,29 +343,7 @@ impl<'a> Source<'a> {
     fn diagnostic(&self, error: Diagnostic, phase: &str) -> Value {
         let start = self.offset(error.span);
         let rest = &self.text[start..];
-        // The compiler supplies a start point. Highlight the identifier or one character.
-        let intrinsic_prefix = usize::from(rest.starts_with('@'));
-        let word = rest[intrinsic_prefix..]
-            .bytes()
-            .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
-            .count();
-        let mut width = if word > 0 {
-            intrinsic_prefix + word
-        } else {
-            rest.chars()
-                .next()
-                .filter(|c| !matches!(c, '\r' | '\n'))
-                .map_or(0, char::len_utf8)
-        };
-        if phase == "semantic"
-            && xrack_parser::builtins::NAMESPACES.contains(&&rest[..width])
-            && let Some(member) = rest[width..].strip_prefix('.')
-        {
-            width += 1 + member
-                .bytes()
-                .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
-                .count();
-        }
+        let width = xrack_syntax::source::diagnostic_width(rest, phase == "semantic");
         let mut diagnostic = json!({
             "range": self.range(start, start + width),
             "severity": 1,

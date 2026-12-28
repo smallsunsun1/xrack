@@ -2233,3 +2233,6 @@ viewport-rays = Ray tracing
 viewport-wait = GPU sampling…
 viewport-no-time = GPU timer unavailable
 viewport-partial = Incomplete GPU sample
+devtools-review-title = DevTools · Allow one world-space move in this draft? No files will be saved.
+devtools-approve = Allow once
+devtools-reject = Reject

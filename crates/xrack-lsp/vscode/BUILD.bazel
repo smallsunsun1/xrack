@@ -85,6 +85,7 @@ filegroup(
     )
     for name, source in [
         ("debugger", "debugger.test.js"),
+        ("xrack_mcp", "xrack-mcp.test.js"),
         ("ui_replay", "ui-test.test.js"),
         ("frame_history", "frame-history.test.js"),
         ("game_project", "game-project.test.js"),

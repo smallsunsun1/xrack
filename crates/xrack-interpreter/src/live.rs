@@ -4,7 +4,7 @@ use crate::Program;
 #[cfg(unix)]
 use crate::live_attach as attach;
 use serde::Deserialize;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 use std::rc::Rc;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -52,7 +52,7 @@ struct EditorUpdates {
 struct EditorState {
     buffers: Arc<Buffers>,
     diagnostic: Option<String>,
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     source_versions: crate::live_inspect::SourceVersions,
 }
 
@@ -65,6 +65,7 @@ impl EditorSources {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    #[cfg(unix)]
     pub(crate) fn replace(&self, buffers: Buffers) {
         let mut editor = self.lock();
         if *editor.buffers != buffers {
@@ -95,12 +96,12 @@ impl EditorSources {
         self.lock().diagnostic.clone()
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     pub(crate) fn source_versions(&self) -> crate::live_inspect::SourceVersions {
         self.lock().source_versions.clone()
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     fn set_source_versions(&self, versions: crate::live_inspect::SourceVersions) {
         self.lock().source_versions = versions;
     }
@@ -184,32 +185,37 @@ impl<T: LiveUi> LiveComponent<T> {
         let alive = Arc::downgrade(&watch_lifetime);
         let editor = EditorSources::default();
         let saved = watched(&source, inputs, initial);
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         editor.set_source_versions(crate::live_inspect::source_versions(&saved));
         #[cfg(unix)]
-        let attach_session = project.and_then(|project| {
-            match attach::Session::open(project, &source, name, weak.clone(), editor.clone()) {
-                Ok(session) => {
-                    let capture_values =
-                        env::var_os("XRACK_DEBUG_VALUES").is_some_and(|value| value == "1");
-                    component
-                        .current()
-                        .attach_trace(Rc::new(crate::live_trace::Trace::new(capture_values)));
-                    let enabled = |name| env::var_os(name).is_some_and(|value| value == "1");
-                    component.inspector().configure_observation(
-                        enabled("XRACK_RECORD_UI"),
-                        capture_values,
-                        enabled("XRACK_PROFILE_UI"),
-                        enabled("XRACK_CONTROL_UI"),
-                    );
-                    Some(session)
-                }
-                Err(error) => {
-                    eprintln!("XRack inspection unavailable: {error}");
-                    None
-                }
-            }
+        let legacy = project.and_then(|project| {
+            attach::Session::open(project, &source, name, weak.clone(), editor.clone())
+                .inspect_err(|error| eprintln!("XRack inspection unavailable: {error}"))
+                .ok()
         });
+        #[cfg(not(unix))]
+        let legacy = None::<()>;
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        let bridge = crate::live_bridge::open(name, &source, weak.clone(), editor.clone())
+            .inspect_err(|error| eprintln!("XRack DevTools unavailable: {error}"))
+            .ok()
+            .flatten();
+        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+        let bridge = None::<()>;
+        #[cfg(any(unix, windows))]
+        if legacy.is_some() || bridge.is_some() {
+            let enabled = |name| env::var_os(name).is_some_and(|value| value == "1");
+            let capture_values = enabled("XRACK_DEBUG_VALUES");
+            component
+                .current()
+                .attach_trace(Rc::new(crate::live_trace::Trace::new(capture_values)));
+            component.inspector().configure_observation(
+                enabled("XRACK_RECORD_UI"),
+                capture_values,
+                enabled("XRACK_PROFILE_UI"),
+                enabled("XRACK_CONTROL_UI"),
+            );
+        }
         #[cfg(not(unix))]
         let _ = project;
         eprintln!("XRack live reload watching {}", source.display());
@@ -217,11 +223,9 @@ impl<T: LiveUi> LiveComponent<T> {
             .name("xrack-live-reload".into())
             .spawn(move || watch(source, saved, files, weak, alive, editor, compile))
             .map_err(|error| error.to_string())?;
-        #[cfg(not(unix))]
-        let attach_session = ();
         Ok(Self::with_session(
             component,
-            (watch_lifetime, attach_session),
+            (watch_lifetime, legacy, bridge),
         ))
     }
 }
@@ -389,7 +393,7 @@ fn watch(
         }
         let filename = source.clone();
         let next_saved = watched(&source, inputs, disk);
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         let versions = crate::live_inspect::source_versions(&effective);
         let editor_for_ui = editor.clone();
         let (done, received) = mpsc::channel();
@@ -413,7 +417,7 @@ fn watch(
                         return;
                     }
                     Ok((true, files)) => {
-                        #[cfg(unix)]
+                        #[cfg(any(unix, windows))]
                         editor_for_ui.set_source_versions(versions);
                         eprintln!("XRack live reload applied: {}", filename.display());
                         editor_for_ui.diagnostic(None);

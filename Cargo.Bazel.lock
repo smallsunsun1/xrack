@@ -1,5 +1,5 @@
 {
-  "checksum": "b3645a29906dcc5a426fbe6643197509e6763caa8942927f732c70b57a622932",
+  "checksum": "75ce55d01723b3e53bf64c396d2cdb84036e11285578db12582e28b3775ebfba",
   "conditions": {
     "aarch64-apple-darwin": [
       "aarch64-apple-darwin"
@@ -29825,6 +29825,7 @@
           "Win32_Networking",
           "Win32_Networking_WinSock",
           "Win32_Security",
+          "Win32_Security_Authorization",
           "Win32_Storage",
           "Win32_Storage_FileSystem",
           "Win32_System",
@@ -31658,6 +31659,133 @@
         {
           "Library": {
             "crate_name": "xrack_core",
+            "crate_root": "src/lib.rs"
+          }
+        }
+      ],
+      "version": "0.16.0"
+    },
+    "xrack-devtools 0.16.0": {
+      "common_attrs": {
+        "deps": {
+          "common": [
+            {
+              "id": "base64 0.22.1",
+              "target": "base64"
+            },
+            {
+              "id": "clap 4.6.7",
+              "target": "clap"
+            },
+            {
+              "id": "serde 1.0.229",
+              "target": "serde"
+            },
+            {
+              "id": "serde_json 1.0.154",
+              "target": "serde_json"
+            },
+            {
+              "id": "sha2 0.11.1",
+              "target": "sha2"
+            },
+            {
+              "id": "tempfile 3.27.0",
+              "target": "tempfile"
+            }
+          ],
+          "selects": {
+            "cfg(unix)": [
+              {
+                "id": "libc 0.2.191",
+                "target": "libc"
+              }
+            ]
+          }
+        },
+        "edition": "2024"
+      },
+      "library_target_name": "xrack_devtools",
+      "license": "MIT OR Apache-2.0",
+      "license_ids": [
+        "Apache-2.0",
+        "MIT"
+      ],
+      "name": "xrack-devtools",
+      "repository": null,
+      "targets": [
+        {
+          "Library": {
+            "crate_name": "xrack_devtools",
+            "crate_root": "src/lib.rs"
+          }
+        }
+      ],
+      "version": "0.16.0"
+    },
+    "xrack-devtools-bridge 0.16.0": {
+      "common_attrs": {
+        "deps": {
+          "common": [
+            {
+              "id": "serde 1.0.229",
+              "target": "serde"
+            },
+            {
+              "id": "serde_json 1.0.154",
+              "target": "serde_json"
+            },
+            {
+              "id": "sha2 0.11.1",
+              "target": "sha2"
+            }
+          ],
+          "selects": {
+            "cfg(not(target_arch = \"wasm32\"))": [
+              {
+                "id": "getrandom 0.4.3",
+                "target": "getrandom"
+              },
+              {
+                "id": "tokio 1.54.1",
+                "target": "tokio"
+              }
+            ],
+            "cfg(unix)": [
+              {
+                "id": "libc 0.2.191",
+                "target": "libc"
+              }
+            ],
+            "cfg(windows)": [
+              {
+                "id": "windows-sys 0.61.2",
+                "target": "windows_sys"
+              }
+            ]
+          }
+        },
+        "deps_dev": [
+          {
+            "id": "tempfile 3.27.0",
+            "target": "tempfile"
+          }
+        ],
+        "edition": "2024"
+      },
+      "library_target_name": "xrack_devtools_bridge",
+      "license": "MIT OR Apache-2.0",
+      "license_ids": [
+        "Apache-2.0",
+        "MIT"
+      ],
+      "name": "xrack-devtools-bridge",
+      "package_url": "https://github.com/smallsunsun1/xrack",
+      "repository": null,
+      "targets": [
+        {
+          "Library": {
+            "crate_name": "xrack_devtools_bridge",
             "crate_root": "src/lib.rs"
           }
         }
@@ -35227,6 +35355,7 @@
     "jni 0.22.4",
     "jpeg-decoder 0.3.2",
     "js-sys 0.3.107",
+    "libc 0.2.191",
     "libloading 0.8.9",
     "log 0.4.35",
     "lru 0.19.0",
@@ -35318,6 +35447,8 @@
     "xrack-codegen 0.16.0": "crates/xrack-codegen",
     "xrack-compiler 0.16.0": "crates/xrack-compiler",
     "xrack-core 0.16.0": "crates/xrack-core",
+    "xrack-devtools 0.16.0": "crates/xrack-devtools",
+    "xrack-devtools-bridge 0.16.0": "crates/xrack-devtools-bridge",
     "xrack-ecs 0.16.0": "crates/xrack-ecs",
     "xrack-game 0.16.0": "crates/xrack-game",
     "xrack-game-editor 0.16.0": "crates/xrack-game-editor",

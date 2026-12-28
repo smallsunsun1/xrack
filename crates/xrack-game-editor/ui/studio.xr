@@ -1665,6 +1665,13 @@ export component Studio inherits Window {
     private property <length> start-y;
     private property <float> fit <- root.alone ? Math.min(root.content-width / 720px,root.content-height / 480px) : Math.min(1,Math.min(root.scene-width / 1200px,root.scene-height / 740px));
     signal issue(action: string, a: float, b: float, c: float, d: float);
+    in property <string> devtools-review;
+    private property <length> devtools-width <- Math.min(820px,root.content-width - 24px);
+    signal devtools-decision(choice: int);
+    devtools-timeout := Timer {
+        interval: 1000; repeat: true; running <- root.devtools-review!="";
+        triggered => { root.devtools-decision.emit(0); }
+    }
     function send(action: string,a: float,b: float,c: float,d: float){
         if action=="play" || action=="scene-change" || action=="open-scene" {root.library-window=false;root.edit-rgb=false;}
         if action=="play" || action=="stop" || action=="restart" || action=="scene-change" || action=="open-scene" {root.map-overview=false;}
@@ -3746,6 +3753,21 @@ export component Studio inherits Window {
             width:100%;height:8px;background <- split-height.pressed ? #6fa5f5 : #283746;
             split-height := TouchArea {width:100%;height:100%;accessible-name <- @tr("resize-asset-editor-height");
                 pointer-event(e)=>{if e.kind==PointerEventKind.move && self.pressed {root.work-fraction=Math.clamp(root.work-fraction+(e.y - 4px)/root.content-height*(root.work-side==4 ? 1 : -1),0.30,0.72);} if e.kind==PointerEventKind.up {root.remember-layout();}}}
+        }
+        Rectangle {
+            visible <- root.devtools-review != "" && !root.playing && !root.player;
+            width <- root.devtools-width; height: 88px;
+            x <- (root.content-width - root.devtools-width)/2; y: 12px;
+            background: #182639; border-color: #6489ac; border-width: 1px; border-radius: 8px;
+            TouchArea { width: 100%; height: 100%; }
+            Text { x:16px; y:11px; width <- root.devtools-width - 260px; color:#eff6ff; font-size:14px;
+                text <- @tr("devtools-review-title"); }
+            Text { x:16px; y:35px; width <- root.devtools-width - 260px; height:44px; wrap:word-wrap;
+                color:#c5d8ee; font-size:13px; text <- root.devtools-review; }
+            Tool { x <- root.devtools-width - 234px; y:27px; width:100px;
+                title <- @tr("devtools-reject"); run => {root.devtools-decision.emit(2);} }
+            Tool { x <- root.devtools-width - 126px; y:27px; width:110px; accent:true;
+                title <- @tr("devtools-approve"); run => {root.devtools-decision.emit(1);} }
         }
     }
 }

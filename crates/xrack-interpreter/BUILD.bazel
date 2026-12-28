@@ -30,6 +30,7 @@ rust_library(
     version = "0.16.0",
     visibility = ["//visibility:public"],
     deps = _DEPS + [
+        "//crates/xrack-devtools-bridge:xrack_devtools_bridge",
         "@crates//:serde",
         "@crates//:serde_json",
     ],

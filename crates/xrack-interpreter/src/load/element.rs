@@ -432,7 +432,7 @@ impl<'m> Loader<'m> {
         Ok(Element {
             key: key.into(),
             action_source,
-            #[cfg(all(feature = "live-reload", unix))]
+            #[cfg(all(feature = "live-reload", any(unix, windows)))]
             source: crate::live_inspect::Source::from_operation(op),
             spatial_editor_source: op
                 .source_file()

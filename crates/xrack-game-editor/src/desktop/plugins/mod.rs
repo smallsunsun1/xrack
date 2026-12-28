@@ -607,6 +607,11 @@ pub(super) struct Tools {
     values: BTreeMap<String, i32>,
     staged: Option<Staged>,
 }
+impl Tools {
+    pub(super) fn has_preview(&self) -> bool {
+        self.staged.is_some()
+    }
+}
 struct Staged {
     tool: usize,
     command: usize,
@@ -859,7 +864,7 @@ impl Editor {
             original: original.clone(),
         })
     }
-    fn check_tool(&self, draft: &WorldMap) -> io::Result<()> {
+    pub(super) fn check_tool(&self, draft: &WorldMap) -> io::Result<()> {
         draft.validate()?;
         draft.instantiate_world(self.inspector.registry())?;
         self.inspector.validate(draft)?;

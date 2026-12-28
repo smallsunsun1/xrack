@@ -183,7 +183,7 @@ pub(crate) fn program(
         }),
         debugger: source.debugger,
         initialize_once,
-        #[cfg(all(feature = "live-reload", unix))]
+        #[cfg(all(feature = "live-reload", any(unix, windows)))]
         update_plan: Rc::new(module.update_plan()),
         components: Rc::new(components),
         exports: Rc::new(exports),

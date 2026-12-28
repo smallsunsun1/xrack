@@ -19,7 +19,7 @@ import media_bundles
 
 ROOT = bundles.ROOT
 BOOTSTRAP_CRATES = (
-    "xrack-macros", "xrack-ecs", "xrack-core", "xrack-syntax", "xrack-runtime",
+    "xrack-macros", "xrack-ecs", "xrack-core", "xrack-devtools-bridge", "xrack-syntax", "xrack-runtime",
     "xrack-game", "xrack-assets", "xrack-layout", "xrack-testing", "xrack-pdf",
     "xrack-painter", "xrack-renderer-wgpu", "xrack-scene-import",
 )

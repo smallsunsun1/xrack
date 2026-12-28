@@ -129,7 +129,7 @@ impl Instance {
             visibility_overridden,
         };
         if let Visual::Instance { component, .. } = &element.visual {
-            #[cfg(all(feature = "live-reload", unix))]
+            #[cfg(all(feature = "live-reload", any(unix, windows)))]
             if route.inspect_instance && path.is_empty() {
                 return Ok(Some(target(&[])));
             }
@@ -263,7 +263,7 @@ impl Instance {
                 path,
                 TargetRoute {
                     follow_row: false,
-                    #[cfg(all(feature = "live-reload", unix))]
+                    #[cfg(all(feature = "live-reload", any(unix, windows)))]
                     inspect_instance: false,
                     input: None,
                 },
@@ -271,7 +271,7 @@ impl Instance {
             .and_then(LocatedTarget::exact))
     }
 
-    #[cfg(all(feature = "live-reload", unix))]
+    #[cfg(all(feature = "live-reload", any(unix, windows)))]
     pub(crate) fn inspect_target<'a>(
         &'a self,
         scene: &Node,
@@ -319,7 +319,7 @@ impl Instance {
             path,
             TargetRoute {
                 follow_row: input.event().follows_row(scene, path),
-                #[cfg(all(feature = "live-reload", unix))]
+                #[cfg(all(feature = "live-reload", any(unix, windows)))]
                 inspect_instance: false,
                 input: Some(input),
             },

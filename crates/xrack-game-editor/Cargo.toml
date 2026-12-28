@@ -9,7 +9,7 @@ description = "XRack game authoring, simulation, host protocol and optional Stud
 publish = false
 
 [features]
-desktop = ["dep:xrack-build", "dep:xrack-painter", "dep:tokio"]
+desktop = ["dep:xrack-build", "dep:xrack-painter", "dep:tokio", "dep:xrack-devtools-bridge"]
 
 [dependencies]
 xrack-ecs.workspace = true
@@ -19,6 +19,7 @@ serde.workspace = true
 serde_json.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+xrack-devtools-bridge = { workspace = true, optional = true }
 xrack = { path = "../xrack", features = ["studio"] }
 xrack-assets.workspace = true
 xrack-compiler = { path = "../xrack-compiler" }

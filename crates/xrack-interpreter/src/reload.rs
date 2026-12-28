@@ -137,7 +137,7 @@ struct State {
     window_geometry: Cell<WindowGeometry>,
     replaced: Cell<bool>,
     generation: Cell<u64>,
-    #[cfg(all(feature = "live-reload", unix))]
+    #[cfg(all(feature = "live-reload", any(unix, windows)))]
     inspector: xrack_runtime::WindowInspector,
 }
 
@@ -180,7 +180,7 @@ impl ReloadableInstance {
             window_geometry: Cell::default(),
             replaced: Cell::default(),
             generation: Cell::default(),
-            #[cfg(all(feature = "live-reload", unix))]
+            #[cfg(all(feature = "live-reload", any(unix, windows)))]
             inspector: xrack_runtime::WindowInspector::default(),
         }))
     }
@@ -199,7 +199,7 @@ impl ReloadableInstance {
         WeakComponent::new(&self.0, &self.0.lifetime, Self)
     }
 
-    #[cfg(all(feature = "live-reload", unix))]
+    #[cfg(all(feature = "live-reload", any(unix, windows)))]
     pub(crate) fn inspector(&self) -> &xrack_runtime::WindowInspector {
         &self.0.inspector
     }
@@ -281,12 +281,12 @@ impl ReloadableInstance {
         if !is_current() {
             return Ok(false);
         }
-        #[cfg(all(feature = "live-reload", unix))]
+        #[cfg(all(feature = "live-reload", any(unix, windows)))]
         if let Some(trace) = self.current().trace() {
             trace.reloaded();
             next.attach_trace(trace.clone());
         }
-        #[cfg(all(feature = "live-reload", unix))]
+        #[cfg(all(feature = "live-reload", any(unix, windows)))]
         self.inspector().advance_generation();
         // Transfer the subscription registry exactly once, after validation.
         // A retained old instance must no longer notify the new host.
@@ -376,7 +376,7 @@ impl Component for ReloadableInstance {
         self.0.generation.get()
     }
 
-    #[cfg(all(feature = "live-reload", unix))]
+    #[cfg(all(feature = "live-reload", any(unix, windows)))]
     fn window_inspector(&self, scene: &Rc<Node>) -> Option<xrack_runtime::WindowInspector> {
         let inspector = self.inspector();
         if !inspector.attached() {

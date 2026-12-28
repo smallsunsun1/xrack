@@ -64,11 +64,11 @@ impl GlobalContext {
     }
 }
 
-#[cfg(all(feature = "live-reload", unix))]
+#[cfg(all(feature = "live-reload", any(unix, windows)))]
 type TraceSlot = Rc<OnceCell<Rc<live_trace::Trace>>>;
 
 pub(crate) struct State {
-    #[cfg(all(feature = "live-reload", unix))]
+    #[cfg(all(feature = "live-reload", any(unix, windows)))]
     trace: TraceSlot,
     pub(crate) binding_lifetime: ComponentLifetime,
     program: Program,
@@ -208,7 +208,7 @@ impl Drop for RenderedSelection<'_> {
 #[derive(Clone, Copy)]
 struct TargetRoute<'a> {
     follow_row: bool,
-    #[cfg(all(feature = "live-reload", unix))]
+    #[cfg(all(feature = "live-reload", any(unix, windows)))]
     inspect_instance: bool,
     input: Option<xrack_runtime::InputRoute<'a>>,
 }
@@ -442,7 +442,7 @@ impl Program {
             (Some(_), Some(owner)) => owner.window.clone(),
             _ => Rc::default(),
         };
-        #[cfg(all(feature = "live-reload", unix))]
+        #[cfg(all(feature = "live-reload", any(unix, windows)))]
         let trace = owner
             .as_ref()
             .map_or_else(TraceSlot::default, |owner| owner.trace.clone());
@@ -479,7 +479,7 @@ impl Program {
         };
         let instance = Instance(
             Rc::new(State {
-                #[cfg(all(feature = "live-reload", unix))]
+                #[cfg(all(feature = "live-reload", any(unix, windows)))]
                 trace,
                 binding_lifetime: ComponentLifetime::default(),
                 program: self.clone(),
@@ -892,12 +892,12 @@ impl Instance {
         self.0.locale.context()
     }
 
-    #[cfg(all(feature = "live-reload", unix))]
+    #[cfg(all(feature = "live-reload", any(unix, windows)))]
     pub(crate) fn trace(&self) -> Option<&Rc<live_trace::Trace>> {
         self.0.trace.get()
     }
 
-    #[cfg(all(feature = "live-reload", unix))]
+    #[cfg(all(feature = "live-reload", any(unix, windows)))]
     pub(crate) fn attach_trace(&self, trace: Rc<live_trace::Trace>) {
         let _ = self.0.trace.set(trace);
     }

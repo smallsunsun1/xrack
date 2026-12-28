@@ -915,39 +915,11 @@ impl Index {
                 continue;
             }
             let offset = source.offset(usage.usage);
-            let index = tokens.partition_point(|token| token.range.start < offset);
-            let mut code = tokens[index..].iter().filter(|token| token.code());
-            let Some(mut token) = code.next().filter(|token| token.range.start == offset) else {
+            let Some(used) =
+                editor_tokens::usage_range(tokens, offset, &usage.spelling, usage.segment)
+            else {
                 continue;
             };
-            if !usage.spelling.is_empty() {
-                let mut matched = true;
-                for (segment, name) in usage
-                    .spelling
-                    .split('.')
-                    .take(usage.segment + 1)
-                    .enumerate()
-                {
-                    if segment != 0 {
-                        let Some(next) = code
-                            .next()
-                            .filter(|token| token.text == ".")
-                            .and_then(|_| code.next())
-                        else {
-                            matched = false;
-                            break;
-                        };
-                        token = next;
-                    }
-                    if token.text != name {
-                        matched = false;
-                        break;
-                    }
-                }
-                if !matched {
-                    continue;
-                }
-            }
             let declaration_path = source_path(usage.declaration);
             let name = usage.name.as_str();
             let (source, tokens, uri) = if declaration_path == path {
@@ -973,8 +945,10 @@ impl Index {
                     .or_insert_with(|| (Source::new(text), editor_tokens::scan(text)));
                 (&*source, tokens.as_slice(), uri)
             };
-            if let Some(range) = declaration_range(tokens, source.offset(usage.declaration), name) {
-                sites.insert(token.range.start, Declaration { uri, range });
+            if let Some(range) =
+                editor_tokens::declaration_range(tokens, source.offset(usage.declaration), name)
+            {
+                sites.insert(used.start, Declaration { uri, range });
             }
         }
         Some(sites)
@@ -1270,66 +1244,6 @@ impl Index {
         }
         Ok(json!({"changes": changes}))
     }
-}
-
-fn declaration_range(
-    tokens: &[editor_tokens::Token<'_>],
-    offset: usize,
-    name: &str,
-) -> Option<Range<usize>> {
-    let start = tokens.partition_point(|token| token.range.start < offset);
-    let mut code = tokens[start..].iter().filter(|token| token.code());
-    let first = code.next()?;
-    let token = match first.text {
-        "export" => {
-            code.next()?;
-            code.next()?
-        }
-        "component" | "struct" | "callback" | "signal" | "function" => code.next()?,
-        "pure" | "public" | "private" => {
-            let mut kind = code.next()?;
-            if kind.text == "pure" {
-                kind = code.next()?;
-            }
-            match kind.text {
-                "callback" | "function" => code.next()?,
-                "property" => {
-                    code.by_ref().find(|token| token.text == ">")?;
-                    code.next()?
-                }
-                _ => return None,
-            }
-        }
-        "property" | "in" | "out" | "in-out" => {
-            code.by_ref().find(|token| token.text == ">")?;
-            code.next()?
-        }
-        "if" | "for" => {
-            // Element declarations with a guard or repeat prefix use :=.
-            let mut previous = first;
-            loop {
-                let next = code.next()?;
-                if next.text == ":=" {
-                    break previous;
-                }
-                if matches!(next.text, "{" | ";" | "}") {
-                    return None;
-                }
-                previous = next;
-            }
-        }
-        _ => first,
-    };
-    (token.text == name
-        || name
-            .strip_prefix("XrImport")
-            .and_then(|suffix| suffix.split_once('-'))
-            .is_some_and(|(number, original)| {
-                !number.is_empty()
-                    && number.bytes().all(|byte| byte.is_ascii_digit())
-                    && original == token.text
-            }))
-    .then(|| token.range.clone())
 }
 
 fn sdk_import<'a>(file: &'a Path, roots: &[PathBuf]) -> Option<&'a Path> {

@@ -90,7 +90,7 @@ impl<'m> Loader<'m> {
             } else {
                 0
             },
-            #[cfg(all(feature = "live-reload", unix))]
+            #[cfg(all(feature = "live-reload", any(unix, windows)))]
             source: crate::live_inspect::Source::from_operation(op),
             properties: loader
                 .properties
@@ -157,9 +157,9 @@ impl<'m> Loader<'m> {
             item_input: matches!(visibility, "in" | "in-out"),
             item_writable: visibility == "in-out" && op.host_writable(),
             mode,
-            #[cfg(all(feature = "live-reload", unix))]
+            #[cfg(all(feature = "live-reload", any(unix, windows)))]
             location: crate::live_inspect::Source::from_operation(op),
-            #[cfg(all(feature = "live-reload", unix))]
+            #[cfg(all(feature = "live-reload", any(unix, windows)))]
             visibility: visibility.into(),
             ty: value_kind(op, input)?,
             source,
@@ -201,11 +201,11 @@ impl<'m> Loader<'m> {
                 .debugger
                 .as_ref()
                 .map(|_| op.attribute("name").unwrap_or(op.name()).into()),
-            #[cfg(all(feature = "live-reload", unix))]
+            #[cfg(all(feature = "live-reload", any(unix, windows)))]
             name: op.attribute("name").unwrap_or(op.name()).into(),
-            #[cfg(all(feature = "live-reload", unix))]
+            #[cfg(all(feature = "live-reload", any(unix, windows)))]
             location: crate::live_inspect::Source::from_operation(op),
-            #[cfg(all(feature = "live-reload", unix))]
+            #[cfg(all(feature = "live-reload", any(unix, windows)))]
             parameter_names: parameters
                 .iter()
                 .map(|parameter| parameter.name.clone())
