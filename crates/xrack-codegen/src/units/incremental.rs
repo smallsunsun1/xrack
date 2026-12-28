@@ -25,6 +25,7 @@ pub(crate) struct Environment {
     pub markdown: Vec<(String, String)>,
     pub initialize_once: bool,
     pub visual_cache: bool,
+    pub runtime_values: bool,
     pub fonts: bool,
     pub locale: bool,
     pub appearance: bool,

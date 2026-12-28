@@ -22,6 +22,34 @@ impl<'a> Generator<'a> {
         }))
     }
 
+    /// Only external runtime banks opt into data-driven keys. An embedded
+    /// view can still use its literal keys during static initialization.
+    pub(super) fn resource_text(&self, key: &str) -> TokenStream {
+        match self.bank.filter(|bank| bank.runtime_values) {
+            Some(bank) => bank.text(key.to_owned()),
+            None => quote!(#key),
+        }
+    }
+
+    pub(super) fn emit_image_url(&self, value: &str) -> Result<TokenStream, String> {
+        let name = self
+            .images
+            .get(value)
+            .ok_or_else(|| format!("unresolved image {value:?}"))?;
+        if let Some(bank) = self.bank.filter(|bank| bank.runtime_values) {
+            let key = bank.text(value.to_owned());
+            return Ok(quote!({
+                static __XR_IMAGE: ::std::sync::LazyLock<::xrack_runtime::Image> =
+                    ::std::sync::LazyLock::new(|| {
+                        let key = #key;
+                        xrack_assets().ok().and_then(|p|p.image(key)).unwrap_or_default()
+                    });
+                __XR_IMAGE.clone()
+            }));
+        }
+        Ok(quote!(#name.clone()))
+    }
+
     pub(super) fn emit_mesh_url(
         &self,
         op: OperationRef<'a>,
@@ -30,6 +58,7 @@ impl<'a> Generator<'a> {
         let options = xrack_runtime::scene3d::MeshImportOptions::from_operation_kind(op.kind())
             .ok_or_else(|| format!("invalid mesh import operation {}", op.name()))?;
         let key = xrack_runtime::scene3d::mesh_resource_key(value, options);
+        let key = self.resource_text(&key);
         Ok(quote!(#key.to_owned()))
     }
 

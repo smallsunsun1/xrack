@@ -195,29 +195,38 @@ impl<'a> Generator<'a> {
                     .ok_or_else(|| "missing compiled Markdown literal".to_string())?;
                 quote!(#name.clone())
             }
-            OperationKind::InstanceTableUrl => quote!(__xr_instance_table(#value)),
+            OperationKind::InstanceTableUrl => {
+                let key = self.resource_text(value);
+                quote!(__xr_instance_table(#key))
+            }
             OperationKind::TextFile => {
-                let text = op.attr("contents")?;
+                let text = self.resource_text(op.attr("contents")?);
                 quote!(::std::string::String::from(#text))
             }
             OperationKind::MaterialShaderUrl => {
-                let key = xrack_runtime::material_shader::resource_key(value);
+                let key = self.resource_text(&xrack_runtime::material_shader::resource_key(value));
                 quote!(::std::string::String::from(#key))
             }
             OperationKind::ShaderUrl => {
-                quote!(::std::string::String::from(__xr_scene_effect(#value)))
+                let key = self.resource_text(value);
+                quote!(::std::string::String::from(__xr_scene_effect(#key)))
             }
-            OperationKind::SkyShaderUrl => quote!(::std::string::String::from(#value)),
-            OperationKind::ParticleShapeUrl => quote!(::std::string::String::from(#value)),
+            OperationKind::SkyShaderUrl | OperationKind::ParticleShapeUrl => {
+                let key = self.resource_text(value);
+                quote!(::std::string::String::from(#key))
+            }
             OperationKind::TextureUrl | OperationKind::TextureMipUrl => {
                 let mipmaps =
                     xrack_syntax::texture_source::TextureMipmaps::from_operation_kind(op.kind())
                         .ok_or("invalid texture URL operation")?;
-                let key = xrack_runtime::scene3d::texture_resource_key(value, mipmaps);
+                let key = self.resource_text(&xrack_runtime::scene3d::texture_resource_key(
+                    value, mipmaps,
+                ));
                 quote!(::std::string::String::from(#key))
             }
             OperationKind::EnvironmentUrl => {
-                let key = xrack_runtime::scene3d::environment_resource_key(value);
+                let key =
+                    self.resource_text(&xrack_runtime::scene3d::environment_resource_key(value));
                 quote!(#key.to_owned())
             }
             OperationKind::MeshUrl
@@ -225,13 +234,7 @@ impl<'a> Generator<'a> {
             | OperationKind::MeshLightmapUrl
             | OperationKind::MeshLodLightmapUrl => self.emit_mesh_url(op, value)?,
             OperationKind::ImageUrl if value.is_empty() => quote!(::xrack_runtime::Image::Empty),
-            OperationKind::ImageUrl => {
-                let image = self
-                    .images
-                    .get(value)
-                    .ok_or_else(|| format!("unresolved image {value:?}"))?;
-                quote!(#image.clone())
-            }
+            OperationKind::ImageUrl => self.emit_image_url(value)?,
             OperationKind::NineSlice => self.emit_nine_slice(op, context)?,
             OperationKind::Read => self.emit_read(op, context, value)?,
             OperationKind::ControlRead => {

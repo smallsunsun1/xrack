@@ -1,7 +1,37 @@
 """Scene3d targets in the //tests package."""
 
+load("@bazel_skylib//lib:unittest.bzl", "analysistest", "asserts")
 load("@rules_rust//rust:defs.bzl", "rust_test")
 load("//bazel:xrack.bzl", "xr_ui_library")
+
+def _native_inputs_impl(ctx):
+    """Runtime archives belong in runfiles even when rustc compiles the final binary."""
+    env = analysistest.begin(ctx)
+    target = analysistest.target_under_test(env)
+    packs = ctx.files.packs
+    asserts.true(env, bool(packs), "Expected cooked runtime data")
+    available = {f.path: True for f in target[DefaultInfo].default_runfiles.files.to_list()}
+    missing = [f.short_path for f in packs if f.path not in available]
+    asserts.equals(env, [], missing, "Runtime archives missing from %s" % target.label)
+    forbidden = {f.path: True for f in ctx.files.art + packs}
+    compiles = [a for a in analysistest.target_actions(env) if a.mnemonic in ("Rustc", "RustcMetadata")]
+    asserts.true(env, any([a.mnemonic == "Rustc" for a in compiles]), "No Rust compiler action on %s" % target.label)
+    for action in compiles:
+        leaked = [
+            f.short_path
+            for f in action.inputs.to_list()
+            if f.path in forbidden or f.basename.endswith((".xra", ".rs.bin", ".rs.meshes.json"))
+        ]
+        asserts.equals(env, [], leaked, "Runtime art entered %s on %s" % (action.mnemonic, target.label))
+    return analysistest.end(env)
+
+_native_inputs_test = analysistest.make(
+    _native_inputs_impl,
+    attrs = {
+        "art": attr.label_list(allow_files = True),
+        "packs": attr.label_list(allow_files = True),
+    },
+)
 
 def scene3d_targets():
     packaged_art = [
@@ -32,11 +62,47 @@ def scene3d_targets():
             **options
         )
 
+    # The glTF needs both external files. Its cook plan must ignore the
+    # independent texture, including when the launcher registers panels.
+    grouped = [
+        "//examples/puzzle3d:models/exit.gltf",
+        "//examples/puzzle3d:models/exit.bin",
+        "//examples/puzzle3d:models/exit.png",
+    ]
+    xr_ui_library(
+        name = "native_grouped",
+        src = "scene3d/native_grouped.xr",
+        component = "GroupedArt",
+        sources = ["scene3d/native_art_panel.xr"],
+        external_assets = True,
+        mesh_assets = grouped,
+        texture_assets = ["//examples/puzzle3d:models/texture-catalog-stripes.png"],
+        aot_units = {"panel": ("scene3d/native_art_panel.xr", [])},
+        aot_panels = ["panel"],
+        aot_runtime_values = True,
+    )
+
+    # Check the action graph directly. A linker can strip an embedded
+    # constant even though that asset still invalidates every Rust action.
+    for case, target, packs in [
+        ("single", "native_art_ui", [":native_art_ui_assets"]),
+        ("grouped", "native_grouped_shared", [":native_grouped_assets"]),
+        ("sharded", "runtime_units_shared", [":runtime_units_assets"]),
+        ("host", "native_assets_test", [":native_grouped_assets", ":runtime_units_assets"]),
+    ]:
+        _native_inputs_test(
+            name = "native_" + case + "_inputs_test",
+            target_under_test = ":" + target,
+            packs = packs,
+            art = packaged_art + standalone + grouped + ["//examples/puzzle3d:models/texture-catalog-stripes.png"],
+        )
+
     rust_test(
         name = "native_assets_test",
         size = "small",
         srcs = ["scene3d/native_assets_test.rs"],
         data = [
+            "scene3d/native_grouped.xr",
             "scene3d/native_art.xr",
             "scene3d/native_art_panel.xr",
             "scene3d/scene3d_pbr.gltf",
@@ -45,10 +111,12 @@ def scene3d_targets():
             "//examples/puzzle3d:models/texture-catalog-panel.gltf",
             "//examples/puzzle3d:models/texture-catalog-stripes.png",
             "//examples/puzzle3d:models/gpu-instances.gltf",
-        ] + packaged_art + standalone,
+        ] + packaged_art + standalone + grouped,
         edition = "2024",
         deps = [
             ":native_art_ui",
+            ":native_grouped",
+            ":native_grouped_mounts",
             ":native_units",
             ":native_panels",
             ":native_panels_mounts",

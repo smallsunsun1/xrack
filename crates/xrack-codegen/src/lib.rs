@@ -1061,8 +1061,16 @@ fn generate_with_resources(
         markdown.insert(source, name);
     }
     let mut image_names = BTreeMap::new();
+    // In runtime-value builds each occurrence reads a logical name from
+    // its unit's bank. Validate the image against the resolved set, without
+    // emitting a shared static whose name depends on the sorted inventory.
+    let runtime_values = outputs.as_ref().is_some_and(|u| u.runtime_values);
     for (index, (path, image)) in images.iter().enumerate() {
         let name = format_ident!("__XR_IMAGE_{index}");
+        if runtime_values {
+            image_names.insert(path.as_str(), name);
+            continue;
+        }
         if buffers.runtime_pack.is_some() {
             out.extend(quote!{
                 #shared static #name: ::std::sync::LazyLock<::xrack_runtime::Image> =
@@ -1146,6 +1154,7 @@ fn generate_with_resources(
                     .map(|op| op.definition_bytes())
                     .collect(),
                 images: names(&image_names),
+                runtime_values,
                 paths: names(&path_names),
                 markdown: names(&markdown),
                 initialize_once,

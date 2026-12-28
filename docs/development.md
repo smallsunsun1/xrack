@@ -391,7 +391,11 @@ and the [table replacement test](../crates/xrack-compiler/tests/modular/values.r
 
 The optional [external value table](native-game-assets.md#script-values-and-global-objects)
 loads automatically for modular native builds with `aot_runtime_values = True`.
-The shared crate checks its bank sizes. This mode emits no linked values crate.
+The shared crate checks its bank sizes. The table includes logical resource
+keys and the contents of `@text-file`. Changing a key can leave the view
+code unchanged even when the archive inventory changes. An inventory
+change still updates the expected resource interface. This mode emits
+no linked values crate.
 
 ### Isolate native panel implementations
 

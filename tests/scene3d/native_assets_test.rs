@@ -48,6 +48,29 @@ fn aot_loads_standalone_models_and_images_like_the_interpreter() -> Result {
 }
 
 #[test]
+fn grouped_gltf_and_independent_texture_share_one_registered_view() -> Result {
+    let entry = "tests/scene3d/native_grouped.xr";
+    let ir =
+        xrack_compiler::prepare_preview(&fs::read_to_string(entry)?, entry, Default::default())?;
+    let (program, _) =
+        xrack_interpreter::Program::from_module_with_file_resources(&ir.module, entry, None)?;
+    let live = program.create("GroupedArt")?;
+    assert!(native_grouped::xrack_assets().is_err());
+    native_grouped_mounts::install()?;
+    let pack = native_grouped::xrack_assets()?;
+    pack.verify()?;
+    let mut view = native_grouped::GroupedArt::new();
+    assert_eq!(live.get("sign")?, Value::String(view.get_sign()));
+    assert_eq!(live.get("pattern")?, Value::String(view.get_pattern()));
+    assert!(pack.mesh(&view.get_sign()).is_some());
+    assert!(pack.texture(&view.get_pattern()).is_some());
+    assert_eq!(view.get_visits(), 10);
+    view.invoke_visit();
+    assert_eq!(view.get_visits(), 20);
+    Ok(())
+}
+
+#[test]
 fn changing_geometry_and_image_content_leaves_rust_unchanged() -> Result {
     let temp = tempfile::tempdir()?;
     let mesh = temp.path().join("sample.gltf");
@@ -286,7 +309,7 @@ mod inventory {
 }
 
 #[test]
-fn panel_resources_and_literal_layout_only_rebuild_the_launcher_and_owner() -> Result {
+fn panel_resource_names_are_data_and_shape_changes_stay_local() -> Result {
     use xrack_compiler::{
         NativeOutput,
         aot::{Options, Session},
@@ -353,15 +376,116 @@ fn panel_resources_and_literal_layout_only_rebuild_the_launcher_and_owner() -> R
     let first = generate("first.png", "")?;
     let renamed = generate("next.png", "")?;
     let resized = generate("next.png", "height: 47px;")?;
+    assert!(first.2 == renamed.2, "image rename rebuilt the panel");
+    assert!(!first.2.contains("first.png"));
+    assert!(renamed.2 != resized.2, "new height was not emitted");
     for (a, b) in [(&first, &renamed), (&renamed, &resized)] {
         assert!(a.0 == b.0, "shared source changed");
         assert!(a.1 == b.1, "root source changed");
-        assert!(a.2 != b.2, "panel source is stale");
         assert!(
             a.3 != b.3,
             "launcher is missing the new interface or bank size"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn retargeting_assets_keeps_slot_order_and_refreshes_the_external_values() -> Result {
+    use xrack_compiler::{
+        NativeOutput,
+        aot::{Options, Session},
+    };
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    let entry = root.join("main.xr");
+    let file = entry.to_str().ok_or("invalid fixture path")?;
+    let archive = root.join("assets.xra");
+    for id in ["a", "b"] {
+        fs::copy(
+            "examples/puzzle3d/models/texture-catalog-stripes.png",
+            root.join(format!("{id}.png")),
+        )?;
+        fs::copy(
+            "examples/puzzle3d/models/morph-panel.glb",
+            root.join(format!("{id}.glb")),
+        )?;
+    }
+    let opts = Options {
+        component: "View",
+        prefix: "view",
+        units: &[],
+        budget: 5000,
+        panel_shards: None,
+        pack: None,
+    };
+    // Keep both names in the inventory. Changing the third selection can
+    // then reuse both the compiled interface and the same number of slots.
+    let generate = |session: &mut Session,
+                    id: &str,
+                    caption: &str,
+                    runtime_values: bool|
+     -> Result<(String, String, Vec<String>)> {
+        let source = format!(
+            r#"export component View inherits Window {{
+                out property <string> primary <- @texture-url("a.png");
+                out property <string> secondary <- @texture-url("b.png");
+                out property <string> selected <- @texture-url("{id}.png");
+                out property <string> first <- @mesh-url("a.glb");
+                out property <string> next <- @mesh-url("b.glb");
+                out property <string> chosen <- @mesh-url("{id}.glb");
+                out property <image> card <- @image-url("{id}.png");
+                out property <image> left-icon <- @image-url("a.png");
+                out property <image> right-icon <- @image-url("b.png");
+                out property <string> phrase <- @text-file("caption.txt");
+            }}"#
+        );
+        fs::write(&entry, &source)?;
+        fs::write(root.join("caption.txt"), caption)?;
+        let compiled = session.compile_to(
+            &source,
+            file,
+            None,
+            None,
+            &opts,
+            true,
+            &[],
+            Some(NativeOutput {
+                file: &archive,
+                runfile: None,
+                split: false,
+                shards: false,
+                files: &[],
+                runtime_values,
+            }),
+        )?;
+        let logic = compiled.program.root.to_string();
+        let shared = compiled.program.shared.to_string();
+        let slots = compiled
+            .program
+            .value_data()
+            .into_iter()
+            .flat_map(|(_, text)| text)
+            .collect();
+        Ok((logic, shared, slots))
+    };
+    let mut session = Session::default();
+    let a = generate(&mut session, "a", "first draft", true)?;
+    let original = fs::read(archive.with_extension("values.xra"))?;
+    let b = generate(&mut session, "b", "next draft", true)?;
+    assert!(a.0 == b.0 && a.1 == b.1);
+    assert!(!a.0.contains("a.png") && !a.0.contains("a.glb") && !a.0.contains("first draft"));
+    assert!(a.2.contains(&"first draft".to_owned()));
+    assert!(b.2.contains(&"next draft".to_owned()));
+    assert_eq!(a.2.len(), b.2.len());
+    assert_eq!(a.2.iter().zip(&b.2).filter(|(l, r)| l != r).count(), 4);
+    assert_ne!(original, fs::read(archive.with_extension("values.xra"))?);
+    // The same compiler process may serve a target with compiled-in keys.
+    let embedded = generate(&mut session, "b", "next draft", false)?;
+    assert!(embedded.0.contains("b.glb") && embedded.0.contains("next draft"));
+    let restored = generate(&mut session, "a", "first draft", true)?;
+    assert!(a == restored);
+    assert_eq!(original, fs::read(archive.with_extension("values.xra"))?);
     Ok(())
 }
 
@@ -385,7 +509,11 @@ fn data_only_literals_drive_callbacks_in_linked_and_registered_views() -> Result
         assert_eq!(joined.get_visits(), control.get_visits());
         assert_eq!(split.get_visits(), control.get_visits());
         assert_eq!(joined.get_card(), control.get_card());
+        assert_eq!(split.get_card(), control.get_card());
+        assert_eq!(joined.get_panel(), control.get_panel());
         assert_eq!(split.get_panel(), control.get_panel());
+        assert_eq!(joined.get_source(), control.get_source());
+        assert_eq!(split.get_source(), control.get_source());
         joined.invoke_visit();
         split.invoke_visit();
         control.invoke_visit();

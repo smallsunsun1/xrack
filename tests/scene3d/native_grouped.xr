@@ -1,0 +1,10 @@
+import { ArtPanel } from "native_art_panel.xr";
+
+export component GroupedArt inherits Window {
+    out property <string> sign <- @mesh-url("../../examples/puzzle3d/models/exit.gltf");
+    out property <string> pattern <- @texture-url("../../examples/puzzle3d/models/texture-catalog-stripes.png");
+    out property <int> visits <- panel.number;
+    callback visit();
+    visit => { panel.advance(); }
+    panel := ArtPanel { }
+}

@@ -434,6 +434,7 @@ impl GeneratedUnits {
         };
         Ok(Some(Bank {
             index,
+            runtime_values: self.runtime_values,
             pool: &self.pools[index],
         }))
     }

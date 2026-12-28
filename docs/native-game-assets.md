@@ -1,7 +1,9 @@
 # Native game assets and iteration builds
 
 Use `external_assets = True` for a native AOT game. The executable contains
-Rust behavior, logical resource keys and a schema identifier. Geometry,
+Rust behavior and the expected resource interface. By default it also
+contains logical keys. Modular games can put those in an external value
+table as described below. Geometry,
 animation, texture bytes, imported material parameters, images, fonts, locale
 catalogs and authored shader files live in runtime archives. The normal
 embedded AOT and live interpreter modes remain available.
@@ -82,14 +84,31 @@ share the registry and independently created roots have independent state.
 Assign imported files with concrete child views to compilation units.
 Files containing only records or globals need no unit.
 
-Enable `aot_runtime_values` to store scalar and text literal tables in
-`view.values.xra`. The loader checks the number of words and strings in
+Enable `aot_runtime_values` to store scalar and text literal tables, resource
+keys and the contents of `@text-file` in `view.values.xra`. Each occurrence
+gets its own slot even when multiple expressions use the same name.
+The loader checks the number of words and strings in
 every bank. Keep the table and executable from the same release. A numeric
 tuning change can then leave every Rust file and the executable unchanged.
 Adding a property, expression or control can change the generated code
 and table layout. The linked operators, read order, callbacks and signal
 routing continue to come from the compiler. When using optional panel
 factories, install their mounts before constructing a component.
+
+The following edits have different build costs. Keep the source declarations
+and build configuration fixed when comparing them.
+
+| Edit | Expected invalidation |
+| --- | --- |
+| Change material parameters in an existing standalone GLB | Cook that GLB. Reuse the generated code and player. |
+| Switch a texture binding between two keys that both remain in use | Update the values archive. The compiler can reuse the same slots and interface. |
+| Remove the last use of a declared texture in a registered view | Update the import plan, archive, inventory and value table. Refresh the mount crate and relink the player when its expected interface changes. |
+| Add a binding or change an operator | Rebuild the affected Rust unit. A change to a public contract may also rebuild consumers. |
+
+With a warm compiler session, switching between runtime and linked values
+invalidates cached component fragments. This keeps the two ways of looking
+up resource keys separate. Restart the player after changing a table.
+An open pack keeps its previously decoded data for the process lifetime.
 
 If a private change in a UI unit also recompiles the root and host, try
 the compiler's [panel factories](development.md#isolate-native-panel-implementations).

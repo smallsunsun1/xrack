@@ -988,6 +988,46 @@ fn sample_planar_shadow(map: ShadowLight, sampling: vec4<f32>, world: vec3<f32>,
         return sum/f32(taps);
     }
     if (filter_flags & 128u) == 0u {
+        // A full, uncompressed layer needs the hardware comparison only.
+        // Constant indices keep the 16 offsets in the shader and avoid
+        // dynamic table lookups. Preserve the authored accumulation order.
+        // Rotated kernels, packed tiles, subrectangles and paged maps use
+        // the general loops.
+        if taps == 16u && tile.w != PACKED_SHADOW_LAYER && tile.z == textureDimensions(shadow_depth).x {
+            sum += textureSampleCompareLevel(shadow_depth, shadow_sampler,
+                coordinate.uv + radius * SHADOW_OFFSETS[0], i32(tile.w), coordinate.reference);
+            sum += textureSampleCompareLevel(shadow_depth, shadow_sampler,
+                coordinate.uv + radius * SHADOW_OFFSETS[1], i32(tile.w), coordinate.reference);
+            sum += textureSampleCompareLevel(shadow_depth, shadow_sampler,
+                coordinate.uv + radius * SHADOW_OFFSETS[2], i32(tile.w), coordinate.reference);
+            sum += textureSampleCompareLevel(shadow_depth, shadow_sampler,
+                coordinate.uv + radius * SHADOW_OFFSETS[3], i32(tile.w), coordinate.reference);
+            sum += textureSampleCompareLevel(shadow_depth, shadow_sampler,
+                coordinate.uv + radius * SHADOW_OFFSETS[4], i32(tile.w), coordinate.reference);
+            sum += textureSampleCompareLevel(shadow_depth, shadow_sampler,
+                coordinate.uv + radius * SHADOW_OFFSETS[5], i32(tile.w), coordinate.reference);
+            sum += textureSampleCompareLevel(shadow_depth, shadow_sampler,
+                coordinate.uv + radius * SHADOW_OFFSETS[6], i32(tile.w), coordinate.reference);
+            sum += textureSampleCompareLevel(shadow_depth, shadow_sampler,
+                coordinate.uv + radius * SHADOW_OFFSETS[7], i32(tile.w), coordinate.reference);
+            sum += textureSampleCompareLevel(shadow_depth, shadow_sampler,
+                coordinate.uv + radius * SHADOW_OFFSETS[8], i32(tile.w), coordinate.reference);
+            sum += textureSampleCompareLevel(shadow_depth, shadow_sampler,
+                coordinate.uv + radius * SHADOW_OFFSETS[9], i32(tile.w), coordinate.reference);
+            sum += textureSampleCompareLevel(shadow_depth, shadow_sampler,
+                coordinate.uv + radius * SHADOW_OFFSETS[10], i32(tile.w), coordinate.reference);
+            sum += textureSampleCompareLevel(shadow_depth, shadow_sampler,
+                coordinate.uv + radius * SHADOW_OFFSETS[11], i32(tile.w), coordinate.reference);
+            sum += textureSampleCompareLevel(shadow_depth, shadow_sampler,
+                coordinate.uv + radius * SHADOW_OFFSETS[12], i32(tile.w), coordinate.reference);
+            sum += textureSampleCompareLevel(shadow_depth, shadow_sampler,
+                coordinate.uv + radius * SHADOW_OFFSETS[13], i32(tile.w), coordinate.reference);
+            sum += textureSampleCompareLevel(shadow_depth, shadow_sampler,
+                coordinate.uv + radius * SHADOW_OFFSETS[14], i32(tile.w), coordinate.reference);
+            sum += textureSampleCompareLevel(shadow_depth, shadow_sampler,
+                coordinate.uv + radius * SHADOW_OFFSETS[15], i32(tile.w), coordinate.reference);
+            return sum / 16.0;
+        }
         for (var i = 0u; i < taps; i += 1u) {
             sum += compare_filtered(coordinate.uv + radius * shadow_offset(i, taps), coordinate.reference, tile);
         }

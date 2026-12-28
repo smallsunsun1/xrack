@@ -15,6 +15,7 @@ pub(in crate::units) struct Pool {
 #[derive(Clone, Copy)]
 pub(crate) struct Bank<'a> {
     pub(super) index: usize,
+    pub(crate) runtime_values: bool,
     pub(super) pool: &'a RefCell<Pool>,
 }
 
@@ -25,6 +26,16 @@ impl Bank<'_> {
         let slot = pool.words.len();
         pool.words.push(value);
         quote!(__xr_aot_word(#index, #slot))
+    }
+
+    /// Keep one stable slot per occurrence. Sharing slots by string value
+    /// would change the generated code when two references become equal.
+    pub(crate) fn text(self, value: String) -> TokenStream {
+        let index = self.index;
+        let mut pool = self.pool.borrow_mut();
+        let slot = pool.strings.len();
+        pool.strings.push(value);
+        quote!(__xr_aot_text(#index,#slot))
     }
 
     pub(crate) fn literal(self, spelling: &str, kind: Type) -> Result<TokenStream, String> {
@@ -54,11 +65,8 @@ impl Bank<'_> {
                 quote!((#bits != 0))
             }
             Scalar::String(v) => {
-                let index = self.index;
-                let mut pool = self.pool.borrow_mut();
-                let slot = pool.strings.len();
-                pool.strings.push(v);
-                quote!(::std::string::String::from(__xr_aot_text(#index,#slot)))
+                let text = self.text(v);
+                quote!(::std::string::String::from(#text))
             }
             _ => return crate::literal(spelling, kind),
         })

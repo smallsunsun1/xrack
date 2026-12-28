@@ -599,6 +599,10 @@ def xrack_test_suites():
             "//tests:property_ownership_test",
             "//tests:spatial_repeat_test",
             "//tests:native_assets_test",
+            "//tests:native_single_inputs_test",
+            "//tests:native_grouped_inputs_test",
+            "//tests:native_sharded_inputs_test",
+            "//tests:native_host_inputs_test",
         ],
     )
     native.test_suite(
