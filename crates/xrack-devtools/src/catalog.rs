@@ -213,11 +213,16 @@ impl Descriptor {
                 json!({"available":{"type":"boolean"},"sessions":{"type":"array"}})
             }
             Operation::Session => {
-                json!({"sessionId":{"type":"string"},"epoch":{"type":"string"},"kind":{"type":"string"}})
+                json!({"sessionId":{"type":"string"},"epoch":{"type":"string"},"kind":{"type":"string"},
+                    "capabilities":{"type":"array","items":{"type":"string"}}})
+            }
+            Operation::Live if self.tool == "xrack_ui_wait" => {
+                json!({"generation":{"type":["integer","null"]},"matched":{"type":"boolean"},"timedOut":{"type":"boolean"}})
             }
             Operation::Live => json!({"generation":{"type":["integer","null"]}}),
             Operation::Studio => {
-                json!({"documentId":{"type":"string"},"revision":{"type":"string"},"objects":{"type":"array"},"transactionId":{"type":"string"}})
+                json!({"documentId":{"type":"string"},"revision":{"type":"string"},"objects":{"type":"array"},
+                    "editable":{"type":"boolean"},"transactionId":{"type":"string"}})
             }
             Operation::Tasks => {
                 json!({"passed":{"type":"boolean"},"jobId":{"type":"string"},"state":{"type":"string"}})
@@ -546,7 +551,7 @@ pub const OPERATIONS: &[Descriptor] = &[
         "session",
         "describe",
         "session_describe",
-        "Get session identity and enabled capabilities.",
+        "Get session identity and capabilities available to this client on this host.",
         [SESSION]
     ),
     operation!(
@@ -657,7 +662,7 @@ pub const OPERATIONS: &[Descriptor] = &[
         "ui",
         "wait",
         "ui_wait",
-        "Wait for a property value or row count, returning matched=false on timeout.",
+        "Wait for a property value or row count. On timeout, returns matched=false and timedOut=true.",
         [
             SESSION,
             Parameter {

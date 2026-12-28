@@ -342,6 +342,154 @@ fn bounded_stdio_recovers_and_rejects_workspace_overrides() {
 }
 
 #[test]
+fn discovery_and_draft_readiness_follow_each_clients_actual_grants() {
+    use xrack_devtools_bridge::Server;
+    let dir = tempfile::tempdir().unwrap();
+    let capabilities = [
+        "studio.selection@1",
+        "scene.describe@1",
+        "scene.translate.preview@1",
+        "scene.apply@1",
+        "scene.undo@1",
+        "transaction.status@1",
+    ];
+    let studio = Server::start(dir.path(), "studio.local", "Draft", &capabilities, |call| {
+        // An otherwise editable host can become busy even for a granted client.
+        Ok(json!({"editable":call.args["offset"] != 1}))
+    })
+    .unwrap();
+    let live = Server::start(
+        dir.path(),
+        "live.ui",
+        "Live",
+        &["ui.tree@1", "ui.click@1", "ui.fill@1"],
+        |_| unreachable!(),
+    )
+    .unwrap();
+    let project = &studio.info.session_id;
+    let app = &live.info.session_id;
+    let ask = |id, name: &str, args: Value| {
+        request(id, "tools/call", json!({"name":name,"arguments":args}))
+    };
+    let input = start()
+        + &ask(2, "xrack_session_list", json!({}))
+        + &ask(3, "xrack_session_describe", json!({"sessionId":project}))
+        + &ask(4, "xrack_session_describe", json!({"sessionId":app}))
+        + &ask(5, "xrack_studio_selection", json!({"sessionId":project}))
+        + &ask(6, "xrack_scene_describe", json!({"sessionId":project}))
+        + &ask(
+            7,
+            "xrack_scene_describe",
+            json!({"sessionId":project,"offset":1}),
+        );
+    for (edit, control) in [(false, false), (true, false), (false, true), (true, true)] {
+        let mut flags = vec![];
+        if edit {
+            flags.push("--allow-edit");
+        }
+        if control {
+            flags.push("--allow-control");
+        }
+        let rows = exchange_with(dir.path(), &input, &flags);
+        let data = |i: usize| &rows[i]["result"]["structuredContent"]["data"];
+        let sessions = data(1)["sessions"].as_array().unwrap();
+        for (i, id) in [(2, project), (3, app)] {
+            let listed = sessions.iter().find(|s| s["sessionId"] == *id).unwrap();
+            assert_eq!(listed, data(i));
+        }
+        let has = |i: usize, op: &str| {
+            data(i)["capabilities"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|s| s == op)
+        };
+        assert!(has(2, "studio.selection@1") && has(3, "ui.tree@1"));
+        assert_eq!(has(2, "scene.apply@1"), edit);
+        assert_eq!(has(2, "transaction.status@1"), edit);
+        assert_eq!(has(3, "ui.click@1"), control);
+        assert_eq!(has(3, "ui.fill@1"), control);
+        assert_eq!(data(4)["editable"], edit);
+        assert_eq!(data(5)["editable"], edit);
+        assert_eq!(data(6)["editable"], false);
+    }
+}
+
+#[test]
+fn a_mismatched_host_receipt_does_not_confirm_a_draft_write() {
+    use xrack_devtools_bridge::Server;
+    let root = tempfile::tempdir().unwrap();
+    let editor = Server::start(
+        root.path(),
+        "studio.local",
+        "Draft",
+        &["scene.apply@1", "transaction.status@1"],
+        |_| Ok(json!({"transactionId":"other-tx","operationKey":"different-key"})),
+    )
+    .unwrap();
+    let mut args = json!({"sessionId":editor.info.session_id,"epoch":editor.info.epoch,"operationKey":"my-key"});
+    let status = request(
+        3,
+        "tools/call",
+        json!({"name":"xrack_transaction_status","arguments":args}),
+    );
+    args["expectedRevision"] = json!("3");
+    args["planId"] = json!("approved");
+    let apply = request(
+        2,
+        "tools/call",
+        json!({"name":"xrack_scene_apply","arguments":args}),
+    );
+    let rows = exchange_with(
+        root.path(),
+        &(start() + &apply + &status),
+        &["--allow-edit"],
+    );
+    let code = |i: usize| {
+        let reply = &rows[i]["result"];
+        assert_eq!(reply["isError"], true);
+        assert!(reply["structuredContent"].get("data").is_none());
+        &reply["structuredContent"]["error"]["code"]
+    };
+    assert_eq!(code(1), "OUTCOME_UNKNOWN");
+    assert_eq!(code(2), "PROTOCOL_MISMATCH");
+}
+
+#[test]
+fn a_late_positive_observation_cannot_satisfy_an_expired_wait() {
+    use std::time::Duration;
+    use xrack_devtools_bridge::Server;
+    let root = tempfile::tempdir().unwrap();
+    let app = Server::start(root.path(), "live.ui", "Slow", &["ui.wait@1"], |call| {
+        if call.args["property"] == "late" {
+            std::thread::sleep(Duration::from_millis(160));
+        }
+        Ok(json!({"matched":true, "generation":2, "property":{"value":true}}))
+    })
+    .unwrap();
+    let wait = |id, property: &str, timeout: u32| {
+        request(
+            id,
+            "tools/call",
+            json!({
+                "name":"xrack_ui_wait","arguments":{"sessionId":app.info.session_id,
+                "property":property,"equals":true,"timeoutMs":timeout}
+            }),
+        )
+    };
+    let replies = exchange(
+        root.path(),
+        &(start() + &wait(2, "late", 20) + &wait(3, "ready", 2000)),
+    );
+    let data = |i: usize| &replies[i]["result"]["structuredContent"]["data"];
+    assert_eq!(data(1)["matched"], false);
+    assert_eq!(data(1)["timedOut"], true);
+    assert!(data(1).get("property").is_none());
+    assert_eq!(data(2)["matched"], true);
+    assert_eq!(data(2)["timedOut"], false);
+}
+
+#[test]
 fn separate_mcp_process_cannot_control_an_unapproved_session() {
     use xrack_devtools_bridge::{Server, inspect};
     let tmp = tempfile::tempdir().unwrap();

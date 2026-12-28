@@ -85,32 +85,43 @@ impl Case {
     }
 }
 
+struct Completion {
+    finished_at: Instant,
+    result: Result<Value, Failure>,
+}
+
+impl Completion {
+    fn now(result: Result<Value, Failure>) -> Self {
+        Self {
+            finished_at: Instant::now(),
+            result,
+        }
+    }
+}
+
 struct Job {
     id: String,
     cancelled: Arc<AtomicBool>,
-    handle: Option<JoinHandle<Result<Value, Failure>>>,
-    result: Option<Result<Value, Failure>>,
-    completed: Option<Instant>,
+    handle: Option<JoinHandle<Completion>>,
+    completion: Option<Completion>,
 }
 
 impl Job {
     fn finish(&mut self) {
         if let Some(handle) = self.handle.take() {
-            self.result =
-                Some(handle.join().unwrap_or_else(|_| {
-                    Err(Failure::new("HOST_FAILED", "Task worker stopped", 7))
-                }));
-            self.completed = Some(Instant::now());
+            self.completion = Some(handle.join().unwrap_or_else(|_| {
+                Completion::now(Err(Failure::new("HOST_FAILED", "Task worker stopped", 7)))
+            }));
         }
     }
     fn status(&mut self, cancel: bool) -> Value {
         if self.handle.as_ref().is_some_and(JoinHandle::is_finished) {
             self.finish();
         }
-        if cancel && self.result.is_none() {
+        if cancel && self.completion.is_none() {
             self.cancelled.store(true, Ordering::Release);
         }
-        match &self.result {
+        match self.completion.as_ref().map(|done| &done.result) {
             Some(Ok(result)) => {
                 json!({"jobId":self.id,"state":if result["passed"]==true {"succeeded"}else{"failed"},"result":result})
             }
@@ -269,7 +280,7 @@ impl Registry {
                 .jobs
                 .lock()
                 .map_err(|_| Failure::new("HOST_FAILED", "Job registry unavailable", 7))?;
-            Self::prune(&mut jobs);
+            Self::prune(&mut jobs, Instant::now());
             let job = jobs
                 .iter_mut()
                 .find(|j| args["jobId"] == j.id)
@@ -304,9 +315,9 @@ impl Registry {
             .jobs
             .lock()
             .map_err(|_| Failure::new("HOST_FAILED", "Job registry unavailable", 7))?;
-        Self::prune(&mut jobs);
+        Self::prune(&mut jobs, Instant::now());
         if jobs.len() >= MAX_JOBS
-            && let Some(i) = jobs.iter().position(|j| j.result.is_some())
+            && let Some(i) = jobs.iter().position(|j| j.completion.is_some())
         {
             jobs.remove(i);
         }
@@ -314,25 +325,28 @@ impl Registry {
         let flag = cancelled.clone();
         let handle = thread::Builder::new()
             .name("xrack-devtools-job".into())
-            .spawn(move || task.run(&flag, slot))
+            .spawn(move || Completion::now(task.run(&flag, slot)))
             .map_err(Failure::io)?;
         jobs.push_back(Job {
             id: id.clone(),
             cancelled,
             handle: Some(handle),
-            result: None,
-            completed: None,
+            completion: None,
         });
         Ok(json!({"jobId":id,"state":"running"}))
     }
 
-    fn prune(jobs: &mut VecDeque<Job>) {
+    fn prune(jobs: &mut VecDeque<Job>, now: Instant) {
         for job in jobs.iter_mut() {
             if job.handle.as_ref().is_some_and(JoinHandle::is_finished) {
                 job.finish()
             }
         }
-        jobs.retain(|j| j.completed.is_none_or(|at| at.elapsed() < TTL));
+        jobs.retain(|j| {
+            j.completion
+                .as_ref()
+                .is_none_or(|done| now.saturating_duration_since(done.finished_at) < TTL)
+        });
     }
 }
 
@@ -649,6 +663,29 @@ fn redact_paths(value: &mut Value, temporary: &Path, root: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn first_poll_cannot_extend_the_lifetime_of_an_unobserved_report() {
+        let start = Instant::now();
+        let handle = thread::spawn(move || Completion {
+            finished_at: start,
+            result: Ok(json!({"passed":true})),
+        });
+        while !handle.is_finished() {
+            thread::yield_now();
+        }
+        let mut jobs = VecDeque::from([Job {
+            id: "unobserved".into(),
+            cancelled: Arc::default(),
+            handle: Some(handle),
+            completion: None,
+        }]);
+        // Simulate the first poll a full retention interval after the worker
+        // completed. No wall-clock delay or background cleanup task is needed.
+        Registry::prune(&mut jobs, start + TTL);
+        assert!(jobs.is_empty());
+    }
+
     #[test]
     fn finished_and_failed_workers_release_their_slots() {
         let slots = Arc::default();

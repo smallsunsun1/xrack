@@ -85,6 +85,18 @@ async fn connect_owned(dir: PathBuf, name: &str, pid: u32) -> io::Result<UnixStr
 /// address. Only the snapshot socket and a typed model read are supported.
 /// The editor and input protocol are deliberately unreachable here.
 pub fn read_legacy(root: &Path, source: &Path, id: &str, op: &str, args: &Value) -> Reply {
+    read_legacy_until(root, source, id, op, args, None)
+}
+
+/// Use the same absolute deadline as native sessions when polling Live v1.
+pub fn read_legacy_until(
+    root: &Path,
+    source: &Path,
+    id: &str,
+    op: &str,
+    args: &Value,
+    deadline: Option<std::time::Instant>,
+) -> Reply {
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
     let deny = || {
         Fault::new(
@@ -174,7 +186,7 @@ pub fn read_legacy(root: &Path, source: &Path, id: &str, op: &str, args: &Value)
     super::runtime()
         .map_err(Fault::unavailable)?
         .block_on(async {
-            tokio::time::timeout(super::TIMEOUT, read)
+            tokio::time::timeout(super::time_left(deadline)?, read)
                 .await
                 .map_err(|_| Fault::new("DEADLINE_EXCEEDED", "Legacy Live did not respond"))?
         })

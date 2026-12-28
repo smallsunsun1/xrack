@@ -65,7 +65,11 @@ and [2026-07-28 per-request metadata](https://modelcontextprotocol.io/specificat
 with `server/discover`. Both paths expose `tools/list`, `tools/call`,
 `resources/list`, `resources/templates/list` and `resources/read`. Use the
 advertised input and output schemas. The tool list is fixed by startup options.
-`session describe` identifies the subset available on a specific host.
+`session list` and `session describe` report the intersection of a host's
+capabilities and the client's startup grants. A read-only client sees
+`editable=false` even when the same Studio window accepts edits from
+another authorized client. Studio still checks its current state and
+the user's approval when applying a change.
 
 The resource list contains a workspace-specific project URI and
 `xrack://builtin/components`. Expand `xrack://builtin/components/{component}`
@@ -169,7 +173,7 @@ previous generation remains active.
 | `ui node` | `xrack_ui_node` | Inspect one exact `nodeKey` |
 | `ui diagnostics` | `xrack_ui_diagnostics` | Observe reload issues and applied source versions |
 | `ui model-read` | `xrack_ui_model_read` | Read one public model by `nodeKey` and `property`. Reuse `generation` and `modelRevision` for later pages when present |
-| `ui wait` | `xrack_ui_wait` | Wait for a scalar property or count. A timeout returns `matched=false` |
+| `ui wait` | `xrack_ui_wait` | Wait for a scalar property or count. The time budget covers session lookup and polling. A late match is discarded and returns `matched=false`, `timedOut=true` |
 | `ui calls` / `ui stack` | `xrack_ui_calls` / `xrack_ui_stack` | Recent handler calls and a retained parent chain |
 | `ui recording` | `xrack_ui_recording` | Read an enabled action recording |
 | `profile read` | `xrack_profile_read` | Inspect retained plan entries, updates, render samples and presentation records |
@@ -227,7 +231,8 @@ the client. Connected players remain read-only. Use one client throughout.
    `expectedRevision` and a fresh `operationKey`. Studio rechecks the
    document, selection, deadline and candidate, then commits that candidate
    as one history step. It does not save the file.
-5. On an uncertain result, call `xrack_transaction_status` with the same
+5. A missing or mismatched receipt leaves the edit outcome unknown.
+   Call `xrack_transaction_status` with the same
    session, epoch and key. Repeating the same successful request and key
    returns the retained receipt. Reusing it with different arguments fails.
    Studio retains the last 64 successful receipts in memory. By default,
@@ -307,8 +312,10 @@ Use `"background": true` on MCP tasks to obtain a `jobId`. Poll
 `xrack_job_status` or request cancellation with `xrack_job_cancel` in the
 same server process. Read the final `state` and nested `result` or `error`.
 The CLI waits for its worker. The server allows up to two concurrent workers
-and retains up to 16 jobs. Completed reports expire after five minutes
-once observed. Worker deadlines are 120 seconds. A worker uses a temporary
+and retains up to 16 jobs. Reports expire five minutes after the worker
+finishes, including reports that have never been read. Expired entries are
+removed on the next job lookup or submission. Worker deadlines are
+120 seconds. A worker uses a temporary
 directory, a reduced environment and temporary profile paths. This reduces
 interference with saves. It is **not a sandbox for hostile code**. Only run
 trusted projects. Task output is bounded to 256 KiB per log or report.

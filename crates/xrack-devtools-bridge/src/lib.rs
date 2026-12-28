@@ -7,7 +7,7 @@ mod unix;
 #[cfg(unix)]
 use unix as os;
 #[cfg(unix)]
-pub use unix::read_legacy;
+pub use unix::{read_legacy, read_legacy_until};
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
@@ -514,6 +514,21 @@ fn runtime() -> io::Result<tokio::runtime::Runtime> {
         .build()
 }
 
+// One logical wait can include discovery, several polls and UI-thread work.
+// Never restart its timeout when a new pipe or socket is opened.
+fn time_left(deadline: Option<Instant>) -> Result<Duration, Fault> {
+    let remaining = deadline.map_or(TIMEOUT, |until| {
+        until.saturating_duration_since(Instant::now()).min(TIMEOUT)
+    });
+    if remaining.is_zero() {
+        return Err(Fault::new(
+            "DEADLINE_EXCEEDED",
+            "The request deadline elapsed",
+        ));
+    }
+    Ok(remaining)
+}
+
 /// Sync API for CLI and stdio worker threads. Never call on the owning UI thread.
 pub fn request(
     root: &Path,
@@ -523,6 +538,19 @@ pub fn request(
     op: &str,
     args: Value,
 ) -> Reply {
+    request_until(root, id, epoch, caller, op, args, None)
+}
+
+/// Apply a caller deadline in addition to the transport's own timeout.
+pub fn request_until(
+    root: &Path,
+    id: &str,
+    epoch: Option<&str>,
+    caller: &str,
+    op: &str,
+    args: Value,
+    deadline: Option<Instant>,
+) -> Reply {
     let workspace = workspace_id(root).map_err(Fault::unavailable)?;
     let dir = directory(&workspace).map_err(Fault::unavailable)?;
     let meta = read_meta(&dir, &workspace, id).map_err(Fault::unavailable)?;
@@ -530,7 +558,7 @@ pub fn request(
         return Err(Fault::new("SESSION_GONE", "Session generation changed"));
     }
     runtime().map_err(Fault::unavailable)?.block_on(async {
-        timeout(TIMEOUT, exchange(&meta, caller, op, args))
+        timeout(time_left(deadline)?, exchange(&meta, caller, op, args))
             .await
             .map_err(|_| Fault::new("DEADLINE_EXCEEDED", "Local session did not respond"))?
             .map_err(Fault::unavailable)?
