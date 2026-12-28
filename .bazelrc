@@ -124,6 +124,16 @@ build:ios-device-check --cpu=ios_arm64
 build:ios-device-check --ios_minimum_os=18.2
 
 # Select the toolchains once, then set the ABI list for each package.
+# ARM64 Android builds on Windows need MSVC options only for host tools.
+build:android-windows --noenable_platform_specific_config
+build:android-windows --host_platform=//bazel:windows_msvc --enable_runfiles
+build:android-windows --host_cxxopt=/std:c++20 --host_cxxopt=/bigobj
+build:android-windows --repo_env=BAZEL_MSVC_RUNTIME_VISUAL_STUDIO_EULA
+build:android-windows --repo_env=BAZEL_WINDOWS_SDK_EULA
+build:android-windows --@openssl//:use-no-asm-fallback=true
+build:android-windows --cxxopt=-std=c++20 --platform_suffix=-android
+build:android-windows --config=android
+
 build:android-tools --extra_toolchains=@androidndk//:all,@androidsdk//:all
 build:android-tools --java_language_version=17
 build:android-tools --tool_java_language_version=17

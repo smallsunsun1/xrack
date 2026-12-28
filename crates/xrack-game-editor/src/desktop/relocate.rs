@@ -270,7 +270,7 @@ pub fn relocate_assets_with_usage(
             }
         }
         guard.verify(&manifest, &original)?;
-        pending.persist(&manifest).map_err(|e| e.error)?;
+        crate::game_content::replace_locked_manifest(pending, &manifest)?;
         Ok(())
     })();
     if let Err(error) = publish {

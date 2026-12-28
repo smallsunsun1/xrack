@@ -456,6 +456,22 @@ rust_test(
     for suffix in ["", "_live", "_local"]
 ]
 
+# Exercise offline rendering without requiring a separate game host.
+rust_test(
+    name = "studio_audio_test",
+    size = "small",
+    crate = ":studio_app",
+    args = ["resources::audio::"],
+    data = [":translations"],
+    env = {"XRACK_MEDIA_TEST_AUDIO": "1"},
+    rustc_flags = studio_link_flags(),
+    tags = ["manual"],
+    deps = [
+        "//crates/xrack-testing:xrack_testing",
+        "@crates//:serde_json",
+    ],
+)
+
 [
     mimalloc_binary(
         name = "xrack-studio-dev" if suffix else "xrack-studio",

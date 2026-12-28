@@ -291,6 +291,172 @@ pub fn generate_document_with_asset_pack(
     .map_err(CompilerError::Codegen)
 }
 
+/// Native runtime data are installed beside the player. The generated
+/// library refers only to a relative runfile and the logical asset schema.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct NativeOutput<'a> {
+    pub file: &'a Path,
+    pub runfile: Option<&'a str>,
+    pub split: bool,
+    pub shards: bool,
+    pub files: &'a [String],
+    pub runtime_values: bool,
+}
+
+impl<'a> NativeOutput<'a> {
+    fn write(
+        self,
+        assets: &xrack_resources::ResolvedAssets,
+        translations: Option<&xrack_resources::EmbeddedTranslations>,
+    ) -> Result<codegen::units::NativePack<'a>, CompilerError> {
+        let name = self
+            .file
+            .file_name()
+            .and_then(|s| s.to_str())
+            .filter(|name| name.ends_with(".xra"))
+            .ok_or_else(|| CompilerError::Resources("expected a native .xra output".into()))?;
+        let interface = xrack_resources::native::write_pack(
+            self.file,
+            assets,
+            translations,
+            self.shards,
+            self.runtime_values,
+        )
+        .map_err(|source| CompilerError::Io {
+            path: self.file.to_owned(),
+            source,
+        })?;
+        Ok(codegen::units::NativePack {
+            name,
+            runfile: self.runfile.unwrap_or(name),
+            interface,
+            runtime_values: self.runtime_values,
+        })
+    }
+}
+fn resolve_native(
+    module: &mlir::Module,
+    filename: &Path,
+    declared: Option<&[PathBuf]>,
+    target: Option<NativeOutput<'_>>,
+) -> Result<xrack_resources::ResolvedAssets, CompilerError> {
+    if let Some(config) = target
+        && (config.split || !config.files.is_empty())
+    {
+        xrack_resources::resolve_with_native_plan(
+            module,
+            filename,
+            declared,
+            config.split,
+            config.files,
+        )
+    } else {
+        xrack_resources::resolve_assets(module, filename, declared)
+    }
+    .map_err(CompilerError::Resources)
+}
+
+/// Emit a small Rust view and a separately installed, lazy resource pack.
+/// A split mesh plan contains logical requests only. Unchanged plans do not
+/// invalidate the independent geometry imports.
+#[doc(hidden)]
+pub fn generate_native_document(
+    document: &ast::Document,
+    filename: &str,
+    declared_assets: Option<&[PathBuf]>,
+    output: &Path,
+    runfile: Option<&str>,
+    split: bool,
+    shards: bool,
+) -> Result<(TokenStream, Option<Vec<u8>>), CompilerError> {
+    generate_to_native_pack(
+        document,
+        filename,
+        declared_assets,
+        NativeOutput {
+            file: output,
+            runfile,
+            split,
+            shards,
+            files: &[],
+            runtime_values: false,
+        },
+    )
+}
+
+#[doc(hidden)]
+pub fn generate_to_native_pack(
+    document: &ast::Document,
+    filename: &str,
+    declared_assets: Option<&[PathBuf]>,
+    target: NativeOutput<'_>,
+) -> Result<(TokenStream, Option<Vec<u8>>), CompilerError> {
+    let (module, translations) = prepare(document, filename, declared_assets, &BTreeMap::new())?;
+    if target.runtime_values {
+        return Err(CompilerError::Resources(
+            "Runtime values require modular AOT".into(),
+        ));
+    }
+    emit_native(
+        &module,
+        filename,
+        declared_assets,
+        translations,
+        target,
+        None,
+    )
+}
+
+fn emit_native(
+    module: &mlir::Module,
+    filename: &str,
+    declared_assets: Option<&[PathBuf]>,
+    translations: PreparedSourceResources,
+    target: NativeOutput<'_>,
+    inputs: Option<&mut BTreeSet<PathBuf>>,
+) -> Result<(TokenStream, Option<Vec<u8>>), CompilerError> {
+    let assets = resolve_native(module, Path::new(filename), declared_assets, Some(target))?;
+    let pack = target.write(&assets, translations.catalog.as_ref())?;
+    let rust = codegen::generate_with_external_assets(
+        module,
+        &assets,
+        translations.catalog.as_ref(),
+        filename,
+        pack.name,
+        pack.runfile,
+        pack.interface,
+    )
+    .map_err(CompilerError::Codegen)?;
+    let plan = assets
+        .mesh_plan
+        .as_ref()
+        .map(serde_json::to_vec)
+        .transpose()?;
+    if let Some(inputs) = inputs {
+        inputs.insert(filename.into());
+        inputs.extend(assets.inputs);
+        inputs.extend(translations.inputs);
+    }
+    Ok((rust, plan))
+}
+
+#[doc(hidden)]
+pub fn generate_native_meshes(
+    json: &str,
+    assets: &[PathBuf],
+    output: &Path,
+    single: bool,
+) -> Result<(), CompilerError> {
+    let plan = serde_json::from_str(json)?;
+    xrack_resources::native::write_mesh_pack(plan, assets, output, single).map_err(|source| {
+        CompilerError::Io {
+            path: output.to_owned(),
+            source,
+        }
+    })
+}
+
 /// Split mesh imports out of the UI action. The serialized request list is
 /// independent of view code and can be used as a Bazel action input.
 #[doc(hidden)]
@@ -341,7 +507,7 @@ pub fn compile_with_inputs(
         filename,
         declared_sources,
         declared_assets,
-        false,
+        CargoOutput::Embedded,
         &[],
     )?;
     Ok((rust, inputs))
@@ -358,7 +524,7 @@ pub fn compile_live_with_inputs(
         filename,
         declared_sources,
         declared_assets,
-        true,
+        CargoOutput::Live,
         &[],
     )?;
     Ok((rust, inputs))
@@ -373,12 +539,44 @@ pub fn compile_cargo_with_warnings(
     live: bool,
     roots: &[String],
 ) -> Result<(TokenStream, BTreeSet<PathBuf>, Vec<String>), CompilerError> {
+    let output = if live {
+        CargoOutput::Live
+    } else {
+        CargoOutput::Embedded
+    };
+    compile_cargo(
+        source,
+        filename,
+        declared_sources,
+        declared_assets,
+        output,
+        roots,
+    )
+}
+
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub enum CargoOutput<'a> {
+    Embedded,
+    Live,
+    External(&'a Path),
+}
+
+#[doc(hidden)]
+pub fn compile_cargo(
+    source: &str,
+    filename: &str,
+    declared_sources: Option<&[PathBuf]>,
+    declared_assets: Option<&[PathBuf]>,
+    output: CargoOutput<'_>,
+    roots: &[String],
+) -> Result<(TokenStream, BTreeSet<PathBuf>, Vec<String>), CompilerError> {
     let (rust, inputs, document) = compile_inputs(
         source,
         filename,
         declared_sources,
         declared_assets,
-        live,
+        output,
         roots,
     )?;
     Ok((rust, inputs, anchor_warning_messages(&document, filename)))
@@ -389,13 +587,13 @@ fn compile_inputs(
     filename: &str,
     declared_sources: Option<&[PathBuf]>,
     declared_assets: Option<&[PathBuf]>,
-    live: bool,
+    output: CargoOutput<'_>,
     roots: &[String],
 ) -> Result<(TokenStream, BTreeSet<PathBuf>, ast::Document), CompilerError> {
     let (mut document, mut inputs) =
         modules::parse_document_with_inputs(source, filename, declared_sources)?;
     if !roots.is_empty() {
-        if live {
+        if matches!(output, CargoOutput::Live) {
             return Err(CompilerError::Resources(
                 "component selection requires AOT generation".into(),
             ));
@@ -403,18 +601,37 @@ fn compile_inputs(
         select_components(&mut document, roots)?;
     }
     let (module, translations) = prepare(&document, filename, declared_assets, &BTreeMap::new())?;
-    let rust = if live {
-        inputs.extend(translations.inputs);
-        inputs.extend(check_output_resources(&module, filename, declared_assets)?);
-        codegen::generate_live(&module, filename, true).map_err(CompilerError::Codegen)?
-    } else {
-        emit_with_inputs(
+    let rust = match output {
+        CargoOutput::Live => {
+            inputs.extend(translations.inputs);
+            inputs.extend(check_output_resources(&module, filename, declared_assets)?);
+            codegen::generate_live(&module, filename, true).map_err(CompilerError::Codegen)?
+        }
+        CargoOutput::Embedded => emit_with_inputs(
             &module,
             filename,
             declared_assets,
             translations,
             &mut inputs,
-        )?
+        )?,
+        CargoOutput::External(file) => {
+            emit_native(
+                &module,
+                filename,
+                declared_assets,
+                translations,
+                NativeOutput {
+                    file,
+                    runfile: None,
+                    split: false,
+                    shards: false,
+                    files: &[],
+                    runtime_values: false,
+                },
+                Some(&mut inputs),
+            )?
+            .0
+        }
     };
     Ok((rust, inputs, document))
 }

@@ -32,7 +32,7 @@ public typealias XRackPhotoSelection = XRackMediaSelection
     public static func pickVideos(
         from presenter: UIViewController,
         limit: Int = 1,
-        maxTotalBytes: UInt64 = 256 * 1024 * 1024
+        maxTotalBytes: UInt64 = UInt64(Int64.max)
     ) async throws -> XRackMediaSelection? {
         try await pick(from: presenter, filter: .videos, type: .movie, limit: limit, maxTotalBytes: maxTotalBytes)
     }

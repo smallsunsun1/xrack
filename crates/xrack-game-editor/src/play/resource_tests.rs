@@ -398,7 +398,7 @@ fn silent_and_audible_sessions_share_sound_end_and_restore_phase()
     data.insert("SoundSource".into(), Inspection::collect(&settings).stored);
     map.set_components(actor, data)?;
     assert!(validate_audio(&map, &Default::default()).is_err());
-    let bank = [(key.into(), clip)].into();
+    let bank = [(key.into(), clip.into())].into();
     profile.bind_sounds(&bank)?;
     let mut session = profile.start(&map, Default::default())?;
     session.audio_mode(AudioMode::Capture);

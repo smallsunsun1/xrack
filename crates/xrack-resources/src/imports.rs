@@ -16,6 +16,12 @@ use xrack_scene_import::{MeshSource, generate_mesh_lod};
 pub struct MeshPlan {
     pub(crate) entry: PathBuf,
     pub(crate) requests: BTreeMap<String, MeshRequest>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) textures: BTreeMap<String, String>,
+    #[serde(skip)]
+    pub(crate) separate_meshes: bool,
+    #[serde(skip)]
+    pub(crate) separate_files: BTreeSet<String>,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -26,7 +32,7 @@ pub(crate) struct MeshRequest {
 }
 impl MeshPlan {
     pub fn keys(&self) -> impl Iterator<Item = &String> {
-        self.requests.keys()
+        self.requests.keys().chain(self.textures.keys())
     }
     pub fn import(
         &self,

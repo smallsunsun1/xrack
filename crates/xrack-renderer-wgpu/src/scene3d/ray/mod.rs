@@ -1,4 +1,7 @@
 //! Optional scene queries. Off does not allocate attachments or enable wgpu extensions.
+mod dispatch;
+mod light_history;
+use light_history::LightHistory;
 #[cfg(target_vendor = "apple")]
 mod metal;
 pub(crate) mod native;
@@ -227,47 +230,6 @@ pub(super) struct FrameLights {
 }
 
 impl RasterLighting {
-    // A small motion of an existing point light need not discard the
-    // indirect response of the whole view. Direct shadows update every frame.
-    fn compatible_cache(&self, new: &Self) -> bool {
-        self.ambient == new.ambient
-            && self.background == new.background
-            && self.probe == new.probe
-            && self.fog == new.fog
-            && self.lights.len() == new.lights.len()
-            && self.lights.iter().zip(&new.lights).all(|(a, b)| {
-                let mut copy = *a;
-                if let (
-                    SceneLightSource::Point {
-                        position: x,
-                        inverse_range_squared: ra,
-                    },
-                    SceneLightSource::Point {
-                        position: y,
-                        inverse_range_squared: rb,
-                    },
-                ) = (a.source, b.source)
-                {
-                    let delta = x
-                        .into_iter()
-                        .zip(y)
-                        .map(|(p, q)| (p - q) * (p - q))
-                        .sum::<f32>();
-                    if ra == rb && delta <= 0.04 && delta * ra <= 0.01 {
-                        copy.source = b.source;
-                    }
-                }
-                if a.radiance
-                    .into_iter()
-                    .zip(b.radiance)
-                    .all(|(p, q)| (p - q).abs() <= 0.03 * p.max(q))
-                {
-                    copy.radiance = b.radiance;
-                }
-                copy == *b
-            })
-    }
-
     fn remaining(&self, requested: u32, screen: super::ScreenSettings, layers: u64) -> u32 {
         if requested & PATH != 0 {
             return PATH;
@@ -302,6 +264,7 @@ pub(super) struct Inputs<'a> {
     pub color: &'a w::TextureView,
     pub depth: &'a w::TextureView,
     pub camera: SceneCamera,
+    pub clip_offset: [f32; 2],
     pub objects: &'a [SceneObject],
     pub lighting: &'a FrameLights,
     pub screen: super::ScreenSettings,
@@ -312,7 +275,10 @@ pub(super) struct Inputs<'a> {
 pub(super) struct View {
     recorded: bool,
     scene: Scene,
-    pipelines: [Option<Programs>; 4],
+    // Only the combinations of scheduling, material, lighting and depth
+    // sampling used by this view need a compiled program.
+    dispatch: OnceLock<dispatch::Mode>,
+    pipelines: [[Option<Box<Programs>>; 20]; 2],
     history: Option<History>,
     motion: Option<std::rc::Rc<std::cell::RefCell<super::motion::MotionHistory>>>,
 }
@@ -334,7 +300,9 @@ struct History {
     lighting: RasterLighting,
     flags: u32,
     clip: [[f32; 4]; 4],
+    clip_offset: [f32; 2],
     queues: Option<wave::Queues>,
+    continuations: Option<w::Buffer>,
     indirect: Option<[w::Buffer; 2]>,
     signal: [w::TextureView; 2],
     guide: [w::TextureView; 2],
@@ -345,6 +313,8 @@ struct Programs {
     wave: Option<wave::Programs>,
     indirect: Option<[w::ComputePipeline; 2]>,
     trace: w::ComputePipeline,
+    columns: Option<dispatch::Columns>,
+    secondary: Option<(w::ComputePipeline, dispatch::Columns)>,
     queued: bool,
     filter: w::RenderPipeline,
 }
@@ -422,7 +392,15 @@ fn path_history_fits_both_planes_or_preserves_replay() {
 }
 
 impl Programs {
-    fn new(d: &w::Device, multi: bool, query: bool, textures: bool) -> Self {
+    fn new(
+        d: &w::Device,
+        multi: bool,
+        query: bool,
+        shading: path::Shading,
+        linear_lights: bool,
+        mode: dispatch::Mode,
+        compact: bool,
+    ) -> Self {
         let [main, resolve] = native::shaders(multi, query, settings().wave, settings().indirect);
         let shader = |source: String| {
             d.cached_shader_module(w::ShaderModuleDescriptor {
@@ -448,31 +426,48 @@ impl Programs {
             };
         #[cfg(not(all(xrg_experiment, xrg_live)))]
         let module = shader(main);
-        let queued = path::enabled()
-            && settings().path_queue
-            && settings().debug == 0
-            && d.limits().max_compute_workgroup_storage_size >= 520
-            && d.limits().max_compute_invocations_per_workgroup >= 128;
-        let trace = d.cached_compute_pipeline(&w::ComputePipelineDescriptor {
-            label: Some("XRack ray lighting"),
-            module: &module,
-            layout: None,
-            entry_point: Some(if queued { "trace_queued" } else { "trace" }),
-            compilation_options: w::PipelineCompilationOptions {
-                constants: &[
-                    (
-                        "PT_ONLY",
-                        f64::from(path::enabled() && settings().debug == 0),
-                    ),
-                    ("PT_TEXTURES", f64::from(textures)),
-                    (
-                        "PT_REPLAY",
-                        f64::from(path::enabled() && settings().path_resample),
-                    ),
-                ],
-                ..Default::default()
-            },
-            cache: None,
+        let queued = mode.queued;
+        let columns = mode.columns;
+        let build = |phase: u32| {
+            d.cached_compute_pipeline(&w::ComputePipelineDescriptor {
+                label: Some("XRack ray lighting"),
+                module: &module,
+                layout: None,
+                entry_point: Some(if phase != 0 {
+                    "trace_continuations"
+                } else if queued {
+                    "trace_queued"
+                } else if columns.is_some() {
+                    "trace_column"
+                } else {
+                    "trace"
+                }),
+                compilation_options: w::PipelineCompilationOptions {
+                    constants: &[
+                        (
+                            "PT_ONLY",
+                            f64::from(path::enabled() && settings().debug == 0),
+                        ),
+                        ("PT_LINEAR_LIGHTS", f64::from(linear_lights)),
+                        ("PT_PHASE", f64::from(phase)),
+                        ("PT_TEXTURES", f64::from(shading.textures())),
+                        ("PT_OPAQUE", f64::from(shading.opaque())),
+                        ("PT_PLAIN", f64::from(shading == path::Shading::Plain)),
+                        (
+                            "PT_REPLAY",
+                            f64::from(path::enabled() && settings().path_resample),
+                        ),
+                    ],
+                    ..Default::default()
+                },
+                cache: None,
+            })
+        };
+        let trace = build(u32::from(compact));
+        let secondary = columns.filter(|_| compact).map(|n| {
+            let next = build(2);
+            let table = dispatch::Columns::new(d, &next, n);
+            (next, table)
         });
         let fs = shader(resolve);
         let filter = d.cached_render_pipeline(&w::RenderPipelineDescriptor {
@@ -539,6 +534,8 @@ impl Programs {
         Self {
             wave,
             indirect,
+            columns: columns.map(|n| dispatch::Columns::new(d, &trace, n)),
+            secondary,
             trace,
             queued,
             filter,
@@ -659,7 +656,8 @@ impl View {
         let Some(h) = &self.history else {
             return (0, 0);
         };
-        let queues = h.queues.as_ref().map_or(0, wave::Queues::bytes);
+        let queues = h.queues.as_ref().map_or(0, wave::Queues::bytes)
+            + h.continuations.as_ref().map_or(0, w::Buffer::size);
         let textures = h
             .signal
             .iter()
@@ -706,7 +704,7 @@ impl View {
         e: &mut w::CommandEncoder,
         input: Inputs<'_>,
         stats: &mut SceneDrawStats,
-    ) -> Option<w::TextureView> {
+    ) -> Option<(w::TextureView, bool)> {
         let Inputs {
             surface,
             material,
@@ -715,6 +713,7 @@ impl View {
             color,
             depth,
             camera,
+            clip_offset,
             objects,
             lighting,
             screen,
@@ -792,12 +791,33 @@ impl View {
         stats.ray_tree_upload_bytes += self.scene.tree_upload_bytes;
         stats.ray_updated_nodes += self.scene.updated_nodes;
         stats.ray_budget_skips += self.scene.dropped as u64;
-        let variant = usize::from(multi) + 2 * usize::from(gpu.path_textures);
-        let pipeline = self.pipelines[variant]
-            .get_or_insert_with(|| Programs::new(d, multi, query, gpu.path_textures));
+        // light_eval.wgsl visits every light in order for counts up to
+        // sixteen. Elide the cluster decoder for those exact same lists.
+        let linear_lights = flags == PATH && cfg.debug == 0 && lights.len() <= 16;
+        let variant = gpu.shading.pipeline_index(multi, linear_lights);
+        let mode = *self
+            .dispatch
+            .get_or_init(|| dispatch::Mode::select(d, query));
+        let work = mode.work_bytes(extent, path_cache, path_resample);
+        let split_paths = work.is_some();
+        let pipeline = self.pipelines[usize::from(split_paths)][variant].get_or_insert_with(|| {
+            Box::new(Programs::new(
+                d,
+                multi,
+                query,
+                gpu.shading,
+                linear_lights,
+                mode,
+                split_paths,
+            ))
+        });
         let clip = camera.clip_rows();
         if self.history.as_ref().is_none_or(|h| {
-            h.path != path || h.size != size || h.extent != extent || h.cache_active != path_cache
+            h.path != path
+                || h.size != size
+                || h.extent != extent
+                || h.cache_active != path_cache
+                || h.continuations.is_some() != split_paths
         }) {
             let alloc = |label, extent: [u32; 2]| {
                 d.create_texture(&w::TextureDescriptor {
@@ -820,6 +840,7 @@ impl View {
                 size,
                 extent,
                 clip,
+                clip_offset,
                 path: path.to_vec(),
                 frame: 0,
                 still_frames: 0,
@@ -835,6 +856,7 @@ impl View {
                         mapped_at_creation: false,
                     })
                 }),
+                continuations: work.map(|bytes|dispatch::workspace(d,bytes)),
                 queues: pipeline
                     .wave
                     .as_ref()
@@ -872,8 +894,11 @@ impl View {
         // Reprojection checks the receiver, not the visibility of its light
         // paths. A moving door can invalidate a stationary floor's irradiance.
         let lighting_changed = h.lighting != *lighting;
-        let invalid_light =
-            path_cache && lighting_changed && !h.lighting.compatible_cache(lighting);
+        let light_history = if rr && flags == PATH && lighting_changed {
+            h.lighting.history_for(lighting)
+        } else {
+            LightHistory::Reuse
+        };
         let light_cut = population_cut(h.lighting.lights.len(), lights.len());
         if lighting_changed {
             h.lighting.lights.clone_from(lights);
@@ -907,7 +932,13 @@ impl View {
             && surface.is_some();
         let short_history =
             !cut && (pose_history || flags & PATH != 0 && cfg.denoise && motion.is_some());
-        if flags != h.flags || cut || (moving && !short_history) || invalid_light {
+        // A room replacement can preserve the lens and camera transform.
+        // Pass the same discontinuity to RR even in that case.
+        let reset = flags != h.flags || cut || light_history == LightHistory::Cut;
+        // Keep sampling new paths and supplying motion to RR when a moving
+        // beam only invalidates the short-lived indirect cache.
+        let temporal = cfg.temporal && light_history != LightHistory::Refresh;
+        if reset || (moving && !short_history) {
             h.frame = 0;
         }
         h.geometry = geometry;
@@ -1007,7 +1038,7 @@ impl View {
                 f32::from(u8::from(motion.is_some())),
                 (u32::from(surface.is_some())
                     | u32::from(cfg.adaptive && !rr) << 1
-                    | u32::from(cfg.temporal) << 2
+                    | u32::from(temporal) << 2
                     | u32::from(resample) << 3
                     | u32::from(flags & PATH != 0 && cfg.denoise && !rr) << 4
                     | u32::from(moving) << 5
@@ -1018,7 +1049,23 @@ impl View {
             ],
         );
         floats(&mut u, points.into_iter().flatten());
-        let emitters = path::append_emitters(&mut u, &self.scene, h.frame);
+        // Only the built-in temporal path filter consumes the jitter delta.
+        // RR and reservoir replay keep their own sample correspondence.
+        let shift = if !rr
+            && flags == PATH
+            && !path_resample
+            && cfg.step == 1
+            && cfg.debug == 0
+            && cfg.denoise
+            && temporal
+            && motion.is_some()
+            && h.frame > 0
+        {
+            path::history_shift(h.clip_offset, clip_offset)
+        } else {
+            None
+        };
+        let emitters = path::append_emitters(&mut u, &self.scene, h.frame, shift);
         floats(
             &mut u,
             [
@@ -1049,7 +1096,7 @@ impl View {
         floats(&mut u, lighting.fog.into_iter().flatten());
         floats(&mut u, camera.depth_row());
         stats.ray_motion_frames += u64::from(motion.is_some());
-        stats.ray_history_frames += u64::from(h.frame > 0 && cfg.temporal);
+        stats.ray_history_frames += u64::from(h.frame > 0 && temporal);
         if flags & PATH != 0 {
             stats.path_frames += 1;
             stats.path_bounces = cfg.bounces;
@@ -1057,6 +1104,12 @@ impl View {
             stats.path_denoised_frames += u64::from(cfg.denoise && !rr);
         }
         if cfg.log && flags & PATH != 0 && (cfg.log_all || h.frame == 0) {
+            if h.frame == 0 {
+                eprintln!(
+                    "XRack PT materials={:?} linear_lights={linear_lights}",
+                    gpu.shading
+                );
+            }
             eprintln!(
                 "XRack PT spp=1 bounces={} emitters={} denoise={} history={} rr={} restir_pt={path_resample} spatial={spatial} indirect_cache={path_cache} queue={} roulette={} map_bytes={}",
                 cfg.bounces,
@@ -1155,24 +1208,14 @@ impl View {
                 tex(22, material.map_or(color, |m| &m[0])),
                 tex(23, material.map_or(color, |m| &m[1])),
             ]);
-            let group = d.create_bind_group(&w::BindGroupDescriptor {
-                label: Some("Ray tracing"),
-                layout: &pipeline.trace.get_bind_group_layout(0),
-                entries: &entries,
-            });
-            let mut pass = crate::viewport_gpu_timing::compute_pass(
+            dispatch::record(
+                d,
                 e,
-                &w::ComputePassDescriptor {
-                    label: Some("Ray scene queries"),
-                    ..Default::default()
-                },
-            );
-            pass.set_pipeline(&pipeline.trace);
-            pass.set_bind_group(0, &group, &[]);
-            pass.dispatch_workgroups(
-                extent[0].div_ceil(if pipeline.queued { 16 } else { 8 }),
-                extent[1].div_ceil(8),
-                1,
+                pipeline,
+                extent,
+                &entries,
+                h.continuations.as_ref(),
+                cfg.log && h.frame == 0,
             );
         }
         if path_cache && cfg.log_all {
@@ -1210,7 +1253,8 @@ impl View {
         pass.draw(0..3, 0..1);
         h.frame = h.frame.wrapping_add(1);
         h.clip = clip;
-        rr.then(|| h.guide[curr].clone())
+        h.clip_offset = clip_offset;
+        rr.then(|| (h.guide[curr].clone(), reset))
     }
 }
 
@@ -1228,40 +1272,6 @@ mod tests {
         assert!(!population_cut(800, 801));
         assert!(!population_cut(0, 0));
     }
-    #[test]
-    fn cache_rejects_light_cuts_but_tracks_small_point_motion() {
-        let (_, mut lamp, _) = xrack_runtime::scene3d::viewport_lighting_for_geometry(
-            &Node::new("SceneView3D", None),
-            None,
-            None,
-            u64::MAX,
-        );
-        let point = |x| SceneLightSource::Point {
-            position: [x, 0., 0.],
-            inverse_range_squared: 0.25,
-        };
-        lamp.source = point(0.);
-        lamp.radiance = [2.; 3];
-        let original = RasterLighting {
-            lights: vec![lamp],
-            ..Default::default()
-        };
-        let mut now = RasterLighting {
-            lights: vec![lamp],
-            ..Default::default()
-        };
-        now.lights[0].source = point(0.05);
-        now.lights[0].radiance = [2.01; 3];
-        assert!(original.compatible_cache(&now));
-        now.lights[0].source = point(1.);
-        assert!(!original.compatible_cache(&now));
-        now.lights[0] = lamp;
-        now.lights[0].radiance = [0.; 3];
-        assert!(!original.compatible_cache(&now));
-        now.lights.clear();
-        assert!(!original.compatible_cache(&now));
-    }
-
     #[test]
     fn raster_and_ray_effects_share_one_owner_per_channel() {
         let mut node = Node::new("SceneView3D", None);

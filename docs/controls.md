@@ -8991,7 +8991,7 @@ Conventionally transparent particles caught can be sorted by depth or weighted t
 
 ### SoundEffect
 
-Declare a nonvisual `SoundEffect` at the component root. Mounting starts asynchronous preload of a local WAV. Enable the Cargo `media` feature or build with Bazel `--config=media`. Relative paths resolve against the declaring `.xr` file. Supported formats are 8-, 16-, 24- and 32-bit integer PCM and 32- or 64-bit floating-point WAV. Files are limited to ten seconds and 16 MiB.
+Declare a nonvisual `SoundEffect` at the component root. Mounting starts asynchronous preload of a local WAV. Enable the Cargo `media` feature or build with Bazel `--config=media`. Relative paths resolve against the declaring `.xr` file. Supported formats are 8-, 16-, 24- and 32-bit integer PCM and 32- or 64-bit floating-point WAV. Short clips stay in memory. For longer files the first second is preloaded and each active voice reads on a worker into a bounded queue. Keep the file available while the effect is mounted. Duration and compressed file size have no fixed cutoff. Use `MediaPlayer` for seeking, subtitles or audio with video.
 
 ```xr
 confirmation := SoundEffect {

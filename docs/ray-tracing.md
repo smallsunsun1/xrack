@@ -36,7 +36,9 @@ Explicit `query` mode returns an unsupported-adapter error.
 | `XRACK_PT_ROULETTE` | Default 1. Keep the first indirect segment and probabilistically terminate low-energy suffixes. Set to 0 for a fixed bounce limit. |
 | `XRACK_PT_RESTIR` | Set to `1` for temporal random replay or `spatial` to add a compatible neighbor's path. Requires path mode, denoising and temporal history. Off by default. |
 | `XRACK_PT_CACHE` | Reuse short-lived indirect radiance on rough dielectric surfaces in full-grid RR views with motion vectors. Enabled by default. Set to 0 for a fresh indirect path at each hit. |
-| `XRACK_PT_QUEUE` | Set to 1 for the bounded tile-local path queue. The default uses direct dispatch. |
+| `XRACK_PT_QUEUE` | Set to 1 for the experimental tile-local sorting pass. It disables column dispatch and the separate indirect worklist. |
+| `XRACK_PT_COMPACT` | Set to 0 to trace direct and indirect paths in the same pass. Windows NVIDIA Vulkan uses the compact worklist for full-grid RR with the indirect cache, column dispatch and no path replay. |
+| `XRACK_PT_STRIPES` | Automatic for native Windows NVIDIA Vulkan path tracing. Set to `1` for the single-dispatch reference or `2` through `32` for a column count. Explicit tile queues and software traversal keep their own dispatch. |
 | `XRACK_DLSS_PROFILE` | `quality` (default), `balanced` or `performance` for explicit DLSS. See the [Vulkan integration](../crates/xrack-renderer-wgpu/native/ngx/README.md). |
 | `XRACK_PT_DENOISE` | 1 by default. Set to 0 to turn off both the spatial filter and temporal accumulation in path mode. |
 | `XRACK_RT_STRIDE` | 1–4, default 1 for path mode and 2 for hybrid. Each traced pixel gets one camera sample. Stride 2 uses a quarter of the raster sample count. |
@@ -91,7 +93,12 @@ renderer recovery.
   copies in the same submission. The BLASes are still rebuilt for a
   changed pose. Model blending, morph-only meshes, oversized inputs and
   the portable BVH retain CPU deformation. Transform-only changes reuse
-  the mesh and its face data.
+  the mesh and its face data. When a raster material edit replaces a mesh
+  wrapper, [ray input matching](../crates/xrack-renderer-wgpu/src/scene3d/ray/scene/reuse.rs)
+  checks the shared geometry, selected triangle ranges and packed ray
+  properties. A matching rigid mesh keeps its BLAS. A matching skinned
+  mesh keeps its bind pose. The dynamic pose still updates every frame,
+  and the UV map table checks the mapped materials independently.
 - `XRACK_RT_STATS=1` reports reused pose allocations in `pose_reuse` and
   simultaneous morph and skin jobs in `morph_skin`. Use
   `XRACK_RT_VERIFY_SKIN=1` in a separate validation run to compare the
@@ -130,8 +137,9 @@ renderer recovery.
 - Reprojection checks depth, normal, luminance and motion. Changing owners,
   viewport or a large change in the light, instance or triangle count
   clears history. Hybrid traversal also rejects lighting and geometry
-  changes. In denoised path mode motion vectors can retain a short, clamped
-  estimate across small changes. Strong radiance disagreement rejects it. Static views accumulate up to 1,024 observations.
+  changes. In denoised path mode motion vectors can retain an estimate
+  across small changes. Static views without projection jitter accumulate
+  up to 1,024 observations.
 - The optional point-light experiment samples up to 32 lights without
   raster shadow maps. It subtracts a bounded estimate of occluded light
   after testing visibility. Unoccluded lights keep the raster result.
@@ -140,8 +148,10 @@ renderer recovery.
   vertex lanes store RGB emission. The path material word carries metallic,
   transmission, roughness and IOR. A camera ray tests glass even when it
   did not write opaque depth. Each hit reuses the forward light buffer,
-  scope checks, directional lights, spot cones and punctual falloff. Shadow
-  rays terminate at the first blocker. Each vertex also samples a triangle
+  scope checks, directional lights, spot cones and punctual falloff. For
+  up to 16 lights the shader visits the complete list in order without
+  decoding a cluster mask. Larger sets use the existing light grid.
+  Shadow rays terminate at the first blocker. Each vertex also samples a triangle
   from a 32-entry stratified table weighted by world area and luminance.
   Temporary selection storage is bounded to 4096 records. Subsequent segments sample diffuse,
   GGX reflection or dielectric refraction with total internal reflection.
@@ -168,6 +178,13 @@ renderer recovery.
   media remain approximations or unsupported.
 - The built-in filter stabilizes reprojection with depth, normal and
   luminance tests and filters detail relative to diffuse albedo.
+  In full-grid path views with motion vectors and alternating raster offsets,
+  the filter removes the jitter delta when testing for a stationary receiver.
+  A residual below 0.1 pixel per axis keeps the original pixel coordinate.
+  This avoids repeated rounding to a neighboring pixel. An accepted history
+  uses a moving average with an effective span of 2 to 14 observations.
+  Motion, smooth surfaces and a change in raster lighting shorten the span.
+  Reservoir replay and RR retain their own correspondence rules.
   The opt-in RR path submits unfiltered ray results and guide buffers
   to NGX. Confirm successful RR with the dedicated counter.
 - Path resampling is separate from ReSTIR GI. A fresh sample competes
@@ -182,10 +199,29 @@ renderer recovery.
   blocks. Depth, normal, material, camera and illumination checks reject
   unreliable history. Glossy surfaces and glass always trace fresh paths.
   Minor movement of a local light can leave a short indirect response.
+  For a moving spotlight, reuse depends on the cone width, change in
+  direction, distance traveled and light range. Moderate motion refreshes
+  indirect samples while preserving RR history. A sudden turn, a change in
+  cone shape or a scene cut also resets reconstruction.
   Both the cache and the path reservoir use 16 bytes per traced pixel for
   two RGBA16F histories. Above the texture width limit or a combined
   160 MiB budget, the cache is disabled and explicit replay is preserved.
-- Each optional queue holds at most 128 pixel indices and two counters in
+- When compaction is active the first pass evaluates camera intersections,
+  emission, direct light and visibility. Completed pixels publish immediately.
+  A surviving indirect path appends one 96-byte entry with its surface, ray,
+  throughput, sampling probability, lighting and pixel seed. The second pass
+  finishes exactly those paths, writes the RR guides and updates the cache.
+  The camera pipeline stops its loop at the first vertex. The indirect
+  pipeline starts with the stored ray at bounce one, so its generated code
+  can omit camera-only ambient light, guides and history checks. The inline
+  path visits both types of vertex. All three use the same bounce budget,
+  random seeds, visibility tests and throughput rules.
+  Each column reuses the same allocation. At 2560 × 1440 the default grid
+  reserves 44,236,928 bytes including counters. If all rays in one column
+  would exceed 48 MiB or a device limit, the inline path stays active.
+  Check `compact` and `scratch_bytes` with `XRACK_RT_STATS=1`. The ordering
+  and floating-point evaluation can differ across these shader variants.
+- The optional tile-local queue holds at most 128 pixel indices and two counters in
   520 bytes of workgroup memory. A 16 × 8 tile separates likely refreshes
   from potential cache hits before checking visibility. There is no
   device-wide queue, global sort, or CPU synchronization. The extra
@@ -267,6 +303,24 @@ Use the normal timing and memory comparison on an idle, pinned device.
 
 ## Validation
 
+### Check path dispatch and material capture
+
+The automatic path uses 8 × 4 workgroups in separate compute passes on the
+same command encoder. At a 2560 × 1440 DLSS Quality input it schedules
+eight vertical strips. Each invocation recovers its absolute coordinate
+before bounds checking, sampling, reprojection or writing reconstruction
+guides. The last strip can overrun the edge. It cannot wrap into another row.
+This leaves the number of rays, bounces and effects unchanged. At startup,
+`XRACK_RT_STATS=1` reports the number of columns and workgroups per column.
+For GPU timing, include every `Ray scene queries` pass in the same view.
+
+When the scene requests its opaque depth prepass, the full-resolution
+ray material capture can use a single-sample conservative depth seed.
+The existing depth bias preserves equal-depth tie handling. This does not
+change the main color sample count. Explicit material prepasses, custom
+depth tests, scissored captures and the separate reduced-resolution guide
+path are excluded from this extra draw.
+
 See [headless GPU validation](benchmarks/gpu.md) for adapter selection, strict probes and cross-build regression gates.
 
 For an offscreen comparison in a single process configuration use
@@ -312,6 +366,15 @@ for a local sphere. Its shader broadens the diffuse terminator per color
 channel and keeps specular sharp. It assumes constant local curvature and
 does not integrate transport through an arbitrary mesh. See the existing
 `authored_texture.xr` for parallax height mapping.
+
+For a native RR comparison on Windows and NVIDIA Vulkan, run the same
+camera route in fresh processes with `XRACK_PT_COMPACT=0` and then with
+the variable unset. Keep `XRACK_PT_STRIPES` automatic. Check
+`XRACK_RT_STATS=1` for `rr=true`, `compact=true` and the input and output
+sizes. The inline control should show `compact=false`. Measure movement
+and turns separately from initial loading, and compare both fixed seconds
+and sliding one-second windows of distinct displayed frames. Compare still
+frames taken at the same simulation tick separately from frame rate.
 
 On Windows, use a current driver and a working DXC installation. Run the
 following commands from PowerShell. Use a new report directory per run.

@@ -18,8 +18,10 @@ struct Args {
     rust_component: Vec<String>,
     #[arg(long)]
     rust_asset_pack: bool,
-    #[arg(long, requires = "rust_asset_pack")]
+    #[arg(long)]
     split_meshes: bool,
+    #[command(flatten)]
+    external: rust_emit::ExternalOptions,
     #[arg(long)]
     restrict_assets: bool,
     #[arg(long = "asset")]
@@ -40,6 +42,12 @@ enum Target {
 }
 
 fn run(args: Args, session: Option<&mut rust_emit::BuildSession>) -> Result<(), CompilerError> {
+    if args.external.rust_external_assets && !matches!(args.emit, Target::Rust | Target::RustMeshes)
+    {
+        return Err(CompilerError::Resources(
+            "external assets require native Rust or mesh output".into(),
+        ));
+    }
     if args.units.enabled() && !matches!(args.emit, Target::Rust) {
         return Err(CompilerError::Resources(
             "AOT units require --emit rust".into(),
@@ -63,6 +71,7 @@ fn run(args: Args, session: Option<&mut rust_emit::BuildSession>) -> Result<(), 
         sources: (args.restrict_sources || !args.sources.is_empty())
             .then_some(args.sources.as_slice()),
         pack: args.rust_asset_pack,
+        external: args.external,
         split: args.split_meshes,
     };
     match session {

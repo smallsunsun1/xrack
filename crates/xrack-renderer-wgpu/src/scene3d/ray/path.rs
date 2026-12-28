@@ -9,6 +9,101 @@ pub(super) fn enabled() -> bool {
     super::settings().flags & PATH != 0
 }
 
+// Select on the complete set of potentially hit materials, including
+// secondary rays. A packed table may contain vertex colors without textures.
+// Do not infer transmission from raster opacity or the active camera shot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Shading {
+    General { textures: bool },
+    Opaque { textures: bool },
+    Plain,
+}
+
+impl Shading {
+    pub fn classify(
+        materials: impl Iterator<Item = (f32, [f32; 3])>,
+        maps: bool,
+        textures: bool,
+    ) -> Self {
+        let mut plain = !maps && !textures;
+        for (transmission, emission) in materials {
+            if transmission != 0. {
+                return Self::General { textures };
+            }
+            plain &= emission == [0.; 3];
+        }
+        if plain {
+            Self::Plain
+        } else {
+            Self::Opaque { textures }
+        }
+    }
+
+    pub fn pipeline_index(self, multi: bool, linear_lights: bool) -> usize {
+        usize::from(multi) + 2 * self.index() + 10 * usize::from(linear_lights)
+    }
+
+    fn index(self) -> usize {
+        match self {
+            Self::General { textures } => usize::from(textures),
+            Self::Opaque { textures } => 2 + usize::from(textures),
+            Self::Plain => 4,
+        }
+    }
+
+    pub fn textures(self) -> bool {
+        match self {
+            Self::General { textures } | Self::Opaque { textures } => textures,
+            Self::Plain => false,
+        }
+    }
+
+    pub fn opaque(self) -> bool {
+        !matches!(self, Self::General { .. })
+    }
+}
+
+#[test]
+fn shader_selection_retains_transmission_emitters_and_sparse_color_tables() {
+    let empty = (0., [0.; 3]);
+    let emitter = (0., [0., 1., 0.]);
+    let glass = (0.7, [0.; 3]);
+    let plain = Shading::classify([empty].into_iter(), false, false);
+    assert_eq!(plain, Shading::Plain);
+    let mesh_light = Shading::classify([empty, emitter].into_iter(), false, false);
+    let colors = Shading::classify([empty].into_iter(), true, false);
+    assert_eq!(mesh_light, Shading::Opaque { textures: false });
+    assert_eq!(mesh_light, colors);
+    let mut keys = std::collections::BTreeSet::from([plain.index()]);
+    for textures in [true, false] {
+        let solid = Shading::classify([empty, emitter].into_iter(), true, textures);
+        let transparent = Shading::classify([empty, emitter, glass].into_iter(), true, textures);
+        assert!(solid.opaque() && !transparent.opaque());
+        assert_eq!(transparent.textures(), textures);
+        assert!(keys.insert(solid.index()));
+        assert!(keys.insert(transparent.index()));
+    }
+    assert_eq!(keys.into_iter().collect::<Vec<_>>(), [0, 1, 2, 3, 4]);
+    let mut pipelines = std::collections::BTreeSet::new();
+    for shading in [
+        plain,
+        mesh_light,
+        Shading::Opaque { textures: true },
+        Shading::General { textures: true },
+        Shading::General { textures: false },
+    ] {
+        for multi in [false, true] {
+            for linear in [false, true] {
+                assert!(pipelines.insert(shading.pipeline_index(multi, linear)));
+            }
+        }
+    }
+    assert_eq!(
+        pipelines.into_iter().collect::<Vec<_>>(),
+        (0..20).collect::<Vec<_>>()
+    );
+}
+
 // The acceleration geometry uses XYZ only. Each spare W lane holds
 // one emission channel and an octahedral vertex normal. Pack scalar PBR factors in the existing fourth color word.
 // The positive exponent stays finite and normal even for zero roughness.
@@ -100,7 +195,34 @@ fn stratify(cdf: &[(f64, Emitter)], frame: u32) -> [Emitter; MAX_AREA] {
     samples
 }
 
-pub(super) fn append_emitters(out: &mut Vec<u8>, scene: &Scene, frame: u32) -> usize {
+/// Expected old UV minus current UV for an unmoving surface. Raster offsets
+/// use NDC, while a texture has its origin at the top left.
+pub(super) fn history_shift(previous: [f32; 2], current: [f32; 2]) -> Option<[f32; 2]> {
+    (previous != current).then_some([
+        (previous[0] - current[0]) * 0.5,
+        (current[1] - previous[1]) * 0.5,
+    ])
+}
+
+#[test]
+fn path_reprojection_separates_subpixel_jitter_from_real_camera_motion() {
+    let old = [-0.5 / 2560., -0.5 / 1440.];
+    let new = old.map(|v| -v);
+    assert_eq!(history_shift(old, old), None);
+    let forward = history_shift(old, new).unwrap();
+    assert_eq!(forward, [-0.5 / 2560., 0.5 / 1440.]);
+    assert_eq!(history_shift(new, old), Some(forward.map(|v| -v)));
+    // The residual after compensating the raster shift is measured in pixels.
+    let movement = (forward[0] + 4. / 2560. - forward[0]) * 2560.;
+    assert!((movement - 4.).abs() < 1e-5);
+}
+
+pub(super) fn append_emitters(
+    out: &mut Vec<u8>,
+    scene: &Scene,
+    frame: u32,
+    shift: Option<[f32; 2]>,
+) -> usize {
     let mut cdf = Vec::new();
     let mut total = 0.;
     let mut count = 0usize;
@@ -146,7 +268,8 @@ pub(super) fn append_emitters(out: &mut Vec<u8>, scene: &Scene, frame: u32) -> u
             }
         }
     }
-    floats(out, [total as f32, 0., 0., 0.]);
+    let [du, dv] = shift.unwrap_or_default();
+    floats(out, [total as f32, f32::from(shift.is_some()), du, dv]);
     floats(out, stratify(&cdf, frame).into_iter().flatten().flatten());
     count
 }

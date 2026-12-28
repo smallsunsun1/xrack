@@ -204,7 +204,16 @@ Pass `--native metal` on Apple silicon. Adjust the player path for your Cargo ta
 
 ## Export a player
 
-Choose a new destination for each export. Desktop packaging checks each level using a temporary connected build, then builds the normal player without enabling `studio`. Keep the executable beside `content.xrgame`. A custom game must load the adjacent content directory as the [standard launcher](../crates/xrack/src/engine/launch.rs) does.
+The starter declares `external-ui = "ui/orbit.xr"` under
+`[package.metadata.xrack]`. This allows [Studio to reuse the Cargo player](native-game-assets.md#reuse-a-player-after-a-view-edit)
+when only art changes. Use the same entry as `build.rs` and update both
+when renaming the view. Studio checks generated Rust before handing the new
+archive to a player. The starter also assigns a separate, feature-gated
+`studio-bin` for validation so a desktop bundle can reuse the regular
+player and validator on Windows. Ordinary Cargo commands keep their own
+input tracking.
+
+Choose a new destination for each export. Desktop packaging checks each level using a temporary connected build, then builds the normal player without enabling `studio`. Keep the executable beside `content.xrgame`. The generated desktop starter [cooks its view assets separately](native-game-assets.md#build-a-desktop-game-with-cargo). Include `xrack-player.xrassets` and `content/xrack_ui.xra` in the installation. Run the player with `--verify-assets` from outside the source tree to check every view resource. The Cargo input list and build directories stay on the developer machine. A custom game must load the adjacent content directory as the [standard launcher](../crates/xrack/src/engine/launch.rs) does.
 
 ```sh
 out="$(mktemp -d)"
@@ -213,12 +222,44 @@ out="$(mktemp -d)"
 "$studio" cargo export "$game" --trust --platform ios-simulator --output "$out/sim"
 ```
 
-The starter packages every declared level and all asset inputs for Web and mobile. Call `embedded_level(Some("reverse"))` to start a particular scene or `embedded_asset("tower")` to look up a resource. `None` follows the current manifest entry. Supply a Rust library target and install the corresponding Rust target for the platform. Web export needs a matching `wasm-bindgen` CLI, `start(canvas)` and a WebGPU-capable browser on localhost or HTTPS. Run [the browser check](../tests/web/cargo_game.cjs) with Playwright available. The Apple silicon simulator export links `Game.app` using Xcode and the native platform sources. Use `xcrun simctl install booted "$out/sim/Game.app"` and `xcrun simctl launch booted org.xrack.local.orbit`. Device iOS export links an unsigned Game.app and includes the game static library. Provision and sign the app with the intended bundle identifier before installing it. Android export provides a shared library for a configured Cargo cross-linker. Native mobile libraries require the platform host and deployment configuration. These commands do not sign a store release.
+The starter exports [separate project and view archives](native-game-assets.md#web-and-mobile-storage) on Web and mobile. Keep `content/world.xra` and `content/xrack_ui.xra` beside the Web player or in the platform package. Studio reads the selected package's build output, then collects declared levels and asset inputs. After startup, call `embedded_level(Some("reverse"))` to load another scene or `embedded_asset("tower")` to retrieve a resource. `None` follows the manifest entry. These names remain available to existing game code.
 
+Supply a Rust library target and install the corresponding Rust target for the platform. Web export needs a matching `wasm-bindgen` CLI, `start(canvas)` and a WebGPU-capable browser on localhost or HTTPS. Run [the browser check](../tests/web/cargo_game.cjs) with Playwright available. The Apple silicon simulator export links `Game.app` using Xcode and the native platform sources. Use `xcrun simctl install booted "$out/sim/Game.app"` and `xcrun simctl launch booted org.xrack.local.orbit`. Device iOS export links an unsigned Game.app and includes the game static library. Provision and sign the app with the intended bundle identifier before installing it. Android export provides a shared library for a configured Cargo cross-linker. Native mobile libraries require the platform host and deployment configuration. These commands do not sign a store release.
+
+
+### Fonts for a browser game
+
+A browser cannot rely on the desktop's system fallback fonts. List up to
+eight TTF or OTF files in fallback order. Include the applicable license
+for each file. For example, add the following array under the existing
+`package.metadata.xrack` section of the game's Cargo manifest.
+
+```toml
+[package.metadata.xrack]
+content = "world"
+web-fonts = [
+    { file = "fonts/primary.ttf", license = "fonts/primary-license.txt" },
+    { file = "fonts/symbols.otf", license = "fonts/symbols-license.txt" },
+]
+```
+
+Keep these files inside the game package. Studio streams each font into
+`content/world.xra` during Web export and places its notice in
+`licenses/fonts/`. The font order is independent of the platform's locale.
+The starter loads the declared faces through `GameFiles::web_fonts`
+before mounting a canvas. With no configured faces it uses the starter's
+Latin fallback. A custom game can pass the returned list as the `fonts`
+field of `xrack::web::Options`. Verify non-Latin labels, punctuation and
+symbols on a browser without the project's system fonts.
+
+Use `python3 tools/release/test_cargo_game.py --export-platform web` with
+the matching WebAssembly toolchain and Playwright to test the external
+asset path, including a missing archive. Multiple `--export-platform`
+arguments also check other installed platform toolchains.
 
 ### Android packaging from the checkout
 
-Install the Rust `aarch64-linux-android` target. The packaging helper uses Bazel's pinned Android toolchain, the native Kotlin activity and the selected Cargo game. Run it from the checkout.
+Install the Rust `aarch64-linux-android` target. The packaging helper uses Bazel's pinned Android toolchain, the native Kotlin activity and the selected Cargo game. It selects the Windows host profile on Windows and reads the compiler and linker paths from the toolchain graph. Run it from the checkout.
 
 ```sh
 python3 bindings/sdk/android/package_game.py "$game" --trust --studio "$studio" \
@@ -240,7 +281,7 @@ Use a fresh report path. Only `--install --device ID` authorizes installation or
 
 ## Verify a consumer
 
-Build Studio and the matching compiler as above. With a GPU available, run `python3 tools/release/test_cargo_game.py` from the checkout. It creates a temporary external Cargo project, tests a moved asset, validates embedded levels, exercises the connected GPU viewport and checkpoint transfer, then moves the project away and runs the packaged player from another directory.
+Build Studio and the matching compiler as above. With a GPU available, run `python3 tools/release/test_cargo_game.py` from the checkout. It creates a temporary external Cargo project, tests a moved asset, replaces a view texture while checking that the player remains identical, validates all declared levels, exercises the connected GPU viewport and checkpoint transfer, then moves the project away and runs the packaged player from another directory.
 
 ## Ship a set of native game plugins
 

@@ -24,6 +24,16 @@ fn check_current(cancelled: &AtomicBool) -> Result<(), String> {
     Ok(())
 }
 
+// Local paths have already been decoded. A question mark in a Windows
+// verbatim prefix (or a Unix filename) is part of the path. Only remote
+// locations have a URL query to strip before choosing the loader.
+fn resource_path(source: &ExternalSource) -> &Path {
+    source.path.as_deref().unwrap_or_else(|| {
+        let location = source.location.as_str();
+        Path::new(location.split_once('?').map_or(location, |(path, _)| path))
+    })
+}
+
 fn prepare(source: ExternalSource, cancelled: &AtomicBool) -> Result<ExternalFactory, String> {
     // Reading a source can run in parallel with compilation. Limit the
     // expensive preparation stage to one request to bound native memory.
@@ -36,12 +46,8 @@ fn prepare(source: ExternalSource, cancelled: &AtomicBool) -> Result<ExternalFac
         .path
         .as_deref()
         .unwrap_or_else(|| Path::new(&source.location));
-    let resource = source
-        .location
-        .split('?')
-        .next()
-        .unwrap_or(&source.location);
-    let packaged = Path::new(resource)
+    let resource = resource_path(&source);
+    let packaged = resource
         .file_name()
         .is_some_and(|name| name == "xrack-module.json");
     let package_ir;
@@ -68,9 +74,9 @@ fn prepare(source: ExternalSource, cancelled: &AtomicBool) -> Result<ExternalFac
     let module = if packaged {
         let text = std::fs::read_to_string(filename).map_err(|error| error.to_string())?;
         xrack_mlir::Module::parse(&text)?
-    } else if resource.ends_with(".mlir") {
+    } else if resource.extension().is_some_and(|ext| ext == "mlir") {
         xrack_mlir::Module::parse(&source.text)?
-    } else if resource.ends_with(".xr") {
+    } else if resource.extension().is_some_and(|ext| ext == "xr") {
         let document = xrack_parser::parse(&source.text).map_err(|diagnostics| {
             diagnostics
                 .into_iter()
@@ -206,6 +212,22 @@ mod tests {
     use std::sync::atomic::AtomicU64;
 
     #[test]
+    fn loader_keeps_local_paths_and_ignores_only_remote_query_strings() {
+        let mut source = ExternalSource {
+            location: "https://example.invalid/scene.mlir?name=file.xr".into(),
+            path: None,
+            component: None,
+            text: String::new(),
+        };
+        assert_eq!(resource_path(&source).extension().unwrap(), "mlir");
+        let path = PathBuf::from(r"\\?\C:\场景 1\scene.xr");
+        source.location = path.to_string_lossy().into_owned();
+        source.path = Some(path.clone());
+        assert_eq!(resource_path(&source), path);
+        assert_eq!(resource_path(&source).extension().unwrap(), "xr");
+    }
+
+    #[test]
     fn external_handoff_keeps_resolved_imports_and_file_assets() {
         struct TestDirectory(PathBuf);
         impl Drop for TestDirectory {
@@ -239,6 +261,7 @@ mod tests {
             export component Body inherits Rectangle { Panel {} }
         "#;
         std::fs::write(&entry, text).unwrap();
+        let entry = entry.canonicalize().unwrap();
         let source = ExternalSource {
             location: entry.to_string_lossy().into_owned(),
             path: Some(entry),

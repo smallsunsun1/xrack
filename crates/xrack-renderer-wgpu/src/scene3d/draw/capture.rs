@@ -156,6 +156,7 @@ impl GeometryPass<'_> {
         post: &PostSettings<'_>,
         ray_surface: bool,
         scissor: Option<[f64; 4]>,
+        depth: &mut depth::MaterialDepth<'_>,
     ) -> Option<EffectSurface> {
         let view = self.view;
         if view.offscreen || !(post.needs_effect_surface() || ray_surface) {
@@ -182,6 +183,26 @@ impl GeometryPass<'_> {
             material,
         )?;
         let mut pass = if let Some([base, emissive]) = &surface.material {
+            let clear = wgpu::LoadOp::Clear(raster_camera.depth_clear());
+            // Use only the established conservative opaque depth path. It
+            // biases the seed away from the camera, preserving strict depth
+            // tests, cutouts, equal-depth order and the primary MSAA surface.
+            let load = if surface_size == raster_size
+                && scissor.is_none()
+                && depth.can_seed_capture()
+                && self.draws.is_some()
+            {
+                depth.record(
+                    ctx,
+                    gpu,
+                    self.draws,
+                    depth::Stage::Capture(clear),
+                    &surface.depth.view,
+                );
+                wgpu::LoadOp::Load
+            } else {
+                clear
+            };
             let colors = [&surface.view, base, emissive].map(|view| {
                 Some(wgpu::RenderPassColorAttachment {
                     view,
@@ -206,7 +227,7 @@ impl GeometryPass<'_> {
                     depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                         view: &surface.depth.view,
                         depth_ops: Some(wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(raster_camera.depth_clear()),
+                            load,
                             store: wgpu::StoreOp::Store,
                         }),
                         stencil_ops: None,

@@ -5,7 +5,8 @@ pub use routing::{Insert, NamedBus, SendRoute};
 mod source;
 mod wave;
 pub use source::{
-    SAMPLE_RATE, SoundBus, SoundClip, SoundFinished, SoundListener, SoundSource, sound_frames,
+    SAMPLE_RATE, SceneSound, SoundBus, SoundClip, SoundFinished, SoundListener, SoundSource,
+    sound_frame_count, sound_frames,
 };
 pub use wave::StereoWaveWriter;
 use xrack_ecs::{Component, Reflect};

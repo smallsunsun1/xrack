@@ -33,8 +33,10 @@ $env:XRACK_GPU_CAPABILITIES = "1"
 The config applies a packaging aspect to each requested `rust_binary`.
 It writes a separate `<target>.dlss/` directory containing the executable,
 DLL runfiles, `xrack_ngx.dll`, `nvngx_dlss.dll`, `nvngx_dlssd.dll` and NVIDIA's
-license. Keep the game's regular assets and any separately packaged runtime
-components with that staged executable. Run the staged copy directly.
+license. The aspect stages declared native `.xra` runfiles under `content/`
+and copies the optional `.xrassets` inventory beside the executable. Each
+archive has its own copy action. Keep the game's audio files, movies and
+other runtime dependencies together with this directory. Run the staged copy directly.
 `bazel run` still selects the original program. The runtime alone is also
 available as `bazel build --config=dlss //crates/xrack-renderer-wgpu/native/ngx:runtime`.
 

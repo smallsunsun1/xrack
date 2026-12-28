@@ -20,7 +20,7 @@ object XRackPhotoPicker {
     suspend fun pickVideos(
         activity: Activity,
         limit: Int = 1,
-        maxTotalBytes: Long = 256L * 1024 * 1024,
+        maxTotalBytes: Long = Long.MAX_VALUE,
     ): XRackOpenedDocuments? = pickMedia(activity, limit, maxTotalBytes, "video/*")
 
     private suspend fun pickMedia(

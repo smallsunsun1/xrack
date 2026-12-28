@@ -7,7 +7,7 @@ bazel run --config=android --config=mobile-media //examples/mobile-video-picker:
 bazel run --config=ios-sim --config=mobile-media //examples/mobile-video-picker:ios_app
 ```
 
-Rust uses `DesktopWindow::select_videos(1)`. Use `select_videos_with_byte_limit` to override the default 256 MiB total. Android and Swift SDKs expose `XRackPhotoPicker.pickVideos`. Keep the returned selection alive while the player is using its files. The picker restricts access to the files selected by the user.
+Rust uses `DesktopWindow::select_videos(1)`. The default no longer imposes a 256 MiB quota. Use `select_videos_with_byte_limit` to cap the total size of the copies. Android and Swift SDKs expose `XRackPhotoPicker.pickVideos`. Keep the returned selection alive while the player is using its files. The picker restricts access to the files selected by the user.
 
 To record, call Rust `DesktopWindow::record_video()` or Kotlin and Swift `XRackCamera.recordVideo`. Keep the returned capture alive while using its file. The default recording limit is 60 seconds and the app accepts files up to 256 MiB. iOS requires `NSCameraUsageDescription` and `NSMicrophoneUsageDescription` and a device with a camera. Android delegates camera and audio capture to the installed system camera app.
 

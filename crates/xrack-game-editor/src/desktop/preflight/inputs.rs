@@ -68,7 +68,12 @@ impl PreflightReport {
                     return Err(invalid("Expected a file inside the project"));
                 }
                 let info = full.metadata()?;
-                if info.len() > xrack_assets::MAX_ASSET_BYTES {
+                // Sound inputs are decoded incrementally. Count their full
+                // bytes in the release budget without applying the limit for
+                // whole-file importers to a streamed source.
+                if info.len() > xrack_assets::MAX_ASSET_BYTES
+                    && !assets.iter().all(|key| crate::assets::sound_key(key))
+                {
                     return Err(invalid("Asset input exceeds the import limit"));
                 }
                 Ok(info.len())

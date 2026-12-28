@@ -44,7 +44,34 @@ impl UnitOptions {
         self.aot_crate.is_some()
     }
 }
+#[derive(Debug, Default, clap::Args)]
+pub(super) struct ExternalOptions {
+    /// Write an installed .xra archive instead of linking art into Rust.
+    #[arg(long, requires = "output", conflicts_with = "rust_asset_pack")]
+    pub rust_external_assets: bool,
+    /// Bazel runtime location of the installed .xra file.
+    #[arg(long, requires = "rust_external_assets", value_name = "PATH")]
+    pub asset_runfile: Option<String>,
+    /// Cook each standalone GLB in its own action and .xra file.
+    #[arg(long, requires = "rust_external_assets")]
+    pub mesh_shards: bool,
+    /// Names resolved and validated by independent asset actions.
+    #[arg(
+        long = "file-shard",
+        requires = "rust_external_assets",
+        value_name = "FILE"
+    )]
+    pub file_shards: Vec<String>,
+    /// Emit a separate build-only import request file per standalone asset.
+    #[arg(long, requires = "file_shards")]
+    split_asset_plans: bool,
+    /// Load typed literals from a separate data file instead of a linked value crate.
+    #[arg(long,requires_all=["aot_values","rust_external_assets"])]
+    aot_runtime_values: bool,
+}
+
 pub(super) struct Job<'a> {
+    pub external: ExternalOptions,
     pub units: UnitOptions,
     pub mode: Mode,
     pub input: &'a str,
@@ -65,6 +92,24 @@ pub(super) struct BuildSession {
 }
 
 impl Job<'_> {
+    fn write_plan(&self, path: &Path, data: &[u8]) -> Result<(), CompilerError> {
+        if self.external.split_asset_plans {
+            let plans = xrack_resources::native::import_plans(
+                serde_json::from_slice(data)?,
+                &self.external.file_shards,
+                self.split && !self.external.mesh_shards,
+            )
+            .map_err(|e| CompilerError::Resources(e.to_string()))?;
+            for (file, requests) in plans {
+                write_bytes(
+                    path.with_added_extension(format!("import.{file}.json")),
+                    &serde_json::to_vec(&requests)?,
+                )?;
+            }
+        }
+        write_bytes(path.with_added_extension("meshes.json"), data)
+    }
+
     pub fn generate(self) -> Result<(), CompilerError> {
         let mut session = BuildSession {
             compiler: xrack_compiler::aot::Session::single_use(),
@@ -78,6 +123,25 @@ impl Job<'_> {
     }
 
     pub fn generate_in(self, session: &mut BuildSession) -> Result<(), CompilerError> {
+        let external = self.external.rust_external_assets;
+        if self.external.split_asset_plans && self.mode != Mode::Aot {
+            return Err(CompilerError::Resources(
+                "--split-asset-plans requires --emit rust".into(),
+            ));
+        }
+        if self.split && !self.pack && !external {
+            return Err(CompilerError::Resources(
+                "--split-meshes requires an asset pack".into(),
+            ));
+        }
+        if external
+            && (self.mode == Mode::Live
+                || (self.external.mesh_shards && !self.split && self.mode != Mode::Meshes))
+        {
+            return Err(CompilerError::Resources(
+                "external assets require native AOT output and a mesh plan for shards".into(),
+            ));
+        }
         if self.mode != Mode::Aot && (!self.components.is_empty() || self.pack) {
             return Err(CompilerError::Resources(
                 "component selection and resource packs require --emit rust".into(),
@@ -88,9 +152,9 @@ impl Job<'_> {
             source,
         })?;
         if let Some(prefix) = &self.units.aot_crate {
-            if self.mode != Mode::Aot || self.components.len() != 1 || self.split {
+            if self.mode != Mode::Aot || self.components.len() != 1 || (self.split && !external) {
                 return Err(CompilerError::Resources(
-                    "AOT units require one root without mesh sidecars".into(),
+                    "AOT units require one root and native output for separate meshes".into(),
                 ));
             }
             let path = self
@@ -98,7 +162,8 @@ impl Job<'_> {
                 .as_deref()
                 .ok_or_else(|| CompilerError::Resources("AOT units require -o FILE.rs".into()))?;
             let pack = self.pack.then(|| pack_file(Some(path))).transpose()?;
-            let compiled = session.compiler.compile(
+            let native = path.with_extension("xra");
+            let compiled = session.compiler.compile_to(
                 &source,
                 self.input,
                 self.sources,
@@ -113,6 +178,14 @@ impl Job<'_> {
                 },
                 self.units.aot_values,
                 &self.units.aot_panel,
+                external.then_some(xrack_compiler::NativeOutput {
+                    file: &native,
+                    runfile: self.external.asset_runfile.as_deref(),
+                    split: self.split,
+                    shards: self.external.mesh_shards,
+                    files: &self.external.file_shards,
+                    runtime_values: self.external.aot_runtime_values,
+                }),
             )?;
             // The compiler has advanced. Drop previous bytes on any output
             // failure so a later request cannot mistake old data for a hit.
@@ -120,6 +193,9 @@ impl Job<'_> {
             session.formatting_hits = 0;
             let reuse = session.compiler.reuse();
             let files = compiled.outputs(path)?;
+            if let Some(data) = &compiled.meshes {
+                self.write_plan(path, data)?;
+            }
             if let Some((file, bytes)) = files.values {
                 write_bytes(file, &bytes)?;
             }
@@ -150,6 +226,18 @@ impl Job<'_> {
             }
             return write_bytes(path.with_added_extension("units.json"), &files.manifest);
         }
+        if self.mode == Mode::Meshes && external {
+            let path = self
+                .output
+                .as_deref()
+                .ok_or_else(|| CompilerError::Resources("missing .xra output".into()))?;
+            return xrack_compiler::generate_native_meshes(
+                &source,
+                self.assets.unwrap_or_default(),
+                path,
+                self.external.mesh_shards,
+            );
+        }
         if self.mode == Mode::Meshes {
             let (path, name) = pack_file(self.output.as_deref())?;
             let (tokens, bytes) = xrack_compiler::generate_mesh_library(
@@ -166,6 +254,27 @@ impl Job<'_> {
         }
         let tokens = if self.mode == Mode::Live {
             xrack_compiler::generate_live_document(&doc, self.input, self.assets)?
+        } else if external {
+            let path = self.output.as_deref().ok_or_else(|| {
+                CompilerError::Resources("native assets require -o FILE.rs".into())
+            })?;
+            let (tokens, plan) = xrack_compiler::generate_to_native_pack(
+                &doc,
+                self.input,
+                self.assets,
+                xrack_compiler::NativeOutput {
+                    file: &path.with_extension("xra"),
+                    runfile: self.external.asset_runfile.as_deref(),
+                    split: self.split,
+                    shards: self.external.mesh_shards,
+                    files: &self.external.file_shards,
+                    runtime_values: self.external.aot_runtime_values,
+                },
+            )?;
+            if let Some(bytes) = plan {
+                self.write_plan(path, &bytes)?;
+            }
+            tokens
         } else if self.pack {
             let (path, name) = pack_file(self.output.as_deref())?;
             let (tokens, bytes) = if self.split {
@@ -330,4 +439,65 @@ fn formatting_preserves_operators_paths_and_literal_contents() {
         input.to_string(),
         output.parse::<TokenStream>().unwrap().to_string()
     );
+}
+
+#[test]
+fn asset_request_changes_stay_in_the_affected_plan() {
+    use xrack_resources::{MeshPlan, native::import_plans};
+    let data = serde_json::json!({
+        "entry": "ui/root.xr",
+        "requests": {
+            "first":{"url":"a/cube.glb","automatic_lod":false,"lightmap_uv":false},
+            "second":{"url":"child/../a/cube.glb","automatic_lod":true,"lightmap_uv":true},
+            "other":{"url":"b/tree.glb","automatic_lod":false,"lightmap_uv":false}
+        },
+        "textures":{"image":"tiles/stone.png"}
+    });
+    let files = ["cube.glb", "tree.glb", "stone.png", "empty.png"].map(String::from);
+    let split = |value| {
+        import_plans(
+            serde_json::from_value::<MeshPlan>(value).unwrap(),
+            &files,
+            false,
+        )
+        .unwrap()
+    };
+    let old = split(data.clone());
+    assert_eq!(old["cube.glb"].keys().count(), 2);
+    assert_eq!(old["empty.png"].keys().count(), 0);
+    assert_eq!(
+        serde_json::to_value(&old["cube.glb"]).unwrap()["requests"]["second"],
+        data["requests"]["second"]
+    );
+    let mut changes = data.clone();
+    changes["textures"]["added"] = "icons/empty.png".into();
+    let new = split(changes);
+    for key in &files {
+        assert_eq!(
+            serde_json::to_vec(&old[key]).unwrap() == serde_json::to_vec(&new[key]).unwrap(),
+            key != "empty.png"
+        );
+    }
+    let grouped = import_plans(
+        serde_json::from_value(data.clone()).unwrap(),
+        &["stone.png".into()],
+        true,
+    )
+    .unwrap();
+    assert_eq!(grouped["meshes"].keys().count(), 3);
+    assert_eq!(grouped["stone.png"].keys().count(), 1);
+    let parse = || serde_json::from_value(data.clone()).unwrap();
+    assert!(import_plans(parse(), &files[..2], false).is_err());
+    assert!(import_plans(parse(), &files[1..], false).is_err());
+    for bad in [
+        "../file.png",
+        r"..\file.png",
+        "a:bad.glb",
+        "bad.txt",
+        "Cube.glb",
+    ] {
+        let mut names = files.to_vec();
+        names.push(bad.into());
+        assert!(import_plans(parse(), &names, false).is_err(), "{bad}");
+    }
 }

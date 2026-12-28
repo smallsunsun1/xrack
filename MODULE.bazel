@@ -59,17 +59,25 @@ single_version_override(
     patch_strip = 1,
 )
 
-# Backport the NDK BUILD template copy so output bases share the extracted archive.
+# Share the extracted NDK across output bases. Keep the Windows ADB DLLs
+# beside the executable when tools unpack their runfiles into a private tree.
 single_version_override(
     module_name = "hermetic_android_toolchains",
-    patches = ["//bazel:hermetic_android_ndk_repo_cache.patch"],
+    patches = [
+        "//bazel:hermetic_android_ndk_repo_cache.patch",
+        "//bazel:hermetic_android_adb_runfiles.patch",
+    ],
     patch_strip = 1,
 )
 
 # Bundletool's device commands call Kotlin code in its bundled ddmlib.
+# Grow the Windows Android tools' heaps on demand up to the same 8 GiB ceiling.
 single_version_override(
     module_name = "rules_android",
-    patches = ["//bazel:rules_android_bundletool_runtime.patch"],
+    patches = [
+        "//bazel:rules_android_bundletool_runtime.patch",
+        "//bazel:rules_android_windows_heap.patch",
+    ],
     patch_strip = 1,
 )
 

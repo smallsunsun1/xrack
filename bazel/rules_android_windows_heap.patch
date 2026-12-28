@@ -1,0 +1,45 @@
+diff --git a/src/tools/java/com/google/devtools/build/android/r8/BUILD b/src/tools/java/com/google/devtools/build/android/r8/BUILD
+--- a/src/tools/java/com/google/devtools/build/android/r8/BUILD
++++ b/src/tools/java/com/google/devtools/build/android/r8/BUILD
+@@ -84,7 +84,8 @@
+         "-XX:+TieredCompilation",
+         "-XX:TieredStopAtLevel=1",
+-        "-Xms8g",
+-        "-Xmx8g",
+-    ],
++    ] + select({
++        "@platforms//os:windows": ["-Xms128m"],
++        "//conditions:default": ["-Xms8g"],
++    }) + ["-Xmx8g"],
+     main_class = "com.google.devtools.build.android.r8.Desugar",
+     visibility = [
+diff --git a/tools/android/BUILD b/tools/android/BUILD
+--- a/tools/android/BUILD
++++ b/tools/android/BUILD
+@@ -263,8 +263,8 @@
+     "-XX:+TieredCompilation",
+     "-XX:TieredStopAtLevel=1",
+-    # Consistent with what we use for desugar.
+-    "-Xms8g",
+-    "-Xmx8g",
+-]
++] + select({
++    "@platforms//os:windows": ["-Xms128m"],
++    "//conditions:default": ["-Xms8g"],
++}) + ["-Xmx8g"]
+-
++
+ java_binary(
+@@ -370,11 +370,5 @@
+ java_binary(
+     name = "global_synthetics_generator",
+-    jvm_flags = [
+-        "-XX:+TieredCompilation",
+-        "-XX:TieredStopAtLevel=1",
+-        # Consistent with what we use for desugar.
+-        "-Xms8g",
+-        "-Xmx8g",
+-    ],
++    jvm_flags = _JVM_FLAGS,
+     main_class = "com.android.tools.r8.GlobalSyntheticsGenerator",
+     runtime_deps = ["@rules_android_maven//:com_android_tools_r8"],

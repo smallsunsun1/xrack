@@ -69,6 +69,9 @@ struct Playing {
     sample: usize,
     start: u64,
     filter: f32,
+    // Keep the filter continuous even when the next interval is on a
+    // different PCM page. A seek or a replaced asset resets it.
+    continuation: Option<(Arc<[f32]>, u64)>,
 }
 /// Linked stereo compression. The detector reads pre-effect bus levels,
 /// so a dialogue bus can attenuate music without feeding back into itself.
@@ -310,6 +313,7 @@ impl Mixer {
                 sample: 0,
                 start,
                 filter: 0.,
+                continuation: None,
             },
         );
         Ok(())
@@ -507,7 +511,7 @@ impl Mixer {
             let n = p.voice.frames();
             let pos = p.sample.saturating_add(remaining as usize);
             p.sample = pos % n;
-            p.voice.repeat() || pos < n
+            p.continuation.is_some() || p.voice.repeat() || pos < n
         });
         self.cursor = end;
         Ok(())
@@ -713,7 +717,7 @@ fn stereo_tracks_keep_channel_order_start_offsets_and_loop_phase() -> io::Result
 pub struct SceneVoice<'a> {
     pub id: u64,
     pub settings: &'a crate::audio::SoundSource,
-    pub clip: &'a crate::audio::SoundClip,
+    pub clip: &'a dyn crate::audio::SceneSound,
     pub position: [f32; 3],
 }
 
@@ -777,40 +781,59 @@ impl SceneMixer {
                 continue;
             }
             s.validate()?;
-            if !s.looping && s.cursor >= clip.frames() {
+            let length = clip.frames();
+            if length == 0 {
+                return Err(bad("Empty scene audio"));
+            }
+            if !s.looping && s.cursor >= length {
                 continue;
             }
             if self.staged.len() >= 4096 || !position.into_iter().all(f32::is_finite) {
                 return Err(bad("Invalid scene audio emitter"));
             }
-            let sample = (s.cursor % clip.frames()) as usize;
+            let offset = s.cursor % length;
+            let (page, sample) = clip.window(offset, output.len(), s.looping)?;
+            let whole = page.frames() == length && sample as u64 == offset;
+            let need = if s.looping {
+                output.len() as u64
+            } else {
+                (output.len() as u64).min(length - offset)
+            };
+            if !whole && (sample as u64 >= page.frames() || need > page.frames() - sample as u64) {
+                return Err(bad("Incomplete scene audio window"));
+            }
+            let next = if s.looping {
+                super::source::loop_cursor(offset, output.len() as u64, length)
+            } else {
+                offset.saturating_add(output.len() as u64)
+            };
             let gain = f32::from(s.gain) * 0.01;
             let bus = settings.input_bus(s).map_err(bad)?;
             let old = voices.get(&id);
             let mut filter = 0.;
             let voice = if s.spatial {
                 if let Some(p) = old
-                    && let Source::Spatial(v) = &p.voice
-                    && p.sample == sample
-                    && Arc::ptr_eq(&v.mono, &clip.mono)
+                    && let Some((old_clip, expected)) = &p.continuation
+                    && *expected == offset
+                    && Arc::ptr_eq(old_clip, &clip.first().mono)
                 {
                     filter = p.filter;
                 }
                 Source::Spatial(Voice {
-                    mono: clip.mono(),
+                    mono: page.mono(),
                     position,
                     gain,
                     radius: s.radius_cm as f32 * 0.01,
                     obstruction: f32::from(s.obstruction) * 0.01,
                     bus,
-                    repeat: s.looping,
+                    repeat: s.looping && whole,
                 })
             } else {
                 Source::Stereo(StereoTrack {
-                    samples: clip.stereo(),
+                    samples: page.stereo(),
                     bus,
                     gain,
-                    repeat: s.looping,
+                    repeat: s.looping && whole,
                 })
             };
             self.staged.push((
@@ -820,6 +843,8 @@ impl SceneMixer {
                     sample,
                     start: cursor,
                     filter,
+                    continuation: (s.spatial && (s.looping || next < length))
+                        .then(|| (clip.first().mono(), next)),
                 },
             ));
         }

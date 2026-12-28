@@ -14,6 +14,13 @@ Use a named rectangle as an anchor. Register a factory with `XRackNativeViews` a
 
 ## Android
 
+When cross-compiling the native ARM64 consumer on Windows, use
+`bazel build --config=android-windows //tests/mobile:consumer`. This
+configuration includes `--config=android`, keeps MSVC options on the Windows
+host tools and passes the C++20 option accepted by NDK Clang. It uses a
+separate output suffix so desktop and Android artifacts can coexist. Keep
+the same configuration when locating `bazel-bin`.
+
 The SDK supports Android API 26 and later. The published AAR includes `arm64-v8a` and `x86_64`, and Android selects the appropriate library for the device or emulator. Set `compileSdk = 36` or later. Kotlin projects need a compiler that can read Kotlin 2.4 metadata. Keep `mavenCentral()` and `google()` in `settings.gradle.kts`. To use the Android SDK archive locally, unzip it and register its `maven/` directory as a Maven repository. [Android ABIs](https://developer.android.com/ndk/guides/abis) · [Publishing an Android AAR](https://developer.android.com/build/publish-library)
 
 ```kotlin
@@ -866,7 +873,7 @@ The SDK validation project of both ends loads the same `.xr`. Android is availab
 
 ### Select and play a video
 
-Call `XRackPhotoPicker.pickVideos(activity, limit, maxTotalBytes)` from Kotlin or `try await XRackPhotoPicker.pickVideos(from: controller, limit: limit, maxTotalBytes: budget)` from Swift. The picker shows videos and returns private copies in selection order. The default aggregate copy limit is 256 MiB. Keep the selection alive while passing its path to `MediaPlayer.source`. Android falls back to the system file picker filtered to video when the Photo Picker is unavailable. [Video library example](../examples/mobile-video-picker/README.md) · [Android Photo Picker](https://developer.android.com/training/data-storage/shared/photo-picker)
+Call `XRackPhotoPicker.pickVideos(activity, limit, maxTotalBytes)` from Kotlin or `try await XRackPhotoPicker.pickVideos(from: controller, limit: limit, maxTotalBytes: budget)` from Swift. The picker shows videos and returns private copies in selection order. Omit the byte budget for large local videos or set an explicit aggregate quota. App-local copies need enough free storage. Keep the selection alive while passing its path to `MediaPlayer.source`. Android falls back to the system file picker filtered to video when the Photo Picker is unavailable. [Video library example](../examples/mobile-video-picker/README.md) · [Android Photo Picker](https://developer.android.com/training/data-storage/shared/photo-picker)
 
 ### Save a video to the system album
 

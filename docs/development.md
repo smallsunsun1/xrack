@@ -207,6 +207,10 @@ Generated ABI 125 uses the runtime's bounded physics query methods for
 overlap, ray and shape counts. Regenerate AOT sources with the matching
 `xrackc` when updating the runtime. Existing `.xr` files need no edits.
 
+For desktop games, [native asset packs](native-game-assets.md) keep cooked
+models, images, materials and shaders out of Rust compiler inputs. Independent
+GLBs and 3D textures can update without rerunning UI generation.
+
 ### Independent AOT groups
 
 Ordinary UI rules use `//crates/xrack-compiler:xrack_codegen_driver`. It shares the Rust emitter with `xrackc`. UI test execution, preview and lightmap baking stay in the full CLI. The `compiler` override remains available for an external toolchain.
@@ -240,7 +244,9 @@ emission writes each component and all its generated helpers to the same
 crate. The root re-exports record types from the shared crate so that sibling
 components agree on their Rust identities. The asset pack belongs to that
 shared crate. Internal entry points for cross-crate bindings are hidden
-from rustdoc. The component's public API remains on the root.
+from rustdoc. The component's public API remains on the root. Globals share
+one lazy registry per root. Sources that define only globals and records
+do not require separate Rust units.
 
 Bazel needs a static output list at analysis time. In `xr_ui_library`, list
 the imported files under `sources`, select a single `component` and specify
@@ -383,6 +389,10 @@ build that emitted it. It contains no callbacks or executable code.
 See [Studio iteration](../crates/xrack-game-editor/README.md#main-window-aot-iteration)
 and the [table replacement test](../crates/xrack-compiler/tests/modular/values.rs).
 
+The optional [external value table](native-game-assets.md#script-values-and-global-objects)
+loads automatically for modular native builds with `aot_runtime_values = True`.
+The shared crate checks its bank sizes. This mode emits no linked values crate.
+
 ### Isolate native panel implementations
 
 For modules that have a stable public interface, enable separate values
@@ -403,6 +413,11 @@ or constructing components. The table sizes of these panels are registered
 by the panels themselves. Adding an internal numeric or text constant
 therefore leaves the parent Rust source unchanged. The manifest records
 the launcher dependencies separately from the root dependencies.
+
+For external assets with `aot_runtime_values`, install the mounts before
+the first call to `xrack_assets()` or `xrack_assets_from(...)`. The expected
+resource interface and the bank sizes are registered at this boundary.
+See [native game assets](native-game-assets.md#script-values-and-global-objects).
 
 Exercise the factory and both value installation paths with
 `bazel test --config=studio-iterate //crates/xrack-compiler/tests/modular:modular_test //crates/xrack-compiler/tests/modular:aot_values_test //crates/xrack-game-editor:studio_panel_test`.

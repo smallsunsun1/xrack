@@ -137,10 +137,5 @@ pub(super) fn application(
 </dict></plist>"#
         ),
     )?;
-    if simulator {
-        run(Command::new("codesign")
-            .args(["--sign", "-", "--force"])
-            .arg(&app))?;
-    }
     Ok(())
 }

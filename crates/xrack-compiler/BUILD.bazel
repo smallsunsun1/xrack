@@ -50,6 +50,7 @@ rust_binary(
     visibility = ["//visibility:public"],
     deps = [
         ":xrack_compiler",
+        "//crates/xrack-resources:xrack_resources",
         "@crates//:clap",
         "@crates//:proc-macro2",
         "@crates//:serde_json",

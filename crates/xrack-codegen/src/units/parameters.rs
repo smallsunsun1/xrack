@@ -65,8 +65,12 @@ impl Bank<'_> {
     }
 }
 
-pub(super) fn emit(result: &mut GeneratedUnits) {
+pub(super) fn emit(result: &mut GeneratedUnits, mounted_interface: Option<u64>) {
     if result.pools.is_empty() {
+        return;
+    }
+    if result.runtime_values {
+        emit_runtime(result, mounted_interface);
         return;
     }
     let mut arrays = Vec::new();
@@ -161,4 +165,61 @@ impl GeneratedUnits {
             })
             .collect()
     }
+}
+// Compiled logic continues to use typed, fixed slots. The resource loader
+// validates every bank once and owns its storage for the UI's lifetime.
+fn emit_runtime(result: &mut GeneratedUnits, mounted_interface: Option<u64>) {
+    let layout = result.pools.iter().map(|cell| {
+        let values = cell.borrow();
+        let (words, strings) = (values.words.len(), values.strings.len());
+        quote!((#words,#strings))
+    });
+    // The launcher already registers all panel factories. Keep the matching
+    // archive interface and bank sizes there too. A new resource key or
+    // private literal need not invalidate every crate using the shared API.
+    let shape = if let Some(interface) = mounted_interface {
+        let common = &result.common;
+        result.registration.extend(quote! {
+            ::#common::__xr_register_resources(#interface, &[#(#layout),*])?;
+        });
+        result.shared.extend(quote! {
+            type __XrBankLayout = &'static [(::core::primitive::usize,::core::primitive::usize)];
+            type __XrRuntimeContract = (::core::primitive::u64,__XrBankLayout);
+            static __XR_RUNTIME_CONTRACT: ::std::sync::OnceLock<__XrRuntimeContract> =
+                ::std::sync::OnceLock::new();
+            #[doc(hidden)]
+            pub fn __xr_register_resources(
+                interface: ::core::primitive::u64, layout: __XrBankLayout
+            ) -> ::core::result::Result<(), &'static ::core::primitive::str> {
+                __XR_RUNTIME_CONTRACT.set((interface,layout))
+                    .map_err(|_| "AOT resource layout already installed")
+            }
+            fn __xr_runtime_contract()->::std::io::Result<&'static __XrRuntimeContract> {
+                __XR_RUNTIME_CONTRACT.get().ok_or_else(||
+                    ::std::io::Error::other("Install the AOT panels before opening XRack resources"))
+            }
+        });
+        quote!(__xr_runtime_contract()?.1)
+    } else {
+        result.shared.extend(quote! {
+            const __XR_VALUE_SHAPE:&[(::core::primitive::usize,::core::primitive::usize)]=&[#(#layout),*];
+        });
+        quote!(__XR_VALUE_SHAPE)
+    };
+    result.shared.extend(quote!{
+        #[inline]
+        fn __xr_values()->&'static ::xrack_assets::native::AotValues{
+            static BANKS: ::std::sync::OnceLock<&'static ::xrack_assets::native::AotValues> = ::std::sync::OnceLock::new();
+            BANKS.get_or_init(||match xrack_assets().and_then(|pack|pack.values(#shape)){
+                Ok(values)=>values,
+                Err(error)=>panic!("Missing or incompatible XRack value table: {}",error),
+            })
+        }
+        #[doc(hidden)]
+        #[inline]
+        pub fn __xr_aot_word(bank:usize,slot:usize)->u64 { __xr_values()[bank].0[slot] }
+        #[doc(hidden)]
+        #[inline]
+        pub fn __xr_aot_text(bank:usize,slot:usize)->&'static str { &__xr_values()[bank].1[slot] }
+    });
 }

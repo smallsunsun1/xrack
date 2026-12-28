@@ -4,6 +4,68 @@ load("@rules_rust//rust:defs.bzl", "rust_test")
 load("//bazel:xrack.bzl", "xr_ui_library")
 
 def scene3d_targets():
+    packaged_art = [
+        "//examples/media:assets/pulse.gif",
+        "//examples/media:assets/sprite-atlas.png",
+    ]
+    standalone = [
+        "//examples/puzzle3d:models/animated-panel.glb",
+        "//examples/puzzle3d:models/morph-panel.glb",
+        "//examples/puzzle3d:models/skinned-panel.glb",
+    ]
+    for target, options in [
+        ("native_art_ui", {}),
+        ("native_units", {"component": "NativeArt", "aot_units": {"panel": ("scene3d/native_art_panel.xr", [])}}),
+        ("native_panels", {"component": "NativeArt", "aot_panel_shards": 2, "aot_values": True}),
+        ("runtime_units", {"component": "NativeArt", "aot_units": {"panel": ("scene3d/native_art_panel.xr", [])}, "aot_runtime_values": True}),
+        ("runtime_panels", {"component": "NativeArt", "aot_panel_shards": 2, "aot_runtime_values": True}),
+    ]:
+        xr_ui_library(
+            name = target,
+            src = "scene3d/native_art.xr",
+            sources = ["scene3d/native_art_panel.xr"],
+            assets = packaged_art,
+            external_assets = True,
+            mesh_assets = standalone,
+            mesh_shards = True,
+            texture_assets = ["//examples/puzzle3d:models/texture-catalog-stripes.png"],
+            **options
+        )
+
+    rust_test(
+        name = "native_assets_test",
+        size = "small",
+        srcs = ["scene3d/native_assets_test.rs"],
+        data = [
+            "scene3d/native_art.xr",
+            "scene3d/native_art_panel.xr",
+            "scene3d/scene3d_pbr.gltf",
+            "//examples/puzzle3d:models/glass.gltf",
+            "//examples/puzzle3d:models/material-variants.gltf",
+            "//examples/puzzle3d:models/texture-catalog-panel.gltf",
+            "//examples/puzzle3d:models/texture-catalog-stripes.png",
+            "//examples/puzzle3d:models/gpu-instances.gltf",
+        ] + packaged_art + standalone,
+        edition = "2024",
+        deps = [
+            ":native_art_ui",
+            ":native_units",
+            ":native_panels",
+            ":native_panels_mounts",
+            ":native_panels_values",
+            ":runtime_units",
+            ":runtime_panels",
+            ":runtime_panels_mounts",
+            "//crates/xrack-assets:xrack_assets",
+            "//crates/xrack-compiler:xrack_compiler",
+            "//crates/xrack-interpreter:xrack_interpreter",
+            "//crates/xrack-resources:xrack_resources",
+            "//crates/xrack-runtime:xrack_runtime",
+            "//crates/xrack-scene-import:xrack_scene_import",
+            "@crates//:tempfile",
+        ],
+    )
+
     xr_ui_library(
         name = "spatial_repeat_ui",
         src = "scene3d/spatial_repeat.xr",

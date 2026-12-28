@@ -1,6 +1,6 @@
 //! Only an explicit launcher decision may construct a Cargo job. Do not
 //! infer executables, profiles, or compiler flags from a downloaded manifest.
-use super::{Project, invalid};
+use super::{Project, cook, invalid};
 use serde::Deserialize;
 use serde_json::Value;
 use std::{
@@ -38,6 +38,34 @@ struct Declared {
     kind: Option<String>,
 }
 impl Package {
+    /// Cargo for MSVC can write the same deps/<bin>.exe for different
+    /// feature sets. An optional second entry keeps both links reusable.
+    fn player_targets(&self, requested: Option<&str>) -> io::Result<(&str, Option<&str>)> {
+        let studio = self.metadata["xrack"]
+            .get("studio-bin")
+            .map(|v| {
+                v.as_str()
+                    .ok_or_else(|| invalid("Expected a Studio binary name"))
+            })
+            .transpose()?;
+        if let Some(name) = studio
+            && !self
+                .targets
+                .iter()
+                .any(|t| kind(t, "bin") && t.name == name)
+        {
+            return Err(invalid("studio-bin must name an existing binary"));
+        }
+        let mut candidates = self
+            .targets
+            .iter()
+            .filter(|t| kind(t, "bin") && Some(t.name.as_str()) != studio)
+            .filter(|t| requested.is_none_or(|name| t.name == name));
+        match (candidates.next(), candidates.next()) {
+            (Some(bin), None) => Ok((&bin.name, studio)),
+            _ => Err(invalid("Select a unique player binary with --bin")),
+        }
+    }
     // Cargo uses Rust identifiers for resolve.nodes[].deps[].name. Editing
     // Cargo.toml requires the exact key, including dashes and package aliases.
     fn dependency_key(&self, name: &str, import: &str) -> io::Result<String> {
@@ -89,8 +117,19 @@ pub(super) struct Extension {
     pub assets: Vec<PathBuf>,
     pub api: Option<u64>,
 }
+/// Files relative to the trusted game package. Fonts remain data inputs.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct WebFont {
+    pub(super) file: String,
+    pub(super) license: String,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct Build {
+    pub(super) external_ui: Option<String>,
+    pub(super) studio_bin: Option<String>,
+    pub(super) web_fonts: Vec<WebFont>,
     pub manifest: PathBuf,
     pub content: PathBuf,
     pub bin: String,
@@ -141,25 +180,30 @@ pub fn run(cmd: &mut Command) -> io::Result<Vec<u8>> {
 pub(super) fn cargo(cwd: &Path) -> Command {
     let mut cmd = Command::new("cargo");
     cmd.current_dir(cwd).env("CARGO_TERM_COLOR", "never");
-    if std::env::var_os("XRACKC").is_none()
-        && let Ok(exe) = std::env::current_exe()
-    {
-        let compiler = exe.with_file_name(format!("xrackc{}", std::env::consts::EXE_SUFFIX));
-        if compiler.is_file() {
-            cmd.env("XRACKC", compiler);
-        }
+    if let Some(compiler) = cook::compiler() {
+        cmd.env("XRACKC", compiler);
     }
+    cmd.env_remove("XRACK_STUDIO_UI");
     cmd
 }
 fn kind(t: &Target, name: &str) -> bool {
     t.kind.iter().any(|s| s == name)
 }
-fn project_path(root: &Path, text: &str) -> io::Result<PathBuf> {
+pub(super) fn project_path(root: &Path, text: &str) -> io::Result<PathBuf> {
+    // Cargo reports ordinary Windows drive paths in workspace metadata.
+    // Compare canonical paths on both sides, including the verbatim prefix.
     let path = root.join(text).canonicalize()?;
-    if !path.starts_with(root) {
+    if !path.starts_with(root.canonicalize()?) {
         return Err(invalid("Project path escapes its package"));
     }
     Ok(path)
+}
+
+pub(super) fn same_manifest(path: &Path, selected: &Path) -> bool {
+    path == selected
+        || (path.is_absolute()
+            && selected.is_absolute()
+            && matches!((path.canonicalize(), selected.canonicalize()), (Ok(a), Ok(b)) if a == b))
 }
 
 impl Project {
@@ -186,15 +230,16 @@ impl Project {
             cmd.arg("--locked");
         }
         let root: Metadata = serde_json::from_slice(&run(&mut cmd)?)?;
-        let is_member = root.packages.iter().any(|p| p.manifest_path == file);
+        let is_member = root
+            .packages
+            .iter()
+            .any(|p| same_manifest(&p.manifest_path, &file));
         let mut members = root.packages.into_iter().filter(|p| {
             root.workspace_members.contains(&p.id)
-                && self
-                    .package
-                    .as_ref()
-                    .map_or(p.manifest_path == file || !is_member, |name| {
-                        name == &p.name
-                    })
+                && self.package.as_ref().map_or(
+                    same_manifest(&p.manifest_path, &file) || !is_member,
+                    |name| name == &p.name,
+                )
                 && p.targets.iter().any(|t| kind(t, "bin"))
         });
         let pkg = members
@@ -232,14 +277,7 @@ impl Project {
             .and_then(|v| v.lines().find_map(|l| l.strip_prefix("host: ")))
             .ok_or_else(|| invalid("Cannot determine the Cargo host triple"))?;
         let (pkg, workspace) = self.choose()?;
-        let bins: Vec<_> = pkg
-            .targets
-            .iter()
-            .filter(|t| kind(t, "bin") && self.bin.as_ref().is_none_or(|name| name == &t.name))
-            .collect();
-        let [bin] = bins.as_slice() else {
-            return Err(invalid("Select a unique binary with --bin"));
-        };
+        let (bin, studio_bin) = pkg.player_targets(self.bin.as_deref())?;
         if !pkg.features.contains_key("studio") {
             return Err(invalid("Declare a studio feature enabling xrack/studio"));
         }
@@ -267,10 +305,22 @@ impl Project {
             .resolve
             .ok_or_else(|| invalid("Cargo did not resolve dependencies"))?;
         let (extensions, sources) = graph.inspect(&resolved.packages, &pkg.id)?;
+        let web_fonts = pkg.metadata["xrack"]
+            .get("web-fonts")
+            .map(|list| serde_json::from_value(list.clone()))
+            .transpose()?
+            .unwrap_or_default();
+        let external_ui = pkg.metadata["xrack"]
+            .get("external-ui")
+            .map(|path| serde_json::from_value(path.clone()))
+            .transpose()?;
         Ok(Build {
+            external_ui,
+            web_fonts,
             manifest: pkg.manifest_path.clone(),
             content,
-            bin: bin.name.clone(),
+            bin: bin.to_owned(),
+            studio_bin: studio_bin.map(String::from),
             package: pkg.name.clone(),
             workspace,
             extensions,
@@ -428,12 +478,27 @@ impl Build {
         release: bool,
         target: Option<&str>,
     ) -> io::Result<PathBuf> {
+        self.compile_prepared(studio, release, target, None)
+    }
+    pub(super) fn compile_prepared(
+        &self,
+        studio: bool,
+        release: bool,
+        target: Option<&str>,
+        ui: Option<&cook::Cooked>,
+    ) -> io::Result<PathBuf> {
         let mut cmd = self.command("build");
+        cook::configure(&mut cmd, ui);
+        let bin = if studio {
+            self.studio_bin.as_deref().unwrap_or(&self.bin)
+        } else {
+            &self.bin
+        };
         cmd.args([
             "--package",
             &self.package,
             "--bin",
-            &self.bin,
+            bin,
             "--message-format=json-render-diagnostics",
         ]);
         if studio {
@@ -446,10 +511,15 @@ impl Build {
             cmd.args(["--target", triple]);
         }
         let output = run(&mut cmd)?;
-        artifact(&output, &self.bin, &self.manifest)
+        artifact(&output, bin, &self.manifest, ui)
     }
 }
-fn artifact(output: &[u8], bin: &str, manifest: &Path) -> io::Result<PathBuf> {
+fn artifact(
+    output: &[u8],
+    bin: &str,
+    manifest: &Path,
+    ui: Option<&cook::Cooked>,
+) -> io::Result<PathBuf> {
     let mut matches = output
         .split(|b| *b == b'\n')
         .filter_map(|line| serde_json::from_slice::<Value>(line).ok())
@@ -461,16 +531,94 @@ fn artifact(output: &[u8], bin: &str, manifest: &Path) -> io::Result<PathBuf> {
                     .is_some_and(|k| k.iter().any(|s| s == "bin"))
                 && v["manifest_path"]
                     .as_str()
-                    .is_some_and(|p| Path::new(p) == manifest)
+                    .is_some_and(|p| same_manifest(Path::new(p), manifest))
         })
-        .filter_map(|v| v["executable"].as_str().map(PathBuf::from));
-    let path = matches
+        .filter(|v| v["executable"].is_string());
+    let row = matches
         .next()
         .ok_or_else(|| invalid("Cargo did not emit the selected game binary"))?;
-    if matches.next().is_some() || !fs::metadata(&path)?.is_file() {
+    let exe = Path::new(
+        row["executable"]
+            .as_str()
+            .ok_or_else(|| invalid("Missing Cargo executable"))?,
+    );
+    if matches.next().is_some() || !fs::metadata(exe)?.is_file() {
         return Err(invalid("Ambiguous or missing game binary"));
     }
-    path.canonicalize()
+    let native = match row["package_id"].as_str() {
+        Some(package) => native_folder(output, package)?,
+        None => None,
+    };
+    match cook::checked_folder(native, ui)? {
+        Some(dir) => stage_cargo_player(exe, &dir),
+        None => exe.canonicalize(),
+    }
+}
+
+pub(super) fn native_folder(output: &[u8], package: &str) -> io::Result<Option<PathBuf>> {
+    let mut native = None;
+    // Accept only the selected package's own output. A dependency may
+    // independently use XRack and have the same archive basename.
+    for event in output
+        .split(|b| *b == b'\n')
+        .filter_map(|line| serde_json::from_slice::<Value>(line).ok())
+    {
+        if event["reason"] != "build-script-executed" || event["package_id"] != package {
+            continue;
+        }
+        for pair in event["env"].as_array().into_iter().flatten() {
+            if pair[0] != "XRACK_CARGO_ASSET_DIR" {
+                continue;
+            }
+            let folder = Path::new(
+                event["out_dir"]
+                    .as_str()
+                    .ok_or_else(|| invalid("Missing Cargo output directory"))?,
+            );
+            if !folder.is_absolute()
+                || !pair[1].as_str().is_some_and(|v| Path::new(v) == folder)
+                || native.is_some()
+            {
+                return Err(invalid("Ambiguous native asset directory in Cargo output"));
+            }
+            native = Some(folder.to_owned());
+        }
+    }
+    Ok(native)
+}
+
+/// Cargo does not pass build-script environment variables to programs
+/// launched by Studio. Put the selected host beside its private archive.
+/// Keep the shared target directory untouched for multi-game workspaces.
+fn stage_cargo_player(exe: &Path, output: &Path) -> io::Result<PathBuf> {
+    use std::io::Write;
+    let base = exe
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| invalid("Invalid Cargo binary name"))?;
+    let dir = output.canonicalize()?;
+    if !dir.join("xrack_ui.xra").symlink_metadata()?.is_file() {
+        return Err(invalid("Expected a regular Cargo UI archive"));
+    }
+    let target = dir.join(format!("xrack-studio-{base}"));
+    let stem = base.strip_suffix(".exe").unwrap_or(base);
+    let inventory = dir.join(format!("xrack-studio-{stem}.xrassets"));
+    const MARKER: &[u8] = br#"{"version":1,"files":["xrack_ui.xra"]}"#;
+    if inventory.try_exists()? {
+        let meta = inventory.symlink_metadata()?;
+        if !meta.is_file() || meta.len() != MARKER.len() as u64 || fs::read(&inventory)? != MARKER {
+            return Err(invalid("Conflict with the Cargo player inventory"));
+        }
+    } else {
+        if target.try_exists()? {
+            return Err(invalid("Conflict with the Cargo player output"));
+        }
+        fs::File::create_new(inventory)?.write_all(MARKER)?;
+    }
+    let staged = tempfile::NamedTempFile::new_in(&dir)?.into_temp_path();
+    fs::copy(exe, &staged)?;
+    staged.persist(&target).map_err(|e| e.error)?;
+    Ok(target)
 }
 
 #[cfg(test)]
@@ -491,6 +639,25 @@ mod tests {
             name: import.into(),
             dep_kinds: vec![json!({"kind":null})],
         }
+    }
+    #[test]
+    fn validator_is_optional_and_never_becomes_the_shipped_player() -> io::Result<()> {
+        let mut p = package(Path::new("."), "game", "demo");
+        p.targets = serde_json::from_value(json!([
+            {"name":"app","kind":["bin"]},
+            {"name":"verify","kind":["bin"]},
+            {"name":"not-bin","kind":["lib"]}
+        ]))?;
+        assert!(p.player_targets(None).is_err());
+        assert_eq!(p.player_targets(Some("app"))?, ("app", None));
+        p.metadata = json!({"xrack":{"studio-bin":"verify"}});
+        assert_eq!(p.player_targets(None)?, ("app", Some("verify")));
+        assert!(p.player_targets(Some("verify")).is_err());
+        for invalid in [json!("missing"), json!("not-bin"), json!(false)] {
+            p.metadata["xrack"]["studio-bin"] = invalid;
+            assert!(p.player_targets(Some("app")).is_err());
+        }
+        Ok(())
     }
     #[test]
     fn graph_preserves_aliases_and_rejects_conflicts() -> io::Result<()> {
@@ -546,6 +713,65 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn cargo_resolves_project_paths_before_testing_containment() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let pkg = dir.path().join("project");
+        fs::create_dir_all(pkg.join("plugins"))?;
+        let folder = pkg.join("plugins").join("..");
+        let manifest = pkg.join("Cargo.toml");
+        fs::write(&manifest, "package")?;
+        assert!(same_manifest(&folder.join("Cargo.toml"), &manifest));
+        assert_eq!(
+            project_path(&folder, "Cargo.toml")?,
+            manifest.canonicalize()?
+        );
+        fs::write(dir.path().join("outside"), "private")?;
+        assert!(project_path(&folder, "../outside").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn cargo_freezes_only_the_selected_packages_resources() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        let output = root.join("out");
+        fs::create_dir(&output)?;
+        let bin = root.join("game.exe");
+        let file = root.join("Cargo.toml");
+        let archive = output.join("xrack_ui.xra");
+        fs::write(&bin, "first")?;
+        let row = json!({"reason":"compiler-artifact","manifest_path":file,"executable":bin,
+            "package_id":"game","target":{"kind":["bin"],"name":"game"}});
+        let mut script = json!({"reason":"build-script-executed","package_id":"unrelated","out_dir":output,
+            "env":[["XRACK_CARGO_ASSET_DIR",output]]});
+        let find =
+            |info: &Value| artifact(format!("{row}\n{info}").as_bytes(), "game", &file, None);
+        assert_eq!(find(&script)?, bin.canonicalize()?);
+        script["package_id"] = json!("game");
+        assert!(find(&script).is_err());
+        let mut writer =
+            xrack_assets::native::Writer::create(&archive, |_| Err("unexpected image".into()))?;
+        writer.values(&vec![(vec![1], vec![])])?;
+        writer.finish()?;
+        let host = find(&script)?;
+        assert_eq!(host.parent(), Some(output.as_path()));
+        assert_eq!(fs::read_to_string(&host)?, "first");
+        let frozen = super::super::watch::freeze(&host)?;
+        let staged = frozen.path.with_file_name("content").join("xrack_ui.xra");
+        let original = fs::read(&archive)?;
+        assert_eq!(fs::read(&staged)?, original);
+        fs::write(&bin, "second")?;
+        fs::write(&archive, "corrupt")?;
+        assert_eq!(fs::read_to_string(find(&script)?)?, "second");
+        assert!(super::super::watch::freeze(&host).is_err());
+        assert_eq!(fs::read_to_string(frozen.path.as_path())?, "first");
+        assert_eq!(fs::read(staged)?, original);
+        script["env"][0][1] = json!(root);
+        assert!(find(&script).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn cargo_binary_selection_requires_exact_target_and_manifest() -> io::Result<()> {
         let dir = tempfile::tempdir()?;
         let app = dir.path().join("actual-game");
@@ -554,12 +780,12 @@ mod tests {
         let row = json!({"reason":"compiler-artifact","manifest_path":file,"executable":app,"target":{"kind":["bin"],"name":"game"}});
         let output = format!("{}\n{}", json!({"reason":"build-finished"}), row);
         assert_eq!(
-            artifact(output.as_bytes(), "game", &file)?,
+            artifact(output.as_bytes(), "game", &file, None)?,
             app.canonicalize()?
         );
-        assert!(artifact(output.as_bytes(), "game", &app).is_err());
-        assert!(artifact(output.as_bytes(), "host", &file).is_err());
-        assert!(artifact(format!("{row}\n{row}").as_bytes(), "game", &file).is_err());
+        assert!(artifact(output.as_bytes(), "game", &app, None).is_err());
+        assert!(artifact(output.as_bytes(), "host", &file, None).is_err());
+        assert!(artifact(format!("{row}\n{row}").as_bytes(), "game", &file, None).is_err());
         Ok(())
     }
 }

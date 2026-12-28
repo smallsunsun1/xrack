@@ -330,6 +330,7 @@ VOICE_SRCS = [
     "src/lib.rs",
     "src/sound/mod.rs",
     "src/sound/stream.rs",
+    "src/sound/wav.rs",
     "src/voice/mod.rs",
     "src/voice/jitter.rs",
     "src/voice/recording.rs",
@@ -339,6 +340,7 @@ FFMPEG_SRCS = [
     "src/decoder.rs",
     "src/native/mod.rs",
     "src/player.rs",
+    "src/playout.rs",
     "src/subtitles.rs",
 ]
 
@@ -442,10 +444,12 @@ rust_test(
     crate_root = "src/lib.rs",
     edition = "2024",
     link_deps = [":voice_device"],
+    env = {"XRACK_MEDIA_TEST_AUDIO": "1"},
     tags = ["manual"],
     target_compatible_with = select({
         "@platforms//os:macos": [],
         "@platforms//os:linux": [],
+        "@platforms//os:windows": [],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
     deps = VOICE_DEPS,
@@ -514,6 +518,7 @@ exports_files(
 exports_files(
     ["tests/sync.mp4"],
     visibility = [
+        "//tests:__pkg__",
         "//tests/mobile:__pkg__",
         "//examples/mobile-video-picker:__pkg__",
         "//examples/video:__pkg__",

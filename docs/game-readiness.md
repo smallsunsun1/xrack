@@ -152,6 +152,8 @@ The geometry workbench and viewport workers use the same recipes. Each command p
 
 ### Rehearse an update
 
+To ship the player with runtime libraries and optional audio and movie groups, see [Long media and native game releases](game-media-release.md).
+
 Use the original Cook directory as `--previous` and the unmodified installation as `--base`. The new installation is separate, so a failed update leaves the previous release usable. For a desktop bundle the content lives in `content.xrgame`. Studio projects use the `portable-1` Cook profile and external games use `desktop`.
 
 ```sh
@@ -539,6 +541,14 @@ An explicit first tick must cover at least one stride. PCM is written as
 the mixer advances, so the capture never buffers a whole recording in RAM.
 The image count and `fixed_hz / stride` describe the sampling schedule.
 Timing the export measures offline throughput only.
+
+For an audio-only export, `soundtrack --start-tick N --ticks M` advances
+the simulation through tick N, then writes the next M steps to a new
+WAV file. The image capture limits do not apply. The end tick must fit
+the 32-bit simulation clock and any supplied recording. Without `--ticks`
+the command uses the rest of the recording, or 150 steps without a replay.
+It switches to RF64 for output larger than RIFF can represent. Budget
+192,000 bytes per second for stereo 16-bit output at 48 kHz.
 
 Add `--trace` to keep `trace.jsonl` beside the PNGs. Each line represents
 one simulated step, including the intervening steps when sampling sparsely.

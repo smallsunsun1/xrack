@@ -1536,7 +1536,8 @@ impl DesktopWindow {
         .map(|selection| selection.map(crate::PhotoSelection))
     }
 
-    /// Pick videos through the system media picker, with a total budget of 256 MiB.
+    /// Pick videos without an application-level size budget. The copies
+    /// require free space. Use `select_videos_with_byte_limit` for a quota.
     ///
     /// Keep the returned selection alive while playing or copying its files.
     /// Cancellation returns `Ok(None)`.
@@ -1544,8 +1545,7 @@ impl DesktopWindow {
         &self,
         selection_limit: usize,
     ) -> Result<Option<crate::VideoSelection>, String> {
-        self.select_videos_with_byte_limit(selection_limit, 256 * 1024 * 1024)
-            .await
+        self.pick_videos(selection_limit, None).await
     }
 
     /// Pick up to 32 videos and limit the total size of the app-local copies.
@@ -1554,16 +1554,25 @@ impl DesktopWindow {
         selection_limit: usize,
         max_total_bytes: u64,
     ) -> Result<Option<crate::VideoSelection>, String> {
+        self.pick_videos(selection_limit, Some(max_total_bytes))
+            .await
+    }
+
+    async fn pick_videos(
+        &self,
+        selection_limit: usize,
+        max_total_bytes: Option<u64>,
+    ) -> Result<Option<crate::VideoSelection>, String> {
         if !(1..=32).contains(&selection_limit) {
             return Err("The video selection limit must be between 1 and 32.".into());
         }
-        if max_total_bytes == 0 || max_total_bytes > i64::MAX as u64 {
+        if max_total_bytes.is_some_and(|n| n == 0 || n > i64::MAX as u64) {
             return Err("The video selection byte limit must be positive and fit in a signed 64-bit integer.".into());
         }
         self.select_media(
             crate::media_selection::MediaKind::Videos,
             selection_limit,
-            Some(max_total_bytes),
+            max_total_bytes,
         )
         .await
         .map(|selection| selection.map(crate::VideoSelection))

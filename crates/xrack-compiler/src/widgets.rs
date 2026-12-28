@@ -29,10 +29,10 @@ pub fn use_facade_runtime(tokens: TokenStream) -> TokenStream {
                 });
                 if let Some(second) = second {
                     if let Some(TokenTree::Ident(runtime)) = tokens.next_if(
-                        |next| matches!(next, TokenTree::Ident(name) if name == "xrack_runtime" || name == "xrack_preview"),
+                        |next| matches!(next, TokenTree::Ident(name) if name == "xrack_runtime" || name == "xrack_preview" || name == "xrack_assets"),
                     ) {
                         result.extend([TokenTree::Ident(Ident::new(
-                            if runtime == "xrack_runtime" { "__xrack_runtime" } else { "__xrack_live" },
+                            if runtime == "xrack_runtime" { "__xrack_runtime" } else if runtime == "xrack_assets" { "__xrack_assets" } else { "__xrack_live" },
                             runtime.span(),
                         ))]);
                     } else {

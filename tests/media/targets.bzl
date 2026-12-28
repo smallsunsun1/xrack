@@ -9,6 +9,7 @@ def media_targets():
         srcs = ["media/media_player_test.rs"],
         compile_data = [
             "//crates/xrack-media:hls_test_fixtures",
+            "//crates/xrack-media:tests/sync.mp4",
             "//examples/sound_effect:sound_effect.xr",
             "//examples/video:video.xr",
         ],
@@ -35,6 +36,7 @@ def media_targets():
                 "//crates/xrack-media:xrack_media",
                 "//examples/sound_effect:sound_ui",
                 "//examples/video:live_ui",
+                "@crates//:tempfile",
             ],
             "//conditions:default": [],
         }),

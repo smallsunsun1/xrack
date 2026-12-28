@@ -499,6 +499,7 @@ def xrack_test_suites():
             "//tools/ci:function_length_test",
             "//tools:city_window_test",
             "//tools:game_acceptance_test",
+            "//tools:game_bundle_test",
             "//tools:gpu_bench_test",
             "//tools:mobile_live_test",
             "//tools:mobile_starter_test",
@@ -513,6 +514,7 @@ def xrack_test_suites():
         name = "ci_media",
         tags = ["manual"],
         tests = [
+            "//crates/xrack-game-editor:studio_audio_test",
             "//crates/xrack-media:media_test",
             "//crates/xrack-platform-winit:video_capture_test",
             "//tests:media_player_test",
@@ -596,6 +598,7 @@ def xrack_test_suites():
             "//tests:loader_test",
             "//tests:property_ownership_test",
             "//tests:spatial_repeat_test",
+            "//tests:native_assets_test",
         ],
     )
     native.test_suite(

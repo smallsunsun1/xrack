@@ -76,9 +76,25 @@ pub fn resolve_with_mesh_plan(
     filename: &Path,
     declared_assets: Option<&[PathBuf]>,
 ) -> Result<ResolvedAssets, String> {
+    resolve_with_native_plan(module, filename, declared_assets, true, &[])
+}
+
+/// Independent cook actions own the file bytes. The view action sees
+/// their logical names only, so editing an input cannot recompile the UI.
+#[doc(hidden)]
+pub fn resolve_with_native_plan(
+    module: &Module,
+    filename: &Path,
+    declared_assets: Option<&[PathBuf]>,
+    separate_meshes: bool,
+    files: &[String],
+) -> Result<ResolvedAssets, String> {
     let plan = MeshPlan {
         entry: filename.to_owned(),
         requests: BTreeMap::new(),
+        textures: BTreeMap::new(),
+        separate_meshes,
+        separate_files: files.iter().cloned().collect(),
     };
     resolve(module, filename, declared_assets, Some(plan), None)
 }
@@ -138,9 +154,20 @@ fn resolve(
                         span.line, span.column
                     )
                 };
-                let resolved =
-                    MeshSource::resolve(base, url, declared.as_ref()).map_err(error_at_mesh)?;
-                if let Some(plan) = &mut assets.mesh_plan {
+                if let Some(plan) = assets.mesh_plan.as_mut().filter(|p| p.separate_meshes) {
+                    let path = local_path(url).map_err(error_at_mesh)?;
+                    let deferred = path
+                        .file_name()
+                        .and_then(|v| v.to_str())
+                        .is_some_and(|name| {
+                            name.to_ascii_lowercase().ends_with(".glb")
+                                && plan.separate_files.contains(name)
+                        });
+                    // A deferred import resolves and checks the full path
+                    // against its own declared input in MeshPlan::import.
+                    if !deferred {
+                        MeshSource::resolve(base, url, declared.as_ref()).map_err(error_at_mesh)?;
+                    }
                     plan.requests.insert(
                         entry.key().clone(),
                         MeshRequest {
@@ -150,6 +177,8 @@ fn resolve(
                         },
                     );
                 } else {
+                    let resolved =
+                        MeshSource::resolve(base, url, declared.as_ref()).map_err(error_at_mesh)?;
                     let mesh = imports
                         .import(resolved, options, declared.as_ref(), &mut assets.inputs)
                         .map_err(error_at_mesh)?;
@@ -267,6 +296,18 @@ fn resolve(
                     };
                     assets.inputs.extend(paths);
                     entry.insert(texture);
+                    return Ok(());
+                }
+                if let Some(plan) = &mut assets.mesh_plan
+                    && mipmaps == TextureMipmaps::Authored
+                    && let Some(name) = local_path(url)
+                        .map_err(error_at_texture)?
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                    && name.to_ascii_lowercase().ends_with(".png")
+                    && plan.separate_files.contains(name)
+                {
+                    plan.textures.insert(entry.key().clone(), url.to_owned());
                     return Ok(());
                 }
                 let path = local_path(url)
@@ -838,10 +879,8 @@ pub fn require_scene_assets_with_meshes(
                 }
             } else if let Some(mipmaps) = TextureMipmaps::from_operation_kind(op.kind()) {
                 let url = op.attr("value")?;
-                if !scene
-                    .textures
-                    .contains_key(&texture_resource_key(url, mipmaps))
-                {
+                let key = texture_resource_key(url, mipmaps);
+                if !scene.textures.contains_key(&key) && !external(&key) {
                     return Err(format!("unresolved texture {url:?}"));
                 }
             } else if op.kind() == OperationKind::InstanceTableUrl {

@@ -12,9 +12,12 @@ void xr_audio_close(XrackAudioDevice *audio);
 uint32_t xr_audio_interruption_generation(void);
 int xr_audio_resume(XrackAudioDevice *audio);
 
-// Decode to interleaved stereo f32 at 48 kHz. The caller supplies space for max_frames.
-int xr_audio_decode_wav(const unsigned char *bytes, size_t size, float *output,
-                       uint64_t max_frames, uint64_t *frames);
+// Local WAV reader. Paths are native wide strings on Windows and byte
+// strings elsewhere. Reads emit interleaved stereo f32 at 48 kHz.
+typedef struct XrackWavReader XrackWavReader;
+XrackWavReader *xr_audio_wav_open(const void *path, int *error);
+int xr_audio_wav_read(XrackWavReader *reader, float *output, uint64_t capacity, uint64_t *frames);
+void xr_audio_wav_close(XrackWavReader *reader);
 
 #define XRACK_VOICE_RATE 48000
 #define XRACK_VOICE_SAMPLES 480

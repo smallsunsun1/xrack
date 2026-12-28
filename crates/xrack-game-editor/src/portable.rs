@@ -11,12 +11,8 @@ pub mod assets {
         pub meshes: BTreeMap<String, xrack_runtime::MeshAsset3D>,
     }
     pub fn validate_bank(bank: &Sounds) -> io::Result<()> {
-        if bank
-            .values()
-            .fold(0usize, |n, c| n.saturating_add(c.bytes()))
-            > 128 * 1024 * 1024
-        {
-            return Err(io::Error::other("Decoded sound library exceeds 128 MiB"));
+        if bank.values().any(|clip| clip.frames() == 0) {
+            return Err(io::Error::other("Empty audio clip"));
         }
         Ok(())
     }

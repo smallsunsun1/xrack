@@ -55,6 +55,8 @@ pub mod assets;
 pub mod board;
 pub mod scenery;
 mod simulation;
+#[cfg(not(target_arch = "wasm32"))]
+mod sound_cache;
 pub use play::{GameModule, GameProfile};
 #[cfg(not(target_arch = "wasm32"))]
 pub use simulation::Checkpoint;

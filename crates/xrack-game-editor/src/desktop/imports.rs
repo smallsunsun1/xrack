@@ -115,7 +115,6 @@ fn scan(
 
 impl Editor {
     pub(super) fn start_import(&mut self, paths: Vec<PathBuf>, kind: Kind) -> io::Result<()> {
-        let used = crate::assets::sound_bytes(&self.sounds);
         if self.session.is_some() || self.peer.is_some() || paths.is_empty() {
             return Err(invalid("Import assets in local edit mode"));
         }
@@ -232,18 +231,12 @@ impl Editor {
                     ".xrtex",
                     project::image,
                 )?;
-                let mut memory = used;
                 let (waves, sounds) = project::import_single(
                     &wav,
                     &existing,
                     |i| progress(i + models.len() + png.len()),
                     ".xrsound",
-                    |path| {
-                        let clip = project::sound(path)?;
-                        memory = memory.saturating_add(clip.bytes());
-                        crate::assets::check_sound_memory(memory)?;
-                        Ok(clip)
-                    },
+                    |path| crate::assets::Sound::open_checked(path, || check(&owner)),
                 )?;
                 for (key, source) in textures.iter().chain(waves.iter()) {
                     db.register(key, source.file.clone(), source.inputs.clone())?;

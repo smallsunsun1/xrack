@@ -73,15 +73,15 @@ final class ConsumerSceneDelegate: UIResponder, UIWindowSceneDelegate {
                 try? component.set("picking", to: .bool(false))
             }
             do {
-                let budget: UInt64 = ProcessInfo.processInfo.arguments.contains("--tiny-video-budget")
-                    ? 1 : 256 * 1024 * 1024
                 let selection: LocalVideo?
                 if recording {
                     try component.set("selection-status", to: .string("Opening the camera"))
                     selection = try await XRackCamera.recordVideo(from: presenter).map(LocalVideo.recording)
-                } else {
-                    selection = try await XRackPhotoPicker.pickVideos(from: presenter, maxTotalBytes: budget)
+                } else if ProcessInfo.processInfo.arguments.contains("--tiny-video-budget") {
+                    selection = try await XRackPhotoPicker.pickVideos(from: presenter, maxTotalBytes: 1)
                         .map(LocalVideo.selection)
+                } else {
+                    selection = try await XRackPhotoPicker.pickVideos(from: presenter).map(LocalVideo.selection)
                 }
                 guard let selection, let file = selection.file else {
                     try component.set("selection-status", to: .string(recording ? "Recording canceled" : "Selection canceled"))

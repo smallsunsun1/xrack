@@ -101,7 +101,7 @@ pub fn organize_scenes(project: &Path, plan: &ScenePlan, apply: bool) -> io::Res
             }
         }
         lock.verify(&manifest, &original)?;
-        pending.persist(&manifest).map_err(|e| e.error)?;
+        crate::game_content::replace_locked_manifest(pending, &manifest)?;
         Ok(())
     })();
     if let Err(e) = publish {

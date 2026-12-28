@@ -99,9 +99,7 @@ pub(super) fn prepare(editor: &Editor, root: &Path, out: &Path) -> io::Result<()
     }
     for (i, (key, sound)) in editor.sounds.iter().enumerate() {
         let mut file = io::BufWriter::new(fs::File::create(out.join(format!("s{i}.pcm")))?);
-        for value in sound.stereo().iter() {
-            file.write_all(&value.to_le_bytes())?;
-        }
+        sound.write_stereo(&mut file)?;
         file.flush()?;
         writeln!(
             code,

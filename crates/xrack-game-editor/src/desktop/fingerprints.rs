@@ -65,7 +65,7 @@ pub fn index_asset_inputs(project: &Path) -> io::Result<usize> {
         file.write_all(&data)?;
         file.as_file().sync_all()?;
         lock.verify(&path, &source)?;
-        file.persist(path).map_err(|e| e.error)?;
+        crate::game_content::replace_locked_manifest(file, &path)?;
     }
     Ok(db.dependents().len())
 }
@@ -311,7 +311,7 @@ pub fn reimport_changed(
                 return Err(invalid("Dependencies changed during reimport"));
             }
             lock.verify(&path, &original)?;
-            staged.persist(&path).map_err(|e| e.error)?;
+            crate::game_content::replace_locked_manifest(staged, &path)?;
             applied = true;
         }
     }

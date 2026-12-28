@@ -87,3 +87,73 @@ fn record_counts(
 
     sprites + models
 }
+
+/// Direct sprites contribute to display-space HDR and bloom. Their motion
+/// must not be reconstructed using the velocity of the opaque surface behind
+/// them. Use the unjittered camera, with the offset applied to depth only.
+pub(super) struct Overlay<'a> {
+    pub sample: ParticleSample<'a>,
+    pub output: ColorOutput<'a>,
+}
+
+impl Overlay<'_> {
+    pub(super) fn record(
+        self,
+        renderer: &mut SceneRenderer,
+        ctx: &mut GpuPaintContext<'_>,
+        queue: &wgpu::Queue,
+        color: &wgpu::TextureView,
+        depth: &FocusDepth,
+        jitter: [f32; 2],
+    ) {
+        let (batches, view) = self.sample.prepare(
+            ctx,
+            queue,
+            &mut renderer.particles,
+            &mut renderer.stats,
+            &mut renderer.viewport_collector,
+        );
+        debug_assert!(batches.models.is_empty() && batches.weighted.is_empty());
+        let Some(view) = view.filter(|_| !batches.direct.is_empty()) else {
+            return;
+        };
+        let output = ColorOutput {
+            sample_count: multisampling::SampleCount::Single,
+            hdr: true,
+            format_override: None,
+            ..self.output
+        };
+        let read =
+            particles::DisplayDepth::new(ctx.device, depth, ctx.size, jitter, output.reverse_depth);
+        let mut pass = crate::viewport_gpu_timing::render_pass(
+            ctx.encoder,
+            &wgpu::RenderPassDescriptor {
+                label: Some("XRack reconstructed sprites"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: color,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            },
+        );
+        renderer.particles.draw(
+            ctx.device,
+            &mut pass,
+            &batches.direct,
+            output,
+            (false, None),
+            (
+                &view,
+                batches.affectors.as_ref(),
+                None,
+                !self.sample.camera.sections().is_empty(),
+                Some(&read),
+            ),
+        );
+    }
+}

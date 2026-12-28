@@ -1596,7 +1596,7 @@ open class EmbeddedActivity : Activity() {
     }
 
     private fun showVideoPicker(view: XRackSurfaceView) {
-        val budget = intent.getLongExtra("xrack-video-byte-limit", 256L * 1024 * 1024)
+        val limitKey = "xrack-video-byte-limit"
         view.on("choose-video") {
             if (mediaPickerTask?.isActive != true) {
                 view.setValue("picking", XRackValue.Bool(true))
@@ -1604,7 +1604,11 @@ open class EmbeddedActivity : Activity() {
                 mediaPickerTask = MainScope().launch {
                     var pending: XRackOpenedDocuments? = null
                     try {
-                        val picked = XRackPhotoPicker.pickVideos(this@EmbeddedActivity, maxTotalBytes = budget)
+                        val picked = if (intent.hasExtra(limitKey)) {
+                            XRackPhotoPicker.pickVideos(this@EmbeddedActivity, maxTotalBytes = intent.getLongExtra(limitKey, 0L))
+                        } else {
+                            XRackPhotoPicker.pickVideos(this@EmbeddedActivity)
+                        }
                         pending = picked
                         val file = picked?.files?.singleOrNull()
                         if (file != null) {

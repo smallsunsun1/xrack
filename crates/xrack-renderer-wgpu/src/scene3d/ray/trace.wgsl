@@ -2,10 +2,11 @@
 // the host, so all homogeneous points multiply the matrix on the left.
 override PT_ONLY:bool=false;
 struct TriangleLight { a:vec4f,b:vec4f,c:vec4f,emission:vec4f }
+struct PathFrame {emitter_power:f32,jittered:f32,history_shift:vec2f}
 struct Params {
     inv:mat4x4f,previous:mat4x4f,clip:mat4x4f,
     viewport:vec4f,sun:vec4f,control:vec4f,options:vec4f,
-    lights:array<vec4f,64>,area_info:vec4f,emitters:array<TriangleLight,32>,
+    lights:array<vec4f,64>,path_frame:PathFrame,emitters:array<TriangleLight,32>,
     path_options:vec4f, background:vec4f, probe:array<vec4f,3>,
     fog:vec4f,fog_depth:vec4f,fog_height:vec4f,view_depth:vec4f,
 }
@@ -216,8 +217,11 @@ fn prepare_receiver(gid:vec3u)->Receiver {
     let pose=(opts&96u)==96u;
     let phase=select(frame,0u,pose);
     let seed=(gid.x+gid.y*dims.x)*3919u+phase*7331u;
-    let base=textureLoad(source,pixel,0).rgb;
-    if (flags&12u)!=0u && (gid.x&1u)==0u && (gid.y&1u)==0u{
+    // In a dedicated RR path pass the hit guides carry specular distance.
+    // Neither the hybrid radiance cache nor the raster-luma test is active.
+    var base=vec3f(0.);
+    if !PT_ONLY || (opts&128u)==0u {base=textureLoad(source,pixel,0).rgb;}
+    if !PT_ONLY && (flags&12u)!=0u && (gid.x&1u)==0u && (gid.y&1u)==0u{
         var surface_color=vec3f(0.);
         if valid(primary){surface_color=albedo(primary);}
         remember_surface(p,n,surface_color,base);
@@ -229,7 +233,14 @@ fn prepare_receiver(gid:vec3u)->Receiver {
         let v=textureLoad(velocity,vec2i(uv*vec2f(textureDimensions(velocity))),0);
         if v.z< -60.{accept=false;}else if any(v.xy!=vec2f(0.)){prior=uv+v.xy;}
     }
-    let old_pixel=clamp(vec2i(prior*vec2f(dims)),vec2i(0),vec2i(dims)-1);
+    var old_pixel=clamp(vec2i(prior*vec2f(dims)),vec2i(0),vec2i(dims)-1);
+    if PT_PHASE==0u && u.path_frame.jittered>0. {
+        // A half-pixel jitter delta can round to either neighbor. Repeated
+        // nearest reprojection then walks along the wall. Lock to this pixel
+        // only when the motion left after removing jitter is subpixel noise.
+        let residual=(prior-uv-u.path_frame.history_shift)*vec2f(dims);
+        if all(abs(residual)<vec2f(.10)) {old_pixel=k;}
+    }
     let old=textureLoad(history,old_pixel,0);
     let cache_depth=path && u.path_options.z>0.;
     let expected=select(prev.z/prev.w+.01,pt_history_z(prev.z/prev.w),cache_depth);
@@ -254,7 +265,7 @@ fn prepare_receiver(gid:vec3u)->Receiver {
     // unverified disocclusion, or skip consecutive samples at a fixed pixel.
     let stable=accept && !pose && movement<0.4 && change<0.016 && similarity>0.997;
     let reuse=((gid.x/4u + gid.y/4u + frame)&1u)!=0u;
-    if (opts&2u)!=0u && stable && reuse && frame>1u && debug==0u
+    if !PT_ONLY && (opts&2u)!=0u && stable && reuse && frame>1u && debug==0u
         && !use_lights && (flags&32u)==0u && roughness>0.32 {
         textureStore(output_signal,k,vec4f(max(old.xyz,-base),z+0.01));
         // A retained GI receiver can keep its reprojected sample. Sky
@@ -339,7 +350,16 @@ fn accumulate(k:vec2i,r:Receiver,base:vec3f,light:vec3f){
     var delta=light;
     if accept && (flags&32u)!=0u {
         let options=u32(u.options.w);
-        if (options&32u)!=0u {
+        if PT_PHASE==0u && u.path_frame.jittered>0. {
+            // The receiver has already passed depth, normal, reprojection
+            // and raster lighting tests. Keep a longer average on stable
+            // diffuse surfaces. A single noisy path is a poor clip bound.
+            let travel=length(vec2f(k-r.old_pixel));
+            let confidence=(1.-smoothstep(.018,.075,change))*
+                (1.-smoothstep(0.,6.,travel))*smoothstep(.04,.36,r.roughness);
+            let span=min(mix(2.,14.,confidence),f32(u.viewport.w)+1.);
+            delta=mix(old.xyz,delta,1./span);
+        }else if (options&32u)!=0u {
             let bound=0.035+0.35*abs(delta);
             let prior=clamp(old.xyz,delta-bound,delta+bound);
             // A new occluder may leave the receiver's depth unchanged.
@@ -368,11 +388,66 @@ fn trace_lobes(r:Receiver)->ResultSet{
     if needed(r,3u){hits.mirror=cast_one(r,3u);}
     return hits;
 }
-@compute @workgroup_size(8,8)
-fn trace(@builtin(global_invocation_id) gid:vec3u){
+fn trace_pixel(gid:vec3u){
     let r=prepare_receiver(gid);
     if !r.live {return;}
     trace_one(r,vec2i(gid.xy));
+}
+@compute @workgroup_size(8,8)
+fn trace(@builtin(global_invocation_id) gid:vec3u){
+    trace_pixel(gid);
+}
+// Reconstruct absolute coordinates before testing bounds, generating a seed,
+// looking up history or writing RR guides. Only the last column may overrun.
+@group(1) @binding(0) var<uniform> trace_region:vec4u;
+@compute @workgroup_size(8,4)
+fn trace_column(@builtin(global_invocation_id) local:vec3u,@builtin(num_workgroups) grid:vec3u){
+    trace_pixel(local+vec3u(trace_region.x*grid.x*8u,0u,0u));
+}
+
+// 0 traces inline, 1 resolves the camera vertex, 2 follows indirect paths.
+// The inline and hybrid entry points never bind the worklist. Only a ray
+// that survives the camera vertex writes a 96-byte record.
+override PT_PHASE:u32=0u;
+struct PathContinuation {
+    point_pdf:vec4f,             // Biased launch point and previous PDF.
+    dir_dist:vec4f,             // Bounce direction and RR mirror distance.
+    weight:vec3f, bits:u32,     // Pending, cacheable, glossy, transmitted.
+    light:vec3f, seed:u32,      // Camera lighting and original sample seed.
+    n:vec3f, z:f32,             // Primary normal and clip depth.
+    origin:vec3f, pixel:u32,    // Unbiased receiver and packed pixel coordinates.
+}
+struct DeferredRays {count:array<atomic<u32>,32>,entries:array<PathContinuation>}
+@group(2) @binding(0) var<storage,read_write> pending_rays:DeferredRays;
+var<private> continuation:PathContinuation;
+
+@compute @workgroup_size(8,4)
+fn trace_continuations(@builtin(global_invocation_id) local:vec3u,@builtin(num_workgroups) grid:vec3u){
+    let id=local+vec3u(trace_region.x*grid.x*8u,0u,0u);
+    if PT_PHASE==2u {
+        // A short last column can have inactive primary lanes. The work
+        // index is dense and independent of the absolute screen position.
+        let pt_slot=local.y*grid.x*8u+local.x;
+        if pt_slot>=atomicLoad(&pending_rays.count[trace_region.x]){return;}
+        continuation=pending_rays.entries[pt_slot];
+        let packed_pixel=continuation.pixel;
+        let k=vec2i(i32(packed_pixel&65535u),i32(packed_pixel>>16u));
+        var r:Receiver;
+        r.pixel=k;
+        r.n=continuation.n;
+        r.z=continuation.z;
+        r.origin=continuation.origin;
+        let traced=path_radiance(r,continuation.seed,vec4f(0.));
+        pt_store_cache(r,k,traced,vec4f(0.));
+        textureStore(guide,k,vec4f(r.n,min(traced.specular_distance,65000.)));
+        accumulate(k,r,vec3f(0.),pt_fog(traced.radiance,r.origin));
+        return;
+    }
+    trace_pixel(id);
+    if PT_PHASE==1u && continuation.bits!=0u {
+        let slot=atomicAdd(&pending_rays.count[trace_region.x],1u);
+        pending_rays.entries[slot]=continuation;
+    }
 }
 
 // Queue only tile-local pixel indices. Keep receiver state in registers.
@@ -408,11 +483,12 @@ fn trace_one(r:Receiver,k:vec2i){
         // much brighter raster highlight in a different pixel.
         let prior=pt_lookup(r,k);
         let result=pt_resolve(r,k,prior);
-        pt_store_cache(r,k,result,prior);
         if u.path_options.z>1.5 {
             atomicAdd(&next_radiance[0],1u);
             if prior.w>0. && result.cacheable {atomicAdd(&next_radiance[1],1u);}
         }
+        if PT_PHASE==1u && continuation.bits!=0u {return;}
+        pt_store_cache(r,k,result,prior);
         if (u32(u.options.w)&128u)!=0u {
             textureStore(guide,k,vec4f(r.n,min(result.specular_distance,65000.)));
         }

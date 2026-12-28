@@ -1,9 +1,10 @@
 //! The content browser uses declared clips. Dropping onto an actor only
 //! edits that actor's reflected source and preserves other audio settings.
 use super::{Editor, Studio, invalid, play};
+use crate::assets::Sound;
 use std::{io, sync::Arc};
 use xrack_ecs::{AssetRef, Inspection};
-use xrack_game::audio::{SoundClip, SoundSource};
+use xrack_game::audio::SoundSource;
 
 #[derive(Default)]
 pub(super) struct Waveform {
@@ -11,9 +12,9 @@ pub(super) struct Waveform {
     commands: String,
 }
 impl Waveform {
-    pub(super) fn trace(&mut self, clip: Option<&SoundClip>) -> String {
+    pub(super) fn trace(&mut self, clip: Option<&Sound>) -> String {
         if let Some(clip) = clip {
-            let data = clip.stereo();
+            let data = clip.envelope();
             if self
                 .source
                 .as_ref()
@@ -51,14 +52,7 @@ impl Editor {
                     .sounds
                     .get(&key)
                     .ok_or_else(|| invalid("Select a sound asset"))?;
-                self.audition = Some(
-                    xrack_media::StereoPreview::start(
-                        clip.stereo().as_chunks::<2>().0.to_vec(),
-                        0.35,
-                        false,
-                    )
-                    .map_err(io::Error::other)?,
-                );
+                self.audition = Some(clip.preview(0.35).map_err(io::Error::other)?);
                 Ok("")
             }
             "sound-attach" => self.attach_sound(ui, &key, self.selected),

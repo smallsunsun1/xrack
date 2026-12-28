@@ -12,10 +12,12 @@ mod decoder;
 mod native;
 #[cfg(feature = "ffmpeg")]
 mod player;
+#[cfg(feature = "ffmpeg")]
+mod playout;
 #[cfg(any(feature = "ffmpeg", feature = "bazel_bindings"))]
 mod sound;
 #[cfg(any(feature = "ffmpeg", feature = "bazel_bindings"))]
-pub use sound::{StereoPreview, StereoStream, StreamStats, decode_effect};
+pub use sound::{StereoPreview, StereoStream, StreamStats, decode_effect, decode_effect_blocks};
 #[cfg(feature = "ffmpeg")]
 mod subtitles;
 #[cfg(any(feature = "ffmpeg", feature = "bazel_bindings"))]

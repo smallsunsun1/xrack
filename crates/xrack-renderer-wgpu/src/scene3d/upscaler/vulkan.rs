@@ -491,11 +491,14 @@ impl Surfaces {
                 },
             })
         });
-        let mut pass = ctx.encoder.begin_render_pass(&w::RenderPassDescriptor {
-            label: Some("NGX motion and depth"),
-            color_attachments: &colors,
-            ..Default::default()
-        });
+        let mut pass = crate::viewport_gpu_timing::render_pass(
+            ctx.encoder,
+            &w::RenderPassDescriptor {
+                label: Some("NGX motion and depth"),
+                color_attachments: &colors,
+                ..Default::default()
+            },
+        );
         pass.set_pipeline(&self.prepass);
         pass.set_bind_group(0, &bind, &[]);
         pass.draw(0..3, 0..1);
@@ -599,11 +602,14 @@ impl GuidePass {
                 },
             })
         });
-        let mut pass = ctx.encoder.begin_render_pass(&w::RenderPassDescriptor {
-            label: Some("XRack RR material guides"),
-            color_attachments: &colors,
-            ..Default::default()
-        });
+        let mut pass = crate::viewport_gpu_timing::render_pass(
+            ctx.encoder,
+            &w::RenderPassDescriptor {
+                label: Some("XRack RR material guides"),
+                color_attachments: &colors,
+                ..Default::default()
+            },
+        );
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &group, &[]);
         pass.draw(0..3, 0..1);

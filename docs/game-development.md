@@ -1121,6 +1121,14 @@ image. The [actor fixture](../examples/game-editor/samples/sound.xr) shows
 `sound-finished()` signal. Starting rewinds the clip. Stopping and pausing
 never report natural completion.
 
+Keep absolute sample positions in 64-bit integers. In Rust,
+`SoundSource::cursor`, `SoundClip::frames()` and the frame count passed to
+`SoundSource::advance` use `u64`. Use `u64::from` to widen per-tick counts
+and `sound_frame_count` to size a long export without summing rounded
+tick lengths. A `SceneVoice` can read a resident `SoundClip` or a
+`SceneSound` that supplies just the requested window. The [long media
+guide](game-media-release.md) covers disk usage, streaming and RF64 output.
+
 The session advances its 48 kHz cursors before actor callbacks. Restoring a
 checkpoint restores the playback position and resets the output queue,
 delay taps and filter histories. Select `AudioMode::Capture` to read

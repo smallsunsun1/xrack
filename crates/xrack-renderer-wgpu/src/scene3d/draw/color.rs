@@ -89,6 +89,7 @@ impl Sprites<'_> {
                 self.batches.affectors.as_ref(),
                 scene_depth,
                 self.section,
+                None,
             ),
         );
     }

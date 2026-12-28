@@ -108,6 +108,9 @@ pub struct CompilationPlan {
     /// Dependencies precede their consumers. The shared and root crates are implicit.
     units: Vec<UnitSpec>,
     owners: BTreeMap<String, Option<String>>,
+    // Globals and their lazy registry live in the common crate. The bool
+    // records exported handles as part of the worker's interface key.
+    globals: BTreeMap<String, bool>,
     separate_values: bool,
     pub(crate) split_root: bool,
     panels: BTreeSet<String>,
@@ -127,6 +130,7 @@ impl CompilationPlan {
     /// An empty list enables automatic grouping. A zero budget keeps one unit per source.
     pub fn build(module: &Module, declared: &[UnitSpec], budget: usize) -> Result<Self, String> {
         let mut symbols = BTreeMap::new();
+        let mut globals = BTreeMap::new();
         let mut sources = BTreeMap::<String, Source>::new();
         for op in module
             .operations()
@@ -134,9 +138,9 @@ impl CompilationPlan {
         {
             let symbol = op.attr("sym_name")?;
             if op.attribute("global") == Some("true") {
-                return Err(format!(
-                    "AOT units cannot split global component {symbol}. Use single-crate output"
-                ));
+                globals.insert(symbol.to_owned(), op.attribute("exported") == Some("true"));
+                symbols.insert(symbol.to_owned(), None);
+                continue;
             }
             let origin = op.source_module();
             if let Some(key) = origin {
@@ -144,7 +148,10 @@ impl CompilationPlan {
             }
             symbols.insert(symbol.to_owned(), origin.map(str::to_owned));
         }
-        if !symbols.values().any(Option::is_none) {
+        if !symbols
+            .iter()
+            .any(|(name, owner)| owner.is_none() && !globals.contains_key(name))
+        {
             return Err("Missing AOT root component".into());
         }
         for (key, source) in &mut sources {
@@ -226,6 +233,7 @@ impl CompilationPlan {
         Ok(Self {
             units,
             owners,
+            globals,
             separate_values: false,
             split_root: false,
             panels: BTreeSet::new(),
@@ -248,13 +256,16 @@ impl CompilationPlan {
             })
             .collect();
         let mut owners = BTreeMap::new();
+        let mut globals = BTreeMap::new();
         for op in module
             .operations()
             .filter(|op| op.kind() == OperationKind::Component)
         {
             let symbol = op.attr("sym_name")?;
             if op.attribute("global") == Some("true") {
-                return Err(format!("AOT panels cannot split global component {symbol}"));
+                globals.insert(symbol.to_owned(), op.attribute("exported") == Some("true"));
+                owners.insert(symbol.to_owned(), None);
+                continue;
             }
             let owner = if symbol == root {
                 None
@@ -270,7 +281,7 @@ impl CompilationPlan {
             };
             owners.insert(symbol.into(), owner);
         }
-        if !owners.contains_key(root) {
+        if !owners.contains_key(root) || globals.contains_key(root) {
             return Err(format!("Missing AOT panel root {root}"));
         }
         let names = units
@@ -280,6 +291,7 @@ impl CompilationPlan {
         Self {
             units,
             owners,
+            globals,
             separate_values: true,
             split_root: true,
             panels: BTreeSet::new(),
@@ -331,6 +343,7 @@ pub struct GeneratedUnits {
     pub root: TokenStream,
     pub pack: Vec<u8>,
     pub parameters: Option<TokenStream>,
+    pub(super) runtime_values: bool,
     pub mounts: Option<TokenStream>,
     pub(crate) contracts: TokenStream,
     pub(crate) registration: TokenStream,
@@ -373,6 +386,7 @@ impl GeneratedUnits {
             shared: TokenStream::new(),
             pack: Vec::new(),
             parameters: None,
+            runtime_values: false,
             mounts: None,
             contracts: TokenStream::new(),
             registration: TokenStream::new(),
@@ -385,6 +399,13 @@ impl GeneratedUnits {
     }
 
     pub(super) fn component(&mut self, symbol: &str, tokens: TokenStream) -> Result<(), String> {
+        if let Some(&exported) = self.plan.globals.get(symbol) {
+            if exported {
+                self.export_record(ident(symbol));
+            }
+            self.contracts.extend(tokens);
+            return Ok(());
+        }
         let output = match self.plan.owner(symbol)? {
             None => &mut self.root,
             Some(key) => self
@@ -417,7 +438,7 @@ impl GeneratedUnits {
         }))
     }
     pub(super) fn external(&self, symbol: &str) -> Result<bool, String> {
-        Ok(self.plan.owner(symbol)?.is_some())
+        Ok(self.plan.globals.contains_key(symbol) || self.plan.owner(symbol)?.is_some())
     }
 }
 
@@ -452,6 +473,38 @@ pub fn generate_in(
     prefix: &str,
     plan: CompilationPlan,
     pack: Option<&str>,
+    cache: Option<&mut ComponentCache>,
+) -> Result<GeneratedUnits, String> {
+    generate_to(
+        module,
+        assets,
+        translations,
+        entry_file,
+        prefix,
+        plan,
+        pack,
+        None,
+        cache,
+    )
+}
+
+pub struct NativePack<'a> {
+    pub name: &'a str,
+    pub runfile: &'a str,
+    pub interface: u64,
+    pub runtime_values: bool,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn generate_to(
+    module: &Module,
+    assets: &xrack_resources::ResolvedAssets,
+    translations: Option<&EmbeddedTranslations>,
+    entry_file: &Path,
+    prefix: &str,
+    plan: CompilationPlan,
+    pack: Option<&str>,
+    native: Option<NativePack<'_>>,
     mut cache: Option<&mut ComponentCache>,
 ) -> Result<GeneratedUnits, String> {
     let mut result = GeneratedUnits::new(plan, prefix)?;
@@ -463,6 +516,32 @@ pub fn generate_in(
         AssetWriter::default()
     };
     buffers.modular = true;
+    let mut mounted_interface = None;
+    if let Some(external) = native {
+        if pack.is_some() {
+            return Err("Select one resource output".into());
+        }
+        if external.runtime_values && !result.plan.separate_values {
+            return Err("AOT runtime values require literal banks".into());
+        }
+        result.runtime_values = external.runtime_values;
+        if external.runtime_values && !result.plan.panels.is_empty() {
+            mounted_interface = Some(external.interface);
+        }
+        buffers.runtime_pack = Some(crate::native_assets::lookups(
+            external.name,
+            external.runfile,
+            mounted_interface.is_none().then_some(external.interface),
+            translations.is_some(),
+            true,
+            external.runtime_values,
+        ));
+        if let Some(plan) = &assets.mesh_plan {
+            buffers.external_meshes.extend(plan.keys().cloned());
+        }
+        let common = &result.common;
+        result.root.extend(quote!(pub use ::#common::xrack_assets;));
+    }
     let shared = generate_with_resources(
         module,
         &assets.images,
@@ -481,7 +560,7 @@ pub fn generate_in(
         result.shared = shared;
     }
     result.shared.extend(std::mem::take(&mut result.contracts));
-    parameters::emit(&mut result);
+    parameters::emit(&mut result, mounted_interface);
     result.emit_mounts(prefix)?;
     if let (Some(destination), Some(completed)) = (cache, result.cache.take()) {
         *destination = completed;

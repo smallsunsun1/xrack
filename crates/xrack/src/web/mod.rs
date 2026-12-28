@@ -16,6 +16,7 @@ use std::sync::{
     Arc,
     atomic::{AtomicU32, Ordering},
 };
+use std::{cell::Cell, rc::Rc};
 use wasm_bindgen::prelude::*;
 use web_sys::{HtmlCanvasElement, OffscreenCanvas};
 
@@ -72,6 +73,7 @@ impl Drop for Reservation {
 #[wasm_bindgen]
 pub struct WebApp {
     controller: Controller,
+    submitted: Rc<Cell<u64>>,
     _canvas: Reservation,
     backend: Backend,
 }
@@ -80,6 +82,11 @@ pub struct WebApp {
 impl WebApp {
     pub fn request_redraw(&self) {
         self.controller.schedule();
+    }
+
+    /// Canvas submissions, independent of simulation steps and browser presentation.
+    pub fn submitted_frames(&self) -> u64 {
+        self.submitted.get()
     }
 
     pub fn backend(&self) -> String {
@@ -111,9 +118,11 @@ pub async fn mount(
     )
     .await?;
     let backend = session.backend;
+    let submitted = Rc::clone(&session.submitted);
     let controller = attach(&canvas, session)?;
     Ok(WebApp {
         controller,
+        submitted,
         _canvas: reservation,
         backend,
     })
@@ -184,6 +193,7 @@ async fn create_session(
         surface,
         view,
         backend,
+        submitted: Rc::default(),
         outstanding: Arc::default(),
         configured: false,
         semantics: accessibility::Tree::default(),
@@ -197,6 +207,7 @@ pub struct CanvasSession {
     view: EmbeddedView,
     configured: bool,
     backend: Backend,
+    submitted: Rc<Cell<u64>>,
     outstanding: Arc<AtomicU32>,
     semantics: accessibility::Tree,
 }
@@ -249,8 +260,10 @@ impl CanvasSession {
         }
         let before = self.view.submitted_frame_count();
         let result = self.view.present_display_frame(&self.surface, false)?;
+        let after = self.view.submitted_frame_count();
+        self.submitted.set(after);
         if self.backend == Backend::WebGpu
-            && self.view.submitted_frame_count() != before
+            && after != before
             && let Some((_, _, renderer)) = self.view.frame_context()
         {
             let outstanding = Arc::clone(&self.outstanding);

@@ -746,8 +746,42 @@ fn sound_effect_preloads_and_plays_from_button_and_shortcut_in_both_backends() {
         shortcut(&mut input, ui, "F3");
         assert_eq!(wait(&mut queue, ui, false, false), 0);
 
+        // Exercise the same queued Play, Stop and source replacement on
+        // a streamed clip. Its WAV exceeds both original import limits.
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("长音效 120秒.wav");
+        let bytes = 120u32 * 48_000 * 4;
+        let mut wave = Vec::from(*b"RIFF");
+        wave.extend((bytes + 36).to_le_bytes());
+        wave.extend(*b"WAVEfmt ");
+        wave.extend(16u32.to_le_bytes());
+        wave.extend(1u16.to_le_bytes());
+        wave.extend(2u16.to_le_bytes());
+        wave.extend(48_000u32.to_le_bytes());
+        wave.extend(192_000u32.to_le_bytes());
+        wave.extend(4u16.to_le_bytes());
+        wave.extend(16u16.to_le_bytes());
+        wave.extend(*b"data");
+        wave.extend(bytes.to_le_bytes());
+        std::fs::write(&file, wave).unwrap();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_len(44 + u64::from(bytes))
+            .unwrap();
+        set_source(ui, file.to_str().unwrap());
+        set_loop_count(ui, 2);
+        assert!(ui.dispatch("confirm", "clicked"));
+        assert_eq!(wait(&mut queue, ui, true, false), 2);
+        shortcut(&mut input, ui, "F3");
+        assert_eq!(wait(&mut queue, ui, false, false), 0);
+        shortcut(&mut input, ui, "F2");
+        assert_eq!(wait(&mut queue, ui, true, false), 2);
         set_source(ui, "sound_effect.xr");
         wait(&mut queue, ui, false, true);
+        wait(&mut queue, ui, false, true);
+        set_loop_count(ui, 1);
         set_source(ui, "click.wav");
         assert!(ui.dispatch("confirm", "clicked"));
         wait(&mut queue, ui, true, false);
@@ -797,4 +831,84 @@ fn sound_effect_preloads_and_plays_from_button_and_shortcut_in_both_backends() {
         |ui, path| ui.set("sound-source", Value::String(path.into())).unwrap(),
         |ui, count| ui.set("loop-count", Value::Int(count)).unwrap(),
     );
+}
+
+#[cfg(feature = "media_backend")]
+#[test]
+fn native_seek_and_immediate_resume_agree_in_generated_and_interpreted_video() {
+    use std::{thread, time::Duration};
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("视频 预览.mp4");
+    std::fs::write(
+        &file,
+        include_bytes!("../../crates/xrack-media/tests/sync.mp4"),
+    )
+    .unwrap();
+    let source = file.to_str().unwrap();
+    xrack_media::install();
+    let mut compiled = video_ui::VideoDemo::new();
+    let document = xrack_compiler::parse(include_str!("../../examples/video/video.xr")).unwrap();
+    let module = xrack_compiler::lower(&document, "examples/video/video.xr").unwrap();
+    let interpreted = xrack_interpreter::load_mlir(&module.to_mlir())
+        .unwrap()
+        .create("VideoDemo")
+        .unwrap();
+    compiled.set_video_source(source.into());
+    interpreted
+        .set("video-source", Value::String(source.into()))
+        .unwrap();
+    let mut left = MediaQueue::default();
+    let mut right = MediaQueue::default();
+    for step in 0..4 {
+        match step {
+            0 => (),
+            1 => {
+                for time in [2.2, 0.4, 1.3] {
+                    compiled.invoke_seek(time);
+                    interpreted.invoke("seek", &[Value::Float(time)]).unwrap();
+                }
+            }
+            2 => {
+                compiled.invoke_play();
+                interpreted.invoke("play", &[]).unwrap();
+            }
+            _ => {
+                compiled.invoke_pause();
+                compiled.invoke_play();
+                interpreted.invoke("pause", &[]).unwrap();
+                interpreted.invoke("play", &[]).unwrap();
+            }
+        }
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            tick(&mut left, &compiled);
+            tick(&mut right, &interpreted);
+            assert_eq!(compiled.get_error(), "");
+            assert_eq!(interpreted.get("error"), Ok(Value::String(String::new())));
+            let Value::Float(position) = interpreted.get("position").unwrap() else {
+                panic!("invalid playback position")
+            };
+            let ready = compiled.get_ready() && interpreted.get("ready") == Ok(Value::Bool(true));
+            let playing = step >= 2;
+            let agrees = compiled.get_playing() == playing
+                && interpreted.get("playing") == Ok(Value::Bool(playing));
+            let expected = |at: f64| match step {
+                0 => at == 0.,
+                1 => (at - 1.3).abs() < 0.001,
+                2 => at > 1.32,
+                _ => at > 1.42,
+            };
+            if ready && agrees && expected(compiled.get_position()) && expected(position) {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "video step {step} failed, AOT {} interpreter {position}",
+                compiled.get_position()
+            );
+            thread::sleep(Duration::from_millis(4));
+        }
+    }
+    left.sync([]);
+    right.sync([]);
 }

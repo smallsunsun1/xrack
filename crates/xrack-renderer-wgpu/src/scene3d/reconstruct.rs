@@ -151,8 +151,23 @@ fn reproject(old: [[f32; 4]; 4], new: [[f32; 4]; 4]) -> Option<[f32; 2]> {
     d.iter().all(|v| v.abs() <= 0.04).then_some(d)
 }
 
-// Perspective motion is carried by the per-pixel vector pass, not a
-// global UV translation. Reset on a lens change, teleport or camera cut.
+// Both camera matrices are available to the vendor motion path. A slow
+// zoom can reuse its vectors, but a new lens center, aspect ratio or a
+// large focal jump still invalidates the previous image.
+fn continuous_lens(old: [f32; 4], new: [f32; 4]) -> bool {
+    if old == new {
+        return true;
+    }
+    if old[2..] != new[2..] {
+        return false;
+    }
+    let x = new[0] / old[0];
+    let y = new[1] / old[1];
+    (x - 1.).abs() <= 0.015 && (y - 1.).abs() <= 0.015 && (x - y).abs() <= 1e-5
+}
+
+// Perspective motion is carried by the per-pixel vector pass. Reset on
+// projection discontinuities, teleports or camera cuts.
 fn continuous_view(old: &SceneCamera, new: &SceneCamera) -> bool {
     let dot = |a: [f32; 3], b: [f32; 3]| a.into_iter().zip(b).map(|(x, y)| x * y).sum::<f32>();
     let [a, b, c, _] = old.depth_row();
@@ -163,7 +178,7 @@ fn continuous_view(old: &SceneCamera, new: &SceneCamera) -> bool {
         && !new.is_orthographic()
         && !old.has_custom_projection()
         && !new.has_custom_projection()
-        && old.clip_lens() == new.clip_lens()
+        && continuous_lens(old.clip_lens(), new.clip_lens())
         && old.depth_projection() == new.depth_projection()
         && old.reverse_depth() == new.reverse_depth()
         && old.sections().same_clip(new.sections())
@@ -396,6 +411,9 @@ impl Reconstruction {
         let Some((_, targets)) = &self.targets else {
             return false;
         };
+        let vendor_history = plan.previous.is_some()
+            && motion.is_some_and(|m| m.previous_vectors.is_some())
+            && !guides.is_some_and(|g| g.reset);
         let enhanced = if plan.vendor
             && let (Some(m), Some(depth)) = (motion, depth)
         {
@@ -405,7 +423,7 @@ impl Reconstruction {
                 &m.vectors,
                 depth,
                 plan.offset,
-                plan.previous.is_none() || m.previous_vectors.is_none(),
+                !vendor_history,
                 guides,
             )
         } else {
@@ -512,7 +530,7 @@ impl Reconstruction {
             pass.set_bind_group(0, &bind, &[]);
             pass.draw(0..3, 0..1);
         }
-        let reused = use_history || (enhanced.is_some() && plan.previous.is_some());
+        let reused = use_history || (enhanced.is_some() && vendor_history);
         self.pending = Some(plan.history);
         reused
     }
@@ -741,6 +759,17 @@ mod tests {
         assert!(continuous_view(&old, &camera(1., 1280.)));
         assert!(!continuous_view(&old, &camera(52., 1280.)));
         assert!(!continuous_view(&old, &camera(1., 1600.)));
+    }
+
+    #[test]
+    fn motion_vectors_support_a_smooth_zoom_but_not_a_new_projection() {
+        let lens = [1., 2., 0., 0.];
+        assert!(continuous_lens(lens, [1.01, 2.02, 0., 0.]));
+        assert!(continuous_lens(lens, [0.99, 1.98, 0., 0.]));
+        assert!(!continuous_lens(lens, [1.02, 2.04, 0., 0.]));
+        assert!(!continuous_lens(lens, [1.01, 2., 0., 0.]));
+        assert!(!continuous_lens(lens, [1., 2., 0.001, 0.]));
+        assert!(!continuous_lens(lens, [f32::NAN, 2., 0., 0.]));
     }
 
     #[test]

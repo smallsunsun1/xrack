@@ -24,7 +24,7 @@ impl<'a> Generator<'a> {
         args: &TokenStream,
     ) -> TokenStream {
         if let Some(global) = owner.strip_prefix("__global_") {
-            let global = global_accessor(global);
+            let global = self.global_method(global);
             let method = property_method(action, "root", name);
             quote!(#receiver.#global().#method(#args);)
         } else if self.instances.contains_key(owner) {
@@ -81,7 +81,7 @@ impl<'a> Generator<'a> {
         args: &TokenStream,
     ) -> TokenStream {
         if let Some(global) = owner.strip_prefix("__global_") {
-            let global = global_accessor(global);
+            let global = self.global_method(global);
             let method = callback_method(action, "root", name);
             quote!(#receiver.#global().#method(#args))
         } else if self.instances.contains_key(owner) {

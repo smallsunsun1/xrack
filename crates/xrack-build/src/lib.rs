@@ -142,6 +142,32 @@ pub fn compile(input: impl AsRef<Path>) -> io::Result<()> {
     compile_into(input.as_ref(), "xrack_ui.rs", &[])
 }
 
+/// Compile a game UI without linking its art into the player.
+///
+/// Mobile and web hosts can mount platform storage with the generated
+/// `xrack_assets_from` entry point before constructing the first component.
+///
+/// Ship the returned archive next to the executable, in its `content`
+/// subdirectory, or in macOS `Contents/Resources`. For `cargo run` and
+/// `cargo test` the build directory is also searched at runtime. The
+/// installed executable never needs an absolute path to the build tree.
+/// This explicitly selects ahead-of-time compilation, even with live reload.
+pub fn compile_external_assets(input: impl AsRef<Path>) -> io::Result<PathBuf> {
+    let out = compile_ui(input.as_ref(), "xrack_ui.rs", &[], true)?;
+    let dir = out
+        .to_str()
+        .filter(|path| !path.contains(['\r', '\n']) && out.is_absolute())
+        .ok_or_else(|| io::Error::other("invalid native asset output directory"))?;
+    let pack = out.join("xrack_ui.xra");
+    if !pack.is_file() {
+        return Err(io::Error::other(
+            "xrackc did not produce the native asset archive",
+        ));
+    }
+    println!("cargo::rustc-env=XRACK_CARGO_ASSET_DIR={dir}");
+    Ok(pack)
+}
+
 /// Generate the native Rust interface for exported CustomItem components.
 /// Include it in the implementation crate with xrack::include_item_api!().
 pub fn item_api(input: impl AsRef<Path>) -> io::Result<()> {
@@ -313,6 +339,75 @@ fn ui_compiler(compiler: PathBuf) -> io::Result<Command> {
 }
 
 fn compile_into(input: &Path, file: &str, roots: &[&str]) -> io::Result<()> {
+    compile_ui(input, file, roots, false).map(|_| ())
+}
+
+fn prepared_asset(line: &str) -> bool {
+    let Some(extension) = line
+        .strip_prefix("cargo::rerun-if-changed=")
+        .and_then(|p| Path::new(p).extension())
+        .and_then(|s| s.to_str())
+    else {
+        return false;
+    };
+    matches!(
+        extension.to_ascii_lowercase().as_str(),
+        "glb"
+            | "gltf"
+            | "bin"
+            | "png"
+            | "jpg"
+            | "jpeg"
+            | "webp"
+            | "gif"
+            | "svg"
+            | "hdr"
+            | "ktx2"
+            | "wgsl"
+            | "otf"
+            | "ttf"
+            | "ftl"
+    )
+}
+
+// In an opt-in Studio build the editor cooks the view before running Cargo.
+// It supplies a key derived from the generated Rust and verifies the full
+// source in OUT_DIR before using the fresh archive. A normal Cargo command
+// and all other packages keep their original input tracking.
+fn run_ui_compiler(
+    command: &mut Command,
+    input: &Path,
+    external: bool,
+) -> io::Result<std::process::ExitStatus> {
+    if !external {
+        return command.status();
+    }
+    println!("cargo::rerun-if-env-changed=XRACK_STUDIO_UI");
+    let token = env::var("XRACK_STUDIO_UI").unwrap_or_default();
+    let Some((_, entry)) = token
+        .split_once(':')
+        .filter(|(key, _)| key.len() == 16 && key.bytes().all(|c| c.is_ascii_hexdigit()))
+    else {
+        return command.status();
+    };
+    if input.canonicalize()? != Path::new(entry) {
+        return command.status();
+    }
+
+    let output = command.stderr(std::process::Stdio::inherit()).output()?;
+    for line in std::str::from_utf8(&output.stdout)
+        .map_err(io::Error::other)?
+        .lines()
+    {
+        if prepared_asset(line) {
+            continue;
+        }
+        println!("{line}");
+    }
+    Ok(output.status)
+}
+
+fn compile_ui(input: &Path, file: &str, roots: &[&str], external: bool) -> io::Result<PathBuf> {
     let (out, compiler) = build_tools()?;
     emit_registrations(&out)?;
     let mut command = ui_compiler(compiler.clone())?;
@@ -320,7 +415,9 @@ fn compile_into(input: &Path, file: &str, roots: &[&str]) -> io::Result<()> {
     for root in roots {
         command.arg("--rust-component").arg(root);
     }
-    if cfg!(feature = "live-reload") && roots.is_empty() {
+    if external {
+        command.arg("--rust-external-assets").arg(input);
+    } else if cfg!(feature = "live-reload") && roots.is_empty() {
         let path = compiler
             .to_str()
             .ok_or_else(|| io::Error::other("xrackc path must be UTF-8"))?;
@@ -332,9 +429,10 @@ fn compile_into(input: &Path, file: &str, roots: &[&str]) -> io::Result<()> {
     } else {
         command.arg(input);
     }
-    let status = command.arg("-o").arg(out.join(file)).status()?;
+    command.arg("-o").arg(out.join(file));
+    let status = run_ui_compiler(&mut command, input, external)?;
     if status.success() {
-        Ok(())
+        Ok(out)
     } else {
         Err(io::Error::other(format!(
             "xrackc failed to compile {} ({status})",
@@ -426,6 +524,22 @@ pub fn widgets(names: &[&str]) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn prepared_views_leave_source_and_unknown_inputs_watched() {
+        for suffix in ["xr", "rs", "json", "toml", "unknown"] {
+            assert!(!prepared_asset(&format!(
+                "cargo::rerun-if-changed=ui/file.{suffix}"
+            )));
+        }
+        for path in ["hero.glb", "scene/地面.PNG", "materials/cloth.wgsl"] {
+            assert!(prepared_asset(&format!("cargo::rerun-if-changed={path}")));
+        }
+        assert!(!prepared_asset("cargo::warning=hero.glb"));
+        assert!(!prepared_asset(
+            "cargo::rerun-if-env-changed=XRACK_STUDIO_UI"
+        ));
+    }
+
     #[test]
     fn compiler_search_keeps_user_and_installed_modules_ahead_of_checkout() -> io::Result<()> {
         let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));

@@ -91,6 +91,8 @@ pub use xrack_ecs as ecs;
 pub use xrack_game as game;
 #[cfg(all(feature = "game", not(target_family = "wasm")))]
 pub mod engine;
+#[cfg(feature = "game")]
+pub mod game_files;
 #[cfg(all(feature = "game", not(target_family = "wasm")))]
 pub mod streaming;
 #[cfg(feature = "derive")]
@@ -119,6 +121,8 @@ macro_rules! include_modules {
     () => {
         #[allow(unused_imports)]
         use $crate::__live as __xrack_live;
+        #[allow(unused_imports)]
+        use $crate::assets as __xrack_assets;
         #[doc(hidden)]
         use $crate::runtime as __xrack_runtime;
         include!(concat!(env!("OUT_DIR"), "/xrack_ui.rs"));

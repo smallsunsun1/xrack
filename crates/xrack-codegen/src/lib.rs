@@ -15,6 +15,7 @@ mod delegates;
 mod dispatch;
 mod dynamic;
 mod expressions;
+mod globals;
 mod image;
 mod index;
 mod input_events;
@@ -22,6 +23,8 @@ mod instances;
 mod live;
 mod names;
 mod native;
+mod native_assets;
+pub use native_assets::generate_with_external_assets;
 mod navigation;
 mod particles;
 mod ranges;
@@ -584,6 +587,7 @@ struct Generator<'a> {
     with_locale: bool,
     with_appearance: bool,
     globals: &'a [OperationRef<'a>],
+    global_uses: ::std::cell::RefCell<BTreeSet<String>>,
     has_translation_catalog: bool,
 }
 
@@ -881,10 +885,13 @@ fn generate_with_resources(
             "xrackc and xrack-runtime have incompatible code generation interfaces"
         );
     };
-    if !scene_assets.instance_tables.is_empty() {
-        let mut declarations = TokenStream::new();
-        let mut embedded = BTreeMap::<Vec<u8>, Ident>::new();
-        let tables: Vec<_> = scene_assets.instance_tables.iter().enumerate().map(|(index, (key, table))| {
+    if let Some(lookups) = &buffers.runtime_pack {
+        out.extend(lookups.clone());
+    } else {
+        if !scene_assets.instance_tables.is_empty() {
+            let mut declarations = TokenStream::new();
+            let mut embedded = BTreeMap::<Vec<u8>, Ident>::new();
+            let tables: Vec<_> = scene_assets.instance_tables.iter().enumerate().map(|(index, (key, table))| {
             let bytes: Vec<_> = table.packed_words().flat_map(f32::to_le_bytes).collect();
             let name = match embedded.entry(bytes) {
                 std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
@@ -901,55 +908,55 @@ fn generate_with_resources(
             let name = &*name;
             quote!(#key => (*#name).clone(),)
         }).collect();
-        out.extend(declarations);
-        out.extend(quote! {
+            out.extend(declarations);
+            out.extend(quote! {
             #shared fn __xr_instance_table(key: &::core::primitive::str) -> ::xrack_runtime::InstanceTable3D {
                 match key { #(#tables)* _ => ::xrack_runtime::InstanceTable3D::default() }
             }
         });
-    }
-    let uses_scene = module.operations().any(uses_scene_meshes);
-    if !scene_assets.point_clouds.is_empty() || uses_scene {
-        out.extend(embed_particle_points(scene_assets, buffers));
-    }
-    if !scene_assets.meshes.is_empty() || uses_scene {
-        out.extend(embed_scene_meshes(&scene_assets.meshes, buffers)?);
-    }
-    if !scene_assets.textures.is_empty() || uses_scene {
-        out.extend(embed_scene_textures(scene_assets, buffers)?);
-    }
-    if !scene_assets.material_shaders.is_empty() || uses_scene {
-        let mut items = TokenStream::new();
-        let shaders = scene_assets
-            .material_shaders
-            .iter()
-            .enumerate()
-            .map(|(index, (key, source))| {
-                let name = format_ident!("__XR_MATERIAL_SHADER_{index}");
-                let source = source.as_ref();
-                items.extend(quote! {
+        }
+        let uses_scene = module.operations().any(uses_scene_meshes);
+        if !scene_assets.point_clouds.is_empty() || uses_scene {
+            out.extend(embed_particle_points(scene_assets, buffers));
+        }
+        if !scene_assets.meshes.is_empty() || uses_scene {
+            out.extend(embed_scene_meshes(&scene_assets.meshes, buffers)?);
+        }
+        if !scene_assets.textures.is_empty() || uses_scene {
+            out.extend(embed_scene_textures(scene_assets, buffers)?);
+        }
+        if !scene_assets.material_shaders.is_empty() || uses_scene {
+            let mut items = TokenStream::new();
+            let shaders = scene_assets
+                .material_shaders
+                .iter()
+                .enumerate()
+                .map(|(index, (key, source))| {
+                    let name = format_ident!("__XR_MATERIAL_SHADER_{index}");
+                    let source = source.as_ref();
+                    items.extend(quote! {
                     static #name: ::std::sync::LazyLock<::std::sync::Arc<::core::primitive::str>> =
                         ::std::sync::LazyLock::new(|| ::std::sync::Arc::from(#source));
                 });
-                quote!(#key => ::core::option::Option::Some((*#name).clone()),)
-            })
-            .collect::<Vec<_>>();
-        out.extend(items);
-        out.extend(quote! {
-            #shared fn __xr_material_shader(key: &::core::primitive::str)
-                -> ::core::option::Option<::std::sync::Arc<::core::primitive::str>> {
-                match key { #(#shaders)* _ => ::core::option::Option::None }
-            }
-        });
-    }
-    if !scene_assets.environments.is_empty()
-        || uses_scene
-        || module.operations().any(binds_scene_environment)
-    {
-        out.extend(embed_environments(scene_assets, buffers)?);
-    }
-    if !scene_assets.sky_shaders.is_empty() || uses_scene {
-        let sources = scene_assets.sky_shaders.iter().map(|(url, shader)| {
+                    quote!(#key => ::core::option::Option::Some((*#name).clone()),)
+                })
+                .collect::<Vec<_>>();
+            out.extend(items);
+            out.extend(quote! {
+                #shared fn __xr_material_shader(key: &::core::primitive::str)
+                    -> ::core::option::Option<::std::sync::Arc<::core::primitive::str>> {
+                    match key { #(#shaders)* _ => ::core::option::Option::None }
+                }
+            });
+        }
+        if !scene_assets.environments.is_empty()
+            || uses_scene
+            || module.operations().any(binds_scene_environment)
+        {
+            out.extend(embed_environments(scene_assets, buffers)?);
+        }
+        if !scene_assets.sky_shaders.is_empty() || uses_scene {
+            let sources = scene_assets.sky_shaders.iter().map(|(url, shader)| {
             use xrack_runtime::scene3d::SkyUniformType;
             let source = shader.source.as_ref();
             let fields = shader.fields.iter().map(|field| {
@@ -979,18 +986,18 @@ fn generate_with_resources(
                 ::core::option::Option::Some((*SOURCE).clone())
             },)
         });
-        out.extend(quote! {
+            out.extend(quote! {
             #shared fn __xr_sky_shader(url: &::core::primitive::str) -> ::core::option::Option<::std::sync::Arc<::xrack_runtime::scene3d::SkyShader>> {
                 match url { #(#sources)* _ => ::core::option::Option::None }
             }
         });
-    }
-    if !scene_assets.effects.is_empty() {
-        let shaders = scene_assets.effects.iter().map(|(url, source)| {
-            let source = source.as_ref();
-            quote!(#url => #source,)
-        });
-        out.extend(quote! {
+        }
+        if !scene_assets.effects.is_empty() {
+            let shaders = scene_assets.effects.iter().map(|(url, source)| {
+                let source = source.as_ref();
+                quote!(#url => #source,)
+            });
+            out.extend(quote! {
             #shared fn __xr_scene_effect(url: &::core::primitive::str) -> &'static ::core::primitive::str {
                 match url {
                     #(#shaders)*
@@ -998,20 +1005,7 @@ fn generate_with_resources(
                 }
             }
         });
-    }
-    if !globals.is_empty() {
-        let mut fields = TokenStream::new();
-        for &global in &globals {
-            let name = global.attr("sym_name")?;
-            let field = format_ident!("__{}", rust_key(name));
-            let ty = ident(name);
-            fields.extend(quote!(#field: ::std::cell::OnceCell<#ty>,));
         }
-        out.extend(quote! {
-            #[derive(::core::default::Default)]
-            #[allow(non_snake_case)]
-            struct __XrGlobals { #fields }
-        });
     }
     if module.has_visual_cache_plan() {
         let mut gradients = BTreeSet::new();
@@ -1036,25 +1030,27 @@ fn generate_with_resources(
             });
         }
     }
-    if let Some(translations) = translations {
-        let default = &translations.default;
-        let entries = translations
-            .locales
-            .iter()
-            .map(|(locale, text)| quote!((#locale, #text)));
+    if buffers.runtime_pack.is_none() {
+        if let Some(translations) = translations {
+            let default = &translations.default;
+            let entries = translations
+                .locales
+                .iter()
+                .map(|(locale, text)| quote!((#locale, #text)));
+            out.extend(quote! {
+                ::std::thread_local! {
+                    #shared static __XR_TRANSLATIONS: ::xrack_runtime::TranslationCatalog =
+                        ::xrack_runtime::TranslationCatalog::new(#default, &[#(#entries),*]);
+                }
+            });
+        }
+        let bytes = fonts.iter().map(|font| buffers.bytes(font));
         out.extend(quote! {
-            ::std::thread_local! {
-                #shared static __XR_TRANSLATIONS: ::xrack_runtime::TranslationCatalog =
-                    ::xrack_runtime::TranslationCatalog::new(#default, &[#(#entries),*]);
-            }
+            #[allow(dead_code)]
+            #shared static __XR_FONTS: ::xrack_runtime::EmbeddedFonts =
+                ::xrack_runtime::EmbeddedFonts::new(&[#(#bytes),*]);
         });
     }
-    let bytes = fonts.iter().map(|font| buffers.bytes(font));
-    out.extend(quote! {
-        #[allow(dead_code)]
-        #shared static __XR_FONTS: ::xrack_runtime::EmbeddedFonts =
-            ::xrack_runtime::EmbeddedFonts::new(&[#(#bytes),*]);
-    });
     let mut markdown = BTreeMap::new();
     for (index, (source, text)) in xrack_resources::collect_markdown(module)?
         .into_iter()
@@ -1067,7 +1063,14 @@ fn generate_with_resources(
     let mut image_names = BTreeMap::new();
     for (index, (path, image)) in images.iter().enumerate() {
         let name = format_ident!("__XR_IMAGE_{index}");
-        out.extend(image::declaration(&name, image, buffers, &shared));
+        if buffers.runtime_pack.is_some() {
+            out.extend(quote!{
+                #shared static #name: ::std::sync::LazyLock<::xrack_runtime::Image> =
+                    ::std::sync::LazyLock::new(||xrack_assets().ok().and_then(|p|p.image(#path)).unwrap_or_default());
+            });
+        } else {
+            out.extend(image::declaration(&name, image, buffers, &shared));
+        }
         image_names.insert(path.as_str(), name);
     }
     let mut path_names = BTreeMap::new();
@@ -1116,6 +1119,13 @@ fn generate_with_resources(
         op.kind() == OperationKind::Property && op.attribute("mode") == Some("once")
             || op.kind() == OperationKind::Bind && op.attribute("initial") == Some("true")
     });
+    out.extend(globals::registry(
+        &globals,
+        &shared,
+        with_locale,
+        with_appearance,
+        initialize_once,
+    )?);
     if let Some(units) = &mut outputs
         && let Some(cache) = &mut units.cache
     {
@@ -1283,6 +1293,7 @@ fn generate_with_resources(
             with_locale,
             with_appearance,
             globals: &globals,
+            global_uses: Default::default(),
             has_translation_catalog: translations.is_some(),
         };
         generator.index(op, None)?;
@@ -1316,6 +1327,7 @@ fn generate_with_resources(
         let mut api = TokenStream::new();
         let mut tokens = generator.component(op, &mut api)?;
         let registration = generator.emit_root_bindings(op, &mut api, &mut tokens)?;
+        tokens.extend(generator.global_accessors(op)?);
         let mut component = generator.statement_macros();
         component.extend(tokens);
         let tokens = component;

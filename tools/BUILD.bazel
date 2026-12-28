@@ -518,6 +518,40 @@ py_binary(
     ],
 )
 
+py_binary(
+    name = "game_bundle",
+    srcs = ["release/game_bundle.py"],
+    main = "release/game_bundle.py",
+    python_version = "3.11",
+    tags = ["manual"],
+)
+
+py_binary(
+    name = "game_bundle_action",
+    srcs = [
+        "release/game_bundle.py",
+        "release/game_bundle_action.py",
+    ],
+    imports = ["release"],
+    main = "release/game_bundle_action.py",
+    python_version = "3.11",
+    tags = ["manual"],
+    visibility = ["//visibility:public"],
+)
+
+py_test(
+    name = "game_bundle_test",
+    size = "small",
+    srcs = [
+        "release/game_bundle.py",
+        "release/game_bundle_action.py",
+        "release/test_game_bundle.py",
+    ],
+    imports = ["release"],
+    main = "release/test_game_bundle.py",
+    python_version = "3.11",
+)
+
 py_test(
     name = "ui_frame_report_test",
     size = "small",

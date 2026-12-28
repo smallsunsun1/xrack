@@ -13,6 +13,26 @@ use xrack_game::{map::WorldMap, project::read_file};
 const MAX: usize = 16 * 1024 * 1024;
 const FILE: &str = "assets.json";
 
+/// Replace an existing catalog while its verified handle is still locked.
+/// The staged file must be in the destination directory. Creation of new
+/// files still uses persist_noclobber.
+pub fn replace_locked_manifest(staged: tempfile::NamedTempFile, path: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        // tempfile uses MoveFileExW, which fails on an open destination.
+        // Clear its temporary attribute, close the staged handle, then use
+        // std's rename, which handles open files on supported Windows volumes.
+        let source = staged.into_temp_path().keep().map_err(|e| e.error)?;
+        if let Err(error) = fs::rename(&source, path) {
+            let _ = fs::remove_file(source);
+            return Err(error);
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    staged.persist(path).map(drop).map_err(|e| e.error)
+}
+
 pub struct Library {
     root: PathBuf,
     baseline: Option<Vec<u8>>,
@@ -164,4 +184,29 @@ impl Library {
         self.baseline = Some(bytes);
         Ok(())
     }
+}
+
+#[test]
+fn catalog_replacement_holds_the_original_lock_and_cleans_failed_writes() -> io::Result<()> {
+    let folder = tempfile::tempdir()?;
+    let path = folder.path().join("目录.json");
+    fs::write(&path, b"first")?;
+    let current = fs::File::options().read(true).write(true).open(&path)?;
+    current.try_lock().map_err(io::Error::other)?;
+    let mut pending = tempfile::NamedTempFile::new_in(folder.path())?;
+    pending.write_all(b"next")?;
+    pending.as_file().sync_all()?;
+    replace_locked_manifest(pending, &path)?;
+    assert_eq!(fs::read(&path)?, b"next");
+    let mut original = Vec::new();
+    io::Read::read_to_end(&mut &current, &mut original)?;
+    assert_eq!(original, b"first");
+    let blocked = folder.path().join("directory");
+    fs::create_dir(&blocked)?;
+    let pending = tempfile::NamedTempFile::new_in(folder.path())?;
+    let staged = pending.path().to_owned();
+    assert!(replace_locked_manifest(pending, &blocked).is_err());
+    assert!(!staged.try_exists()?);
+    assert!(blocked.is_dir());
+    Ok(())
 }

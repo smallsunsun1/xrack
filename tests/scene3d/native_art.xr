@@ -1,0 +1,19 @@
+import { ArtPanel, VisitCount } from "native_art_panel.xr";
+
+export component NativeArt inherits Window {
+    out property <int> visits <- root.snapshot + VisitCount.value;
+    out property <int> snapshot <- panel.number;
+    callback visit();
+    visit => { panel.advance(); }
+    in-out property <bool> alternate: false;
+    out property <image> card <- root.alternate
+        ? @image-url("../../examples/media/assets/pulse.gif")
+        : @image-url("../../examples/media/assets/sprite-atlas.png");
+    out property <string> panel <- root.alternate
+        ? @mesh-url("../../examples/puzzle3d/models/morph-panel.glb")
+        : @mesh-url("../../examples/puzzle3d/models/skinned-panel.glb");
+    out property <string> animated <- @mesh-url("../../examples/puzzle3d/models/animated-panel.glb");
+    out property <string> source <- @texture-url("../../examples/puzzle3d/models/texture-catalog-stripes.png");
+    panel := ArtPanel { }
+    Image { source <- root.card; }
+}

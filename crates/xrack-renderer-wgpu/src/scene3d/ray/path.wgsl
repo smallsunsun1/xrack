@@ -3,6 +3,11 @@
 const PT_PI=3.14159265;
 // Specialize away unused material sampling and replay before GPU compilation.
 override PT_TEXTURES:bool=true;
+override PT_OPAQUE:bool=false;
+// No transmission, sparse material records or emissive mesh sampling.
+// Primary PBR, punctual lights, visibility and all bounces still run.
+override PT_PLAIN:bool=false;
+override PT_LINEAR_LIGHTS:bool=false;
 override PT_REPLAY:bool=false;
 @group(0) @binding(26) var<uniform> lighting:Lighting;
 @group(0) @binding(22) var path_base: texture_2d<f32>;
@@ -72,7 +77,7 @@ fn path_material(hit:Hit)->PathMaterial {
     let face=faces[hit.tri];
     let bits=bitcast<u32>(face.color.w);
     return PathMaterial(albedo(hit),f32(bits&255u)/255.,vec3f(pt_emission(face.a.w),pt_emission(face.b.w),pt_emission(face.c.w)),
-        f32((bits>>8u)&255u)/255.,f32((bits>>16u)&255u)/255.,1.+(f32(bits>>24u)-1.)/40.);
+        f32((bits>>8u)&255u)/255.,select(f32((bits>>16u)&255u)/255.,0.,PT_OPAQUE),1.+(f32(bits>>24u)-1.)/40.);
 }
 // Binding 11 contains the sparse map table only in the dedicated path pass.
 // The first word per triangle points to a descriptor and transformed UVs.
@@ -216,10 +221,14 @@ fn pt_mis(a:f32,b:f32)->f32{
 // the selection weight cancels the conditional density on that triangle.
 fn pt_light_pdf(emission:vec3f,d2:f32,cosine:f32)->f32{
     let luminance=dot(emission,vec3f(.2126,.7152,.0722));
-    return d2*luminance/max(1e-20,cosine*u.area_info.x);
+    return d2*luminance/max(1e-20,cosine*u.path_frame.emitter_power);
 }
 fn pt_in_scope(scope:u32,node:u32)->bool{
     return scope==0u || (node>=(scope&65535u) && node<=(scope>>16u));
+}
+fn pt_next_light(bits:vec4u,start:u32,count:u32)->u32 {
+    if PT_LINEAR_LIGHTS {return start;}
+    return next_light(bits,start,count);
 }
 fn pt_fill(node:u32)->vec3f{
     var fill=lighting.ambient.rgb*.22+lighting.ambient_fill.color;
@@ -241,8 +250,9 @@ fn pt_direct(m:PathMaterial,p:vec3f,geom:vec3f,n:vec3f,v:vec3f,node:u32,seed:u32
     var direction=vec3f(0.);
     var distance_limit=0.;
     let count=u32(lighting.settings.x);
-    let bits=cluster_mask(p,count);
-    for(var i=next_light(bits,0u,count);i<count;i=next_light(bits,i+1u,count)){
+    var bits=vec4u(0u);
+    if !PT_LINEAR_LIGHTS {bits=cluster_mask(p,count);}
+    for(var i=pt_next_light(bits,0u,count);i<count;i=pt_next_light(bits,i+1u,count)){
         let light=lighting.lights[i];
         if !pt_in_scope(light.scope,node){continue;}
         let incident=incident_light(light,p);
@@ -268,7 +278,7 @@ fn pt_direct(m:PathMaterial,p:vec3f,geom:vec3f,n:vec3f,v:vec3f,node:u32,seed:u32
     if weight_sum>0. && distance_limit>.001 && !pt_blocked(origin,direction,distance_limit,1u){
         result+=chosen*weight_sum;
     }
-    if u.area_info.x>0. {
+    if !PT_PLAIN && u.path_frame.emitter_power>0. {
         let triangles=32u;
         let t=u.emitters[min(triangles-1u,u32(hash(seed)*f32(triangles)))];
         let x=sqrt(hash(seed+1u));
@@ -312,7 +322,35 @@ fn path_radiance(r:Receiver,sequence:u32,cached:vec4f)->PathResult{
     var sum=vec3f(0.);
     var previous_pdf=0.;
     let bounces=(u32(u.options.w)>>8u)&15u;
-    for(var i=0u;i<=bounces;i++){
+    // The second dispatch starts just before the first indirect query.
+    // Preserve ray position and direction, including the geometric bias,
+    // the original pixel seed, the previous PDF and the RR parallax guide.
+    var begin=0u;
+    if PT_PHASE==2u {
+        let q=continuation;
+        sum=q.light;
+        direct=sum;
+        cacheable=(q.bits&2u)!=0u;
+        specular_distance=q.dir_dist.w;
+        weight=q.weight;
+        let launch=q.point_pdf.xyz;
+        previous_pdf=q.point_pdf.w;
+        let direction=q.dir_dist.xyz;
+        begin=1u;
+        hit=intersect(launch,direction,u.options.x,4u);
+        if !valid(hit) {
+            sum+=weight*pt_environment(direction,(q.bits&12u)!=0u);
+            begin=bounces+1u;
+        }else if (q.bits&4u)!=0u {specular_distance=hit.t;}
+        p=launch+direction*hit.t;
+        view=-direction;
+    }
+    // The first compact dispatch only visits the camera vertex. It hands
+    // the sampled direction to the second dispatch, which starts at bounce
+    // one. Specialize both loops without changing the requested path length,
+    // the sample sequence, or the weight used to terminate later bounces.
+    for(var i=begin;i<=select(bounces,0u,PT_PHASE==1u);i++){
+        let camera=PT_PHASE==1u || (PT_PHASE==0u && i==0u);
         let seed=sequence+i*32771u+181u;
         let geom=normal(hit,-view);
         var n=geom;
@@ -320,8 +358,8 @@ fn path_radiance(r:Receiver,sequence:u32,cached:vec4f)->PathResult{
         let emitter=m.emission;
         var captured=false;
         var occlusion=1.;
-        if m.transmission==0. {
-            let camera_hit=i==0u && r.primary_surface;
+        if PT_OPAQUE || m.transmission==0. {
+            let camera_hit=camera && r.primary_surface;
             var uv=(vec2f(r.pixel)+.5)/u.viewport.xy;
             if camera_hit {
                 captured=true;
@@ -331,7 +369,7 @@ fn path_radiance(r:Receiver,sequence:u32,cached:vec4f)->PathResult{
                 // Secondary and silhouette samples must still validate
                 // against the visible surface independently.
                 let projected=vec4f(p,1.)*u.clip;
-                if i!=0u {uv=project(projected);}
+                if !camera {uv=project(projected);}
                 if projected.w>0. && pt_visible(uv,p) {
                     let at=vec2i(uv*vec2f(textureDimensions(path_base)));
                     let nr=textureLoad(surface_data,at,0);
@@ -357,7 +395,7 @@ fn path_radiance(r:Receiver,sequence:u32,cached:vec4f)->PathResult{
             n=select(geom,shading,dot(shading,view)>1e-4);
         }
         var absorption=vec3f(1.);
-        if !captured && u.background.w>0. {
+        if !PT_PLAIN && !captured && u.background.w>0. {
             let record=previous_radiance[hit.tri];
             if record!=0u {
                 let descriptor=previous_radiance[record];
@@ -382,7 +420,7 @@ fn path_radiance(r:Receiver,sequence:u32,cached:vec4f)->PathResult{
                         let mapped=pt_mapped_normal(hit,n,record,map+36u,detail);
                         if dot(mapped,view)>.0001 && dot(mapped,geom)>0. {n=mapped;}
                     }
-                    m.transmission*=pt_sample(record,map+45u,bary,false).r;
+                    if !PT_OPAQUE {m.transmission*=pt_sample(record,map+45u,bary,false).r;}
                 }
             }
         }
@@ -393,16 +431,16 @@ fn path_radiance(r:Receiver,sequence:u32,cached:vec4f)->PathResult{
         // Ambient approximates unresolved indirect lighting. Adding it at
         // every vertex makes even a sealed room brighter with bounce count.
         let node=u32(rows[hit.id].tint.w);
-        if i==0u {
+        if camera {
             let diffuse=(1.-path_f0(m))*m.color*((1.-m.metal)*(1.-m.transmission));
             sum+=diffuse*pt_fill(node)*occlusion;
         }
         var mis=1.;
-        if previous_pdf>0. && u.area_info.x>0. && any(emitter>vec3f(0.)) {
+        if !PT_PLAIN && previous_pdf>0. && u.path_frame.emitter_power>0. && any(emitter>vec3f(0.)) {
             mis=pt_mis(previous_pdf,pt_light_pdf(emitter,hit.t*hit.t,abs(dot(view,geom))));
         }
-        sum+=weight*(m.emission*mis+pt_direct(m,p,geom,n,view,node,seed,(i<bounces),(i>0u)));
-        if i==0u && u.path_options.z>0. {
+        sum+=weight*(m.emission*mis+pt_direct(m,p,geom,n,view,node,seed,(i<bounces),!camera));
+        if camera && u.path_options.z>0. {
             direct=sum;
             cacheable=captured && m.transmission==0. && m.metal<.18 &&
                 m.roughness>.32 && dot(view,n)>.22 && dot(n,r.n)>.995;
@@ -420,11 +458,11 @@ fn path_radiance(r:Receiver,sequence:u32,cached:vec4f)->PathResult{
         let glossy=hash(seed+6u)<spec;
         // Glossy reflections need a stable parallax guide even when this
         // frame's stochastic path chose the diffuse lobe.
-        if i==0u && !glossy && m.roughness<.22 && (u32(u.options.w)&128u)!=0u {
+        if camera && !glossy && m.roughness<.22 && (u32(u.options.w)&128u)!=0u {
             let mirror=intersect(p+geom*.002,reflect(-view,n),u.options.x,4u);
             if valid(mirror){specular_distance=mirror.t;}
         }
-        let through=!glossy && hash(seed+7u)<glass;
+        let through=!PT_OPAQUE && !glossy && hash(seed+7u)<glass;
         previous_pdf=0.;
         if glossy {
             let h=pt_half_vector(n,max(.0025,m.roughness*m.roughness),seed+4u);
@@ -454,14 +492,20 @@ fn path_radiance(r:Receiver,sequence:u32,cached:vec4f)->PathResult{
         let peak=max(weight.x,max(weight.y,weight.z));
         if !(peak>0.) {break;}
         // Always keep the first indirect bounce and all primary highlights.
-        if i>=1u && u.path_options.y!=0. {
+        if !camera && u.path_options.y!=0. {
             let survival=clamp(peak,.12,.98);
             if hash(seed+11u)>=survival {break;}
             weight/=survival;
         }
         p+=geom*select(-0.002,0.002,dot(wi,geom)>0.);
+        if PT_PHASE==1u {
+            let bits=1u | select(0u,2u,cacheable) | select(0u,4u,glossy) | select(0u,8u,through);
+            let packed_pixel=u32(r.pixel.x)|(u32(r.pixel.y)<<16u);
+            continuation=PathContinuation(vec4f(p,previous_pdf),vec4f(wi,specular_distance),weight,bits,direct,sequence,r.n,r.z,r.origin,packed_pixel);
+            return PathResult();
+        }
         hit=intersect(p,wi,u.options.x,4u);
-        if i==0u && valid(hit) && glossy {specular_distance=hit.t;}
+        if camera && valid(hit) && glossy {specular_distance=hit.t;}
         if !valid(hit){
             sum+=weight*pt_environment(wi,glossy || through);
             break;

@@ -16,6 +16,9 @@ pub struct Compilation {
     pub program: GeneratedUnits,
     prefix: String,
     pack: Option<String>,
+    native: Option<String>,
+    runtime_values: bool,
+    pub meshes: Option<Vec<u8>>,
 }
 
 pub struct Outputs {
@@ -166,6 +169,30 @@ impl Session {
         separate_values: bool,
         panels: &[String],
     ) -> Result<Compilation, CompilerError> {
+        self.compile_to(
+            source,
+            filename,
+            sources,
+            assets,
+            options,
+            separate_values,
+            panels,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn compile_to(
+        &mut self,
+        source: &str,
+        filename: &str,
+        sources: Option<&[PathBuf]>,
+        assets: Option<&[PathBuf]>,
+        options: &Options<'_>,
+        separate_values: bool,
+        panels: &[String],
+        native: Option<NativeOutput<'_>>,
+    ) -> Result<Compilation, CompilerError> {
         self.backend.warnings.clear();
         self.backend.times.clear();
         let mut start = std::time::Instant::now();
@@ -220,9 +247,23 @@ impl Session {
             plan.with_panels(&module, panels)
         }
         .map_err(CompilerError::Codegen)?;
-        let resources = resolve_assets(&module, entry, assets).map_err(CompilerError::Resources)?;
+        if native.is_some() && options.pack.is_some() {
+            return Err(CompilerError::Resources(
+                "Select one resource output".into(),
+            ));
+        }
+        let resources = resolve_native(&module, entry, assets, native)?;
+        let pack = native
+            .map(|output| output.write(&resources, translations.catalog.as_ref()))
+            .transpose()?;
+        let external_name = pack.as_ref().map(|v| v.name.to_owned());
+        let meshes = resources
+            .mesh_plan
+            .as_ref()
+            .map(serde_json::to_vec)
+            .transpose()?;
         mark("plan_assets");
-        let program = codegen::units::generate_in(
+        let program = codegen::units::generate_to(
             &module,
             &resources,
             translations.catalog.as_ref(),
@@ -230,15 +271,24 @@ impl Session {
             options.prefix,
             plan,
             options.pack,
+            pack,
             (!self.backend.single_use).then_some(&mut self.backend.codegen),
         )
         .map_err(CompilerError::Codegen)?;
+        if let Some(destination) = native.filter(|config| config.runtime_values) {
+            let path = destination.file.with_extension("values.xra");
+            xrack_resources::native::write_values(&path, &program.value_data())
+                .map_err(|source| CompilerError::Io { path, source })?;
+        }
         mark("codegen");
         self.backend.warnings = anchor_warning_messages(&doc, filename);
         Ok(Compilation {
             program,
             prefix: options.prefix.into(),
             pack: options.pack.map(str::to_owned),
+            native: external_name,
+            runtime_values: native.is_some_and(|output| output.runtime_values),
+            meshes,
         })
     }
 }
@@ -265,9 +315,16 @@ impl Compilation {
             serde_json::json!({"crate":shared,"file":format!("{stem}_shared.rs"),"dependencies":[],"pack":self.pack}),
         ];
         let mut unit_files = BTreeMap::from([(root.to_owned(), "root".to_owned())]);
+        if let Some(file) = &self.native {
+            entries[0]["runtime_pack"] = serde_json::Value::String(file.clone());
+            if self.runtime_values {
+                entries[0]["runtime_values"] =
+                    serde_json::to_value(Path::new(file).with_extension("values.xra"))?;
+            }
+        }
         let mut roots = vec![shared.clone()];
         let panels = self.program.plan.panels();
-        let mut mounted = if self.program.plan.splits_root() {
+        let mut mounted = if self.program.plan.splits_root() || self.runtime_values {
             vec![shared.clone()]
         } else {
             Vec::new()

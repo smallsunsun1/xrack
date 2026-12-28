@@ -3,9 +3,9 @@
 use crate::{
     ExpressionContext, Generator, ItemKind, Literal, OperationKind, OperationRef, TokenStream,
     action_checked_method, action_ref, button_checked_method, element_key, focus_handle,
-    format_ident, getter, global_accessor, has_button_check_state, ident, instance_field,
-    mesh_loader_slot, native_dialog_member, navigation_choice_method, numeric_value_method, owner,
-    quote, radio_choice_method, repeat_field, row_button_binding, rust_key, scale_rotate_handle,
+    format_ident, getter, has_button_check_state, ident, instance_field, mesh_loader_slot,
+    native_dialog_member, navigation_choice_method, numeric_value_method, owner, quote,
+    radio_choice_method, repeat_field, row_button_binding, rust_key, scale_rotate_handle,
     scene_children, swipe_handle, toggle_state_method, value_type,
 };
 impl<'a> Generator<'a> {
@@ -19,7 +19,7 @@ impl<'a> Generator<'a> {
 
         let owner = owner(op);
         Ok(if let Some(global) = owner.strip_prefix("__global_") {
-            let method = global_accessor(global);
+            let method = self.global_method(global);
             let getter = getter("root", value, &value_type(op)?);
             quote!(#receiver.#method().#getter())
         } else if let Some(&slot) = context.row_delegates.and_then(|rows| rows.get(owner)) {

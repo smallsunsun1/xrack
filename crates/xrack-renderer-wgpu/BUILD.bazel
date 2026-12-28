@@ -32,6 +32,7 @@ filegroup(
         "src/scene3d/motion.wgsl",
         "src/scene3d/occlusion.wgsl",
         "src/scene3d/particles.wgsl",
+        "src/scene3d/particle_display.wgsl",
         "src/scene3d/light_eval.wgsl",
         "src/scene3d/particle_birth_track.wgsl",
         "src/scene3d/particle_instances.wgsl",

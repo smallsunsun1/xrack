@@ -202,23 +202,6 @@ impl Passes<'_, '_> {
             surroundings.sky.as_ref(),
         );
 
-        let ray_surface = plan.trace_rays && ray::needs_surface();
-        let effect_surface = geometry_pass.effect_surface(
-            ctx,
-            &mut gpu,
-            input.postprocess,
-            &plan.post,
-            ray_surface,
-            scissor,
-        );
-        if multisampled.is_some() {
-            gpu.stats.multisample_resolves = gpu.stats.multisample_resolves.saturating_add(1);
-        }
-
-        let opaque = capture
-            .as_ref()
-            .map_or(target, |(frame, _, _)| &frame.levels[0]);
-
         let mut material_depth = depth::MaterialDepth::new(
             view,
             &mut scene.material_depth,
@@ -228,6 +211,24 @@ impl Passes<'_, '_> {
             output,
             depth_prepasses,
         );
+        let ray_surface = plan.trace_rays && ray::needs_surface();
+        let effect_surface = geometry_pass.effect_surface(
+            ctx,
+            &mut gpu,
+            input.postprocess,
+            &plan.post,
+            ray_surface,
+            scissor,
+            &mut material_depth,
+        );
+        if multisampled.is_some() {
+            gpu.stats.multisample_resolves = gpu.stats.multisample_resolves.saturating_add(1);
+        }
+
+        let opaque = capture
+            .as_ref()
+            .map_or(target, |(frame, _, _)| &frame.levels[0]);
+
         if depth_prepasses.opaque() {
             material_depth.record(
                 ctx,

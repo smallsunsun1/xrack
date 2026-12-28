@@ -2,10 +2,12 @@
 //! or executables. Rust factories remain the only source of activated modules.
 mod build;
 mod content;
+mod cook;
 mod desk;
 pub(crate) mod export;
 mod hub;
 mod ios;
+mod portable;
 mod watch;
 use crate::connected;
 use build::{Build, cargo, run};
@@ -191,7 +193,8 @@ impl Project {
         transport: connected::Transport,
     ) -> io::Result<()> {
         let build = self.resolve()?;
-        let exe = build.compile(true, false, None)?;
+        let ui = build.cook_ui()?;
+        let exe = build.compile_prepared(true, false, None, ui.as_ref())?;
         let watcher = if watch {
             Some(Watch::start(self.clone(), &build, &exe)?)
         } else {
@@ -215,7 +218,8 @@ impl Project {
     }
     fn check(&self, ticks: u32, reload: bool) -> io::Result<()> {
         let build = self.resolve()?;
-        let exe = build.compile(true, false, None)?;
+        let ui = build.cook_ui()?;
+        let exe = build.compile_prepared(true, false, None, ui.as_ref())?;
         let inventory = content::inventory(&build.content)?;
         let mut checked = Vec::new();
         for name in studio::ProjectDocument::levels(&build.content)? {
@@ -302,6 +306,10 @@ fn create(path: &Path, name: &str, source: Option<&Path>) -> io::Result<()> {
             include_str!("../../../../templates/cargo-game/main.rs.in"),
         ),
         (
+            "src/studio.rs",
+            include_str!("../../../../templates/cargo-game/main.rs.in"),
+        ),
+        (
             "ui/orbit.xr",
             include_str!("../../../../templates/cargo-game/orbit.xr"),
         ),
@@ -339,6 +347,7 @@ fn create(path: &Path, name: &str, source: Option<&Path>) -> io::Result<()> {
             text.push_str("\n[patch.crates-io]\n");
             for dep in [
                 "xrack",
+                "xrack-build",
                 "xrack-game",
                 "xrack-ecs",
                 "xrack-macros",
@@ -406,7 +415,8 @@ fn create(path: &Path, name: &str, source: Option<&Path>) -> io::Result<()> {
 }
 impl Build {
     fn plugins(&self) -> io::Result<serde_json::Value> {
-        let exe = self.compile(true, false, None)?;
+        let ui = self.cook_ui()?;
+        let exe = self.compile_prepared(true, false, None, ui.as_ref())?;
         let doc = studio::ProjectDocument::load(&self.content, None)?;
         let info = connected::cargo_probe(&doc, &exe, 0, false)?;
         let rows=self.extensions.iter().filter(|e|e.id.is_some()).map(|e|{
@@ -420,17 +430,13 @@ impl Build {
             return Err(invalid("Choose a new export directory"));
         }
         let temp = tempfile::tempdir()?;
-        let validator = self.compile(true, release, None)?;
-        let frozen = temp.path().join(
-            validator
-                .file_name()
-                .ok_or_else(|| invalid("Missing executable"))?,
-        );
-        fs::copy(validator, &frozen)?;
-        let verify = |doc: &studio::ProjectDocument| connected::validate_game(doc, &frozen);
+        let ui = self.cook_ui()?;
+        let validator = self.compile_prepared(true, release, None, ui.as_ref())?;
+        let frozen = watch::freeze(&validator)?;
+        let verify = |doc: &studio::ProjectDocument| connected::validate_game(doc, &frozen.path);
         let bundle = temp.path().join("content");
         studio::cook_game(&self.content, "desktop", None, &bundle, verify)?;
-        let player = self.compile(false, release, None)?;
+        let player = self.compile_prepared(false, release, None, ui.as_ref())?;
         studio::install_game(&bundle, None, output, Some(&player), verify)?;
         Ok(())
     }
@@ -550,7 +556,8 @@ pub(super) fn open_path(
     }
     if let Some(steps) = check {
         let build = project.resolve()?;
-        let exe = build.compile(true, false, None)?;
+        let ui = build.cook_ui()?;
+        let exe = build.compile_prepared(true, false, None, ui.as_ref())?;
         connected::run_cargo(
             &build.content,
             None,

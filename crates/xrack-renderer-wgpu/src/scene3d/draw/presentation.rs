@@ -8,6 +8,7 @@ pub(super) struct Contents {
     pub has_drawables: bool,
     pub has_geometry: bool,
     pub has_particles: bool,
+    pub display_sprites: bool,
     pub has_objects: bool,
     pub has_model_particles: bool,
     pub composite: bool,
@@ -183,7 +184,7 @@ impl<'a> Surroundings<'a> {
         // Depth of field maps output pixels to the raster depth texture.
         // Authored effects that read depth or normals still require a native grid.
         let direct_display = post.reconstructible(source.area.display);
-        let linear_output = !direct_display
+        let linear_output = (!direct_display || contents.display_sprites)
             && reconstruction.allows_postprocessing()
             && source.area.display == CaptureRegion::Full
             && !composite_alpha
@@ -196,6 +197,8 @@ impl<'a> Surroundings<'a> {
             && size == ctx.size
             && ctx.format == COLOR_FORMAT
             && self.can_reconstruct(source, &contents)
+            && (!contents.has_particles
+                || (contents.display_sprites && trace_rays && linear_output))
         {
             source.owner().zip(camera).and_then(|(owner, camera)| {
                 reconstruction.plan(owner, camera, ctx.size, source.area.display, linear_output)
@@ -246,7 +249,6 @@ impl<'a> Surroundings<'a> {
             && source.inline_origin().is_none()
             && source.target.panels.is_empty()
             && !contents.composite
-            && !contents.has_particles
             && self.sky.is_none()
             && self.fog_volumes.is_empty()
             && source.extensions().is_empty()

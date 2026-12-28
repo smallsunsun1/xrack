@@ -1,6 +1,7 @@
 //! World-space top-level BVH and cached mesh-space leaves. All traversal
 //! runs in the shader. Native and portable paths share instance and face IDs.
 mod path_maps;
+mod reuse;
 use super::{native, skin};
 use std::{collections::HashMap, rc::Rc};
 use wgpu::{self as w, util::DeviceExt};
@@ -381,7 +382,7 @@ pub(super) struct Buffers {
     top_deps: Vec<w::Blas>,
     pub faces: w::Buffer,
     pub path_maps: Option<w::Buffer>,
-    pub path_textures: bool,
+    pub shading: super::path::Shading,
     pub rows: w::Buffer,
     pub tree: w::Buffer,
     pub roots: u32,
@@ -564,6 +565,15 @@ impl Scene {
             let list = cache.entry(key(o)).or_default();
             let mesh = if let Some(m) = list.iter().find(|m| m.matches(o)) {
                 m.clone()
+            } else if query
+                && o.skin_palette().is_none()
+                && o.morph_weights().is_none()
+                && o.mesh.model_blend().is_none()
+                && let Some(next) = list.iter().find_map(|m| m.rebind_rigid(o))
+            {
+                let next = Rc::new(next);
+                list.push(next.clone());
+                next
             } else {
                 let len = o.mesh.vertices().len() / 3;
                 if self.triangles + len > max_faces
@@ -579,13 +589,13 @@ impl Scene {
                 {
                     let input = list
                         .iter()
-                        .find(|m| m.source.mesh == o.mesh && m.pose.is_some())
+                        .find(|m| m.pose.is_some() && reuse::same_inputs(&m.source, o))
                         .and_then(|m| m.pose.as_ref())
                         .map(|p| p.input.clone())
                         .or_else(|| skin::BindPose::new(d, o));
                     input.and_then(|input| {
                         let prior = spares.get_mut(&key(o)).and_then(|pool| {
-                            let idx = pool.iter().position(|m| m.source.mesh == o.mesh)?;
+                            let idx = pool.iter().position(|m| reuse::same_inputs(&m.source, o))?;
                             pool.swap_remove(idx).pose.clone()
                         });
                         skin::Job::new(d, queue, input, o, prior.as_ref())
@@ -893,7 +903,11 @@ impl Scene {
         for (slot, m) in meshes.iter().enumerate() {
             let offset = offsets[slot][0];
             let old = self.meshes.get(slot);
-            if !(reuse_faces && old_offset == offset && old.is_some_and(|o| Rc::ptr_eq(o, m)))
+            // A mutable pose writes its existing buffer on every update.
+            let unchanged = old.is_some_and(|o| {
+                Rc::ptr_eq(o, m) || o.pose.is_none() && m.pose.is_none() && o.packed == m.packed
+            });
+            if !(reuse_faces && old_offset == offset && unchanged)
                 && let Some(data) = &m.packed
             {
                 prep.get_or_insert_with(e).copy_buffer_to_buffer(
@@ -939,7 +953,7 @@ impl Scene {
             && meshes.iter().zip(&self.meshes).all(|(a, b)| {
                 Rc::ptr_eq(a, b)
                     || (a.count == b.count
-                        && a.source.mesh == b.source.mesh
+                        && path_maps::compatible(&a.source, &b.source)
                         && a.hierarchy.order == b.hierarchy.order)
             })
         {
@@ -948,8 +962,22 @@ impl Scene {
         } else {
             path_maps::upload(d, &meshes, base as usize)
         };
+        let shading = if super::path::enabled() {
+            let materials = meshes
+                .iter()
+                .flat_map(|m| m.source.mesh.materials())
+                .filter_map(|m| m.pbr.as_ref())
+                .map(|p| (p.transmission.as_ref().map_or(0., |t| t.factor), p.emissive));
+            super::path::Shading::classify(
+                materials,
+                path_maps.is_some(),
+                path_maps.is_some() && path_maps::has_textures(&meshes),
+            )
+        } else {
+            super::path::Shading::General { textures: false }
+        };
         self.gpu = Some(Buffers {
-            path_textures: path_maps.is_some() && path_maps::has_textures(&meshes),
+            shading,
             path_maps,
             top,
             top_deps,

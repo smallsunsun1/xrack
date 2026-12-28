@@ -54,6 +54,65 @@ fn valid(p: &Path) -> bool {
         && p.to_str()
             .is_some_and(|s| s.split('/').all(|c| !matches!(c, "" | "." | "..")))
 }
+// Publish a finished tree in one rename on the destination volume. Readers
+// must never discover a partially installed build, even during a slow fetch.
+struct Staging {
+    path: PathBuf,
+    published: bool,
+}
+
+fn require_new(out: &Path) -> io::Result<()> {
+    match fs::symlink_metadata(out) {
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err),
+        Ok(_) => Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "Bundle output already exists",
+        )),
+    }
+}
+
+impl Staging {
+    fn new(out: &Path) -> io::Result<Self> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        require_new(out)?;
+        let parent = out.parent().ok_or_else(|| bad("missing bundle parent"))?;
+        loop {
+            let id = NEXT.fetch_add(1, Ordering::Relaxed);
+            let path = parent.join(format!(".xrack-stage-{}-{id}", std::process::id()));
+            if path == out {
+                continue;
+            }
+            match fs::create_dir(&path) {
+                Ok(()) => {
+                    return Ok(Self {
+                        path,
+                        published: false,
+                    });
+                }
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    fn publish(mut self, out: &Path) -> io::Result<()> {
+        require_new(out)?;
+        fs::rename(&self.path, out)?;
+        self.published = true;
+        Ok(())
+    }
+}
+
+impl Drop for Staging {
+    fn drop(&mut self) {
+        if !self.published {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct CookIndex {
@@ -149,6 +208,22 @@ impl CookIndex {
     fn validate(&self) -> io::Result<()> {
         if self.version != 1 || self.profile.trim().is_empty() || self.profile.len() > 128 {
             return Err(bad("invalid cook index"));
+        }
+        let mut names = BTreeMap::new();
+        for path in self.files.keys() {
+            if !valid(path) {
+                return Err(bad("invalid bundle path"));
+            }
+            for name in path.ancestors().take_while(|p| !p.as_os_str().is_empty()) {
+                let key = name.to_string_lossy().to_lowercase();
+                let file = name == path;
+                if names
+                    .insert(key, (name, file))
+                    .is_some_and(|old| old != (name, file))
+                {
+                    return Err(bad("conflicting bundle paths"));
+                }
+            }
         }
         let mut unique = BTreeSet::new();
         for (key, paths) in &self.deps {
@@ -316,38 +391,36 @@ impl CookIndex {
         index: Option<Vec<u8>>,
         mut open: impl FnMut(&Path, &Stamp) -> io::Result<Option<R>>,
     ) -> io::Result<usize> {
-        fs::create_dir(out)?;
-        let result = (|| {
-            let prefix = if index.is_some() {
-                out.join("payload")
-            } else {
-                out.to_owned()
+        self.validate()?;
+        let stage = Staging::new(out)?;
+        let prefix = if index.is_some() {
+            stage.path.join("payload")
+        } else {
+            stage.path.clone()
+        };
+        let mut copied = 0;
+        for (path, stamp) in &self.files {
+            let Some(f) = open(path, stamp)? else {
+                continue;
             };
-            let mut copied = 0;
-            for (path, stamp) in &self.files {
-                let Some(f) = open(path, stamp)? else {
-                    continue;
-                };
-                let dest = prefix.join(path);
-                if let Some(parent) = dest.parent() {
-                    fs::create_dir_all(parent)?
-                }
-                let mut target = File::create_new(dest)?;
-                if hash(f.take(stamp.0.saturating_add(1)), &mut target)? != *stamp {
-                    return Err(bad("input does not match index"));
-                }
-                target.sync_all()?;
-                copied += 1;
+            let dest = prefix.join(path);
+            if let Some(parent) = dest.parent() {
+                fs::create_dir_all(parent)?
             }
-            if let Some(bytes) = index {
-                File::create_new(out.join(INDEX))?.write_all(&bytes)?;
+            let mut target = File::create_new(dest)?;
+            if hash(f.take(stamp.0.saturating_add(1)), &mut target)? != *stamp {
+                return Err(bad("input does not match index"));
             }
-            Ok(copied)
-        })();
-        if result.is_err() {
-            let _ = fs::remove_dir_all(out);
+            target.sync_all()?;
+            copied += 1;
         }
-        result
+        if let Some(bytes) = index {
+            let mut manifest = File::create_new(stage.path.join(INDEX))?;
+            manifest.write_all(&bytes)?;
+            manifest.sync_all()?;
+        }
+        stage.publish(out)?;
+        Ok(copied)
     }
 }
 #[cfg(test)]
@@ -385,6 +458,7 @@ mod tests {
         let mut requested = Vec::new();
         let staged = root.join("staged");
         second.install_from(Some((&first, &base)), &staged, 4, |path, bytes| {
+            assert!(!staged.exists(), "a pending fetch must stay private");
             requested.push((path.to_owned(), bytes));
             File::open(patch.join("payload").join(path))
         })?;
@@ -408,6 +482,25 @@ mod tests {
                 .is_err()
         );
         assert!(!incomplete.exists());
+        assert!(fs::read_dir(&root)?.flatten().all(|item| {
+            !item
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".xrack-stage-")
+        }));
+        let competing = root.join("competing");
+        assert!(
+            second
+                .install_from(Some((&first, &base)), &competing, 4, |_, _| {
+                    fs::create_dir(&competing)?;
+                    fs::write(competing.join("keep"), b"active")?;
+                    Ok(&b"v2"[..])
+                })
+                .is_err()
+        );
+        assert_eq!(fs::read(competing.join("keep"))?, b"active");
+        assert!(!competing.join("shared").exists());
+        assert!(CookIndex::install(&patch, Some(&base), &staged).is_err());
         fs::write(base.join("a"), "corrupt")?;
         assert!(first.verify(&base).is_err());
         second.verify(&staged)?;

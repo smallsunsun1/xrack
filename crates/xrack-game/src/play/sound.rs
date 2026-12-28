@@ -19,7 +19,7 @@ pub(super) fn expose(reg: &mut Registry) -> Result<(), EditError> {
         },
     )?;
     reg.register_query::<SoundSource, (), i64>("SoundSource", "sound-frame", &[], |source, ()| {
-        Ok(source.cursor.into())
+        Ok(i64::try_from(source.cursor).unwrap_or(i64::MAX))
     })?;
     reg.register_event::<SoundSource, SoundFinished, ()>(
         "SoundSource",

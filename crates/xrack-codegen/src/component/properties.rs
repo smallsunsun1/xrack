@@ -2,16 +2,15 @@
 
 use super::ComponentParts;
 use crate::{
-    Generator, Ident, OperationKind, OperationRef, TokenStream, Type, control_field, format_ident,
-    from_host, getter, global_accessor, host_ty, ident, property_field, property_method, quote,
-    rust_key, rust_name, ty, value_type, write_cached_property,
+    Generator, OperationKind, OperationRef, TokenStream, Type, control_field, format_ident,
+    from_host, getter, host_ty, property_field, property_method, quote, rust_name, ty, value_type,
+    write_cached_property,
 };
 impl<'a> Generator<'a> {
     pub(super) fn declare_context(
         &self,
         parts: &mut ComponentParts,
         component: OperationRef<'a>,
-        allocate: &Ident,
     ) -> Result<(), String> {
         let link = &self.link;
         let ComponentParts {
@@ -33,58 +32,8 @@ impl<'a> Generator<'a> {
                 quote!(__inputs.__globals.clone())
             };
             fields.extend(quote!(__globals: #context,));
-            input_fields.extend(quote!(__globals: ::std::rc::Rc<__XrGlobals>,));
+            input_fields.extend(quote!(#link __globals: ::std::rc::Rc<__XrGlobals>,));
             defaults.extend(quote!(__globals: #retain,));
-            for &global in self.globals {
-                let name = global.attr("sym_name")?;
-                let method = global_accessor(name);
-                let ty = ident(name);
-                let cell = format_ident!("__{}", rust_key(name));
-                let inputs = format_ident!("__Inputs_{}", rust_name(name));
-                let registry = if component.attribute("global") == Some("true") {
-                    // Public handles retain the registry. Internally allocated
-                    // globals only have a weak back-reference to avoid a cycle.
-                    quote! {
-                        let ::core::option::Option::Some(registry) = self.__global_context.clone()
-                            .or_else(|| self.__state.__globals.upgrade())
-                        else {
-                            ::core::unreachable!("a mounted global must have a live UI registry");
-                        };
-                    }
-                } else {
-                    quote!(let registry = self.__state.__globals.clone();)
-                };
-                let locale = self
-                    .with_locale
-                    .then(|| quote!(__locale: self.__state.__locale.clone(),));
-                let appearance = self
-                    .with_appearance
-                    .then(|| quote!(__appearance: self.__state.__appearance.clone(),));
-                let public = if global.attribute("exported") == Some("true") {
-                    quote!(pub)
-                } else {
-                    TokenStream::new()
-                };
-                let handle = quote!(#ty { __state: global.__state.clone(), __global_context: Some(registry) });
-                let handle = if self.initialize_once {
-                    quote!(let global = #handle; global.__finish_construction(); global)
-                } else {
-                    handle
-                };
-                methods.extend(quote! {
-                    #[allow(non_snake_case)]
-                    #public fn #method(&self) -> #ty {
-                        #registry
-                        let global = registry.#cell.get_or_init(|| #ty::#allocate(#inputs {
-                            __globals: registry.clone(),
-                            #locale
-                            #appearance
-                            ..::core::default::Default::default()
-                        }));
-                        #handle
-                    }
-                });
-            }
         }
         if self.with_appearance {
             fields.extend(quote!(__appearance: ::xrack_runtime::SystemAppearanceBinding,));

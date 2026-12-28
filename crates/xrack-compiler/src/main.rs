@@ -7,9 +7,8 @@ use clap::{Parser, ValueEnum};
 use std::{fs, io, path::PathBuf, process::ExitCode};
 use xrack_compiler::widgets::use_facade_runtime;
 use xrack_compiler::{
-    CompilerError, MobileBindings, anchor_warning_messages, check_document,
-    compile_cargo_with_warnings, export_mlir, export_mlir_to, mlir, parse, parse_document,
-    semantic,
+    CargoOutput, CompilerError, MobileBindings, anchor_warning_messages, check_document,
+    compile_cargo, export_mlir, export_mlir_to, mlir, parse, parse_document, semantic,
 };
 
 #[derive(Clone, Copy, Debug, Default, ValueEnum)]
@@ -122,8 +121,10 @@ struct Args {
     rust_asset_pack: bool,
 
     /// Emit a separate FILE.meshes.json for --emit rust-meshes.
-    #[arg(long, requires = "rust_asset_pack")]
+    #[arg(long)]
     split_meshes: bool,
+    #[command(flatten)]
+    external: rust_emit::ExternalOptions,
 
     /// Select an exported entry and its dependencies. Repeat to compile a group.
     #[arg(long, value_name = "NAME", conflicts_with_all = ["check", "live_reload"])]
@@ -175,6 +176,23 @@ struct Args {
 }
 
 fn run(args: Args) -> Result<(), CompilerError> {
+    if args.cargo
+        && (args.split_meshes
+            || args.external.asset_runfile.is_some()
+            || args.external.mesh_shards
+            || !args.external.file_shards.is_empty())
+    {
+        return Err(CompilerError::Resources(
+            "Cargo can only produce a single native asset archive".into(),
+        ));
+    }
+    if args.external.rust_external_assets
+        && (args.check || args.live_reload || !matches!(args.emit, Emit::Rust | Emit::RustMeshes))
+    {
+        return Err(CompilerError::Resources(
+            "--rust-external-assets requires native Rust or mesh output".into(),
+        ));
+    }
     if args.units.enabled()
         && (!matches!(args.emit, Emit::Rust) || args.check || args.cargo || args.live_reload)
     {
@@ -240,6 +258,7 @@ fn run(args: Args) -> Result<(), CompilerError> {
             components: &args.rust_component,
             units: args.units,
             pack: args.rust_asset_pack,
+            external: args.external,
             split: args.split_meshes,
             assets: (args.restrict_assets || !args.assets.is_empty())
                 .then_some(args.assets.as_slice()),
@@ -447,12 +466,25 @@ fn run(args: Args) -> Result<(), CompilerError> {
         return bake_cli::run(&program, &args.bake, output);
     }
     if args.cargo {
-        let (rust, inputs, warnings) = compile_cargo_with_warnings(
+        let pack;
+        let output = if args.external.rust_external_assets {
+            pack = args
+                .output
+                .as_deref()
+                .ok_or_else(|| CompilerError::Resources("Cargo needs a Rust output path".into()))?
+                .with_extension("xra");
+            CargoOutput::External(&pack)
+        } else if args.live_reload {
+            CargoOutput::Live
+        } else {
+            CargoOutput::Embedded
+        };
+        let (rust, inputs, warnings) = compile_cargo(
             &source,
             &args.input,
             sources,
             assets,
-            args.live_reload,
+            output,
             &args.rust_component,
         )?;
         let directives = inputs
@@ -471,6 +503,16 @@ fn run(args: Args) -> Result<(), CompilerError> {
         } else {
             rust
         };
+        // Keep exact file dependencies available to Studio's Cargo watcher.
+        // This build metadata must stay out of the installed player.
+        if args.external.rust_external_assets
+            && let Some(output) = &args.output
+        {
+            write_output(
+                Some(output.with_added_extension("inputs.json")),
+                serde_json::to_string(&directives)?,
+            )?;
+        }
         write_output(args.output, rust_source(rust))?;
         for warning in warnings {
             println!("cargo::warning={}", warning.replace(['\r', '\n'], " "));

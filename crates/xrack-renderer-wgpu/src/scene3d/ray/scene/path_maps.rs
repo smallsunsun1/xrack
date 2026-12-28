@@ -141,12 +141,28 @@ fn map_record(
     ]
 }
 
+fn needed(m: &MeshMaterial) -> bool {
+    map_slots(m).iter().any(Option::is_some)
+        || absorption(m) != u32::MAX
+        || (m.vertex_colors && m.shader.is_none())
+}
+
+pub(super) fn compatible(old: &super::SceneObject, new: &super::SceneObject) -> bool {
+    if old.mesh == new.mesh {
+        return true;
+    }
+    // The sparse table stores no record for an unmapped section. Preserve
+    // the complete order of the selected spans and all mapped descriptors.
+    super::reuse::shared_geometry(old, new)
+        && old
+            .ray_sections(true)
+            .map(|(span, mat)| (span, mat.filter(|m| needed(m))))
+            .eq(new
+                .ray_sections(true)
+                .map(|(span, mat)| (span, mat.filter(|m| needed(m)))))
+}
+
 fn encode(meshes: &[Rc<Mesh>], count: usize, limit: usize) -> Option<Vec<u8>> {
-    let needed = |m: &MeshMaterial| {
-        map_slots(m).iter().any(Option::is_some)
-            || absorption(m) != u32::MAX
-            || (m.vertex_colors && m.shader.is_none())
-    };
     if count * 4 >= limit
         || !meshes
             .iter()
@@ -246,9 +262,8 @@ fn encode(meshes: &[Rc<Mesh>], count: usize, limit: usize) -> Option<Vec<u8>> {
     (data.len() > count * 4).then_some(data)
 }
 
-#[test]
-fn uv_table_respects_bvh_order_shared_pixels_and_budget() -> Result<(), Box<dyn std::error::Error>>
-{
+#[cfg(test)]
+fn mapped_object() -> Result<super::SceneObject, Box<dyn std::error::Error>> {
     use xrack_runtime::{
         Color,
         scene3d::{
@@ -298,13 +313,6 @@ fn uv_table_respects_bvh_order_shared_pixels_and_budget() -> Result<(), Box<dyn 
         alpha_mode: MeshAlphaMode::Opaque,
         pbr: None,
     };
-    let mut swizzled = material.clone();
-    swizzled.channels = xrack_runtime::scene3d::MaterialChannels::from_fields([
-        ("base-color-channel", "a"),
-        ("roughness-channel", "r"),
-    ]);
-    assert_eq!(channels(&swizzled, false), [3, 4, 0, 2, 4, 0]);
-    assert_eq!(channels(&swizzled, true), [3, 4, 3, 2, 4, 0]);
     let mesh = Mesh3D::imported(
         [vertices, vertices].concat(),
         vec![],
@@ -326,6 +334,43 @@ fn uv_table_respects_bvh_order_shared_pixels_and_budget() -> Result<(), Box<dyn 
         Color(0xffffffff),
     )
     .ok_or("scene")?;
+    Ok(source)
+}
+
+#[test]
+fn bind_input_uses_owned_geometry_and_sections_across_mesh_wrappers()
+-> Result<(), Box<dyn std::error::Error>> {
+    use super::reuse::same_inputs;
+    use std::sync::Arc;
+    use xrack_runtime::scene3d::Mesh3D;
+    let source = mapped_object()?;
+    let mut edited = source.clone();
+    let Mesh3D::Imported(data) = &mut edited.mesh else {
+        unreachable!()
+    };
+    // A new wrapper refers to the same immutable geometry.
+    Arc::make_mut(data);
+    assert!(source.mesh != edited.mesh);
+    let separate = mapped_object()?;
+    assert!(same_inputs(&source, &edited));
+    assert!(!same_inputs(&source, &separate));
+    assert!(compatible(&source, &edited));
+    assert!(!compatible(&source, &separate));
+    Ok(())
+}
+
+#[test]
+fn uv_table_respects_bvh_order_shared_pixels_and_budget() -> Result<(), Box<dyn std::error::Error>>
+{
+    let source = mapped_object()?;
+    let material = &source.mesh.materials()[0];
+    let mut swizzled = material.clone();
+    swizzled.channels = xrack_runtime::scene3d::MaterialChannels::from_fields([
+        ("base-color-channel", "a"),
+        ("roughness-channel", "r"),
+    ]);
+    assert_eq!(channels(&swizzled, false), [3, 4, 0, 2, 4, 0]);
+    assert_eq!(channels(&swizzled, true), [3, 4, 3, 2, 4, 0]);
     let mut hierarchy = super::Hierarchy::default();
     hierarchy.order = vec![1, 0];
     let mesh = Rc::new(Mesh {

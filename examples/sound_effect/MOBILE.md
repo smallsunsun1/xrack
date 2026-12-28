@@ -1,6 +1,6 @@
 # SoundEffect on mobile
 
-The standalone Rust app and embedded SDK share [SoundDemo](sound_effect.xr). Play the preloaded confirmation sound, then try looping, muting and stopping playback. Bazel links miniaudio for decoding and output on Android and iOS. Preloading converts samples in memory. The first play opens the output device. Use a local WAV up to 16 MiB and ten seconds long.
+The standalone Rust app and embedded SDK share [SoundDemo](sound_effect.xr). Play the preloaded confirmation sound, then try looping, muting and stopping playback. Bazel links miniaudio for decoding and output on Android and iOS. Preloading converts up to one second of audio in memory. The first play opens the output device. Longer local WAVs stream from a worker, so keep the source file available during playback.
 
 The standalone app embeds the WAV with `include_bytes!` and prepares a readable copy in the application cache. The SDK includes it in the runtime resource bundle when compiling the UI. Keep `XRackResources.bundle` beside `ui.mlir`. On iOS the host chooses the audio session category and route.
 

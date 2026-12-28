@@ -200,7 +200,7 @@ impl Draft {
         pending.as_file().sync_all()?;
         if let Some(original) = self.original.as_deref() {
             let _lock = ManifestLock::acquire(&path, original)?;
-            pending.persist(&path).map_err(|e| e.error)?;
+            crate::game_content::replace_locked_manifest(pending, &path)?;
         } else {
             pending.persist_noclobber(&path).map_err(|e| e.error)?;
         }

@@ -270,20 +270,40 @@ void xr_audio_close(XrackAudioDevice *audio) {
 }
 
 #ifdef XRACK_MOBILE_VOICE
-int xr_audio_decode_wav(const unsigned char *bytes, size_t size, float *output,
-                       uint64_t max_frames, uint64_t *frames) {
-    *frames = 0;
+struct XrackWavReader {
+    ma_decoder decoder;
+};
+
+XrackWavReader *xr_audio_wav_open(const void *path, int *error) {
+    XrackWavReader *reader = malloc(sizeof(*reader));
+    if (reader == NULL) {
+        *error = MA_OUT_OF_MEMORY;
+        return NULL;
+    }
     ma_decoder_config config = ma_decoder_config_init(ma_format_f32, 2, XRACK_VOICE_RATE);
     config.encodingFormat = ma_encoding_format_wav;
-    ma_decoder decoder;
-    ma_result result = ma_decoder_init_memory(bytes, size, &config, &decoder);
-    if (result != MA_SUCCESS)
-        return result;
-    ma_uint64 decoded = 0;
-    result = ma_decoder_read_pcm_frames(&decoder, output, max_frames, &decoded);
-    ma_decoder_uninit(&decoder);
-    *frames = decoded;
+#ifdef _WIN32
+    *error = ma_decoder_init_file_w((const wchar_t *)path, &config, &reader->decoder);
+#else
+    *error = ma_decoder_init_file((const char *)path, &config, &reader->decoder);
+#endif
+    if (*error != MA_SUCCESS) {
+        free(reader);
+        return NULL;
+    }
+    return reader;
+}
+
+int xr_audio_wav_read(XrackWavReader *reader, float *output, uint64_t capacity, uint64_t *frames) {
+    ma_uint64 read = 0;
+    ma_result result = ma_decoder_read_pcm_frames(&reader->decoder, output, capacity, &read);
+    *frames = read;
     return result == MA_AT_END ? MA_SUCCESS : result;
+}
+
+void xr_audio_wav_close(XrackWavReader *reader) {
+    ma_decoder_uninit(&reader->decoder);
+    free(reader);
 }
 
 enum { INPUT_PACKETS = 4 };

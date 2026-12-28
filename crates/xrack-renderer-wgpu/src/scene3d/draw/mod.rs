@@ -358,6 +358,17 @@ impl SceneRenderer {
                 has_drawables,
                 has_geometry,
                 has_particles,
+                display_sprites: captured_particles.is_none()
+                    && particles.is_some_and(ParticleDraw::can_overlay)
+                    && !source.node.boolean("order-independent-transparency", false)
+                    && !matches!(
+                        source.node.text("oit-method"),
+                        Some("linked-list" | "weighted")
+                    )
+                    && source.depth.stencil.is_none()
+                    && source.pipeline.blend.is_none()
+                    && source.pipeline.color_write_mask == 15
+                    && pipeline::uses_material_prepass(source.pipeline),
                 has_objects: objects.is_some(),
                 has_model_particles: particles.is_some_and(|p| p.model_meshes().next().is_some()),
                 composite: composite.is_some(),
@@ -467,6 +478,25 @@ impl SceneRenderer {
             .source
             .color_pass
             .map_or(&defaults, |capture| capture.shader_constants);
+        // A reconstructed HDR view composites direct sprites *after* the
+        // temporal resolve. Keep them out of the opaque ray replacement and
+        // its history. Every other view uses the existing particle passes.
+        let display_particles = if frame.plan.reconstruction.is_some() {
+            frame
+                .particle_draw
+                .take()
+                .map(|draw| sprites::ParticleSample {
+                    draw: Some(draw),
+                    selection: frame.selection,
+                    elapsed: frame.particle_sampling,
+                    camera: *frame.view.camera,
+                    weighted: false,
+                    shadows: false,
+                    weight_scale: 0.,
+                })
+        } else {
+            None
+        };
         // Resolve extensions before selecting the native stream and its render targets.
         let ready = frame.prepare(
             &mut ctx,
@@ -666,6 +696,7 @@ impl SceneRenderer {
             queue,
             frame,
             post_target,
+            display_particles.map(|sample| sprites::Overlay { sample, output }),
             #[cfg(all(xrg_experiment, xrg_live))]
             &mut trace_stages,
         )

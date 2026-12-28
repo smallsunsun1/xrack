@@ -11,6 +11,7 @@ pub(super) struct Prepasses {
 
 pub(super) enum Stage {
     Opaque(wgpu::LoadOp<f32>),
+    Capture(wgpu::LoadOp<f32>),
     Transmission,
 }
 
@@ -52,6 +53,16 @@ impl<'a> MaterialDepth<'a> {
         }
     }
 
+    pub(super) fn can_seed_capture(&self) -> bool {
+        self.pipeline.is_some()
+            && self.prepasses.scene
+            && self.prepasses.requested
+            && self.output.depth_format == DEPTH_FORMAT
+            && pipeline::uses_material_prepass(self.output.pipeline_state)
+            && self.output.pipeline_state.stencil.is_none()
+            && !self.view.depthless
+    }
+
     pub(super) fn record(
         &mut self,
         ctx: &mut GpuPaintContext<'_>,
@@ -63,8 +74,9 @@ impl<'a> MaterialDepth<'a> {
         let Some((pipeline, draws)) = self.pipeline.as_deref_mut().zip(draws) else {
             return;
         };
+        let capture = matches!(stage, Stage::Capture(_));
         let (transmission, load) = match stage {
-            Stage::Opaque(load) => (false, load),
+            Stage::Opaque(load) | Stage::Capture(load) => (false, load),
             Stage::Transmission if self.prepasses.explicit[1] => (true, wgpu::LoadOp::Load),
             Stage::Transmission => return,
         };
@@ -72,10 +84,14 @@ impl<'a> MaterialDepth<'a> {
             section: !self.view.raster_camera.sections().is_empty(),
             transmission,
             scene_opaque: self.prepasses.scene && !transmission,
-            explicit: self.prepasses.explicit[usize::from(transmission)],
+            explicit: !capture && self.prepasses.explicit[usize::from(transmission)],
             cull_override: self.view.pipeline.cull,
             renderables: self.view.renderables,
-            sample_count: self.output.sample_count,
+            sample_count: if capture {
+                multisampling::SampleCount::Single
+            } else {
+                self.output.sample_count
+            },
             reverse_winding: self.output.reverse_winding,
             reverse_depth: self.view.reverse_depth,
             lod_fade: self.output.lod_fade,

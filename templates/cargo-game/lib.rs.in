@@ -10,7 +10,10 @@ impl GameScreen for OrbitView {
     }
 
     fn bind_fields(fields: &mut xrack::game::FieldBindings<Self>) {
-        fields.first(|o: &Orbit| o.angle, |ui, angle| ui.set_angle(angle.unwrap_or_default().into()));
+        fields.first(
+            |o: &Orbit| o.angle,
+            |ui, angle| ui.set_angle(angle.unwrap_or_default().into()),
+        );
     }
 
     fn present(&mut self, game: &RunningGame) {
@@ -31,62 +34,102 @@ fn game() -> std::io::Result<Game> {
     let base = Game::new("@NAME@")?
         .systems(xrack::game::Systems::Planar)
         .standard_components()?;
-    modules.install(base, &selection)?.archetype("orbiter", &["Orbit"])
+    modules
+        .install(base, &selection)?
+        .archetype("orbiter", &["Orbit"])
 }
 
 #[cfg(not(any(target_family = "wasm", target_os = "android", target_os = "ios")))]
 pub fn desktop() -> std::io::Result<()> {
-    let world = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("world");
+    let assets = xrack_assets()?;
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|s| s == "--verify-assets")
+    {
+        return assets.verify();
+    }
+    let root = std::env::var_os("CARGO_MANIFEST_DIR").unwrap_or_else(|| ".".into());
+    let world = std::path::Path::new(&root).join("world");
     xrack::engine::run_game(game()?, &world, OrbitView::new)
 }
 
 #[cfg(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))]
-fn embedded() -> std::io::Result<OrbitView> {
+mod packaged {
+    use super::*;
+    use std::{io, sync::OnceLock};
+    use xrack::{assets::native::Source, game_files::GameFiles};
+    static WORLD: OnceLock<GameFiles> = OnceLock::new();
+
+    pub(super) fn mount((view, world): (Source, GameFiles)) -> io::Result<()> {
+        xrack_assets_from(view)?;
+        WORLD.get_or_init(|| world);
+        Ok(())
+    }
+
+    fn files() -> io::Result<&'static GameFiles> {
+        WORLD
+            .get()
+            .ok_or_else(|| io::Error::other("Game resources are not mounted"))
+    }
+
+    pub fn embedded_level(level: Option<&str>) -> io::Result<RunningGame> {
+        files()?.level(game()?, level)
+    }
+
+    pub fn embedded_asset(key: &str) -> io::Result<&'static [u8]> {
+        files()?.asset(key)
+    }
+}
+
+#[cfg(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))]
+pub use packaged::{embedded_asset, embedded_level};
+
+#[cfg(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))]
+fn packaged_view() -> std::io::Result<OrbitView> {
     Ok(embedded_level(None)?.bind_screen(OrbitView::new()))
 }
 
-pub const GAME_FILES: &[(&str, &[u8])] = include!(concat!(env!("OUT_DIR"), "/game_files.rs"));
-pub fn embedded_level(level: Option<&str>) -> std::io::Result<RunningGame> {
-    let game = game()?;
-    let map = game.load_embedded(include_bytes!("../world/game.json"), GAME_FILES, level)?;
-    game.start(map)
-}
-pub fn embedded_asset(key: &str) -> std::io::Result<&'static [u8]> {
-    let find = |name: &str| {
-        GAME_FILES
-            .iter()
-            .find(|(k, _)| *k == name)
-            .map(|(_, bytes)| *bytes)
-            .ok_or_else(|| std::io::Error::other("Missing packaged file"))
-    };
-    let db = xrack::assets::AssetDatabase::from_manifest(find("assets.json")?)?;
-    let file = db
-        .source(key)
-        .and_then(|source| source.file.to_str())
-        .ok_or_else(|| std::io::Error::other("Unknown asset"))?;
-    find(file)
-}
 #[cfg(test)]
 mod tests {
+    #[cfg(not(any(target_family = "wasm", target_os = "android", target_os = "ios")))]
     #[test]
-    fn all_levels_start() -> std::io::Result<()> {
+    fn desktop_levels_start_from_files() -> std::io::Result<()> {
+        super::xrack_assets()?.verify()?;
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("world");
         let manifest =
-            xrack::game::project::Manifest::decode(include_bytes!("../world/game.json"))?;
+            xrack::game::project::Manifest::decode(&std::fs::read(root.join("game.json"))?)?;
+        let game = super::game()?;
         for id in &manifest.levels {
-            let mut game = super::embedded_level(Some(id))?;
-            game.app.step().map_err(std::io::Error::other)?;
+            let mut level = game.start(game.load(&root, Some(id))?)?;
+            level.app.step().map_err(std::io::Error::other)?;
         }
-        assert!(super::embedded_level(Some("../missing")).is_err());
+        assert!(game.load(&root, Some("../missing")).is_err());
         Ok(())
     }
 }
 
-#[cfg(any(target_os = "android", target_os = "ios"))]
+#[cfg(target_os = "ios")]
 xrack::platform::mobile_main!(mobile);
+
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
+fn android_main(app: xrack::platform::AndroidApp) {
+    let ready = xrack::game_files::android(&app).and_then(packaged::mount);
+    if let Err(error) = ready
+        .map_err(|e| e.to_string())
+        .and_then(|_| xrack::platform::run_android(app, mobile))
+    {
+        eprintln!("XRack game failed: {error}");
+    }
+}
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
 fn mobile(desktop: &xrack::Desktop) -> Result<(), String> {
-    let view = embedded().map_err(|e| e.to_string())?;
+    #[cfg(target_os = "ios")]
+    xrack::game_files::ios()
+        .and_then(packaged::mount)
+        .map_err(|e| e.to_string())?;
+    let view = packaged_view().map_err(|e| e.to_string())?;
     desktop.open_game(view, xrack::platform::GameGpuBudget::mobile())?;
     Ok(())
 }
@@ -111,11 +154,20 @@ mod browser {
     }
     #[wasm_bindgen]
     pub async fn start(canvas: web_sys::HtmlCanvasElement) -> Result<Player, JsValue> {
-        let ui = super::embedded().map_err(|e| JsValue::from_str(&e.to_string()))?;
+        let files = xrack::game_files::browser().await?;
+        let mut fonts = files
+            .1
+            .web_fonts()
+            .map_err(|e| JsValue::from_str(&e.to_string()))?;
+        if fonts.is_empty() {
+            fonts.push((epaint_default_fonts::HACK_REGULAR.to_vec(), 0));
+        }
+        super::packaged::mount(files).map_err(|e| JsValue::from_str(&e.to_string()))?;
+        let ui = super::packaged_view().map_err(|e| JsValue::from_str(&e.to_string()))?;
         let view = ui.as_weak();
         let options = xrack::web::Options {
             backend: xrack::web::Backend::WebGpu,
-            fonts: vec![(epaint_default_fonts::HACK_REGULAR.to_vec(), 0)],
+            fonts,
         };
         let app = xrack::web::mount(canvas, ui, options).await?;
         Ok(Player { app, view })

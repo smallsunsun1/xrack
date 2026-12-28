@@ -47,6 +47,107 @@ const SCENE_DEPTH_BINDING: u32 = 12;
 const DEPTH_PROJECTION_BINDING: u32 = 13;
 pub(super) const VIEW_BINDING: u32 = 14;
 
+/// Sample the lower-resolution, jittered opaque depth while compositing
+/// display-resolution billboards and ribbons. No full-size depth copy.
+pub(super) struct DisplayDepth<'a> {
+    source: &'a super::FocusDepth,
+    params: wgpu::Buffer,
+}
+
+impl<'a> DisplayDepth<'a> {
+    pub fn new(
+        device: &wgpu::Device,
+        source: &'a super::FocusDepth,
+        size: [u32; 2],
+        jitter: [f32; 2],
+        reverse: bool,
+    ) -> Self {
+        let mut bytes = Vec::with_capacity(32);
+        append_floats(
+            &mut bytes,
+            [
+                1. / size[0] as f32,
+                1. / size[1] as f32,
+                jitter[0],
+                jitter[1],
+                f32::from(reverse),
+                0.,
+                0.,
+                0.,
+            ],
+        );
+        let params = buffer(
+            device,
+            "Particle display projection",
+            &bytes,
+            wgpu::BufferUsages::UNIFORM,
+        );
+        Self { source, params }
+    }
+
+    fn bindings(&self, device: &wgpu::Device, pipeline: &wgpu::RenderPipeline) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Particle display depth"),
+            layout: &pipeline.get_bind_group_layout(1),
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&self.source.view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: self.params.as_entire_binding(),
+                },
+            ],
+        })
+    }
+}
+
+fn display_depth_shader(source: &str, multi: bool) -> String {
+    let mut output = source.replacen(
+        "return 1.0; // XRack particle intersection fade",
+        "return display_coverage(position);",
+        1,
+    );
+    let (depth, samples) = if multi {
+        (
+            "texture_depth_multisampled_2d",
+            "textureNumSamples(display_depth)",
+        )
+    } else {
+        ("texture_depth_2d", "1u")
+    };
+    output.push('\n');
+    output.push_str(
+        &include_str!("particle_display.wgsl")
+            .replace("DEPTH_TYPE", depth)
+            .replace("SAMPLE_COUNT", samples),
+    );
+    output
+}
+
+#[test]
+fn display_sprites_validate_for_single_and_multisample_depth() {
+    use wgpu::naga::{front::wgsl, valid};
+    for multi in [false, true] {
+        let source =
+            display_depth_shader(&particles_shader(false, false, false, false, false), multi);
+        let module = wgsl::parse_str(&source)
+            .unwrap_or_else(|error| panic!("{}", error.emit_to_string(&source)));
+        valid::Validator::new(valid::ValidationFlags::all(), valid::Capabilities::all())
+            .validate(&module)
+            .unwrap();
+        let stages: Vec<_> = module
+            .global_variables
+            .iter()
+            .filter_map(|(_, v)| v.binding.as_ref())
+            .filter(|v| v.group == 1)
+            .map(|v| v.binding)
+            .collect();
+        assert_eq!(stages, [0, 1]);
+    }
+}
+
 pub(super) struct ParticleDepth {
     pixels: wgpu::Buffer,
     projection: wgpu::Buffer,
@@ -414,6 +515,14 @@ impl<'a> ParticleDraw<'a> {
             });
         }
         (!draw.emitters.is_empty()).then_some(draw)
+    }
+
+    /// Soft intersections, mesh particles and specialized blend equations
+    /// require the original scene attachments and ordering.
+    pub fn can_overlay(&self) -> bool {
+        self.emitters.iter().all(|(e, _, _)| {
+            e.model.is_none() && e.depth_fade_distance == 0. && e.blend == ParticleBlend::SourceOver
+        })
     }
 
     pub fn has_source_over(&self) -> bool {
@@ -990,10 +1099,10 @@ impl Composite {
 
 #[derive(Default)]
 pub(super) struct ParticlePipelines {
-    shaders: [[[[Option<wgpu::ShaderModule>; 6]; 32]; 3]; 4],
+    shaders: [[[[Option<wgpu::ShaderModule>; 8]; 32]; 3]; 4],
     variants: HashMap<
         (
-            [bool; 20],
+            [bool; 22],
             SampleCount,
             Composite,
             CapturePipelineState,
@@ -1544,11 +1653,12 @@ impl ParticlePipelines {
                 &wgpu::TextureView,
             )>,
         ),
-        (view, affectors, scene_depth, section): (
+        (view, affectors, scene_depth, section, display): (
             &wgpu::Buffer,
             Option<&AffectorBindings>,
             Option<&ParticleDepth>,
             bool,
+            Option<&DisplayDepth<'_>>,
         ),
     ) {
         if batches.is_empty() {
@@ -1558,8 +1668,13 @@ impl ParticlePipelines {
         let linked_samples = linked.map(|_| {
             super::linked_transparency::LinkedSamples::from_multisampling(output.multisampling())
         });
-        let shader_slot =
-            usize::from(wireframe) + linked_samples.map_or(0, |samples| 2 + 2 * samples.slot());
+        let display_msaa = display.is_some_and(|depth| depth.source.multisampled);
+        let shader_slot = if display.is_some() {
+            debug_assert!(!wireframe && linked.is_none() && !weighted && scene_depth.is_none());
+            6 + usize::from(display_msaa)
+        } else {
+            usize::from(wireframe) + linked_samples.map_or(0, |samples| 2 + 2 * samples.slot())
+        };
         for batch in batches {
             let prepared = batch.trail_path.is_some();
             let repeat = prepared && batch.material.repeat_trail;
@@ -1617,7 +1732,9 @@ fn particle_irradiance(world: vec3<f32>) -> vec3<f32> {
                 } else {
                     source
                 };
-                let source = if soft.is_some() {
+                let source = if display.is_some() {
+                    std::borrow::Cow::Owned(display_depth_shader(&source,display_msaa))
+                } else if soft.is_some() {
                     std::borrow::Cow::Owned(source.replacen(
                         "return 1.0; // XRack particle intersection fade",
                         "return sample_intersection(position, distance);",
@@ -1679,6 +1796,8 @@ fn particle_irradiance(world: vec3<f32>) -> vec3<f32> {
                     follow.is_some(),
                     mesh_targets,
                     section,
+                    display.is_some(),
+                    display_msaa,
                 ],
                 output.sample_count,
                 composite,
@@ -1749,7 +1868,7 @@ fn particle_irradiance(world: vec3<f32>) -> vec3<f32> {
                             .and_then(super::pipeline::culled_face),
                         ..Default::default()
                     },
-                    depth_stencil: Some(wgpu::DepthStencilState {
+                    depth_stencil: display.is_none().then(|| wgpu::DepthStencilState {
                         format: output.depth_format(),
                         depth_write_enabled: Some(
                             output.pipeline_state.depth_write.unwrap_or(false),
@@ -1895,6 +2014,10 @@ fn particle_irradiance(world: vec3<f32>) -> vec3<f32> {
             });
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, &group, &[]);
+            if let Some(depth) = display {
+                let visibility = depth.bindings(device, pipeline);
+                pass.set_bind_group(1, &visibility, &[]);
+            }
             let vertices = if trail {
                 2 * (batch.material.trail_segments + 1)
             } else {

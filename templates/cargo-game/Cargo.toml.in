@@ -3,6 +3,12 @@ name = "@NAME@"
 version = "0.1.0"
 edition = "2024"
 publish = false
+default-run = "@NAME@"
+
+[[bin]]
+name = "@NAME@-studio"
+path = "src/studio.rs"
+required-features = ["studio"]
 
 [workspace]
 members = ["plugins/orbit"]
@@ -24,8 +30,9 @@ web-sys = { version = "=0.3.107", features = ["HtmlCanvasElement"] }
 epaint_default_fonts = "=0.31.1"
 
 [build-dependencies]
-serde_json = "1"
 xrack-build = "=@VERSION@"
 
 [package.metadata.xrack]
 content = "world"
+external-ui = "ui/orbit.xr"
+studio-bin = "@NAME@-studio"

@@ -6,7 +6,7 @@ preview_sdk_sources()
 
 rust_library(
     name = "xrack_assets",
-    srcs = glob(["src/*.rs"]),
+    srcs = glob(["src/*.rs", "src/native/*.rs"]),
     aliases = aliases(),
     crate_features = ["render"],
     crate_name = "xrack_assets",

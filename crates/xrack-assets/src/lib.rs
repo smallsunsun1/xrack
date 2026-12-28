@@ -54,4 +54,7 @@ pub use database::{AssetDatabase, AssetHandle, AssetKey, AssetServer, AssetSourc
 pub mod cook;
 
 #[cfg(feature = "render")]
+pub mod native;
+
+#[cfg(feature = "render")]
 pub mod pages;

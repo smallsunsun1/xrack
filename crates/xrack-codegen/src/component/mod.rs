@@ -144,7 +144,7 @@ impl<'a> Generator<'a> {
         self.declare_templates(&mut parts)?;
         self.declare_control_reads(&mut parts)?;
         self.declare_geometry(&mut parts)?;
-        self.declare_context(&mut parts, component, &allocate)?;
+        self.declare_context(&mut parts, component)?;
         let scalar_inputs = self.declare_properties(&mut parts, component)?;
         self.declare_control_bindings(&mut parts)?;
         self.declare_actions(&mut parts)?;

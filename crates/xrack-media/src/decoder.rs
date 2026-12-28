@@ -906,6 +906,65 @@ impl VideoDecoder {
         self.receive()?.then(|| self.convert()).transpose()
     }
 
+    /// Keep the last native frame at or before the seek/playback clock.
+    /// Decoder dependencies still run for skipped frames, but scaling, HDR
+    /// conversion, rotation and RGBA allocation run only for the selected one.
+    /// A future timestamp means the next frame is already in self.frame.
+    pub(crate) fn frame_at(
+        &mut self,
+        target: f64,
+        last: &mut f64,
+        pending: &mut Option<f64>,
+        mut obsolete: impl FnMut() -> bool,
+    ) -> Result<Option<(f64, VideoFrame)>, MediaError> {
+        struct Candidate(*mut ff::AVFrame);
+        impl Drop for Candidate {
+            fn drop(&mut self) {
+                // SAFETY: Only av_frame_alloc pointers are swapped here.
+                // FFmpeg also accepts a null pointer when no lookahead ran.
+                unsafe {
+                    media_function!(av_frame_free)(&mut self.0);
+                }
+            }
+        }
+        let mut held = Candidate(ptr::null_mut());
+        loop {
+            let timestamp = if let Some(time) = pending.take() {
+                time
+            } else if self.receive()? {
+                self.timestamp().unwrap_or(*last + 1.0 / 30.0).max(0.0)
+            } else if held.0.is_null() {
+                return Ok(None);
+            } else {
+                break;
+            };
+            if obsolete() {
+                return Ok(None);
+            }
+            if timestamp > target && !held.0.is_null() {
+                *pending = Some(timestamp);
+                break;
+            }
+            *last = timestamp;
+            if timestamp >= target {
+                return self.convert().map(|frame| Some((timestamp, frame)));
+            }
+            if held.0.is_null() {
+                // SAFETY: The decoder owns a loaded FFmpeg API. FFmpeg
+                // clears the previous contents on the next receive.
+                held.0 = unsafe { media_function!(av_frame_alloc)() };
+                if held.0.is_null() {
+                    return Err(MediaError("allocate seek frame".into()));
+                }
+            }
+            std::mem::swap(&mut self.frame, &mut held.0);
+        }
+        std::mem::swap(&mut self.frame, &mut held.0);
+        let result = self.convert();
+        std::mem::swap(&mut self.frame, &mut held.0);
+        result.map(|frame| Some((*last, frame)))
+    }
+
     pub(crate) fn frame(&self) -> &ff::AVFrame {
         unsafe { &*self.frame }
     }

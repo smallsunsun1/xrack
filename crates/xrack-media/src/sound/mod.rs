@@ -1,17 +1,13 @@
-//! Predecoded WAV effects sharing one miniaudio output per UI thread.
+//! Buffered and streaming WAV effects sharing one miniaudio output per UI thread.
 use crate::audio_device::{
     AudioDevice, PLAYBACK_CHANNELS as CHANNELS, PLAYBACK_RATE as RATE, interruption_generation,
 };
-#[cfg(all(feature = "ffmpeg", not(any(target_os = "android", target_os = "ios"))))]
-use crate::{VideoDecoder, player::AudioDecoder};
 #[cfg(target_os = "ios")]
 use std::sync::atomic::AtomicU32;
 use std::{
     cell::{Cell, OnceCell, RefCell},
     collections::BTreeMap,
     ffi::c_void,
-    fs::File,
-    io::Read,
     path::Path,
     rc::{Rc, Weak},
     sync::{
@@ -23,7 +19,8 @@ use std::{
 };
 use xrack_runtime::{MediaCommand, MediaOptions, MediaSession, MediaState, MediaStatus};
 
-const MAX_SAMPLES: usize = 10 * RATE as usize * CHANNELS;
+mod wav;
+pub use wav::decode_effect_blocks;
 const MIX_RAMP_FRAMES: usize = RATE as usize / 200;
 const STEREO_IDENTITY: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
 
@@ -165,8 +162,11 @@ impl VolumeRamp {
 }
 
 struct Voice {
+    reader: Option<wav::Reader>,
     samples: Arc<[f32]>,
-    cursor: usize,
+    // Sample position is independent of the target's address space. Only a
+    // resident block is indexed by usize, including on 32-bit mobile hosts.
+    cursor: u64,
     audio_generation: u32,
     volume: VolumeRamp,
     loops_remaining: i64,
@@ -188,57 +188,73 @@ impl Voice {
     }
 
     fn mix(&mut self, mut output: &mut [f32]) {
+        if let Some(mut reader) = self.reader.take() {
+            reader.mix(self, output);
+            self.reader = Some(reader);
+            return;
+        }
+        let samples = self.samples.clone();
         while self.playing() && !output.is_empty() {
-            let remaining = &self.samples[self.cursor..];
+            let remaining = &samples[self.cursor as usize..];
             let count = remaining.len().min(output.len());
             let (current, rest) = output.split_at_mut(count);
-            let filtering = self.low_pass.active();
-            if filtering || self.routing.is_some() || self.volume.remaining > 0 {
-                for (dest, source) in current
-                    .as_chunks_mut::<2>()
-                    .0
-                    .iter_mut()
-                    .zip(remaining.as_chunks::<2>().0)
-                {
-                    let input = [source[0], source[1]];
-                    let [left, right] = if filtering {
-                        self.low_pass.apply(input)
-                    } else {
-                        input
-                    };
-                    let volume = self.volume.advance();
-                    if let Some(routing) = &mut self.routing {
-                        let [ll, lr, rl, rr] = routing.advance();
-                        dest[0] += (ll * left + lr * right) * volume;
-                        dest[1] += (rl * left + rr * right) * volume;
-                    } else {
-                        dest[0] += left * volume;
-                        dest[1] += right * volume;
-                    }
-                }
-                if self.routing.as_ref().is_some_and(|routing| {
-                    routing.remaining == 0 && routing.current == STEREO_IDENTITY
-                }) {
-                    self.routing = None;
-                }
-            } else {
-                for (dest, &sample) in current.iter_mut().zip(remaining) {
-                    *dest += sample * self.volume.current;
-                }
-            }
-            if !filtering && count >= CHANNELS {
-                self.low_pass
-                    .history
-                    .copy_from_slice(&remaining[count - CHANNELS..count]);
-            }
+            self.mix_block(current, &remaining[..count]);
+            self.cursor += count as u64;
             output = rest;
-            self.cursor += count;
-            if self.cursor == self.samples.len() {
-                self.cursor = 0;
-                if self.loops_remaining > 0 {
-                    self.loops_remaining -= 1;
+            if self.cursor == samples.len() as u64 {
+                self.finish_loop();
+            }
+        }
+    }
+
+    fn finish_loop(&mut self) {
+        self.cursor = 0;
+        if self.loops_remaining > 0 {
+            self.loops_remaining -= 1;
+        }
+    }
+
+    fn mix_block(&mut self, current: &mut [f32], remaining: &[f32]) {
+        let filtering = self.low_pass.active();
+        if filtering || self.routing.is_some() || self.volume.remaining > 0 {
+            for (dest, source) in current
+                .as_chunks_mut::<2>()
+                .0
+                .iter_mut()
+                .zip(remaining.as_chunks::<2>().0)
+            {
+                let input = [source[0], source[1]];
+                let [left, right] = if filtering {
+                    self.low_pass.apply(input)
+                } else {
+                    input
+                };
+                let volume = self.volume.advance();
+                if let Some(routing) = &mut self.routing {
+                    let [ll, lr, rl, rr] = routing.advance();
+                    dest[0] += (ll * left + lr * right) * volume;
+                    dest[1] += (rl * left + rr * right) * volume;
+                } else {
+                    dest[0] += left * volume;
+                    dest[1] += right * volume;
                 }
             }
+            if self
+                .routing
+                .as_ref()
+                .is_some_and(|routing| routing.remaining == 0 && routing.current == STEREO_IDENTITY)
+            {
+                self.routing = None;
+            }
+        } else {
+            for (dest, &sample) in current.iter_mut().zip(remaining) {
+                *dest += sample * self.volume.current;
+            }
+        }
+        if !filtering && current.len() >= CHANNELS {
+            self.low_pass
+                .history
+                .copy_from_slice(&remaining[current.len() - CHANNELS..current.len()]);
         }
     }
 
@@ -364,7 +380,7 @@ impl Mixer {
     }
 }
 
-type Samples = Result<Arc<[f32]>, String>;
+type Samples = Result<wav::Clip, String>;
 
 struct Sound {
     mixer: Rc<Mixer>,
@@ -393,7 +409,7 @@ pub(super) fn open(path: &Path, volume: f64) -> Result<Box<dyn MediaSession>, St
     std::thread::Builder::new()
         .name("xrack-sound-decode".into())
         .spawn(move || {
-            let _ = loaded.send(decode(&path, worker_cancelled));
+            let _ = loaded.send(wav::load(&path, worker_cancelled, false));
         })
         .map_err(|error| error.to_string())?;
     Ok(Box::new(Sound {
@@ -459,88 +475,6 @@ impl Sound {
         }
         false
     }
-}
-
-#[cfg(all(feature = "ffmpeg", not(any(target_os = "android", target_os = "ios"))))]
-fn decode(path: &Path, cancelled: Arc<AtomicBool>) -> Samples {
-    let metadata = path.metadata().map_err(|error| error.to_string())?;
-    if !metadata.is_file() || metadata.len() > 16 * 1024 * 1024 {
-        return Err("SoundEffect requires a local WAV file of up to 16 MiB".into());
-    }
-    let mut header = [0; 12];
-    File::open(path)
-        .and_then(|mut file| file.read_exact(&mut header))
-        .map_err(|error| error.to_string())?;
-    if &header[..4] != b"RIFF" || &header[8..] != b"WAVE" {
-        return Err("SoundEffect requires a local WAV file".into());
-    }
-    let decoder = VideoDecoder::open_wav(path, cancelled.clone())
-        .map_err(|error| error.to_string())?
-        .ok_or("WAV has no audio stream")?;
-    let mut decoder = AudioDecoder::new(decoder);
-    let mut samples = Vec::new();
-    while !cancelled.load(Ordering::Relaxed) {
-        let Some(block) = decoder.next().map_err(|error| error.to_string())? else {
-            return if samples.is_empty() {
-                Err("WAV has no audio samples".into())
-            } else {
-                Ok(samples.into())
-            };
-        };
-        if samples.len() + block.samples.len() > MAX_SAMPLES {
-            return Err("SoundEffect supports WAV clips of up to 10 seconds".into());
-        }
-        samples.extend(block.samples);
-    }
-    Err("sound preload cancelled".into())
-}
-
-#[cfg(any(not(feature = "ffmpeg"), target_os = "android", target_os = "ios"))]
-fn decode(path: &Path, cancelled: Arc<AtomicBool>) -> Samples {
-    const MAX_BYTES: u64 = 16 * 1024 * 1024;
-    let file = File::open(path).map_err(|error| error.to_string())?;
-    if !file
-        .metadata()
-        .map_err(|error| error.to_string())?
-        .is_file()
-    {
-        return Err("SoundEffect requires a local WAV file".into());
-    }
-    let mut input = Vec::new();
-    file.take(MAX_BYTES + 1)
-        .read_to_end(&mut input)
-        .map_err(|error| error.to_string())?;
-    if input.len() as u64 > MAX_BYTES {
-        return Err("SoundEffect requires a local WAV file of up to 16 MiB".into());
-    }
-    if input.get(..4) != Some(b"RIFF") || input.get(8..12) != Some(b"WAVE") {
-        return Err("SoundEffect requires a local WAV file".into());
-    }
-    if cancelled.load(Ordering::Relaxed) {
-        return Err("sound preload cancelled".into());
-    }
-    let capacity = MAX_SAMPLES / CHANNELS + 1;
-    let mut decoded = vec![0.0; capacity * CHANNELS];
-    let mut frames = 0;
-    // SAFETY: Both slices remain alive for this synchronous miniaudio decode.
-    // The output holds capacity interleaved stereo frames.
-    let result = unsafe {
-        xrack_audio_sys::xr_audio_decode_wav(
-            input.as_ptr(),
-            input.len(),
-            decoded.as_mut_ptr(),
-            capacity as u64,
-            &mut frames,
-        )
-    };
-    if result != 0 || frames == 0 {
-        return Err(format!("Could not decode WAV samples ({result})"));
-    }
-    if frames >= capacity as u64 {
-        return Err("SoundEffect supports WAV clips of up to 10 seconds".into());
-    }
-    decoded.truncate(frames as usize * CHANNELS);
-    Ok(decoded.into())
 }
 
 impl Drop for Sound {
@@ -632,6 +566,9 @@ impl MediaSession for Sound {
     }
 
     fn sample(&mut self, _now: Instant) -> MediaState {
+        if self.state.status == MediaStatus::Failed {
+            return self.state.clone();
+        }
         let generation = interruption_generation();
         if std::mem::replace(&mut self.audio_generation, generation) != generation {
             self.command(MediaCommand::Stop);
@@ -682,17 +619,35 @@ impl MediaSession for Sound {
             )) || device_ready)
         {
             self.state.ready = true;
+            let start = device_ready && std::mem::take(&mut self.play_pending);
+            // Allocate the ring and start any decoder outside the mixer lock.
+            let reader = if start {
+                match samples.start() {
+                    Ok(reader) => reader,
+                    Err(error) => {
+                        self.state.error = error;
+                        self.state.ready = false;
+                        self.state.playing = false;
+                        self.state.loops_remaining = 0;
+                        self.state.status = MediaStatus::Failed;
+                        return self.state.clone();
+                    }
+                }
+            } else {
+                None
+            };
             let mut voices = self
                 .mixer
                 .voices
                 .clips
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if device_ready && std::mem::take(&mut self.play_pending) {
-                voices.insert(
+            if start {
+                let old = voices.insert(
                     self.id,
                     Voice {
-                        samples: samples.clone(),
+                        samples: samples.prefix.clone(),
+                        reader,
                         cursor: 0,
                         audio_generation: self.audio_generation,
                         volume: VolumeRamp::new(self.volume),
@@ -701,11 +656,39 @@ impl MediaSession for Sound {
                         low_pass: LowPass::new(self.cutoff_hz),
                     },
                 );
+                drop(voices);
+                drop(old);
+                voices = self
+                    .mixer
+                    .voices
+                    .clips
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+            }
+            if let Some(error) = voices
+                .get(&self.id)
+                .and_then(|v| v.reader.as_ref())
+                .and_then(wav::Reader::error)
+            {
+                let old = voices.remove(&self.id);
+                drop(voices);
+                drop(old);
+                self.state.error = error;
+                self.state.ready = false;
+                self.state.playing = false;
+                self.state.loops_remaining = 0;
+                self.state.status = MediaStatus::Failed;
+                return self.state.clone();
             }
             self.state.loops_remaining = voices
                 .get(&self.id)
                 .map_or(0, |voice| voice.loops_remaining);
             self.state.playing = self.state.loops_remaining != 0;
+            if !self.state.playing {
+                let old = voices.remove(&self.id);
+                drop(voices);
+                drop(old);
+            }
             self.state.status = if self.state.playing {
                 MediaStatus::Playing
             } else {
@@ -722,14 +705,10 @@ impl MediaSession for Sound {
 }
 
 /// Decode an explicit effect file at the device rate. Samples are interleaved
-/// left/right, 48 kHz, and bounded by the normal SoundEffect limits.
+/// left/right at 48 kHz. This API explicitly materializes the complete PCM buffer.
+/// Use SoundEffect or MediaPlayer for streaming playback.
 pub fn decode_effect(path: &Path) -> Result<Arc<[f32]>, String> {
-    let samples = decode(path, Arc::new(AtomicBool::new(false)))?;
-    if samples.is_empty() || samples.len() % CHANNELS != 0 || samples.iter().any(|n| !n.is_finite())
-    {
-        return Err("Invalid effect samples".into());
-    }
-    Ok(samples)
+    Ok(wav::load(path, Arc::new(AtomicBool::new(false)), true)?.prefix)
 }
 
 /// A replaceable stereo voice on the same UI-thread output as SoundEffect.
@@ -753,6 +732,60 @@ impl StereoPreview {
         preview.mixer.start()?;
         Ok(preview)
     }
+    /// Audition a long immutable clip without duplicating it. The supplied
+    /// prefix covers the beginning (up to one second). A worker reads the
+    /// remaining stereo samples by absolute frame offset at 48 kHz.
+    pub fn start_stream(
+        prefix: Arc<[f32]>,
+        frames: u64,
+        gain: f32,
+        read: impl FnMut(u64, &mut [f32]) -> Result<(), String> + Send + 'static,
+    ) -> Result<Self, String> {
+        Self::start_stream_at(prefix, frames, 0, gain, false, read)
+    }
+
+    /// Audition from an absolute frame. The first prepared block begins at
+    /// start. A repeating producer receives frame zero after each full pass.
+    pub fn start_stream_at(
+        prefix: Arc<[f32]>,
+        frames: u64,
+        start: u64,
+        gain: f32,
+        repeat: bool,
+        read: impl FnMut(u64, &mut [f32]) -> Result<(), String> + Send + 'static,
+    ) -> Result<Self, String> {
+        if !(0.0..=1.).contains(&gain) {
+            return Err("Expected gain in 0..=1".into());
+        }
+        let mixer = Mixer::current()?;
+        let id = mixer.reserve_id()?;
+        let preview = Self {
+            mixer,
+            id,
+            generation: interruption_generation(),
+        };
+        let reader = wav::Reader::preview(&prefix, frames, start, repeat, read)?;
+        let voice = Voice {
+            reader: Some(reader),
+            samples: prefix,
+            cursor: start * CHANNELS as u64,
+            audio_generation: preview.generation,
+            volume: VolumeRamp::new(gain),
+            loops_remaining: if repeat { -1 } else { 1 },
+            routing: None,
+            low_pass: LowPass::new(0.),
+        };
+        preview
+            .mixer
+            .voices
+            .clips
+            .lock()
+            .map_err(|_| "Sound mixer unavailable")?
+            .insert(id, voice);
+        preview.mixer.start()?;
+        Ok(preview)
+    }
+
     pub fn replace(
         &self,
         samples: Vec<[f32; 2]>,
@@ -761,11 +794,10 @@ impl StereoPreview {
         preserve: bool,
     ) -> Result<(), String> {
         if samples.is_empty()
-            || samples.len() > MAX_SAMPLES / CHANNELS
             || !(0.0..=1.).contains(&gain)
             || samples.as_flattened().iter().any(|x| !x.is_finite())
         {
-            return Err("Expected at most ten seconds of finite stereo audio".into());
+            return Err("Expected nonempty finite stereo audio and a gain in 0..=1".into());
         }
         // Never allocate or release a large sample buffer while the output
         // callback could be waiting for the mixer lock.
@@ -779,11 +811,12 @@ impl StereoPreview {
                 .map_err(|_| "Sound mixer unavailable")?;
             let cursor = voices
                 .get(&self.id)
-                .filter(|v| preserve && v.playing() && v.cursor < samples.len())
+                .filter(|v| preserve && v.playing() && v.cursor < samples.len() as u64)
                 .map_or(0, |v| v.cursor);
             voices.insert(
                 self.id,
                 Voice {
+                    reader: None,
                     samples,
                     cursor,
                     audio_generation: self.generation,
@@ -800,21 +833,37 @@ impl StereoPreview {
     /// None when stopped, interrupted or complete. Pending device startup
     /// reports the initial cursor, so the caller can continue polling.
     pub fn frame(&self) -> Result<Option<usize>, String> {
+        self.frame_index()?
+            .map(usize::try_from)
+            .transpose()
+            .map_err(|e| e.to_string())
+    }
+
+    /// Absolute frame in the current pass, including streams whose full
+    /// frame count exceeds the host address space.
+    pub fn frame_index(&self) -> Result<Option<u64>, String> {
         if let Some(Err(message)) = self.mixer.ready.get() {
             return Err(message.clone());
         }
         if self.generation != interruption_generation() {
             return Ok(None);
         }
-        Ok(self
+        let voices = self
             .mixer
             .voices
             .clips
             .lock()
-            .map_err(|_| "Sound mixer unavailable")?
-            .get(&self.id)
+            .map_err(|_| "Sound mixer unavailable")?;
+        let voice = voices.get(&self.id);
+        if let Some(error) = voice
+            .and_then(|v| v.reader.as_ref())
+            .and_then(wav::Reader::error)
+        {
+            return Err(error);
+        }
+        Ok(voice
             .filter(|v| v.playing())
-            .map(|v| v.cursor / CHANNELS))
+            .map(|v| v.cursor / CHANNELS as u64))
     }
 }
 impl Drop for StereoPreview {
@@ -914,7 +963,7 @@ mod tests {
             wav.extend(sample.repeat(frames as usize));
             std::fs::write(&path, wav).unwrap();
 
-            let samples = decode(&path, Arc::default()).unwrap_or_else(|error| {
+            let samples = decode_effect(&path).unwrap_or_else(|error| {
                 panic!("WAV format {format}, {sample_size} bytes: {error}")
             });
             assert_eq!(samples.len(), frames as usize * CHANNELS);
@@ -925,6 +974,7 @@ mod tests {
     #[test]
     fn voices_mix_with_independent_gain_and_replay_from_the_start() {
         let mut confirmation = Voice {
+            reader: None,
             samples: [0.5, 0.75, -0.5, 0.25].into(),
             cursor: 0,
             audio_generation: 0,
@@ -934,6 +984,7 @@ mod tests {
             low_pass: LowPass::new(0.0),
         };
         let mut notification = Voice {
+            reader: None,
             samples: [-0.5, 0.5].into(),
             cursor: 0,
             audio_generation: 0,
@@ -961,6 +1012,7 @@ mod tests {
     #[test]
     fn spatial_routing_moves_playing_voices_without_restarting_audio() {
         let mut voice = Voice {
+            reader: None,
             samples: (0..MIX_RAMP_FRAMES * 4)
                 .flat_map(|_| [0.5, 0.25])
                 .collect::<Vec<_>>()
@@ -983,7 +1035,7 @@ mod tests {
         voice.mix(&mut ramp);
         assert!(ramp[0] > 0.37 && ramp[1] > 0.0);
         assert_eq!(ramp[ramp.len() - 2..], [0.0, 0.375]);
-        assert_eq!(voice.cursor, 2 + ramp.len());
+        assert_eq!(voice.cursor, (2 + ramp.len()) as u64);
         voice.set_spatial(None);
         ramp.fill(0.0);
         voice.mix(&mut ramp);
@@ -995,6 +1047,7 @@ mod tests {
     #[test]
     fn changing_the_volume_smoothly_updates_both_channels_without_restarting_the_voice() {
         let mut voice = Voice {
+            reader: None,
             samples: vec![0.5; MIX_RAMP_FRAMES * CHANNELS * 3].into(),
             cursor: 0,
             audio_generation: 0,
@@ -1015,13 +1068,14 @@ mod tests {
             assert_eq!(frame[0], frame[1]);
         }
         assert_eq!(ramp[ramp.len() - CHANNELS..], [0.125; CHANNELS]);
-        assert_eq!(voice.cursor, CHANNELS + ramp.len());
+        assert_eq!(voice.cursor, (CHANNELS + ramp.len()) as u64);
         assert_eq!(voice.loops_remaining, 2);
     }
 
     #[test]
     fn low_pass_filters_treble_and_ramps_back_to_the_dry_voice() {
         let mut voice = Voice {
+            reader: None,
             samples: (0..4096)
                 .flat_map(|frame| {
                     let time = f64::from(frame) / f64::from(RATE);
@@ -1048,7 +1102,7 @@ mod tests {
         let mut filtered = [0.0; 2048];
         voice.mix(&mut filtered);
         let skip = MIX_RAMP_FRAMES * CHANNELS;
-        let dry = &voice.samples[before_filter + skip..voice.cursor];
+        let dry = &voice.samples[before_filter as usize + skip..voice.cursor as usize];
         let energy = |frames: &[f32], channel: usize| {
             frames
                 .as_chunks::<CHANNELS>()
@@ -1067,7 +1121,7 @@ mod tests {
         voice.mix(&mut restored);
         assert_eq!(
             restored[skip..],
-            voice.samples[before_bypass + skip..voice.cursor]
+            voice.samples[before_bypass as usize + skip..voice.cursor as usize]
         );
         assert!(!voice.low_pass.active());
     }
@@ -1075,6 +1129,7 @@ mod tests {
     #[test]
     fn loops_fill_the_same_audio_buffer_and_end_without_a_gap() {
         let mut voice = Voice {
+            reader: None,
             samples: [0.25, -0.25, 0.5, -0.5].into(),
             cursor: 0,
             audio_generation: 0,

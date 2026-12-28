@@ -1,5 +1,5 @@
 //! Cargo owns compilation and selects the platform linker. The project
-//! owns its embedded assets and entry point. No editor code is linked.
+//! owns its entry point. Portable archives are staged after linking.
 use super::{Build, build::run, invalid};
 use std::{
     fs, io,
@@ -39,13 +39,15 @@ impl Build {
         super::content::inventory(&self.content)?;
         // Ask the actual registered game to validate generated object sets
         // and typed asset keys as well as the raw authored documents.
-        let validator = self.compile(true, false, None)?;
+        let ui = self.cook_ui()?;
+        let validator = self.compile_prepared(true, false, None, ui.as_ref())?;
         for level in super::studio::ProjectDocument::levels(&self.content)? {
             let doc = super::studio::ProjectDocument::load(&self.content, Some(&level))?;
             super::connected::validate_game(&doc, &validator)?;
         }
         let (triple, kind, suffix) = platform.target();
         let mut cmd = self.command("rustc");
+        super::cook::configure(&mut cmd, ui.as_ref());
         cmd.args([
             "--package",
             &self.package,
@@ -77,7 +79,9 @@ impl Build {
                 continue;
             };
             if message["reason"] != "compiler-artifact"
-                || message["manifest_path"].as_str().map(Path::new) != Some(self.manifest.as_path())
+                || !message["manifest_path"].as_str().is_some_and(|path| {
+                    super::build::same_manifest(Path::new(path), &self.manifest)
+                })
             {
                 continue;
             }
@@ -89,13 +93,18 @@ impl Build {
             {
                 let file = PathBuf::from(item);
                 if file.extension().is_some_and(|s| s == suffix) && file.is_file() {
-                    results.push(file);
+                    let package = message["package_id"]
+                        .as_str()
+                        .ok_or_else(|| invalid("Missing Cargo package ID"))?;
+                    results.push((file, package.to_owned()));
                 }
             }
         }
-        let [artifact] = results.as_slice() else {
+        let [(artifact, package)] = results.as_slice() else {
             return Err(invalid("Expected a single Cargo library artifact"));
         };
+        let native =
+            super::cook::checked_folder(super::build::native_folder(&raw, package)?, ui.as_ref())?;
         let root = output
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
@@ -133,12 +142,45 @@ impl Build {
                     &self.package,
                 )?;
             }
-            let info = serde_json::json!({"target":triple,"library":lib.to_string_lossy(),"package":self.package,"kind":kind,
+            let mut info = serde_json::json!({"target":triple,"library":lib.to_string_lossy(),"package":self.package,"kind":kind,
                 "entry":if suffix=="so" {"android_main"}else{"xrack_ios_main"}});
+            if native.is_some() {
+                info["content"] = serde_json::json!(["world.xra", "xrack_ui.xra"]);
+                info["content_root"] = serde_json::json!(if suffix == "so" {
+                    "content"
+                } else {
+                    "Game.app/content"
+                });
+            }
             fs::write(
                 staging.join("library.json"),
                 serde_json::to_vec_pretty(&info)?,
             )?;
+        }
+        if let Some(native) = native {
+            let app = staging.join("Game.app");
+            let dest = if matches!(platform, Platform::Ios | Platform::IosSimulator) {
+                &app
+            } else {
+                &staging
+            };
+            let root = self
+                .manifest
+                .parent()
+                .ok_or_else(|| invalid("Missing Cargo package directory"))?;
+            let fonts = if matches!(platform, Platform::Web) {
+                self.web_fonts.as_slice()
+            } else {
+                &[]
+            };
+            super::portable::stage(&self.content, &native, dest, root, fonts)?;
+        } else if matches!(platform, Platform::Web) && !self.web_fonts.is_empty() {
+            return Err(invalid("Web fonts require an external game archive"));
+        }
+        if matches!(platform, Platform::IosSimulator) {
+            run(Command::new("codesign")
+                .args(["--sign", "-", "--force"])
+                .arg(staging.join("Game.app")))?;
         }
         if output.try_exists()? {
             return Err(invalid("Output was created during the build"));

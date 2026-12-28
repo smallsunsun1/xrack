@@ -358,7 +358,14 @@ Open **Tools → Assets → Audio mixer** or create a preset from the command li
 ~~~
 
 The four monitor inputs are music, dialogue, effects and ambience. Click a bus heading, then
-**Load WAV** to attach a local effect up to ten seconds and 16 MiB. Channels
+**Load WAV** to attach a local effect. For long tracks the waveform shows
+source peaks across the entire timeline, aligned with the playhead. The meters
+sample up to a second of the processed mix at the playhead after an edit.
+Listening continues through the entire track. The editor and CLI export
+the full mix in blocks, including the last partial block. The editor renders
+long exports on a worker. Closing the mixer cancels its pending work.
+The new WAV appears only after the export succeeds. Long imports use
+the same temporary PCM cache as scene emitters. Channels
 with no file stay silent when any clip is attached. Clearing all inputs restores
 the one-second test tones. The green and blue bars show peak and RMS levels
 for the processed signal. **Listen**, **Loop** and **Solo** affect monitoring.

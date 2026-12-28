@@ -28,6 +28,12 @@ use xrack_runtime::{
 
 pub(super) use crate::audio_device::{PLAYBACK_CHANNELS as CHANNELS, PLAYBACK_RATE as RATE};
 const AUDIO_AHEAD: u64 = RATE as u64 / 3;
+// Up to 1.5 seconds of device time for playing local files. At 4x this
+// targets 2.2 MiB of stereo PCM plus the final decoder block.
+const LOCAL_AUDIO_AHEAD: u64 = RATE as u64 * 3 / 2;
+const AUDIO_PRIME: u64 = RATE as u64 / 20;
+// Also bound the packet count for tiny or discontinuous network packets.
+const AUDIO_PACKETS: usize = 512;
 const VIDEO_AHEAD: f64 = 0.25;
 const VIDEO_BYTES_AHEAD: usize = 64 * 1024 * 1024;
 
@@ -42,12 +48,12 @@ impl AudioDevice<Shared> {
 }
 
 pub(super) struct AudioBlock {
-    start: u64,
+    pub(super) start: u64,
     pub(super) samples: Vec<f32>,
 }
 
 impl AudioBlock {
-    fn end(&self) -> u64 {
+    pub(super) fn end(&self) -> u64 {
         self.start + (self.samples.len() / CHANNELS) as u64
     }
 }
@@ -56,6 +62,7 @@ impl AudioBlock {
 struct Playback {
     state: MediaState,
     requested_play: bool,
+    local_file: bool,
     volume: f32,
     options: MediaOptions,
     stopped: bool,
@@ -67,7 +74,8 @@ struct Playback {
     go_live: bool,
     live_edge: f64,
     subtitles: Vec<subtitles::Cue>,
-    audio_fraction: f64,
+    clock: crate::playout::Clock,
+    published: Option<crate::playout::Control>,
     underruns: u64,
     dirty: bool,
     request: Option<f64>,
@@ -76,11 +84,9 @@ struct Playback {
 
     audio: bool,
     audio_eof: bool,
-    audio_cursor: u64,
-    audio_blocks: VecDeque<AudioBlock>,
-    submitted: VecDeque<(u64, u64, Instant, f64)>,
-    audio_tail_until: Option<Instant>,
-    resume_at: Option<Instant>,
+    audio_blocks: VecDeque<Arc<AudioBlock>>,
+    // The callback only advances this index. The producer retires PCM.
+    consumed: usize,
     video: VecDeque<(f64, MediaFrame)>,
     video_eof: bool,
     anchor: Option<(f64, Instant)>,
@@ -109,26 +115,38 @@ impl Playback {
         self.epoch = self.epoch.wrapping_add(1);
         self.request = Some(position);
         self.state.position = position;
+        self.state.frame = None;
+        self.state.subtitle.clear();
         self.state.ready = false;
         self.state.status = MediaStatus::Seeking;
         self.state.buffer_progress = 0.0;
         self.buffering = false;
-        self.audio_fraction = 0.0;
+        self.clock.fraction = 0.0;
         self.state.playing = false;
         self.state.ended = false;
         self.audio_blocks.clear();
-        self.audio_cursor = sample_index(position);
-        self.submitted.clear();
-        self.resume_at = self.audio_tail_until.take().or(self.resume_at);
+        self.consumed = 0;
+        self.clock.cursor = sample_index(position);
+        self.clock.submitted.clear();
+        self.clock.resume_at = self.clock.tail_until.take().or(self.clock.resume_at);
         self.audio_eof = false;
         self.video.clear();
         self.video_eof = false;
         self.anchor = None;
     }
 
+    // Seeking to the endpoint is an explicit request to finish. Normal
+    // playback can reach the declared duration with pictures still queued.
+    fn seeking_end(&self) -> bool {
+        !self.state.ready
+            && self.state.status == MediaStatus::Seeking
+            && self.state.duration > 0.
+            && self.state.position >= self.state.duration
+    }
+
     fn position(&self, now: Instant) -> f64 {
         if let Some(&(start, end, at, rate)) =
-            self.submitted.iter().rev().find(|span| span.2 <= now)
+            self.clock.submitted.iter().rev().find(|span| span.2 <= now)
         {
             let played = sample_index(now.saturating_duration_since(at).as_secs_f64() * rate);
             return seconds(start.saturating_add(played).min(end));
@@ -140,86 +158,148 @@ impl Playback {
 
     fn pause(&mut self, now: Instant) {
         if self.state.playing {
-            let position = self.position(now);
-            if self.state.seekable {
-                self.reset(position);
+            self.state.position = self.position(now).max(self.state.position);
+            if self.state.duration > 0. {
+                self.state.position = self.state.position.min(self.state.duration);
+            }
+            self.state.playing = false;
+            self.anchor = None;
+        }
+        // An ordinary pause keeps the decoder and the queued samples. An
+        // immediate Play can resume without a seek or a stale preview.
+        self.requested_play = false;
+    }
+
+    fn audio_ahead(&self) -> u64 {
+        self.audio_blocks
+            .back()
+            .map_or(0, |block| block.end().saturating_sub(self.clock.cursor))
+    }
+
+    fn audio_empty(&self) -> bool {
+        self.consumed == self.audio_blocks.len()
+    }
+
+    fn audio_target(&self, frames: u64) -> u64 {
+        (frames as f64 * self.options.playback_rate.clamp(1., 4.)).ceil() as u64
+    }
+
+    fn audio_goal(&self) -> u64 {
+        let ordinary = self.audio_target(AUDIO_AHEAD);
+        if !self.local_file || self.state.live || !self.state.seekable || !self.requested_play {
+            return ordinary;
+        }
+        // Avoid reading most of a short movie to fill a long-file reserve.
+        // Readiness still uses AUDIO_PRIME, even after a seek or track change.
+        let extra = self
+            .audio_target(LOCAL_AUDIO_AHEAD)
+            .min(sample_index(self.state.duration) / 4);
+        ordinary.max(extra)
+    }
+
+    fn primed(&self) -> bool {
+        !self.audio
+            || self.audio_eof
+            || self.audio_ahead() >= self.audio_target(AUDIO_PRIME)
+            || self.audio_blocks.len().saturating_sub(self.consumed) >= AUDIO_PACKETS
+    }
+
+    fn update_buffer(&mut self) {
+        if self.buffering || !self.state.ready {
+            if self.primed() {
+                self.dirty |= self.buffering;
+                self.buffering = false;
+                self.state.buffer_progress = 1.;
             } else {
-                self.state.position = position;
-                self.state.playing = false;
-                self.anchor = None;
+                self.state.buffer_progress =
+                    self.audio_ahead() as f64 / self.audio_target(AUDIO_PRIME) as f64;
             }
         }
-        self.requested_play = false;
     }
 
     fn observe_audio_interruption(&mut self, generation: u32, now: Instant) {
         if std::mem::replace(&mut self.audio_generation, generation) != generation
             && (self.state.has_audio || self.state.status == MediaStatus::Loading)
         {
+            let reseek = self.state.playing && self.state.seekable;
             self.pause(now);
+            if reseek {
+                // A device interruption, unlike a user pause, can lose the
+                // already submitted tail. Seek back to the audible sample.
+                self.reset(self.state.position);
+            }
         }
     }
 
+    fn control(&self) -> crate::playout::Control {
+        crate::playout::Control {
+            epoch: self.epoch,
+            active: self.audio
+                && self.state.playing
+                && self.requested_play
+                && !self.buffering
+                && !(self.audio_eof && self.audio_empty()),
+            rate: self.options.playback_rate,
+            volume: self.volume,
+            generation: self.audio_generation,
+            underruns: self.underruns,
+            eof: self.audio_eof,
+            end: self.audio_blocks.back().map_or(0, |b| b.end()),
+            refill: self.audio_goal() / 2,
+        }
+    }
+
+    fn consume(&mut self) {
+        while self
+            .audio_blocks
+            .get(self.consumed)
+            .is_some_and(|b| b.end() <= self.clock.cursor)
+        {
+            self.consumed += 1;
+        }
+    }
+
+    fn collect(&mut self, output: &crate::playout::Output) {
+        if let Some(report) = output.progress()
+            && report.epoch == Some(self.epoch)
+            && self.audio
+        {
+            self.clock.copy(&report.clock);
+            self.consume();
+            if report.underruns != self.underruns {
+                self.underruns = report.underruns;
+                self.buffering = true;
+            }
+        }
+    }
+
+    fn publish(&mut self, output: &crate::playout::Output) {
+        if !self.audio && self.published.is_none() {
+            return;
+        }
+        let key = self.control();
+        if self.published != Some(key) {
+            output.submit(key, &self.clock, &self.audio_blocks);
+            self.published = Some(key);
+        }
+    }
+
+    #[cfg(test)]
     fn fill_audio(&mut self, output: &mut [f32], delay: u32, now: Instant) {
-        if !self.state.playing || !self.requested_play || self.buffering {
-            return;
-        }
-        if self.resume_at.is_some_and(|resume| now < resume) {
-            return;
-        }
-        self.resume_at = None;
-        let start = self.audio_cursor;
-        let rate = self.options.playback_rate;
-        let mut output_frames = 0;
-        for stereo in output.chunks_exact_mut(CHANNELS) {
-            while self
-                .audio_blocks
-                .front()
-                .is_some_and(|block| block.end() <= self.audio_cursor)
-            {
-                self.audio_blocks.pop_front();
-            }
-            let Some(block) = self.audio_blocks.front() else {
-                break;
-            };
-            if self.audio_cursor >= block.start {
-                let offset = (self.audio_cursor - block.start) as usize * CHANNELS;
-                for (to, from) in stereo
-                    .iter_mut()
-                    .zip(&block.samples[offset..offset + CHANNELS])
-                {
-                    *to = *from * self.volume;
-                }
-            }
-            self.audio_fraction += rate;
-            let steps = self.audio_fraction.floor();
-            self.audio_fraction -= steps;
-            self.audio_cursor = self.audio_cursor.saturating_add(steps as u64);
-            output_frames += 1;
-        }
-        if !self.audio_eof && output_frames < output.len() / CHANNELS {
+        let key = self.control();
+        if self
+            .clock
+            .fill(&key, &self.audio_blocks, output, delay, now)
+        {
             self.buffering = true;
             self.underruns = self.underruns.wrapping_add(1);
         }
-        if output_frames > 0 {
-            let latency = Duration::from_secs_f64(seconds(u64::from(delay)));
-            let predicted = now + latency;
-            let at = self.audio_tail_until.unwrap_or(predicted).max(predicted);
-            while self.submitted.len() > 1 && self.submitted[1].2 <= now {
-                self.submitted.pop_front();
-            }
-            if self.submitted.len() == 64 {
-                self.submitted.pop_front();
-            }
-            self.submitted
-                .push_back((start, self.audio_cursor, at, rate));
-            self.audio_tail_until =
-                Some(at + Duration::from_secs_f64(seconds(output_frames as u64)));
-        }
+        self.consume();
     }
 }
 
 struct Shared {
+    output: crate::playout::Output,
     state: Mutex<Playback>,
     wake: Condvar,
     cancelled: Arc<AtomicBool>,
@@ -236,14 +316,16 @@ unsafe extern "C" fn render_audio(user: *mut c_void, samples: *mut f32, frames: 
         shared.started.elapsed().as_millis() as u64,
         Ordering::Relaxed,
     );
-    if let Ok(mut playback) = shared.state.try_lock()
-        && playback.audio_generation == interruption_generation()
+    if !shared.cancelled.load(Ordering::Relaxed)
+        && shared
+            .output
+            .render(output, delay, Instant::now(), interruption_generation())
     {
-        playback.fill_audio(output, delay, Instant::now());
+        shared.wake.notify_one();
     }
 }
 
-fn seconds(samples: u64) -> f64 {
+pub(super) fn seconds(samples: u64) -> f64 {
     samples as f64 / f64::from(RATE)
 }
 
@@ -251,11 +333,63 @@ fn sample_index(seconds: f64) -> u64 {
     (seconds * f64::from(RATE)).round() as u64
 }
 
+// Host and worker mutations publish a complete window before releasing
+// the state lock. Publication never runs on the device callback.
+struct Access<'a> {
+    output: &'a crate::playout::Output,
+    guard: Option<std::sync::MutexGuard<'a, Playback>>,
+}
+impl std::ops::Deref for Access<'_> {
+    type Target = Playback;
+    #[expect(
+        clippy::expect_used,
+        reason = "only into_wait consumes the guard along with self"
+    )]
+    fn deref(&self) -> &Playback {
+        self.guard.as_deref().expect("live playback guard")
+    }
+}
+impl std::ops::DerefMut for Access<'_> {
+    #[expect(
+        clippy::expect_used,
+        reason = "only into_wait consumes the guard along with self"
+    )]
+    fn deref_mut(&mut self) -> &mut Playback {
+        self.guard.as_deref_mut().expect("live playback guard")
+    }
+}
+impl Drop for Access<'_> {
+    fn drop(&mut self) {
+        if let Some(playback) = self.guard.as_deref_mut() {
+            playback.publish(self.output);
+        }
+    }
+}
+impl<'a> Access<'a> {
+    #[expect(
+        clippy::expect_used,
+        reason = "the guard has not been taken until self is consumed"
+    )]
+    fn into_wait(mut self) -> std::sync::MutexGuard<'a, Playback> {
+        let mut guard = self.guard.take().expect("live playback guard");
+        guard.publish(self.output);
+        guard
+    }
+}
 impl Shared {
-    fn playback(&self) -> std::sync::MutexGuard<'_, Playback> {
-        self.state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    fn access<'a>(&'a self, mut state: std::sync::MutexGuard<'a, Playback>) -> Access<'a> {
+        state.collect(&self.output);
+        Access {
+            output: &self.output,
+            guard: Some(state),
+        }
+    }
+    fn playback(&self) -> Access<'_> {
+        self.access(
+            self.state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        )
     }
 }
 
@@ -321,15 +455,16 @@ fn start_session(
     volume: f64,
 ) -> Result<(Session, std::thread::JoinHandle<()>), String> {
     let shared = Arc::new(Shared {
+        output: Default::default(),
         state: Mutex::new(Playback {
             requested_play: autoplay,
+            local_file: !is_network(path),
             state: MediaState {
                 status: MediaStatus::Loading,
                 ..MediaState::default()
             },
             volume: volume as f32,
             audio_generation: interruption_generation(),
-            submitted: VecDeque::with_capacity(64),
             ..Playback::default()
         }),
         wake: Condvar::new(),
@@ -379,10 +514,7 @@ impl MediaSession for Session {
                 } else {
                     playback.reopen |= was_stopped && !playback.state.seekable;
                 }
-                if playback.state.ended
-                    || playback.state.duration > 0.0
-                        && playback.state.position >= playback.state.duration
-                {
+                if playback.state.ended || playback.seeking_end() {
                     playback.completed = 0;
                     if playback.state.live {
                         playback.go_live = true;
@@ -411,7 +543,11 @@ impl MediaSession for Session {
                     playback.state.playing = false;
                     playback.anchor = None;
                     playback.audio_blocks.clear();
+                    playback.consumed = 0;
                     playback.video.clear();
+                    playback.state.frame = None;
+                    playback.state.subtitle.clear();
+                    playback.epoch = playback.epoch.wrapping_add(1);
                 }
             }
             MediaCommand::Seek(position) if position.is_finite() && playback.state.seekable => {
@@ -470,19 +606,7 @@ impl MediaSession for Session {
         let mut playback = self.0.playback();
         playback.observe_audio_interruption(interruption_generation(), now);
         if playback.state.ready {
-            if playback.buffering {
-                let available = playback
-                    .audio_blocks
-                    .back()
-                    .map_or(0, |block| block.end().saturating_sub(playback.audio_cursor));
-                let threshold = u64::from(RATE) / 20;
-                playback.buffering = !playback.audio_eof && available < threshold;
-                playback.state.buffer_progress = if playback.buffering {
-                    available as f64 / threshold as f64
-                } else {
-                    1.0
-                };
-            }
+            playback.update_buffer();
             if playback.requested_play && !playback.state.playing {
                 playback.state.playing = true;
                 if !playback.audio {
@@ -492,12 +616,12 @@ impl MediaSession for Session {
             if playback.state.playing {
                 if playback.audio
                     && playback.audio_eof
-                    && playback.audio_blocks.is_empty()
-                    && playback.audio_tail_until.is_none_or(|at| now >= at)
+                    && playback.audio_empty()
+                    && playback.clock.tail_until.is_none_or(|at| now >= at)
                     && playback.anchor.is_none()
                 {
                     let position = playback.position(now);
-                    playback.submitted.clear();
+                    playback.clock.submitted.clear();
                     playback.anchor = Some((position, now));
                 }
                 let position = playback.position(now).max(playback.state.position);
@@ -509,7 +633,16 @@ impl MediaSession for Session {
                 } else {
                     position
                 };
-                let video_position = playback.state.position + 0.006;
+                // A muxer can report a duration slightly before the last
+                // reordered picture. Only clamp the public playhead. Keep
+                // using the playback clock to present that picture at its
+                // actual PTS before finishing or looping.
+                let video_position = if playback.state.live {
+                    playback.state.position
+                } else {
+                    position
+                } + 0.006;
+                let mut presented = false;
                 while playback
                     .video
                     .front()
@@ -517,23 +650,28 @@ impl MediaSession for Session {
                     && let Some((_, frame)) = playback.video.pop_front()
                 {
                     playback.state.frame = Some(frame);
+                    presented = true;
                 }
                 if playback.video_eof
                     && playback.video.is_empty()
                     && (!playback.audio
                         || playback.audio_eof
-                            && playback.audio_blocks.is_empty()
-                            && playback.audio_tail_until.is_none_or(|at| now >= at))
+                            && playback.audio_empty()
+                            && playback.clock.tail_until.is_none_or(|at| now >= at))
                     && (duration == 0.0 || position >= duration)
                 {
-                    playback.completed += 1;
-                    if playback.state.seekable
+                    let next = playback.completed.saturating_add(1);
+                    let repeat = playback.state.seekable
                         && !playback.state.live
-                        && (playback.options.loops == -1
-                            || playback.completed < playback.options.loops.max(1))
-                    {
-                        playback.reset(0.0);
+                        && (playback.options.loops == -1 || next < playback.options.loops.max(1));
+                    // Publish a newly dequeued last frame before rewinding.
+                    if repeat {
+                        if !presented {
+                            playback.completed = next;
+                            playback.reset(0.0);
+                        }
                     } else {
+                        playback.completed = next;
                         playback.state.ended = true;
                         playback.state.playing = false;
                         playback.requested_play = false;
@@ -566,7 +704,11 @@ impl MediaSession for Session {
             };
         }
         playback.dirty = false;
-        playback.state.subtitle = subtitles::at(&playback.subtitles, playback.state.position);
+        if playback.state.ready && !playback.stopped {
+            playback.state.subtitle = subtitles::at(&playback.subtitles, playback.state.position);
+        } else {
+            playback.state.subtitle.clear();
+        }
         let state = playback.state.clone();
         #[cfg(target_os = "android")]
         if !playback.requested_play {
@@ -639,10 +781,11 @@ fn pace_input(shared: &Shared, bytes: u64, epoch: u64) {
         }
         let start = Instant::now();
         let delay = Duration::from_secs_f64((remaining / bandwidth).min(0.1));
-        (playback, _) = shared
+        let (raw, _) = shared
             .wake
-            .wait_timeout(playback, delay)
+            .wait_timeout(playback.into_wait(), delay)
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        playback = shared.access(raw);
         remaining -= start.elapsed().as_secs_f64() * bandwidth;
     }
 }
@@ -778,6 +921,8 @@ fn decode(path: PathBuf, shared: &Arc<Shared>) -> Result<(), MediaError> {
     let mut next_cue: Option<subtitles::Cue> = None;
     'decode: loop {
         let mut playback = shared.playback();
+        let consumed = std::mem::take(&mut playback.consumed);
+        playback.audio_blocks.drain(..consumed);
         if cancel.load(Ordering::Relaxed) {
             return Ok(());
         }
@@ -821,7 +966,7 @@ fn decode(path: PathBuf, shared: &Arc<Shared>) -> Result<(), MediaError> {
                 .back()
                 .map_or(0.0, |(pts, _)| *pts - playback.state.position);
             let audio_ahead = playback.audio_blocks.back().map_or(0.0, |block| {
-                seconds(block.end().saturating_sub(playback.audio_cursor))
+                seconds(block.end().saturating_sub(playback.clock.cursor))
             });
             let ahead = if video.is_some() {
                 video_ahead
@@ -897,7 +1042,7 @@ fn decode(path: PathBuf, shared: &Arc<Shared>) -> Result<(), MediaError> {
             drop(
                 shared
                     .wake
-                    .wait_timeout(playback, Duration::from_millis(500))
+                    .wait_timeout(playback.into_wait(), Duration::from_millis(500))
                     .unwrap_or_else(std::sync::PoisonError::into_inner),
             );
             continue;
@@ -1017,7 +1162,7 @@ fn decode(path: PathBuf, shared: &Arc<Shared>) -> Result<(), MediaError> {
             playback.audio = false;
             playback.audio_eof = true;
             playback.buffering = false;
-            playback.submitted.clear();
+            playback.clock.submitted.clear();
             playback.anchor = Some((position, Instant::now()));
             drop(playback);
             drop(device.take());
@@ -1048,7 +1193,7 @@ fn decode(path: PathBuf, shared: &Arc<Shared>) -> Result<(), MediaError> {
                 if let Some(window) = window {
                     position = window.clamp(position);
                     playback.state.position = position;
-                    playback.audio_cursor = sample_index(position);
+                    playback.clock.cursor = sample_index(position);
                 }
             }
             drop(playback);
@@ -1066,6 +1211,9 @@ fn decode(path: PathBuf, shared: &Arc<Shared>) -> Result<(), MediaError> {
                 shared.playback().subtitles.clear();
             }
             let mut state = shared.playback();
+            if state.epoch != epoch {
+                continue;
+            }
             state.video_eof = video.is_none();
             state.audio_eof = !state.audio;
             drop(state);
@@ -1074,12 +1222,31 @@ fn decode(path: PathBuf, shared: &Arc<Shared>) -> Result<(), MediaError> {
             last_video = position - 1.0 / 30.0;
             continue;
         }
-        let target = playback.state.position;
-        let fill_subtitle = subtitle_decoder.is_some()
+        let target = if playback.state.playing {
+            playback
+                .position(Instant::now())
+                .max(playback.state.position)
+        } else {
+            playback.state.position
+        };
+        // Keep one frame at or before the clock. Drain stale successors on
+        // the worker if the UI has not sampled for many display intervals.
+        while playback.video.get(1).is_some_and(|v| v.0 <= target) {
+            playback.video.pop_front();
+        }
+        let fill_audio = playback.audio
+            && audio.is_some()
+            && !playback.audio_eof
+            && playback.audio_blocks.len() < AUDIO_PACKETS
+            && playback.audio_ahead() < playback.audio_goal();
+        let priority_audio = fill_audio && !playback.primed();
+        let fill_subtitle = !priority_audio
+            && subtitle_decoder.is_some()
             && next_cue
                 .as_ref()
                 .is_none_or(|cue| cue.start <= target + 0.5);
-        let fill_video = video.is_some()
+        let fill_video = !priority_audio
+            && video.is_some()
             && !playback.video_eof
             && (!have_preview
                 || (playback.video.len() < 8
@@ -1093,27 +1260,19 @@ fn decode(path: PathBuf, shared: &Arc<Shared>) -> Result<(), MediaError> {
                         .video
                         .back()
                         .is_none_or(|frame| frame.0 < target + VIDEO_AHEAD)));
-        let fill_audio = playback.audio
-            && audio.is_some()
-            && !playback.audio_eof
-            && playback
-                .audio_blocks
-                .back()
-                .map_or(0, |block| block.end().saturating_sub(playback.audio_cursor))
-                < AUDIO_AHEAD;
         if !fill_video && !fill_audio && !fill_subtitle {
             if live || playback.requested_play && audio.is_some() {
                 drop(
                     shared
                         .wake
-                        .wait_timeout(playback, Duration::from_millis(400))
+                        .wait_timeout(playback.into_wait(), Duration::from_millis(400))
                         .unwrap_or_else(std::sync::PoisonError::into_inner),
                 );
             } else {
                 drop(
                     shared
                         .wake
-                        .wait(playback)
+                        .wait(playback.into_wait())
                         .unwrap_or_else(std::sync::PoisonError::into_inner),
                 );
             }
@@ -1156,8 +1315,8 @@ fn decode(path: PathBuf, shared: &Arc<Shared>) -> Result<(), MediaError> {
             let mut playback = shared.playback();
             if playback.epoch == epoch {
                 if let Some(block) = block {
-                    if block.end() > playback.audio_cursor {
-                        playback.audio_blocks.push_back(block);
+                    if block.end() > playback.clock.cursor {
+                        playback.audio_blocks.push_back(Arc::new(block));
                     }
                 } else {
                     playback.audio_eof = true;
@@ -1165,94 +1324,43 @@ fn decode(path: PathBuf, shared: &Arc<Shared>) -> Result<(), MediaError> {
             }
         }
         if fill_video && let Some(video) = &mut video {
-            let frame = if let Some(frame) = next_video.take() {
-                Some(frame)
-            } else {
-                receive!(video.next_frame())
-            };
+            let frame = receive!(
+                video.frame_at(target, &mut last_video, &mut next_video, || {
+                    cancel.load(Ordering::Relaxed) || shared.playback().epoch != epoch
+                })
+            );
             if network {
                 pace_input(shared, video.take_packet_bytes(), epoch);
             }
+            let image = frame
+                .map(|(timestamp, frame)| video_frame(frame).map(|v| (timestamp, v)))
+                .transpose()?;
             let mut playback = shared.playback();
             if playback.epoch != epoch {
                 continue;
             }
-            if let Some(frame) = frame {
-                let timestamp = frame
-                    .timestamp_seconds
-                    .unwrap_or(last_video + 1.0 / 30.0)
-                    .max(0.0);
-                last_video = timestamp;
-                if live && !have_preview && timestamp > target {
-                    drop(playback);
-                    let image = video_frame(frame)?;
-                    let mut playback = shared.playback();
-                    if playback.epoch == epoch {
-                        playback.state.frame = Some(image);
-                        have_preview = true;
-                    }
-                } else if !have_preview && timestamp <= target {
-                    // Keep the latest frame at or before the seek target.
-                    drop(playback);
-                    let mut selected = frame;
-                    loop {
-                        let Some(candidate) = receive!(video.next_frame()) else {
-                            break;
-                        };
-                        // Seek preroll does not feed the playback queues.
-                        video.take_packet_bytes();
-                        let time = candidate
-                            .timestamp_seconds
-                            .unwrap_or(last_video + 1.0 / 30.0);
-                        if time > target {
-                            next_video = Some(candidate);
-                            break;
-                        }
-                        last_video = time;
-                        selected = candidate;
-                        let state = shared.playback();
-                        if cancel.load(Ordering::Relaxed) {
-                            return Ok(());
-                        }
-                        if state.epoch != epoch {
-                            break;
-                        }
-                    }
-                    let image = video_frame(selected)?;
-                    let mut playback = shared.playback();
-                    if playback.epoch == epoch {
-                        playback.state.frame = Some(image);
-                        have_preview = true;
-                    }
+            if let Some((timestamp, image)) = image {
+                if !have_preview && (live || timestamp <= target) {
+                    playback.state.frame = Some(image);
                 } else {
-                    drop(playback);
-                    let image = video_frame(frame)?;
-                    let mut playback = shared.playback();
-                    if playback.epoch != epoch {
-                        continue;
-                    }
                     playback.video.push_back((timestamp, image));
-                    have_preview = true;
                 }
+                have_preview = true;
             } else {
                 playback.video_eof = true;
             }
         }
         let mut playback = shared.playback();
-        if playback.epoch == epoch
-            && (have_preview || playback.video_eof)
-            && (!playback.audio || !playback.audio_blocks.is_empty() || playback.audio_eof)
-        {
+        if playback.epoch == epoch && (have_preview || playback.video_eof) && playback.primed() {
             // A paused seek can finish between sampling and the host's next-frame
             // check. Keep polling until the host has published the new ready state.
             playback.dirty |= !playback.state.ready;
-            playback.state.ready = true;
-            if !playback.buffering {
-                playback.state.buffer_progress = 1.0;
-            }
-            if playback.state.duration > 0.0 && playback.state.position >= playback.state.duration {
+            if playback.seeking_end() {
                 playback.state.ended = true;
             }
+            playback.state.ready = true;
+            playback.update_buffer();
+            playback.state.buffer_progress = 1.0;
         }
     }
 }
@@ -1460,10 +1568,10 @@ mod tests {
             requested_play: true,
             volume: 0.25,
             audio: true,
-            audio_blocks: VecDeque::from([AudioBlock {
+            audio_blocks: VecDeque::from([Arc::new(AudioBlock {
                 start: 480,
                 samples: vec![1.0; 960],
-            }]),
+            })]),
             video: VecDeque::from([(0.02, flash.clone())]),
             ..Playback::default()
         };
@@ -1472,6 +1580,7 @@ mod tests {
         assert!(output[..960].iter().all(|value| *value == 0.0));
         assert!(output[960..].iter().all(|value| *value == 0.25));
         let mut session = Session::new(Arc::new(Shared {
+            output: Default::default(),
             state: Mutex::new(playback),
             wake: Condvar::new(),
             cancelled: Arc::default(),
@@ -1486,10 +1595,428 @@ mod tests {
         assert_eq!(due.frame, Some(flash));
         let mut playback = session.0.playback();
         playback.reset(1.5);
-        assert!(playback.audio_blocks.is_empty());
+        assert!(playback.audio_empty());
         assert_eq!(playback.position(now), 1.5);
         playback.fill_audio(&mut output, 480, now);
-        assert!(playback.submitted.is_empty());
+        assert!(playback.clock.submitted.is_empty());
+    }
+
+    #[test]
+    #[ignore = "Set XRACK_RF64_FIXTURE to a local RF64 WAV longer than 25 hours"]
+    fn long_rf64_seeks_to_the_tail_without_decoding_the_entire_track() {
+        let path = PathBuf::from(std::env::var_os("XRACK_RF64_FIXTURE").unwrap());
+        let raw = VideoDecoder::open_audio(&path).unwrap().unwrap();
+        let duration = raw.duration();
+        assert!(duration > 25. * 3600. && raw.seekable());
+        let mut audio = AudioDecoder::new(raw);
+        let target = duration - 0.15;
+        audio.seek(target).unwrap();
+        let mut last = 0;
+        while let Some(block) = audio.next().unwrap() {
+            assert!(block.start > u64::from(u32::MAX));
+            last = block.end();
+        }
+        assert!(last.abs_diff(sample_index(duration)) < 4);
+        eprintln!("RF64 duration {duration}, last sample {last}");
+    }
+
+    #[test]
+    #[ignore = "Set XRACK_LONG_MEDIA_FIXTURE to a long local audio/video file"]
+    fn long_local_session_seeks_past_the_32_bit_audio_sample_boundary() {
+        let path = std::path::PathBuf::from(std::env::var_os("XRACK_LONG_MEDIA_FIXTURE").unwrap());
+        let (mut session, worker) = start_session(&path, false, 0.).unwrap();
+        let wait = |session: &mut Session| {
+            let deadline = Instant::now() + Duration::from_secs(12);
+            loop {
+                let s = session.sample(Instant::now());
+                assert!(s.error.is_empty(), "{s:?}");
+                if s.ready {
+                    return s;
+                }
+                assert!(Instant::now() < deadline, "media timeout: {s:?}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let first = wait(&mut session);
+        assert!(
+            first.duration > 26. * 3600. && first.seekable && first.has_video && first.has_audio
+        );
+        // Exercise the real output callback crossing 2^32 frames. Seeking
+        // beyond it alone would miss a wrapping mixer or presentation clock.
+        let boundary = seconds(1u64 << 32);
+        session.command(MediaCommand::Seek(boundary - 0.75));
+        let mut position = wait(&mut session).position;
+        assert!(position < boundary);
+        session.command(MediaCommand::Play);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while position < boundary + 0.75 {
+            let state = session.sample(Instant::now());
+            assert!(
+                state.error.is_empty() && state.audio_error.is_empty(),
+                "{state:?}"
+            );
+            assert!(state.position >= position && !state.ended);
+            position = state.position;
+            let playback = session.0.playback();
+            assert!(playback.audio && playback.video.len() <= 8);
+            assert!(playback.audio_blocks.len() <= AUDIO_PACKETS);
+            drop(playback);
+            assert!(Instant::now() < deadline, "clock stopped at {position}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        session.command(MediaCommand::Pause);
+        assert!(session.0.playback().clock.cursor > u64::from(u32::MAX));
+        eprintln!("Device clock crossed frame 2^32 at {position:.3}s");
+        for target in [1.5, 7200.25, 26. * 3600. + 5.25, 3.0, first.duration - 0.35] {
+            session.command(MediaCommand::Seek(target));
+            let state = wait(&mut session);
+            assert!(state.frame.is_some() && !state.playing);
+            assert!((state.position - target).abs() < 0.01);
+            let playback = session.0.playback();
+            assert_eq!(playback.clock.cursor, sample_index(target));
+            assert!(playback.video.len() <= 8);
+            eprintln!(
+                "Seek {:.3}s of {:.3}s at audio frame {}",
+                target, state.duration, playback.clock.cursor
+            );
+        }
+        session.command(MediaCommand::Play);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let s = session.sample(Instant::now());
+            if s.ended {
+                assert!(s.frame.is_some());
+                break;
+            }
+            assert!(Instant::now() < deadline, "did not drain: {s:?}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        drop(session);
+        worker.join().unwrap();
+    }
+    #[test]
+    fn seek_and_late_frame_selection_match_sequential_decoding() {
+        let file = fixture_path("lookahead");
+        let mut sequential = VideoDecoder::open(&file).unwrap();
+        let mut frames = Vec::new();
+        while let Some(frame) = sequential.next_frame().unwrap() {
+            frames.push(frame);
+        }
+        let mut video = VideoDecoder::open(&file).unwrap();
+        let mut pending = None;
+        let mut last = -1. / 30.;
+        for target in [0., 0.091, 0.55, 2.05, 2.11, 2.999] {
+            let expected = frames
+                .iter()
+                .rfind(|v| v.timestamp_seconds.unwrap() <= target)
+                .unwrap();
+            let (pts, actual) = video
+                .frame_at(target, &mut last, &mut pending, || false)
+                .unwrap()
+                .unwrap();
+            assert_eq!(Some(pts), expected.timestamp_seconds);
+            assert_eq!(actual.rgba, expected.rgba);
+        }
+        assert!(
+            video
+                .frame_at(3., &mut last, &mut pending, || false)
+                .unwrap()
+                .is_none()
+        );
+        video.seek(0.).unwrap();
+        assert!(
+            video
+                .frame_at(2., &mut last, &mut pending, || true)
+                .unwrap()
+                .is_none()
+        );
+        drop((sequential, video));
+        std::fs::remove_file(file).unwrap();
+    }
+
+    #[test]
+    fn same_tick_pause_play_and_seek_do_not_expose_a_stale_frame() {
+        let now = Instant::now();
+        let frame = MediaFrame::new([1, 1], vec![255, 0, 0, 255]).unwrap();
+        let playback = Playback {
+            requested_play: true,
+            video_eof: true,
+            state: MediaState {
+                playing: true,
+                ready: true,
+                seekable: true,
+                duration: 1.,
+                frame: Some(frame.clone()),
+                ..Default::default()
+            },
+            anchor: Some((0.2, now)),
+            ..Default::default()
+        };
+        let mut session = Session::new(Arc::new(Shared {
+            output: Default::default(),
+            state: Mutex::new(playback),
+            wake: Condvar::new(),
+            cancelled: Arc::default(),
+            audio_callback: Default::default(),
+            started: now,
+        }));
+        session.command(MediaCommand::Pause);
+        session.command(MediaCommand::Play);
+        let state = session.sample(Instant::now());
+        assert!(state.ready && state.playing);
+        assert_eq!(state.frame, Some(frame));
+        assert_eq!(session.0.playback().epoch, 0);
+        let last = MediaFrame::new([1, 1], vec![0, 0, 255, 255]).unwrap();
+        {
+            let mut playback = session.0.playback();
+            playback.video.push_back((0.96, last.clone()));
+            playback.options.loops = 2;
+        }
+        let final_sample = session.sample(now + Duration::from_secs(2));
+        assert_eq!(final_sample.frame, Some(last));
+        let looped = session.sample(now + Duration::from_secs(3));
+        assert!(!looped.ready && looped.frame.is_none());
+        assert_eq!(looped.position, 0.);
+        assert_eq!(session.0.playback().completed, 1);
+        session.command(MediaCommand::Seek(0.8));
+        session.command(MediaCommand::Seek(0.1));
+        let latest = session.sample(Instant::now());
+        assert_eq!(latest.position, 0.1);
+        assert!(latest.frame.is_none() && !latest.ready);
+        assert_eq!(session.0.playback().request, Some(0.1));
+    }
+
+    #[test]
+    fn a_reordered_last_frame_can_outlive_the_reported_duration() {
+        let start = Instant::now();
+        let last = MediaFrame::new([1, 1], vec![38, 104, 203, 255]).unwrap();
+        for loops in [1, 2] {
+            let mut session = Session::new(Arc::new(Shared {
+                output: Default::default(),
+                state: Mutex::new(Playback {
+                    requested_play: true,
+                    video_eof: true,
+                    video: VecDeque::from([(1.033, last.clone())]),
+                    options: MediaOptions {
+                        loops,
+                        ..Default::default()
+                    },
+                    state: MediaState {
+                        playing: true,
+                        ready: true,
+                        seekable: true,
+                        duration: 1.,
+                        ..Default::default()
+                    },
+                    anchor: Some((0., start)),
+                    ..Default::default()
+                }),
+                wake: Condvar::new(),
+                cancelled: Arc::default(),
+                audio_callback: Default::default(),
+                started: start,
+            }));
+            let before = session.sample(start + Duration::from_millis(1001));
+            assert_eq!(before.position, 1.);
+            assert!(before.playing && !before.ended && before.frame.is_none());
+            if loops == 1 {
+                session.command(MediaCommand::Pause);
+            }
+            session.command(MediaCommand::Play);
+            assert_eq!(session.0.playback().epoch, 0);
+            assert!(session.sample(start + Duration::from_millis(1002)).playing);
+            let end = session.sample(start + Duration::from_millis(1038));
+            assert_eq!(end.position, 1.);
+            assert_eq!(end.frame.as_ref(), Some(&last));
+            assert_eq!(end.ended, loops == 1);
+            if loops == 2 {
+                let next = session.sample(start + Duration::from_millis(1050));
+                assert!(!next.ready && next.frame.is_none() && !next.ended);
+                assert_eq!(next.position, 0.);
+            } else {
+                assert!(!end.playing);
+                assert_eq!(end.status, MediaStatus::Ended);
+                session.command(MediaCommand::Seek(1.));
+                assert!(session.0.playback().seeking_end());
+                session.command(MediaCommand::Play);
+                assert_eq!(session.0.playback().request, Some(0.));
+            }
+        }
+    }
+
+    #[test]
+    fn device_consumes_published_audio_while_the_host_is_busy() {
+        let now = Instant::now();
+        let start = u64::from(u32::MAX) - 239;
+        let shared = Shared {
+            output: Default::default(),
+            state: Mutex::new(Playback {
+                state: MediaState {
+                    playing: true,
+                    ready: true,
+                    seekable: true,
+                    ..Default::default()
+                },
+                requested_play: true,
+                audio: true,
+                volume: 0.5,
+                clock: crate::playout::Clock {
+                    cursor: start,
+                    ..Default::default()
+                },
+                audio_blocks: VecDeque::from([Arc::new(AudioBlock {
+                    start,
+                    samples: [0.5, -0.5].repeat(960),
+                })]),
+                ..Default::default()
+            }),
+            wake: Condvar::new(),
+            cancelled: Arc::default(),
+            audio_callback: Default::default(),
+            started: now,
+        };
+        drop(shared.playback());
+        let host = shared.playback();
+        let render = |n: u64| {
+            let mut out = [0.; 960];
+            shared
+                .output
+                .render(&mut out, 0, now + Duration::from_millis(n * 10), 0);
+            out
+        };
+        // Keep the control mutex locked across several device callbacks.
+        for n in 0..2 {
+            assert!(
+                render(n)
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .all(|v| *v == [0.25, -0.25])
+            );
+        }
+        assert_eq!(render(2), [0.; 960]);
+        assert_eq!(render(3), [0.; 960]);
+        drop(host);
+        {
+            let mut p = shared.playback();
+            assert_eq!(p.clock.cursor, start + 960);
+            assert_eq!(p.underruns, 1);
+            assert!(p.buffering);
+            assert!(p.audio_empty());
+            p.audio_blocks.push_back(Arc::new(AudioBlock {
+                start: start + 960,
+                samples: [-0.25, 0.25].repeat(4800),
+            }));
+            p.update_buffer();
+            assert!(!p.buffering);
+        }
+        let mut host = shared.playback();
+        assert_eq!(render(4)[..2], [-0.125, 0.125]);
+        // An old device receipt must not move the new cursor back.
+        host.reset(2.);
+        drop(host);
+        assert_eq!(render(5), [0.; 960]);
+        let state = shared.playback();
+        assert_eq!(state.clock.cursor, 2 * u64::from(RATE));
+        assert!(state.clock.submitted.is_empty());
+    }
+
+    #[test]
+    fn local_playback_reserve_covers_slow_reads_without_delaying_first_audio() {
+        let mut p = Playback {
+            local_file: true,
+            requested_play: true,
+            audio: true,
+            volume: 1.,
+            ..Default::default()
+        };
+        p.state.seekable = true;
+        p.state.playing = true;
+        p.state.duration = 97215.;
+        p.options.playback_rate = 4.;
+        let ordinary = p.audio_target(AUDIO_AHEAD);
+        let prime = p.audio_target(AUDIO_PRIME);
+        let lead = p.audio_goal();
+        assert_eq!(lead, 6 * u64::from(RATE));
+        p.audio_blocks.push_back(Arc::new(AudioBlock {
+            start: 0,
+            samples: vec![0.25; prime as usize * CHANNELS],
+        }));
+        assert!(p.primed());
+        assert!(p.audio_ahead() < lead);
+        for start in (prime..lead).step_by(4096) {
+            let n = (lead - start).min(4096);
+            p.audio_blocks.push_back(Arc::new(AudioBlock {
+                start,
+                samples: vec![0.25; n as usize * CHANNELS],
+            }));
+        }
+        let mut out = [0.; 480 * CHANNELS];
+        let now = Instant::now();
+        for index in 0..90 {
+            out.fill(0.);
+            p.fill_audio(&mut out, 0, now + Duration::from_millis(index * 10));
+            assert!(out.iter().all(|&sample| sample == 0.25));
+        }
+        assert_eq!(p.underruns, 0);
+        assert_eq!(p.clock.cursor, 4 * 90 * 480);
+        p.state.live = true;
+        assert_eq!(p.audio_goal(), ordinary);
+        p.state.live = false;
+        p.local_file = false;
+        assert_eq!(p.audio_goal(), ordinary);
+        p.local_file = true;
+        p.requested_play = false;
+        assert_eq!(p.audio_goal(), ordinary);
+        p.requested_play = true;
+        p.state.duration = 3.;
+        assert_eq!(p.audio_goal(), ordinary);
+        p.state.duration = 30.;
+        p.state.seekable = false;
+        assert_eq!(p.audio_goal(), ordinary);
+        p.state.seekable = true;
+        p.options.playback_rate = 1.;
+        assert_eq!(p.audio_goal(), LOCAL_AUDIO_AHEAD);
+    }
+
+    #[test]
+    fn audio_refills_during_a_ui_stall_at_double_speed() {
+        let path = fixture_path("stall");
+        let (mut session, worker) = start_session(&path, true, 0.).unwrap();
+        session.configure(&MediaOptions {
+            playback_rate: 2.,
+            ..Default::default()
+        });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let state = session.sample(Instant::now());
+            assert!(state.error.is_empty(), "{}", state.error);
+            assert!(state.audio_error.is_empty(), "{}", state.audio_error);
+            if state.playing && state.position > 0.05 {
+                break;
+            }
+            assert!(Instant::now() < deadline, "failed to start");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let (cursor, underruns) = {
+            let playback = session.0.playback();
+            (playback.clock.cursor, playback.underruns)
+        };
+        // More than twice the maximum queued wall time, without sample().
+        std::thread::sleep(Duration::from_millis(850));
+        {
+            let playback = session.0.playback();
+            assert!(playback.clock.cursor > cursor + u64::from(RATE));
+            assert_eq!(playback.underruns, underruns);
+            assert!(playback.video.len() <= 8);
+            assert!(playback.audio_blocks.len() <= AUDIO_PACKETS);
+            assert!(!playback.buffering);
+        }
+        let state = session.sample(Instant::now());
+        assert!(state.position > 1. && state.frame.is_some());
+        drop(session);
+        worker.join().unwrap();
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

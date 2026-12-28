@@ -181,7 +181,7 @@ impl Display<'_> {
                     .with_section_caps(camera, source.source_filter)
             });
         let objects = ray_lod.as_ref().map_or(source.objects, |g| g.objects());
-        let hits = renderer.ray.get_or_insert_with(Default::default).record(
+        let (hits, reset) = renderer.ray.get_or_insert_with(Default::default).record(
             ctx.device,
             ctx.encoder,
             ray::Inputs {
@@ -192,6 +192,11 @@ impl Display<'_> {
                 color,
                 depth: &depth.view,
                 camera: *camera,
+                clip_offset: if self.view.region == CaptureRegion::Full {
+                    self.view.clip_offset
+                } else {
+                    [0.; 2]
+                },
                 objects,
                 lighting: source.lighting,
                 screen: source.screen,
@@ -203,6 +208,7 @@ impl Display<'_> {
         let surface = self.surface?;
         let [view, projection, _] = matrices?;
         Some(upscaler::RayGuides {
+            reset,
             base: surface.material.as_ref()?[0].clone(),
             normals: surface.view.clone(),
             hits,
@@ -218,6 +224,7 @@ impl Display<'_> {
         queue: &wgpu::Queue,
         plan: Option<reconstruct::Plan>,
         guides: Option<upscaler::RayGuides>,
+        overlay: Option<sprites::Overlay<'_>>,
     ) -> Option<Rc<DisplayFrame>> {
         if let Some(plan) = plan {
             if self.motion.is_some_and(|m| m.previous_vectors.is_some()) {
@@ -228,6 +235,7 @@ impl Display<'_> {
                     .postprocess
                     .target(ctx.device, ctx.size, true, false)
             });
+            let jitter = plan.offset;
             let used = renderer.reconstruction.resolve(
                 &mut GpuPaintContext {
                     target: linear.as_ref().unwrap_or(ctx.target),
@@ -251,6 +259,9 @@ impl Display<'_> {
             renderer.stats.reconstructed_frames += 1;
             renderer.stats.history_frames += u64::from(used);
             linear.and_then(|source| {
+                if let (Some(overlay), Some(depth)) = (overlay, self.depth) {
+                    overlay.record(renderer, ctx, queue, &source, depth, jitter);
+                }
                 renderer.resolve_postprocessing(
                     ctx,
                     queue,
@@ -310,6 +321,7 @@ impl Completed {
         queue: &wgpu::Queue,
         frame: Frame<'_>,
         post_target: Option<wgpu::TextureView>,
+        overlay: Option<sprites::Overlay<'_>>,
         #[cfg(all(xrg_experiment, xrg_live))] trace_stages: &mut xrg_frame::Stages,
     ) -> Option<Rc<DisplayFrame>> {
         let Self {
@@ -369,7 +381,14 @@ impl Completed {
         } else {
             None
         };
-        let prepared = display.resolve(renderer, ctx, queue, plan.reconstruction, ray_guides);
+        let prepared = display.resolve(
+            renderer,
+            ctx,
+            queue,
+            plan.reconstruction,
+            ray_guides,
+            overlay,
+        );
         #[cfg(all(xrg_experiment, xrg_live))]
         trace_stages.mark("display");
         if (guides.is_some() || surroundings.debug_probes)

@@ -12,6 +12,8 @@ mod lightmap_samples;
 pub mod literal;
 mod localization;
 mod material_shader;
+#[doc(hidden)]
+pub mod native;
 pub use material_shader::prepare_material_shader;
 mod particle_shape;
 mod scene_effect;
@@ -24,7 +26,7 @@ pub use assets::{
     ResolvedAssets, SceneAssets, check_font_sources, check_image_sources,
     check_loaded_image_sources, collect_missing_vector_paths, collect_vector_paths,
     require_scene_assets, require_scene_assets_with_meshes, resolve_assets, resolve_cached,
-    resolve_with_mesh_plan,
+    resolve_with_mesh_plan, resolve_with_native_plan,
 };
 pub use environment::{pack_cubemap, pack_environment};
 pub use localization::{

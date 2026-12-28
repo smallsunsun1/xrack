@@ -691,8 +691,12 @@ provides the listening position. A listener's local X axis points right.
 Use [the mixer](../../crates/xrack-game-editor/README.md#audio-mixer) to
 configure the four buses.
 
-Studio accepts local WAV effects of up to 10 seconds and 16 MiB each. The
-decoded bank limit is 128 MiB. Use **Save all** to persist references and
+Studio imports local WAVs without a fixed duration or bank-size cutoff.
+The editor keeps the first second of each clip in memory. Longer clips
+use temporary stereo PCM storage (about 384 kB per second at 48 kHz)
+and a sliding window for playback. Allow free space for this cache.
+The optional release input budget still counts every source byte.
+Use **Save all** to persist references and
 sources, then verify the [installed scene soundtrack](../../docs/game-readiness.md#render-scene-audio).
 Decoder and native output errors are separate. Hosts can inspect
 `Session::audio_error` without interrupting simulation.

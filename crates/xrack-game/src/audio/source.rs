@@ -36,12 +36,9 @@ impl SoundClip {
     pub fn from_stereo(mut samples: Arc<[f32]>) -> io::Result<Self> {
         if samples.is_empty()
             || !samples.len().is_multiple_of(2)
-            || samples.len() > 20 * SAMPLE_RATE as usize
             || samples.iter().any(|x| !x.is_finite())
         {
-            return Err(io::Error::other(
-                "Expected at most ten seconds of finite stereo audio",
-            ));
+            return Err(io::Error::other("Expected nonempty finite stereo PCM"));
         }
         // A resampler can overshoot on a hard transient.
         if samples.iter().any(|x| x.abs() > 1.) {
@@ -61,8 +58,8 @@ impl SoundClip {
             mono,
         })
     }
-    pub fn frames(&self) -> u32 {
-        self.mono.len() as u32
+    pub fn frames(&self) -> u64 {
+        self.mono.len() as u64
     }
     pub fn bytes(&self) -> usize {
         (self.stereo.len() + self.mono.len()) * size_of::<f32>()
@@ -73,6 +70,36 @@ impl SoundClip {
     pub fn mono(&self) -> Arc<[f32]> {
         self.mono.clone()
     }
+}
+
+/// Immutable scene audio can live in memory or supply a bounded window
+/// on the simulation thread. No file work is performed by the output device.
+/// The first clip identifies a source across windows and cloned handles.
+pub trait SceneSound: Send + Sync {
+    fn first(&self) -> &SoundClip;
+    fn frames(&self) -> u64;
+    /// Return a clip and starting frame covering the requested interval.
+    /// A looping window may either cover the wrap or contain the whole clip.
+    fn window(&self, start: u64, count: usize, looping: bool) -> io::Result<(SoundClip, usize)>;
+}
+
+impl SceneSound for SoundClip {
+    fn first(&self) -> &SoundClip {
+        self
+    }
+    fn frames(&self) -> u64 {
+        self.frames()
+    }
+    fn window(&self, start: u64, _: usize, _: bool) -> io::Result<(SoundClip, usize)> {
+        if start >= self.frames() {
+            return Err(io::Error::other("Sound cursor outside the clip"));
+        }
+        Ok((self.clone(), start as usize))
+    }
+}
+
+pub(super) fn loop_cursor(offset: u64, frames: u64, length: u64) -> u64 {
+    ((u128::from(offset) + u128::from(frames)) % u128::from(length)) as u64
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Component, Reflect)]
@@ -90,8 +117,8 @@ pub struct SoundSource {
     pub obstruction: u8,
     pub looping: bool,
     pub playing: bool,
-    #[inspect(label = "Frame at 48 kHz", max = 480000)]
-    pub cursor: u32,
+    #[inspect(label = "Frame at 48 kHz")]
+    pub cursor: u64,
 }
 impl Default for SoundSource {
     fn default() -> Self {
@@ -116,7 +143,6 @@ impl SoundSource {
             || self.gain > 200
             || self.obstruction > 100
             || !(1..=1_000_000).contains(&self.radius_cm)
-            || self.cursor > 10 * SAMPLE_RATE
         {
             return Err(io::Error::other("Invalid sound source settings"));
         }
@@ -131,33 +157,67 @@ impl SoundSource {
         self.playing = false;
     }
     /// Pausing keeps the cursor. Only a natural end produces a finish event.
-    pub fn advance(&mut self, clip: &SoundClip, frames: u64) -> bool {
+    pub fn advance(&mut self, clip: &dyn SceneSound, frames: u64) -> bool {
         if !self.playing || frames == 0 {
             return false;
         }
-        let length = u64::from(clip.frames());
-        let offset = u64::from(self.cursor);
+        let length = clip.frames();
+        if length == 0 {
+            self.stop();
+            return false;
+        }
+        let offset = self.cursor;
         if self.looping {
-            self.cursor = ((offset + frames % length) % length) as u32;
+            self.cursor = loop_cursor(offset, frames, length);
         } else if offset.saturating_add(frames) >= length {
             self.cursor = clip.frames();
             self.playing = false;
             return offset < length;
         } else {
-            self.cursor += frames as u32;
+            self.cursor += frames;
         }
         false
     }
 }
 
-/// Frames covered by the one-based tick. Difference of rounded endpoints
-/// avoids clock drift at rates that do not divide the device rate.
-pub fn sound_frames(tick: u64, step: Duration) -> io::Result<u32> {
-    if tick == 0 || step.is_zero() || step > Duration::from_secs(1) {
+/// Frames between two simulation boundaries, excluding the starting
+/// boundary and including the ending tick. Subtract absolute sample times
+/// so fractional steps do not accumulate rounding error on long exports.
+pub fn sound_frame_count(start: u64, end: u64, step: Duration) -> io::Result<u64> {
+    if end < start || step.is_zero() || step > Duration::from_secs(1) {
         return Err(io::Error::other("Invalid audio step"));
     }
     let time = |t| (u128::from(t) * step.as_nanos() * u128::from(SAMPLE_RATE)) / 1_000_000_000;
-    Ok((time(tick) - time(tick - 1)) as u32)
+    u64::try_from(time(end) - time(start)).map_err(io::Error::other)
+}
+
+/// Frames covered by the one-based tick.
+pub fn sound_frames(tick: u64, step: Duration) -> io::Result<u32> {
+    let start = tick
+        .checked_sub(1)
+        .ok_or_else(|| io::Error::other("Invalid audio step"))?;
+    Ok(sound_frame_count(start, tick, step)? as u32)
+}
+
+#[test]
+fn long_sound_tracks_use_absolute_sample_boundaries() -> io::Result<()> {
+    let step = Duration::from_nanos(16_666_667);
+    let first = u64::from(u32::MAX) + 2;
+    let count = sound_frame_count(first, first + 777, step)?;
+    let mut check = 0u64;
+    for tick in first + 1..=first + 777 {
+        check += u64::from(sound_frames(tick, step)?);
+    }
+    assert_eq!(count, check);
+    assert_eq!(
+        sound_frame_count(0, 27 * 3600 * 50, Duration::from_millis(20))?,
+        4_665_600_000
+    );
+    assert_eq!(sound_frame_count(first, first, step)?, 0);
+    assert!(sound_frame_count(first, 0, step).is_err());
+    assert!(sound_frame_count(0, u64::MAX, step).is_err());
+    assert!(sound_frame_count(0, 1, Duration::ZERO).is_err());
+    Ok(())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -195,6 +255,54 @@ fn sound_clock_handles_silent_end_replay_and_fractional_ticks() -> io::Result<()
         480_000
     );
     assert!(sound_frames(0, step).is_err());
+    Ok(())
+}
+
+#[test]
+fn a_dialogue_cursor_past_ten_seconds_survives_pause_and_completion() -> io::Result<()> {
+    let clip = SoundClip::from_stereo(vec![0.; 2 * 11 * SAMPLE_RATE as usize].into())?;
+    let mut source = SoundSource {
+        cursor: 10 * u64::from(SAMPLE_RATE) + 1,
+        playing: false,
+        ..Default::default()
+    };
+    source.validate()?;
+    assert!(!source.advance(&clip, 1));
+    source.playing = true;
+    assert!(source.advance(&clip, u64::from(SAMPLE_RATE)));
+    assert_eq!(source.cursor, 11 * u64::from(SAMPLE_RATE));
+    source.validate()
+}
+
+#[test]
+fn multiday_cursors_do_not_depend_on_the_size_of_a_resident_page() -> io::Result<()> {
+    struct LongClip(SoundClip);
+    impl SceneSound for LongClip {
+        fn first(&self) -> &SoundClip {
+            &self.0
+        }
+        fn frames(&self) -> u64 {
+            48 * 3600 * u64::from(SAMPLE_RATE)
+        }
+        fn window(&self, _: u64, _: usize, _: bool) -> io::Result<(SoundClip, usize)> {
+            panic!("silent simulation must not load a page")
+        }
+    }
+    let clip = LongClip(SoundClip::from_stereo([1., 0.].into())?);
+    let mut source = SoundSource {
+        cursor: u64::from(u32::MAX),
+        ..Default::default()
+    };
+    assert!(!source.advance(&clip, 960));
+    assert_eq!(source.cursor, u64::from(u32::MAX) + 960);
+    source.validate()?;
+    assert!(source.advance(&clip, u64::MAX));
+    assert!(!source.advance(&clip, 1));
+    source.play();
+    source.looping = true;
+    source.cursor = clip.frames() - 1;
+    assert!(!source.advance(&clip, 2));
+    assert_eq!(source.cursor, 1);
     Ok(())
 }
 

@@ -120,7 +120,7 @@ pub(super) fn create_level(
         return Err(invalid("Project changed during scene creation"));
     }
     scene.persist_noclobber(&target).map_err(|e| e.error)?;
-    updated.persist(&file).map_err(|e| e.error)?;
+    studio::game_content::replace_locked_manifest(updated, &file)?;
     Ok(())
 }
 

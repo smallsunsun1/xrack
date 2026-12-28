@@ -306,14 +306,11 @@ impl GeneratedUnits {
             return Ok(());
         }
         let mut setup = TokenStream::new();
-        if self.plan.split_root {
+        if self.plan.split_root && !self.registration.is_empty() {
             let common = &self.common;
-            let registration = &self.registration;
-            setup.extend(quote! {
-                use ::#common::*;
-                #registration
-            });
+            setup.extend(quote!(#[allow(unused_imports)] use ::#common::*;));
         }
+        setup.extend(self.registration.clone());
         for symbol in &self.plan.boundaries {
             let key = self
                 .plan
@@ -323,9 +320,11 @@ impl GeneratedUnits {
             let register = format_ident!("__register_{}", rust_name(symbol));
             setup.extend(quote!(::#unit::#register()?;));
         }
-        for name in &self.plan.panels {
-            let unit = format_ident!("{prefix}_{name}");
-            setup.extend(quote!(::#unit::__install_shape()?;));
+        if !self.runtime_values {
+            for name in &self.plan.panels {
+                let unit = format_ident!("{prefix}_{name}");
+                setup.extend(quote!(::#unit::__install_shape()?;));
+            }
         }
         self.mounts = Some(quote! {
             #[allow(arithmetic_overflow, unconditional_panic, unused_parens, clippy::clone_on_copy)]

@@ -201,7 +201,7 @@ impl Editor {
                     favorite,
                     name: name.clone(),
                     caption: name.strip_suffix(".xrsound").unwrap_or(name).to_owned(),
-                    duration_ms: i64::from(clip.frames().div_ceil(48)),
+                    duration_ms: clip.frames().div_ceil(48) as i64,
                     ..Default::default()
                 });
             }
@@ -228,7 +228,7 @@ impl Editor {
             .and_then(|item| self.sounds.get(&item.name));
         ui.set_content_is_sound(sound.is_some());
         ui.set_content_wave(self.sound_wave.borrow_mut().trace(sound));
-        ui.set_content_duration(sound.map_or(0, |clip| i64::from(clip.frames().div_ceil(48))));
+        ui.set_content_duration(sound.map_or(0, |clip| clip.frames().div_ceil(48) as i64));
         ui.set_content_image(png.map(|c| c.thumbnail.clone()).unwrap_or_default());
         ui.set_content_is_mesh(mesh.is_some());
         ui.set_use_count(

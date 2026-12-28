@@ -37,8 +37,31 @@ fn visit(path: &Path, files: &mut Stamp) -> io::Result<()> {
     }
     Ok(())
 }
-fn stamp(build: &Build) -> io::Result<Stamp> {
+// Keep the exact imports selected by the compiler. Watching every image
+// under a workspace also picks up captures and exported installations.
+fn asset_inputs(exe: &Path, manifest: &Path) -> io::Result<Vec<PathBuf>> {
+    let path = exe.with_file_name("xrack_ui.rs.inputs.json");
+    if !exe.with_file_name("xrack_ui.xra").is_file() || !path.try_exists()? {
+        return Ok(Vec::new());
+    }
+    let base = manifest
+        .parent()
+        .ok_or_else(|| invalid("Missing Cargo project directory"))?;
+    let inputs: Vec<PathBuf> = serde_json::from_slice(&fs::read(path)?)?;
+    Ok(inputs.into_iter().map(|p| base.join(p)).collect())
+}
+
+fn stamp(build: &Build, assets: &[PathBuf]) -> io::Result<Stamp> {
     let mut result = BTreeMap::new();
+    for path in assets {
+        match fs::metadata(path) {
+            Ok(meta) => {
+                result.insert(path.clone(), (meta.modified()?, meta.len()));
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+    }
     for path in &build.sources {
         if path.try_exists()?
             && !build
@@ -72,21 +95,27 @@ fn stamp(build: &Build) -> io::Result<Stamp> {
 }
 /// An immutable executable for each outstanding player. Keep at most one
 /// unclaimed build and retain the last accepted player for reconnection.
-fn freeze(exe: &Path) -> io::Result<tempfile::TempPath> {
-    let path = tempfile::Builder::new()
-        .prefix("xrack-player-")
-        .suffix(std::env::consts::EXE_SUFFIX)
-        .tempfile()?
-        .into_temp_path();
-    fs::copy(exe, &path)?;
-    Ok(path)
+pub(super) struct Frozen {
+    _root: tempfile::TempDir,
+    pub(super) path: PathBuf,
 }
-type Latest = std::sync::Arc<std::sync::Mutex<Option<io::Result<tempfile::TempPath>>>>;
+
+pub(super) fn freeze(exe: &Path) -> io::Result<Frozen> {
+    let root = tempfile::Builder::new().prefix("xrack-player-").tempdir()?;
+    let path = root.path().join(
+        exe.file_name()
+            .ok_or_else(|| invalid("Missing Cargo game name"))?,
+    );
+    fs::copy(exe, &path)?;
+    xrack_assets::native::stage_player_assets(exe, &path)?;
+    Ok(Frozen { _root: root, path })
+}
+type Latest = std::sync::Arc<std::sync::Mutex<Option<io::Result<Frozen>>>>;
 pub(crate) struct Watch {
     stop: mpsc::Sender<()>,
     changes: Latest,
-    current: tempfile::TempPath,
-    candidate: Option<tempfile::TempPath>,
+    current: Frozen,
+    candidate: Option<Frozen>,
 }
 impl Watch {
     pub(crate) fn start(project: Project, build: &Build, exe: &Path) -> io::Result<Self> {
@@ -95,7 +124,8 @@ impl Watch {
         let changes = Latest::default();
         let worker = changes.clone();
         let mut build = build.clone();
-        let mut seen = stamp(&build)?;
+        let mut assets = asset_inputs(exe, &build.manifest)?;
+        let mut seen = stamp(&build, &assets)?;
         thread::Builder::new()
             .name("studio-cargo".into())
             .spawn(move || {
@@ -110,7 +140,7 @@ impl Watch {
                     halt.recv_timeout(Duration::from_millis(450)),
                     Err(mpsc::RecvTimeoutError::Timeout)
                 ) {
-                    match stamp(&build) {
+                    match stamp(&build, &assets) {
                         Err(e) => {
                             if error.as_ref() != Some(&e.to_string()) {
                                 error = Some(e.to_string());
@@ -132,18 +162,31 @@ impl Watch {
                         if next.content != build.content
                             || next.package != build.package
                             || next.bin != build.bin
+                            || next.studio_bin != build.studio_bin
                         {
                             return Err(invalid("Cargo game target changed. Reopen the project."));
                         }
                         build = next;
-                        let before = stamp(&build)?;
-                        let executable = build.compile(true, false, None)?;
-                        if stamp(&build)? != before {
+                        let before = stamp(&build, &assets)?;
+                        let ui = build.cook_ui()?;
+                        let executable = build.compile_prepared(true, false, None, ui.as_ref())?;
+                        if stamp(&build, &assets)? != before {
                             pending = true;
                             return Ok(None);
                         }
-                        seen = before;
-                        Ok(Some(freeze(&executable)?))
+                        let next = asset_inputs(&executable, &build.manifest)?;
+                        let snapshot = freeze(&executable)?;
+                        if stamp(&build, &assets)? != before {
+                            pending = true;
+                            return Ok(None);
+                        }
+                        seen = if next == assets {
+                            before
+                        } else {
+                            stamp(&build, &next)?
+                        };
+                        assets = next;
+                        Ok(Some(snapshot))
                     })();
                     match result {
                         Ok(None) => continue,
@@ -160,13 +203,13 @@ impl Watch {
         })
     }
     pub(crate) fn initial(&self) -> &Path {
-        &self.current
+        &self.current.path
     }
     pub(crate) fn poll(&mut self) -> Option<io::Result<PathBuf>> {
         let result = self.changes.try_lock().ok()?.take()?;
         self.candidate = None;
         Some(result.map(|path| {
-            let exe = path.to_path_buf();
+            let exe = path.path.clone();
             self.candidate = Some(path);
             exe
         }))
@@ -177,7 +220,7 @@ impl Watch {
         {
             self.current = path;
         }
-        self.current.to_path_buf()
+        self.current.path.clone()
     }
 }
 impl Drop for Watch {
@@ -189,6 +232,43 @@ impl Drop for Watch {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_declared_art_changes_a_cargo_players_stamp() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let workspace = dir.path().canonicalize()?;
+        let host = workspace.join("host.exe");
+        fs::write(workspace.join("xrack_ui.xra"), "archive")?;
+        fs::write(
+            workspace.join("xrack_ui.rs.inputs.json"),
+            br#"["hero.glb"]"#,
+        )?;
+        let settings = Build {
+            external_ui: None,
+            studio_bin: None,
+            web_fonts: vec![],
+            manifest: workspace.join("Cargo.toml"),
+            content: workspace.clone(),
+            bin: "host".into(),
+            package: "demo".into(),
+            workspace: workspace.clone(),
+            sources: vec![workspace.clone()],
+            extensions: Vec::new(),
+            offline: true,
+            locked: true,
+        };
+        let paths = asset_inputs(&host, &settings.manifest)?;
+        let hero = workspace.join("hero.glb");
+        fs::write(&hero, "first")?;
+        let prior = stamp(&settings, &paths)?;
+        fs::write(workspace.join("private.png"), "shot")?;
+        assert_eq!(prior, stamp(&settings, &paths)?);
+        fs::write(&hero, "second")?;
+        assert_ne!(prior, stamp(&settings, &paths)?);
+        fs::remove_file(hero)?;
+        assert_ne!(prior, stamp(&settings, &paths)?);
+        Ok(())
+    }
+
     #[test]
     fn failed_or_superseded_players_never_replace_the_last_good_binary() -> io::Result<()> {
         let dir = tempfile::tempdir()?;

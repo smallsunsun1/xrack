@@ -1,0 +1,23 @@
+diff --git a/sdk/repositories.bzl b/sdk/repositories.bzl
+--- a/sdk/repositories.bzl
++++ b/sdk/repositories.bzl
+@@ -397,4 +397,4 @@
+ def _adb_alias_label(platform):
+     if platform == "windows":
+-        return "platform-tools/windows/adb.exe"
++        return ":windows_adb"
+     return "platform-tools/{}/adb".format(platform)
+@@ -453,4 +453,13 @@
+             tags = ["manual"],
+         ),
+     ]
++    if platform == "windows":
++        # Keep a single executable for $(rlocationpath) while shipping the
++        # DLLs that must sit beside it in zipped Python runfiles.
++        aliases.append("""filegroup(
++    name = "windows_adb",
++    srcs = ["platform-tools/windows/adb.exe"],
++    data = glob(["platform-tools/windows/*.dll"]),
++    tags = ["manual"],
++)""")
+     return aliases

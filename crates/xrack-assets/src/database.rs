@@ -28,6 +28,21 @@ pub(crate) fn safe(path: &Path) -> bool {
         .is_some_and(|s| !s.is_empty() && !s.contains([':', '\\', '\0']))
         && path.components().all(|c| matches!(c, Component::Normal(_)))
 }
+
+// Path::join and directory scans return native separators. Convert only
+// paths supplied by a local importer. Never repair a serialized manifest
+// while reading it, and leave resolved filesystem paths intact.
+#[cfg(windows)]
+fn registered_path(path: PathBuf) -> PathBuf {
+    if let Some(s) = path.to_str()
+        && s.contains('\\')
+        && path.components().all(|c| matches!(c, Component::Normal(_)))
+    {
+        return PathBuf::from(s.replace('\\', "/"));
+    }
+    path
+}
+
 impl AssetDatabase {
     pub fn register(
         &mut self,
@@ -37,6 +52,12 @@ impl AssetDatabase {
     ) -> io::Result<()> {
         if key.trim().is_empty() || key.len() > 256 || file.as_os_str().is_empty() {
             return Err(invalid());
+        }
+        #[cfg(windows)]
+        let file = registered_path(file);
+        #[cfg(windows)]
+        {
+            inputs = inputs.into_iter().map(registered_path).collect();
         }
         inputs.insert(file.clone());
         let revision = self
@@ -81,6 +102,11 @@ impl AssetDatabase {
     /// Keys stay stable, including when the physical filename changes.
     pub fn relocated(&self, changes: &BTreeMap<PathBuf, PathBuf>) -> io::Result<Self> {
         self.check()?;
+        #[cfg(windows)]
+        let changes = &changes
+            .iter()
+            .map(|(old, new)| (old.clone(), registered_path(new.clone())))
+            .collect::<BTreeMap<_, _>>();
         let graph = self.dependents();
         if changes
             .iter()
@@ -220,6 +246,7 @@ impl AssetDatabase {
             key.trim().is_empty()
                 || key.len() > 256
                 || s.revision == 0
+                || !safe(&s.file)
                 || !s.inputs.contains(&s.file)
                 || s.inputs.iter().any(|p| !safe(p))
         }) {
@@ -634,6 +661,45 @@ impl<T: Send + 'static> AssetServer<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_imports_and_moves_keep_portable_paths_and_logical_keys() -> io::Result<()> {
+        let mut db = AssetDatabase::default();
+        let root = Path::new("assets").join("cut scenes");
+        let sound = root.join("声道.wav");
+        let movie = root.join("clip.mp4");
+        db.register("intro", movie.clone(), [sound.clone()].into())?;
+        db.register("dialog", sound.clone(), Default::default())?;
+        let db = AssetDatabase::from_manifest(&db.manifest()?)?;
+        let renamed = db.relocated(&[(sound, root.join("长音频.wav"))].into())?;
+        let bytes = renamed.manifest()?;
+        let text = std::str::from_utf8(&bytes).unwrap();
+        assert!(text.contains("assets/cut scenes/长音频.wav"));
+        assert!(!text.contains('\\'));
+        let reloaded = AssetDatabase::from_manifest(&bytes)?;
+        assert_eq!(reloaded.source("intro").unwrap().file, movie);
+        assert_eq!(reloaded.source("intro").unwrap().revision, 2);
+        assert_eq!(reloaded.source("dialog").unwrap().revision, 2);
+        assert_eq!(reloaded.affected(&root.join("长音频.wav")).count(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn serialized_paths_must_be_portable_even_with_matching_native_inputs() {
+        for bad in [
+            r"assets\file.wav",
+            "../file.wav",
+            "C:/file.wav",
+            "/file.wav",
+        ] {
+            let manifest = serde_json::json!({
+                "version": 1,
+                "assets": {"track": {"file": bad, "revision": 1, "inputs": ["assets/file.wav"]}}
+            });
+            assert!(AssetDatabase::from_manifest(&serde_json::to_vec(&manifest).unwrap()).is_err());
+        }
+    }
+
     #[test]
     fn shared_dependency_expires_handles_but_not_leases() -> Result<(), Box<dyn std::error::Error>>
     {

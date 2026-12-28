@@ -8,6 +8,7 @@ use super::*;
 #[derive(Default)]
 pub(super) struct AssetWriter {
     pub(super) modular: bool,
+    pub(super) runtime_pack: Option<TokenStream>,
     data: Option<Vec<u8>>,
     mesh_images: BTreeMap<usize, Ident>,
     pub(super) external_meshes: BTreeSet<String>,

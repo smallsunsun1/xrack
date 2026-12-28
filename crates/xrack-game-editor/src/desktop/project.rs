@@ -563,7 +563,7 @@ pub(super) fn save_project_imports(
         file.as_file().sync_all()?;
         watched.verify(remapped)?;
         guard.verify(&path, original)?;
-        file.persist(&path).map_err(|e| e.error)?;
+        crate::game_content::replace_locked_manifest(file, &path)?;
         *original = bytes;
         Ok(resolved)
     })();
