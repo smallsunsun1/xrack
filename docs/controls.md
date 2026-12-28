@@ -1193,7 +1193,9 @@ Letge Hop uses the same atlas to display the time frame of the flight, the runni
 
 #### Sprite frame markers
 
-From `xrack/ui/game2d.xr` Import `SpriteMarker2D` Yes. `AnimatedSprite2D.markers` Statement `clip`, `name` and `frame`. `frame` is the zero-base serial number in the panel `frames` list. For example, the `frame: 2` segment `[0, 3, 5, 4]` triggers the time axis when entering the third frame, corresponding to the frame `5` of the Atlas. The frame number of the clip itself can also be used as a tail mark.
+Import `SpriteMarker2D` from `xrack/ui/game2d.xr`. Each marker has a `clip`, a `name` and a zero-based `frame` within that clip. For example, `frame: 2` in `[0, 3, 5, 4]` fires when entering atlas cell 5. Use the frame count for a marker at the end of the clip.
+
+Use `AnimatedSprite2D.play-synced(name: string) -> bool` to change between two looping clips on the same stride. It maps the current fractional frame between common markers, resumes playback and leaves the next marker event to the next advance. Negative rates preserve reverse playback. A missing clip, an ambiguous marker pair, a non-looping clip or an externally driven `sample-phase` leaves playback untouched and returns `false`. For an explicit restart use `stop()` before `play(name)`.
 
 ```xr
 markers: [SpriteMarker2D { clip: "strike", name: "contact", frame: 2 }];
@@ -1303,6 +1305,34 @@ effects.burst(feet, ParticleStyle2D {
 `direction` and `spread` are expressed in degrees, 0 to the right, 90 to the bottom. Speed is pixels per second, acceleration is pixels per second square. `lifetime` In seconds, `lifetime-variation` is the random reduction in the length of life. The particle is plugged in between `start-size` and `end-size` and fades out to transparency. `capacity` Default 128, range 0 to 512, phase out the earliest-born particles when exceeded.
 
 The default is driven by frame clock. After binding `auto-clock: false`, you can call `effects.advance(delta)` in `GameClock.step`. `reset()` Empty particles and reset time and random sequences. `active` indicates that the particles are still being launched or are alive and are activated when the last batch of particles disappears after the suspension `drained()`. Ledge Hop sends dust and sparks when the role is landed and when the beacon arrives, with a single launcher for both effects. [Example:](../examples/beacon-relay/ledge-hop.xr) · [Module Source](../crates/xrack/ui/game2d.xr)
+
+#### Particle curves and sprite sheets
+
+`ParticleEmitter2D` uses the same birth records for circles and textured particles. Changing a curve or the atlas affects live particles without changing their velocities, lifetimes, seeds or emission order. Keep `frame-count` at zero for circles.
+
+```xr
+import { ParticleEmitter2D, ParticleKey2D } from "xrack/ui/game2d.xr";
+
+sparks := ParticleEmitter2D {
+    width: 960px; height: 448px; seed: 309;
+    atlas: @image-url("lantern-spark.svg");
+    columns: 4; rows: 1; first-frame: 0; frame-count: 4;
+    cycles: 1; random-start: false; sampling: smooth;
+    use-tint: true; align-velocity: true; stretch: 0.05; spin: 82;
+    curve: [
+        ParticleKey2D { phase: 0, scale: 0.4, tint: #fffed8, opacity: 1 },
+        ParticleKey2D { phase: 0.2, scale: 1.3, tint: #fff3ac, opacity: 1 },
+        ParticleKey2D { phase: 1, scale: 0.2, tint: #46a5ca, opacity: 0 },
+    ];
+}
+```
+
+- `first-frame` starts a contiguous, zero-based, row-major range. `cycles` counts full plays over a lifetime. `random-start` adds a deterministic per-particle offset. Use `pixelated` for nearest-neighbor sampling or the default `smooth` for filtered edges.
+- `initial-rotation` is in degrees and `spin` in degrees per second. `align-velocity` follows instantaneous motion. `stretch` in seconds adds speed times that interval to the width.
+- Keys must have strictly increasing phases in [0, 1], nonnegative scale and opacity in [0, 1]. Scale multiplies the interpolated birth size. Keys interpolate linearly and hold their endpoints. `use-tint` colorizes the sprite, while opacity affects both circles and sprites.
+- Invalid parameters set `appearance-valid` to `false` and use the original circular effect. This check covers the layout and curve values. Image availability is resolved separately.
+
+See [Lantern Relay](../examples/beacon-relay/lantern-relay.xr) for burst timing and [the backend checks](../examples/beacon-relay/effects_probe_test.rs) for reset and deterministic stepping.
 
 Invisible size to take the width and height of the single frame. `flip-x` and `flip-y` flip displays the contents, and layout size and child control position remain unchanged. By default, the frame of the normal bitmap can be shared with the whole texture using the nearest neighbour sample. `image-rendering: smooth` Samples along the boundary of the selected frame to avoid mixing into the border colour. Beacon Relay's 2D minivans switch frames according to a fixed step, flip images when they change direction. [Example of Elf Animation](../examples/beacon-relay/relay.xr)
 
@@ -1448,7 +1478,27 @@ hero := Model3D {
 
 `active-clip` names the target, `run-weight` gives the walk/run mix and `blend` tracks the transition from the preceding pose. A new transition captures the current mixture. Contributions with the same clip name are combined so interruptions cannot build an unbounded layer list. Set `fade-seconds` to zero to cut immediately. Keep stepping while `skin.blend < 1` so the final idle transition completes.
 
+#### Synchronizing looping clips
+
+Import `AnimationSync` and `TimelineMarker` from `xrack/ui/animation_timeline.xr`. The component maps a source phase to the same interval between events in a target clip. For example, if the first footfall is at 0 and the second moves from 0.5 to 0.43, source phase 0.25 maps to 0.215. The actor can change speed without switching the planted foot.
+
+```xr
+contacts := AnimationSync {
+    source: "walk"; target: "run"; phase <- root.stride;
+    markers: [
+        TimelineMarker { clip: "walk", position: 0, name: "left" },
+        TimelineMarker { clip: "walk", position: 0.5, name: "right" },
+        TimelineMarker { clip: "run", position: 0, name: "left" },
+        TimelineMarker { clip: "run", position: 0.43, name: "right" },
+    ];
+}
+```
+
+`source-duration` and `target-duration` default to 1. Supply positive durations in seconds when marker positions use seconds. Input `phase`, output `target-phase` and `sample(phase: float) -> float` use normalized cycles. Sampling wraps through the last interval in either direction and never emits markers. Read `matched` for the number of common names. With no matches, sampling follows normalized time. A single pair shifts the entire cycle. Duplicate shared names, coincident anchors or an inconsistent cyclic order set `valid` to `false` and fall back to normalized time.
+
 #### 2D skeletons and masked animation
+
+Set `Skeleton2D.target-motion` to a second list of `BoneKey2D` and bind `target-phase` to `contacts.target-phase`. The default `-1` follows `phase`. Animate `cross-fade` from 0 to 1 to mix offsets and shortest-arc rotations before the masked or additive overlay and IK. An unkeyed destination joint returns to its bind pose. With a zero weight the second track stays lazy. [Lamplighter](../examples/beacon-relay/lamplighter.xr) keeps the lamp arm independent during the transition.
 
 Import `Bone2D`, `BoneKey2D`, `Joint2D` and `Skeleton2D` from `xrack/ui/skeleton2d.xr`. In [the runner rig](../examples/beacon-relay/runner-rig.xr) the helmet, scarf, arms and boots are ordinary 2D items attached to a pose. The data and transforms work without a 3D view.
 
@@ -2890,6 +2940,22 @@ Import `AnimationPlayer3D` from `xrack/ui/animation3d.xr`. Set `source` to an `@
 `play(name)` Plays from the starting point of this direction, empty name selects the first clip. `rate` Control speed, negative values inverted, zero freeze clocks. `pause()` Freezes current posture and transition progress, `resume()` Continue, `stop()` Pauses and returns to zero seconds. `seek(seconds)` Limit the duration of the current segment and clear the ongoing and queued transition. Trigger `finished(clip)` once on a single play to reach the border.
 
 `transition-to(name, seconds)` Use the time of each of the two clips to make the fadeout. Starts or continues playing after call. The next request during the hybrid period covers the waiting items and is now processed after the mixing has been completed. The play or transition request for invalid clips to return `false`. `auto-clock` Default is `true`, by `FrameAnimation` advance. Apply that you can also close the automatic clock and call `advance(seconds)`, for example by using your own simulation time or running a definite motion test. VS Code can complete the clip name from a static, decipherable glTF resource.
+
+For looping motion, set `sync-transitions: true` to align both tracks at
+matching `AnimationMarker3D.name` values. The outgoing clip controls time
+throughout a blend. Only that clip emits markers up to and including the
+handoff. The incoming clip resumes from the matched position. This also
+applies to reverse playback, an immediate cut and a queued transition within
+one `advance` call. With no common markers or ambiguous marker order the
+player uses normalized time. Non-looping clips and the default setting
+retain independent clocks. Use `play(name)` to restart explicitly.
+
+Try **Sync blend** in [Cargo Signal](../examples/puzzle3d/animation_cues.xr)
+to mix a one-second slide and a two-second curve. Both reach the first
+contact at 0.25 s. Their second contacts land at 0.75 s and 1.75 s.
+Use `AnimationSync.sample-pair(source, target, source-span, target-span, phase)`
+to evaluate a different pair against the same marker list without modifying
+the active transition.
 
 To bind the player 's `state` two-way to the applied `AnimationPlayerState` properties when the application saves the play state. The sample is saved with the root component `playback` and the progress and mixing state, which will be used when the preview reloads the material modification.
 
@@ -7635,6 +7701,99 @@ The component consolidates a continuous wall in a row into a box. `body-at(index
 bazel run //examples/beacon-relay:play_tile_fabric
 ```
 
+#### Fitting a fixed 2D playfield
+
+Import `GameViewport2D` from `xrack/ui/game_viewport2d.xr`. Pass the host's
+logical content size and the canvas size used to author your level.
+Keep the simulation in design coordinates. Scale the content as one group
+so that the same transform applies to drawing, hit testing and input.
+
+```xr
+stage := GameViewport2D {
+    viewport-width <- root.content-width; viewport-height <- root.content-height;
+    design-width: 960px; design-height: 576px;
+}
+FocusScope {
+    x <- stage.origin.x; y <- stage.origin.y;
+    width: 960px; height: 576px;
+    transform-origin-x: 0px; transform-origin-y: 0px;
+    transform-scale <- stage.zoom;
+}
+```
+
+The fitted rectangle starts at `origin` and spans `draw-width` and
+`draw-height`. For pixel art, set `pixel-perfect: true` and supply the
+physical pixels per logical pixel as `device-scale` (default 1). The
+component uses an integral scale and snaps the origin to device pixels
+whenever the entire design fits. It falls back to fractional reduction for
+a smaller display. `snapped` reports which rule was used. Invalid dimensions
+or density yield `valid: false`, a neutral transform and empty bounds.
+
+For points in the host coordinate system use `contains(point)` to reject
+letterbox margins, then `to-game(point)` to get design coordinates.
+`to-viewport(point)` projects a game point back to the host.
+An event already delivered inside a transformed item has local coordinates.
+Apply the conversion only once.
+
+#### LitLayer2D and Light2D
+
+Import `LitLayer2D`, `Light2D` and `Lights2D` from `xrack/ui/lighting2d.xr`. Draw the base paint and optional material data into named textures with the same UV layout. Choose a unique name per texture in the window. [Lantern Hall](../examples/beacon-relay/lantern-room.xr) builds these textures from a single list of solid cells. [The GPU fixture](../examples/beacon-relay/effects-probe.xr) uses small canvases for the auxiliary maps.
+
+```xr
+import { LitLayer2D, Lights2D } from "xrack/ui/lighting2d.xr";
+
+Rectangle {
+    width: 320px; height: 180px;
+    texture-source: "paint"; texture-only: true;
+    background: #385268;
+}
+LitLayer2D {
+    width: 320px; height: 180px;
+    albedo-map: "paint"; ambient: #758396;
+    lights: [
+        Lights2D.point(Point2D.new(200px, 65px), 42px, 110px, #ffa865, 2),
+        Lights2D.spot(Lights2D.point(Point2D.new(18px, 96px), 36px, 180px, #84dffd, 3), 0, 26, 84),
+    ];
+}
+```
+
+| Input | Meaning |
+| --- | --- |
+| `albedo-map` | Required name of the base painted texture. Output coverage comes from its alpha. |
+| `normal-map` | RGB tangent-space normal encoded in [0, 1]. `normal-green-up` defaults to true. `normal-strength` scales the XY detail. |
+| `orm-map` | Numeric red occlusion, green roughness and blue metalness. Alpha blends with the defaults of 1, `roughness` (0.7) and `metalness` (0). |
+| `emission-map` | Display RGB multiplied in linear space by alpha and `emission-strength` before `exposure`. |
+| `lights` | Up to eight `Light2D` records. The first eight slots are used when `overflow` is true. `light-count` includes disabled slots. |
+
+Paint and light colors are converted to linear values for diffuse and GGX reflection. Keep normal and ORM data in their numeric color channels. Roughness has a shading floor of 0.1. A point lamp takes a position, elevation, radius in logical pixels, tint and linear intensity. A spot lamp takes that record plus clockwise direction from +X and full inner and outer cone angles in degrees. Set `origin` to the logical world position of the top left corner if lights are in world coordinates.
+
+Wrap one lamp with `Lights2D.masked(light, "visible", 0.95)` to multiply its contribution by a named visibility mask. Alpha 1 means visible and alpha 0 applies full shadow strength. Draw `TileLight2D.visibility-path` into a transparent canvas using opaque white to make a tile shadow. Other lamps, ambient fill and emission remain independent. `valid` checks names, numeric inputs and capacity. A malformed light disables only its own slot. Texture producers still need to exist in the window.
+
+For a small moving light use `Lights2D.local-mask(light, "beam", 0.96)`.
+This samples a square centered on the light with a side of twice its radius.
+Both mask modes read alpha. With `TileLight2D`, bind the canvas width and
+height to twice the same radius and its commands to `[lamp.local-mask]`.
+The full-layer alternative uses `[lamp.mask]` and `Lights2D.masked`.
+For subpixel movement, set `lamp.mask-grid` to the desired spacing, such
+as 8px. This snaps the mask origin and adds one grid interval of padding.
+Set both canvas dimensions to `lamp.mask-side`, draw `lamp.local-mask`, and
+use `Lights2D.mask-region(light, "beam", 0.96, lamp.mask-origin, lamp.mask-side)`.
+The light and collision map share one coordinate system. Only the mask's
+drawing origin changes. [Lantern Hall](../examples/beacon-relay/lantern-room.xr)
+demonstrates both forms.
+
+The renderer fits up to 16 named 2D material inputs per window into a
+separate texture budget. The default ceiling is 160 MiB on discrete GPUs,
+96 MiB on integrated GPUs and 32 MiB on mobile, web and other adapters.
+The allocation follows the largest consuming layer zoom and the window
+density. If a map would exceed 4096 pixels per side or the set would exceed
+the budget, the renderer reduces their resolutions by one common ratio.
+The output pass still shades at display resolution. Regular UI sources,
+3D viewport captures and native providers keep their existing limits.
+`Renderer::frame_cache_usage().ui_bytes` includes published 2D input textures
+and their mip chains. Active inputs count toward the soft cache limit until
+their last consumer disappears from the prepared scene.
+
 #### 2D tile lighting and occlusion
 
 Import from `xrack/ui/tile_lighting.xr` `TileLight2D`. Ties the impact map `tiles`, `map-columns` and the grid size to the lamp, setting the map local coordinates `center` and `radius`. `blocking` Default is `[1]` and you can specify multiple unlighted block numbers. `strength` Controls the proportion of the light centre removed from the dark layer from 0 to 1.
@@ -8781,17 +8940,19 @@ Transparent models can use `oit-method: "sorted"` to access conventional hybrid 
 
 The GPS depth snapshot is prepared only when both the visible particle and the scene depth exist and is shared by the launcher of the same viewport with other effects requiring the photograph. The viewport mouths with particles are synthesized from the screen. The current depth of the scene within the pixels is diluted by MSCA to block the depth at which the sampling points are still being used. Run `bazel run //examples/puzzle3d:play_sprite_particles -- --soft`, drag the "surface distance" and "sample" observation edges. [Example of particle dilution](../examples/puzzle3d/sprite_particles.xr)
 
-The launcher can be bound `sprite: image` by `@image-url("sprites.png")`. The PNG is a wide frame, from left to right, and single frames can be used directly. Elf height is controlled by `size` and width is measured by single frame, `color` and `intensity` and multiplied by the top-chart colour. Use the soft sprites when there is no sticker available.
+Use `sprite: @image-url("sprites.png")` on `ParticleEmitter3D` or add a `sprite: image` field to a record in `SceneView3D.particle-emitters`. The PNG is a row-major grid. `size` sets sprite height and the cell aspect ratio determines width. Old horizontal strips only need `sprite-frames`. Invalid grids and missing sprites use a soft disc.
 
 | Sequence field | Type and meaning |
 | --- | --- |
-| `sprite-frames` | `int`, default 1, range 1-256, to remove the width of the picture. |
-| `sprite-frame` | `int`, starting frame from 0. The undeclared start is being made from the front frame and vice versa. |
-| `sprite-duration`, `sprite-duration-variation` | `float`, in seconds, controls the full playtime and the random time deviation of each particle. Periodical default equals life expectancy, with a round-the-clock count. |
-| `sprite-playback` | `string`, optional `"loop"`, `"reverse"`, `"ping-pong"`, `"ping-pong-reverse"`, `"once"`, `"single-frame"`, default loop. |
-| `sprite-interpolate`, `sprite-random-start` | `bool` by default opens the adjacent frame plug-in value, and by default closes the frame randomly by particle seed. |
+| `sprite-columns`, `sprite-rows` | `int`. Zero columns means one column per playback frame. Rows default to 1. The physical grid must divide the PNG exactly. |
+| `sprite-first-frame` | `int`. Absolute zero-based start of the playback range. Default 0. |
+| `sprite-frames` | `int`. Number of consecutive cells in the sequence, from 1 to 256. Default 1. The last cell must fit in the grid. |
+| `sprite-frame` | `int`. Starting frame relative to the range. If omitted, reverse playback starts at its last frame. |
+| `sprite-duration`, `sprite-duration-variation` | `float`. Duration of a complete cycle and per-particle variation in seconds. The duration defaults to the particle lifetime. |
+| `sprite-playback` | `string`. Use `"loop"` (default), `"reverse"`, `"ping-pong"`, `"ping-pong-reverse"`, `"once"` or `"single-frame"`. |
+| `sprite-interpolate`, `sprite-random-start` | `bool`. Interpolate neighboring frames in linear premultiplied color by default. A seeded random starting frame is opt-in. |
 
-Converts the sticker to a linear pre-multiplier colour while uploading, and frames are limited to the cells. Time advance and frame change to reset the sticker on GPU. Under the weighted transparency, a launcher with the same poster can be combined across the line into a single example of a draw. The general mix only combines adjacent and map-sharing launchers. Bazel application adds PNG `xr_ui_library(assets = [...])`. [Sequence frame example](../examples/puzzle3d/sprite_particles.xr)
+For example, `sprite-columns: 3`, `sprite-rows: 2`, `sprite-first-frame: 2` and `sprite-frames: 3` play the top-right cell followed by the first two cells of row two. Repeating ribbons wrap inside the selected cell. Playback and range edits reuse the uploaded image. Include the PNG in the Bazel target's `assets` list. [Grid and subset example](../examples/puzzle3d/particle_grid.xr) · [Interactive strip example](../examples/puzzle3d/sprite_particles.xr)
 
 `color-table: image` Receives static PNG. Cross-axis from birth map to end of life, RGBA multiplication with launcher colours and stickers. A multiline colour table will fix a line per particle by seed, with horizontal plug-ins allowing colour and transparency to change over time. Reuses the colour table on the GPU when changing time, speed or mix mode.
 

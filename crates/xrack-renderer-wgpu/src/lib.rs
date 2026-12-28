@@ -989,7 +989,7 @@ impl Renderer {
             residency: Default::default(),
             viewport_textures: Default::default(),
             scene_texture_sizes: Default::default(),
-            scene_item_textures: Default::default(),
+            scene_item_textures: scene3d::item_textures::ItemTextures::for_device(info.device_type),
             spatial_snapshots: Default::default(),
             render_scene: Default::default(),
             scene_generation: 0,
@@ -3687,6 +3687,24 @@ impl Renderer {
             if batch_images && let Some(label) = self.display_label(node, layout, theme, scale) {
                 display.push(label);
                 continue;
+            }
+            // A flat sprite layer is eligible before the generic collector
+            // flattens the whole group into independent image primitives.
+            if batch_groups
+                && damage.is_none()
+                && node.kind == ItemKind::Rectangle
+                && crate::frame::sprites::Cache::candidate(node, layout)
+                && !self.using_capture_canvas()
+                && !layout.has_ancestor_clip_chain()
+                && layout.child_clip_shape().is_none()
+                && !layout.allows_overflow()
+                && Self::is_unpainted_group(node, layout)
+                && !self.render_graph.requires_scope(node)
+            {
+                display.submit(self)?;
+                if self.paint_sprite_group(node, layout, batch_clip, transform, scale)? {
+                    continue;
+                }
             }
             if square_batch
                 && batch_groups

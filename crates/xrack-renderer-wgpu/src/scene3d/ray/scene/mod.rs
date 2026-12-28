@@ -1,6 +1,7 @@
 //! World-space top-level BVH and cached mesh-space leaves. All traversal
 //! runs in the shader. Native and portable paths share instance and face IDs.
 mod path_maps;
+mod path_tangents;
 mod reuse;
 use super::{native, skin};
 use std::{collections::HashMap, rc::Rc};
@@ -958,7 +959,9 @@ impl Scene {
             })
         {
             // A new skeleton pose changes positions, not the UV stream.
-            self.gpu.as_ref().and_then(|g| g.path_maps.clone())
+            self.gpu
+                .as_ref()
+                .and_then(|g| Some((g.path_maps.clone()?, g.shading.features())))
         } else {
             path_maps::upload(d, &meshes, base as usize)
         };
@@ -970,12 +973,15 @@ impl Scene {
                 .map(|p| (p.transmission.as_ref().map_or(0., |t| t.factor), p.emissive));
             super::path::Shading::classify(
                 materials,
-                path_maps.is_some(),
-                path_maps.is_some() && path_maps::has_textures(&meshes),
+                path_maps.as_ref().map(|(_, features)| *features),
             )
         } else {
-            super::path::Shading::General { textures: false }
+            super::path::Shading::Surface {
+                opaque: false,
+                features: Default::default(),
+            }
         };
+        let path_maps = path_maps.map(|(buffer, _)| buffer);
         self.gpu = Some(Buffers {
             shading,
             path_maps,

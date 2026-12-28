@@ -140,6 +140,8 @@ impl Drop for PaintRegistration {
     }
 }
 
+pub(crate) const LIT_LAYER: &str = "xrack.lit-layer-2d";
+
 /// Register the source of geometry for a `CustomRender` element on this UI thread.
 pub fn register_geometry(
     name: impl Into<String>,
@@ -516,6 +518,20 @@ impl Renderer {
         };
         let source = SOURCES.with(|sources| sources.borrow().get(name).and_then(Weak::upgrade));
         let Some(source) = source else {
+            if name == LIT_LAYER {
+                // Light positions are local to the layer. A parent zoom
+                // changes the target density independently of the window DPI.
+                let (_, effective) = self.native_texture_extent(bounds);
+                return self.paint_shader_effect(
+                    node,
+                    bounds,
+                    PaintContext {
+                        scale: effective,
+                        ..context
+                    },
+                    include_str!("layer_lighting.wgsl"),
+                );
+            }
             return Ok(());
         };
         match source.as_ref() {

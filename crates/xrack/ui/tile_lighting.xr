@@ -9,11 +9,26 @@ export component TileLight2D inherits Rectangle {
     in property <point2d> center;
     in property <length> radius: 96px;
     in property <float> strength: 1;
+    // Quantize the capture origin only. Keep the light and visibility
+    // polygon continuous as the parent moves between pixels.
+    in property <length> mask-grid: 0px;
+    private property <length> pitch <- Math.is-finite(root.mask-grid / 1px) && root.mask-grid > 0px ? root.mask-grid : 0px;
+    private pure function anchor(value: length) -> length {
+        root.pitch > 0px ? Math.floor((value - root.radius) / root.pitch) * root.pitch : value - root.radius
+    }
+    out property <point2d> mask-origin <- Point2D.new(root.anchor(root.center.x),root.anchor(root.center.y));
+    out property <length> mask-side <- 2 * root.radius + root.pitch;
 
     out property <string> visibility-path <- Tiles2D.visibility-path(
         root.tiles, root.map-columns, root.tile-width, root.tile-height,
         root.center, root.radius, root.blocking);
     out property <CanvasCommand> cutout <- root.light-command();
+    out property <CanvasCommand> mask <- root.visibility-path == ""
+        ? Canvas2D.rectangle(0px,0px,0px,0px,#00000000)
+        : Canvas2D.path(root.visibility-path,#ffffff,#00000000,0px);
+    out property <CanvasCommand> local-mask <- root.visibility-path == "" ? root.mask
+        : Canvas2D.transformed(root.mask,Transform2D.translation(
+            -root.mask-origin.x,-root.mask-origin.y));
 
     visible: false;
 
@@ -28,7 +43,7 @@ export component TileLight2D inherits Rectangle {
     public pure function visible-command() -> CanvasCommand {
         let point = root.center;
         let distance = root.radius;
-        let region = Canvas2D.path(root.visibility-path, #ffffff, #00000000, 0px);
+        let region = root.mask;
         let falloff = Canvas2D.radial-paint(point.x, point.y, 0px, point.x, point.y, distance,
             @linear-gradient(0deg, #ffffff 0%, #ffffffd0 48%, #ffffff00 100%));
         let erase = Canvas2D.with-blend(Canvas2D.with-fill-paint(region, falloff), CanvasBlend::DestinationOut);

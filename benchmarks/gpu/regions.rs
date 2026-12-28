@@ -34,6 +34,33 @@ fn sprites(mut root: Node) -> Node {
     root
 }
 
+fn sprite_layers(mut root: Node) -> Node {
+    root.children.clear();
+    for group in 0..3 {
+        let mut layer = sprites(Node::new(ItemKind::Rectangle, None));
+        layer.set_property("width", Length(640.).into());
+        layer.set_property("height", Length(360.).into());
+        for sprite in &mut layer.children {
+            sprite.set_property("width", Length(14. - 3. * group as f64).into());
+            sprite.set_property("height", Length(14. - 3. * group as f64).into());
+        }
+        root.children.push(layer);
+    }
+    root
+}
+
+fn move_column(layer: &mut Node, tick: u32, column: usize) {
+    for (i, sprite) in layer
+        .children
+        .iter_mut()
+        .enumerate()
+        .skip(column)
+        .step_by(40)
+    {
+        sprite.set_property("x", Length(((tick * 5 + i as u32) % 620) as f64).into());
+    }
+}
+
 fn target(renderer: &Renderer) -> wgpu::Texture {
     let target = renderer.device.create_texture(&wgpu::TextureDescriptor {
         label: Some("Frame regions"),
@@ -61,6 +88,8 @@ fn run(device: RenderDevice, name: &str, check: bool) -> Result {
     let mut root = app.render();
     if name == "sprites" {
         root = sprites(root);
+    } else if name == "sprite-layers" {
+        root = sprite_layers(root);
     }
     let target = target(&renderer);
     let mut samples = [const { Vec::new() }; 4];
@@ -84,8 +113,10 @@ fn run(device: RenderDevice, name: &str, check: bool) -> Result {
         let uploads = renderer.stream_uploads();
         let start = Instant::now();
         if name == "sprites" {
-            for (i, sprite) in root.children.iter_mut().enumerate().step_by(40) {
-                sprite.set_property("x", Length(((tick * 5 + i as u32) % 620) as f64).into());
+            move_column(&mut root, tick, 0);
+        } else if name == "sprite-layers" {
+            for (layer, group) in root.children.iter_mut().enumerate() {
+                move_column(group, tick, layer * 11);
             }
         } else {
             root.children[1].set_property("x", Length((tick * 3) as f64).into());
@@ -154,6 +185,9 @@ fn run(device: RenderDevice, name: &str, check: bool) -> Result {
             "sprites" => {
                 reused == 780 * count && prepared_quads == 20 * count && projections == FRAMES
             }
+            // The first sprite also renews the image on each layer. It
+            // is already one of the moving sprites on the first layer.
+            "sprite-layers" => reused == 2338 * count && prepared_quads == 62 * count,
             "hud" | "inline-hud" => hits == count && draws == 0,
             "moving" | "inline-moving" => hits == 0 && draws >= count,
             _ => false,
@@ -183,6 +217,16 @@ fn run(device: RenderDevice, name: &str, check: bool) -> Result {
 }
 #[test]
 fn changing_hud_is_independent_of_the_world_and_cached_frames_match_live_pixels() -> Result {
+    compare_world_and_hud(false)
+}
+
+#[test]
+fn cached_raster_and_uncached_raster_match_with_a_live_hud() -> Result {
+    compare_world_and_hud(true)
+}
+
+#[cfg(test)]
+fn compare_world_and_hud(raster_only: bool) -> Result {
     let gpu = pollster::block_on(RenderDevice::request(
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
         None,
@@ -196,6 +240,14 @@ fn changing_hud_is_independent_of_the_world_and_cached_frames_match_live_pixels(
     let transitions = StackTransitions::default();
     let size = Size::new(640., 360.);
     let mut cache = FrameCache::default();
+    if raster_only {
+        scene.children[0].set_property("ray-tracing", false.into());
+    }
+    let mut last_world = Vec::new();
+    let height = scene.children[0]
+        .length("height")
+        .ok_or("missing world height")?;
+    let world_bytes = height as usize * check.width() as usize * 4;
     for i in 0..13 {
         scene.children[1].set_property("x", Length(15. * i as f64).into());
         match i {
@@ -230,11 +282,31 @@ fn changing_hud_is_independent_of_the_world_and_cached_frames_match_live_pixels(
         assert_eq!(after.color_draws == before.color_draws, hit);
         let mut uncached = scene.clone();
         uncached.children[0].set_property("cache-rendering", false.into());
+        // Skip the same ray submissions on both devices. A live draw
+        // would take a new stochastic sample and age its history differently.
+        // The world occupies an opaque top band. Independently repaint the
+        // HUD on every frame, including the frames with a cached world.
+        let reuse_world = hit && after.ray_frames > 0;
+        if reuse_world {
+            assert!(uncached.children[1].length("y").unwrap() >= height);
+            uncached.children.remove(0);
+        }
         let layout = Rc::new(reference.layout(&uncached, size));
         reference.draw_window_prepared(&uncached, &layout, &check, 1., &input, &transitions)?;
+        let mut expected = gpu_readback::read_texture(&reference, &check)?;
+        if reuse_world {
+            expected[..world_bytes].copy_from_slice(&last_world);
+        } else {
+            last_world.clear();
+            last_world.extend_from_slice(&expected[..world_bytes]);
+        }
+        assert_eq!(
+            reference.scene_draw_stats().ray_frames,
+            after.ray_frames,
+            "ray samples at frame {i}"
+        );
         assert!(
-            gpu_readback::read_texture(&retained, &shown)?
-                == gpu_readback::read_texture(&reference, &check)?,
+            gpu_readback::read_texture(&retained, &shown)? == expected,
             "frame {i}"
         );
     }
@@ -362,6 +434,68 @@ fn exhausted_budgets_keep_the_direct_route_and_allow_recovery() -> Result {
 }
 
 #[test]
+fn color_instances_preserve_sprite_edges_order_and_filtering() -> Result {
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut renderer = Renderer::with_device(device.clone())?;
+    let mut oracle = Renderer::with_device(device)?;
+    oracle.set_display_batching_enabled(false);
+    let (frame, reference) = (target(&renderer), target(&oracle));
+    let input = Interaction::default();
+    let staging = matches!(
+        renderer.adapter.get_info().backend,
+        wgpu::Backend::Vulkan | wgpu::Backend::Dx12
+    );
+    for (size, smooth) in [
+        (63, false),
+        (64, false),
+        (65, false),
+        (128, true),
+        (800, false),
+    ] {
+        let mut root = sprites(frame_regions_ui::Regions::new().render());
+        root.children.truncate(size);
+        for (i, sprite) in root.children.iter_mut().enumerate() {
+            sprite.set_property("flip-x", (i % 3 == 1).into());
+            sprite.set_property("flip-y", (i % 5 == 2).into());
+            if i % 3 == 1 {
+                sprite.set_property("x", Length(((i % 40) as f64 * 16. - 7.).max(0.)).into());
+            }
+            if smooth {
+                sprite.set_property(
+                    "image-rendering",
+                    Value::ImageRendering(xrack_runtime::ImageRendering::Smooth),
+                );
+            }
+        }
+        let placed = renderer.layout(&root, Size::new(640., 360.));
+        let before = renderer.stream_uploads();
+        renderer.draw_with_layout(&root, &placed, &frame, 1., &input)?;
+        let after = renderer.stream_uploads();
+        let compact = after.compact_color_quads - before.compact_color_quads;
+        if smooth || size < 64 {
+            assert_eq!(compact, 0);
+        } else if staging {
+            assert_eq!(compact, size as u64);
+            let bytes = after.copied_vertex_bytes - before.copied_vertex_bytes;
+            assert!(
+                bytes <= 32 * size as u64 + 256,
+                "copied {bytes} bytes for {size} sprites"
+            );
+        }
+        oracle.draw_with_layout(&root, &placed, &reference, 1., &input)?;
+        assert!(
+            gpu_readback::read_texture(&renderer, &frame)?
+                == gpu_readback::read_texture(&oracle, &reference)?,
+            "quads={size} smooth={smooth}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn moving_sprites_with_alpha_and_overlap_match_the_uncached_frame() -> Result {
     let gpu = pollster::block_on(RenderDevice::request(
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
@@ -406,6 +540,101 @@ fn moving_sprites_with_alpha_and_overlap_match_the_uncached_frame() -> Result {
         last = Some(frame);
     }
     drop(last);
+    Ok(())
+}
+
+#[test]
+fn sprite_layers_reuse_separate_runs_without_crossing_painter_order() -> Result {
+    let gpu = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut renderer = Renderer::with_device(gpu.clone())?;
+    let mut oracle = Renderer::with_device(gpu)?;
+    oracle.set_display_batching_enabled(false);
+    let (actual, reference) = (target(&renderer), target(&oracle));
+    let mut root = frame_regions_ui::Regions::new().render();
+    root.children.clear();
+    for group in 0..3 {
+        let mut layer = sprites(Node::new(ItemKind::Rectangle, None));
+        layer.children.truncate(128);
+        layer.set_property("width", Length(640.).into());
+        layer.set_property("height", Length(128.).into());
+        layer.set_property("y", Length(44. * group as f64).into());
+        if group == 1 {
+            // Force the middle layer to fall back after preparing most sprites.
+            layer.children[116].set_property("opacity", Value::Float(0.7));
+        }
+        if group == 2 {
+            for sprite in &mut layer.children {
+                sprite.set_property(
+                    "source",
+                    Value::Image(Image::Embedded {
+                        format: ImageFormat::Rgba8,
+                        size: [1, 1],
+                        bytes: &[238, 112, 87, 160],
+                    }),
+                );
+            }
+        }
+        root.children.push(layer);
+    }
+    let size = Size::new(640., 360.);
+    let input = Interaction::default();
+    for step in 0..12 {
+        match step {
+            1 => {
+                root.children[2].children[77].set_property("x", Length(38.).into());
+            }
+            2 => {
+                root.children[1].children[116].set_property("opacity", Value::Float(1.));
+            }
+            3 => root.children.swap(0, 2),
+            4 => {
+                root.children[0].set_property("y", Length(8.).into());
+            }
+            5 => {
+                root.children.remove(1);
+            }
+            7 => {
+                root.children[1].set_property("clip", true.into());
+                root.children[1].set_property("width", Length(323.).into());
+            }
+            8 => {
+                root.children[1].set_property("width", Length(478.).into());
+                root.children[1].set_property("border-radius", Length(14.).into());
+            }
+            9 => {
+                root.children[1].set_property("opacity", Value::Float(0.5));
+            }
+            10 => {
+                root.children[1].set_property("width", Length(640.).into());
+                root.children[1].set_property("opacity", Value::Float(1.));
+                root.children[1].set_property("clip", false.into());
+                root.children[1].set_property("border-radius", Length(0.).into());
+            }
+            11 => {
+                root.children[1].children[67].set_property("flip-y", true.into());
+            }
+            _ => {}
+        }
+        let placed = renderer.layout(&root, size);
+        let before = renderer.display_batch_stats();
+        renderer.draw_with_layout(&root, &placed, &actual, 1., &input)?;
+        let after = renderer.display_batch_stats();
+        if matches!(step, 1 | 2 | 6) {
+            assert!(
+                after.reused_sprite_quads >= before.reused_sprite_quads + 253,
+                "layer reuse at step {step}"
+            );
+        }
+        oracle.draw_with_layout(&root, &placed, &reference, 1., &input)?;
+        assert!(
+            gpu_readback::read_texture(&renderer, &actual)?
+                == gpu_readback::read_texture(&oracle, &reference)?,
+            "layer edit {step}"
+        );
+    }
     Ok(())
 }
 
@@ -641,8 +870,17 @@ fn main() -> Result {
         None,
     ))?;
     let check = options.iter().any(|s| s == "--check-work");
-    let scenarios: &[&str] = if check {
-        &["sprites", "hud", "moving", "inline-hud", "inline-moving"]
+    let scenarios: &[&str] = if options.iter().any(|s| s == "--layers") {
+        &["sprite-layers"]
+    } else if check {
+        &[
+            "sprites",
+            "sprite-layers",
+            "hud",
+            "moving",
+            "inline-hud",
+            "inline-moving",
+        ]
     } else if options.iter().any(|s| s == "--direct") {
         &["inline-hud", "inline-moving"]
     } else {

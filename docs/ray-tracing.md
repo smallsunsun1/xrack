@@ -161,6 +161,27 @@ renderer recovery.
   and transmitted rays only. Authored ambient fill and material occlusion
   apply at the first hit. Camera depth and height fog run once on the
   resulting radiance before the common display exposure and tone mapper.
+- Path-traced clearcoat uses a second GGX reflection lobe. Both camera and
+  secondary hits evaluate coat amount, roughness, a separate tangent normal,
+  vertex masks, texture channels and the material Fresnel curve. Coating
+  reduces the underlying response, including emission and transmission.
+  The sampling probability and the light-sampling weight include both lobes.
+  Coat descriptors occupy 34 additional words per coated material record.
+  Uncoated scenes use a shader variant without the extra lobe. Coated hits
+  bypass the diffuse radiance cache to keep moving highlights responsive.
+  [The GPU check](../crates/xrack-renderer-wgpu/src/scene3d/ray/coat_test.rs)
+  compares bare, polished, satin, mapped and transmissive surfaces.
+- Brushed metals use the same anisotropic GGX axis widths during direct
+  lighting, bounce sampling and multiple importance sampling. Set
+  `anisotropy-strength` from 0 to 1 and `anisotropy-rotation` in degrees.
+  An optional `anisotropy-map` supplies direction in red and green and a
+  strength multiplier in blue. The base lobe can sit below a clear coat.
+  Static meshes use compatible authored tangents or angle-weighted tangent
+  frames from shared draw indices. Split normals, UV seams and mirrored
+  islands stay separate. Deformed meshes use current triangle derivatives.
+  Degenerate UVs fall back to local axes. Unpainted faces store the tangent
+  in spare color words. Vertex-painted brushed faces need three extra
+  32-bit words when a smooth frame is available.
 - The material capture uses the raster surface shader. Primary hits and
   depth-matched visible secondary hits reuse base color, metalness,
   emission, roughness and normals. The camera receiver carries its checked
@@ -171,8 +192,9 @@ renderer recovery.
   UV0 or UV1 coordinates for base color, emissive, metalness, roughness,
   tangent normal and transmission textures. These level-zero samples use
   per-map transforms, wrapping and filtering from a shared sparse table,
-  capped at the lesser of 96 MiB and the adapter buffer limits. Overflow
-  falls back to scalar values. Glass transmittance uses authored thickness
+  capped at the lesser of 96 MiB and the adapter buffer limits. Individual
+  textures that exceed the budget use scalar factors. If the descriptors
+  themselves cannot fit, the optional table and coat lobe are disabled. Glass transmittance uses authored thickness
   and attenuation distance. Off-screen procedural shaders, deformed UVs,
   layered skin and hair scattering, nested dielectrics and participating
   media remain approximations or unsupported.

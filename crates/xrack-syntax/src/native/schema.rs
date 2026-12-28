@@ -364,6 +364,21 @@ macro_rules! native_schema {
             name : String => "name",
             position : f64 => "position",
         });
+        $record!(ClipSyncInput {
+            source: String => "source",
+            target: String => "target",
+            source_duration: f64 => "source-duration",
+            target_duration: f64 => "target-duration",
+            markers: [TimelineMarker] => "markers",
+        });
+        $record!(ClipPhaseAnchor {
+            source: f64 => "source",
+            target: f64 => "target",
+        });
+        $record!(ClipPhaseMap {
+            anchors: [ClipPhaseAnchor] => "anchors",
+            valid: bool => "valid",
+        });
         $record!(MarkerInput {
             clip : String => "clip",
             start : f64 => "start",
@@ -1459,6 +1474,7 @@ macro_rules! native_schema {
         });
         $record!(ParticleBirth2D {
             born: f64 => "born",
+            variation: f64 => "variation",
             lifetime: f64 => "lifetime",
             position: Point2D => "position",
             velocity: Vector2D => "velocity",

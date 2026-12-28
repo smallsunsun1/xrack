@@ -4,6 +4,8 @@ const PT_PI=3.14159265;
 // Specialize away unused material sampling and replay before GPU compilation.
 override PT_TEXTURES:bool=true;
 override PT_OPAQUE:bool=false;
+override PT_CLEARCOAT:bool=false;
+override PT_ANISOTROPY:bool=false;
 // No transmission, sparse material records or emissive mesh sampling.
 // Primary PBR, punctual lights, visibility and all bounces still run.
 override PT_PLAIN:bool=false;
@@ -41,7 +43,12 @@ fn pt_environment(direction:vec3f,specular:bool)->vec3f{
     let lookup=vec3f(dot(u.probe[0].xyz,direction),dot(u.probe[1].xyz,direction),dot(u.probe[2].xyz,direction));
     return textureSampleLevel(path_probe,path_sampler,lookup,0.).rgb*u.probe[0].w;
 }
+struct PathCoat {
+    normal:vec3f, amount:f32, curve:vec3f, roughness:f32,
+}
 struct PathMaterial {
+    coat:PathCoat,
+    brush:vec4f, // tangent direction and anisotropic strength
     color:vec3f, roughness:f32, emission:vec3f, metal:f32, transmission:f32, ior:f32,
 }
 fn pt_emission(word:f32)->f32 {
@@ -76,7 +83,7 @@ fn pt_normal(hit:Hit,p:vec3f,geometric:vec3f)->vec3f {
 fn path_material(hit:Hit)->PathMaterial {
     let face=faces[hit.tri];
     let bits=bitcast<u32>(face.color.w);
-    return PathMaterial(albedo(hit),f32(bits&255u)/255.,vec3f(pt_emission(face.a.w),pt_emission(face.b.w),pt_emission(face.c.w)),
+    return PathMaterial(PathCoat(),vec4f(0.),albedo(hit),f32(bits&255u)/255.,vec3f(pt_emission(face.a.w),pt_emission(face.b.w),pt_emission(face.c.w)),
         f32((bits>>8u)&255u)/255.,select(f32((bits>>16u)&255u)/255.,0.,PT_OPAQUE),1.+(f32(bits>>24u)-1.)/40.);
 }
 // Binding 11 contains the sparse map table only in the dedicated path pass.
@@ -139,27 +146,153 @@ fn pt_sample(face:u32,map:u32,b:vec3f,color:bool)->vec4f{
 }
 // Recover the tangent frame from deformed edges. The cofactor columns
 // invert the instance transform up to a scale removed by normalization.
-fn pt_mapped_normal(hit:Hit,n:vec3f,face:u32,map:u32,detail:vec3f)->vec3f{
-    let uv=pt_uv(face,map);
-    let ab=pt_uv(face+5u,map)-uv;
-    let ac=pt_uv(face+10u,map)-uv;
-    let det=ab.x*ac.y-ab.y*ac.x;
-    if abs(det)<1e-10{return n;}
+fn pt_basis(hit:Hit)->mat3x3f {
     let r=rows[hit.id];
-    let basis=mat3x3f(cross(r.y.xyz,r.z.xyz),cross(r.z.xyz,r.x.xyz),cross(r.x.xyz,r.y.xyz));
+    return mat3x3f(cross(r.y.xyz,r.z.xyz),cross(r.z.xyz,r.x.xyz),cross(r.x.xyz,r.y.xyz));
+}
+fn pt_frame_uv(face:u32,map:u32)->vec2f {
+    if PT_ANISOTROPY && map==0u {
+        return vec2f(pt_float(face+1u),pt_float(face+2u));
+    }
+    return pt_uv(face,map);
+}
+fn pt_tangent(hit:Hit,n:vec3f,face:u32,map:u32)->vec4f {
+    let uv=pt_frame_uv(face,map);
+    let ab=pt_frame_uv(face+5u,map)-uv;
+    let ac=pt_frame_uv(face+10u,map)-uv;
+    let det=ab.x*ac.y-ab.y*ac.x;
+    if abs(det)<1e-10{return vec4f(0.);}
+    let basis=pt_basis(hit);
     let tri=faces[hit.tri];
     let x=basis*(tri.b.xyz-tri.a.xyz);
     let y=basis*(tri.c.xyz-tri.a.xyz);
-    let orientation=sign(det*dot(r.x.xyz,basis[0]));
+    let orientation=sign(det*dot(rows[hit.id].x.xyz,basis[0]));
     let tx=(x*ac.y-y*ab.y)*orientation;
     let ty=(y*ab.x-x*ac.x)*orientation;
     let tangent=tx-n*dot(n,tx);
-    if dot(tangent,tangent)<1e-20{return n;}
+    if dot(tangent,tangent)<1e-20{return vec4f(0.);}
     let t=normalize(tangent);
-    let b=cross(n,t)*sign(dot(cross(n,t),ty));
+    return vec4f(t,sign(dot(cross(n,t),ty)));
+}
+fn pt_mapped_normal(hit:Hit,n:vec3f,face:u32,map:u32,detail:vec3f)->vec3f{
+    let frame=pt_tangent(hit,n,face,map);
+    let t=frame.xyz;
+    if dot(t,t)<.5{return n;}
+    let b=cross(n,t)*frame.w;
     let mapped=t*detail.x+b*detail.y+n*detail.z;
     if dot(mapped,mapped)<1e-12{return n;}
     return normalize(mapped);
+}
+// Each packed axis uses ten bits per component and a handedness bit.
+// Tangents can occupy unused vertex-color words or follow a painted face.
+fn pt_unpack_axis(value:u32)->vec3f {
+    let rgb=vec3u(value,value>>10u,value>>20u)&vec3u(1023u);
+    return vec3f(rgb)*(2./1023.)-1.;
+}
+fn pt_brush_tangent(hit:Hit,n:vec3f,face:u32,bary:vec3f,flags:u32)->vec4f {
+    if (flags&8u)==0u {return vec4f(0.);}
+    let painted=(flags&16u)!=0u;
+    let first=face+select(5u,16u,painted);
+    let stride=select(5u,1u,painted);
+    let a=previous_radiance[first];
+    let b=previous_radiance[first+stride];
+    let c=previous_radiance[first+2u*stride];
+    if a==0u || b==0u || c==0u || (((a^b)|(a^c))>>31u)!=0u {return vec4f(0.);}
+    let axis=pt_unpack_axis(a)*bary.x+pt_unpack_axis(b)*bary.y+pt_unpack_axis(c)*bary.z;
+    let row=rows[hit.id];
+    let basis=pt_basis(hit);
+    let signum=sign(dot(row.x.xyz,basis[0]));
+    let t=(basis*axis)*signum;
+    let projected=t-n*dot(n,t);
+    if !(dot(projected,projected)>1e-16) {return vec4f(0.);}
+    let tri=faces[hit.tri];
+    let normal_face=cross(tri.b.xyz-tri.a.xyz,tri.c.xyz-tri.a.xyz);
+    let side=sign(dot(normal_face,to_local(row,vec4f(n,0.))));
+    let orientation=select(1.,-1.,(a>>31u)!=0u);
+    return vec4f(normalize(projected),orientation*side*signum);
+}
+// A direction map stores the local unit vector in RG and a strength
+// multiplier in B. Direction is measured on the base surface, beneath coat.
+fn pt_brush(hit:Hit,n:vec3f,record:u32,start:u32,bary:vec3f,flags:u32)->vec4f {
+    var strength=pt_float(start);
+    let spin=vec2f(pt_float(start+1u),pt_float(start+2u));
+    var direction=vec2f(1.,0.);
+    var map=0u;
+    if PT_TEXTURES && previous_radiance[start+3u]!=0u {
+        map=start+3u;
+        let texel=pt_sample(record,map,bary,false);
+        strength*=texel.b;
+        if strength<=0. {return vec4f(0.);}
+        let dir=texel.rg*2.-1.;
+        if dot(dir,dir)>1e-8 {direction=normalize(dir);}
+    }
+    let rotated=vec2f(direction.x*spin.x-direction.y*spin.y,dot(direction,spin.yx));
+    var frame=pt_brush_tangent(hit,n,record,bary,flags);
+    if abs(frame.w)<.5 { frame=pt_tangent(hit,n,record,map); }
+    if abs(frame.w)<.5 {
+        // Without usable UV derivatives, orient with the instance axes.
+        let basis=pt_basis(hit);
+        let signum=sign(dot(rows[hit.id].x.xyz,basis[0]));
+        var tangent=basis[0]-n*dot(n,basis[0]);
+        if dot(tangent,tangent)<1e-16 {tangent=basis[1]-n*dot(n,basis[1]);}
+        if signum==0. || dot(tangent,tangent)<1e-16 {return vec4f(0.);}
+        frame=vec4f(normalize(tangent)*signum,signum);
+    }
+    let axis=frame.xyz*rotated.x+cross(n,frame.xyz)*(frame.w*rotated.y);
+    return vec4f(normalize(axis),clamp(strength,0.,1.));
+}
+// The coat extension starts after the 4-word header and six 9-word
+// base maps. Keep its tangent frame independent of the base normal map.
+fn pt_vertex_color(record:u32,bary:vec3f)->vec4f{
+    return unpack4x8unorm(previous_radiance[record+5u])*bary.x+
+           unpack4x8unorm(previous_radiance[record+10u])*bary.y+
+           unpack4x8unorm(previous_radiance[record+15u])*bary.z;
+}
+fn pt_coat_mask(channels:u32,vertex:vec4f,role:u32)->f32 {
+    let channel=(channels>>(3u*role))&7u;
+    if channel>=2u && channel<=5u {return clamp(vertex[channel-2u],0.,1.);}
+    return 1.;
+}
+fn pt_coat_at(hit:Hit,p:vec3f,geom:vec3f,view:vec3f,record:u32,descriptor:u32,bary:vec3f)->PathCoat {
+    let start=descriptor+58u;
+    let channels=previous_radiance[start+3u];
+    var amount=pt_float(start);
+    var roughness=pt_float(start+1u);
+    var scale=pt_float(start+2u);
+    if (channels&0x00ff8000u)!=0u {
+        let color=pt_vertex_color(record,bary);
+        amount*=pt_coat_mask(channels,color,5u);
+        roughness*=pt_coat_mask(channels,color,6u);
+        scale*=pt_coat_mask(channels,color,7u);
+    }
+    let map=start+7u;
+    if PT_TEXTURES {
+        amount*=pt_sample(record,map,bary,false).r;
+        roughness*=pt_sample(record,map+9u,bary,false).r;
+    }
+    if !(amount>0.) {return PathCoat();}
+    let unperturbed=pt_normal(hit,p,geom);
+    var normal=select(geom,unperturbed,dot(unperturbed,view)>.0001);
+    if PT_TEXTURES && previous_radiance[map+18u]!=0u {
+        let detail=(2.*pt_sample(record,map+18u,bary,false).rgb-1.)*vec3f(scale,scale,1.);
+        let mapped=pt_mapped_normal(hit,normal,record,map+18u,detail);
+        if dot(mapped,view)>.0001 && dot(mapped,geom)>0. {normal=mapped;}
+    }
+    let curve=vec3f(pt_float(start+4u),pt_float(start+5u),pt_float(start+6u));
+    return PathCoat(normal,clamp(amount,0.,1.),curve,clamp(roughness,0.,1.));
+}
+fn pt_coat_weight(coat:PathCoat,cosine:f32)->f32{
+    if !PT_CLEARCOAT || coat.amount==0. {return 0.;}
+    let a=clamp(1.-cosine,0.,1.);
+    var edge=a*a*a*a*a;
+    if coat.curve.x!=5. {edge=pow(a,coat.curve.x);}
+    return coat.amount*clamp((.04+.96*edge)*coat.curve.y+coat.curve.z,0.,1.);
+}
+// A bounded share keeps both distributions sampleable even at grazing
+// angles. The same mixture is used for NEE, continuation and emissive MIS.
+fn pt_coat_probability(coat:PathCoat,v:vec3f)->f32{
+    if !PT_CLEARCOAT || coat.amount==0. {return 0.;}
+    return clamp(pt_coat_weight(coat,dot(coat.normal,v)),.04*coat.amount,.95);
 }
 // Reproject a secondary intersection only onto the same visible surface.
 // The depth comparison excludes occluders, transparent glass and cutouts.
@@ -181,20 +314,57 @@ fn path_fresnel(f0:vec3f,c:f32)->vec3f {
     let a=clamp(1.-c,0.,1.);
     return f0+(1.-f0)*a*a*a*a*a;
 }
-fn path_brdf(m:PathMaterial,n:vec3f,v:vec3f,l:vec3f)->vec3f{
+// Anisotropic GGX uses the same tangent and bitangent widths in the
+// distribution, correlated masking, half-vector draw and MIS density.
+struct BrushAxes {
+    t:vec3f, at:f32, b:vec3f, ab:f32,
+}
+fn pt_axes(n:vec3f,brush:vec4f,a:f32)->BrushAxes {
+    return BrushAxes(brush.xyz,mix(a,1.,brush.w*brush.w),cross(n,brush.xyz),a);
+}
+fn pt_distribution(axes:BrushAxes,h:vec3f,nh:f32)->f32 {
+    let d=vec3f(dot(axes.t,h)/axes.at,dot(axes.b,h)/axes.ab,nh);
+    let q=max(dot(d,d),1e-6);
+    return 1./(PT_PI*axes.at*axes.ab*q*q);
+}
+fn pt_mask_length(axes:BrushAxes,w:vec3f,nw:f32)->f32 {
+    return length(vec3f(axes.at*dot(axes.t,w),axes.ab*dot(axes.b,w),nw));
+}
+fn pt_base_brdf(m:PathMaterial,n:vec3f,v:vec3f,l:vec3f)->vec3f{
     let nl=dot(n,l);
     let nv=max(dot(n,v),0.0001);
     if nl<=0. {return vec3f(0.);}
     let h=normalize(v+l);
     let f=path_fresnel(path_f0(m),dot(v,h));
     let a=max(0.0025,m.roughness*m.roughness);
-    let a2=a*a;
     let nh=clamp(dot(n,h),0.,1.);
+    let diffuse=(1.-f)*m.color*((1.-m.metal)*(1.-m.transmission)*nl/PT_PI);
+    if PT_ANISOTROPY && m.brush.w>0. {
+        let axes=pt_axes(n,m.brush,a);
+        let smith=nl*pt_mask_length(axes,v,nv)+nv*pt_mask_length(axes,l,nl);
+        return diffuse+f*(pt_distribution(axes,h,nh)*nl*.5/max(smith,1e-5));
+    }
+    let a2=a*a;
     let q=nh*nh*(a2-1.)+1.;
     let smith=nl*sqrt(nv*nv*(1.-a2)+a2)+nv*sqrt(nl*nl*(1.-a2)+a2);
     let specular=f*(a2*nl*.5/(PT_PI*q*q*max(smith,1e-5)));
-    let diffuse=(1.-f)*m.color*((1.-m.metal)*(1.-m.transmission)*nl/PT_PI);
     return diffuse+specular;
+}
+fn path_brdf(m:PathMaterial,n:vec3f,v:vec3f,l:vec3f)->vec3f{
+    let base=pt_base_brdf(m,n,v,l);
+    if !PT_CLEARCOAT || m.coat.amount==0. {return base;}
+    let nl=dot(m.coat.normal,l);
+    let nv=dot(m.coat.normal,v);
+    if nl<=0. || nv<=0. {return base;}
+    let h=normalize(v+l);
+    let amount=pt_coat_weight(m.coat,dot(v,h));
+    let a=max(.0025,m.coat.roughness*m.coat.roughness);
+    let a2=a*a;
+    let nh=clamp(dot(m.coat.normal,h),0.,1.);
+    let q=nh*nh*(a2-1.)+1.;
+    let smith=nl*sqrt(nv*nv*(1.-a2)+a2)+nv*sqrt(nl*nl*(1.-a2)+a2);
+    let specular=a2*nl*.5/(PT_PI*q*q*max(smith,1e-5));
+    return base*(1.-amount)+vec3f(specular*amount);
 }
 // Sample the same diffuse/GGX mixture in both directions. PDFs are per
 // steradian, including lobe selection, excluding the discrete glass event.
@@ -202,14 +372,31 @@ fn pt_spec(m:PathMaterial,n:vec3f,v:vec3f)->f32{
     let f=path_fresnel(path_f0(m),dot(n,v));
     return clamp(max(f.x,max(f.y,f.z)),.025,.975);
 }
-fn pt_pdf(m:PathMaterial,n:vec3f,v:vec3f,l:vec3f)->f32{
+fn pt_base_pdf(m:PathMaterial,n:vec3f,v:vec3f,l:vec3f)->f32{
     let h=normalize(l+v);
     let nh=clamp(dot(n,h),0.,1.);
     let a=max(.0025,m.roughness*m.roughness);
     let q=nh*nh*(a*a-1.)+1.;
-    let ggx=a*a*nh/(4.*PT_PI*q*q*max(dot(h,v),1e-6));
+    var ggx=a*a*nh/(4.*PT_PI*q*q*max(dot(h,v),1e-6));
+    if PT_ANISOTROPY && m.brush.w>0. {
+        ggx=pt_distribution(pt_axes(n,m.brush,a),h,nh)*nh/(4.*max(dot(h,v),1e-6));
+    }
     let diffuse=max(dot(n,l),0.)*(1.-(1.-m.metal)*m.transmission)/PT_PI;
     return mix(diffuse,ggx,pt_spec(m,n,v));
+}
+fn pt_pdf(m:PathMaterial,n:vec3f,v:vec3f,l:vec3f)->f32{
+    let base=pt_base_pdf(m,n,v,l);
+    if !PT_CLEARCOAT || m.coat.amount==0. {return base;}
+    let h=normalize(l+v);
+    let nh=clamp(dot(m.coat.normal,h),0.,1.);
+    let a=max(.0025,m.coat.roughness*m.coat.roughness);
+    let q=nh*nh*(a*a-1.)+1.;
+    let coat=a*a*nh/(4.*PT_PI*q*q*max(dot(h,v),1e-6));
+    return mix(select(0.,base,dot(n,l)>0.),select(0.,coat,dot(m.coat.normal,l)>0.),
+               pt_coat_probability(m.coat,v));
+}
+fn pt_faces_light(m:PathMaterial,n:vec3f,l:vec3f)->bool{
+    return dot(n,l)>0. || (PT_CLEARCOAT && m.coat.amount>0. && dot(m.coat.normal,l)>0.);
 }
 fn pt_mis(a:f32,b:f32)->f32{
     let scale=max(max(a,b),1e-20);
@@ -257,7 +444,7 @@ fn pt_direct(m:PathMaterial,p:vec3f,geom:vec3f,n:vec3f,v:vec3f,node:u32,seed:u32
         if !pt_in_scope(light.scope,node){continue;}
         let incident=incident_light(light,p);
         let l=incident.axis;
-        if dot(n,l)<=0. || dot(geom,l)<=0. || incident.attenuation<=0. {continue;}
+        if !pt_faces_light(m,n,l) || dot(geom,l)<=0. || incident.attenuation<=0. {continue;}
         var limit=u.options.x;
         if light.position_kind.w!=0. {limit=distance(light.position_kind.xyz,p)-.003;}
         if limit<=.001 {continue;}
@@ -287,7 +474,7 @@ fn pt_direct(m:PathMaterial,p:vec3f,geom:vec3f,n:vec3f,v:vec3f,node:u32,seed:u32
         let ac=t.c.xyz-t.a.xyz;
         let offset=t.a.xyz+ab*(x*(1.-y))+ac*(x*y)-origin;
         let d2=dot(offset,offset);
-        if d2>0.0001 && dot(n,offset)>0. {
+        if d2>0.0001 && pt_faces_light(m,n,offset) {
             let l=normalize(offset);
             // Both sides emit. Reject samples behind the geometric surface.
             let projected=abs(dot(normalize(cross(ab,ac)),l));
@@ -300,10 +487,15 @@ fn pt_direct(m:PathMaterial,p:vec3f,geom:vec3f,n:vec3f,v:vec3f,node:u32,seed:u32
     }
     return result;
 }
-fn pt_half_vector(n:vec3f,a:f32,seed:u32)->vec3f{
-    let t=normalize(cross(n,select(vec3f(0.,1.,0.),vec3f(1.,0.,0.),abs(n.y)>0.95)));
+fn pt_half_vector(n:vec3f,a:f32,brush:vec4f,seed:u32)->vec3f{
     let u1=min(hash(seed),0.999999);
     let phi=hash(seed+1u)*6.28318531;
+    if PT_ANISOTROPY && brush.w>0. {
+        let axes=pt_axes(n,brush,a);
+        let slope=axes.t*(axes.at*cos(phi))+axes.b*(axes.ab*sin(phi));
+        return normalize(n*sqrt(1.-u1)+slope*sqrt(u1));
+    }
+    let t=normalize(cross(n,select(vec3f(0.,1.,0.),vec3f(1.,0.,0.),abs(n.y)>0.95)));
     let c=sqrt((1.-u1)/(1.+(a*a-1.)*u1));
     return normalize(c*n+sqrt(max(0.,1.-c*c))*(t*cos(phi)+cross(n,t)*sin(phi)));
 }
@@ -395,19 +587,21 @@ fn path_radiance(r:Receiver,sequence:u32,cached:vec4f)->PathResult{
             n=select(geom,shading,dot(shading,view)>1e-4);
         }
         var absorption=vec3f(1.);
-        if !PT_PLAIN && !captured && u.background.w>0. {
+        if !PT_PLAIN && (!captured || PT_CLEARCOAT || PT_ANISOTROPY) && u.background.w>0. {
             let record=previous_radiance[hit.tri];
             if record!=0u {
                 let descriptor=previous_radiance[record];
                 let map=descriptor+4u;
+                let flags=previous_radiance[descriptor+3u];
                 let bary=pt_barycentric(hit,p);
-                absorption=unpack4x8unorm(previous_radiance[descriptor]).rgb;
-                if previous_radiance[descriptor+3u]!=0u {
-                    m.color*=(unpack4x8unorm(previous_radiance[record+5u])*bary.x+
-                        unpack4x8unorm(previous_radiance[record+10u])*bary.y+
-                        unpack4x8unorm(previous_radiance[record+15u])*bary.z).rgb;
+                if PT_CLEARCOAT && (flags&2u)!=0u {
+                    m.coat=pt_coat_at(hit,p,geom,view,record,descriptor,bary);
                 }
-                if PT_TEXTURES {
+                if !captured {
+                    absorption=unpack4x8unorm(previous_radiance[descriptor]).rgb;
+                    if (flags&1u)!=0u {m.color*=pt_vertex_color(record,bary).rgb;}
+                }
+                if !captured && PT_TEXTURES {
                     m.color*=pt_sample(record,map,bary,true).rgb;
                     m.emission*=pt_sample(record,map+9u,bary,true).rgb;
                     let rough=pt_sample(record,map+18u,bary,false).r;
@@ -422,6 +616,10 @@ fn path_radiance(r:Receiver,sequence:u32,cached:vec4f)->PathResult{
                     }
                     if !PT_OPAQUE {m.transmission*=pt_sample(record,map+45u,bary,false).r;}
                 }
+                if PT_ANISOTROPY && (flags&4u)!=0u {
+                    let start=descriptor+58u+select(0u,34u,(flags&2u)!=0u);
+                    m.brush=pt_brush(hit,n,record,start,bary,flags);
+                }
             }
         }
         if (bitcast<u32>(faces[hit.tri].color.w)>>24u)==125u {
@@ -431,18 +629,20 @@ fn path_radiance(r:Receiver,sequence:u32,cached:vec4f)->PathResult{
         // Ambient approximates unresolved indirect lighting. Adding it at
         // every vertex makes even a sealed room brighter with bounce count.
         let node=u32(rows[hit.id].tint.w);
+        let undercoat=1.-pt_coat_weight(m.coat,dot(m.coat.normal,view));
         if camera {
             let diffuse=(1.-path_f0(m))*m.color*((1.-m.metal)*(1.-m.transmission));
-            sum+=diffuse*pt_fill(node)*occlusion;
+            sum+=diffuse*pt_fill(node)*occlusion*undercoat;
         }
         var mis=1.;
         if !PT_PLAIN && previous_pdf>0. && u.path_frame.emitter_power>0. && any(emitter>vec3f(0.)) {
             mis=pt_mis(previous_pdf,pt_light_pdf(emitter,hit.t*hit.t,abs(dot(view,geom))));
         }
-        sum+=weight*(m.emission*mis+pt_direct(m,p,geom,n,view,node,seed,(i<bounces),!camera));
+        sum+=weight*(m.emission*mis*undercoat+pt_direct(m,p,geom,n,view,node,seed,(i<bounces),!camera));
         if camera && u.path_options.z>0. {
             direct=sum;
-            cacheable=captured && m.transmission==0. && m.metal<.18 &&
+            cacheable=captured && (!PT_CLEARCOAT || m.coat.amount==0.) &&
+                (!PT_ANISOTROPY || m.brush.w==0.) && m.transmission==0. && m.metal<.18 &&
                 m.roughness>.32 && dot(view,n)>.22 && dot(n,r.n)>.995;
             if cacheable && cached.w>0. {
                 // Only the indirect term may be reused. The primary ray,
@@ -455,19 +655,25 @@ fn path_radiance(r:Receiver,sequence:u32,cached:vec4f)->PathResult{
         let spec=pt_spec(m,n,view);
         let glass=(1.-m.metal)*m.transmission;
         var wi=vec3f(0.);
-        let glossy=hash(seed+6u)<spec;
+        let coat_probability=pt_coat_probability(m.coat,view);
+        let top=PT_CLEARCOAT && coat_probability>0. && hash(seed+13u)<coat_probability;
+        let glossy=top || hash(seed+6u)<spec;
         // Glossy reflections need a stable parallax guide even when this
         // frame's stochastic path chose the diffuse lobe.
-        if camera && !glossy && m.roughness<.22 && (u32(u.options.w)&128u)!=0u {
-            let mirror=intersect(p+geom*.002,reflect(-view,n),u.options.x,4u);
+        let polished=PT_CLEARCOAT && m.coat.amount>.25 && m.coat.roughness<m.roughness;
+        if camera && !glossy && select(m.roughness,m.coat.roughness,polished)<.22 && (u32(u.options.w)&128u)!=0u {
+            let mirror=intersect(p+geom*.002,reflect(-view,select(n,m.coat.normal,polished)),u.options.x,4u);
             if valid(mirror){specular_distance=mirror.t;}
         }
         let through=!PT_OPAQUE && !glossy && hash(seed+7u)<glass;
         previous_pdf=0.;
         if glossy {
-            let h=pt_half_vector(n,max(.0025,m.roughness*m.roughness),seed+4u);
+            let rough=select(m.roughness,m.coat.roughness,top);
+            let axis=select(n,m.coat.normal,top);
+            let brush=select(m.brush,vec4f(0.),top);
+            let h=pt_half_vector(axis,max(.0025,rough*rough),brush,seed+4u);
             wi=reflect(-view,h);
-            if dot(n,wi)<=0. || dot(view,h)<=0. {break;}
+            if dot(axis,wi)<=0. || dot(view,h)<=0. {break;}
         }else if through {
             let face=faces[hit.tri];
             let outward=cross(face.b.xyz-face.a.xyz,face.c.xyz-face.a.xyz);
@@ -479,6 +685,7 @@ fn path_radiance(r:Receiver,sequence:u32,cached:vec4f)->PathResult{
             if !transmitted {wi=reflect(-view,n);}
             let f=path_fresnel(path_f0(m),dot(view,n));
             weight*=(1.-f)*select(vec3f(1.),m.color*absorption,transmitted && entering)/(1.-spec);
+            if PT_CLEARCOAT {weight*=undercoat/(1.-coat_probability);}
         }else{
             wi=hemisphere(n,seed+8u);
         }

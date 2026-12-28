@@ -253,6 +253,9 @@ macro_rules! native_calls {
         PlaneDelta "plane-delta" graphics::plane_delta(delta:Vector3D,u:Vector3D,v:Vector3D,step:f64) -> Vector3D "Snap a displacement in the drag plane.";
         TransformMember "transform-member" graphics::transform_member(member:GizmoGroupMember3D,origin:Point3D,translation:Point3D,rotation:Quaternion3D,factor:f64) -> GizmoGroupMember3D @GizmoGroupMember3D "Map a group member around a common pivot.";
         AcceptPoint "accept-point" graphics::accept_point(point:Point3D,previous:Point3D,valid:bool,total:f64,minimum:f64) -> bool "Validate a measurement before publishing a new segment.";
+        BlendBones "blend-bones" skeleton::blend(source:BoneSamples,target:BoneSamples,weight:f64) -> BoneSamples @BoneSamples "Crossfade local transforms before applying a masked action and IK.";
+        ClipPhaseMap "clip-phase-map" animation::phase_map(input:ClipSyncInput) -> ClipPhaseMap @ClipPhaseMap "Match named contacts between two cyclic clips in playback order.";
+        ClipPhase "clip-phase" animation::sync_phase(plan:ClipPhaseMap,phase:f64) -> f64 "Map a phase through a pair of adjacent synchronization markers.";
     }};
 }
 

@@ -9,57 +9,72 @@ pub(super) fn enabled() -> bool {
     super::settings().flags & PATH != 0
 }
 
-// Select on the complete set of potentially hit materials, including
-// secondary rays. A packed table may contain vertex colors without textures.
-// Do not infer transmission from raster opacity or the active camera shot.
+// These bits describe records actually present in the sparse table.
+// Keep them with the buffer when a new pose reuses the same UV stream.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Features {
+    pub textures: bool,
+    pub clearcoat: bool,
+    pub anisotropy: bool,
+}
+
+// Check all potentially visible surfaces, including secondary rays.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Shading {
-    General { textures: bool },
-    Opaque { textures: bool },
     Plain,
+    Surface { opaque: bool, features: Features },
 }
 
 impl Shading {
+    const VARIANTS: usize = 1 + (1 << 4);
+    pub const PIPELINES: usize = Self::VARIANTS * 2;
+
     pub fn classify(
         materials: impl Iterator<Item = (f32, [f32; 3])>,
-        maps: bool,
-        textures: bool,
+        maps: Option<Features>,
     ) -> Self {
-        let mut plain = !maps && !textures;
+        let mut plain = maps.is_none();
         for (transmission, emission) in materials {
             if transmission != 0. {
-                return Self::General { textures };
+                return Self::Surface {
+                    opaque: false,
+                    features: maps.unwrap_or_default(),
+                };
             }
             plain &= emission == [0.; 3];
         }
         if plain {
             Self::Plain
         } else {
-            Self::Opaque { textures }
+            Self::Surface {
+                opaque: true,
+                features: maps.unwrap_or_default(),
+            }
         }
     }
 
-    pub fn pipeline_index(self, multi: bool, linear_lights: bool) -> usize {
-        usize::from(multi) + 2 * self.index() + 10 * usize::from(linear_lights)
+    pub fn pipeline_index(self, multi: bool) -> usize {
+        let variant = match self {
+            Self::Plain => Self::VARIANTS - 1,
+            Self::Surface { opaque, features } => {
+                usize::from(features.textures)
+                    | (usize::from(opaque) << 1)
+                    | (usize::from(features.clearcoat) << 2)
+                    | (usize::from(features.anisotropy) << 3)
+            }
+        };
+        usize::from(multi) + 2 * variant
     }
 
-    fn index(self) -> usize {
+    pub fn features(self) -> Features {
         match self {
-            Self::General { textures } => usize::from(textures),
-            Self::Opaque { textures } => 2 + usize::from(textures),
-            Self::Plain => 4,
-        }
-    }
-
-    pub fn textures(self) -> bool {
-        match self {
-            Self::General { textures } | Self::Opaque { textures } => textures,
-            Self::Plain => false,
+            Self::Surface { features, .. } => features,
+            Self::Plain => Features::default(),
         }
     }
 
     pub fn opaque(self) -> bool {
-        !matches!(self, Self::General { .. })
+        !matches!(self, Self::Surface { opaque: false, .. })
     }
 }
 
@@ -68,39 +83,33 @@ fn shader_selection_retains_transmission_emitters_and_sparse_color_tables() {
     let empty = (0., [0.; 3]);
     let emitter = (0., [0., 1., 0.]);
     let glass = (0.7, [0.; 3]);
-    let plain = Shading::classify([empty].into_iter(), false, false);
+    let plain = Shading::classify([empty].into_iter(), None);
     assert_eq!(plain, Shading::Plain);
-    let mesh_light = Shading::classify([empty, emitter].into_iter(), false, false);
-    let colors = Shading::classify([empty].into_iter(), true, false);
-    assert_eq!(mesh_light, Shading::Opaque { textures: false });
+    let mesh_light = Shading::classify([empty, emitter].into_iter(), None);
+    let colors = Shading::classify([empty].into_iter(), Some(Features::default()));
+    assert_ne!(plain, colors);
     assert_eq!(mesh_light, colors);
-    let mut keys = std::collections::BTreeSet::from([plain.index()]);
-    for textures in [true, false] {
-        let solid = Shading::classify([empty, emitter].into_iter(), true, textures);
-        let transparent = Shading::classify([empty, emitter, glass].into_iter(), true, textures);
+    let mut pipelines =
+        std::collections::BTreeSet::from([plain.pipeline_index(true), plain.pipeline_index(false)]);
+    for mask in 0..8 {
+        let f = Features {
+            textures: mask & 1 != 0,
+            clearcoat: mask & 2 != 0,
+            anisotropy: mask & 4 != 0,
+        };
+        let solid = Shading::classify([empty, emitter].into_iter(), Some(f));
+        let transparent = Shading::classify([empty, emitter, glass].into_iter(), Some(f));
         assert!(solid.opaque() && !transparent.opaque());
-        assert_eq!(transparent.textures(), textures);
-        assert!(keys.insert(solid.index()));
-        assert!(keys.insert(transparent.index()));
-    }
-    assert_eq!(keys.into_iter().collect::<Vec<_>>(), [0, 1, 2, 3, 4]);
-    let mut pipelines = std::collections::BTreeSet::new();
-    for shading in [
-        plain,
-        mesh_light,
-        Shading::Opaque { textures: true },
-        Shading::General { textures: true },
-        Shading::General { textures: false },
-    ] {
-        for multi in [false, true] {
-            for linear in [false, true] {
-                assert!(pipelines.insert(shading.pipeline_index(multi, linear)));
+        for shading in [solid, transparent] {
+            assert_eq!(shading.features(), f);
+            for multi in [false, true] {
+                assert!(pipelines.insert(shading.pipeline_index(multi)));
             }
         }
     }
     assert_eq!(
         pipelines.into_iter().collect::<Vec<_>>(),
-        (0..20).collect::<Vec<_>>()
+        (0..Shading::PIPELINES).collect::<Vec<_>>()
     );
 }
 

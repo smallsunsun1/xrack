@@ -8,6 +8,10 @@ export component AnimationCueDemo inherits Window {
 
     in property <bool> auto-clock: true;
     in-out property <bool> looping: false;
+    in-out property <bool> synced: false;
+    out property <string> target <- player.target-clip;
+    out property <float> target-time <- player.target-time;
+    out property <float> blend <- player.blend;
     in-out property <float> rate: 1;
     in property <bool> replace-on-latch: false;
     out property <[string]> events;
@@ -31,6 +35,7 @@ export component AnimationCueDemo inherits Window {
     public function clear-log() { root.events = []; }
 
     public function begin-sweep() {
+        if root.synced { root.synced = false; root.looping = false; }
         root.clear-log();
         root.delivered = root.rate < 0;
         root.gate-open = root.rate < 0;
@@ -43,7 +48,13 @@ export component AnimationCueDemo inherits Window {
         auto-clock <- root.auto-clock;
         looping <- root.looping;
         rate <- root.rate;
-        markers: [
+        sync-transitions <- root.synced;
+        markers <- root.synced ? [
+            AnimationMarker3D { clip: "Slide", name: "latch", time: 0.25 },
+            AnimationMarker3D { clip: "Slide", name: "accept", time: 0.75 },
+            AnimationMarker3D { clip: "Curve", name: "latch", time: 0.25 },
+            AnimationMarker3D { clip: "Curve", name: "accept", time: 1.75 },
+        ] : [
             AnimationMarker3D { clip: "Slide", name: "accept", time: 0.75 },
             AnimationMarker3D { clip: "Turn", name: "turn-started", time: 0.125 },
             AnimationMarker3D { clip: "Slide", name: "latch", time: 0.25 },
@@ -72,6 +83,16 @@ export component AnimationCueDemo inherits Window {
     Text {
         x: 20px; y: 14px; width: 386px; height: 35px;
         text: "Cargo Signal"; font-size: 27px; color: #eef8fa;
+    }
+    sync-blend := Button {
+        x: 415px; y: 14px; width: 175px; height: 34px; text: "Sync blend";
+        clicked => {
+            root.clear-log();
+            root.synced = true; root.looping = true;
+            player.play("Slide");
+            player.seek(root.rate < 0 ? 0.875 : 0.125);
+            player.transition-to("Curve", 1.25);
+        }
     }
     status := Text {
         x: 20px; y: 52px; width: 570px; height: 25px;

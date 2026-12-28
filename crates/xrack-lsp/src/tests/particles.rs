@@ -861,6 +861,27 @@ fn particle_light_lists_complete_and_validate_the_nested_schema() {
 }
 
 #[test]
+fn particle_atlas_grid_bindings_complete_and_check_record_types() {
+    let source = "component Demo inherits Window { SceneView3D { ParticleSystem3D { ParticleEmitter3D { sprite-| } } } }";
+    let items = complete_at(source);
+    for label in ["sprite-rows", "sprite-columns", "sprite-first-frame"] {
+        assert!(
+            items.iter().any(|item| item["label"] == label),
+            "{label}: {items:?}"
+        );
+        let invalid = format!("struct Emitter {{ position: point3d, color: color, size: float, lifetime: float, {label}: string }}
+            component Demo inherits Window {{ property <[Emitter]> rows: []; SceneView3D {{ particle-emitters: root.rows; }} }}");
+        let diagnostics = analysis::analyze(URI, &invalid, None).diagnostics;
+        assert!(
+            diagnostics.values().flatten().any(|issue| issue["message"]
+                .as_str()
+                .is_some_and(|text| text.contains(label) && text.contains("int"))),
+            "{diagnostics:?}"
+        );
+    }
+}
+
+#[test]
 fn particle_trail_fields_complete_in_typed_emitter_records() {
     let items = complete_at(
         r#"struct Emitter {

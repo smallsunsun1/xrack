@@ -1444,6 +1444,24 @@ export component AnimatedSprite2D inherits Sprite2D {
         valid
     }
 
+    // Switch a running gait without replaying contacts on the new clip.
+    public function play-synced(name: string) -> bool {
+        let clip = root.clip-named(name);
+        if name == "" || !root.selected.looping || !clip.looping || root.sampling-phase
+            || root.active-clip == "" || root.duration-of(clip) <= 0 { return false; }
+        let frames = Model.count(clip.frames);
+        let phase = cues.matched-phase(root.active-clip, clip.name, root.count, frames, root.cursor / root.count);
+        if phase < 0 { return false; }
+        root.playback-revision += 1;
+        root.markers-truncated = false;
+        root.playback = SpritePlayback2D {
+            name: clip.name, cursor: phase == 0 && root.speed < 0 ? frames : phase * frames, ended: false
+        };
+        root.animation = clip.name;
+        root.running = true;
+        true
+    }
+
     public function pause() {
         root.playback-revision += 1;
         root.running = false;
@@ -1514,8 +1532,10 @@ export struct ParticleStyle2D {
     acceleration: vector2d, start-size: length, end-size: length, tint: color,
 }
 
+export struct ParticleKey2D { phase: float, scale: float, tint: color, opacity: float }
+
 struct ParticleBirth2D {
-    born: float, lifetime: float, position: point2d, velocity: vector2d,
+    born: float, variation: float, lifetime: float, position: point2d, velocity: vector2d,
     acceleration: vector2d, start-size: length, end-size: length, tint: color,
 }
 
@@ -1550,6 +1570,43 @@ export component ParticleEmitter2D inherits Rectangle {
     in property <float> rate: 0;
     in property <point2d> origin;
     in property <ParticleStyle2D> continuous-style;
+
+    // Optional live appearance. Motion, expiry and random choices belong to the birth.
+    in property <[ParticleKey2D]> curve;
+    in property <image> atlas;
+    in property <int> columns: 1;
+    in property <int> rows: 1;
+    in property <int> first-frame: 0;
+    in property <int> frame-count: 0;
+    in property <int> cycles: 1;
+    in property <bool> random-start: false;
+    in property <bool> use-tint: false;
+    in property <ImageRendering> sampling: smooth;
+    in property <float> initial-rotation: 0;
+    in property <float> spin: 0;
+    in property <bool> align-velocity: false;
+    in property <float> stretch: 0;
+    out property <bool> appearance-valid <- root.check-appearance();
+    private property <bool> decorated <- root.appearance-valid && (!Model.is-empty(root.curve)
+        || root.frame-count > 0 || root.spin != 0 || root.initial-rotation != 0
+        || root.align-velocity || root.stretch > 0);
+
+    private pure function check-appearance() -> bool {
+        if !Math.is-finite(root.initial-rotation) || !Math.is-finite(root.spin)
+            || !Math.is-finite(root.stretch) || root.stretch < 0 || root.frame-count < 0 { return false; }
+        if root.frame-count > 0 && (root.columns <= 0 || root.rows <= 0 || root.first-frame < 0
+            || root.cycles < 1 || root.columns > 2147483647 || root.rows > 2147483647
+            || root.frame-count > root.columns * root.rows
+            || root.first-frame > root.columns * root.rows - root.frame-count) { return false; }
+        let mut previous = -1.0;
+        for key in root.curve {
+            if !Math.is-finite(key.phase) || key.phase < 0 || key.phase > 1 || key.phase <= previous
+                || !Math.is-finite(key.scale) || key.scale < 0
+                || !Math.is-finite(key.opacity) || key.opacity < 0 || key.opacity > 1 { return false; }
+            previous = key.phase;
+        }
+        true
+    }
 
     private property <[ParticleBirth2D]> particles;
     private property <ParticleBirth2D> missing;
@@ -1631,13 +1688,101 @@ export component ParticleEmitter2D inherits Rectangle {
         origin + (velocity + acceleration * (0.5 * seconds)) * seconds - root.size(particle) * 0.5
     }
 
-    for particle in root.particles: Rectangle {
-        x <- root.axis(particle.position.x, particle.velocity.x, particle.acceleration.x, particle);
-        y <- root.axis(particle.position.y, particle.velocity.y, particle.acceleration.y, particle);
-        width <- root.size(particle);
-        height <- root.size(particle);
-        border-radius <- root.size(particle) * 0.5;
-        background <- particle.tint;
-        opacity <- 1 - root.progress(particle);
+    // Keep the original low-cost circle delegate for emitters that only
+    // need a burst and linear fade. Invalid appearance never changes time.
+    if !root.decorated: Rectangle {
+        width: 100%; height: 100%; background: #00000000;
+        for particle in root.particles: Rectangle {
+            x <- root.axis(particle.position.x, particle.velocity.x, particle.acceleration.x, particle);
+            y <- root.axis(particle.position.y, particle.velocity.y, particle.acceleration.y, particle);
+            width <- root.size(particle);
+            height <- root.size(particle);
+            border-radius <- root.size(particle) * 0.5;
+            background <- particle.tint;
+            opacity <- 1 - root.progress(particle);
+        }
+    }
+    if root.decorated: Rectangle {
+        width: 100%; height: 100%; background: #00000000;
+        for particle in root.particles: ParticleStamp2D {
+            birth <- particle; age <- root.age(particle);
+            curve <- root.curve;
+            atlas <- root.atlas; columns <- root.columns; rows <- root.rows;
+            first-frame <- root.first-frame; frame-count <- root.frame-count; cycles <- root.cycles;
+            random-start <- root.random-start; use-tint <- root.use-tint; sampling <- root.sampling;
+            initial-rotation <- root.initial-rotation; spin <- root.spin;
+            align-velocity <- root.align-velocity; stretch <- root.stretch;
+        }
+    }
+}
+
+component ParticleStamp2D inherits Rectangle {
+    in property <ParticleBirth2D> birth;
+    in property <float> age;
+    in property <[ParticleKey2D]> curve;
+    in property <image> atlas;
+    in property <int> columns;
+    in property <int> rows;
+    in property <int> first-frame;
+    in property <int> frame-count;
+    in property <int> cycles;
+    in property <bool> random-start;
+    in property <bool> use-tint;
+    in property <ImageRendering> sampling;
+    in property <float> initial-rotation;
+    in property <float> spin;
+    in property <bool> align-velocity;
+    in property <float> stretch;
+
+    private property <float> fraction <- root.birth.lifetime > 0 ? root.age / root.birth.lifetime : 0.0;
+    private property <ParticleKey2D> current <- root.interpolate(root.fraction);
+    private property <length> diameter <- root.current.scale
+        * (root.birth.start-size * (1 - root.fraction) + root.birth.end-size * root.fraction);
+    private property <length> vx <- root.birth.velocity.x + root.birth.acceleration.x * root.age;
+    private property <length> vy <- root.birth.velocity.y + root.birth.acceleration.y * root.age;
+    private property <length> extent <- root.diameter + Math.hypot(root.vx / 1px, root.vy / 1px) * root.stretch * 1px;
+    private property <float> heading <- root.align-velocity && (root.vx != 0px || root.vy != 0px)
+        ? Math.to-degrees(Math.atan2(root.vy / 1px, root.vx / 1px)) : 0;
+    private property <float> cycle <- root.fraction * root.cycles;
+    private property <int> offset <- root.random-start ? Math.floor(root.birth.variation * root.frame-count) : 0;
+    private property <int> cell <- root.frame-count > 0 ? root.first-frame
+        + (Math.floor((root.cycle - Math.floor(root.cycle)) * root.frame-count) + root.offset) % root.frame-count : 0;
+
+    private pure function interpolate(phase: float) -> ParticleKey2D {
+        let mut left = ParticleKey2D { phase: 0, scale: 1, tint: root.birth.tint, opacity: 1 - phase };
+        for key[i] in root.curve {
+            if phase <= key.phase {
+                if i == 0 { return key; }
+                let t = (phase - left.phase) / (key.phase - left.phase);
+                return ParticleKey2D {
+                    phase: phase, scale: left.scale + (key.scale - left.scale) * t,
+                    tint: Colors.mix(left.tint, key.tint, t),
+                    opacity: left.opacity + (key.opacity - left.opacity) * t,
+                };
+            }
+            left = key;
+        }
+        left
+    }
+
+    x <- root.birth.position.x + (root.birth.velocity.x + root.birth.acceleration.x * (0.5 * root.age)) * root.age - root.extent * 0.5;
+    y <- root.birth.position.y + (root.birth.velocity.y + root.birth.acceleration.y * (0.5 * root.age)) * root.age - root.diameter * 0.5;
+    width <- root.extent;
+    height <- root.diameter;
+    transform-origin-x <- root.extent * 0.5;
+    transform-origin-y <- root.diameter * 0.5;
+    transform-rotation <- root.initial-rotation + root.heading + root.age * root.spin;
+    opacity <- root.current.opacity;
+    border-radius <- root.frame-count == 0 ? root.diameter * 0.5 : 0px;
+    background <- root.frame-count == 0 ? root.current.tint : #00000000;
+    if root.frame-count > 0: Sprite2D {
+        width: 100%; height: 100%;
+        source <- root.atlas;
+        frame-columns <- root.columns; frame-rows <- root.rows;
+        frame-index <- root.cell;
+        image-fit: fill;
+        image-rendering <- root.sampling;
+        colorize <- root.use-tint ? root.current.tint : #00000000;
+        visible <- !root.use-tint || root.current.tint != Colors.with-alpha(root.current.tint, 0);
     }
 }

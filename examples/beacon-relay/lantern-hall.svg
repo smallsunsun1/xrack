@@ -1,0 +1,94 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="960" height="448" viewBox="0 0 960 448">
+  <defs>
+    <linearGradient id="wall" x2="0" y2="1">
+      <stop stop-color="#162f46"/><stop offset=".7" stop-color="#39616c"/><stop offset="1" stop-color="#183342"/>
+    </linearGradient>
+    <linearGradient id="sky" x2="0" y2="1">
+      <stop stop-color="#396784"/><stop offset=".56" stop-color="#91d2cb"/><stop offset=".9" stop-color="#efc094"/>
+    </linearGradient>
+    <linearGradient id="water" x2="0" y2="1">
+      <stop stop-color="#428291"/><stop offset="1" stop-color="#1f4259"/>
+    </linearGradient>
+    <linearGradient id="iron" x2="1" y2="0">
+      <stop stop-color="#223b51"/><stop offset=".3" stop-color="#527582"/><stop offset=".85" stop-color="#2c5163"/><stop offset="1" stop-color="#192f44"/>
+    </linearGradient>
+    <linearGradient id="pipe" x2="0" y2="1">
+      <stop stop-color="#734f43"/><stop offset=".24" stop-color="#d4a977"/><stop offset=".6" stop-color="#ad7855"/><stop offset="1" stop-color="#573c38"/>
+    </linearGradient>
+    <g id="bolt">
+      <circle r="4" fill="#112738"/><circle cy="-1" r="3" fill="#75909a"/><path d="M-2 0L2-2" stroke="#405568" stroke-width="1.3"/>
+    </g>
+    <g id="vent">
+      <rect width="68" height="44" rx="5" fill="#1d3c4f" stroke="#537382" stroke-width="2"/>
+      <path stroke="#0c2231" stroke-width="4" d="M10 10h48m-48 8h48m-48 8h48m-48 8h48"/>
+      <path stroke="#678790" d="M10 8h48m-48 8h48m-48 8h48m-48 8h48"/>
+    </g>
+    <g id="pillar">
+      <rect width="44" height="398" fill="#0d263b"/>
+      <rect x="4" width="36" height="390" fill="url(#iron)"/>
+      <path d="M11 0v385M33 0v385" stroke="#193948" stroke-width="3"/>
+      <path d="M5 0v385" stroke="#719096" stroke-width="2"/>
+      <g fill="url(#iron)" stroke="#132839" stroke-width="2">
+        <rect x="-6" y="34" width="56" height="24" rx="2"/>
+        <rect x="-3" y="242" width="50" height="21" rx="2"/>
+        <path d="M-15 302H59V385H-15Z"/>
+      </g>
+      <use xlink:href="#bolt" x="5" y="47"/><use xlink:href="#bolt" x="39" y="47"/>
+      <use xlink:href="#bolt" x="6" y="253"/><use xlink:href="#bolt" x="38" y="253"/>
+      <use xlink:href="#bolt" x="-5" y="313"/><use xlink:href="#bolt" x="49" y="313"/>
+    </g>
+    <clipPath id="glass"><path d="M0 236V100a100 100 0 0 1 200 0v136Z"/></clipPath>
+    <g id="port">
+      <path d="M0 236V100a100 100 0 0 1 200 0v136Z" stroke="#102437" stroke-width="22"/>
+      <path d="M0 236V100a100 100 0 0 1 200 0v136Z" stroke="#79949a" stroke-width="8"/>
+      <g clip-path="url(#glass)">
+        <rect width="200" height="240" fill="url(#sky)"/>
+        <path d="M-6 130L19 112L38 120L76 95L102 131L139 115L152 124L208 86V167H-6Z" fill="#568896"/>
+        <path d="M-15 143L32 123L59 145L100 123L148 136L175 117L203 127V180H-15Z" fill="#295a70"/>
+        <rect y="153" width="200" height="90" fill="url(#water)"/>
+        <path stroke="#9dd2cb" opacity=".65" stroke-linecap="round" d="M4 157h58m30 0h79m-142 7h63m56 0h47m-138 3h25m26 0h20m-93 13h40m-32 5h67m19 8h69M8 201h24m72 5h78m-74 8h37m-107 4h17"/>
+        <g fill="#fffbe0" opacity=".78"><circle cx="84" cy="41" r="1.4"/><circle cx="118" cy="22" r="1"/><circle cx="163" cy="84" r="1.7"/><circle cx="67" cy="88" r="1"/></g>
+        <path d="M0 212L129-5h34L19 235H0ZM42 235L190-5h6L48 235Z" fill="#defff8" opacity=".12"/>
+        <path d="M-10 67H207M-10 153H207M100-6V238" stroke="#142e44" stroke-width="6"/>
+        <path d="M-10 63H207M-10 149H207M96-6V238" stroke="#76989e" stroke-width="1.6"/>
+      </g>
+      <rect x="-17" y="233" width="234" height="12" rx="3" fill="#65848e" stroke="#193448" stroke-width="3"/>
+      <rect x="-13" y="245" width="226" height="8" rx="2" fill="#172b3d"/>
+    </g>
+    <g id="fence" fill="none" stroke="#13293b">
+      <path d="M0 48V3H96V48M0 19H96M48 3V48" stroke-width="4"/>
+      <path d="M0 1H96" stroke="#84a0a0" stroke-width="1.4"/>
+      <path d="M0 46H96" stroke-width="6"/>
+    </g>
+    <g id="gear" fill="none" stroke="#213e4a">
+      <circle r="42" stroke-width="14" stroke-dasharray="9 9.85"/>
+      <circle r="33" stroke-width="10"/>
+      <path d="M0-35V35M-30 17L30-17M-30-17L30 17" stroke-width="9"/>
+      <circle r="12" fill="#60818a" stroke-width="6"/>
+      <use xlink:href="#bolt"/>
+    </g>
+  </defs>
+  <rect width="960" height="448" fill="url(#wall)"/>
+  <use xlink:href="#port" x="76" y="43"/><use xlink:href="#port" x="380" y="43"/><use xlink:href="#port" x="684" y="43"/>
+  <use xlink:href="#vent" x="103" y="320"/><use xlink:href="#vent" x="385" y="321"/><use xlink:href="#vent" x="765" y="319"/>
+  <use xlink:href="#gear" transform="translate(340 323) scale(1.35)"/><use xlink:href="#gear" transform="translate(414 300) scale(.65)"/>
+  <use xlink:href="#gear" transform="translate(609 344) scale(.82)"/><use xlink:href="#gear" transform="translate(675 300) scale(1.1)"/>
+  <rect x="0" y="305" width="960" height="18" fill="url(#pipe)"/>
+  <rect x="0" y="324" width="960" height="8" fill="url(#pipe)"/>
+  <use xlink:href="#pillar" x="2"/><use xlink:href="#pillar" x="306"/><use xlink:href="#pillar" x="610"/><use xlink:href="#pillar" x="914"/>
+  <g fill="none" stroke-linecap="round">
+    <path d="M-24 44Q124 172 321 18Q493 102 628 7Q767 121 994 30" stroke="#112335" stroke-width="6"/>
+    <path d="M-10 77Q164 8 355 66Q474 122 641 56Q749 6 961 55" stroke="#132e3a" stroke-width="4"/>
+    <path d="M0 18H960" stroke="#091e2d" stroke-width="28"/>
+    <path d="M0 15H960" stroke="#356075" stroke-width="17"/>
+    <path d="M0 7H960" stroke="#71979e" stroke-width="2"/>
+  </g>
+  <path d="M20 25v364M938 25v364" stroke="#ac7e59" stroke-width="8"/>
+  <g transform="translate(0 337)">
+    <use xlink:href="#fence"/><use xlink:href="#fence" x="96"/><use xlink:href="#fence" x="192"/><use xlink:href="#fence" x="288"/><use xlink:href="#fence" x="384"/>
+    <use xlink:href="#fence" x="480"/><use xlink:href="#fence" x="576"/><use xlink:href="#fence" x="672"/><use xlink:href="#fence" x="768"/><use xlink:href="#fence" x="864"/>
+  </g>
+  <rect y="384" width="960" height="64" fill="#122634"/>
+  <rect y="404" width="960" height="12" fill="url(#pipe)"/>
+  <rect y="418" width="960" height="7" fill="url(#pipe)"/>
+</svg>

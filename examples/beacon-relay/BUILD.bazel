@@ -1,4 +1,5 @@
 load("@aspect_rules_js//js:defs.bzl", "js_library")
+load("//bazel:game_bundle.bzl", "xr_player_assets")
 load("//bazel:xrack.bzl", "xr_ui_library", "xr_ui_test")
 load("@rules_python//python:defs.bzl", "py_binary")
 load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
@@ -1586,6 +1587,108 @@ rust_test(
         "//crates/xrack-renderer-wgpu:xrack_renderer_wgpu",
         "//crates/xrack-runtime:xrack_runtime",
         "@crates//:png",
+        "@crates//:pollster",
+        "@crates//:wgpu",
+    ],
+)
+
+_EFFECTS_2D_SOURCES = _GAME2D_SOURCES + [
+    "//crates/xrack:ui/game_viewport2d.xr",
+    "//crates/xrack:ui/animation_action.xr",
+    "//crates/xrack:ui/canvas.xr",
+    "//crates/xrack:ui/lighting2d.xr",
+    "//crates/xrack:ui/skeleton2d.xr",
+]
+
+_LANTERN_SOURCES = _EFFECTS_2D_SOURCES + [
+    "lamplighter.xr",
+    "lantern-room.xr",
+    "//crates/xrack:ui/tile_lighting.xr",
+]
+
+_LANTERN_ART = ["lantern-hall.svg", "lantern-spark.svg"]
+
+xr_ui_library(
+    name = "lantern_relay_ui",
+    src = "lantern-relay.xr",
+    assets = _LANTERN_ART,
+    external_assets = True,
+    sources = _LANTERN_SOURCES,
+    visibility = ["//benchmarks:__pkg__"],
+)
+
+xr_player_assets(
+    name = "lantern_art",
+    player = "play_lantern_relay",
+    packs = [":lantern_relay_ui_assets"],
+)
+
+rust_binary(
+    name = "play_lantern_relay",
+    srcs = ["play_lantern_relay.rs"],
+    data = [":lantern_art"],
+    edition = "2024",
+    deps = [
+        ":lantern_relay_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
+rust_test(
+    name = "lantern_relay_test",
+    srcs = ["lantern_relay_test.rs"],
+    compile_data = ["lantern-relay.xr"],
+    data = _LANTERN_SOURCES + _LANTERN_ART,
+    edition = "2024",
+    tags = ["local", "manual", "no-sandbox", "requires-gpu"],
+    deps = [
+        ":lantern_relay_ui",
+        "//crates/xrack-testing:xrack_testing",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-renderer-wgpu:xrack_renderer_wgpu",
+        "//crates/xrack-runtime:xrack_runtime",
+        "@crates//:pollster",
+        "@crates//:wgpu",
+    ],
+)
+
+xr_ui_library(
+    name = "effects_probe_ui",
+    src = "effects-probe.xr",
+    assets = ["rover-atlas.png"],
+    sources = _EFFECTS_2D_SOURCES,
+)
+
+rust_test(
+    name = "effects_probe_test",
+    srcs = ["effects_probe_test.rs"],
+    compile_data = ["effects-probe.xr"],
+    data = _EFFECTS_2D_SOURCES + ["rover-atlas.png"],
+    edition = "2024",
+    size = "small",
+    deps = [
+        ":effects_probe_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-runtime:xrack_runtime",
+    ],
+)
+
+rust_test(
+    name = "effects_probe_gpu_test",
+    srcs = ["effects_probe_gpu_test.rs"],
+    compile_data = ["effects-probe.xr"],
+    data = _EFFECTS_2D_SOURCES + ["rover-atlas.png"],
+    edition = "2024",
+    tags = ["local", "manual", "no-sandbox", "requires-gpu"],
+    deps = [
+        ":effects_probe_ui",
+        "//crates/xrack-assets:xrack_assets",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-renderer-wgpu:xrack_renderer_wgpu",
+        "//crates/xrack-runtime:xrack_runtime",
         "@crates//:pollster",
         "@crates//:wgpu",
     ],

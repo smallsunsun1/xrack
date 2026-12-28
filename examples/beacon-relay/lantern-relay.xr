@@ -1,0 +1,277 @@
+import { TileCharacter2D, ParticleEmitter2D, ParticleStyle2D, ParticleKey2D } from "../../crates/xrack/ui/game2d.xr";
+import { GameViewport2D } from "../../crates/xrack/ui/game_viewport2d.xr";
+import { Lamplighter } from "lamplighter.xr";
+import { LanternHall } from "lantern-room.xr";
+
+struct Binding { action: string, key: string }
+
+component Charge inherits Rectangle {
+    in property <float> pulse;
+    in property <bool> powered;
+    width: 42px; height: 54px; background: #00000000;
+    Rectangle {
+        x: 2px; y: 44px; width: 38px; height: 7px; border-radius: 3px;
+        background: #192f42; border-width: 1px; border-color: #8d9d94;
+        Rectangle { x: 6px; y: 2px; width: 26px; height: 3px; border-radius: 1px;
+            background <- root.powered ? #5bfddd : #ffb555; }
+    }
+    Rectangle {
+        x: 8px; y <- root.powered ? 17px : 7px - 4px * root.pulse;
+        width: 26px; height: 26px; border-radius: 5px;
+        transform-origin-x: 13px; transform-origin-y: 13px; transform-rotation: 45;
+        border-width: 2px; border-color <- root.powered ? #63d4c1 : #ffedb2;
+        background <- root.powered ? #123f4f : #de7f34;
+        Rectangle {
+            x: 6px; y: 6px; width: 14px; height: 14px; border-radius: 3px;
+            background <- root.powered ? #557f80 : #fff6d1;
+        }
+    }
+}
+
+component Pad inherits Rectangle {
+    in property <string> label;
+    in property <bool> active;
+    in property <length> span: 86px;
+    in property <bool> on-press: false;
+    width <- root.span; height: 36px;
+    border-radius: 9px; border-width: 1px;
+    background <- touch.pressed || root.active ? #19495a : #132b3e;
+    border-color <- touch.pressed || root.active ? #8af4d6 : #325569;
+    signal tapped();
+    out property <bool> held <- touch.pressed;
+    Text {
+        width: 100%; height: 100%; horizontal-alignment: center; vertical-alignment: center;
+        font-size: 14px; font-weight: 600; text <- root.label; color: #ddf4ef;
+    }
+    touch := TouchArea {
+        width: 100%; height: 100%; multi-touch: true;
+        pointer-event(event) => {
+            if root.on-press ? event.kind == PointerEventKind.down
+                : event.kind == PointerEventKind.up && event.inside { root.tapped.emit(); }
+        }
+    }
+}
+
+export component LanternRelay inherits Window {
+    title: "XRack · Lantern Relay";
+    width: 960px; height: 576px; background: #0b1c2c;
+    in property <bool> realtime: true;
+    in property <bool> demo: false;
+    in property <bool> pixel-perfect: false;
+    in property <float> device-scale: 1;
+    out property <point2d> stage-origin <- stage.origin;
+    out property <float> stage-zoom <- stage.zoom;
+    signal demo-finished(success: bool, steps: int);
+    in-out property <bool> materials: true;
+    in-out property <bool> shadows: true;
+    in property <bool> local-shadows: true;
+    out property <bool> first: false;
+    out property <bool> second: false;
+    out property <bool> third: false;
+    out property <int> score <- (root.first ? 1 : 0) + (root.second ? 1 : 0) + (root.third ? 1 : 0);
+    out property <bool> won: false;
+    out property <point2d> position <- player.position;
+    out property <bool> grounded <- player.on-floor;
+    out property <int> live-sparks <- sparks.particle-count;
+    out property <bool> ready <- hall.valid && pilot.ready && sparks.appearance-valid;
+    out property <int> ticks: 0;
+    private property <float> pace: 0;
+    private property <float> stride: 0;
+    private property <float> raised: 0;
+    private property <bool> left: false;
+    private property <float> pulse <- 0.5 + 0.5 * Math.sin(root.ticks * 0.061);
+    private property <point2d> bulb <- pilot.bulb;
+    private property <point2d> lamp <- Point2D.new(root.position.x - 28px + root.bulb.x,
+        root.position.y - 26px + root.bulb.y);
+    private property <bool> jump-request: false;
+    private property <int> presses: 0;
+    private property <int> restarts: 0;
+    private property <[int]> grid <- root.build-grid();
+    private property <ParticleStyle2D> glitter: ParticleStyle2D {
+        amount: 22, lifetime: 0.77, lifetime-variation: 0.4,
+        direction: -90, spread: 315, speed-min: 55px, speed-max: 184px,
+        acceleration: Vector2D.new(0px,280px), start-size: 17px, end-size: 7px, tint: #ffe299,
+    };
+
+    private pure function build-grid() -> [int] {
+        let mut map: [int] = [];
+        for i in 420 {
+            let x = i % 30;
+            let y = Math.floor(i / 30);
+            let wall = y >= 12 || x == 0 || x == 29;
+            let pier = (y == 10 && x >= 6 && x <= 10)
+                || (y == 8 && x >= 13 && x <= 17)
+                || (y == 6 && x >= 20 && x <= 24);
+            Model.append(map, wall || pier ? 1 : -1);
+        }
+        map
+    }
+
+    private pure function near(x: length, y: length) -> bool {
+        Math.hypot((root.position.x - x) / 1px,(root.position.y - y) / 1px) <= 33
+    }
+
+    public function reset() {
+        root.first = false; root.second = false; root.third = false; root.won = false;
+        root.stride = 0; root.pace = 0; root.raised = 0; root.left = false;
+        root.ticks = 0; root.presses = keys.action-press-count("jump");
+        root.restarts = keys.action-press-count("reset");
+        root.jump-request = false;
+        player.teleport(Point2D.new(80px,364px)); sparks.reset();
+    }
+
+    mounted => { keys.focus(); }
+
+    // The player and regression replay share one 60 Hz simulation step.
+    public function step(axis: float, jump: bool) {
+        let dt = 1.0 / 60;
+        sparks.advance(dt);
+        if root.won { return; }
+        let v = Math.is-finite(axis) ? Math.clamp(axis,-1.0,1.0) : 0;
+        root.ticks += 1;
+        let x = root.position.x;
+        player.step(dt,v,jump);
+        if v != 0 { root.left = v < 0; }
+        let move = Math.abs((root.position.x - x) / 100px);
+        root.pace = Math.clamp(root.pace + (move > 0 && player.on-floor ? 0.14 : -0.11),0,1);
+        let phase = root.stride + move;
+        root.stride = phase - Math.floor(phase);
+        root.raised = Math.clamp(root.raised + (player.on-floor ? -0.12 : 0.10),0,1);
+        if !root.first && root.near(272px,292px) {
+            root.first = true; sparks.burst(Point2D.new(272px,292px),root.glitter);
+        }
+        if !root.second && root.near(496px,228px) {
+            root.second = true; sparks.burst(Point2D.new(496px,228px),root.glitter);
+        }
+        if !root.third && root.near(720px,164px) {
+            root.third = true; sparks.burst(Point2D.new(720px,164px),root.glitter);
+        }
+        if root.score == 3 && root.near(877px,361px) && player.on-floor {
+            root.won = true; sparks.burst(Point2D.new(880px,329px),root.glitter);
+        }
+    }
+
+    public function demo-step() {
+        let x = root.position.x;
+        let jump = root.grounded && ((!root.first && x >= 108px)
+            || (!root.second && x >= 332px) || (!root.third && x >= 556px));
+        root.step(x < 876px ? 1 : 0, jump);
+    }
+
+    clock := GameClock {
+        running <- root.realtime;
+        steps-per-second: 60;
+        step(dt, elapsed, tick) => {
+            if root.demo {
+                root.demo-step();
+                if tick >= 300 {
+                    root.demo-finished.emit(root.won && root.score == 3, root.ticks);
+                    root.close();
+                }
+                return;
+            }
+            let reset-count = keys.action-press-count("reset");
+            if reset-count != root.restarts { root.reset(); }
+            else {
+                let pad = (east.held ? 1.0 : 0.0) - (west.held ? 1.0 : 0.0);
+                let jump-count = keys.action-press-count("jump");
+                let up = jump-count != root.presses || root.jump-request;
+                root.jump-request = false; root.presses = jump-count;
+                root.step(pad != 0 ? pad : keys.action-axis("left","right"), up);
+            }
+        }
+    }
+
+    stage := GameViewport2D {
+        viewport-width <- root.content-width; viewport-height <- root.content-height;
+        design-width: 960px; design-height: 576px;
+        pixel-perfect <- root.pixel-perfect; device-scale <- root.device-scale;
+    }
+
+    keys := FocusScope {
+        width: 960px; height: 576px;
+        x <- stage.origin.x; y <- stage.origin.y;
+        transform-origin-x: 0px; transform-origin-y: 0px; transform-scale <- stage.zoom;
+        game-enabled: true; game-key-capture: true;
+        focus-on-click: true;
+        game-actions: [
+            Binding { action: "left", key: "ArrowLeft" }, Binding { action: "right", key: "ArrowRight" },
+            Binding { action: "left", key: "a" }, Binding { action: "right", key: "d" },
+            Binding { action: "jump", key: "ArrowUp" }, Binding { action: "jump", key: "Space" },
+            Binding { action: "jump", key: "w" }, Binding { action: "reset", key: "r" }
+        ];
+        Text { x: 32px; y: 17px; text: "LANTERN RELAY"; font-weight: 800; font-size: 23px; color: #f9dfad; }
+        Rectangle { x: 266px; y: 22px; width: 1px; height: 20px; background: #385366; }
+        Text { x: 287px; y: 25px; text <- root.demo ? "THE TIDEHOUSE   /   DEMO" : "THE TIDEHOUSE   /   04"; font-size: 13px; color: #87babb; }
+        Text { x: 720px; y: 23px; text: "BEACONS"; font-weight: 600; font-size: 14px; color: #9cbcca; }
+        for n in 3: Rectangle {
+            x <- 812px + n * 34px; y: 23px; width: 23px; height: 15px; border-radius: 4px;
+            background <- ((n == 0 && root.first) || (n == 1 && root.second) || (n == 2 && root.third)) ? #71f5d9 : #254758;
+        }
+        Rectangle {
+            y: 64px; width: 960px; height: 448px; clip: true; background: #142837;
+            hall := LanternHall {
+                tiles <- root.grid; light <- root.lamp; left <- root.left;
+                pulse <- root.pulse; complete <- root.score == 3;
+                shadows <- root.shadows; materials <- root.materials;
+                local-shadows <- root.local-shadows;
+            }
+            // The return hatch opens after collecting all three lights.
+            Rectangle {
+                x: 845px; y: 292px; width: 65px; height: 92px; border-radius: 11px;
+                background: #172837; border-width: 4px; border-color: #8c9184;
+                Rectangle {
+                    x: 9px; y: 10px; width: 47px; height: 82px; border-radius: 6px;
+                    background <- root.score == 3 ? @linear-gradient(0deg, #075263 0%, #42e3c2 100%) : @linear-gradient(0deg, #0d2232 0%, #365260 100%);
+                }
+                Text { y: 16px; width: 100%; horizontal-alignment: center; font-size: 13px;
+                    text <- root.score == 3 ? "EXIT" : "LOCK";
+                    color <- root.score == 3 ? #fcffcf : #f6b17a; font-weight: 700; }
+            }
+            Charge { x: 251px; y: 269px; powered <- root.first; pulse <- root.pulse; }
+            Charge { x: 475px; y: 205px; powered <- root.second; pulse <- 1 - root.pulse; }
+            Charge { x: 699px; y: 141px; powered <- root.third; pulse <- root.pulse; }
+            player := TileCharacter2D {
+                tiles <- root.grid; map-columns: 30; tile-width: 32px; tile-height: 32px;
+                body-width: 24px; body-height: 40px; position: Point2D.new(80px,364px);
+                speed: 240px; jump-speed: 442px; gravity: 930px;
+                jump-buffer-seconds: 0.12; coyote-seconds: 0.1; air-jumps: 1; air-jump-speed: 340px;
+            }
+            pilot := Lamplighter {
+                x <- root.position.x - 28px; y <- root.position.y - 26px;
+                stride <- root.stride; running <- root.pace; raised <- root.raised; left <- root.left;
+            }
+            sparks := ParticleEmitter2D {
+                width: 960px; height: 448px; auto-clock: false; seed: 309; capacity: 96;
+                atlas: @image-url("lantern-spark.svg"); columns: 4; rows: 1; frame-count: 4;
+                align-velocity: true; use-tint: true; stretch: 0.05; spin: 82;
+                curve: [
+                    ParticleKey2D { phase: 0, scale: 0.45, tint: #fffed8, opacity: 1 },
+                    ParticleKey2D { phase: 0.18, scale: 1.3, tint: #fff3ac, opacity: 1 },
+                    ParticleKey2D { phase: 0.65, scale: 0.9, tint: #68ffdd, opacity: 0.84 },
+                    ParticleKey2D { phase: 1, scale: 0.2, tint: #46a5ca, opacity: 0 },
+                ];
+            }
+            if root.won: Rectangle {
+                x: 244px; y: 126px; width: 472px; height: 168px; border-radius: 22px;
+                border-width: 2px; border-color: #6fdcc6; background: #0c2438f7;
+                Text { y: 20px; width: 100%; text: "ALL THREE BEACONS ONLINE"; font-weight: 600;
+                    color: #70e5ca; horizontal-alignment: center; font-size: 13px; }
+                Text { y: 49px; width: 100%; text: "The harbor is lit"; font-weight: 700; font-size: 35px;
+                    color: #ffe6b4; horizontal-alignment: center; }
+                Text { y: 108px; width: 100%; text <- root.demo ? "Replay complete" : "Press R or tap Reset to play again";
+                    color: #acd4dc; horizontal-alignment: center; font-size: 16px; }
+            }
+        }
+        west := Pad { x: 23px; y: 526px; span: 62px; label: "Left"; active <- keys.action-pressed("left"); tapped => { keys.focus(); } }
+        east := Pad { x: 95px; y: 526px; span: 62px; label: "Right"; active <- keys.action-pressed("right"); tapped => { keys.focus(); } }
+        Pad { x: 167px; y: 526px; label: "Jump"; on-press: true; active <- keys.action-pressed("jump");
+            tapped => { root.jump-request = true; keys.focus(); } }
+        Text { x: 275px; y: 536px; font-size: 14px; color: #c1e3df;
+            text <- root.won ? "Relay complete" : root.score == 3 ? "Reach the green hatch on the right"
+                : "A / D   Move      W   Double jump      Collect all three lights"; }
+        Pad { x: 744px; y: 526px; span: 94px; label: "Materials"; active <- root.materials;
+            tapped => { root.materials = !root.materials; keys.focus(); } }
+        Pad { x: 849px; y: 526px; label: "Reset"; tapped => { root.reset(); keys.focus(); } }
+    }
+}

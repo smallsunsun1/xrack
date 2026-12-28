@@ -1,0 +1,163 @@
+// Light positions are in the layer's logical coordinate system, +Y down.
+// A shadow texture stores one light's visibility in alpha, white = visible.
+export struct Light2D {
+    position: point2d, elevation: length, radius: length, tint: color, intensity: float,
+    direction: float, inner-angle: float, outer-angle: float,
+    visibility: string, shadow-strength: float, mask-origin: point2d, mask-side: length,
+}
+
+export global Lights2D {
+    pure function point(at: point2d, height: length, radius: length, tint: color, power: float) -> Light2D {
+        Light2D {
+            position: at, elevation: height, radius: radius, tint: tint, intensity: power,
+            direction: 0, inner-angle: 360, outer-angle: 360, visibility: "", shadow-strength: 1,
+            mask-origin: Point2D.new(0px,0px), mask-side: 0px,
+        }
+    }
+
+    pure function spot(light: Light2D, direction: float, inner: float, outer: float) -> Light2D {
+        Light2D { direction: direction, inner-angle: inner, outer-angle: outer, ..light }
+    }
+
+    pure function masked(light: Light2D, visibility: string, strength: float) -> Light2D {
+        Light2D { visibility: visibility, shadow-strength: strength,
+            mask-origin: Point2D.new(0px,0px), mask-side: 0px, ..light }
+    }
+
+    // The center of this square tracks the lamp. Its side is two radii.
+    pure function local-mask(light: Light2D, visibility: string, strength: float) -> Light2D {
+        root.mask-region(light, visibility, strength,
+            Point2D.new(light.position.x - light.radius,light.position.y - light.radius),2 * light.radius)
+    }
+
+    pure function mask-region(light: Light2D, visibility: string, strength: float,
+        origin: point2d, side: length) -> Light2D {
+        Light2D { visibility: visibility, shadow-strength: strength, mask-origin: origin, mask-side: side, ..light }
+    }
+}
+
+struct LayerLightParameters {
+    origin: point2d, ambient: color, surface: vector3d, emission-gain: float, exposure: float,
+    lamp-count: int, use-normal: bool, use-orm: bool, use-emission: bool, green-up: bool,
+    pose0: vector3d, limits0: vector3d, cone0: vector3d, tint0: color, mask0: float, region0: vector3d,
+    pose1: vector3d, limits1: vector3d, cone1: vector3d, tint1: color, mask1: float, region1: vector3d,
+    pose2: vector3d, limits2: vector3d, cone2: vector3d, tint2: color, mask2: float, region2: vector3d,
+    pose3: vector3d, limits3: vector3d, cone3: vector3d, tint3: color, mask3: float, region3: vector3d,
+    pose4: vector3d, limits4: vector3d, cone4: vector3d, tint4: color, mask4: float, region4: vector3d,
+    pose5: vector3d, limits5: vector3d, cone5: vector3d, tint5: color, mask5: float, region5: vector3d,
+    pose6: vector3d, limits6: vector3d, cone6: vector3d, tint6: color, mask6: float, region6: vector3d,
+    pose7: vector3d, limits7: vector3d, cone7: vector3d, tint7: color, mask7: float, region7: vector3d,
+}
+
+// One material pass per layer. Canvas, scene and other named GPU textures
+// can be shared by many lights without uploading new images per frame.
+export component LitLayer2D inherits CustomRender {
+    in property <string> albedo-map;
+    in property <string> normal-map;
+    in property <string> orm-map;
+    in property <string> emission-map;
+    in property <point2d> origin;
+    in property <color> ambient: #404759;
+    in property <float> roughness: 0.7;
+    in property <float> metalness: 0;
+    in property <float> normal-strength: 1;
+    in property <bool> normal-green-up: true;
+    in property <float> emission-strength: 1;
+    in property <float> exposure: 1;
+    in property <[Light2D]> lights;
+    out property <int> light-count <- Math.min(Model.count(root.lights), 8);
+    out property <bool> overflow <- Model.count(root.lights) > root.light-count;
+    out property <bool> valid <- root.check-inputs();
+    private property <Light2D> missing;
+    private property <Light2D> lamp0 <- root.checked(0);
+    private property <Light2D> lamp1 <- root.checked(1);
+    private property <Light2D> lamp2 <- root.checked(2);
+    private property <Light2D> lamp3 <- root.checked(3);
+    private property <Light2D> lamp4 <- root.checked(4);
+    private property <Light2D> lamp5 <- root.checked(5);
+    private property <Light2D> lamp6 <- root.checked(6);
+    private property <Light2D> lamp7 <- root.checked(7);
+
+    private pure function check-inputs() -> bool {
+        if root.albedo-map == "" || root.overflow
+            || !Math.is-finite(root.origin.x / 1px) || !Math.is-finite(root.origin.y / 1px)
+            || !Math.is-finite(root.roughness) || !Math.is-finite(root.metalness)
+            || !Math.is-finite(root.normal-strength) || !Math.is-finite(root.emission-strength)
+            || !Math.is-finite(root.exposure) || root.roughness < 0 || root.roughness > 1
+            || root.metalness < 0 || root.metalness > 1 || root.normal-strength < 0
+            || root.emission-strength < 0 || root.exposure < 0 { return false; }
+        for light in root.lights { if !root.check-light(light) { return false; } }
+        true
+    }
+
+    private pure function check-light(light: Light2D) -> bool {
+        Math.is-finite(light.position.x / 1px) && Math.is-finite(light.position.y / 1px)
+            && Math.is-finite(light.elevation / 1px) && light.elevation >= 0px
+            && Math.is-finite(light.radius / 1px) && light.radius > 0px
+            && Math.is-finite(light.intensity) && light.intensity >= 0
+            && Math.is-finite(light.inner-angle) && Math.is-finite(light.outer-angle)
+            && Math.is-finite(light.direction) && light.inner-angle >= 0
+            && light.inner-angle <= light.outer-angle && light.outer-angle > 0 && light.outer-angle <= 360
+            && Math.is-finite(light.mask-origin.x / 1px) && Math.is-finite(light.mask-origin.y / 1px)
+            && Math.is-finite(light.mask-side / 1px) && light.mask-side >= 0px
+            && Math.is-finite(light.shadow-strength) && light.shadow-strength >= 0 && light.shadow-strength <= 1
+    }
+
+    private pure function pose(light: Light2D) -> vector3d {
+        Vector3D.new(light.position.x / 1px, light.position.y / 1px, light.elevation / 1px)
+    }
+
+    private pure function cone(light: Light2D) -> vector3d {
+        let angle = Math.to-radians(light.direction);
+        Vector3D.new(Math.cos(angle), Math.sin(angle), Math.cos(Math.to-radians(light.inner-angle * 0.5)))
+    }
+
+    private pure function limits(light: Light2D) -> vector3d {
+        Vector3D.new(light.radius / 1px, light.intensity,
+            light.outer-angle >= 360 ? -1.0 : Math.cos(Math.to-radians(light.outer-angle * 0.5)))
+    }
+
+    private pure function visibility-weight(light: Light2D) -> float {
+        light.visibility == "" ? 0.0 : light.shadow-strength
+    }
+
+    private pure function region(light: Light2D) -> vector3d {
+        Vector3D.new(light.mask-origin.x / 1px,light.mask-origin.y / 1px,light.mask-side / 1px)
+    }
+
+    // A zero light or a missing texture keeps its slot. Invalid records
+    // disable their own light instead of contaminating the other lights.
+    private pure function checked(index: int) -> Light2D {
+        let light = Model.at(root.lights, index, root.missing);
+        root.check-light(light) ? light : root.missing
+    }
+
+    renderer: "xrack.lit-layer-2d";
+    texture-inputs <- [
+        root.albedo-map, root.normal-map, root.orm-map, root.emission-map,
+        root.lamp0.visibility, root.lamp1.visibility, root.lamp2.visibility, root.lamp3.visibility, root.lamp4.visibility, root.lamp5.visibility, root.lamp6.visibility, root.lamp7.visibility,
+    ];
+    shader-uniforms <- LayerLightParameters {
+        origin: root.origin, ambient: root.ambient,
+        surface: Vector3D.new(Math.clamp(root.roughness, 0.0, 1.0), Math.clamp(root.metalness, 0.0, 1.0), Math.max(0.0, root.normal-strength)),
+        exposure: Math.max(root.exposure, 0.0), emission-gain: Math.max(root.emission-strength, 0.0),
+        lamp-count: root.light-count, use-normal: root.normal-map != "", use-orm: root.orm-map != "",
+        use-emission: root.emission-map != "", green-up: root.normal-green-up,
+        pose0: root.pose(root.lamp0), limits0: root.limits(root.lamp0), cone0: root.cone(root.lamp0),
+        tint0: root.lamp0.tint, mask0: root.visibility-weight(root.lamp0), region0: root.region(root.lamp0),
+        pose1: root.pose(root.lamp1), limits1: root.limits(root.lamp1), cone1: root.cone(root.lamp1),
+        tint1: root.lamp1.tint, mask1: root.visibility-weight(root.lamp1), region1: root.region(root.lamp1),
+        pose2: root.pose(root.lamp2), limits2: root.limits(root.lamp2), cone2: root.cone(root.lamp2),
+        tint2: root.lamp2.tint, mask2: root.visibility-weight(root.lamp2), region2: root.region(root.lamp2),
+        pose3: root.pose(root.lamp3), limits3: root.limits(root.lamp3), cone3: root.cone(root.lamp3),
+        tint3: root.lamp3.tint, mask3: root.visibility-weight(root.lamp3), region3: root.region(root.lamp3),
+        pose4: root.pose(root.lamp4), limits4: root.limits(root.lamp4), cone4: root.cone(root.lamp4),
+        tint4: root.lamp4.tint, mask4: root.visibility-weight(root.lamp4), region4: root.region(root.lamp4),
+        pose5: root.pose(root.lamp5), limits5: root.limits(root.lamp5), cone5: root.cone(root.lamp5),
+        tint5: root.lamp5.tint, mask5: root.visibility-weight(root.lamp5), region5: root.region(root.lamp5),
+        pose6: root.pose(root.lamp6), limits6: root.limits(root.lamp6), cone6: root.cone(root.lamp6),
+        tint6: root.lamp6.tint, mask6: root.visibility-weight(root.lamp6), region6: root.region(root.lamp6),
+        pose7: root.pose(root.lamp7), limits7: root.limits(root.lamp7), cone7: root.cone(root.lamp7),
+        tint7: root.lamp7.tint, mask7: root.visibility-weight(root.lamp7), region7: root.region(root.lamp7),
+    };
+}

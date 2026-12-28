@@ -2585,7 +2585,7 @@ where
             && yx == 0.
             && xx > 0.
             && yy > 0.
-            && self.renderer.accepts_glyph_instances()
+            && self.renderer.accepts_color_instances()
             && !swapped.iter().any(|v| *v)
             && self
                 .image_info(image)

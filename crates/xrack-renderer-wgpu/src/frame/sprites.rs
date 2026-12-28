@@ -1,4 +1,4 @@
-//! Retain one homogeneous sprite run across adjacent frames.
+//! Retain independent homogeneous sprite layers across adjacent frames.
 //! The normal painter remains responsible for clipping, blending and order.
 use crate::{CanvasTransform, Rect, Renderer, image::QuadBounds, primitive::Primitive};
 use xrack_layout::LayoutNode;
@@ -17,21 +17,52 @@ struct Slot {
 
 #[derive(Default)]
 pub(crate) struct Cache {
+    runs: Vec<Run>,
+    next: usize,
+    retained: usize,
+}
+
+#[derive(Default)]
+struct Run {
     source: Option<ImageId>,
     slots: Vec<Slot>,
     quads: Vec<Quad>,
-    used: bool,
-    transform: Option<[f32; 6]>,
+    placement: Option<([f32; 6], Rect, f32)>,
 }
 
 impl Cache {
+    pub(crate) fn candidate(group: &Node, layout: &LayoutNode) -> bool {
+        let count = group.children.len();
+        (MIN..=MAX).contains(&count)
+            && group.children[0].kind == ItemKind::Sprite2D
+            && layout.paint_entry_count() == count
+            && layout.children.len() == count
+    }
+
     pub fn begin_frame(&mut self, replaced: bool) {
-        if replaced || !self.used {
-            self.source = None;
-            self.slots.clear();
-            self.quads.clear();
+        self.runs.truncate(if replaced { 0 } else { self.next });
+        self.next = 0;
+        self.retained = 0;
+    }
+
+    // Paint order is only a reuse hint. Each layer resolves its first image
+    // and compares individual identities, clips, bounds and transforms.
+    // Charge one shared budget so a scrolling level cannot grow it per layer.
+    fn take_run(&mut self, count: usize) -> Option<(usize, Run)> {
+        if self.next >= MAX / MIN || count > MAX - self.retained {
+            return None;
         }
-        self.used = false;
+        let index = self.next;
+        self.next += 1;
+        if index == self.runs.len() {
+            self.runs.push(Run::default());
+        }
+        let mut run = std::mem::take(&mut self.runs[index]);
+        if run.slots.capacity() > count * 2 || run.quads.capacity() > count * 2 {
+            // Release the memory of a formerly large layer after a split.
+            run = Run::default();
+        }
+        Some((index, run))
     }
 }
 
@@ -45,15 +76,12 @@ impl Renderer {
         scale: f32,
     ) -> Result<bool, String> {
         let count = group.children.len();
-        if self.sprites.used
-            || !(MIN..=MAX).contains(&count)
-            || group.children[0].kind != ItemKind::Sprite2D
-            || layout.paint_entry_count() != count
-            || layout.children.len() != count
-        {
+        if !Cache::candidate(group, layout) {
             return Ok(false);
         }
-        let mut cache = std::mem::take(&mut self.sprites);
+        let Some((index, mut cache)) = self.sprites.take_run(count) else {
+            return Ok(false);
+        };
         if !self.collect_sprites(&mut cache, group, layout, clip, transform, scale)? {
             // A late rejection must not publish a partially patched run.
             return Ok(false);
@@ -62,24 +90,26 @@ impl Renderer {
             return Ok(false);
         };
         self.draw_image_batch_with_uv_axes(texture, &cache.quads, &[]);
-        cache.used = true;
-        self.sprites = cache;
+        self.sprites.retained += count;
+        self.sprites.runs[index] = cache;
         Ok(true)
     }
 
     fn collect_sprites(
         &mut self,
-        cache: &mut Cache,
+        cache: &mut Run,
         group: &Node,
         layout: &LayoutNode,
         clip: Rect,
         transform: CanvasTransform,
         scale: f32,
     ) -> Result<bool, String> {
-        let signature = transform.coefficients();
-        if cache.transform != Some(signature) {
+        // The outer clip can change independently of each child's local
+        // bounds, for example when a parent panel is resized.
+        let signature = (transform.coefficients(), clip, scale);
+        if cache.placement != Some(signature) {
             cache.source = None;
-            cache.transform = Some(signature);
+            cache.placement = Some(signature);
         }
         let mut texture = None;
         let mut reused = 0;
@@ -154,4 +184,25 @@ impl Renderer {
         self.display_batch_stats.prepared_sprite_quads += count as u64 - reused;
         Ok(true)
     }
+}
+
+#[test]
+fn layer_budget_resets_after_damage_and_canvas_replacement() {
+    let mut cache = Cache::default();
+    let (first, _) = cache.take_run(MAX - MIN).unwrap();
+    assert_eq!(first, 0);
+    cache.retained = MAX - MIN;
+    assert!(cache.take_run(MIN + 1).is_none());
+    assert_eq!(cache.take_run(MIN).unwrap().0, 1);
+    cache.retained = MAX;
+    assert!(cache.take_run(MIN).is_none());
+    cache.begin_frame(false);
+    assert_eq!(cache.take_run(MAX).unwrap().0, 0);
+    cache.begin_frame(false);
+    assert_eq!(cache.runs.len(), 1);
+    cache.begin_frame(false);
+    assert!(cache.runs.is_empty());
+    let _ = cache.take_run(MIN);
+    cache.begin_frame(true);
+    assert!(cache.runs.is_empty());
 }

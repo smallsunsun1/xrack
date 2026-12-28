@@ -1,0 +1,168 @@
+import { GameViewport2D } from "../../crates/xrack/ui/game_viewport2d.xr";
+import { Canvas, Canvas2D } from "../../crates/xrack/ui/canvas.xr";
+import { Light2D, Lights2D, LitLayer2D } from "../../crates/xrack/ui/lighting2d.xr";
+import { AnimatedSprite2D, SpriteClip2D, SpriteMarker2D,
+    ParticleEmitter2D, ParticleKey2D, ParticleStyle2D } from "../../crates/xrack/ui/game2d.xr";
+import { AnimationSync, TimelineMarker } from "../../crates/xrack/ui/animation_timeline.xr";
+import { Bone2D, Joint2D, Skeleton2D } from "../../crates/xrack/ui/skeleton2d.xr";
+
+export component EffectsProbe inherits Window {
+    width: 192px; height: 144px; background: #070f19;
+    in-out property <int> mode: 0;
+    in-out property <float> blend: 0;
+    in-out property <float> action: 0;
+    in-out property <float> phase: 0;
+    in-out property <float> speed: 1;
+    in-out property <bool> invalid-curve: false;
+    in-out property <bool> variable: false;
+    in-out property <int> capacity: 16;
+    out property <bool> appearance-valid <- sparks.appearance-valid;
+    out property <int> live <- sparks.particle-count;
+    out property <int> drained: 0;
+    out property <bool> layer-valid <- lit.valid;
+    out property <int> light-count <- lit.light-count;
+    out property <bool> overflow <- lit.overflow;
+    out property <float> follower <- sync.target-phase;
+    out property <int> contacts <- sync.matched;
+    out property <bool> valid <- rig.valid;
+    private property <Joint2D> tip <- rig.joint("tip");
+    out property <point2d> endpoint <- root.tip.position;
+    out property <int> frame <- hero.atlas-frame;
+    out property <float> time <- hero.time;
+    out property <string> clip <- hero.active-clip;
+    out property <int> events: 0;
+    out property <bool> accepted: false;
+
+    public function play(name: string) { root.accepted = hero.play-synced(name); }
+    public function seek(seconds: float) { hero.seek(seconds); }
+    public function step(seconds: float) { hero.advance(seconds); sparks.advance(seconds); }
+    public function spray() { sparks.burst(Point2D.new(72px,116px),root.burst); }
+    public function reset() { sparks.reset(); }
+
+    private property <Light2D> key <- Lights2D.point(Point2D.new(96px,48px),32px,110px,#fff8e8,1.6);
+    private property <Light2D> fill <- Lights2D.point(Point2D.new(128px,48px),32px,72px,#609aff,1.5);
+    private pure function setup() -> [Light2D] {
+        if root.mode == 1 { return [Lights2D.masked(root.key,"probe-shadow",1)]; }
+        if root.mode == 2 { return [Lights2D.spot(root.key,0,30,80)]; }
+        if root.mode == 5 { return []; }
+        if root.mode == 6 { return [root.key,root.fill]; }
+        if root.mode == 8 { return [root.key,root.fill,root.key,root.key,root.key,root.key,root.key,root.key,root.fill]; }
+        if root.mode == 9 { return [Lights2D.spot(root.key,0,90,25)]; }
+        if root.mode == 10 || root.mode == 11 {
+            let lamp = Lights2D.point(Point2D.new(root.mode == 10 ? 64px : 128px,48px),32px,88px,#ffffff,1.5);
+            return [Lights2D.local-mask(lamp,"probe-shadow",1)];
+        }
+        [root.key]
+    }
+
+    Canvas {
+        canvas-width: 192px; canvas-height: 96px;
+        output-texture: "probe-color"; output-texture-only: true;
+        commands: [Canvas2D.rectangle(8px,8px,176px,80px,#8d7261)];
+    }
+    Canvas {
+        canvas-width: 8px; canvas-height: 8px;
+        output-texture: "probe-normal"; output-texture-only: true;
+        commands: [Canvas2D.rectangle(0px,0px,8px,8px,#dc80d8)];
+    }
+    Canvas {
+        canvas-width: 8px; canvas-height: 8px;
+        output-texture: "probe-orm"; output-texture-only: true;
+        commands: [Canvas2D.rectangle(0px,0px,8px,8px,#ff30ff)];
+    }
+    Canvas {
+        canvas-width: 192px; canvas-height: 96px;
+        output-texture: "probe-emission"; output-texture-only: true;
+        commands: [Canvas2D.rectangle(84px,36px,24px,24px,#24ed9f)];
+    }
+    Canvas {
+        canvas-width: 192px; canvas-height: 96px;
+        output-texture: "probe-shadow"; output-texture-only: true;
+        commands: [Canvas2D.rectangle(0px,0px,96px,96px,#ffffff)];
+    }
+    lit := LitLayer2D {
+        width: 192px; height: 96px;
+        albedo-map: "probe-color"; ambient: #000000;
+        normal-map <- root.mode == 3 ? "probe-normal" : "";
+        orm-map <- root.mode == 4 ? "probe-orm" : "";
+        emission-map <- root.mode == 5 ? "probe-emission" : "";
+        lights <- root.setup();
+    }
+
+    sync := AnimationSync {
+        source: "walk"; target: "run"; phase <- root.phase;
+        markers: [
+            TimelineMarker { clip: "walk", name: "left", position: 0.25 },
+            TimelineMarker { clip: "walk", name: "right", position: 0.75 },
+            TimelineMarker { clip: "run", name: "left", position: 0 },
+            TimelineMarker { clip: "run", name: "right", position: 0.75 },
+        ];
+    }
+    rig := Skeleton2D {
+        bones: [
+            Bone2D { name: "upper", parent: -1, anchor: Point2D.new(0px,0px), angle: 0 },
+            Bone2D { name: "elbow", parent: 0, anchor: Point2D.new(10px,0px), angle: 0 },
+            Bone2D { name: "tip", parent: 1, anchor: Point2D.new(10px,0px), angle: 0 },
+        ];
+        motion <- [rig.turn(0,0,0)];
+        target-motion <- [rig.turn(0,0,90)];
+        target-phase <- sync.target-phase; cross-fade <- root.blend;
+        root-bone: "elbow"; weight <- root.action;
+        overlay <- [rig.turn(0,0,-90),rig.turn(1,0,90)];
+    }
+    hero := AnimatedSprite2D {
+        x: 12px; y: 103px; width: 24px; height: 24px;
+        atlas: @image-url("rover-atlas.png"); columns: 2; rows: 2;
+        auto-clock: false; rate <- root.speed;
+        clips: [
+            SpriteClip2D { name: "walk", frames: [0,1,2,3], fps: 4, looping: true },
+            SpriteClip2D { name: "run", frames: [3,2,1,0,1,2,3,0], fps: 16, looping: true },
+            SpriteClip2D { name: "stop", frames: [1], fps: 1, looping: false },
+        ];
+        markers: [
+            SpriteMarker2D { clip: "walk", name: "left", frame: 1 },
+            SpriteMarker2D { clip: "walk", name: "right", frame: 3 },
+            SpriteMarker2D { clip: "run", name: "left", frame: 0 },
+            SpriteMarker2D { clip: "run", name: "right", frame: 6 },
+        ];
+        marker-reached(mark) => { root.events += 1; }
+    }
+    private property <ParticleStyle2D> burst <- ParticleStyle2D {
+        amount: root.variable ? 3 : 1, lifetime: 1, lifetime-variation: 0,
+        direction: 0, spread: 0, speed-min: 32px, speed-max: 32px, acceleration: Vector2D.new(0px,0px),
+        start-size: 16px, end-size: 16px, tint: #ffffff,
+    };
+    sparks := ParticleEmitter2D {
+        width: 192px; height: 144px;
+        auto-clock: false; seed: 83; capacity <- root.capacity;
+        atlas: @image-url("rover-atlas.png"); columns: 2; rows: 2; frame-count: 4;
+        spin: 90; stretch: 0.25; align-velocity: true; random-start <- root.variable;
+        use-tint: true; sampling: pixelated;
+        curve <- [
+            ParticleKey2D { phase: 0, scale: 0.5, tint: #ff0000, opacity: 1 },
+            ParticleKey2D { phase: root.invalid-curve ? 0 : 0.5, scale: 1, tint: #00ff00, opacity: 0.75 },
+            ParticleKey2D { phase: 1, scale: 0.25, tint: #0000ff, opacity: 0 },
+        ];
+        drained => { root.drained += 1; }
+    }
+}
+
+export component ViewportProbe inherits Window {
+    in property <length> screen-w;
+    in property <length> screen-h;
+    in property <float> density;
+    in property <bool> integral;
+    in property <point2d> point;
+    fit := GameViewport2D {
+        viewport-width <- root.screen-w; viewport-height <- root.screen-h;
+        design-width: 320px; design-height: 180px;
+        device-scale <- root.density; pixel-perfect <- root.integral;
+    }
+    out property <bool> valid <- fit.valid;
+    out property <bool> snapped <- fit.snapped;
+    out property <point2d> origin <- fit.origin;
+    out property <float> zoom <- fit.zoom;
+    out property <point2d> local <- fit.to-game(root.point);
+    out property <point2d> screen <- fit.to-viewport(root.local);
+    out property <bool> inside <- fit.contains(root.point);
+}

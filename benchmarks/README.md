@@ -16,13 +16,37 @@ GPU wait includes synchronization. These measurements exclude presentation.
 Run `bazel test --config=fast-ui //benchmarks:frame_regions_gpu_test` for
 byte comparisons against independent, uncached draws.
 
-Use `--check-work` to run all five cases and check the expected work.
+Use `--check-work` to run all six cases and check the expected work.
 The sparse sprite case refreshes 20 of 800 quads in each measured frame.
+Use `--layers` to isolate the three overlapping sprite layers. A different
+column of 20 sprites moves in each layer. The first sprite of every group
+renews its image binding, so 62 quads are prepared and 2,338 are reused.
+Combine `--layers --check-work` to check these counts without rendering 3D.
 The report separates `reused_sprites` (CPU preparation) from
 `compact_color_quads` (two-corner GPU instances when supported).
 `vertex_bytes` reports dynamic vertex uploads, not texture or driver memory.
 A changing frame must produce different pixel hashes. Compare hashes only
 for identical inputs on the same device, driver and backend.
+
+For a complete game run, use
+`bazel run -c opt //benchmarks:lantern_relay_bench -- --uhd`.
+It runs the same jump route as the native demo. One full warmup round
+precedes three measured rounds. Each sample covers one simulation tick,
+layout, encoding and waiting for GPU completion. The output is a 3840 × 2160
+offscreen target with a centered 3600 × 2160 playfield. The default without
+`--uhd` is 1920 × 1080. `--flat` disables the normal and ORM inputs, as in the
+player. Use `--full-mask` to compare the moving light's 424 × 424 padded local
+visibility texture with a 960 × 448 full-layer mask. `measured_map_texels`
+counts actual base-level repaints during the three measured rounds.
+The allocation, capture and reuse counters include warmup.
+`--capture <directory>` saves four PNGs during warmup only. Pass an
+absolute directory to a Bazel run.
+
+`ns_p50_p95_p99` reports total frame times in nanoseconds.
+`stage_ns_p50_p95_p99` reports, in order, simulation, preparation,
+submission and GPU wait. `over_60hz_budget` counts measured steps above
+16.67 ms. Compare identical viewports and drivers. This benchmark excludes
+the swapchain and display compositor.
 
 The compiler workflow retains a `render-baseline-<target>` JSONL artifact
 on macOS and Linux x64, and on the other runners for explicit hardware GPU

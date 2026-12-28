@@ -79,6 +79,23 @@ pub fn sample(input: KeyTable, order: Vec<i64>, phase: f64) -> BoneSamples {
     BoneSamples { keys }
 }
 
+/// Blend local pose offsets, including a return to the bind pose for bones
+/// absent from the destination. Masked overrides run after this operation.
+pub fn blend(mut source: BoneSamples, target: BoneSamples, weight: f64) -> BoneSamples {
+    if !(0.0..=1.0).contains(&weight) || source.keys.len() != target.keys.len() {
+        return BoneSamples::default();
+    }
+    if weight == 1.0 {
+        return target;
+    }
+    if weight > 0.0 {
+        for (a, b) in source.keys.iter_mut().zip(target.keys) {
+            *a = mix(a, &b, weight, false);
+        }
+    }
+    source
+}
+
 pub fn solve(input: PoseInput) -> PoseOutput {
     let PoseInput {
         bind,
@@ -155,4 +172,27 @@ pub fn solve(input: PoseInput) -> PoseOutput {
         };
     }
     PoseOutput { joints }
+}
+
+#[test]
+fn blend_turns_through_the_short_arc_and_releases_unkeyed_bones() {
+    let pose = |a, x| BoneSample {
+        angle: a,
+        offset: Vector2D::new(Length(x), Length(0.)),
+        keyed: true,
+    };
+    let source = BoneSamples {
+        keys: vec![pose(170., 0.), pose(-90., -4.)],
+    };
+    let target = BoneSamples {
+        keys: vec![pose(-170., 4.), BoneSample::default()],
+    };
+    let half = blend(source.clone(), target.clone(), 0.5);
+    assert_eq!(half.keys[0].angle.abs(), 180.);
+    assert_eq!(half.keys[0].offset.x.0, 2.);
+    assert_eq!(half.keys[1].angle, -45.);
+    assert_eq!(half.keys[1].offset.x.0, -2.);
+    assert!(!blend(source.clone(), target.clone(), 1.).keys[1].keyed);
+    assert!(blend(source.clone(), target, f64::NAN).keys.is_empty());
+    assert!(blend(source, BoneSamples::default(), 0.5).keys.is_empty());
 }

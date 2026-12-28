@@ -70,6 +70,10 @@ pub struct ParticleEmitterDefinition {
     pub enabled: bool,
     pub sprite: Image,
     pub sprite_frames: i64,
+    /// Zero columns uses one column per playback frame for legacy strips.
+    pub sprite_columns: i64,
+    pub sprite_rows: i64,
+    pub sprite_first_frame: i64,
     pub sprite_frame: Option<i64>,
     pub sprite_duration: f64,
     pub sprite_duration_variation: f64,
@@ -172,6 +176,9 @@ impl Default for ParticleEmitterDefinition {
             enabled: true,
             sprite: Image::default(),
             sprite_frames: 1,
+            sprite_columns: 0,
+            sprite_rows: 1,
+            sprite_first_frame: 0,
             sprite_frame: None,
             sprite_duration: 0.0,
             sprite_duration_variation: 0.0,
@@ -377,11 +384,13 @@ impl TrailTexcoordMode {
     }
 }
 
-/// A validated horizontal sprite sheet and its playback parameters.
+/// A validated row-major sprite sheet and a contiguous playback range.
 #[doc(hidden)]
 #[derive(Clone, Debug, PartialEq)]
 pub struct ParticleSprite {
     pub image: Image,
+    pub grid: [u32; 2],
+    pub first_frame: u32,
     pub frames: u32,
     pub frame_offset: u32,
     pub duration: f32,
@@ -526,9 +535,23 @@ impl ParticleEmitterDefinition {
     }
 
     fn prepare_sprite(&self) -> Option<ParticleSprite> {
-        let [width, _] = particle_png(&self.sprite)?;
+        let [width, height] = particle_png(&self.sprite)?;
         let frames = u32::try_from(self.sprite_frames).ok()?;
-        if !((1..=256).contains(&frames) && width.is_multiple_of(frames)) {
+        let columns = match self.sprite_columns {
+            0 => frames,
+            n => u32::try_from(n).ok()?,
+        };
+        let rows = u32::try_from(self.sprite_rows).ok()?;
+        let first_frame = u32::try_from(self.sprite_first_frame).ok()?;
+        // The decoded image budget also bounds the largest cell index
+        // below the exact integer limit of the GPU's f32 emitter record.
+        if !(1..=256).contains(&frames)
+            || columns == 0
+            || rows == 0
+            || !width.is_multiple_of(columns)
+            || !height.is_multiple_of(rows)
+            || first_frame.checked_add(frames)? > columns.checked_mul(rows)?
+        {
             return None;
         }
         let playback = SpritePlayback::from_name(&self.sprite_playback);
@@ -553,6 +576,8 @@ impl ParticleEmitterDefinition {
         };
         Some(ParticleSprite {
             image: self.sprite.clone(),
+            grid: [columns, rows],
+            first_frame,
             frames,
             frame_offset,
             duration: duration as f32,
@@ -1745,6 +1770,9 @@ fn prepare_particle_fields<'a>(
         enabled: field("enabled") != Some(&Value::Bool(false)),
         sprite: image("sprite"),
         sprite_frames: integer("sprite-frames").unwrap_or(defaults.sprite_frames),
+        sprite_columns: integer("sprite-columns").unwrap_or(defaults.sprite_columns),
+        sprite_rows: integer("sprite-rows").unwrap_or(defaults.sprite_rows),
+        sprite_first_frame: integer("sprite-first-frame").unwrap_or(defaults.sprite_first_frame),
         sprite_frame: integer("sprite-frame"),
         sprite_duration: float("sprite-duration").unwrap_or(defaults.sprite_duration),
         sprite_duration_variation: float("sprite-duration-variation")

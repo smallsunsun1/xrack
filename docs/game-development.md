@@ -13,6 +13,7 @@ Choose the smallest working game for the behavior you want to build.
 | Build an independent Cargo game with Rust plugins | [Orbit](../templates/cargo-game/lib.rs.in) | [Studio, scene editing, resource keys and packaging](cargo-game.md) |
 | Ship a project-owned HUD with local players and saved progress | [Field kit](../templates/field-kit/README.md) | [Game sessions](game-sessions.md), scene travel, inventory, input profiles, script traces and native player kits |
 | Build movement and interactions in Studio | [Automatic gate](../examples/game-editor/samples/gate.xr), [jumping](../examples/game-editor/samples/character.xr), [side view](../examples/game-editor/samples/platform.xr) | [Choose a controller](#choose-a-controller), [detect contact](#collisions-and-sensors), [time a hit](#frame-timing-and-markers) |
+| Make a lit 2D platformer | [Lantern Relay](#lantern-relay) | Contact markers, two-track skeletal animation, tile shadows, particle curves and gamepad-style touch controls |
 | Build a new grid game with 2D and 3D views | [Switchyard](../templates/switchyard/README.md) | [VS Code project creation](editor.md#start-a-2d3d-game-project), stage grid, markers, checkpoints |
 | Author tile levels and program puzzle logic | [Marker Workshop](../examples/beacon-relay/marker-workshop.xr) | [Stage editing](editor.md), `.xrstage`, Tiled stage import, live preview |
 | Build a Rust game without an application DSL | [Phase Lock](../examples/rust-native/src/lib.rs) | [Native Rust views](cargo.md), state selections, timing and picking |
@@ -20,6 +21,43 @@ Choose the smallest working game for the behavior you want to build.
 | Validate the player outside a window | [Ironwood simulation](../examples/ironwood/headless.rs) | Headless tests, map validation, command recordings, deterministic seeds |
 
 For large authored worlds, see [streaming and simulation](open-world.md) for stable object keys, rate limits, checkpoint recovery, peer projections and the headless workload.
+
+## Lantern Relay
+
+Run `bazel run //examples/beacon-relay:play_lantern_relay`. Move with A and D
+or the left and right arrows. Press W, Up or Space to jump. Press again for
+one mid-air jump. Collect all three lights and land at the green hatch.
+R restarts the round. The pads also accept touch. Toggle **Materials** to
+compare the same scene with and without the normal and ORM maps.
+Add `-- --demo` to the Bazel run command for a five-second automatic run.
+The player reaches the exit through the same collision solver, prints the
+outcome and closes the window. Set `XRACK_FRAME_PROFILE_DIR` to an absolute
+directory before launching to capture native frame timings.
+
+The player fits its 960 × 576 playfield into the available window using
+[GameViewport2D](../crates/xrack/ui/game_viewport2d.xr). The collision grid
+and light coordinates stay fixed across resizes. For 1080p and 4K offscreen
+measurements see the [Lantern Relay benchmark](../benchmarks/README.md).
+
+1. [The player](../examples/beacon-relay/lantern-relay.xr) uses a 60 Hz
+   `GameClock` and `TileCharacter2D`. Tap counts carry quick presses across
+   tick boundaries. The collision map doubles as the shadow geometry.
+2. [The rig](../examples/beacon-relay/lamplighter.xr) maps walk markers
+   to run markers, cross-fades the pose and raises one arm in flight.
+   A joint attachment supplies the lamp position.
+3. [The hall](../examples/beacon-relay/lantern-room.xr) draws paint,
+   normal and ORM textures from the same occupied cells. A visibility mask
+   affects just the beam. Emissive details remain lit behind the walls.
+4. A seeded burst plays the [four-cell spark strip](../examples/beacon-relay/lantern-spark.svg)
+   when the player collects each light. `external_assets = True` keeps both
+   SVG files in the external pack. Keep the player, its `.xrassets` manifest
+   and the matching `content` directory together when copying the game.
+   Run the player with `--verify-assets` to check the pack without a window.
+
+With a GPU, run `bazel test //examples/beacon-relay:lantern_relay_test`.
+The test sends keyboard and touch input, then checks a full jump route
+against the interpreter. Captured frames cover the material switch, jumps,
+each pickup, the exit and reset.
 
 ## Game and editor packages
 

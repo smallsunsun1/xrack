@@ -1,0 +1,47 @@
+// Fit a fixed game canvas in a resizable host. Input points and viewport
+// dimensions are logical pixels. The optional grid is in device pixels.
+export component GameViewport2D inherits Object {
+    in property <length> viewport-width;
+    in property <length> viewport-height;
+    in property <length> design-width;
+    in property <length> design-height;
+    in property <float> device-scale: 1;
+    in property <bool> pixel-perfect: false;
+
+    private pure function positive(n: float) -> bool { n > 0 && Math.is-finite(n) }
+    private property <bool> usable <- root.positive(root.viewport-width / 1px)
+        && root.positive(root.viewport-height / 1px) && root.positive(root.design-width / 1px)
+        && root.positive(root.design-height / 1px) && root.positive(root.device-scale);
+    private property <float> fit <- root.usable
+        ? Math.min(root.viewport-width / root.design-width,root.viewport-height / root.design-height) : 0;
+    private property <float> physical <- root.fit * root.device-scale;
+    out property <bool> valid <- root.usable && root.positive(root.physical)
+        && root.positive(root.viewport-width / 1px * root.device-scale)
+        && root.positive(root.viewport-height / 1px * root.device-scale);
+    // Shrink continuously when even a 1:1 image would crop the playfield.
+    out property <bool> snapped <- root.valid && root.pixel-perfect && root.physical >= 1;
+    out property <float> zoom <- !root.valid ? 1
+        : root.snapped ? Math.floor(root.physical) / root.device-scale : root.fit;
+    out property <length> draw-width <- root.valid ? root.design-width * root.zoom : 0px;
+    out property <length> draw-height <- root.valid ? root.design-height * root.zoom : 0px;
+    private pure function center(gap: length) -> length {
+        let margin = Math.max(0px,gap) * 0.5;
+        root.snapped ? Math.floor(margin / 1px * root.device-scale + 0.5) * 1px / root.device-scale : margin
+    }
+    out property <point2d> origin <- root.valid
+        ? Point2D.new(root.center(root.viewport-width - root.draw-width),root.center(root.viewport-height - root.draw-height))
+        : Point2D.new(0px,0px);
+
+    public pure function contains(point: point2d) -> bool {
+        root.valid && point.x >= root.origin.x && point.x < root.origin.x + root.draw-width
+            && point.y >= root.origin.y && point.y < root.origin.y + root.draw-height
+    }
+
+    public pure function to-game(point: point2d) -> point2d {
+        Point2D.new((point.x - root.origin.x) / root.zoom,(point.y - root.origin.y) / root.zoom)
+    }
+
+    public pure function to-viewport(point: point2d) -> point2d {
+        Point2D.new(root.origin.x + point.x * root.zoom,root.origin.y + point.y * root.zoom)
+    }
+}

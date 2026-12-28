@@ -1,6 +1,107 @@
 //! Animation math shared by the 2D and 3D hosts.
 use crate::{Length, Point3D, Quaternion3D, Vector3D, world::*};
 
+/// Pair unique contact names once when clip metadata changes. An unshared
+/// cue (such as a weapon sound) must not move a foot contact.
+pub fn phase_map(input: ClipSyncInput) -> ClipPhaseMap {
+    use std::collections::BTreeMap;
+    let durations = [input.source_duration, input.target_duration];
+    if input.source.is_empty()
+        || input.target.is_empty()
+        || !durations.iter().all(|&n| n.is_finite() && n > 0.)
+    {
+        return ClipPhaseMap::default();
+    }
+    let mut names = BTreeMap::<&str, [Option<f64>; 2]>::new();
+    for marker in &input.markers {
+        if marker.name.is_empty() {
+            continue;
+        }
+        for (i, clip) in [&input.source, &input.target].into_iter().enumerate() {
+            if marker.clip != *clip {
+                continue;
+            }
+            let value = if (0.0..=durations[i]).contains(&marker.position) {
+                if marker.position == durations[i] {
+                    0.
+                } else {
+                    marker.position / durations[i]
+                }
+            } else {
+                f64::NAN
+            };
+            let slot = &mut names.entry(&marker.name).or_default()[i];
+            // Duplicate names are ambiguous only if both clips use them.
+            *slot = Some(if slot.is_some() { f64::NAN } else { value });
+        }
+    }
+    let mut anchors = Vec::new();
+    for pair in names.into_values() {
+        if let [Some(source), Some(target)] = pair {
+            if !source.is_finite() || !target.is_finite() {
+                return ClipPhaseMap::default();
+            }
+            anchors.push(ClipPhaseAnchor { source, target });
+        }
+    }
+    anchors.sort_by(|a, b| a.source.total_cmp(&b.source));
+    // A cyclic permutation is valid. A second wrap would run a second
+    // destination cycle in one source cycle or reverse the contact order.
+    if anchors.len() > 1 {
+        let mut wraps = 0;
+        for (a, b) in anchors.iter().zip(anchors.iter().cycle().skip(1)) {
+            if a.source == b.source || a.target == b.target {
+                return ClipPhaseMap::default();
+            }
+            if b.target < a.target {
+                wraps += 1;
+            }
+        }
+        if wraps != 1 {
+            return ClipPhaseMap::default();
+        }
+    }
+    ClipPhaseMap {
+        anchors,
+        valid: true,
+    }
+}
+
+/// The empty map falls back to normalized time. Sampling never emits cues.
+pub fn sync_phase(plan: ClipPhaseMap, phase: f64) -> f64 {
+    if !phase.is_finite() {
+        return 0.;
+    }
+    let phase = phase - phase.floor();
+    let count = plan.anchors.len();
+    if !plan.valid || count == 0 {
+        return phase;
+    }
+    let end = plan
+        .anchors
+        .partition_point(|anchor| anchor.source <= phase);
+    let start = if end == 0 { count - 1 } else { end - 1 };
+    let a = &plan.anchors[start];
+    let b = &plan.anchors[end % count];
+    let span = |a: f64, b: f64| if b <= a { (1. - a) + b } else { b - a };
+    let source = span(a.source, b.source);
+    let target = span(a.target, b.target);
+    let elapsed = if phase < a.source {
+        (1. - a.source) + phase
+    } else {
+        phase - a.source
+    };
+    if !(source > 0. && target > 0. && elapsed >= 0. && elapsed <= source) {
+        return phase;
+    }
+    let time = a.target + (elapsed / source) * target;
+    if time.is_finite() {
+        time - time.floor()
+    } else {
+        phase
+    }
+}
+
 pub fn advance_position(current: f64, duration: f64, travel: f64, looping: bool) -> f64 {
     if looping && duration > 0. {
         let base = if current == duration { 0. } else { current };
@@ -331,4 +432,70 @@ pub(super) fn intervals(keys: &[BoneKey2D], order: &[i64], phase: f64) -> BoneIn
         }
     }
     BoneIntervals { rows }
+}
+
+#[cfg(test)]
+mod sync_tests {
+    use super::*;
+
+    fn mapping(cues: &[(&str, f64, f64)]) -> ClipPhaseMap {
+        let mut markers = vec![TimelineMarker {
+            clip: "a".into(),
+            name: "voice".into(),
+            position: 0.1,
+        }];
+        for &(name, left, right) in cues {
+            for (clip, position) in [("b", right), ("a", left)] {
+                markers.push(TimelineMarker {
+                    clip: clip.into(),
+                    name: name.into(),
+                    position,
+                });
+            }
+        }
+        phase_map(ClipSyncInput {
+            source: "a".into(),
+            target: "b".into(),
+            source_duration: 8.,
+            target_duration: 16.,
+            markers,
+        })
+    }
+
+    #[test]
+    fn sync_keeps_contact_order_and_wraps_in_both_directions() {
+        let plan = mapping(&[("right", 6., 4.), ("left", 2., 12.)]);
+        assert!(plan.valid);
+        assert_eq!(plan.anchors.len(), 2);
+        for (input, output) in [
+            (0.25, 0.75),
+            (0.5, 0.),
+            (0.75, 0.25),
+            (1., 0.5),
+            (-0.25, 0.25),
+            (8.125, 0.625),
+        ] {
+            assert_eq!(sync_phase(plan.clone(), input), output);
+        }
+        let uneven = mapping(&[("lift", 0., 0.), ("land", 4., 12.)]);
+        assert_eq!(sync_phase(uneven.clone(), 0.25), 0.375);
+        assert_eq!(sync_phase(uneven, 0.75), 0.875);
+        assert_eq!(sync_phase(mapping(&[("lift", 8., 4.)]), 0.25), 0.5);
+        assert_eq!(sync_phase(mapping(&[]), -0.25), 0.75);
+    }
+
+    #[test]
+    fn sync_rejects_ambiguous_and_non_finite_pairs() {
+        for plan in [
+            mapping(&[("left", 1., 0.), ("left", 2., 8.)]),
+            mapping(&[("lift", 1., 0.), ("land", 2., 16.)]),
+            mapping(&[("lift", 1., 0.), ("land", 1., 8.)]),
+            mapping(&[("lift", 1., 0.), ("peak", 2., 9.), ("land", 3., 8.)]),
+            mapping(&[("bad", f64::NAN, 0.)]),
+        ] {
+            assert!(!plan.valid);
+            assert_eq!(sync_phase(plan, 0.5), 0.5);
+        }
+        assert_eq!(sync_phase(mapping(&[]), f64::INFINITY), 0.);
+    }
 }

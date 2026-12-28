@@ -1,0 +1,58 @@
+// Two equivalent routes through the scene compiler. A low rate lets one
+// particle traverse the whole clip before the next birth at 16 seconds.
+struct GridEmitter {
+    position: point3d, color: color, size: float, lifetime: float, fade-out: float, rate: float,
+    sprite: image, sprite-frames: int, sprite-columns: int, sprite-rows: int, sprite-first-frame: int,
+    sprite-duration: float, sprite-playback: string, sprite-interpolate: bool,
+    velocity: vector3d, trail-segments: int, trail-duration: float, trail-end-scale: float,
+    trail-fade: float, trail-texcoord-mode: string, trail-texcoord-multiplier: float,
+}
+
+export component ParticleGrid inherits Window {
+    width: 320px; height: 160px; background: #000000;
+    in property <image> sheet;
+    in property <float> age: 0.1;
+    in property <string> mode: "loop";
+    in property <bool> tween;
+    in property <bool> ribbon;
+    in property <int> columns: 3;
+    in property <int> rows: 2;
+    in property <int> first: 2;
+    in property <int> frames: 3;
+    in property <bool> weighted;
+    private property <GridEmitter> source <- GridEmitter {
+        position: Point3D.new(root.ribbon ? -1.6 : 0, 0, 0), color: #ffffff,
+        size: root.ribbon ? 0.65 : 1.6, lifetime: 7, fade-out: 0, rate: 0.125,
+        sprite: root.sheet, sprite-frames: root.frames, sprite-columns: root.columns,
+        sprite-rows: root.rows, sprite-first-frame: root.first,
+        sprite-duration: 3, sprite-playback: root.mode, sprite-interpolate: root.tween,
+        velocity: Vector3D.new(root.ribbon ? 3.6 : 0, 0, 0),
+        trail-segments: root.ribbon ? 12 : 0, trail-duration: 1,
+        trail-end-scale: 1, trail-fade: 0, trail-texcoord-mode: "relative",
+        trail-texcoord-multiplier: 5,
+    };
+    SceneView3D {
+        width: 160px; height: 160px; scene-background: #000000;
+        camera-yaw: 0; camera-pitch: 0; camera-distance: 7;
+        particle-time <- root.age + 8; particle-emitters <- [root.source];
+        order-independent-transparency <- root.weighted;
+    }
+    SceneView3D {
+        x: 160px; width: 160px; height: 160px; scene-background: #000000;
+        camera-yaw: 0; camera-pitch: 0; camera-distance: 7;
+        order-independent-transparency <- root.weighted;
+        ParticleSystem3D {
+            time <- root.age + 8;
+            ParticleEmitter3D {
+                position <- root.source.position; color: #ffffff; size <- root.source.size;
+                lifetime: 7; fade-out: 0; rate: 0.125;
+                sprite <- root.sheet; sprite-frames <- root.frames;
+                sprite-columns <- root.columns; sprite-rows <- root.rows; sprite-first-frame <- root.first;
+                sprite-duration: 3; sprite-playback <- root.mode; sprite-interpolate <- root.tween;
+                velocity <- root.source.velocity; trail-segments <- root.source.trail-segments;
+                trail-duration: 1; trail-end-scale: 1; trail-fade: 0;
+                trail-texcoord-mode: "relative"; trail-texcoord-multiplier: 5;
+            }
+        }
+    }
+}

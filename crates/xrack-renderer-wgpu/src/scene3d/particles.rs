@@ -826,7 +826,8 @@ impl Batch {
         {
             let [width, height] = texture.size.map(|value| value as f32);
             let frames = sprite.frames as f32;
-            let cell = frames.recip();
+            let [columns, rows] = sprite.grid.map(|n| n as f32);
+            let aspect = (width / columns) / (height / rows);
             append_floats(
                 bytes,
                 [
@@ -836,10 +837,7 @@ impl Batch {
                     sprite.frame_offset as f32,
                 ],
             );
-            append_floats(
-                bytes,
-                [cell, 0.5 / width, 0.5 / height, width * cell / height],
-            );
+            append_floats(bytes, [columns, rows, sprite.first_frame as f32, aspect]);
             for value in [
                 sprite.playback as u32,
                 u32::from(sprite.interpolate),
@@ -1697,7 +1695,7 @@ impl ParticlePipelines {
                 let source = if prepared {
                     let mut path = source.into_owned();
                     if repeat {
-                        path = path.replacen("// XRack repeating ribbon texture", "uv.y = local.y;", 1);
+                        path = path.replacen("const REPEAT_RIBBON: bool = false;", "const REPEAT_RIBBON: bool = true;", 1);
                     }
                     path.push('\n');
                     path.push_str(&include_str!("particle_trail_render.wgsl")

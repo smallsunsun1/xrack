@@ -1,0 +1,82 @@
+import { AnimationSync, TimelineMarker } from "../../crates/xrack/ui/animation_timeline.xr";
+import { Skeleton2D, Bone2D, BoneKey2D, Joint2D } from "../../crates/xrack/ui/skeleton2d.xr";
+
+component Link inherits Rectangle {
+    in property <Joint2D> joint;
+    in property <color> enamel;
+    width: 7px; height: 12px; border-radius: 3px;
+    background <- root.enamel;
+    transform <- Transform2D.compose(Transform2D.translation(-3.5px,-3.5px), root.joint.transform);
+    Rectangle { x: 1.5px; y: 1.5px; width: 4px; height: 4px; border-radius: 2px; background: #253247; }
+}
+
+// Each track has its own contact timing. The lamp arm is an independent
+// masked action, so it can be raised in the middle of a stride.
+export component Lamplighter inherits Rectangle {
+    in property <float> stride;
+    in property <float> running;
+    in property <float> raised;
+    in property <bool> left;
+    out property <bool> ready <- rig.valid && contacts.valid;
+    width: 56px; height: 48px; background: #00000000;
+    transform <- Transform2D.around(Transform2D.scale(root.left ? -1 : 1,1),Point2D.new(28px,24px));
+
+    contacts := AnimationSync {
+        source: "walk"; target: "run";
+        phase <- root.stride;
+        markers: [
+            TimelineMarker { clip: "walk", position: 0, name: "port" },
+            TimelineMarker { clip: "walk", position: 0.5, name: "starboard" },
+            TimelineMarker { clip: "run", position: 0, name: "port" },
+            TimelineMarker { clip: "run", position: 0.43, name: "starboard" },
+        ];
+    }
+
+    private pure function gait(half: float, swing: float) -> [BoneKey2D] {
+        [
+            rig.turn(1,0,swing), rig.turn(1,half,-swing), rig.turn(1,1,swing),
+            rig.turn(2,0,-12), rig.turn(2,half * 0.5, -swing), rig.turn(2,half,-12),
+            rig.turn(3,0,-swing), rig.turn(3,half,swing), rig.turn(3,1,-swing),
+            rig.turn(4,half,-12), rig.turn(4,(1 + half) * 0.5,-swing), rig.turn(4,1,-12),
+            rig.turn(5,0,-75 - swing * 0.3), rig.turn(5,half,-75 + swing * 0.3), rig.turn(5,1,-75 - swing * 0.3)
+        ]
+    }
+    rig := Skeleton2D {
+        bones: [
+            Bone2D {name:"Body", parent:-1, anchor:Point2D.new(28px,30px), angle:0},
+            Bone2D {name:"Hip.L", parent:0, anchor:Point2D.new(-4px,0px), angle:0},
+            Bone2D {name:"Knee.L", parent:1, anchor:Point2D.new(0px,8px), angle:0},
+            Bone2D {name:"Hip.R", parent:0, anchor:Point2D.new(4px,0px), angle:0},
+            Bone2D {name:"Knee.R", parent:3, anchor:Point2D.new(0px,8px), angle:0},
+            Bone2D {name:"Arm", parent:0, anchor:Point2D.new(6px,-6px), angle:0},
+            Bone2D {name:"Lantern", parent:5, anchor:Point2D.new(0px,14px), angle:0}
+        ];
+        phase <- root.stride; motion <- root.gait(0.5, 6);
+        target-phase <- contacts.target-phase;
+        target-motion <- root.gait(0.43,47); cross-fade <- root.running;
+        overlay <- [rig.turn(5,0,-117)]; root-bone: "Arm"; weight <- root.raised;
+    }
+    private property <Joint2D> hand <- rig.joint("Lantern");
+    out property <point2d> bulb <- Point2D.new(root.left ? 56px - root.hand.position.x : root.hand.position.x, root.hand.position.y);
+
+    Link { joint <- rig.joint("Hip.L"); enamel: #a45035; }
+    Link { joint <- rig.joint("Knee.L"); enamel: #cc8960; }
+    Link { joint <- rig.joint("Hip.R"); enamel: #ed8841; }
+    Link { joint <- rig.joint("Knee.R"); enamel: #ffd785; }
+    Rectangle { x:12px; y:17px; width:11px; height:15px; border-radius:4px; background:#2a4c5c; border-width:2px; border-color:#e79753; }
+    Rectangle { x:17px; y:16px; width:22px; height:18px; border-radius:6px; background:#ed803d; border-width:2px; border-color:#763f3a; }
+    Rectangle { x:21px; y:25px; width:12px; height:3px; background:#ffd68c; }
+    Rectangle { x:14px; y:1px; width:29px; height:21px; border-radius:10px; background:#ffe1a3; border-width:1px; border-color:#fff0c9; }
+    Rectangle {
+        x:20px; y:5px; width:23px; height:14px; border-radius:6px;
+        background: @linear-gradient(169deg, #235469 0%, #092332 85%);
+        Rectangle { x:6px; y:4px; width:3px; height:6px; border-radius:1.5px; background:#a7fff8; }
+        Rectangle { x:15px; y:4px; width:3px; height:6px; border-radius:1.5px; background:#a7fff8; }
+    }
+    Link { joint <- rig.joint("Arm"); enamel:#ffae4c; }
+    Rectangle {
+        x <- root.hand.position.x - 5px; y <- root.hand.position.y - 6px;
+        width:10px; height:13px; border-radius:3px; border-color:#803f25; border-width:1.5px; background:#fff7a6;
+        Rectangle { x:2px; y:2px; width:6px; height:8px; border-radius:2px; background:#fffce3; }
+    }
+}

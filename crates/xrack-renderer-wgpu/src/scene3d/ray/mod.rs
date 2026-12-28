@@ -1,4 +1,6 @@
 //! Optional scene queries. Off does not allocate attachments or enable wgpu extensions.
+#[cfg(test)]
+mod coat_test;
 mod dispatch;
 mod light_history;
 use light_history::LightHistory;
@@ -271,6 +273,9 @@ pub(super) struct Inputs<'a> {
     pub path: &'a [usize],
     pub motion: Option<&'a w::TextureView>,
 }
+// Allocate just the selected traversal and lighting table on the first draw.
+type MaterialPrograms = [Option<Box<Programs>>; path::Shading::PIPELINES];
+
 #[derive(Default)]
 pub(super) struct View {
     recorded: bool,
@@ -278,7 +283,8 @@ pub(super) struct View {
     // Only the combinations of scheduling, material, lighting and depth
     // sampling used by this view need a compiled program.
     dispatch: OnceLock<dispatch::Mode>,
-    pipelines: [[Option<Box<Programs>>; 20]; 2],
+    // Compact traversal, light binning, then sample count and material variant.
+    pipelines: [[Option<Box<MaterialPrograms>>; 2]; 2],
     history: Option<History>,
     motion: Option<std::rc::Rc<std::cell::RefCell<super::motion::MotionHistory>>>,
 }
@@ -450,9 +456,11 @@ impl Programs {
                         ),
                         ("PT_LINEAR_LIGHTS", f64::from(linear_lights)),
                         ("PT_PHASE", f64::from(phase)),
-                        ("PT_TEXTURES", f64::from(shading.textures())),
+                        ("PT_TEXTURES", f64::from(shading.features().textures)),
                         ("PT_OPAQUE", f64::from(shading.opaque())),
                         ("PT_PLAIN", f64::from(shading == path::Shading::Plain)),
+                        ("PT_CLEARCOAT", f64::from(shading.features().clearcoat)),
+                        ("PT_ANISOTROPY", f64::from(shading.features().anisotropy)),
                         (
                             "PT_REPLAY",
                             f64::from(path::enabled() && settings().path_resample),
@@ -794,13 +802,15 @@ impl View {
         // light_eval.wgsl visits every light in order for counts up to
         // sixteen. Elide the cluster decoder for those exact same lists.
         let linear_lights = flags == PATH && cfg.debug == 0 && lights.len() <= 16;
-        let variant = gpu.shading.pipeline_index(multi, linear_lights);
+        let variant = gpu.shading.pipeline_index(multi);
         let mode = *self
             .dispatch
             .get_or_init(|| dispatch::Mode::select(d, query));
         let work = mode.work_bytes(extent, path_cache, path_resample);
         let split_paths = work.is_some();
-        let pipeline = self.pipelines[usize::from(split_paths)][variant].get_or_insert_with(|| {
+        let programs = self.pipelines[usize::from(split_paths)][usize::from(linear_lights)]
+            .get_or_insert_with(|| Box::new(std::array::from_fn(|_| None)));
+        let pipeline = programs[variant].get_or_insert_with(|| {
             Box::new(Programs::new(
                 d,
                 multi,

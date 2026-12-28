@@ -1152,6 +1152,7 @@ static LogicalResult verifyParticleEmitters(BindOp emitters, const Records &reco
        {"fade-in-effect", "string"}, {"fade-out-effect", "string"}, {"unified-color-variation", "bool"},
        {"intensity", "float"}, {"seed", "int"}, {"layers", "int"}, {"enabled", "bool"},
        {"sprite", "image"}, {"sprite-frames", "int"}, {"sprite-frame", "int"},
+       {"sprite-columns", "int"}, {"sprite-rows", "int"}, {"sprite-first-frame", "int"},
        {"sprite-duration", "float"}, {"sprite-duration-variation", "float"},
        {"sprite-playback", "string"}, {"sprite-interpolate", "bool"},
        {"sprite-random-start", "bool"}, {"sprite-billboard", "bool"}, {"color-table", "image"},

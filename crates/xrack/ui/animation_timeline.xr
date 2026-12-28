@@ -1,5 +1,43 @@
 export struct TimelineMarker { clip: string, name: string, position: float }
 
+// Markers use each clip's own time units. Only the ratio matters, so one
+// timeline can be measured in frames and its partner in seconds.
+struct ClipSyncInput {
+    source: string, target: string, source-duration: float, target-duration: float,
+    markers: [TimelineMarker],
+}
+struct ClipPhaseAnchor { source: float, target: float }
+struct ClipPhaseMap { anchors: [ClipPhaseAnchor], valid: bool }
+
+export component AnimationSync inherits Object {
+    in property <string> source;
+    in property <string> target;
+    in property <float> source-duration: 1;
+    in property <float> target-duration: 1;
+    in property <[TimelineMarker]> markers;
+    in property <float> phase;
+    private property <ClipPhaseMap> empty;
+    private property <ClipPhaseMap> plan <- Native.clip-phase-map(ClipSyncInput {
+        source: root.source, target: root.target, markers: root.markers,
+        source-duration: root.source-duration, target-duration: root.target-duration,
+    }, root.empty);
+    out property <bool> valid <- root.plan.valid && Math.is-finite(root.phase);
+    out property <int> matched <- Model.count(root.plan.anchors);
+    out property <float> target-phase <- Native.clip-phase(root.plan,root.phase);
+    public pure function sample(phase: float) -> float { Native.clip-phase(root.plan,phase) }
+
+    // A large fixed step can cross the end of one transition and begin a
+    // queued one before the player publishes its next state.
+    public pure function sample-pair(source: string, target: string, source-span: float, target-span: float, phase: float) -> float {
+        if source == root.source && target == root.target && source-span == root.source-duration
+            && target-span == root.target-duration { return root.sample(phase); }
+        let plan = Native.clip-phase-map(ClipSyncInput {
+            source: source, target: target, source-duration: source-span, target-duration: target-span, markers: root.markers,
+        }, root.empty);
+        Native.clip-phase(plan,phase)
+    }
+}
+
 struct MarkerInput { clip: string, start: float, end: float, duration: float, travel: float, looping: bool, markers: [TimelineMarker], remaining: int }
 struct MarkerOutput { markers: [TimelineMarker], overflow: bool }
 
@@ -20,6 +58,18 @@ export component AnimationMarkerBatch inherits Rectangle {
 
     public pure function advance-position(current: float, duration: float, travel: float, looping: bool) -> float {
         Native.advance-position(current, duration, travel, looping)
+    }
+
+    // A clip switch is a seek. Do not call collect or replay the old cues.
+    private property <ClipPhaseMap> empty-sync;
+    public function matched-phase(source: string, target: string, source-span: float, target-span: float, phase: float) -> float {
+        let mut markers: [TimelineMarker] = [];
+        for i in root.marker-count { Model.append(markers, root.marker-at(i)); }
+        let plan = Native.clip-phase-map(ClipSyncInput {
+            source: source, target: target, source-duration: source-span, target-duration: target-span, markers: markers,
+        }, root.empty-sync);
+        if !plan.valid || !Math.is-finite(phase) { return -1.0; }
+        Native.clip-phase(plan,phase)
     }
 
     public function begin() {

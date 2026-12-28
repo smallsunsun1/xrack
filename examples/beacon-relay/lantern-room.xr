@@ -1,0 +1,117 @@
+import { Canvas, Canvas2D } from "../../crates/xrack/ui/canvas.xr";
+import { Light2D, Lights2D, LitLayer2D } from "../../crates/xrack/ui/lighting2d.xr";
+import { TileLight2D } from "../../crates/xrack/ui/tile_lighting.xr";
+
+// Each plate contributes to the paint, normal and roughness buffers at
+// exactly the same cell position. The physics map is also the shadow map.
+component Plate inherits Rectangle {
+    in property <int> surface;
+    width: 32px; height: 32px;
+    background <- root.surface == 0 ? #42647a : root.surface == 1 ? #8080ff : #ffaa45;
+    Rectangle {
+        y: 5px; width: 31px; height: 26px;
+        background <- root.surface == 0 ? #244053 : root.surface == 1 ? #8080ff : #dbbd4b;
+    }
+    Rectangle {
+        width: 32px; height: 4px;
+        background <- root.surface == 0 ? #ffe2a7 : root.surface == 1 ? #80d6de : #ff45d0;
+    }
+    Rectangle {
+        width: 32px; height: 2px; y: 4px;
+        background <- root.surface == 0 ? #ca9652 : root.surface == 1 ? #804cfa : #ff5986;
+    }
+    Rectangle {
+        x: 3px; y: 9px; width: 25px; height: 19px; border-radius: 2px;
+        background <- root.surface == 0 ? #315b6a : root.surface == 1 ? #8080ff : #fd9d75;
+        Rectangle { x: 1px; width: 2px; height: 18px; background <- root.surface == 0 ? #618293 : root.surface == 1 ? #3180df : #ff5499; }
+        Rectangle { x: 22px; width: 2px; height: 18px; background <- root.surface == 0 ? #143347 : root.surface == 1 ? #c680ea : #ff6099; }
+        Rectangle { x: 6px; y: 6px; width: 12px; height: 6px; border-radius: 2px; background <- root.surface == 0 ? #172e3c : root.surface == 1 ? #80a9fa : #77ad00; }
+    }
+}
+
+component HallBuffer inherits Rectangle {
+    in property <int> surface;
+    in property <[int]> ledges;
+    width: 960px; height: 448px;
+    in property <string> texture-name;
+    texture-source <- root.texture-name;
+    texture-only: true;
+    background <- root.surface == 0 ? #173348 : root.surface == 1 ? #8080ff : #ffed00;
+    if root.surface == 0: Image {
+        source: @image-url("lantern-hall.svg");
+        width: 960px; height: 448px; image-fit: fill;
+    }
+    for cell in root.ledges: Plate {
+        x <- (cell % 30) * 32px;
+        y <- Math.floor(cell / 30) * 32px;
+        surface <- root.surface;
+    }
+}
+
+export component LanternHall inherits Rectangle {
+    width: 960px; height: 448px;
+    in property <[int]> tiles;
+    in property <point2d> light;
+    in property <bool> left;
+    in property <bool> complete;
+    in property <float> pulse;
+    in property <bool> shadows: true;
+    in property <bool> local-shadows: true;
+    in property <bool> materials: true;
+    out property <bool> valid <- final-pass.valid;
+    private property <Light2D> lamp <- Lights2D.point(root.light, 68px, 208px, #ffcd80, 3.8);
+    private property <Light2D> cone <- Lights2D.spot(root.lamp, root.left ? 187 : -7, 38, 116);
+
+    // Share the visible cell list across all three material passes.
+    private pure function occupied() -> [int] {
+        let mut indices: [int] = [];
+        for tile[i] in root.tiles {
+            if tile == 1 { Model.append(indices,i); }
+        }
+        indices
+    }
+    private property <[int]> ledges <- root.occupied();
+    HallBuffer { ledges <- root.ledges; surface: 0; texture-name: "relay-paint"; }
+    HallBuffer { ledges <- root.ledges; surface: 1; texture-name: "relay-normal"; }
+    HallBuffer { ledges <- root.ledges; surface: 2; texture-name: "relay-orm"; }
+
+    visibility := TileLight2D {
+        tiles <- root.tiles; map-columns: 30; center <- root.light;
+        tile-width: 32px; tile-height: 32px; radius <- root.lamp.radius; mask-grid: 8px;
+    }
+    Canvas {
+        canvas-width <- root.local-shadows ? visibility.mask-side : 960px;
+        canvas-height <- root.local-shadows ? visibility.mask-side : 448px;
+        output-texture: "relay-mask"; output-texture-only: true;
+        commands <- [root.local-shadows ? visibility.local-mask : visibility.mask];
+    }
+    Canvas {
+        canvas-width: 960px; canvas-height: 448px;
+        output-texture: "relay-stars"; output-texture-only: true;
+        commands: [
+            Canvas2D.ellipse(496px, 71px, 43px, 43px, #ffe2a6),
+            Canvas2D.ellipse(500px, 76px, 32px, 32px, #fff0c8),
+            Canvas2D.rectangle(290px, 40px, 9px, 3px, #67ffe4),
+            Canvas2D.rectangle(661px, 40px, 9px, 3px, #67ffe4)
+        ];
+    }
+    final-pass := LitLayer2D {
+        width: 960px; height: 448px;
+        albedo-map: "relay-paint";
+        normal-map <- root.materials ? "relay-normal" : "";
+        orm-map <- root.materials ? "relay-orm" : "";
+        emission-map: "relay-stars"; emission-strength: 0.68;
+        ambient: #9fb5d1;
+        lights <- [
+            root.local-shadows ? Lights2D.mask-region(root.cone,"relay-mask",root.shadows ? 0.96 : 0.0,
+                visibility.mask-origin,visibility.mask-side)
+                : Lights2D.masked(root.cone,"relay-mask",root.shadows ? 0.96 : 0.0),
+            Lights2D.point(root.light, 34px, 92px, #ffba60, 1.8),
+            Lights2D.point(Point2D.new(522px, 100px), 130px, 256px, #86ccff, 0.55),
+            Lights2D.point(Point2D.new(272px, 299px), 38px, 102px, #ffbf56, 1 + root.pulse),
+            Lights2D.point(Point2D.new(496px, 235px), 38px, 102px, #ffbe50, 1 + root.pulse),
+            Lights2D.point(Point2D.new(720px, 171px), 38px, 102px, #ffbf50, 1 + root.pulse),
+            Lights2D.point(Point2D.new(879px, 334px), 72px, 142px, root.complete ? #50ffda : #ff7f5a, 1.4)
+        ];
+    }
+}

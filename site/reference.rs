@@ -211,21 +211,117 @@ fn controls() -> Result<String, Box<dyn std::error::Error>> {
         rendered.push_str("</div></details>\n");
     }
     language_objects(&mut rendered)?;
+    game_modules(&mut rendered)?;
     rendered.push_str("</div>");
     Ok(rendered)
 }
 
-fn language_objects(rendered: &mut String) -> Result<(), Box<dyn std::error::Error>> {
-    use xrack_syntax::ast::Member;
+fn spelling(ty: &Type) -> String {
+    match ty {
+        Type::Record(name) => name.to_string(),
+        Type::RecordList(name) => format!("[{name}]"),
+        _ => ty.name().into_owned(),
+    }
+}
 
-    fn spelling(ty: &Type) -> String {
-        match ty {
-            Type::Record(name) => name.to_string(),
-            Type::RecordList(name) => format!("[{name}]"),
-            _ => ty.name().into_owned(),
+fn public_members(
+    component: &xrack_syntax::ast::Component,
+) -> Result<Vec<String>, std::fmt::Error> {
+    use xrack_syntax::ast::Member;
+    let mut api = Vec::new();
+    for member in &component.members {
+        match member {
+            Member::Property(property) if property.visibility != "private" => {
+                api.push(format!(
+                    "{} {}: {}",
+                    property.visibility,
+                    property.name,
+                    spelling(&property.ty)
+                ));
+            }
+            Member::Callback(callback) if !callback.private && callback.observation.is_none() => {
+                let params = callback
+                    .parameters
+                    .iter()
+                    .map(|param| format!("{}: {}", param.name, spelling(&param.ty)))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let mut signature = format!("{}({params})", callback.name);
+                if let Some(ty) = &callback.return_type {
+                    write!(signature, " -> {}", spelling(ty))?;
+                }
+                api.push(signature);
+            }
+            _ => {}
         }
     }
+    Ok(api)
+}
 
+// Use the same parsed public declarations as the editor. A game module is
+// importable, so every entry includes the import that makes its name visible.
+fn game_modules(rendered: &mut String) -> Result<(), Box<dyn std::error::Error>> {
+    macro_rules! module_source {
+        ($file:literal) => {
+            ($file, include_str!(concat!("../crates/xrack/ui/", $file)))
+        };
+    }
+    let mut entries = Vec::new();
+    for (file, source) in [
+        module_source!("animation3d.xr"),
+        module_source!("animation_timeline.xr"),
+        module_source!("game2d.xr"),
+        module_source!("game_viewport2d.xr"),
+        module_source!("lighting2d.xr"),
+        module_source!("skeleton2d.xr"),
+        module_source!("tile_lighting.xr"),
+    ] {
+        let module = xrack_parser::parse(source).map_err(|errors| format!("{file}: {errors:?}"))?;
+        for component in module.components.iter().filter(|c| c.exported) {
+            let kind = if component.global {
+                "Global"
+            } else {
+                "Component"
+            };
+            entries.push((
+                component.name.clone(),
+                kind,
+                file,
+                public_members(component)?,
+            ));
+        }
+        for record in module
+            .records
+            .into_iter()
+            .filter(|r| r.exported && r.variants.is_empty())
+        {
+            let fields = record
+                .fields
+                .into_iter()
+                .map(|field| format!("{}: {}", field.name, spelling(&field.ty)))
+                .collect();
+            entries.push((record.name, "Record", file, fields));
+        }
+    }
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    for (name, kind, file, api) in entries {
+        let name = escape(&name);
+        writeln!(
+            rendered,
+            r#"<details class="control" id="sdk-{name}"><summary><code>{name}</code></summary><div class="control-body"><p>{kind} from <code>{file}</code></p><pre><code>import {{ {name} }} from "xrack/ui/{file}";</code></pre><ul>"#
+        )?;
+        for signature in api {
+            writeln!(rendered, "<li><code>{}</code></li>", escape(&signature))?;
+        }
+        writeln!(
+            rendered,
+            r##"</ul><a href="https://github.com/smallsunsun1/xrack/blob/main/crates/xrack/ui/{file}">Module source</a> · <a href="#controls-guide">Controls guide</a></div></details>"##
+        )?;
+    }
+    Ok(())
+}
+
+fn language_objects(rendered: &mut String) -> Result<(), Box<dyn std::error::Error>> {
     let library = xrack_parser::collection_library().map_err(|errors| format!("{errors:?}"))?;
     let mut entries = vec![(
         "Object",
@@ -247,33 +343,7 @@ fn language_objects(rendered: &mut String) -> Result<(), Box<dyn std::error::Err
         ],
     ));
     for component in &library.components {
-        let mut api = Vec::new();
-        for member in &component.members {
-            match member {
-                Member::Property(property) if property.visibility != "private" => {
-                    api.push(format!(
-                        "{} {}: {}",
-                        property.visibility,
-                        property.name,
-                        spelling(&property.ty)
-                    ));
-                }
-                Member::Callback(callback) if !callback.private => {
-                    let params = callback
-                        .parameters
-                        .iter()
-                        .map(|param| format!("{}: {}", param.name, spelling(&param.ty)))
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    let mut signature = format!("{}({params})", callback.name);
-                    if let Some(ty) = &callback.return_type {
-                        write!(signature, " -> {}", spelling(ty))?;
-                    }
-                    api.push(signature);
-                }
-                _ => {}
-            }
-        }
+        let api = public_members(component)?;
         entries.push((&component.name, api));
     }
     entries.push((

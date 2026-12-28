@@ -59,6 +59,7 @@ pub struct GameGpuUsage {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct FrameCacheUsage {
     pub viewport_bytes: u64,
+    /// Retained UI layers plus currently sampled 2D sources and their mip chains.
     pub ui_bytes: u64,
     pub transient_bytes: u64,
     pub limit: Option<u64>,
@@ -191,7 +192,10 @@ impl Renderer {
         let transient = self.transient_usage();
         FrameCacheUsage {
             viewport_bytes: self.viewport_textures.cached_texture_bytes(),
-            ui_bytes: self.retained_layers.resident_bytes(),
+            ui_bytes: self
+                .retained_layers
+                .resident_bytes()
+                .saturating_add(self.scene_item_textures.published_2d_bytes()),
             transient_bytes: transient
                 .cached_bytes
                 .saturating_add(transient.uncached_bytes),
@@ -218,10 +222,15 @@ impl Renderer {
             self.viewport_textures.finish_canvas_frame(&mut self.canvas);
         }
         if usage.over_budget() > 0 {
-            usage.ui_bytes = self.retained_layers.trim_idle(
-                &mut self.canvas,
-                usage.ui_bytes.saturating_sub(usage.over_budget()),
-            );
+            // Published material inputs remain live until their consumers
+            // disappear. Charge their bytes before trimming optional layers.
+            let pinned = self.scene_item_textures.published_2d_bytes();
+            let allowance = usage
+                .ui_bytes
+                .saturating_sub(pinned)
+                .saturating_sub(usage.over_budget());
+            usage.ui_bytes =
+                pinned.saturating_add(self.retained_layers.trim_idle(&mut self.canvas, allowance));
         }
         usage
     }

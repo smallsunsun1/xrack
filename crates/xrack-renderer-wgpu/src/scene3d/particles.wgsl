@@ -10,7 +10,7 @@ struct Emitter {
     indices: vec4<u32>,
     // Frame count, duration, duration variation, and initial offset.
     sequence: vec4<f32>,
-    // U stride per cell, half texel in U/V, and width / height of one frame.
+    // Physical grid columns and rows, first playback cell, cell aspect ratio.
     sheet: vec4<f32>,
     // Playback mode, interpolation flag, random start flag, and affector mask.
     playback: vec4<u32>,
@@ -163,7 +163,7 @@ struct Sprite {
     @location(2) @interpolate(flat) depth: f32,
     // Frame sampling parameters (xyz), intersection fade distance (w).
     @location(3) @interpolate(flat) sheet: vec4<f32>,
-    @location(4) @interpolate(flat) frames: vec3<f32>,
+    @location(4) @interpolate(flat) frames: vec4<f32>,
     @location(6) section_world: vec3<f32>,
     @location(7) @interpolate(flat) section_rank: u32,
     // XRack wireframe varying
@@ -420,6 +420,23 @@ fn sequence_frames(emitter: Emitter, age: f32, seed: u32) -> vec3<f32> {
     return vec3<f32>(frame_at(tick, count, mode), frame_at(tick + 1u, count, mode), blend);
 }
 
+// Resolve both adjacent atlas cells per vertex. Animation modes continue
+// to operate on the selected sequence, including reverse and ping-pong.
+fn frame_origins(emitter: Emitter, frames: vec3<f32>) -> vec4<f32> {
+    if !TEXTURED { return vec4<f32>(0.0); }
+    let index = vec2<u32>(frames.xy + vec2<f32>(emitter.sheet.z));
+    let columns = max(1u, u32(emitter.sheet.x));
+    let row = index / vec2<u32>(columns);
+    let column = index - row * columns;
+    return vec4<f32>(vec2<f32>(f32(column.x), f32(row.x)) / emitter.sheet.xy,
+                     vec2<f32>(f32(column.y), f32(row.y)) / emitter.sheet.xy);
+}
+
+fn frame_sheet(emitter: Emitter, frames: vec3<f32>) -> vec4<f32> {
+    let size = vec2<f32>(1.0) / max(emitter.sheet.xy, vec2<f32>(1.0));
+    return vec4<f32>(size, frames.z, emitter.appearance.x);
+}
+
 fn varied_particle_color(emitter: Emitter, seed: u32) -> vec4<f32> {
     let variation = emitter.color_variation;
     if all(variation == vec4<f32>(0.0)) {
@@ -638,7 +655,7 @@ fn sprite_vertex(vertex: u32, source: ParticleCenter, in_field: bool) -> SpriteV
         section_world = billboard_section_position(center, coordinates);
     }
     let sprite = Sprite(clip, uv, vec4<f32>(lit * alpha, alpha),
-        dot(view.view_depth, world), vec4<f32>(emitter.sheet.xyz, emitter.appearance.x), frames,
+        dot(view.view_depth, world), frame_sheet(emitter, frames), frame_origins(emitter, frames),
         section_world, emitter.indices.z >> 16u,
         // XRack wireframe corner
         // XRack linked clip depth
@@ -1037,7 +1054,7 @@ struct Ribbon {
     @location(1) color: vec4<f32>,
     @location(2) depth: f32,
     @location(3) @interpolate(flat) sheet: vec4<f32>,
-    @location(4) @interpolate(flat) frames: vec3<f32>,
+    @location(4) @interpolate(flat) frames: vec4<f32>,
     @location(6) section_world: vec3<f32>,
     @location(7) @interpolate(flat) section_rank: u32,
     // XRack wireframe varying
@@ -1212,7 +1229,7 @@ fn trail_point_vertex(vertex: u32, particle: Particle, head: f32, point: TrailPo
     let alpha = point.style.y;
     let sprite = Sprite(offset_clip, vec2<f32>(side, 1.0 - 2.0 * point.style.z),
         vec4<f32>(particle_light_color(emitter.color.rgb, center) * alpha, alpha), projection.depth,
-        vec4<f32>(emitter.sheet.xyz, emitter.appearance.x), frames,
+        frame_sheet(emitter, frames), frame_origins(emitter, frames),
         projection.world, emitter.indices.z >> 16u,
         // XRack wireframe corner
         // XRack linked offset clip depth
@@ -1380,18 +1397,39 @@ fn sprite_color(sprite: Sprite) -> vec4<f32> {
     return sprite.color * (coverage * intersection_fade(sprite.position, sprite.sheet.w));
 }
 
-fn sprite_sample(coordinates: vec2<f32>, sheet: vec4<f32>, frames: vec3<f32>) -> vec4<f32> {
-    let cell = sheet.x;
-    let inset = sheet.yz;
-    let local = (vec2<f32>(0.5) + coordinates * vec2<f32>(0.5, -0.5)) * vec2<f32>(cell, 1.0);
-    // Clamp each lookup to the active frame's texel centers, including 1px cells.
-    var uv = clamp(local, inset, max(inset, vec2<f32>(cell, 1.0) - inset));
-    // XRack repeating ribbon texture
-    let first = textureSampleLevel(sheet_texture, sheet_sampler, uv + vec2<f32>(frames.x * cell, 0.0), 0.0);
+const REPEAT_RIBBON: bool = false;
+
+// Preserve linear filtering across the seam of a repeating trail. Wrapping
+// the entire texture would sample a different animation frame on a grid.
+fn sample_cell(uv: vec2<f32>, origin: vec2<f32>, cell: vec2<f32>, inset: vec2<f32>) -> vec4<f32> {
+    var at = clamp(uv * cell, inset, max(inset, cell - inset));
+    if REPEAT_RIBBON {
+        if cell.y == 1.0 {
+            at.y = uv.y;
+        } else {
+            let v = fract(uv.y) * cell.y;
+            if v < inset.y || v > cell.y - inset.y {
+                let d = select(v, v - cell.y, v > inset.y);
+                let bottom = origin + vec2<f32>(at.x, cell.y - inset.y);
+                let top = origin + vec2<f32>(at.x, inset.y);
+                return mix(textureSampleLevel(sheet_texture, sheet_sampler, bottom, 0.0),
+                           textureSampleLevel(sheet_texture, sheet_sampler, top, 0.0),
+                           clamp(0.5 + d / (2.0 * inset.y), 0.0, 1.0));
+            }
+            at.y = v;
+        }
+    }
+    return textureSampleLevel(sheet_texture, sheet_sampler, origin + at, 0.0);
+}
+
+fn sprite_sample(coordinates: vec2<f32>, sheet: vec4<f32>, frames: vec4<f32>) -> vec4<f32> {
+    let local = vec2<f32>(0.5) + coordinates * vec2<f32>(0.5, -0.5);
+    let inset = vec2<f32>(0.5) / vec2<f32>(textureDimensions(sheet_texture));
+    let first = sample_cell(local, frames.xy, sheet.xy, inset);
     var color = first;
-    if frames.z > 0.0 && frames.x != frames.y {
-        let second = textureSampleLevel(sheet_texture, sheet_sampler, uv + vec2<f32>(frames.y * cell, 0.0), 0.0);
-        color = mix(first, second, frames.z);
+    if sheet.z > 0.0 && any(frames.xy != frames.zw) {
+        let second = sample_cell(local, frames.zw, sheet.xy, inset);
+        color = mix(first, second, sheet.z);
     }
     return color;
 }

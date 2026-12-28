@@ -1,4 +1,5 @@
 //! Offscreen captures of window-local 2D sources used by materials and effects.
+mod lighting;
 mod native;
 mod outputs;
 
@@ -48,7 +49,7 @@ pub(super) type ItemTextureViews = BTreeMap<String, ItemTextureView>;
 /// GPU allocation and content versions of the selected window-local inputs.
 /// The publication budget bounds the number of allocated inputs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct ItemTextureVersions([[u64; 2]; MAX_SOURCES]);
+pub(crate) struct ItemTextureVersions([[u64; 2]; MAX_SOURCES + lighting::SLOTS]);
 
 impl ItemTextureVersions {
     pub(super) fn select(items: &ItemTextureViews, mut selected: impl FnMut(&str) -> bool) -> Self {
@@ -356,6 +357,7 @@ fn chain_bytes(size: [u32; 2], format: wgpu::TextureFormat) -> u64 {
 
 #[derive(Default)]
 pub(crate) struct ItemTextures {
+    lighting_bytes: u64,
     current: BTreeMap<String, Capture>,
     viewports: BTreeMap<String, ViewportCapture>,
     native: BTreeMap<String, native::NativeTexture>,
@@ -498,6 +500,29 @@ struct Source<'a> {
 }
 
 impl ItemTextures {
+    pub(crate) fn for_device(device: wgpu::DeviceType) -> Self {
+        Self {
+            lighting_bytes: lighting::allowance(device),
+            ..Default::default()
+        }
+    }
+
+    pub(crate) fn published_2d_bytes(&self) -> u64 {
+        // One capture per producer, even when several lights share it.
+        // Native providers and 3D viewport aliases have separate owners.
+        self.current
+            .values()
+            .map(|capture| {
+                let base = super::resource_statistics::texture_bytes(&capture.texture);
+                let mip = capture
+                    .mipmaps
+                    .as_ref()
+                    .map_or(0, |chain| chain_bytes(chain.size, chain.format));
+                base + mip
+            })
+            .sum()
+    }
+
     pub(crate) fn is_idle(&self) -> bool {
         self.current.is_empty()
             && self.viewports.is_empty()
@@ -680,6 +705,7 @@ pub(crate) fn visit_extension_capture_sources(node: &Node, mut visit: impl FnMut
 
 #[derive(Default)]
 struct TextureReferences<'a> {
+    lighting: lighting::Inputs<'a>,
     names: BTreeSet<&'a str>,
     displays: BTreeSet<&'a str>,
     sampled_captures: BTreeSet<&'a str>,
@@ -722,6 +748,7 @@ impl<'a> TextureReferences<'a> {
     }
 
     fn extend(&mut self, other: Self) {
+        self.lighting.merge(other.lighting);
         self.names.extend(other.names);
         self.displays.extend(other.displays);
         self.sampled_captures.extend(other.sampled_captures);
@@ -729,6 +756,7 @@ impl<'a> TextureReferences<'a> {
     }
 
     fn dependencies(&mut self, other: Self, pending: &mut Vec<&'a str>) -> BTreeSet<&'a str> {
+        self.lighting.merge(other.lighting);
         self.displays.extend(other.displays);
         self.sampled_captures.extend(other.sampled_captures);
         for name in other.stencil_inputs {
@@ -759,6 +787,11 @@ fn collect_visible_references<'a>(
         return;
     }
     references.display(node);
+    if node.kind == ItemKind::CustomRender {
+        references
+            .lighting
+            .observe(node, layout.world_transform().max_scale());
+    }
     if node.kind == ItemKind::SceneView3D {
         references.extend(item_references(node, augment_slots));
     }
@@ -826,6 +859,7 @@ fn source_references<'a>(
 }
 
 struct TextureSchedule<'a> {
+    lighting: lighting::Inputs<'a>,
     sources: Vec<ScheduledSource<'a>>,
     native: Vec<(&'a str, bool)>,
 }
@@ -1195,6 +1229,7 @@ fn prepare_order<'a>(
     .filter_map(|index| ordered[index].take())
     .collect();
     TextureSchedule {
+        lighting: wanted.lighting,
         sources: ordered,
         native,
     }
@@ -1355,7 +1390,11 @@ impl Renderer {
         frame: PaintFrame<'_>,
         cache: &mut ItemTextures,
         previous: &mut BTreeMap<String, Capture>,
-        TextureSchedule { sources, native }: TextureSchedule<'_>,
+        TextureSchedule {
+            sources,
+            native,
+            lighting,
+        }: TextureSchedule<'_>,
         reset: bool,
         fallback: Option<&ItemTextureViews>,
     ) -> Result<bool, String> {
@@ -1377,9 +1416,19 @@ impl Renderer {
         // not evict a different named panel.
         let mut accepted = Vec::new();
         let mut admitted = 0;
+        let layer_maps = lighting.plan(
+            &sources,
+            frame.scale,
+            self.device.limits().max_texture_dimension_2d,
+            cache.lighting_bytes,
+        );
         for mut scheduled in sources {
+            if let Some(map) = layer_maps.get(scheduled.name).copied() {
+                accepted.push((scheduled, map.size, COLOR_FORMAT, Some(map)));
+                continue;
+            }
             if admitted == MAX_SOURCES {
-                break;
+                continue;
             }
             let source = &scheduled.source;
             let size = if source.node.kind == ItemKind::SceneView3D {
@@ -1430,7 +1479,7 @@ impl Renderer {
                     .truncate(MAX_SOURCES - admitted - color_slots);
                 admitted += color_slots + scheduled.aliases.len();
                 if scheduled.color || !scheduled.aliases.is_empty() {
-                    accepted.push((scheduled, size, format));
+                    accepted.push((scheduled, size, format, None));
                     budget -= color_bytes;
                 }
             }
@@ -1490,6 +1539,7 @@ impl Renderer {
             },
             size,
             format,
+            layer_map,
         ) in accepted
         {
             let mut wants_mips = false;
@@ -1631,12 +1681,13 @@ impl Renderer {
                 cache.viewports.insert(name.to_owned(), capture);
                 continue;
             }
+            let source_scale = layer_map.map_or(frame.scale, |map| map.scale);
             let feedback = Feedback::within(frame.input, &path);
             let drawing = crate::items::canvas::canvas_drawing_only(node);
             let node = drawing.as_ref();
             let capture = match previous.remove(name) {
                 Some(old)
-                    if old.scale == frame.scale
+                    if old.scale == source_scale
                         && old.palette == frame.theme
                         && old.feedback == feedback
                         && old.item_versions == item_versions
@@ -1654,15 +1705,25 @@ impl Renderer {
                     let (drawing, placed) = local_canvas
                         .as_ref()
                         .map_or((node, layout), |(node, layout)| (node, layout));
-                    let Some(texture) = self.capture_scene_item(
+                    let Some(texture) = self.capture_admitted_item(
                         xrack_layout::canvas_viewport_bounds(drawing, placed.bounds)
                             .unwrap_or(placed.bounds),
-                        frame.scale,
+                        source_scale,
+                        layer_map.map(lighting::Map::bytes),
                         old.as_ref()
                             .filter(|capture| !capture.image.is_pinned())
                             .map(|capture| &capture.texture),
                         |renderer| {
-                            renderer.paint_subtree(drawing, placed, &mut path, source_frame, false)
+                            renderer.paint_subtree(
+                                drawing,
+                                placed,
+                                &mut path,
+                                PaintFrame {
+                                    scale: source_scale,
+                                    ..source_frame
+                                },
+                                false,
+                            )
                         },
                     )?
                     else {
@@ -1703,10 +1764,14 @@ impl Renderer {
                         chain
                     });
                     self.scene3d.stats.item_texture_captures += 1;
+                    if layer_map.is_some() {
+                        self.scene3d.stats.lit_layer_texels +=
+                            u64::from(texture.width()) * u64::from(texture.height());
+                    }
                     Capture {
                         source: node.clone(),
                         layout: layout.clone(),
-                        scale: frame.scale,
+                        scale: source_scale,
                         palette: frame.theme,
                         feedback,
                         texture,

@@ -25,6 +25,15 @@ impl Players {
         Ok(Self { aot, interpreted })
     }
 
+    fn synced() -> TestResult<Self> {
+        let mut players = Self::new()?;
+        players.aot.set_synced(true);
+        players.interpreted.set("synced", true.into())?;
+        players.aot.set_looping(true);
+        players.interpreted.set("looping", true.into())?;
+        Ok(players)
+    }
+
     fn play(&mut self, clip: &str) -> TestResult {
         assert!(self.aot.invoke_play(clip.into()));
         assert_eq!(
@@ -58,6 +67,9 @@ impl Players {
             ("clip", Value::String(self.aot.get_clip().into())),
             ("time", self.aot.get_time().into()),
             ("running", self.aot.get_running().into()),
+            ("target", Value::String(self.aot.get_target().into())),
+            ("target-time", self.aot.get_target_time().into()),
+            ("blend", self.aot.get_blend().into()),
             ("markers-truncated", self.aot.get_markers_truncated().into()),
             ("gate-open", self.aot.get_gate_open().into()),
             ("delivered", self.aot.get_delivered().into()),
@@ -229,5 +241,79 @@ fn fade_cues_follow_the_primary_clip_and_replacement_cancels_pending_events() ->
     assert_eq!(players.log()?, ["Slide/latch"]);
     players.tick(0.125)?;
     assert_eq!(players.log()?, ["Slide/latch", "Turn/turn-started"]);
+    Ok(())
+}
+
+#[test]
+fn contact_warp_tracks_both_lengths_without_double_firing_at_handoff() -> TestResult {
+    let mut players = Players::synced()?;
+    players.play("Slide")?;
+    players.seek(0.125)?;
+    players.fade("Curve", 0.625)?;
+    players.tick(0.)?;
+    assert_eq!(players.aot.get_target(), "Curve");
+    // Both contacts are at 0.25 s. The second occurs at 0.75 and 1.75.
+    assert_eq!(players.aot.get_target_time(), 0.125);
+    players.tick(0.125)?;
+    assert_eq!(players.aot.get_target_time(), 0.25);
+    assert_eq!(players.log()?, ["Slide/latch"]);
+    players.tick(0.25)?;
+    assert_eq!(players.aot.get_time(), 0.5);
+    assert_eq!(players.aot.get_target_time(), 1.);
+    players.tick(0.25)?;
+    assert_eq!(players.aot.get_clip(), "Curve");
+    assert_eq!(players.aot.get_time(), 1.75);
+    players.tick(0.5)?;
+    assert_eq!(players.aot.get_time(), 0.25);
+    assert_eq!(
+        players.log()?,
+        ["Slide/latch", "Slide/accept", "Curve/latch"]
+    );
+    players.fade("Slide", 0.)?;
+    players.tick(0.)?;
+    assert_eq!(players.aot.get_time(), 0.25);
+    assert_eq!(players.log()?.len(), 3);
+    Ok(())
+}
+
+#[test]
+fn reverse_contacts_queued_fades_and_normalized_fallback_are_continuous() -> TestResult {
+    let mut players = Players::synced()?;
+    players.rate(-1.)?;
+    players.play("Slide")?;
+    players.fade("Curve", 0.75)?;
+    players.tick(0.)?;
+    assert_eq!(players.aot.get_target_time(), 2.);
+    players.tick(0.25)?;
+    assert_eq!(players.aot.get_target_time(), 1.75);
+    players.tick(0.5)?;
+    assert_eq!(players.aot.get_clip(), "Curve");
+    assert_eq!(players.aot.get_time(), 0.25);
+    players.tick(0.5)?;
+    assert_eq!(
+        players.log()?,
+        ["Slide/accept", "Slide/latch", "Curve/accept"]
+    );
+
+    players.clear()?;
+    players.rate(1.)?;
+    players.play("Slide")?;
+    players.seek(0.25)?;
+    players.fade("Curve", 0.25)?;
+    players.fade("Turn", 0.25)?;
+    // 0.5 s on Slide aligns with 1 s on Curve. Turn has no common tag
+    // and receives the normalized phase of Curve at the next handoff.
+    players.tick(0.625)?;
+    assert_eq!(players.aot.get_clip(), "Turn");
+    assert_eq!(players.aot.get_time(), 0.75);
+    assert!(players.log()?.is_empty());
+
+    players.play("Slide")?;
+    players.seek(0.25)?;
+    players.aot.set_looping(false);
+    players.interpreted.set("looping", false.into())?;
+    players.fade("Curve", 0.5)?;
+    players.tick(0.125)?;
+    assert_eq!(players.aot.get_target_time(), 0.125);
     Ok(())
 }

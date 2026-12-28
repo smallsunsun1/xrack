@@ -72,6 +72,8 @@ mimalloc_test(
         "//crates/xrack:ui/encounter.xr",
         "//crates/xrack:ui/equipment.xr",
         "//crates/xrack:ui/game2d.xr",
+        "//crates/xrack:ui/game_viewport2d.xr",
+        "//crates/xrack:ui/lighting2d.xr",
         "//crates/xrack:ui/game_circuit.xr",
         "//crates/xrack:ui/game_controls.xr",
         "//crates/xrack:ui/game3d.xr",

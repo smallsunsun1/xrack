@@ -210,6 +210,26 @@ rust_binary(
 )
 
 # Gpu
+rust_binary(
+    name = "lantern_relay_bench",
+    testonly = True,
+    srcs = ["gpu/lantern_relay.rs"],
+    data = ["//examples/beacon-relay:lantern_relay_ui_assets"],
+    edition = "2024",
+    tags = ["manual"],
+    deps = [
+        "//crates/xrack-assets:xrack_assets",
+        "//crates/xrack-layout:xrack_layout",
+        "//crates/xrack-renderer-wgpu:xrack_renderer_wgpu",
+        "//crates/xrack-runtime:xrack_runtime",
+        "//examples/beacon-relay:lantern_relay_ui",
+        "//tests:gpu_readback",
+        "@crates//:pollster",
+        "@crates//:serde_json",
+        "@crates//:wgpu",
+    ],
+)
+
 xr_ui_library(
     name = "frame_regions_ui",
     src = "gpu/regions.xr",

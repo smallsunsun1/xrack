@@ -219,6 +219,10 @@ fn tile_visibility_completes_imported_lights_fog_and_sensors() {
             "visibility-path",
         ),
         (
+            r#"import { CanvasCommand } from "canvas.xr"; import { TileLight2D as Lamp } from "tile_lighting.xr"; component App inherits Window { lamp := Lamp {} property <CanvasCommand> cmd <- lamp.local-ma|; }"#,
+            "local-mask",
+        ),
+        (
             r#"import { TileFog2D as Fog } from "tile_exploration.xr"; component App inherits Window { Fog { remembered-col| } }"#,
             "remembered-color",
         ),

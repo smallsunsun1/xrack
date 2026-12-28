@@ -1,4 +1,4 @@
-import { AnimationMarkerBatch, TimelineMarker } from "animation_timeline.xr";
+import { AnimationMarkerBatch, AnimationSync, TimelineMarker } from "animation_timeline.xr";
 
 export struct AnimationPlayerState {
     clip: string,
@@ -28,6 +28,7 @@ export component AnimationPlayer3D inherits Rectangle {
     in property <bool> looping: false;
     in property <float> rate: 1;
     in property <[AnimationMarker3D]> markers;
+    in property <bool> sync-transitions: false;
 
     out property <[string]> clips <- root.source != ""
         ? Scene3D.mesh-animation-clips(root.source) : Scene3D.mesh-animation-clips(root.asset);
@@ -67,6 +68,27 @@ export component AnimationPlayer3D inherits Rectangle {
         }
     }
 
+    private pure function sync-points() -> [TimelineMarker] {
+        let mut points: [TimelineMarker] = [];
+        for mark in root.markers {
+            Model.append(points, TimelineMarker { clip: mark.clip, name: mark.name, position: mark.time });
+        }
+        points
+    }
+
+    contacts := AnimationSync {
+        source <- root.active-clip; source-duration <- root.duration;
+        target <- root.target-clip; target-duration <- root.target-duration;
+        markers <- root.sync-points();
+    }
+
+    private pure function follow(current: AnimationPlayerState, position: float, span: float,
+        target: string, target-span: float) -> float {
+        let phase = contacts.sample-pair(current.clip, target, span, target-span,
+            root.clamped-time(position,span) / span);
+        phase == 0 && root.effective-rate < 0 ? target-span : phase * target-span
+    }
+
     public pure function selected(name: string) -> string {
         name == "" ? Model.at(root.clips, 0, "") : name
     }
@@ -100,8 +122,12 @@ export component AnimationPlayer3D inherits Rectangle {
 
     public pure function start-fade(current: AnimationPlayerState, target: string, seconds: float)
         -> AnimationPlayerState {
+        let span = root.duration-of(target);
+        let source-span = root.sync-transitions && root.looping ? root.duration-of(current.clip) : 0;
+        let start = source-span > 0 && span > 0
+            ? root.follow(current,current.time,source-span,target,span) : root.start-time(span);
         AnimationPlayerState {
-            target: target, target-time: root.start-time(root.duration-of(target)),
+            target: target, target-time: start,
             fade-time: 0, fade-duration: seconds, queued: "", queued-duration: 0,
             ..current
         }
@@ -116,7 +142,9 @@ export component AnimationPlayer3D inherits Rectangle {
         let step = has-fade ? Math.min(seconds, until-fade) : seconds;
         let delta = step * root.effective-rate;
         let from-time = root.next-time(current.time, clip-duration, delta);
-        let to-time = has-fade ? root.next-time(current.target-time, target-duration, delta) : 0;
+        let to-time = !has-fade ? 0 : root.sync-transitions && root.looping && clip-duration > 0
+            ? root.follow(current,from-time,clip-duration,current.target,target-duration)
+            : root.next-time(current.target-time, target-duration, delta);
         let completes-fade = has-fade && step >= until-fade;
         let next-clip = completes-fade ? current.target : current.clip;
         let next-time = completes-fade ? to-time : from-time;
@@ -189,9 +217,15 @@ export component AnimationPlayer3D inherits Rectangle {
 
     public function transition-to(name: string, seconds: float) -> bool {
         let selected = root.selected(name);
-        let valid = root.duration-of(selected) > 0 && Math.is-finite(seconds);
+        let span = root.duration-of(selected);
+        let valid = span > 0 && Math.is-finite(seconds);
         if valid {
-            if seconds <= 0 || root.duration <= 0 {
+            if seconds <= 0 && root.sync-transitions && root.looping && root.duration > 0 {
+                let position = root.follow(root.state,root.time,root.duration,selected,span);
+                root.playback-revision += 1;
+                root.markers-truncated = false;
+                root.state = AnimationPlayerState {clip: selected,time:position,running:true,..root.empty-state};
+            } else if seconds <= 0 || root.duration <= 0 {
                 root.play(selected);
             } else if root.fading {
                 root.playback-revision += 1;

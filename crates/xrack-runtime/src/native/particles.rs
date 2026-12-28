@@ -45,6 +45,8 @@ pub fn birth(
     let speed = low + (style.speed_max.0.max(low) - low) * sample(seed, index, 2);
     ParticleBirth2D {
         born,
+        // Birth order, not delegate index, survives expiry and capacity eviction.
+        variation: sample(seed, index, 4),
         position: at,
         lifetime: style.lifetime
             * (1. - style.lifetime_variation.clamp(0., 0.95) * sample(seed, index, 3)),

@@ -758,6 +758,8 @@ pub struct SceneDrawStats {
     pub alpha_composite_resolves: u64,
     /// Captured 2D material sources repainted into GPU textures.
     pub item_texture_captures: u64,
+    /// Base-level texels repainted for 2D lighting inputs, excluding cache hits.
+    pub lit_layer_texels: u64,
     /// GPU textures allocated for visible 2D material sources.
     pub item_texture_allocations: u64,
     /// Material sources reused without a 2D repaint.

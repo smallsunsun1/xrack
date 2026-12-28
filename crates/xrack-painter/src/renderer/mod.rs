@@ -393,6 +393,12 @@ pub trait Renderer {
         false
     }
 
+    /// Whether the encoder accepts two opposite corners per color sprite.
+    /// This describes the vertex format independently of the upload method.
+    fn accepts_color_instances(&self) -> bool {
+        self.accepts_glyph_instances()
+    }
+
     /// Accept compact atlas quads for vertex expansion on the encoder thread.
     fn accepts_quads(&self) -> bool {
         false

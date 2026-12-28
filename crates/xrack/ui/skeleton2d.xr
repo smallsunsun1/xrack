@@ -28,6 +28,10 @@ export component Skeleton2D inherits Object {
     in property <[Bone2D]> bones;
     in property <[BoneKey2D]> motion;
     in property <float> phase;
+    // Locomotion crossfade is independent of the additive or masked action.
+    in property <[BoneKey2D]> target-motion;
+    in property <float> target-phase: -1;
+    in property <float> cross-fade: 0;
     in property <[BoneKey2D]> overlay;
     in property <float> overlay-phase;
     in property <float> weight;
@@ -43,6 +47,10 @@ export component Skeleton2D inherits Object {
         BonesInput { bones: root.bones }, root.root-bone, root.no-bind);
     private property <BoneSamples> base <- Native.sample-bones(
         KeyTable { keys: root.motion }, root.bind-pose.order, root.phase, root.no-track);
+    private property <BoneSamples> destination <- Native.sample-bones(
+        KeyTable { keys: root.target-motion }, root.bind-pose.order, root.target-phase == -1 ? root.phase : root.target-phase, root.no-track);
+    private property <BoneSamples> locomotion <- root.cross-fade == 0 ? root.base
+        : Native.blend-bones(root.base, root.destination, root.cross-fade, root.no-track);
     private property <BoneSamples> action <- Native.sample-bones(
         KeyTable { keys: root.overlay }, root.bind-pose.order, root.overlay-phase, root.no-track);
     private property <int> size <- Model.count(root.bones);
@@ -68,7 +76,7 @@ export component Skeleton2D inherits Object {
 
     private pure function solve(rotations: [JointRotation2D]) -> [Joint2D] {
         let result = Native.solve-bones(PoseInput {
-            bind: root.bind-pose, motion: root.base, overlay: root.weight > 0 ? root.action : root.no-track,
+            bind: root.bind-pose, motion: root.locomotion, overlay: root.weight > 0 ? root.action : root.no-track,
             rotations: rotations, weight: root.weight, mode: root.mode,
         }, root.no-pose);
         result.joints

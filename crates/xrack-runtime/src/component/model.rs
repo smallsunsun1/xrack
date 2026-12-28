@@ -1579,12 +1579,13 @@ impl<T: Clone> VecModel<T> {
         rows.iter().map(|entry| copy(entry.value)).collect()
     }
 
-    /// Transfer an owned model's rows at a by-value boundary. A shared model
-    /// still needs a tracked read because its other owners can edit it.
+    /// Transfer an owned model's rows at a by-value boundary. A local
+    /// record and its cloned field may both disappear before the binding
+    /// returns. Track edits through surviving owners, not their lifetime.
     #[doc(hidden)]
     pub fn into_snapshot(self) -> Vec<T> {
         if self.1.is_some() {
-            return self.snapshot();
+            return self.snapshot_field();
         }
         match Rc::try_unwrap(self.0) {
             Ok(data) => match data.rows.into_inner() {
@@ -1593,7 +1594,7 @@ impl<T: Clone> VecModel<T> {
                     .filter_map(|i| rows.row(i).map(|row| row.value.clone()))
                     .collect(),
             },
-            Err(data) => Self(data, self.1).snapshot(),
+            Err(data) => Self(data, self.1).snapshot_field(),
         }
     }
 
@@ -2146,6 +2147,44 @@ mod tests {
         assert!(shared.set_row(0, 3));
         assert!(snapshot.is_dirty());
         assert_eq!(read(), [3]);
+    }
+
+    #[test]
+    fn temporary_record_snapshots_settle_and_live_fields_still_track_edits() {
+        for readonly in [false, true] {
+            let copy = |model: &VecModel<i32>| {
+                if readonly {
+                    model.read_only()
+                } else {
+                    model.clone()
+                }
+                .into_snapshot()
+            };
+            let result = Property::default();
+            // Generated code clones a list field before the local native
+            // result is dropped, as in a skeleton returning result.joints.
+            assert_eq!(
+                result.get(|| {
+                    let record = (VecModel::from(vec![1, 2]),);
+                    copy(&record.0)
+                }),
+                [1, 2]
+            );
+            assert!(!result.is_dirty());
+            assert_eq!(result.get(|| panic!("a snapshot expired")), [1, 2]);
+
+            let active = Property::default();
+            let rows = VecModel::from(vec![3]);
+            let read = || active.get(|| copy(&rows));
+            assert_eq!(read(), [3]);
+            assert!(rows.set_row(0, 7));
+            assert_eq!(read(), [7]);
+            rows.push(9);
+            assert_eq!(read(), [7, 9]);
+            drop(rows);
+            assert!(!active.is_dirty());
+            assert_eq!(active.get(|| panic!("detached rows changed")), [7, 9]);
+        }
     }
 
     #[test]

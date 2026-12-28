@@ -814,3 +814,118 @@ fn game_clock_completes_fixed_step_controls_and_parameter_types() {
         );
     }
 }
+
+#[test]
+fn phase_sync_lighting_and_particle_tracks_complete_from_game_imports() {
+    let root = workspace_fixture("lit-sprite-layers");
+    for (name, text) in [
+        (
+            "game_viewport2d.xr",
+            include_str!("../../../xrack/ui/game_viewport2d.xr"),
+        ),
+        (
+            "lighting2d.xr",
+            include_str!("../../../xrack/ui/lighting2d.xr"),
+        ),
+        (
+            "animation3d.xr",
+            include_str!("../../../xrack/ui/animation3d.xr"),
+        ),
+        (
+            "animation_timeline.xr",
+            include_str!("../../../xrack/ui/animation_timeline.xr"),
+        ),
+        (
+            "animation_action.xr",
+            include_str!("../../../xrack/ui/animation_action.xr"),
+        ),
+        (
+            "skeleton2d.xr",
+            include_str!("../../../xrack/ui/skeleton2d.xr"),
+        ),
+        (
+            "crowd_motion.xr",
+            include_str!("../../../xrack/ui/crowd_motion.xr"),
+        ),
+        ("game2d.xr", include_str!("../../../xrack/ui/game2d.xr")),
+    ] {
+        std::fs::write(root.join(name), text).unwrap();
+    }
+    let uri = workspace_file_uri(&root.join("lights.xr"));
+    let workspace = completion::Workspace::new(&uri, std::iter::empty()).unwrap();
+    for (source, label) in [
+        (
+            r#"import { GameViewport2D as Stage } from "game_viewport2d.xr"; component App inherits Window { Stage { pixel-pe| } }"#,
+            "pixel-perfect",
+        ),
+        (
+            r#"import { GameViewport2D as Stage } from "game_viewport2d.xr"; component App inherits Window { fit := Stage {} property <point2d> p <- fit.to-vie|; }"#,
+            "to-viewport",
+        ),
+        (
+            r#"import { Lights2D, Light2D } from "lighting2d.xr"; component App inherits Window { property <Light2D> light <- Lights2D.local-ma|; }"#,
+            "local-mask",
+        ),
+        (
+            r#"import { Light2D as Lamp } from "lighting2d.xr"; component App inherits Window { property <Lamp> beam: Lamp { mask-ori| }; }"#,
+            "mask-origin",
+        ),
+        (
+            r#"import { LitLa| } from "lighting2d.xr"; component App inherits Window {}"#,
+            "LitLayer2D",
+        ),
+        (
+            r#"import { LitLayer2D as Layer } from "lighting2d.xr"; component App inherits Window { Layer { normal-gre| } }"#,
+            "normal-green-up",
+        ),
+        (
+            r#"import { LitLayer2D as Layer } from "lighting2d.xr"; component App inherits Window { Layer { orm-m| } }"#,
+            "orm-map",
+        ),
+        (
+            r#"import { Light2D as Lamp } from "lighting2d.xr"; component App inherits Window { property <Lamp> beam: Lamp { shadow-str| }; }"#,
+            "shadow-strength",
+        ),
+        (
+            r#"import { Skeleton2D as Rig } from "skeleton2d.xr"; component App inherits Window { Rig { cross-f| } }"#,
+            "cross-fade",
+        ),
+        (
+            r#"import { AnimationPlayer3D as Mixer } from "animation3d.xr"; component App inherits Window { Mixer { sync-tr| } }"#,
+            "sync-transitions",
+        ),
+        (
+            r#"import { AnimationSync as Sync } from "animation_timeline.xr"; component App inherits Window { gait := Sync {} property <float> value <- gait.sample-pa|; }"#,
+            "sample-pair",
+        ),
+        (
+            r#"import { AnimationSync as Gait } from "animation_timeline.xr"; component App inherits Window { gait := Gait {} property <float> next <- gait.target-ph|; }"#,
+            "target-phase",
+        ),
+        (
+            r#"import { AnimatedSprite2D as Hero } from "game2d.xr"; component App inherits Window { actor := Hero {} Button { clicked => { actor.play-sy| } } }"#,
+            "play-synced",
+        ),
+        (
+            r#"import { ParticleKey| } from "game2d.xr"; component App inherits Window {}"#,
+            "ParticleKey2D",
+        ),
+        (
+            r#"import { ParticleEmitter2D as FX } from "game2d.xr"; component App inherits Window { FX { align-vel| } }"#,
+            "align-velocity",
+        ),
+    ] {
+        let items = complete_in(source, Some(&workspace));
+        assert!(
+            items.iter().any(|item| item["label"] == label),
+            "{source}: {items:?}"
+        );
+    }
+    let source = r#"import { AnimatedSprite2D } from "game2d.xr"; component App inherits Window { actor := AnimatedSprite2D {} Button { clicked => { actor.play-synced("#;
+    let help = completion::signature_help(source, (0, source.len()), Some(&workspace));
+    assert_eq!(
+        help["signatures"][0]["label"],
+        "play-synced(name: string) -> bool"
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}

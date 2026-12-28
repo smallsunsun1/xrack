@@ -527,6 +527,7 @@ pub struct WGPURenderer {
     // buffers.
     staging_belt: wgpu::util::StagingBelt,
     direct_streams: bool,
+    color_instances: bool,
     uploads: StreamUploads,
     retained_paint: Option<(UniformArray, Option<wgpu::Buffer>)>,
     // Image uploads staged for the next frame's command buffer, copied at its start.
@@ -956,11 +957,17 @@ impl WGPURenderer {
         // On unified memory a mapped belt allocation can be the final
         // vertex/index/uniform buffer. Each chunk is returned to the pool
         // only when the submission that last used it has completed.
+        let backend = device.adapter_info().backend;
         let direct_streams = device
             .features()
             .contains(wgpu::Features::MAPPABLE_PRIMARY_BUFFERS)
-            && device.adapter_info().backend == wgpu::Backend::Metal
+            && backend == wgpu::Backend::Metal
             && std::env::var_os("XRACK_DIRECT_STREAMS").is_none_or(|s| s != "0");
+        // The strip shader only needs an ordinary instance vertex buffer.
+        // Discrete GPUs keep the staging copy and transfer two corners per
+        // sprite. Glyph pages still require the direct stream path.
+        let color_instances =
+            direct_streams || matches!(backend, wgpu::Backend::Vulkan | wgpu::Backend::Dx12);
         let mut belt_usage = wgpu::BufferUsages::COPY_SRC;
         if direct_streams {
             belt_usage |= wgpu::BufferUsages::VERTEX
@@ -984,6 +991,7 @@ impl WGPURenderer {
                 belt_usage,
             ),
             direct_streams,
+            color_instances,
             retained_paint: None,
             uploads: StreamUploads::default(),
             pending_copies: Vec::new(),
@@ -1591,6 +1599,10 @@ impl Renderer for WGPURenderer {
 
     fn accepts_glyph_instances(&self) -> bool {
         self.direct_streams
+    }
+
+    fn accepts_color_instances(&self) -> bool {
+        self.color_instances
     }
 
     fn accepts_quads(&self) -> bool {

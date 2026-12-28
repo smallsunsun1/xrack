@@ -4848,6 +4848,17 @@ impl Renderer {
         if self.retained_capture_slots() == 0 {
             return Ok(None);
         }
+        self.capture_in_budget(physical, scale, format, budget, draw)
+    }
+
+    fn capture_in_budget(
+        &mut self,
+        physical: Rect,
+        scale: f32,
+        format: wgpu::TextureFormat,
+        budget: u64,
+        draw: impl FnOnce(&mut Self) -> Result<(), String>,
+    ) -> Result<Option<CapturedTexture>, String> {
         let Some(texture) =
             CapturedTexture::allocate(&self.device, physical, scale, format, budget)
         else {
@@ -4885,6 +4896,19 @@ impl Renderer {
         previous: Option<&wgpu::Texture>,
         draw: impl FnOnce(&mut Self) -> Result<(), String>,
     ) -> Result<Option<wgpu::Texture>, String> {
+        self.capture_admitted_item(bounds, scale, None, previous, draw)
+    }
+
+    // Required material inputs already reserved storage in their own
+    // working set. Keep them independent from optional retained UI layers.
+    pub(crate) fn capture_admitted_item(
+        &mut self,
+        bounds: Rect,
+        scale: f32,
+        reserved_bytes: Option<u64>,
+        previous: Option<&wgpu::Texture>,
+        draw: impl FnOnce(&mut Self) -> Result<(), String>,
+    ) -> Result<Option<wgpu::Texture>, String> {
         let physical = device_bounds(bounds, scale);
         if let Some(texture) = previous.filter(|texture| {
             texture.width() == physical.width as u32 && texture.height() == physical.height as u32
@@ -4893,9 +4917,17 @@ impl Renderer {
                 .paint_capture_target(texture, logical_bounds(physical, scale), scale, draw)?
                 .map(|()| texture.clone()));
         }
-        Ok(self
-            .capture_device_texture(physical, scale, draw)?
-            .map(|captured| captured.texture))
+        let captured = match reserved_bytes {
+            Some(bytes) => self.capture_in_budget(
+                physical,
+                scale,
+                wgpu::TextureFormat::Rgba8Unorm,
+                bytes,
+                draw,
+            )?,
+            None => self.capture_device_texture(physical, scale, draw)?,
+        };
+        Ok(captured.map(|captured| captured.texture))
     }
 
     pub(crate) fn paint_capture_target(

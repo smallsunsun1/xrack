@@ -10,6 +10,7 @@ filegroup(
     name = "renderer_data",
     srcs = [
         "src/items/canvas_x11_colors.txt",
+        "src/items/layer_lighting.wgsl",
         "src/scene3d/bloom.wgsl",
         "src/scene3d/capture_depth_resolve.wgsl",
         "src/scene3d/compact_scene.wgsl",

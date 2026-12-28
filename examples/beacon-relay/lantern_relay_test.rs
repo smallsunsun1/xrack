@@ -1,0 +1,414 @@
+//! Play a complete round without teleporting or bypassing the collision solver.
+use lantern_relay_ui::LanternRelay;
+use xrack_interpreter::Program;
+use xrack_renderer_wgpu::{RenderDevice, Renderer, preview::PreviewScene};
+use xrack_runtime::{Component, EventResult, KeyEvent, Point2D, Value};
+use xrack_testing::{ContactPhase, PointerDevice, PointerStep, Size, UiDriver};
+
+type ResultBox<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+#[test]
+fn three_beacons_jump_route_and_restart_match_the_interpreter()
+-> Result<(), Box<dyn std::error::Error>> {
+    const FILE: &str = "examples/beacon-relay/lantern-relay.xr";
+    let fixture = xrack_compiler::prepare_preview(
+        include_str!("lantern-relay.xr"),
+        FILE,
+        Default::default(),
+    )?;
+    let (program, _) = Program::from_module_with_file_resources(&fixture.module, FILE, None)?;
+    let live = program.create("LanternRelay")?;
+    live.set("realtime", false.into())?;
+    lantern_relay_ui::xrack_assets()?.verify()?;
+    let mut ui = LanternRelay::new();
+    ui.set_realtime(false);
+    let weak = ui.as_weak();
+    let mut native = PreviewScene::new(Box::new(ui));
+    let mut interpreted = PreviewScene::new(Box::new(live.clone()));
+    let mut ui = weak.upgrade().ok_or("detached player")?;
+    let gpu = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut a = Renderer::with_device(gpu.clone())?;
+    let mut b = Renderer::with_device(gpu)?;
+    let mut draw = |name: &str| -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+        let bytes = native.render(&mut a)?;
+        assert!(
+            bytes == interpreted.render(&mut b)?,
+            "backend mismatch at {name}"
+        );
+        if let Some(dir) = std::env::var_os("TEST_UNDECLARED_OUTPUTS_DIR") {
+            std::fs::write(
+                std::path::PathBuf::from(dir).join(format!("lantern-{name}.png")),
+                bytes,
+            )?;
+        }
+        Ok(bytes.to_vec())
+    };
+    let first = draw("start")?;
+    ui.set_materials(false);
+    live.set("materials", false.into())?;
+    assert!(
+        first != draw("flat")?,
+        "normal and ORM toggles have no effect"
+    );
+    ui.set_materials(true);
+    live.set("materials", true.into())?;
+    let mut jumped = 0;
+    let mut goals = 0;
+    let mut pulse = None;
+    for frame in 0..360 {
+        let p = ui.get_position();
+        let leap = jumped < 3 && p.x.0 >= [108., 332., 556.][jumped] && ui.get_grounded();
+        let axis = if p.x.0 < 876. { 1. } else { 0. };
+        if leap {
+            jumped += 1;
+        }
+        ui.invoke_step(axis, leap);
+        live.invoke("step", &[Value::Float(axis), leap.into()])?;
+        assert!(ui.get_ready(), "bad appearance or pose at {frame}");
+        for (key, expected) in [
+            ("position", Value::Point2D(ui.get_position())),
+            ("score", ui.get_score().into()),
+            ("won", ui.get_won().into()),
+            ("grounded", ui.get_grounded().into()),
+            ("live-sparks", ui.get_live_sparks().into()),
+        ] {
+            assert_eq!(live.get(key)?, expected, "{key} at {frame}");
+        }
+        if frame == 21 {
+            draw("air")?;
+        }
+        if goals != ui.get_score() {
+            goals += 1;
+            assert_eq!(ui.get_score(), goals);
+            assert!(ui.get_live_sparks() > 0);
+            pulse = Some(frame + 8);
+        }
+        if pulse == Some(frame) {
+            draw(&format!("burst-{goals}"))?;
+        }
+        if ui.get_won() {
+            break;
+        }
+    }
+    assert_eq!(goals, 3, "last position {:?}", ui.get_position());
+    assert!(ui.get_won());
+    draw("complete")?;
+    let won_tick = ui.get_ticks();
+    ui.invoke_step(-1., true);
+    live.invoke("step", &[Value::Float(-1.), true.into()])?;
+    assert_eq!(ui.get_ticks(), won_tick);
+    ui.invoke_reset();
+    live.invoke("reset", &[])?;
+    assert_eq!(
+        (
+            ui.get_score(),
+            ui.get_ticks(),
+            ui.get_live_sparks(),
+            ui.get_won()
+        ),
+        (0, 0, 0, false)
+    );
+    assert_eq!(live.take_error(), None);
+    assert!(first == draw("reset")?);
+    Ok(())
+}
+
+// Drive the public window just as a player would, including the first key
+// before any mouse click and a tap while another finger holds a direction.
+fn routed_round<C: Component>(
+    app: C,
+    read: impl Fn(&C) -> ResultBox<(Point2D, bool, i64)>,
+) -> ResultBox<Vec<(Point2D, bool, i64)>> {
+    let mut driver = UiDriver::headless(app, Size::new(960., 576.));
+    assert!(!driver.component().scene_dirty(), "mount never settled");
+    assert_eq!(driver.focused(), Some("keys"));
+    let mut trace = vec![read(driver.component())?];
+    let key = |d: &mut UiDriver<C>, name: &str, pressed| {
+        let event = KeyEvent {
+            key: name.to_owned(),
+            ..Default::default()
+        };
+        assert_eq!(
+            d.dispatch_focus_key(&event, pressed),
+            EventResult::Accept,
+            "{name} pressed={pressed}"
+        );
+    };
+    let touch = |d: &mut UiDriver<C>, contact, x, phase| {
+        d.dispatch_pointer_event(PointerStep {
+            device: PointerDevice::Touch,
+            contact,
+            phase,
+            at: [x, 544.],
+            button: Default::default(),
+        })
+    };
+    let tick = |d: &mut UiDriver<C>| -> ResultBox<_> {
+        assert!(d.advance_tick());
+        read(d.component())
+    };
+    key(&mut driver, "d", true);
+    let moved = tick(&mut driver)?;
+    assert!(moved.0.x.0 > trace[0].0.x.0 && moved.2 == 1);
+    trace.push(moved);
+    key(&mut driver, "d", false);
+    key(&mut driver, "Space", true);
+    key(&mut driver, "Space", false);
+    let jumped = tick(&mut driver)?;
+    assert!(jumped.0.y.0 < moved.0.y.0);
+    trace.push(jumped);
+    key(&mut driver, "r", true);
+    key(&mut driver, "r", false);
+    assert_eq!(tick(&mut driver)?, trace[0]);
+    touch(&mut driver, 1, 130., ContactPhase::Down)?;
+    let walked = tick(&mut driver)?;
+    assert_eq!(walked, moved);
+    touch(&mut driver, 2, 210., ContactPhase::Down)?;
+    touch(&mut driver, 2, 210., ContactPhase::Up)?;
+    let raised = tick(&mut driver)?;
+    assert!(
+        raised.0.x.0 > walked.0.x.0 && raised.0.y.0 < walked.0.y.0,
+        "{walked:?} {raised:?}"
+    );
+    trace.push(raised);
+    touch(&mut driver, 1, 130., ContactPhase::Up)?;
+    touch(&mut driver, 8, 802., ContactPhase::Down)?;
+    touch(&mut driver, 8, 802., ContactPhase::Cancel)?;
+    assert!(read(driver.component())?.1);
+    touch(&mut driver, 3, 802., ContactPhase::Down)?;
+    touch(&mut driver, 3, 802., ContactPhase::Up)?;
+    let flat = tick(&mut driver)?;
+    assert!(!flat.1 && flat.0.x == raised.0.x);
+    trace.push(flat);
+    touch(&mut driver, 4, 894., ContactPhase::Down)?;
+    touch(&mut driver, 4, 894., ContactPhase::Up)?;
+    assert_eq!(read(driver.component())?, (trace[0].0, false, 0));
+    key(&mut driver, "ArrowRight", true);
+    let resumed = tick(&mut driver)?;
+    assert_eq!(resumed, (moved.0, false, 1));
+    trace.push(resumed);
+    key(&mut driver, "ArrowRight", false);
+
+    // Repeat the same right-pad gesture after letterboxing, downscaling
+    // and a 4K desktop resize. Input must resolve through the scene transform.
+    for (width, height, x, y) in [
+        (1280., 720., 202.5, 680.),
+        (480., 420., 65., 338.),
+        (3840., 2160., 607.5, 2040.),
+    ] {
+        driver.resize(Size::new(width, height));
+        key(&mut driver, "r", true);
+        key(&mut driver, "r", false);
+        assert_eq!(tick(&mut driver)?, (trace[0].0, false, 0));
+        let event = PointerStep {
+            contact: 9,
+            device: PointerDevice::Touch,
+            phase: ContactPhase::Down,
+            at: [x, y],
+            button: Default::default(),
+        };
+        driver.dispatch_pointer_event(event)?;
+        let after = tick(&mut driver)?;
+        assert_eq!(after, resumed, "{width}x{height}");
+        trace.push(after);
+        driver.dispatch_pointer_event(PointerStep {
+            phase: ContactPhase::Cancel,
+            ..event
+        })?;
+        assert_eq!(tick(&mut driver)?.0.x, after.0.x);
+    }
+    Ok(trace)
+}
+
+#[test]
+fn routed_keyboard_and_two_contacts_work_on_first_launch() -> ResultBox {
+    const FILE: &str = "examples/beacon-relay/lantern-relay.xr";
+    let fixture = xrack_compiler::prepare_preview(
+        include_str!("lantern-relay.xr"),
+        FILE,
+        Default::default(),
+    )?;
+    let (program, _) = Program::from_module_with_file_resources(&fixture.module, FILE, None)?;
+    let live = program.create("LanternRelay")?;
+    lantern_relay_ui::xrack_assets()?.verify()?;
+    let aot = routed_round(LanternRelay::new(), |c| {
+        Ok((c.get_position(), c.get_materials(), c.get_ticks()))
+    })?;
+    let dynamic = routed_round(live.clone(), |c| {
+        let (Value::Point2D(position), Value::Bool(materials), Value::Int(ticks)) =
+            (c.get("position")?, c.get("materials")?, c.get("ticks")?)
+        else {
+            return Err("bad public state".into());
+        };
+        Ok((position, materials, ticks))
+    })?;
+    assert_eq!(aot, dynamic);
+    assert_eq!(live.take_error(), None);
+    Ok(())
+}
+
+#[test]
+fn window_scaling_keeps_all_material_inputs_and_light_positions() -> ResultBox {
+    lantern_relay_ui::xrack_assets()?.verify()?;
+    let mut ui = LanternRelay::new();
+    ui.set_realtime(false);
+    let mut gpu = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    // An exhausted optional layer cache must not hide required textures.
+    gpu.set_layer_budget(0);
+    gpu.set_frame_cache_budget(Some(0));
+    let mut host = UiDriver::headless(ui, Size::new(1024., 576.));
+    let mut previous: Option<[[u8; 3]; 5]> = None;
+    let mut native: Option<Vec<u8>> = None;
+    for (width, height, dpi) in [
+        (3840., 2160., 3.75),
+        (3840., 2160., 1.),
+        (1920., 1080., 1.5),
+    ] {
+        host.resize(Size::new(width / dpi, height / dpi));
+        let zoom = host.component().get_stage_zoom();
+        let scale = height / 576.;
+        assert!((zoom * dpi as f64 - scale as f64).abs() < 1e-6);
+        let offset = host.component().get_stage_origin();
+        assert!((offset.x.0 * dpi as f64 - 32. * scale as f64).abs() < 1e-6);
+        // The beacon borders and HUD are independent foreground draws.
+        // Isolate the actual material pass so the complete 4K layer can
+        // be compared without mixing in transformed UI antialiasing.
+        let mut scene = host.component().render();
+        let mut stage = scene.find("keys").ok_or("missing stage")?.clone();
+        let mut hall = scene.find("hall").ok_or("missing hall")?.clone();
+        hall.set_property("y", xrack_runtime::Length(64.).into());
+        stage.children = vec![hall];
+        scene.children = vec![stage];
+        let image = gpu.snapshot(
+            &scene,
+            width as u32,
+            height as u32,
+            dpi,
+            &Default::default(),
+        )?;
+        let sample = |x: f32, y: f32| {
+            let col = ((32. + x) * scale) as usize;
+            let row = ((64. + y) * scale) as usize;
+            let i = 4 * (row * width as usize + col);
+            [image.rgba[i], image.rgba[i + 1], image.rgba[i + 2]]
+        };
+        if previous.is_none() {
+            let inputs = gpu.scene_draw_stats().lit_layer_texels * 4;
+            assert!(inputs > 0);
+            let usage = gpu.managed_gpu_usage().frames;
+            assert!(usage.ui_bytes >= inputs && usage.over_budget() >= inputs);
+        }
+        let moon = sample(518., 92.);
+        let arch = sample(410., 70.);
+        assert!(
+            moon[0] > 155 && moon[1] > 155 && arch[2] > 95,
+            "{width} at {dpi}, {moon:?}, {arch:?}"
+        );
+        let samples = [
+            moon,
+            arch,
+            sample(128., 346.),
+            sample(268., 321.),
+            sample(482., 255.),
+        ];
+        if let Some(expected) = previous {
+            for (actual, original) in samples.into_iter().zip(expected) {
+                for (a, b) in actual.into_iter().zip(original) {
+                    assert!(
+                        a.abs_diff(b) < 12,
+                        "light position changed at {width} dpi {dpi}: {actual:?} vs {original:?}"
+                    );
+                }
+            }
+        }
+        previous = Some(samples);
+        if width == 3840. {
+            if let Some(reference) = &native {
+                for y in 240..1920 {
+                    let range = 4 * (y * 3840 + 120)..4 * (y * 3840 + 3720);
+                    let peak = image.rgba[range.clone()]
+                        .iter()
+                        .zip(&reference[range])
+                        .map(|(&a, &b)| a.abs_diff(b))
+                        .max()
+                        .unwrap_or_default();
+                    assert!(
+                        peak <= 1,
+                        "UHD material samples diverged by {peak} levels on row {y}"
+                    );
+                }
+            } else {
+                native = Some(image.rgba);
+            }
+        }
+    }
+    assert!(gpu.scene_draw_stats().item_texture_allocations >= 5);
+    let active = gpu.frame_cache_usage().ui_bytes;
+    gpu.snapshot(
+        &xrack_runtime::Node::new("Window", None),
+        16,
+        16,
+        1.,
+        &Default::default(),
+    )?;
+    assert!(
+        gpu.frame_cache_usage().ui_bytes < active,
+        "unused light buffers were still charged"
+    );
+    Ok(())
+}
+
+#[test]
+fn moving_shadow_region_tracks_the_same_occluders_as_a_full_canvas() -> ResultBox {
+    lantern_relay_ui::xrack_assets()?.verify()?;
+    let mut local = LanternRelay::new();
+    let mut full = LanternRelay::new();
+    local.set_realtime(false);
+    full.set_realtime(false);
+    full.set_local_shadows(false);
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut region = Renderer::with_device(device.clone())?;
+    let mut whole = Renderer::with_device(device)?;
+    let mut frames = 0;
+    for tick in 1..=300 {
+        local.invoke_demo_step();
+        full.invoke_demo_step();
+        assert_eq!(local.get_position(), full.get_position());
+        let a = region.snapshot(&local.render(), 960, 576, 1., &Default::default())?;
+        let b = whole.snapshot(&full.render(), 960, 576, 1., &Default::default())?;
+        // Integer-aligned translations preserve the shadow silhouette.
+        // Sample interpolation can differ by one 8-bit level at an edge.
+        if a.rgba != b.rgba {
+            let peak = a
+                .rgba
+                .iter()
+                .zip(&b.rgba)
+                .map(|(&x, &y)| x.abs_diff(y))
+                .max()
+                .unwrap_or_default();
+            assert!(peak <= 1, "frame {tick} shifted a shadow by {peak} levels");
+        }
+        frames += 1;
+        if local.get_won() {
+            break;
+        }
+    }
+    assert!(local.get_won() && full.get_won());
+    let regional = region.scene_draw_stats().lit_layer_texels;
+    let original = whole.scene_draw_stats().lit_layer_texels;
+    assert_eq!(frames, 221);
+    assert!(
+        regional > 0 && regional * 2 < original,
+        "{regional} vs {original} texels"
+    );
+    Ok(())
+}

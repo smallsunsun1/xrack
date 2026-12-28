@@ -1290,6 +1290,29 @@ SPRITE_PARTICLE_ASSETS = [
 exports_files(["sprite_particles.xr"] + SPRITE_PARTICLE_ASSETS, visibility = ["//tests:__pkg__"])
 
 xr_ui_library(
+    name = "particle_grid_ui",
+    src = "particle_grid.xr",
+)
+
+rust_test(
+    name = "particle_grid_test",
+    srcs = ["particle_grid_test.rs"],
+    compile_data = ["particle_grid.xr"],
+    edition = "2024",
+    tags = ["local", "manual", "no-sandbox", "requires-gpu"],
+    deps = [
+        ":particle_grid_ui",
+        "//crates/xrack-assets:xrack_assets",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-renderer-wgpu:xrack_renderer_wgpu",
+        "//crates/xrack-runtime:xrack_runtime",
+        "@crates//:pollster",
+        "@crates//:wgpu",
+    ],
+)
+
+xr_ui_library(
     name = "sprite_particles_ui",
     src = "sprite_particles.xr",
     assets = SPRITE_PARTICLE_ASSETS,
