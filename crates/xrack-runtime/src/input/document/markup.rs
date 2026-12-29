@@ -5,8 +5,10 @@ use super::super::styled_text::Markdown;
 use super::{DocumentBlockKind, DocumentError, ImageAsset, RichDocument, StyledText, TextStyle};
 use html5gum::{StartTag, Token, Tokenizer};
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
+use std::collections::HashMap;
 
 const DEPTH: usize = 128;
+const CLIPBOARD_IMAGES: usize = 128;
 type Result<T> = std::result::Result<T, DocumentError>;
 use DocumentError::Markup;
 
@@ -165,6 +167,30 @@ impl StyledText {
     /// An unsupported fragment, image or non-portable link falls back to
     /// the host's plain text. No resource is resolved by this path.
     pub fn from_clipboard_html(plain: &str, html: &str) -> Option<Self> {
+        Self::matching_clipboard_fragment(plain, html, false).map(|fragment| fragment.text)
+    }
+
+    /// Import an image-bearing selection using only assets the application
+    /// has already supplied. The untrusted src is an exact lookup key.
+    /// No filename, URL, style or alternate text initiates I/O.
+    /// Each object must also be present as U+FFFC in the plain flavor.
+    pub fn from_clipboard_html_with_inline_images(
+        plain: &str,
+        html: &str,
+        assets: &HashMap<String, ImageAsset>,
+    ) -> Option<Self> {
+        let fragment = Self::matching_clipboard_fragment(plain, html, true)?;
+        fragment
+            .resolve(|key| {
+                assets
+                    .get(key)
+                    .cloned()
+                    .ok_or_else(|| "unknown clipboard image".into())
+            })
+            .ok()
+    }
+
+    fn matching_clipboard_fragment(plain: &str, html: &str, inline: bool) -> Option<PendingText> {
         const LIMIT: usize = 1024 * 1024;
         if plain.is_empty() || plain.len() > LIMIT || html.len() > LIMIT {
             return None;
@@ -189,14 +215,15 @@ impl StyledText {
         };
         // Keep spaces inside their original links and marks when the
         // clipboard places white-space rules outside the fragment.
-        let value = Import::fragment(html, HtmlMode::VerbatimClipboard, initial)?;
-        let value = if value.text() == plain {
+        let value = Import::fragment(html, HtmlMode::VerbatimClipboard, initial, inline)?;
+        let value = if value.text.text() == plain {
             value
         } else {
-            Import::fragment(html, HtmlMode::Clipboard, initial)?
+            Import::fragment(html, HtmlMode::Clipboard, initial, inline)?
         };
-        (value.text() == plain
+        (value.text.text() == plain
             && value
+                .text
                 .links()
                 .iter()
                 .all(|link| super::export::portable_href(&link.href)))
@@ -212,21 +239,22 @@ enum HtmlMode {
 }
 
 impl Import {
-    fn fragment(html: &str, mode: HtmlMode, initial: crate::ParagraphStyle) -> Option<StyledText> {
-        let mut importer = Self::default();
+    fn fragment(
+        html: &str,
+        mode: HtmlMode,
+        initial: crate::ParagraphStyle,
+        inline: bool,
+    ) -> Option<PendingText> {
+        let mut importer = Self {
+            inline,
+            ..Default::default()
+        };
         importer.text.paragraph = initial;
         importer.text.structured_lists = true;
         importer.tokens(html, mode).ok()?;
         // A clipboard is a flat fragment. Avoid splitting a long link into
         // a separate copy of its destination for every line of text.
-        if !importer.blocks.is_empty()
-            || !importer.tags.is_empty()
-            || !importer.text.stack.is_empty()
-            || importer.text.active_link.is_some()
-        {
-            return None;
-        }
-        importer.text.take_text()
+        importer.pending_text().ok()
     }
 }
 
@@ -243,6 +271,25 @@ struct Import {
     tags: Vec<Frame>,
     pending_space: bool,
     compact_block: bool,
+}
+
+struct PendingText {
+    text: StyledText,
+    images: Vec<PendingImage>,
+}
+
+impl PendingText {
+    fn resolve(
+        self,
+        mut resolve: impl FnMut(&str) -> std::result::Result<ImageAsset, String>,
+    ) -> Result<StyledText> {
+        let mut images = Vec::with_capacity(self.images.len());
+        for item in self.images {
+            let asset = resolve(&item.source).map_err(DocumentError::Image)?;
+            images.push(item.resolved(asset)?);
+        }
+        Ok(self.text.with_inline_images(images)?)
+    }
 }
 
 struct PendingImage {
@@ -379,10 +426,18 @@ impl Import {
     }
 
     fn finish_inline(
-        mut self,
-        mut resolve: impl FnMut(&str) -> std::result::Result<ImageAsset, String>,
+        self,
+        resolve: impl FnMut(&str) -> std::result::Result<ImageAsset, String>,
     ) -> Result<StyledText> {
-        if !self.tags.is_empty() || !self.text.stack.is_empty() || self.text.active_link.is_some() {
+        self.pending_text()?.resolve(resolve)
+    }
+
+    fn pending_text(mut self) -> Result<PendingText> {
+        if !self.blocks.is_empty()
+            || !self.tags.is_empty()
+            || !self.text.stack.is_empty()
+            || self.text.active_link.is_some()
+        {
             return Err(Markup("unclosed element"));
         }
         let text = self.text.take_text().unwrap_or_default();
@@ -394,12 +449,10 @@ impl Import {
         ) {
             return Err(Markup("invalid inline image boundary"));
         }
-        let mut images = Vec::with_capacity(self.inline_images.len());
-        for item in self.inline_images {
-            let asset = resolve(&item.source).map_err(DocumentError::Image)?;
-            images.push(item.resolved(asset)?);
-        }
-        Ok(text.with_inline_images(images)?)
+        Ok(PendingText {
+            text,
+            images: self.inline_images,
+        })
     }
 
     fn finish(
@@ -452,7 +505,11 @@ impl Import {
                     self.pending_space = false;
                     paragraph_gap = true;
                 }
-                Token::StartTag(tag) if mode != HtmlMode::Document && tag.name == b"img" => {
+                Token::StartTag(tag)
+                    if mode != HtmlMode::Document
+                        && tag.name == b"img"
+                        && (!self.inline || self.inline_images.len() >= CLIPBOARD_IMAGES) =>
+                {
                     return Err(Markup("image in clipboard fragment"));
                 }
                 Token::StartTag(tag) => self.open(tag)?,

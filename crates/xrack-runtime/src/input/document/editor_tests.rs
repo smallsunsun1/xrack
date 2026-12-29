@@ -1442,3 +1442,48 @@ fn inline_image_offsets_clip_splice_preedit_and_replay_are_grapheme_safe() {
         assert!(InlineImage::new(pixel().into(), "bad", 12., n).is_err());
     }
 }
+
+#[test]
+fn inline_image_clipboard_uses_only_preloaded_assets_with_matching_plain_offsets() {
+    use std::collections::HashMap;
+    let html = r#"<p style="margin-top:0px; margin-bottom:0px;"><!--StartFragment-->A<img src="landscape.png" alt="Hills" width="58" height="36" />B<!--EndFragment--></p>"#;
+    let plain = "A\u{fffc}B";
+    let assets = HashMap::from([("landscape.png".to_owned(), pixel())]);
+    let parse = |plain: &str, html: &str| {
+        StyledText::from_clipboard_html_with_inline_images(plain, html, &assets)
+    };
+    assert!(StyledText::from_clipboard_html(plain, html).is_none());
+    let checked = parse(plain, html).unwrap();
+    assert_eq!(checked.text(), plain);
+    assert_eq!(checked.plain_text_with_alternatives(), "AHillsB");
+    let image = checked.inline_image_at(1).unwrap();
+    assert_eq!((image.width(), image.height()), (58., 36.));
+    assert_eq!(checked.inline_images()[0].end(), 4);
+    for external in [
+        "../landscape.png",
+        "file:///landscape.png",
+        "https://example.test/landscape.png",
+        "data:image/png;base64,AA",
+        "unavailable",
+    ] {
+        assert!(parse(plain, &html.replace("landscape.png", external)).is_none());
+    }
+    assert!(parse("AHillsB", html).is_none());
+    assert!(parse("AB", html).is_none());
+    assert!(parse(plain, &html.replace("alt=", "onload=")).is_none());
+    assert!(
+        parse(
+            plain,
+            &html.replace(">A<img", "><a href='file:///private'>A</a><img")
+        )
+        .is_none()
+    );
+    assert!(
+        parse(
+            &INLINE_OBJECT.repeat(129),
+            &"<img src='landscape.png'>".repeat(129)
+        )
+        .is_none()
+    );
+    assert!(parse("AB", "<b>AB</b>").unwrap().runs()[0].style.bold);
+}
