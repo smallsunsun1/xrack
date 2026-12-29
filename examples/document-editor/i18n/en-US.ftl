@@ -62,6 +62,11 @@ status = { $state ->
    *[other] { $state }
     }
 
+mark-mixed = − { $name }
+mark-all = Formatting applied
+mark-some = Formatting applied to part of the selection
+link-preview = Link to { $href }
+
 demo-window = Draft · Live preview
 demo-title = Live preview
 demo-source = Source

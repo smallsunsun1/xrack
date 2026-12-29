@@ -1,11 +1,15 @@
 # Run with PowerShell 7.3+ on a Windows desktop. Inspect only the temporary
 # editor instance below through the OS provider, without global keystrokes.
+[CmdletBinding(DefaultParameterSetName = 'Preview')]
 param(
     [Parameter(Mandatory)]
     [string] $Executable,
     [ValidateSet('en-US', 'zh-CN')]
     [string] $Locale = 'en-US',
-    [switch] $TextDemo
+    [Parameter(ParameterSetName = 'Preview')]
+    [switch] $TextDemo,
+    [Parameter(ParameterSetName = 'RichEditor')]
+    [switch] $RichEditor
 )
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient
@@ -52,6 +56,78 @@ function Get-DraftRange($Range, [int]$Offset, [int]$Length) {
     $null = $part.MoveEndpointByUnit($end, $character, $Offset + $Length)
     $null = $part.MoveEndpointByUnit($start, $character, $Offset)
     return $part
+}
+
+function Get-DraftLinkedDocument($Root) {
+    # Undo starts a fresh document revision. Never use the previous UIA
+    # provider to decide whether formatting survived the new revision.
+    $condition = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+        [System.Windows.Automation.ControlType]::Edit)
+    $editors = $Root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $condition)
+    foreach ($item in $editors) {
+        $pattern = $null
+        if ($item.TryGetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern, [ref]$pattern)) {
+            $range = $pattern.DocumentRange
+            if ($range -and $range.GetText(-1) -eq 'North and South') { return $range }
+        }
+    }
+}
+
+function Test-DraftRichEditor($Root, $Nodes, $Language) {
+    $boldName, $undoName = if ($Language -eq 'zh-CN') { '粗体', '撤销' } else { 'Bold', 'Undo' }
+    $buttons = @{}
+    $editor = $null
+    $link = $null
+    foreach ($node in $Nodes) {
+        $type = $node.Current.ControlType
+        if ($type -eq [System.Windows.Automation.ControlType]::Button) {
+            $buttons[$node.Current.Name] = $node
+        } elseif ($type -eq [System.Windows.Automation.ControlType]::Hyperlink -and $node.Current.Name -eq 'North') {
+            $link = $node
+        } elseif ($type -eq [System.Windows.Automation.ControlType]::Edit) {
+            $pattern = $null
+            if ($node.TryGetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern, [ref]$pattern) -and
+                $pattern.DocumentRange.GetText(-1) -eq 'North and South') { $editor = $pattern }
+        }
+    }
+    if (!$link -or !$editor -or !$buttons[$boldName] -or !$buttons[$undoName]) {
+        throw "Missing linked editor or formatting commands in $Language"
+    }
+    $invoke = [System.Windows.Automation.InvokePattern]::Pattern
+    $link.GetCurrentPattern($invoke).Invoke()
+    $until = [DateTime]::UtcNow.AddSeconds(8)
+    do {
+        Start-Sleep -Milliseconds 100
+        $items = $Root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+        $destination = $items | Where-Object { $_.Current.Name -like '*#north*' } | Select-Object -First 1
+    } while (!$destination -and [DateTime]::UtcNow -lt $until)
+    if (!$destination) { throw 'Link invocation did not update the status message' }
+    $editor.DocumentRange.Select()
+    $until = [DateTime]::UtcNow.AddSeconds(8)
+    do {
+        Start-Sleep -Milliseconds 100
+        $selection = $editor.GetSelection()
+    } while ((!$selection -or $selection[0].GetText(-1) -ne 'North and South') -and [DateTime]::UtcNow -lt $until)
+    if (!$selection -or $selection[0].GetText(-1) -ne 'North and South') { throw 'Mixed selection was lost' }
+    $weight = [System.Windows.Automation.TextPattern]::FontWeightAttribute
+    foreach ($name in $boldName, $undoName) {
+        $buttons[$name].GetCurrentPattern($invoke).Invoke()
+        $until = [DateTime]::UtcNow.AddSeconds(8)
+        $verified = $false
+        do {
+            Start-Sleep -Milliseconds 100
+            $current = Get-DraftLinkedDocument $Root
+            if (!$current) { continue }
+            $north = Get-DraftRange $current 0 5
+            $south = Get-DraftRange $current 10 5
+            $strong = $south.GetAttributeValue($weight) -eq 700
+            $verified = $north.GetText(6) -eq 'North' -and $north.GetAttributeValue($weight) -eq 700 -and
+                $south.GetText(6) -eq 'South' -and $strong -eq ($name -eq $boldName)
+        } while (!$verified -and [DateTime]::UtcNow -lt $until)
+        if (!$verified) { throw "Formatting failed for $name" }
+    }
+    Write-Output "Passed $Language UI Automation for an editable link, mixed selection, formatting and undo."
 }
 
 function Test-DraftPreview($Root, $Nodes, $Language) {
@@ -103,6 +179,9 @@ $instance = $null
 try {
     if ($TextDemo) {
         $arguments = @('--locale', $Locale, '--text-demo')
+    } elseif ($RichEditor) {
+        [System.IO.File]::WriteAllText($document, '[**North**](#north) and South')
+        $arguments = @('--locale', $Locale, ('"' + $document + '"'))
     } else {
         Copy-Item -LiteralPath "$PSScriptRoot/../media/assets/landscape.png" -Destination $picture
         $alt = 'Morning mountains · 清晨'
@@ -128,6 +207,10 @@ try {
     if ($nodes.Count -le 6) { throw 'No populated Windows UI Automation tree' }
     if ($TextDemo) {
         Test-DraftPreview $root $nodes $Locale
+        return
+    }
+    if ($RichEditor) {
+        Test-DraftRichEditor $root $nodes $Locale
         return
     }
 

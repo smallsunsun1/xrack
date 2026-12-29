@@ -62,6 +62,11 @@ status = { $state ->
    *[other] { $state }
     }
 
+mark-mixed = − { $name }
+mark-all = 已应用此格式
+mark-some = 仅部分选中文字应用了此格式
+link-preview = 链接目标为 { $href }
+
 demo-window = Draft · 实时预览
 demo-title = 实时预览
 demo-source = 原文

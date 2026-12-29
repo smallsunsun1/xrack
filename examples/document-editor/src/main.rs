@@ -18,7 +18,7 @@ mod derive_example;
 #[cfg(all(test, xrack_bazel))]
 mod parity;
 
-const SAMPLE: &str = "# A field guide to small things\n\nSelect text in **more than one paragraph**, then choose Bold or Italic. The caret follows the new letter widths.\n\nA red kite turns above the river. A second kite appears over the trees.\n\nTry searching for *kite*, replacing all matches and undoing the change. Click the word counter to switch units.";
+const SAMPLE: &str = "# A field guide to small things\n\nSelect text in **more than one paragraph**, then choose Bold or Italic. The caret follows the new letter widths.\n\nA red kite turns above the river. A second kite appears over the trees. See the [bird index](#birds).\n\nTry searching for *kite*, replacing all matches and undoing the change. Click the word counter to switch units.";
 
 // One EditorState owns the saved snapshot, all pictures and a single undo
 // history. The TextArea edits only the section identified by active.
@@ -684,6 +684,43 @@ mod tests {
                 .runs()
                 .iter()
                 .all(|r| r.style.bold && r.style.monospace)
+        );
+    }
+
+    #[test]
+    fn rich_text_toolbar_matches_mixed_reverse_selection_undo_and_redo() {
+        let _registration = word_meter::register().unwrap();
+        let formatted = StyledText::from_markdown("**North** and South").unwrap();
+        let mut view = UiDriver::headless(
+            editor(RichDocument::from_styled_text(formatted).unwrap()).unwrap(),
+            Size::new(920., 700.),
+        );
+        view.update(|ui| ui.invoke_select_range(15, 0));
+        let mixed = view
+            .node("bold")
+            .text("accessible-description")
+            .unwrap()
+            .to_string();
+        assert!(!mixed.is_empty());
+        assert!(view.node("bold").text("text").unwrap().contains('−'));
+        view.click("bold");
+        let active = view
+            .node("bold")
+            .text("accessible-description")
+            .unwrap()
+            .to_string();
+        assert!(!active.is_empty() && active != mixed);
+        assert_eq!(view.component().get_caret(), 0);
+        assert_eq!(view.component().get_selected_end(), 15);
+        view.click("undo");
+        assert_eq!(
+            view.node("bold").text("accessible-description"),
+            Some(mixed.as_str())
+        );
+        view.click("redo");
+        assert_eq!(
+            view.node("bold").text("accessible-description"),
+            Some(active.as_str())
         );
     }
 

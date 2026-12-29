@@ -32,6 +32,8 @@ bazel test --config=fast-ui //tests:gpu_test \
 
 ## Comparing with Qt Quick
 
+See [rich text compatibility and interoperability](rich-text.md) for the sample matrix, clipboard scope and follow-up criteria.
+
 Use the same font, logical size, padding, wrap mode and text on both sides. Compare the text at each caret stop and the visual line containing it. Font fallback, shaping and line heights can vary between renderers. The [XRack text controls](../controls.md#text-measurements-and-queries) use the following conventions.
 
 | Qt Quick reference | XRack equivalent | What to check |
@@ -72,9 +74,13 @@ $bin = bazel info --config=fast-ui bazel-bin
 & ./examples/document-editor/check-windows.ps1 -Executable "$bin/examples/document-editor/document-editor.exe" -Locale zh-CN
 & ./examples/document-editor/check-windows.ps1 -Executable "$bin/examples/document-editor/document-editor.exe" -TextDemo
 & ./examples/document-editor/check-windows.ps1 -Executable "$bin/examples/document-editor/document-editor.exe" -TextDemo -Locale zh-CN
+& ./examples/document-editor/check-windows.ps1 -Executable "$bin/examples/document-editor/document-editor.exe" -RichEditor
+& ./examples/document-editor/check-windows.ps1 -Executable "$bin/examples/document-editor/document-editor.exe" -RichEditor -Locale zh-CN
 ```
 
 With `-TextDemo`, the probe reads the accessible name of the source editor and the plain text of the preview. It invokes the HTML button through UI Automation and waits for the HTML link to replace the Markdown links. It does not inject keystrokes.
+
+With `-RichEditor`, the probe creates a temporary linked paragraph, invokes its exposed link, selects a mixed-format range and verifies both Bold and Undo through the native text pattern.
 
 The [probe](../../examples/document-editor/check-windows.ps1) uses a temporary document and restricts window discovery to the process it starts. It checks editable and read-only text patterns, bold and italic ranges, format-unit navigation, mixed scripts, a named image and a working counter toggle. It does not send global keystrokes or change system accessibility settings.
 

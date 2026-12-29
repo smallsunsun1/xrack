@@ -50,6 +50,10 @@ While an input method is composing, the preview uses the displayed string. The l
 
 ## Try it
 
+Select the bold phrase and a few plain words in the first paragraph. A minus sign marks a mixed selection. Click Bold to format it uniformly, then Undo to restore the mix. All five toolbar marks follow selection changes independently. At a collapsed caret the toolbar displays the insertion style. Draft still applies formatting commands to explicit selections.
+
+Hover over the bird index link in the main editor. Its destination appears in the footer. A click shows the destination without launching an external application. Drag across a link to select its text. The editor and live preview opt into formatted copying, so a compatible destination can preserve marks and links. Paste into Draft currently inserts the plain representation. See [compatibility notes](../../docs/testing/rich-text.md).
+
 1. Select text across a paragraph break. Toggle **Bold** and **Italic**, then undo once to keep only the bold change. **Code** uses a monospace font. **Color…** changes the foreground and **Auto color** restores the inherited color. Canceling the picker restores the original anchor and caret. A replaced draft invalidates the picker's old selection.
 2. With the default sample, find `kite`, replace all matches and undo once. The original formatting should return with the words.
 3. Choose **Insert image…** at a caret or selection. The editor splits the paragraph there and puts the caret after the picture. Use **Alt text…** to describe the image, then try **Remove**, **Undo** and **Redo**. These edits share the same history as typing.

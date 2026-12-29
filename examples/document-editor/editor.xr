@@ -13,15 +13,20 @@ component Tool inherits Button {
     in property <bool> available: true;
     in property <bool> strong: false;
     in property <bool> emphasis: false;
+    in property <CheckState> mark: CheckState.unchecked;
     callback triggered();
-    text <- root.caption;
+    text <- root.mark == CheckState.partially-checked ? @tr("mark-mixed", name: root.caption) : root.caption;
+    accessible-name <- root.caption;
+    accessible-description <- root.mark == CheckState.checked ? @tr("mark-all") :
+        root.mark == CheckState.partially-checked ? @tr("mark-some") : "";
     enabled <- root.available;
     font-weight <- root.strong ? 700 : 400;
     font-italic <- root.emphasis;
     clicked => { root.triggered(); }
     height: 34px;
-    flat: true;
-    color: #243b35;
+    flat <- root.mark == CheckState.unchecked;
+    background <- root.mark == CheckState.checked ? #17604d : root.mark == CheckState.partially-checked ? #fae2b9 : #00000000;
+    color <- root.mark == CheckState.checked ? #ffffff : root.mark == CheckState.partially-checked ? #6a400f : #243b35;
     focus-on-click: false;
     padding: 6px;
     border-radius: 6px;
@@ -220,11 +225,11 @@ export component Editor inherits Window {
         HorizontalLayout {
             height: 36px;
             spacing: 6px;
-            bold := Tool { caption <- @tr("bold"); strong: true; triggered => { root.run-command(EditCommand::Bold); } }
-            italic := Tool { caption <- @tr("italic"); emphasis: true; triggered => { root.run-command(EditCommand::Italic); } }
-            underline := Tool { caption <- @tr("underline"); triggered => { root.run-command(EditCommand::Underline); } }
-            strike := Tool { caption <- @tr("strike"); triggered => { root.run-command(EditCommand::Strike); } }
-            mono := Tool { caption <- @tr("mono"); triggered => { root.run-command(EditCommand::Mono); } }
+            bold := Tool { mark <- body.selection-bold; caption <- @tr("bold"); strong: true; triggered => { root.run-command(EditCommand::Bold); } }
+            italic := Tool { mark <- body.selection-italic; caption <- @tr("italic"); emphasis: true; triggered => { root.run-command(EditCommand::Italic); } }
+            underline := Tool { mark <- body.selection-underline; caption <- @tr("underline"); triggered => { root.run-command(EditCommand::Underline); } }
+            strike := Tool { mark <- body.selection-strikethrough; caption <- @tr("strike"); triggered => { root.run-command(EditCommand::Strike); } }
+            mono := Tool { mark <- body.selection-monospace; caption <- @tr("mono"); triggered => { root.run-command(EditCommand::Mono); } }
             pick-ink := Tool {
                 caption <- @tr("color");
                 available <- root.can-format;
@@ -256,6 +261,9 @@ export component Editor inherits Window {
                 text <-> root.draft;
                 document-revision <- root.document-revision;
                 styled-content <- root.formatted;
+                link-color: #006d57;
+                copy-with-formatting: true;
+                link-activated(href) => { root.show-link(href); }
                 persistent-selection: true;
                 wrap: word-wrap;
                 edited(value) => { root.edit(value, root.anchor, root.caret); }
@@ -354,7 +362,8 @@ export component Editor inherits Window {
             spacing: 16px;
             message := Label {
                 horizontal-stretch: 1; min-width: 0px; overflow: elide;
-                text <- @tr("status", state: root.status, count: root.replacements);
+                text <- body.hovered-link != "" ? @tr("link-preview", href: body.hovered-link) :
+                    @tr("status", state: root.status, count: root.replacements);
                 color: #49625a; vertical-alignment: center; accessible-live: polite;
                 accessible-description <- root.show-characters ? @tr("count-characters", count: root.characters) : @tr("count-words", count: root.words);
             }
@@ -484,6 +493,7 @@ export component TextPreview inherits Window {
                             alignment: start; padding: 10px; width: 100%;
                             article := StyledText {
                                 accessible-name <- @tr("demo-output");
+                                copy-with-formatting: true;
                                 text <- root.rich; wrap: word-wrap; selectable: true; persistent-selection: true;
                                 font-size: 19px; color: #213c33; link-color: #00765b;
                                 link-activated(href) => { root.destination = href; }
