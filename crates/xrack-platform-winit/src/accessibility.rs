@@ -5730,7 +5730,9 @@ mod tests {
         length(&mut label, "width", 180.0);
         label.properties.insert(
             "text",
-            xrack_runtime::StyledText::from_markdown("[first](#a)\n\n[last](#b)")
+            // Keep the inactive link wholly outside the 32px viewport
+            // without relying on a synthetic empty paragraph.
+            xrack_runtime::StyledText::from_markdown("[first](#a)\n\nBetween\n\n[last](#b)")
                 .unwrap()
                 .into(),
         );

@@ -198,20 +198,19 @@ impl StyledText {
         };
         // Keep spaces inside their original links and marks when the
         // clipboard places white-space rules outside the fragment.
-        let value = Import::fragment(html, HtmlMode::VerbatimClipboard, initial, inline)?
-            .matched_edges(&plain);
-        let value = if value.text.text() == plain {
-            value
-        } else {
-            Import::fragment(html, HtmlMode::Clipboard, initial, inline)?.matched_edges(&plain)
-        };
-        (value.text.text() == plain
-            && value
-                .text
-                .links()
-                .iter()
-                .all(|link| super::export::portable_href(&link.href)))
-        .then_some(value)
+        for mode in [HtmlMode::VerbatimClipboard, HtmlMode::Clipboard] {
+            if let Some(value) =
+                Import::fragment(html, mode, initial, inline).and_then(|v| v.matched_edges(&plain))
+                && value
+                    .text
+                    .links()
+                    .iter()
+                    .all(|link| super::export::portable_href(&link.href))
+            {
+                return Some(value);
+            }
+        }
+        None
     }
 }
 
@@ -267,10 +266,10 @@ impl PendingText {
     // Native clipboards disagree on whether the insertion points just
     // outside a table count as text. Remove only structural edge breaks
     // when doing so gives an exact match with the trusted plain flavor.
-    fn matched_edges(mut self, plain: &str) -> Self {
+    fn matched_edges(mut self, plain: &str) -> Option<Self> {
         let text = self.text.text();
-        if text == plain || text.len() <= plain.len() || text.len() - plain.len() > 2 {
-            return self;
+        if text == plain {
+            return Some(self);
         }
         let first =
             text.starts_with('\n') && self.text.table_range_at(1).is_some_and(|r| r.start == 1);
@@ -280,19 +279,47 @@ impl PendingText {
                 .table_range_at(text.len() - 1)
                 .is_some_and(|r| r.end == text.len() - 1);
         for start in 0..=usize::from(first) {
-            let end = start + plain.len();
-            if end <= text.len()
-                && text.len() - end <= usize::from(last)
-                && text.get(start..end) == Some(plain)
-            {
-                self.text = self.text.clipped(start..end);
-                for image in &mut self.images {
-                    image.at -= start;
+            for trim in 0..=usize::from(last) {
+                let end = text.len() - trim;
+                let Some(fragment) = text.get(start..end) else {
+                    continue;
+                };
+                if !self.matches_plain(fragment, start, plain) {
+                    continue;
                 }
-                break;
+                if start > 0 || trim > 0 {
+                    self.text = self.text.clipped(start..end);
+                    for image in &mut self.images {
+                        image.at = image.at.checked_sub(start)?;
+                    }
+                }
+                return Some(self);
             }
         }
-        self
+        None
+    }
+
+    /// Native plain-text export flattens in-cell line and paragraph
+    /// separators to LF. Do not treat other whitespace or object references
+    /// as equivalent and never rebase rich offsets onto the shorter string.
+    fn matches_plain(&self, fragment: &str, start: usize, plain: &str) -> bool {
+        if fragment == plain {
+            return true;
+        }
+        if fragment.len() <= plain.len() || !fragment.contains(['\u{2028}', '\u{2029}']) {
+            return false;
+        }
+        let mut chars = plain.chars();
+        for (at, rich) in fragment.char_indices() {
+            match chars.next() {
+                Some(c) if c == rich => {}
+                Some('\n')
+                    if matches!(rich, '\u{2028}' | '\u{2029}')
+                        && self.text.table_cell_at(start + at).is_some() => {}
+                _ => return false,
+            }
+        }
+        chars.next().is_none()
     }
 
     fn resolve(
@@ -544,6 +571,11 @@ impl Import {
                 // inside another. Accept only a matched separator pair.
                 Token::String(value)
                     if paragraph_gap && string(&value.value)?.trim().is_empty() => {}
+                Token::StartTag(tag)
+                    if paragraph_gap && tag.name == b"hr" && tag.attributes.is_empty() =>
+                {
+                    self.text.thematic_break()?;
+                }
                 Token::StartTag(tag) if paragraph_gap => {
                     let style = clipboard_paragraph(&tag)?;
                     self.text.compact_paragraph(style, true);
@@ -724,6 +756,8 @@ impl Import {
         if is_paragraph(name) && !self.text.in_table() {
             self.pending_space = false;
             self.text.paragraph_break = true;
+        } else if matches!(name, "ul" | "ol" | "table" | "li") {
+            self.pending_space = false;
         } else {
             self.space();
         }
@@ -945,7 +979,10 @@ fn qt_table_body(html: &str) -> Option<&str> {
 }
 
 fn paragraph_element(name: &str) -> bool {
-    matches!(name, "p" | "div" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6")
+    matches!(
+        name,
+        "p" | "div" | "pre" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6"
+    )
 }
 
 fn parse_alignment(value: &str) -> Result<crate::TextHorizontalAlignment> {

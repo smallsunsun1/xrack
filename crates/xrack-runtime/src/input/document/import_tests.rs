@@ -352,3 +352,39 @@ fn opentype_input_checks_tags_limits_and_numeric_domains() {
         "'GRAD' -2.25, 'wght' 0"
     );
 }
+
+#[test]
+fn rich_table_plain_clipboard_accepts_only_equivalent_in_cell_newlines() {
+    let html = "<table><tr><td>A<br>B</td><td><p>C</p><p>D</p></td></tr></table>";
+    for text in ["A\nB\nC\nD", "\nA\nB\nC\nD\n", "A\r\nB\r\nC\r\nD"] {
+        let doc = StyledText::from_clipboard_html(text, html).unwrap();
+        assert!(doc.text().contains("A\u{2028}B\nC\u{2029}D"));
+        assert_eq!(doc.table_at(1).unwrap().len(), 2);
+    }
+    for text in ["A\nB\nC\nX", "A B\nC\nD", "A\nB\nCD", "A\nB\nC\nD\n\n"] {
+        assert!(StyledText::from_clipboard_html(text, html).is_none());
+    }
+    assert!(StyledText::from_clipboard_html("A\nB", "A\u{2028}B").is_none());
+}
+
+#[test]
+fn rich_blocks_clipboard_rejoins_preformatted_lines_rules_and_nested_list_boundaries() {
+    let pre = "<pre><!--StartFragment--><span style=\"font-family:'monospace'\">a</span></pre>\n<pre><span style=\"font-family:'monospace'\">  b</span><!--EndFragment--></pre>";
+    let doc = StyledText::from_clipboard_html("a\n  b", pre).unwrap();
+    assert_eq!(doc.runs().len(), 2);
+    assert!(doc.runs().iter().all(|r| r.style.monospace));
+    let hr = "<p><!--StartFragment-->a</p>\n<hr />\n<p>b<!--EndFragment--></p>";
+    assert!(
+        StyledText::from_clipboard_html("a\n\nb", hr)
+            .unwrap()
+            .paragraph_style_at(2)
+            .rule
+    );
+    assert!(
+        StyledText::from_clipboard_html("a\n\nb", &hr.replace("<hr />", "<hr onclick='go()'>"))
+            .is_none()
+    );
+    let list = "<ol start='4'><li><!--StartFragment-->Tea\n<ul><li>Green</li></ul></li>\n<li>Milk<!--EndFragment--></li></ol>";
+    let doc = StyledText::from_clipboard_html("Tea\nGreen\nMilk", list).unwrap();
+    assert_eq!(doc.list_marker_at(10), Some(ListMarker::Numbered(5)));
+}
