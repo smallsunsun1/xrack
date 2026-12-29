@@ -1,4 +1,10 @@
+translations "i18n/catalog.toml";
 import { WordMeter } from "word-meter.xr";
+
+export struct PageSection {
+    picture: bool, ordinal: int, active: bool, content: styled-text,
+    asset: image, description: string, aspect: float,
+}
 
 export enum EditCommand { Bold, Italic, Underline, Strike, Mono, Ink, ResetInk, Clear, Undo, Redo, Find, Replace, ReplaceAll }
 
@@ -17,17 +23,33 @@ component Tool inherits Button {
     flat: true;
     color: #243b35;
     focus-on-click: false;
-    padding: 9px;
+    padding: 6px;
     border-radius: 6px;
 }
 
 export component Editor inherits Window {
-    title <- root.modified ? "Draft · Unsaved" : "Draft · XRack";
+    title <- root.modified ? @tr("draft-unsaved") : @tr("draft-title");
     in property <bool> modified: false;
     private property <bool> closing: false;
-    private property <bool> pending <- open-picker.pending || save-picker.pending || discard.pending;
+    private property <bool> pending <- open-picker.pending || save-picker.pending || picture-picker.pending || discard.pending || root.editing-description;
     callback load-file(string);
     callback save-file-to(string);
+    callback insert-picture(string,int,int);
+    callback edit-section(int);
+    callback remove-picture(int);
+    callback describe-picture(int,string);
+    callback show-link(string);
+    in property <[PageSection]> sections: [];
+    in property <int> active-section: 1;
+    private property <bool> illustrated <- Model.count(root.sections)>0;
+    private property <int> picture-anchor: 0;
+    private property <int> picture-caret: 0;
+    private property <int> picture-revision: 0;
+    private property <string> picture-source: "";
+    private property <int> description-row: -1;
+    private property <int> description-revision: 0;
+    private property <string> picture-description: "";
+    private property <bool> editing-description: false;
     callback ask-open() -> bool => {
         root.closing = false;
         if root.modified { discard.open(); } else { open-picker.open(); }
@@ -45,20 +67,51 @@ export component Editor inherits Window {
 
     open-picker := FileDialog {
         mode: open-file;
-        title: "Open document";
-        name-filters <- ["Documents (*.xrdoc *.md *.txt)"];
+        title <- @tr("open-document");
+        name-filters <- ["Documents (*.xrdoc *.md *.markdown *.html *.htm *.txt)"];
         accepted(paths) => { root.load-file(self.selected-file); }
     }
     save-picker := FileDialog {
         mode: save-file;
-        title: "Save document";
+        title <- @tr("save-document");
         file-name: "Draft.xrdoc";
         name-filters <- ["XRack document (*.xrdoc)"];
         accepted(paths) => { root.save-file-to(self.selected-file); }
     }
+    picture-picker := FileDialog {
+        mode: open-file;
+        title <- @tr("insert-image");
+        name-filters <- ["Images (*.png *.jpg *.jpeg)"];
+        accepted(paths) => {
+            if root.picture-revision == root.document-revision && root.picture-source == root.draft {
+                root.insert-picture(self.selected-file,root.picture-anchor,root.picture-caret);
+            }
+            root.picture-source = "";
+        }
+        canceled => { root.picture-source = ""; }
+    }
+    description-dialog := Dialog {
+        title <- @tr("image-description");
+        width: 440px;
+        height: 216px;
+        open <-> root.editing-description;
+        close-on-outside: false;
+        accepted => {
+            if root.description-revision == root.document-revision {
+                root.describe-picture(root.description-row,root.picture-description);
+            }
+        }
+        Text { text <- @tr("alt-help"); wrap: word-wrap; }
+        alt-field := LineEdit { text <-> root.picture-description; accessible-name <- @tr("image-description"); }
+        HorizontalLayout {
+            alignment: end; spacing: 8px;
+            alt-cancel := DialogButton { role: reject; text <- @tr("cancel"); }
+            alt-apply := DialogButton { role: accept; text <- @tr("apply"); }
+        }
+    }
     discard := MessageDialog {
-        title: "Discard unsaved changes?";
-        text: "Your current edits will be lost.";
+        title <- @tr("discard");
+        text <- @tr("lost");
         level: warning;
         buttons: ok-cancel;
         accepted => {
@@ -70,17 +123,19 @@ export component Editor inherits Window {
     Shortcut { sequence: "Primary+S"; enabled <- !root.pending; activated => { save-picker.open(); } }
 
     width: 920px;
-    height: 600px;
+    height: 700px;
     background: #f3f5f2;
     color-scheme: light;
     accent-color: #16664e;
     in-out property <string> draft: "";
+    in property <int> document-revision: 0;
     in property <styled-text> formatted;
     in property <int> words;
     in property <int> characters;
     in property <bool> undo-ready;
     in property <bool> redo-ready;
-    in property <string> status: "Ready";
+    in property <string> status: "ready";
+    in property <int> replacements: 0;
     in-out property <string> query: "";
     in-out property <string> replacement: "";
     in-out property <bool> show-characters: false;
@@ -93,33 +148,34 @@ export component Editor inherits Window {
     in-out property <color> ink: #175ca8;
     in-out property <bool> picking-ink: false;
     private property <string> ink-source: "";
+    private property <int> ink-revision: 0;
     private property <int> ink-anchor: 0;
     private property <int> ink-caret: 0;
-    callback edit(string);
+    callback edit(string, int, int);
     callback command(EditCommand, int, int);
     public function select-range(anchor: int, caret: int) {
         body.focus();
         body.set-selection-offsets(anchor, caret);
     }
     private function run-command(action: EditCommand) {
-        root.command(action, root.anchor, root.caret);
+        if !root.pending && !body.input-method-composing { root.command(action, root.anchor, root.caret); }
     }
     ink-picker := ColorPickerPopup {
-        title: "Text color";
+        title <- @tr("text-color");
         width: 380px;
         open <-> root.picking-ink;
         color <-> root.ink;
         show-color-plane: true;
-        accept-text: "Apply";
-        cancel-text: "Cancel";
+        accept-text <- @tr("apply");
+        cancel-text <- @tr("cancel");
         accepted(value) => {
-            if root.ink-source == root.draft {
+            if root.ink-source == root.draft && root.ink-revision == root.document-revision {
                 root.command(EditCommand::Ink, root.ink-anchor, root.ink-caret);
             }
             root.ink-source = "";
         }
         canceled => {
-            if root.ink-source == root.draft {
+            if root.ink-source == root.draft && root.ink-revision == root.document-revision {
                 root.select-range(root.ink-anchor, root.ink-caret);
             }
             root.ink-source = "";
@@ -139,53 +195,139 @@ export component Editor inherits Window {
             height: 42px;
             spacing: 12px;
             Label { text: "Draft"; font-size: 26px; font-weight: 700; color: #173f34; vertical-alignment: center; }
+            Label { visible <- root.illustrated; color: #49625a; vertical-alignment: center;
+                text <- @tr("editing-section", number: root.active-section); }
             Rectangle { horizontal-stretch: 1; }
-            open-file-tool := Tool { caption: "Open…"; available <- !root.pending; triggered => { root.ask-open(); } }
+            open-file-tool := Tool { caption <- @tr("open"); available <- !root.pending; triggered => { root.ask-open(); } }
+            insert-image-tool := Tool {
+                caption <- @tr("insert-image"); available <- !root.pending && !body.input-method-composing;
+                triggered => {
+                    root.picture-revision = root.document-revision;
+                    root.picture-source = root.draft;
+                    root.picture-anchor = root.anchor;
+                    root.picture-caret = root.caret;
+                    picture-picker.open();
+                }
+            }
             save-file-tool := Button {
-                text: "Save as…"; width: 104px; height: 34px;
+                text <- @tr("save-as"); width: 104px; height: 34px; padding: 6px;
                 focus-on-click: false; enabled <- !root.pending;
                 clicked => { save-picker.open(); }
             }
-            undo := Tool { caption: "Undo"; available <- root.undo-ready; triggered => { root.run-command(EditCommand::Undo); } }
-            redo := Tool { caption: "Redo"; available <- root.redo-ready; triggered => { root.run-command(EditCommand::Redo); } }
+            undo := Tool { caption <- @tr("undo"); available <- root.undo-ready; triggered => { root.run-command(EditCommand::Undo); } }
+            redo := Tool { caption <- @tr("redo"); available <- root.redo-ready; triggered => { root.run-command(EditCommand::Redo); } }
         }
         HorizontalLayout {
             height: 36px;
             spacing: 6px;
-            bold := Tool { caption: "Bold"; strong: true; triggered => { root.run-command(EditCommand::Bold); } }
-            italic := Tool { caption: "Italic"; emphasis: true; triggered => { root.run-command(EditCommand::Italic); } }
-            underline := Tool { caption: "Underline"; triggered => { root.run-command(EditCommand::Underline); } }
-            strike := Tool { caption: "Strike"; triggered => { root.run-command(EditCommand::Strike); } }
-            mono := Tool { caption: "Code"; triggered => { root.run-command(EditCommand::Mono); } }
+            bold := Tool { caption <- @tr("bold"); strong: true; triggered => { root.run-command(EditCommand::Bold); } }
+            italic := Tool { caption <- @tr("italic"); emphasis: true; triggered => { root.run-command(EditCommand::Italic); } }
+            underline := Tool { caption <- @tr("underline"); triggered => { root.run-command(EditCommand::Underline); } }
+            strike := Tool { caption <- @tr("strike"); triggered => { root.run-command(EditCommand::Strike); } }
+            mono := Tool { caption <- @tr("mono"); triggered => { root.run-command(EditCommand::Mono); } }
             pick-ink := Tool {
-                caption: "Color…";
+                caption <- @tr("color");
                 available <- root.can-format;
                 triggered => {
                     root.ink-source = root.draft;
+                    root.ink-revision = root.document-revision;
                     root.ink-anchor = root.anchor;
                     root.ink-caret = root.caret;
                     root.picking-ink = true;
                 }
             }
-            reset-ink := Tool { caption: "Auto color"; available <- root.can-format; triggered => { root.run-command(EditCommand::ResetInk); } }
-            clear := Tool { caption: "Clear style"; triggered => { root.run-command(EditCommand::Clear); } }
+            reset-ink := Tool { caption <- @tr("reset"); available <- root.can-format; triggered => { root.run-command(EditCommand::ResetInk); } }
+            clear := Tool { caption <- @tr("clear"); triggered => { root.run-command(EditCommand::Clear); } }
             Rectangle { horizontal-stretch: 1; }
         }
-        body := TextArea {
+        HorizontalLayout {
             vertical-stretch: 1;
-            accessible-name: "Document";
-            background: #ffffff;
-            color: #23352e;
-            font-size: 18px;
-            padding: 20px;
-            border-radius: 10px;
-            border-color: #d8e1dc;
-            border-width: 1px;
-            text <-> root.draft;
-            styled-content <- root.formatted;
-            persistent-selection: true;
-            wrap: word-wrap;
-            edited(value) => { root.edit(value); }
+            spacing: 12px;
+            body := TextArea {
+                horizontal-stretch: 1; min-width: 0px; preferred-width: 0px;
+                accessible-name <- root.illustrated ? @tr("editing-section", number: root.active-section) : @tr("document");
+                background: #ffffff;
+                color: #23352e;
+                font-size: 18px;
+                padding: 20px;
+                border-radius: 10px;
+                border-color: #d8e1dc;
+                border-width: 1px;
+                text <-> root.draft;
+                document-revision <- root.document-revision;
+                styled-content <- root.formatted;
+                persistent-selection: true;
+                wrap: word-wrap;
+                edited(value) => { root.edit(value, root.anchor, root.caret); }
+            }
+            if root.illustrated: page := Rectangle {
+                horizontal-stretch: 1; min-width: 0px; preferred-width: 0px;
+                background: #ffffff;
+                border-radius: 10px; border-width: 1px; border-color: #d8e1dc;
+                VerticalLayout {
+                    width: 100%; height: 100%; padding: 14px; spacing: 10px;
+                    Label { text <- @tr("preview"); height: 24px; font-size: 16px; font-weight: 700; color: #173f34; }
+                    preview-scroll := ScrollView {
+                        vertical-stretch: 1;
+                        horizontal-scroll-bar-policy: always-off;
+                        accessible-name <- @tr("preview");
+                        VerticalLayout {
+                            width: 100%; spacing: 14px; alignment: start; padding-right: 10px;
+                            for part[index] in root.sections: VerticalLayout {
+                                spacing: 6px; min-width: 0px;
+                                if !part.picture: HorizontalLayout {
+                                    height: 30px; spacing: 6px;
+                                    Rectangle { width: 4px; border-radius: 2px; background <- part.active ? #16664e : #d8e1dc; }
+                                    Label { horizontal-stretch: 1; color: #406052; vertical-alignment: center;
+                                        text <- @tr("section-label", number: part.ordinal); }
+                                    Button {
+                                        checkable <- false; flat: true; height: 30px; font-size: 13px; padding: 6px; color: #16664e;
+                                        text <- @tr("edit"); accessible-name <- @tr("edit-section",number:part.ordinal);
+                                        enabled <- !root.pending && !body.input-method-composing;
+                                        clicked => { root.edit-section(index); }
+                                    }
+                                }
+                                if !part.picture: StyledText {
+                                    text <- part.content; font-size: 16px; color: #23352e;
+                                    wrap: word-wrap; selectable: true;
+                                    document-revision <- root.document-revision;
+                                    link-activated(href) => { root.show-link(href); }
+                                }
+                                if part.picture: Image {
+                                    source <- part.asset;
+                                    height <- Math.clamp(360px * part.aspect, 48px, 224px);
+                                    image-fit: contain;
+                                    accessible-name <- part.description == "" ? @tr("image-label",number:part.ordinal) : part.description;
+                                }
+                                if part.picture: HorizontalLayout {
+                                    height: 34px; spacing: 4px;
+                                    Label { horizontal-stretch: 1; min-width: 0px; overflow: elide; color: #49625a;
+                                        vertical-alignment: center;
+                                        text <- part.description == "" ? @tr("image-label",number:part.ordinal) : part.description; }
+                                    Button {
+                                        checkable <- false; flat: true; height: 30px; font-size: 13px; padding: 6px; color: #16664e;
+                                        text <- @tr("alt-text");
+                                        accessible-name <- @tr("edit-alt", number:part.ordinal);
+                                        enabled <- !root.pending && !body.input-method-composing;
+                                        clicked => {
+                                            root.description-row = index;
+                                            root.description-revision = root.document-revision;
+                                            root.picture-description = part.description;
+                                            root.editing-description = true;
+                                        }
+                                    }
+                                    Button {
+                                        checkable <- false; flat: true; height: 30px; font-size: 13px; padding: 6px; color: #16664e;
+                                        text <- @tr("remove"); accessible-name <- @tr("remove-image",number:part.ordinal);
+                                        enabled <- !root.pending && !body.input-method-composing;
+                                        clicked => { root.remove-picture(index); }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
         HorizontalLayout {
             height: 38px;
@@ -193,25 +335,33 @@ export component Editor inherits Window {
             search := SearchField {
                 horizontal-stretch: 1;
                 text <-> root.query;
-                placeholder-text: "Find";
-                accessible-name: "Find in document";
+                placeholder-text <- @tr("find");
+                accessible-name <- @tr("find-document");
                 accepted(value) => { root.run-command(EditCommand::Find); }
             }
             replacement := LineEdit {
                 horizontal-stretch: 1;
                 text <-> root.replacement;
-                placeholder-text: "Replace with";
+                placeholder-text <- @tr("replace-with");
+                accessible-name <- @tr("replace-with");
             }
-            next := Tool { caption: "Find next"; available <- root.query != ""; triggered => { root.run-command(EditCommand::Find); } }
-            replace := Tool { caption: "Replace"; available <- root.query != ""; triggered => { root.run-command(EditCommand::Replace); } }
-            all := Tool { caption: "Replace all"; available <- root.query != ""; triggered => { root.run-command(EditCommand::ReplaceAll); } }
+            next := Tool { caption <- @tr("find-next"); available <- root.query != ""; triggered => { root.run-command(EditCommand::Find); } }
+            replace := Tool { caption <- @tr("replace"); available <- root.query != ""; triggered => { root.run-command(EditCommand::Replace); } }
+            all := Tool { caption <- @tr("replace-all"); available <- root.query != ""; triggered => { root.run-command(EditCommand::ReplaceAll); } }
         }
         HorizontalLayout {
             height: 34px;
             spacing: 16px;
-            message := Label { horizontal-stretch: 1; text <- root.status; color: #49625a; vertical-alignment: center; }
+            message := Label {
+                horizontal-stretch: 1; min-width: 0px; overflow: elide;
+                text <- @tr("status", state: root.status, count: root.replacements);
+                color: #49625a; vertical-alignment: center; accessible-live: polite;
+                accessible-description <- root.show-characters ? @tr("count-characters", count: root.characters) : @tr("count-words", count: root.words);
+            }
             meter := WordMeter {
                 width: 188px;
+                switch-name <- @tr("show-characters");
+                count-label <- root.show-characters ? @tr("count-characters", count: root.characters) : @tr("word-goal", count: root.words, goal: 100);
                 words <- root.words;
                 characters <- root.characters;
                 goal: 100;

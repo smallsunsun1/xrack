@@ -1,12 +1,56 @@
-//! A small example format with UTF-8 byte offsets. Load into a new document
-//! and validate every run before replacing the user's current buffer.
+//! Version 1 stores a text-only document. Version 2 stores an ordered list
+//! of paragraphs and self-contained PNG images. All offsets are UTF-8 bytes.
+//! Decode and validate the complete replacement before touching a live editor.
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use image::{DynamicImage, ImageDecoder, ImageFormat as Codec, ImageReader};
 use serde::{Deserialize, Serialize};
-use std::{fs, io, path::Path};
-use xrack::{Color, RichDocument, StyledLink, StyledRun, StyledText, TextStyle};
+use std::{
+    fs,
+    io::{self, Cursor, Read},
+    path::{Component, Path},
+};
+use xrack::{
+    Color, DocumentBlockKind, ImageAsset, ImageFormat, LoadedImage, RichDocument, StyledLink,
+    StyledRun, StyledText, TextStyle,
+};
+
+const DOCUMENT_BYTES: usize = 64 << 20;
+const MARKUP_BYTES: usize = 8 << 20;
+const PICTURE_BYTES: usize = 16 << 20;
+const MAX_EDGE: u32 = 4096;
+const MAX_PIXELS: u64 = 16 << 20;
+const MAX_IMAGES: usize = 128;
+const MAX_ALT: usize = 4096;
+
+#[derive(Deserialize)]
+struct Header {
+    version: u32,
+}
 
 #[derive(Serialize, Deserialize)]
-struct File {
+struct TextFile {
     version: u32,
+    #[serde(flatten)]
+    content: Formatted,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BlockFile {
+    version: u32,
+    blocks: Vec<Block>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
+enum Block {
+    Paragraph(Formatted),
+    Image { alt: String, png: String },
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Formatted {
     text: String,
     runs: Vec<Run>,
     links: Vec<(usize, usize, String)>,
@@ -24,53 +68,278 @@ struct Run {
     color: Option<u32>,
 }
 
+impl Formatted {
+    fn decode(self) -> io::Result<StyledText> {
+        let runs = self
+            .runs
+            .into_iter()
+            .map(|r| StyledRun {
+                start: r.start,
+                end: r.end,
+                style: TextStyle {
+                    bold: r.bold,
+                    italic: r.italic,
+                    underline: r.underline,
+                    strikethrough: r.strikethrough,
+                    monospace: r.monospace,
+                    color: r.color.map(Color),
+                },
+            })
+            .collect();
+        let links = self
+            .links
+            .into_iter()
+            .map(|(start, end, href)| StyledLink {
+                start,
+                end,
+                href: href.into(),
+            })
+            .collect();
+        StyledText::from_parts(self.text, runs, links).map_err(io::Error::other)
+    }
+    fn encode(styled: &StyledText) -> Self {
+        Self {
+            text: styled.text().to_owned(),
+            runs: styled
+                .runs()
+                .iter()
+                .map(|r| Run {
+                    start: r.start,
+                    end: r.end,
+                    bold: r.style.bold,
+                    italic: r.style.italic,
+                    underline: r.style.underline,
+                    strikethrough: r.style.strikethrough,
+                    monospace: r.style.monospace,
+                    color: r.style.color.map(|c| c.0),
+                })
+                .collect(),
+            links: styled
+                .links()
+                .iter()
+                .map(|l| (l.start, l.end, l.href.to_string()))
+                .collect(),
+        }
+    }
+}
+
+fn bounded_file(path: &Path, limit: usize) -> io::Result<Vec<u8>> {
+    let source = fs::File::open(path)?;
+    let meta = source.metadata()?;
+    if !meta.is_file() || meta.len() > limit as u64 {
+        return Err(io::Error::other(
+            "Expected a regular file within the size limit",
+        ));
+    }
+    let mut bytes = Vec::new();
+    source.take(limit as u64 + 1).read_to_end(&mut bytes)?;
+    if bytes.len() > limit {
+        return Err(io::Error::other("File exceeds the size limit"));
+    }
+    Ok(bytes)
+}
+
+#[derive(Default)]
+struct ImageBudget {
+    count: usize,
+    pixels: u64,
+}
+
+impl ImageBudget {
+    fn add(&mut self, [width, height]: [u32; 2]) -> io::Result<()> {
+        if !(1..=MAX_EDGE).contains(&width) || !(1..=MAX_EDGE).contains(&height) {
+            return Err(io::Error::other(
+                "Image dimensions must be between 1 and 4096 pixels",
+            ));
+        }
+        let pixels = u64::from(width) * u64::from(height);
+        if self.count >= MAX_IMAGES || self.pixels + pixels > MAX_PIXELS {
+            return Err(io::Error::other(
+                "Too many images or decoded pixels in the document",
+            ));
+        }
+        self.count += 1;
+        self.pixels += pixels;
+        Ok(())
+    }
+
+    fn decode(&mut self, bytes: &[u8], embedded: bool) -> io::Result<ImageAsset> {
+        let format = image::guess_format(bytes).map_err(io::Error::other)?;
+        if !(format == Codec::Png || (!embedded && format == Codec::Jpeg)) {
+            return Err(io::Error::other("Expected a PNG or JPEG image"));
+        }
+        let mut limits = image::Limits::default();
+        limits.max_image_width = Some(MAX_EDGE);
+        limits.max_image_height = Some(MAX_EDGE);
+        limits.max_alloc = Some(128 << 20);
+        let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
+        reader.limits(limits);
+        let mut decoder = reader.into_decoder().map_err(io::Error::other)?;
+        let (width, height) = decoder.dimensions();
+        self.add([width, height])?;
+        let orientation = decoder.orientation().map_err(io::Error::other)?;
+        let mut picture = DynamicImage::from_decoder(decoder).map_err(io::Error::other)?;
+        picture.apply_orientation(orientation);
+        let raster = picture.into_rgba8();
+        LoadedImage::from_rgba8([raster.width(), raster.height()], raster.into_raw())
+            .map(ImageAsset::Loaded)
+            .ok_or_else(|| io::Error::other("Invalid decoded image"))
+    }
+}
+
+fn encode_png(asset: &ImageAsset) -> io::Result<String> {
+    let image = asset
+        .pixels()
+        .filter(|p| p.format == ImageFormat::Rgba8 && p.edges.is_none())
+        .ok_or_else(|| io::Error::other("Save requires static RGBA pictures"))?;
+    let mut buffer = Cursor::new(Vec::new());
+    image::write_buffer_with_format(
+        &mut buffer,
+        image.bytes,
+        image.size[0],
+        image.size[1],
+        image::ExtendedColorType::Rgba8,
+        Codec::Png,
+    )
+    .map_err(io::Error::other)?;
+    Ok(STANDARD.encode(buffer.into_inner()))
+}
+
+pub fn check_alt(alt: &str) -> io::Result<()> {
+    if alt.len() > MAX_ALT || alt.contains('\0') {
+        return Err(io::Error::other(
+            "Invalid image description or more than 4096 UTF-8 bytes",
+        ));
+    }
+    Ok(())
+}
+
+/// A FileDialog choice authorizes this one image. Markup references use a
+/// narrower path policy and cannot ask the host to load arbitrary files.
+pub fn picture(path: &Path, current: &RichDocument) -> io::Result<ImageAsset> {
+    let mut budget = ImageBudget::default();
+    for block in current.blocks() {
+        if let DocumentBlockKind::Image { source, .. } = &block.kind {
+            budget.add(source.size())?;
+        }
+    }
+    budget.decode(&bounded_file(path, PICTURE_BYTES)?, false)
+}
+
+fn imported_picture(
+    directory: &Path,
+    name: &str,
+    budget: &mut ImageBudget,
+) -> io::Result<ImageAsset> {
+    let bad = || io::Error::other("Use a relative image path inside the document folder");
+    let relative = Path::new(name);
+    if relative.has_root() || name.contains(['\\', ':', '\0', '?', '#']) {
+        return Err(bad());
+    }
+    let mut path = directory.to_owned();
+    for component in relative.components() {
+        match component {
+            Component::Normal(name) => path.push(name),
+            Component::CurDir => continue,
+            _ => return Err(bad()),
+        }
+        let meta = path.symlink_metadata()?;
+        if meta.is_symlink() || !(meta.is_dir() || meta.is_file()) {
+            return Err(bad());
+        }
+        #[cfg(windows)]
+        if std::os::windows::fs::MetadataExt::file_attributes(&meta) & 0x400 != 0 {
+            return Err(bad());
+        }
+    }
+    let file = path.canonicalize()?;
+    if !file.is_file() || !file.starts_with(directory) {
+        return Err(bad());
+    }
+    budget.decode(&bounded_file(&file, PICTURE_BYTES)?, false)
+}
+
+fn decode_document(data: &str) -> io::Result<RichDocument> {
+    match serde_json::from_str::<Header>(data)?.version {
+        1 => {
+            let file: TextFile = serde_json::from_str(data)?;
+            RichDocument::from_styled_text(file.content.decode()?).map_err(io::Error::other)
+        }
+        2 => {
+            let file: BlockFile = serde_json::from_str(data)?;
+            let mut budget = ImageBudget::default();
+            let mut blocks = Vec::with_capacity(file.blocks.len());
+            for block in file.blocks {
+                blocks.push(match block {
+                    Block::Paragraph(text) => DocumentBlockKind::Paragraph(text.decode()?),
+                    Block::Image { alt, png } => {
+                        check_alt(&alt)?;
+                        let bytes = STANDARD.decode(png).map_err(io::Error::other)?;
+                        let source = budget.decode(&bytes, true)?;
+                        DocumentBlockKind::Image { alt, source }
+                    }
+                });
+            }
+            RichDocument::from_blocks(blocks).map_err(io::Error::other)
+        }
+        _ => Err(io::Error::other("Unsupported document version")),
+    }
+}
+
 pub fn read(path: &Path) -> io::Result<RichDocument> {
-    let content = fs::read_to_string(path)?;
     let ext = path
         .extension()
         .and_then(|s| s.to_str())
         .unwrap_or_default()
         .to_ascii_lowercase();
-    let styled = match ext.as_str() {
-        "xrdoc" => {
-            let doc: File = serde_json::from_str(&content)?;
-            if doc.version != 1 {
-                return Err(io::Error::other("Unsupported document version"));
-            }
-            let runs = doc
-                .runs
-                .into_iter()
-                .map(|r| StyledRun {
-                    start: r.start,
-                    end: r.end,
-                    style: TextStyle {
-                        bold: r.bold,
-                        italic: r.italic,
-                        underline: r.underline,
-                        strikethrough: r.strikethrough,
-                        monospace: r.monospace,
-                        color: r.color.map(Color),
-                    },
-                })
-                .collect();
-            let links = doc
-                .links
-                .into_iter()
-                .map(|(start, end, href)| StyledLink {
-                    start,
-                    end,
-                    href: href.into(),
-                })
-                .collect();
-            StyledText::from_parts(doc.text, runs, links).map_err(io::Error::other)?
-        }
-        "md" | "markdown" => StyledText::from_markdown(&content).map_err(io::Error::other)?,
-        _ => return Ok(RichDocument::from_text(&content)),
+    let limit = if ext == "xrdoc" {
+        DOCUMENT_BYTES
+    } else {
+        MARKUP_BYTES
     };
-    RichDocument::from_styled_text(styled).map_err(io::Error::other)
+    let data = String::from_utf8(bounded_file(path, limit)?).map_err(io::Error::other)?;
+    let content = data.strip_prefix('\u{feff}').unwrap_or(&data);
+    if ext == "xrdoc" {
+        return decode_document(content);
+    }
+    if !matches!(ext.as_str(), "md" | "markdown" | "html" | "htm") {
+        return Ok(RichDocument::from_text(content));
+    }
+    let directory = path
+        .canonicalize()?
+        .parent()
+        .ok_or_else(|| io::Error::other("Missing document folder"))?
+        .to_owned();
+    let mut budget = ImageBudget::default();
+    let resolve = |name: &str| {
+        imported_picture(&directory, name, &mut budget).map_err(|e| format!("{name}: {e}"))
+    };
+    let doc = if matches!(ext.as_str(), "md" | "markdown") {
+        RichDocument::from_markdown_with_images(content, resolve)
+    } else {
+        RichDocument::from_html_with_images(content, resolve)
+    }
+    .map_err(io::Error::other)?;
+    for block in doc.blocks() {
+        if let DocumentBlockKind::Image { alt, .. } = &block.kind {
+            check_alt(alt)?;
+        }
+    }
+    Ok(doc)
 }
 
-pub fn save(path: &Path, styled: &StyledText) -> io::Result<()> {
+pub fn save(path: &Path, doc: &RichDocument) -> io::Result<()> {
+    write_document(path, doc, true)
+}
+
+/// A command-line conversion cannot ask the user to confirm an overwrite.
+/// Use the filesystem's no-clobber operation even when the target appeared
+/// after conversion started.
+pub fn export_new(path: &Path, doc: &RichDocument) -> io::Result<()> {
+    write_document(path, doc, false)
+}
+
+fn write_document(path: &Path, doc: &RichDocument, overwrite: bool) -> io::Result<()> {
     if !path
         .extension()
         .is_some_and(|s| s.eq_ignore_ascii_case("xrdoc"))
@@ -79,43 +348,153 @@ pub fn save(path: &Path, styled: &StyledText) -> io::Result<()> {
             "Choose a .xrdoc filename to preserve formatting",
         ));
     }
-    let file = File {
-        version: 1,
-        text: styled.text().to_owned(),
-        runs: styled
-            .runs()
-            .iter()
-            .map(|r| Run {
-                start: r.start,
-                end: r.end,
-                bold: r.style.bold,
-                italic: r.style.italic,
-                underline: r.style.underline,
-                strikethrough: r.style.strikethrough,
-                monospace: r.style.monospace,
-                color: r.style.color.map(|c| c.0),
-            })
-            .collect(),
-        links: styled
-            .links()
-            .iter()
-            .map(|l| (l.start, l.end, l.href.to_string()))
-            .collect(),
-    };
     let dir = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     let mut temp = tempfile::NamedTempFile::new_in(dir)?;
-    serde_json::to_writer_pretty(temp.as_file_mut(), &file)?;
+    if doc
+        .blocks()
+        .iter()
+        .all(|b| matches!(b.kind, DocumentBlockKind::Paragraph(_)))
+    {
+        let value = doc.styled_text().map_err(io::Error::other)?;
+        let file = TextFile {
+            version: 1,
+            content: Formatted::encode(&value),
+        };
+        serde_json::to_writer_pretty(temp.as_file_mut(), &file)?;
+    } else {
+        let mut budget = ImageBudget::default();
+        let mut blocks = Vec::with_capacity(doc.blocks().len());
+        for block in doc.blocks() {
+            blocks.push(match &block.kind {
+                DocumentBlockKind::Paragraph(text) => Block::Paragraph(Formatted::encode(text)),
+                DocumentBlockKind::Image { source, alt } => {
+                    check_alt(alt)?;
+                    budget.add(source.size())?;
+                    Block::Image {
+                        alt: alt.clone(),
+                        png: encode_png(source)?,
+                    }
+                }
+            });
+        }
+        serde_json::to_writer(temp.as_file_mut(), &BlockFile { version: 2, blocks })?;
+    }
+    if temp.as_file().metadata()?.len() > DOCUMENT_BYTES as u64 {
+        return Err(io::Error::other("Document exceeds 64 MiB after encoding"));
+    }
     temp.as_file().sync_all()?;
-    temp.persist(path).map_err(|error| error.error)?;
+    if overwrite {
+        temp.persist(path)
+    } else {
+        temp.persist_noclobber(path)
+    }
+    .map_err(|error| error.error)?;
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sample_picture(path: &Path) {
+        let image = image::RgbImage::from_raw(2, 1, vec![255, 0, 0, 0, 80, 255]).unwrap();
+        image.save(path).unwrap();
+    }
+
+    #[test]
+    fn image_blocks_survive_copying_the_file_without_the_original_assets() {
+        let folder = tempfile::tempdir().unwrap();
+        let source = folder.path().join("source");
+        fs::create_dir(&source).unwrap();
+        let dst = folder.path().join("moved.xrdoc");
+        let input = source.join("memo.md");
+        let picture = source.join("kite.png");
+        sample_picture(&picture);
+        fs::write(
+            &input,
+            "**kite**\n\n![红色风筝](kite.png)\n\n[في](#link) 👩‍💻",
+        )
+        .unwrap();
+        let original = read(&input).unwrap();
+        export_new(&dst, &original).unwrap();
+        let serialized = fs::read_to_string(&dst).unwrap();
+        assert!(export_new(&dst, &RichDocument::from_text("overwrite")).is_err());
+        assert_eq!(fs::read_to_string(&dst).unwrap(), serialized);
+        assert!(!serialized.contains("kite.png"));
+        let mut file: serde_json::Value = serde_json::from_str(&serialized).unwrap();
+        assert_eq!(file["version"], 2);
+        assert_eq!(file["blocks"][1]["kind"], "image");
+        fs::remove_file(&picture).unwrap();
+        let loaded = read(&dst).unwrap();
+        assert!(!loaded.can_undo());
+        assert_eq!(loaded.blocks().len(), 3);
+        let DocumentBlockKind::Image { source, alt } = &loaded.blocks()[1].kind else {
+            panic!()
+        };
+        assert_eq!(alt, "红色风筝");
+        assert_eq!(source.size(), [2, 1]);
+        assert_eq!(
+            source.pixels().unwrap().bytes,
+            &[255, 0, 0, 255, 0, 80, 255, 255]
+        );
+        assert_eq!(original.blocks()[0].kind, loaded.blocks()[0].kind);
+        assert_eq!(original.blocks()[2].kind, loaded.blocks()[2].kind);
+        file["blocks"][1]["png"] = "corrupt".into();
+        fs::write(&dst, file.to_string()).unwrap();
+        assert!(read(&dst).is_err());
+    }
+
+    #[test]
+    fn html_import_handles_local_jpeg_and_rejects_untrusted_references() {
+        let dir = tempfile::tempdir().unwrap();
+        let child = dir.path().join("article");
+        fs::create_dir(&child).unwrap();
+        let path = child.join("index.html");
+        sample_picture(&dir.path().join("outside.png"));
+        sample_picture(&child.join("photo.jpg"));
+        fs::write(
+            &path,
+            r#"<p><i>旅行</i></p><img src="photo.jpg" alt="city"><p>tail</p>"#,
+        )
+        .unwrap();
+        let loaded = read(&path).unwrap();
+        assert_eq!(loaded.blocks().len(), 3);
+        let copy = child.join("photo.xrdoc");
+        save(&copy, &loaded).unwrap();
+        assert!(read(&copy).is_ok());
+        for bad in [
+            "../outside.png",
+            "/outside.png",
+            "file:///tmp/test",
+            "https://example.com/photo.jpg",
+            "data:image/png,x",
+            "photo.jpg:stream",
+        ] {
+            fs::write(&path, format!(r#"<img alt="X" src="{bad}">"#)).unwrap();
+            assert!(read(&path).is_err(), "{bad}");
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(dir.path().join("outside.png"), child.join("link.png"))
+                .unwrap();
+            fs::write(&path, r#"<img src="link.png">"#).unwrap();
+            assert!(read(&path).is_err());
+        }
+        let mut count = ImageBudget::default();
+        count.add([MAX_EDGE, MAX_EDGE]).unwrap();
+        assert!(count.add([1, 1]).is_err());
+        assert!(ImageBudget::default().add([0, 1]).is_err());
+        let mut broken = RichDocument::from_text("previous");
+        broken
+            .insert_image_at_selection(ImageAsset::default(), "bad")
+            .unwrap();
+        let before = fs::read(&copy).unwrap();
+        assert!(save(&copy, &broken).is_err());
+        assert_eq!(fs::read(copy).unwrap(), before);
+    }
 
     #[test]
     fn formatted_text_round_trips_and_invalid_offsets_are_rejected() {
@@ -126,7 +505,11 @@ mod tests {
             .unwrap()
             .styled_text()
             .unwrap();
-        save(&path, &text).unwrap();
+        save(
+            &path,
+            &RichDocument::from_styled_text(text.clone()).unwrap(),
+        )
+        .unwrap();
         let readback = read(&path).unwrap();
         assert_eq!(readback.styled_text().unwrap(), text);
         assert!(!readback.can_undo());
@@ -138,7 +521,7 @@ mod tests {
         assert!(read(&path).is_err());
         let plain = temp.path().join("notes.txt");
         fs::write(&plain, "original").unwrap();
-        assert!(save(&plain, &text).is_err());
+        assert!(save(&plain, &readback).is_err());
         assert_eq!(fs::read_to_string(plain).unwrap(), "original");
     }
 }

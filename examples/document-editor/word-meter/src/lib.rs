@@ -28,10 +28,7 @@ impl Default for MeterStyle {
 }
 
 #[derive(XRackItem)]
-#[xrack(
-    implementation = "editor.word-meter",
-    accessible_name = "Toggle word and character counts"
-)]
+#[xrack(implementation = "editor.word-meter")]
 pub struct WordMeter {
     #[property(local, paint)]
     style: Property<MeterStyle>,
@@ -43,6 +40,10 @@ pub struct WordMeter {
     goal: Property<i64>,
     #[property]
     accent: Color,
+    #[property(accessible_name)]
+    switch_name: String,
+    #[property(accessible_description)]
+    count_label: String,
     #[property(in_out)]
     show_characters: Property<bool>,
     #[signal]
@@ -61,6 +62,8 @@ impl Default for WordMeter {
             characters: 0,
             goal: Property::new(0),
             accent: Color(0),
+            switch_name: String::new(),
+            count_label: String::new(),
             show_characters: Property::new(false),
             unit_changed: Signal::new(),
         }
@@ -82,6 +85,10 @@ impl WordMeter {
 }
 
 impl CustomItem for WordMeter {
+    fn role(&self, _: CustomItemData<'_>) -> xrack::CustomItemRole {
+        xrack::CustomItemRole::Switch(self.show_characters.get())
+    }
+
     fn measure(&self, _: CustomItemData<'_>, _: [f32; 2]) -> [f32; 2] {
         [188.0, 34.0]
     }
@@ -100,7 +107,9 @@ impl CustomItem for WordMeter {
         } else {
             style.disabled
         };
-        let label = if self.show_characters.get() {
+        let label = if !self.count_label.is_empty() {
+            self.count_label.clone()
+        } else if self.show_characters.get() {
             format!("{characters} characters")
         } else {
             format!("{words} / {goal} words")

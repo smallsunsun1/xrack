@@ -5,6 +5,154 @@ use xrack::{Value, XRackItem as _, layout::Size};
 use xrack_interpreter::Program;
 use xrack_testing::UiDriver;
 
+fn editor_program() -> Program {
+    let path = "examples/document-editor/editor.xr";
+    let mut compiled =
+        xrack_compiler::prepare_preview(include_str!("../editor.xr"), path, Default::default())
+            .unwrap();
+    let catalog = compiled.take_translation_catalog();
+    let (program, _) =
+        Program::from_module_with_file_resources(&compiled.module, path, catalog).unwrap();
+    program
+}
+
+#[test]
+fn images_and_description_actions_match_in_both_backends() {
+    use xrack::{Image, LoadedImage, RecordList, RecordValue};
+    let _guard = word_meter::register().unwrap();
+    let asset = Image::Loaded(
+        LoadedImage::from_rgba8([2, 1], vec![255, 0, 0, 255, 0, 80, 255, 255]).unwrap(),
+    );
+    let row = PageSection {
+        picture: true,
+        ordinal: 1,
+        asset,
+        description: "雪山 · Mountain".into(),
+        aspect: 0.5,
+        ..Default::default()
+    };
+    let record = RecordValue::new(
+        "PageSection",
+        [
+            ("picture".into(), Value::Bool(true)),
+            ("ordinal".into(), Value::Int(1)),
+            ("active".into(), Value::Bool(false)),
+            ("content".into(), Value::StyledText(StyledText::default())),
+            ("asset".into(), Value::Image(row.asset.clone())),
+            ("description".into(), Value::String(row.description.clone())),
+            ("aspect".into(), Value::Float(0.5)),
+        ]
+        .into(),
+    );
+    let live = editor_program().create("Editor").unwrap();
+    live.set(
+        "sections",
+        Value::RecordList(RecordList::new("PageSection", vec![record])),
+    )
+    .unwrap();
+    let mut app = Editor::new();
+    app.set_sections(vec![row]);
+    let calls = Rc::new(RefCell::new(Vec::new()));
+    let first = calls.clone();
+    app.on_describe_picture(move |id, text| first.borrow_mut().push((id, text)));
+    let second = calls.clone();
+    live.on(
+        "describe-picture",
+        Rc::new(move |args| {
+            let [Value::Int(id), Value::String(value)] = args else {
+                panic!("expected an image and description")
+            };
+            second.borrow_mut().push((*id, value.clone()));
+            Ok(None)
+        }),
+    )
+    .unwrap();
+    let size = Size::new(1040., 780.);
+    let mut compiled = UiDriver::headless(app, size);
+    let mut interpreter = UiDriver::headless(live, size);
+    let label = ["雪山"];
+    let a = super::tests::by_name(compiled.scene(), &label).unwrap();
+    let b = super::tests::by_name(interpreter.scene(), &label).unwrap();
+    assert_eq!(a, b);
+    assert_eq!(
+        compiled.scene().at_path(&a).unwrap().kind,
+        xrack::ItemKind::Image
+    );
+    assert_eq!(
+        compiled
+            .scene()
+            .at_path(&a)
+            .unwrap()
+            .properties
+            .get("source"),
+        interpreter
+            .scene()
+            .at_path(&b)
+            .unwrap()
+            .properties
+            .get("source")
+    );
+    let button = super::tests::by_name(
+        compiled.scene(),
+        &["Edit description of image", "的替代文本"],
+    )
+    .unwrap();
+    compiled.click_at_path(&button);
+    interpreter.click_at_path(&button);
+    compiled.click("alt-field");
+    interpreter.click("alt-field");
+    compiled.fill_focused("Morning · 早晨");
+    interpreter.fill_focused("Morning · 早晨");
+    compiled.click("alt-apply");
+    interpreter.click("alt-apply");
+    assert_eq!(*calls.borrow(), vec![(0, "Morning · 早晨".to_owned()); 2]);
+    assert_eq!(interpreter.component().take_error(), None);
+}
+
+#[test]
+fn identical_document_replacement_cancels_a_pending_composition_in_both_engines() {
+    let _guard = word_meter::register().unwrap();
+    let live = editor_program().create("Editor").unwrap();
+    let mut generated = Editor::new();
+    let original = "北🙂e\u{301} العربية";
+    live.set("draft", Value::String(original.into())).unwrap();
+    generated.set_draft(original.into());
+    let mut a = UiDriver::headless(generated, Size::new(920., 600.));
+    let mut b = UiDriver::headless(live, Size::new(920., 600.));
+    a.update(|ui| ui.invoke_select_range(0, 0));
+    b.update(|ui| {
+        ui.invoke("select-range", &[Value::Int(0), Value::Int(0)])
+            .unwrap();
+    });
+    assert!(a.begin_composition(7) && b.begin_composition(7));
+    assert!(a.update_composition(7, "zhong") && b.update_composition(7, "zhong"));
+    assert_eq!(a.component().get_draft(), original);
+    assert_eq!(
+        b.component().get("draft").unwrap(),
+        Value::String(original.into())
+    );
+    a.update(|ui| ui.set_document_revision(1));
+    b.update(|ui| ui.set("document-revision", Value::Int(1)).unwrap());
+    assert_eq!(a.node("body").int("document-revision"), Some(1));
+    assert_eq!(b.node("body").int("document-revision"), Some(1));
+    assert!(!a.finish_composition(7, "迟到"));
+    assert!(!b.finish_composition(7, "迟到"));
+    assert_eq!(a.component().get_draft(), original);
+    assert_eq!(
+        b.component().get("draft").unwrap(),
+        Value::String(original.into())
+    );
+    assert!(a.begin_composition(8) && b.begin_composition(8));
+    assert!(a.update_composition(8, "zhong") && b.update_composition(8, "zhong"));
+    assert!(a.finish_composition(8, "中") && b.finish_composition(8, "中"));
+    let actual = a.component().get_draft();
+    assert_eq!(actual, format!("{original}中"));
+    assert_eq!(
+        b.component().get("draft").unwrap(),
+        Value::String(actual.into())
+    );
+}
+
 #[test]
 fn derived_editor_uses_typed_ports_and_writes_before_notifying() {
     let _guard = xrack::register_item(CodeEditor::new).unwrap();
@@ -70,14 +218,7 @@ fn native_widget_observes_independent_aot_and_interpreter_inputs() {
         WordMeter::DECLARATION,
         include_str!("../word-meter/ui/word-meter.xr")
     );
-    let source = include_str!("../editor.xr");
-    let compiled = xrack_compiler::prepare_preview(
-        source,
-        "examples/document-editor/editor.xr",
-        Default::default(),
-    )
-    .unwrap();
-    let program = Program::from_module(&compiled.module).unwrap();
+    let program = editor_program();
     let interpreted = program.create("Editor").unwrap();
     let mut app = Editor::new();
     app.set_words(14);
@@ -121,16 +262,7 @@ fn native_widget_observes_independent_aot_and_interpreter_inputs() {
 #[test]
 fn picker_uses_the_original_selection_and_ignores_stale_drafts_in_both_backends() {
     let _guard = word_meter::register().unwrap();
-    let compiled = xrack_compiler::prepare_preview(
-        include_str!("../editor.xr"),
-        "examples/document-editor/editor.xr",
-        Default::default(),
-    )
-    .unwrap();
-    let live = Program::from_module(&compiled.module)
-        .unwrap()
-        .create("Editor")
-        .unwrap();
+    let live = editor_program().create("Editor").unwrap();
     let mut generated = Editor::new();
     let text = "北风\nDraft";
     live.set("draft", Value::String(text.into())).unwrap();

@@ -1,0 +1,149 @@
+# Run with PowerShell 7.3+ on a Windows desktop. Inspect only the temporary
+# editor instance below through the OS provider, without global keystrokes.
+param(
+    [Parameter(Mandatory)]
+    [string] $Executable,
+    [ValidateSet('en-US', 'zh-CN')]
+    [string] $Locale = 'en-US'
+)
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+
+if (-not ('DraftWindowProbe' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Text;
+
+public static class DraftWindowProbe {
+    private delegate bool Enumerate(IntPtr window, IntPtr data);
+    [DllImport("user32.dll")]
+    private static extern bool EnumWindows(Enumerate callback, IntPtr data);
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetWindowText(IntPtr window, StringBuilder text, int size);
+    public static IntPtr[] Windows(uint expectedPid) {
+        var matches = new List<IntPtr>();
+        EnumWindows((window, data) => {
+            GetWindowThreadProcessId(window, out uint pid);
+            if (pid == expectedPid) {
+                var name = new StringBuilder(256);
+                GetWindowText(window, name, name.Capacity);
+                if (name.ToString().Contains("Draft")) matches.Add(window);
+            }
+            return true;
+        }, IntPtr.Zero);
+        return matches.ToArray();
+    }
+}
+'@
+}
+
+function Get-DraftRange($Range, [int]$Offset, [int]$Length) {
+    $start = [System.Windows.Automation.Text.TextPatternRangeEndpoint]::Start
+    $end = [System.Windows.Automation.Text.TextPatternRangeEndpoint]::End
+    $character = [System.Windows.Automation.Text.TextUnit]::Character
+    $part = $Range.Clone()
+    $part.MoveEndpointByRange($end, $Range, $start)
+    $null = $part.MoveEndpointByUnit($end, $character, $Offset + $Length)
+    $null = $part.MoveEndpointByUnit($start, $character, $Offset)
+    return $part
+}
+
+$exe = (Resolve-Path -LiteralPath $Executable).Path
+$folder = [System.IO.Directory]::CreateTempSubdirectory('xrack-uia-')
+$picture = Join-Path $folder.FullName 'mountains.png'
+$document = Join-Path $folder.FullName 'sample.md'
+$instance = $null
+try {
+    Copy-Item -LiteralPath "$PSScriptRoot/../media/assets/landscape.png" -Destination $picture
+    $alt = 'Morning mountains · 清晨'
+    $source = "**06:20** *wind* 中文 👩‍💻 العربية" + [Environment]::NewLine +
+        [Environment]::NewLine + "![$alt](mountains.png)"
+    [System.IO.File]::WriteAllText($document, $source)
+    $meterName = if ($Locale -eq 'zh-CN') { '显示字符数' } else { 'Show character count' }
+    $arguments = @('--locale', $Locale, ('"' + $document + '"'))
+    $instance = Start-Process -FilePath $exe -ArgumentList $arguments -WindowStyle Hidden -PassThru -WorkingDirectory $folder.FullName
+    $until = [DateTime]::UtcNow.AddSeconds(35)
+    $nodes = $null
+    do {
+        if ($instance.HasExited) { throw "Editor exited early with status $($instance.ExitCode)" }
+        $windows = [DraftWindowProbe]::Windows($instance.Id)
+        if ($windows.Length -gt 0) {
+            $root = [System.Windows.Automation.AutomationElement]::FromHandle($windows[0])
+            $nodes = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+            if ($nodes.Count -gt 6) { break }
+        }
+        Start-Sleep -Milliseconds 120
+    } while ([DateTime]::UtcNow -lt $until)
+    if ($nodes.Count -le 6) { throw 'No populated Windows UI Automation tree' }
+
+    $imageFound = $false
+    $richEditable = $false
+    $richReadOnly = $false
+    $meter = $null
+    foreach ($item in $nodes) {
+        $attributes = $item.Current
+        if ($attributes.ControlType -eq [System.Windows.Automation.ControlType]::Image -and $attributes.Name -eq $alt) {
+            $imageFound = $true
+        }
+        $toggle = $null
+        if ($attributes.Name -eq $meterName -and $item.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$toggle)) {
+            $meter = $toggle
+        }
+        $pattern = $null
+        if (-not $item.TryGetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern, [ref]$pattern)) { continue }
+        $range = $pattern.DocumentRange
+        $value = $range.GetText(200)
+        if (-not $value.StartsWith('06:20 wind')) { continue }
+        if (-not $value.Contains('中文 👩‍💻 العربية')) { throw 'Mixed-script text was changed by the provider' }
+        $strong = Get-DraftRange $range 0 5
+        $italic = Get-DraftRange $range 6 4
+        if ($strong.GetText(10) -ne '06:20' -or $strong.GetAttributeValue([System.Windows.Automation.TextPattern]::FontWeightAttribute) -ne 700) {
+            throw 'The visible bold run is missing or has the wrong range'
+        }
+        if ($italic.GetText(10) -ne 'wind' -or $italic.GetAttributeValue([System.Windows.Automation.TextPattern]::IsItalicAttribute) -ne $true) {
+            throw 'The visible italic run is missing or has the wrong range'
+        }
+        $unit = Get-DraftRange $range 7 1
+        $unit.ExpandToEnclosingUnit([System.Windows.Automation.Text.TextUnit]::Format)
+        if ($unit.GetText(200) -ne 'wind') {
+            throw "Format navigation crossed an italic boundary. Actual text was '$($unit.GetText(200))'"
+        }
+        if ($range.GetAttributeValue([System.Windows.Automation.TextPattern]::IsReadOnlyAttribute) -eq $true) {
+            $richReadOnly = $true
+        } elseif ($attributes.IsKeyboardFocusable -and $attributes.Name) {
+            $richEditable = $true
+        }
+    }
+    if (-not ($imageFound -and $richEditable -and $richReadOnly)) {
+        throw "Missing UI Automation data. Image $imageFound, editor $richEditable, preview $richReadOnly"
+    }
+    if ($null -eq $meter) { throw 'Missing character-count toggle' }
+    $before = $meter.Current.ToggleState
+    $meter.Toggle()
+    $until = [DateTime]::UtcNow.AddSeconds(5)
+    while ($meter.Current.ToggleState -eq $before -and [DateTime]::UtcNow -lt $until) {
+        Start-Sleep -Milliseconds 80
+    }
+    if ($meter.Current.ToggleState -eq $before) { throw 'The counter did not respond to the Toggle action' }
+    Write-Output "Passed $Locale UI Automation with $($nodes.Count) descendants, both rich text ranges, image description and counter action."
+} finally {
+    if ($null -ne $instance) {
+        if (-not $instance.HasExited) {
+            $null = $instance.CloseMainWindow()
+            if (-not $instance.WaitForExit(5000)) {
+                $instance.Kill()
+                $instance.WaitForExit()
+            }
+        }
+        $instance.Dispose()
+    }
+    foreach ($file in $picture, $document) {
+        if (Test-Path -LiteralPath $file -PathType Leaf) { Remove-Item -LiteralPath $file }
+    }
+    $folder.Delete()
+}

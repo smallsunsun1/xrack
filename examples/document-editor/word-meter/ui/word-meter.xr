@@ -1,10 +1,13 @@
 export component WordMeter inherits CustomItem {
     implementation: "editor.word-meter";
-    accessible-name: "Toggle word and character counts";
     in property <int> words;
     in property <int> characters;
     in property <int> goal;
     in property <color> accent;
+    in property <string> switch-name;
+    accessible-name <- root.switch-name;
+    in property <string> count-label;
+    accessible-description <- root.count-label;
     in-out property <bool> show-characters;
     signal unit-changed(arg0: bool, arg1: int);
 }

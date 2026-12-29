@@ -1,6 +1,6 @@
 # Application UI testing
 
-[Documentation](../README.md) · [Regression suites](../../tests/README.md) · [Mobile validation](mobile.md) · [Frame profiling](profiling.md)
+[Documentation](../README.md) · [Regression suites](../../tests/README.md) · [Document input and accessibility](document-input.md) · [Mobile validation](mobile.md) · [Frame profiling](profiling.md)
 
 Use `xrack-testing` to run the same interaction against a generated Rust component and a component loaded from optimized MLIR. Both implement `Component`. The headless driver shares layout, hit testing and input state with the desktop host. It uses approximate text metrics and needs no GPU or system fonts.
 

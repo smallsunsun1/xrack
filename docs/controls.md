@@ -218,11 +218,14 @@ Compiler validates fonts and embeds bytes into the generated Rust. The same file
 
 During desktop IME composition, the editor draws the marked selection separately from the committed selection. The input method cannot transfer a pending commit to another editor or replace a selection changed after composition began. Starting composition invalidates pending clipboard mutations. A table or tree cell keeps its draft during composition, including the interval before the first mark. Replacing the row identity, original value or cell editor type cancels an incompatible draft.
 
-`TextArea` and `TextEdit` accept `styled-content` of type `styled-text`. Keep the editable string in `text`. Publish matching styled runs from the host for colors, emphasis, links and monospace text. The renderer uses the same advances for wrapping, painting, selection and hit testing. While the display string differs from the styled text (for example, during IME composition), the editor uses its ordinary font. Password inputs ignore styled content.
+`TextArea` and `TextEdit` accept `styled-content` of type `styled-text`. Keep the committed string in `text` and publish matching runs for colors, emphasis, links and monospace text. During IME composition the editor projects the replacement onto those ranges. Wrapping, painting, selection, caret geometry and the native input-method anchor share the same glyph advances. An outdated highlighter result falls back to ordinary text. Password inputs ignore styled content.
+
+`document-revision` is an integer binding on `TextArea`, `TextEdit`, `LineEdit`, `TextInput`, `SearchField`, `ComboBox` and `StyledText`. It defaults to zero. Assign a new value whenever a control switches to another document or editing section, including when the old and new text are equal. Keep it stable during ordinary typing, selection, scrolling and preedit. The change keeps focus on the control while invalidating prior input, retained selection and undo identity. An old clipboard reply or IME commit must never edit the replacement.
 
 ```xr
 body := TextArea {
     text <-> root.draft;
+    document-revision <- root.document-revision;
     styled-content <- root.formatted;
     persistent-selection: true;
     edited(value) => { root.edit(value); }

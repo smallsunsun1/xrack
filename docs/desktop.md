@@ -40,7 +40,13 @@ Use `set_text_color(None)` to restore inherited color without clearing bold, ita
 bazel run --config=fast-ui //examples/document-editor:document-editor
 ```
 
-A paragraph has a stable ID. A selection may span paragraph breaks, but its endpoints must fall on grapheme boundaries. Paragraphs flatten to `StyledText` with newline separators. Image blocks remain available through the block API. The text-only projection rejects a document containing images so a round trip cannot silently discard them. The editor example supports text and Markdown import, formatting and link preservation in its own `.xrdoc` format. It has no page layout or inline image editing.
+A paragraph has a stable ID. A selection may span paragraph breaks, but its endpoints must fall on grapheme boundaries. Paragraphs flatten to `StyledText` with newline separators. The text-only projection rejects documents with images to prevent accidental data loss.
+
+Use `RichDocument::sections()` to walk text sections and pictures in reading order. Each text section joins adjacent paragraphs and keeps the ID of its first paragraph. Pass that ID and UTF-8 offsets to `select_section` and `sync_section`. Use `section_selection` to restore a reversed or collapsed selection. A picture occupies its own block without a dummy character in the text. `insert_image_at_selection`, `set_image_alt` and `remove_image` are undoable. `find_in_sections` and `replace_all_in_sections` skip pictures, preserve their identity, and never match text across a picture. One undo reverts a whole replacement operation.
+
+`RichDocument::from_blocks` loads blocks with fresh IDs and no history. `from_markdown_with_images` and `from_html_with_images` accept a host-supplied image resolver. The host decides which sources to allow. The [Draft file adapter](../examples/document-editor/src/storage.rs) restricts imported images to local relative paths, validates dimensions, and stores the pixels and descriptions inside the saved file. `StyledText::from_html` supports a text-only subset. The ordinary `StyledText::from_markdown` and streaming Markdown parser retain their original text-only policy.
+
+`StyledText::spans` exposes the intersection of styles and links, including unstyled gaps. `with_preedit` creates a temporary formatted view with grapheme-safe replacement boundaries. It does not change document history. The desktop AccessKit projection exposes committed text with character ranges, emphasis, decoration, color and link metadata. See [input and accessibility checks](testing/document-input.md).
 
 For a smaller host example, run `bazel run //examples/native-modules:native_modules`.
 

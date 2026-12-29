@@ -48,6 +48,8 @@ Only `selected` is part of the public interface. A client can type-check `select
 | Untagged Rust field | Private cache, parser or undo history. Request a paint or layout update explicitly when needed. |
 | `#[property(local)]` | Private reactive value that can affect size. Writes request layout. |
 | `#[property(local, paint)]` | Private reactive value that only changes drawing. Writes retain layout and invalidate paint. |
+| `#[property(accessible_name)]` | Public string input bound to the control's accessible name. Bind a translated action label in the consuming UI. |
+| `#[property(accessible_description)]` | Public string input bound to the accessible description. Use it for context such as a changing count. |
 | `#[property]` | Input from the owner. An event handler cannot write through this field. |
 | `#[property(in_out)]` | A public value which can also be updated from Rust. |
 
@@ -134,6 +136,10 @@ For editable controls, implement `text_input` and return a `TextClient` with com
 Keep the revision stable while preedit, scrolling or caret geometry changes. Increment it when committed text changes through editing, undo, redo or external replacement. The revision belongs to the mounted editor and survives replacement of its document object. A selection can change independently. Hosts validate its anchor and focus separately, including the direction. When an old IME or clipboard reply arrives after a document has changed away and back, the revision prevents it from editing the restored text.
 
 The [editor tests](../examples/code-editor/src/tests.rs) replay composition through `UiDriver` in both backends. Use a fresh session ID per composition. An empty preedit may precede a valid commit. Finish with an empty string to cancel.
+
+Built-in editors also expose an integer `document-revision` binding. Use that binding for document or section replacements. Keep it stable during normal typing so text undo and composition remain associated with their owner. A custom `TextClient` uses the finer-grained revision above. See the [desktop editor](../examples/document-editor/README.md) for the built-in protocol and [platform checks](testing/document-input.md) for input and assistive-technology verification.
+
+Use a static `#[xrack(accessible_name = "…")]` for an invariant label, or mark a public string field with `#[property(accessible_name)]` and pass a translated label from the UI. Declare only one name and one description per item. The [word meter](../examples/document-editor/word-meter/ui/word-meter.xr) uses the current count as its accessible description and reports its state through `CustomItemRole::Switch`. The generated bindings work with the same accessibility adapters as built-in controls.
 
 ### Typed records and slots
 

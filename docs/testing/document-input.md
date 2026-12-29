@@ -1,0 +1,103 @@
+# Document input and accessibility checks
+
+[UI testing](README.md) · [Draft](../../examples/document-editor/README.md) · [Mobile validation](mobile.md)
+
+Use the same text, section boundaries and expected selections for the model, renderer and system adapter. Record the OS build, locale, input method and version, display scale, fonts, screen reader, device model and XRack revision with a result. A host test cannot establish how a physical keyboard, candidate popup or screen reader behaves.
+
+## Automated coverage
+
+Run these groups from the repository root. The GPU target needs an adapter and system fonts.
+
+```sh
+bazel test --config=fast-ui //crates/xrack-runtime:property_test \
+  //crates/xrack-layout:layout_test //crates/xrack-platform-winit:async_test \
+  //examples/document-editor:editor_test //examples/code-editor:editor_test \
+  //tests:control_states_test //tests/mobile:embedded_parity_test \
+  //tests/mobile:composition_host_parity_test
+
+bazel test --config=fast-ui //tests:gpu_test \
+  --test_arg=styled_ime_uses_the_same_mixed_script \
+  --test_arg=ime_anchor_respects_the_visible_part \
+  --test_arg=styled_editor_uses_the_same_glyph \
+  --test_arg=preview_composition_paints \
+  --test_arg=selectable_styled_text_keeps_link \
+  --test_arg=styled_text_shapes_bidi
+```
+
+- [Model and import](../../crates/xrack-runtime/src/input/document/editor_tests.rs) cover grapheme boundaries, style and link inheritance, section identity, image edits, invalid markup and undo. [File tests](../../examples/document-editor/src/storage.rs) verify portable copies, limits and invalid input.
+- [Editor identity](../../crates/xrack-layout/src/tests/editor_identity.rs) and [cell editing](../../tests/ui/controls/batch_cells.rs) cover pending input after changing documents, selection or row identity. The [two execution backends](../../examples/document-editor/src/parity.rs) must agree even when both documents have the same text.
+- [GPU checks](../../tests/rendering/gpu/gpu_control_states.rs) compare mixed-script preedit against its formatted equivalent and check the anchor in a clipped editor. The committed text and undo stack must stay unchanged until a commit.
+- [Desktop accessibility](../../crates/xrack-platform-winit/src/accessibility_text.rs) exposes committed text with grapheme-aligned runs. Test the operating system provider as well as the internal tree. Different platforms expose different subsets of character attributes.
+
+## Windows provider checks
+
+Use a Windows desktop with a configured input method. The opt-in [IME test](../../crates/xrack-platform-winit/src/tests/windows_ime.rs) creates two windows on one thread. It submits measured rectangles and reads the composition and candidate forms back from the Windows input context. It checks the scale conversion and window ownership. The test supplies the marked strings itself. Actual candidate selection, prediction and keyboard layout switching need the interactive checks below.
+
+```powershell
+bazel test --config=fast-ui //crates/xrack-platform-winit:async_test --test_arg=--ignored --test_arg=windows_ime_rectangles --test_arg=--show-output --test_arg=--test-threads=1 --test_output=all --nocache_test_results
+```
+
+For a separate UI Automation probe use PowerShell 7.3 or newer. Run the build and the query with the same Bazel configuration.
+
+```powershell
+bazel build --config=fast-ui //examples/document-editor:document-editor
+$bin = bazel info --config=fast-ui bazel-bin
+& ./examples/document-editor/check-windows.ps1 -Executable "$bin/examples/document-editor/document-editor.exe"
+& ./examples/document-editor/check-windows.ps1 -Executable "$bin/examples/document-editor/document-editor.exe" -Locale zh-CN
+```
+
+The [probe](../../examples/document-editor/check-windows.ps1) uses a temporary document and restricts window discovery to the process it starts. It checks editable and read-only text patterns, bold and italic ranges, format-unit navigation, mixed scripts, a named image and a working counter toggle. It does not send global keystrokes or change system accessibility settings.
+
+## Linux provider checks
+
+Build with Bazel. The [AT-SPI probe](../../examples/document-editor/check-linux.py) needs a working display and Vulkan adapter, D-Bus, PyGObject, Python D-Bus bindings and the AT-SPI 2.0 introspection data. Use an Xvfb display with a software Vulkan adapter on a machine without a graphical session. The probe creates a separate session bus, enables the accessibility provider there and inspects only the editor process it launched.
+
+```sh
+bazel build --config=fast-ui //examples/document-editor:document-editor
+app="$(bazel info --config=fast-ui bazel-bin)/examples/document-editor/document-editor"
+python3 examples/document-editor/check-linux.py "$app"
+python3 examples/document-editor/check-linux.py "$app" --locale zh-CN
+```
+
+Both the editable area and read-only preview must expose `06:20` in bold at character offsets `0..5` and `wind` in italics at `6..10`. The provider must expose the image description. Activating the counter through AT-SPI must change the pressed state and the localized description.
+
+### X11 with Fcitx 5 Pinyin
+
+The optional `--pinyin` mode starts its own authenticated Xvfb display, a separate D-Bus session, a temporary input method profile and two editor processes. Install Xvfb, xauth, xdotool, Fcitx 5 with its XIM and classic UI modules, the Pinyin engine, Chinese dictionary and language model, a UTF-8 locale and fonts for the test text. A software Vulkan adapter can render the app on Xvfb. The test requires the standard Pinyin choices for `nihao` and `zhongguo`. Supply the inventory sample with `--records` to run the table case.
+
+```sh
+bazel build --config=fast-ui //examples/document-editor:document-editor //examples/table:records
+bin="$(bazel info --config=fast-ui bazel-bin)"
+python3 examples/document-editor/check-linux.py "$bin/examples/document-editor/document-editor" \
+  --pinyin --records "$bin/examples/table/records"
+```
+
+The test types into its own windows and inspects the actual X11 candidate popup. It checks Latin, Chinese, joined emoji and right-to-left positions against AT-SPI text bounds, checks screen coordinates after a window move, cancels input and switches fields and windows mid-composition. A committed Chinese candidate must inherit bold formatting and undo in one step. Both test rows have the same owner name. Only the second selected row may receive the committed edit.
+
+An XIM server may keep preedit in its popup and omit marked-text events. XRack resets that input context when the editing target changes. The X11 backend sends a spot at the bottom of the caret because the window system drops its height. Backends with rectangle support keep the original caret rectangle.
+
+The canonical Bazel build applies a small [AccessKit consumer patch](../../bazel/accesskit_consumer_text_formats.patch) so format navigation stops at changes in italic style and link destination. A stock Cargo build using `accesskit_consumer` 0.39.2 can report correct attributes for individual characters but extend the range across adjacent text. For an equivalent Cargo check, apply the patch with `patch -p1` to a private copy of that dependency and pass a Cargo [path override](https://doc.rust-lang.org/cargo/reference/overriding-dependencies.html#paths-overrides) to the build. Keep the registry cache intact.
+
+## Interactive acceptance
+
+Start with a picture between two text sections. In both, include `ABC 中文 👩‍💻 العربية é`. Apply bold to the first word and monospace to a second occurrence. Repeat the tests once with a collapsed caret and once with a reversed selection. For table cells, use two rows with identical text and different stable keys.
+
+| Scenario | Procedure | Pass condition |
+| --- | --- | --- |
+| Composition and history | Start a Chinese phrase inside the styled selection. Change candidates, cancel, then repeat and commit. | Preedit keeps the surrounding style. Cancel leaves the document unchanged. Commit inserts once, and one undo restores text and formatting. |
+| Focus and ownership | While composing, switch fields, windows and rows. Replace the document with an identical one and deliver the earlier clipboard response. | The receiving field stays unchanged. An inactive window cannot reposition the active candidate popup. The new document cannot undo into the previous one. |
+| Caret and direction | Move across Chinese, Arabic, the emoji sequence and the combining accent. Wrap, resize, scroll and switch display scale. | The input method follows the visible insertion point. No selection splits a grapheme. The committed text matches the displayed order logically. |
+| Word prediction | Accept a prediction, correct it, dismiss the keyboard, reopen it and change editor during composition. | Each edit is applied once to the owning section. Suggestions, marked text and selection do not carry over to a replacement. |
+| Screen reader | Navigate the editor, preview, image, description dialog and counter. Change the description, cancel a second change, then remove and undo the picture. | Read-only and editable text are distinguished. The description follows the picture. The named switch reports its state. The reader can return to the editor. Passwords never expose the original text. |
+
+Use the desktop sample for desktop checks and the [mobile test apps](../../tests/mobile/README.md) for keyboard integration. Run the relevant scenarios separately on each platform.
+
+| Platform | Suggested combinations |
+| --- | --- |
+| Windows | Microsoft Pinyin, Narrator or NVDA, two windows and displays at different scale factors |
+| macOS | Pinyin, ABC and Arabic input, VoiceOver, a Retina and an external display |
+| Linux | IBus or Fcitx5 with a Chinese input method, Orca, a Wayland session and an X11 session |
+| Android | System keyboard and a third-party keyboard, floating and docked modes, TalkBack, rotation and split screen |
+| iOS and iPadOS | System and third-party keyboards, prediction, a floating iPad keyboard, VoiceOver and hardware keyboard focus |
+
+Report each run as passed, failed or untested. Include a minimal document and the exact switch or commit sequence with a failure. Keep personal text and screenshots out of shared fixtures.
