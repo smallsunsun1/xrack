@@ -142,8 +142,9 @@ impl<'a> MemberContext<'a, '_> {
             is_window(kind) && h.name == builtins::APPLICATION_STATE_CHANGED;
         let leave_requested = kind == "StackPage" && h.name == "leave-requested";
         let scrolled = matches!(h.name.as_str(), "scrolled" | "flicked");
-        let row_link_event =
-            kind == "StyledText" && h.name == "link-activated" && scope.repeat_source.is_some();
+        let row_link_event = kind == "StyledText"
+            && matches!(h.name.as_str(), "link-activated" | "link-hovered")
+            && scope.repeat_source.is_some();
         if (close_requested || gamepad_changed || application_state_changed) && !root {
             return fail(
                 h.span,

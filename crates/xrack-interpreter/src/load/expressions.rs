@@ -53,6 +53,19 @@ impl<'m> Loader<'m> {
             OperationKind::Literal => Expression::Literal(literal(op, &ty, spelling()?)?),
             OperationKind::Read => self.decode_read(op)?,
             OperationKind::SceneViewQuery => self.decode_scene_view_query(op, parameters)?,
+            OperationKind::TextQuery => {
+                let target = attribute(op, "owner")?.to_owned();
+                let name = spelling()?;
+                let needs = xrack_syntax::text_query::requirements(name)
+                    .ok_or_else(|| invalid(op, "unrecognized text query"))?;
+                self.geometry_targets.insert(target.clone());
+                *self.text_view_targets.entry(target.clone()).or_default() |= needs;
+                Expression::TextQuery(
+                    target,
+                    name.to_owned(),
+                    self.expression_arguments(op, parameters)?,
+                )
+            }
             OperationKind::Camera2DQuery => {
                 let target = attribute(op, "owner")?.to_owned();
                 self.geometry_targets.insert(target.clone());

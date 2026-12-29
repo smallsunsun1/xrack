@@ -390,6 +390,157 @@ fn platform_shortcuts_preserve_mixed_script_selection_in_both_backends() {
 }
 
 #[test]
+fn text_view_matches_the_painted_caret_and_hover_across_scroll_and_ime() {
+    use xrack_layout::Point;
+    use xrack_renderer_wgpu::preview::PreviewScene;
+    use xrack_runtime::{GeometryHandle, Length};
+
+    fn handle(view: &PreviewScene, name: &str) -> (GeometryHandle, xrack_layout::Rect) {
+        let (scene, layout, _) = view.inspect_frame().unwrap();
+        let i = scene
+            .children
+            .iter()
+            .position(|n| n.element_id() == Some(name))
+            .unwrap();
+        (
+            scene.children[i].geometry_handle().unwrap(),
+            layout.children[i].bounds,
+        )
+    }
+
+    fn check_caret(view: &PreviewScene, marked: &str) -> (f64, f64) {
+        let (field, bounds) = handle(view, "field");
+        let text = field.text_view();
+        let caret = text.cursor_rectangle();
+        let ime = view.ime_area().unwrap();
+        assert_eq!(text.preedit_text(), marked);
+        assert!(caret.valid(), "{caret:?}");
+        let x = caret.min().x.0;
+        let y = caret.min().y.0;
+        assert!(
+            (x - f64::from(ime.x - bounds.x)).abs() < 0.02,
+            "{caret:?} {ime:?}"
+        );
+        assert!(
+            (y - f64::from(ime.y - bounds.y)).abs() < 0.02,
+            "{caret:?} {ime:?}"
+        );
+        assert!((caret.max().y.0 - y - f64::from(ime.height)).abs() < 0.02);
+        (x, y)
+    }
+
+    let (a, b) = renderers();
+    let instance = interpret_example("tests/ui/controls/control_states.xr")
+        .create("TextSurfaceDemo")
+        .unwrap();
+    let mut cases = Vec::new();
+    for (mut renderer, mut view) in [
+        (
+            a,
+            PreviewScene::new(Box::new(control_states_ui::TextSurfaceDemo::new())),
+        ),
+        (b, PreviewScene::new(Box::new(instance))),
+    ] {
+        view.render_animated(&mut renderer).unwrap();
+        view.click(Point { x: 43., y: 27. });
+        view.render_animated(&mut renderer).unwrap();
+        let initial = check_caret(&view, "");
+        let (field, _) = handle(&view, "field");
+        let value = field.text_view();
+        assert_eq!(
+            value.position_at(Length(initial.0), Length(initial.1 + 1.)),
+            0
+        );
+        assert!(view.begin_text_composition(&mut renderer, 71));
+        let mark = "一\n二\n👩‍💻\nالعربية\n五\n北京bei";
+        assert!(view.update_text_composition(71, mark.to_owned()));
+        view.render_animated(&mut renderer).unwrap();
+        let scrolled = check_caret(&view, mark);
+        assert_eq!(value.get_text(0, 100), "North\nSouth");
+        assert_eq!(value.display_text(), format!("{mark}North\nSouth"));
+        assert!(value.line_count() >= 7);
+        assert!(value.position_to_rectangle(0).min().y.0 < 0.);
+        assert_eq!(
+            value.position_at(Length(scrolled.0), Length(scrolled.1 + 1.)),
+            0
+        );
+        assert!(view.finish_text_composition(71, "北"));
+        view.render_animated(&mut renderer).unwrap();
+        let committed = check_caret(&view, "");
+        assert_eq!(value.display_text(), "北North\nSouth");
+        let caret = value.position_to_rectangle(3);
+        assert_eq!((caret.min().x.0, caret.min().y.0), committed);
+        let (guide, bounds) = handle(&view, "guide");
+        let text = guide.text_view();
+        let point = text.position_to_rectangle(2).min();
+        assert_eq!(text.link_at(point.x, point.y), "#n");
+        view.hover(Point {
+            x: bounds.x + point.x.0 as f32,
+            y: bounds.y + point.y.0 as f32 + 3.,
+        });
+        assert_eq!(text.hovered_link(), "#n");
+        view.leave();
+        assert_eq!(text.hovered_link(), "");
+        cases.push((initial, scrolled, committed, point));
+    }
+    assert_eq!(cases[0], cases[1]);
+}
+
+#[test]
+fn text_view_custom_cursor_tint_and_visibility_leave_the_ime_anchor_in_place() {
+    use xrack_layout::layout;
+    use xrack_runtime::{Color, Length, Node};
+    let (mut renderer, _) = renderers();
+    for kind in ["TextArea", "LineEdit"] {
+        let mut scene = Node::new("Window", None);
+        let mut field = Node::new(kind, Some("field"));
+        for (key, size) in [
+            ("width", 260.),
+            ("height", 62.),
+            ("padding", 8.),
+            ("font-size", 18.),
+        ] {
+            field.set_property(key, Length(size).into());
+        }
+        field.set_property("cursor-color", Color(0xff0044ff).into());
+        field.set_property("text", "".to_owned().into());
+        scene.children.push(field);
+        let frame = layout(&scene, Size::new(300., 90.), &mut renderer.text);
+        let mut input = Interaction::default();
+        let target = input.accessibility_target(&scene, &frame, &[0]).unwrap();
+        input.focus_target(&scene, &frame, target);
+        input.sync_editor(&scene);
+        input
+            .editor
+            .as_mut()
+            .unwrap()
+            .set_preedit("bei".to_owned(), Some((3, 3)));
+        let initial = renderer
+            .text
+            .editor_ime_area(&mut input, &scene, &frame, true)
+            .unwrap();
+        let render = |renderer: &mut Renderer, scene: &Node| {
+            let image = renderer.snapshot(scene, 600, 180, 2., &input).unwrap();
+            image
+                .rgba
+                .chunks_exact(4)
+                .filter(|p| p[0] > 205 && p[1] < 60 && p[2] < 135)
+                .count()
+        };
+        let visible = render(&mut renderer, &scene);
+        scene.children[0].set_property("cursor-visible", false.into());
+        let hidden = render(&mut renderer, &scene);
+        assert!(visible > 10, "{kind} lost cursor tint: {visible}");
+        assert_eq!(hidden, 0, "{kind}");
+        let current = renderer
+            .text
+            .editor_ime_area(&mut input, &scene, &frame, true)
+            .unwrap();
+        assert_eq!(initial, current, "{kind}");
+    }
+}
+
+#[test]
 fn styled_ime_uses_the_same_mixed_script_geometry_for_paint_and_candidate_anchor() {
     use xrack_layout::{TextPosition, layout};
     use xrack_runtime::{Color, Length, Node, StyledRun, StyledText, TextStyle};

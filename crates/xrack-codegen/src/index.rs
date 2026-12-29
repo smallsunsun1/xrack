@@ -234,6 +234,9 @@ impl<'a> Generator<'a> {
         for child in op.children() {
             match child.kind() {
                 OperationKind::Element | OperationKind::Instance => self.index(child, repeat)?,
+                OperationKind::AccessibleLabel => {
+                    self.geometry_targets.insert(child.attr("target")?);
+                }
                 OperationKind::FocusTarget => {
                     self.focus_targets.insert(child.attr("target")?);
                 }
@@ -322,7 +325,9 @@ impl<'a> Generator<'a> {
                     self.geometry_targets.insert(owner);
                     self.spatial_pose_targets.insert(owner);
                 }
-                OperationKind::GeometryRead | OperationKind::Trigger3DRead => {
+                OperationKind::GeometryRead
+                | OperationKind::Trigger3DRead
+                | OperationKind::TextQuery => {
                     self.register_geometry_read(child)?;
                 }
                 OperationKind::Area2DRead => {
@@ -459,7 +464,9 @@ impl<'a> Generator<'a> {
                                 self.geometry_targets.insert(owner);
                                 self.spatial_pose_targets.insert(owner);
                             }
-                            OperationKind::GeometryRead | OperationKind::Trigger3DRead => {
+                            OperationKind::GeometryRead
+                            | OperationKind::Trigger3DRead
+                            | OperationKind::TextQuery => {
                                 self.register_geometry_read(effect)?;
                             }
                             OperationKind::Area2DRead => {
@@ -714,7 +721,11 @@ impl<'a> Generator<'a> {
         let owner = op.attr("owner")?;
         let property = op.attr("value")?;
         self.geometry_targets.insert(owner);
-        if property == "screen-center" {
+        if op.kind() == OperationKind::TextQuery {
+            let needs =
+                xrack_syntax::text_query::requirements(property).ok_or("unknown text query")?;
+            *self.text_view_targets.entry(owner).or_default() |= needs;
+        } else if property == "screen-center" {
             self.camera_2d_targets.insert(owner);
         } else if xrack_syntax::builtins::scene_texture_size_axis(property).is_some() {
             self.scene_texture_size_targets.insert(owner);

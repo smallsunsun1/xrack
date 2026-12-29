@@ -1,0 +1,118 @@
+//! Read-only text operations shared by compilation, tooling and both backends.
+use crate::{
+    ast::Type,
+    builtins::{BuiltinSignature, ItemKind, item_text_selection_kind},
+};
+
+/// Only collect the information a component actually uses.
+pub const SOURCE: u8 = 1;
+pub const DISPLAY: u8 = 2;
+pub const MEASURE: u8 = 4;
+pub const POSITIONS: u8 = 8;
+pub const CURSOR: u8 = 16;
+pub const LINKS: u8 = 32;
+pub const PREEDIT: u8 = 64;
+pub const LENGTH: u8 = 128;
+
+pub fn requirements(name: &str) -> Option<u8> {
+    Some(match name {
+        "get-text" | "get-formatted-text" | "is-right-to-left" => SOURCE,
+        "text-length" => LENGTH,
+        "display-text" => DISPLAY,
+        "preedit-text" => PREEDIT,
+        "content-width" | "content-height" | "line-count" | "truncated" => MEASURE,
+        "cursor-rectangle" => CURSOR,
+        "position-at" | "position-to-rectangle" => POSITIONS,
+        "hovered-link" | "link-at" => LINKS,
+        _ => return None,
+    })
+}
+
+pub fn property(kind: ItemKind, name: &str) -> Option<Type> {
+    requirements(name)?;
+    if item_text_selection_kind(kind) || matches!(kind, ItemKind::Text | ItemKind::Label) {
+        kind.declaration().read_only_type(name)
+    } else {
+        None
+    }
+}
+
+pub struct Method {
+    pub signature: BuiltinSignature,
+    pub inputs: &'static [Type],
+    pub output: Type,
+}
+
+pub const METHODS: &[Method] = &[
+    Method {
+        signature: BuiltinSignature {
+            name: "get-text",
+            parameters: &["start: int", "end: int"],
+            result: Some("string"),
+            documentation: "Reads committed text between two UTF-8 byte offsets, clamped down to grapheme boundaries. Password editors return an empty string.",
+        },
+        inputs: &[Type::Int, Type::Int],
+        output: Type::String,
+    },
+    Method {
+        signature: BuiltinSignature {
+            name: "get-formatted-text",
+            parameters: &["start: int", "end: int"],
+            result: Some("styled-text"),
+            documentation: "Returns a committed UTF-8 range with styles and links rebased to the selection. Password editors return an empty styled value.",
+        },
+        inputs: &[Type::Int, Type::Int],
+        output: Type::StyledText,
+    },
+    Method {
+        signature: BuiltinSignature {
+            name: "is-right-to-left",
+            parameters: &["start: int", "end: int"],
+            result: Some("bool"),
+            documentation: "Tests the first strong direction of committed text in the UTF-8 byte range. Empty, neutral and password ranges return false.",
+        },
+        inputs: &[Type::Int, Type::Int],
+        output: Type::Bool,
+    },
+    Method {
+        signature: BuiltinSignature {
+            name: "position-at",
+            parameters: &["x: length", "y: length"],
+            result: Some("int"),
+            documentation: "Returns the nearest committed UTF-8 caret offset at a local logical point, or -1 before layout.",
+        },
+        inputs: &[Type::Length, Type::Length],
+        output: Type::Int,
+    },
+    Method {
+        signature: BuiltinSignature {
+            name: "position-to-rectangle",
+            parameters: &["offset: int"],
+            result: Some("bounds2d"),
+            documentation: "Maps a committed UTF-8 byte offset to local caret bounds in the current text layout. The rectangle is invalid before layout.",
+        },
+        inputs: &[Type::Int],
+        output: Type::Bounds2D,
+    },
+];
+
+pub const LINK_AT: Method = Method {
+    signature: BuiltinSignature {
+        name: "link-at",
+        parameters: &["x: length", "y: length"],
+        result: Some("string"),
+        documentation: "Returns the destination of a visible link at a local logical point, or an empty string.",
+    },
+    inputs: &[Type::Length, Type::Length],
+    output: Type::String,
+};
+
+pub fn method(kind: ItemKind, name: &str) -> Option<&'static Method> {
+    if kind == ItemKind::StyledText && name == LINK_AT.signature.name {
+        return Some(&LINK_AT);
+    }
+    if !item_text_selection_kind(kind) {
+        return None;
+    }
+    METHODS.iter().find(|method| method.signature.name == name)
+}

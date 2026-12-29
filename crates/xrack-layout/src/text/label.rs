@@ -437,6 +437,18 @@ pub struct LabelStyle {
 }
 
 impl LabelStyle {
+    /// Ordinary clipping belongs to the viewport. Only explicit line
+    /// limits and elision affect the size of the label's content.
+    pub(crate) fn content_constraints(self, mut available: Size) -> Size {
+        if !self.elide {
+            available.height = f32::INFINITY;
+            if self.wrap == TextWrap::NoWrap && available.width <= 0.0 {
+                available.width = f32::MAX;
+            }
+        }
+        available
+    }
+
     pub fn reflows(self) -> bool {
         self.wrap != TextWrap::NoWrap
     }
@@ -483,6 +495,7 @@ impl std::hash::Hash for LabelStyle {
 /// Text ranges shared by plain and styled labels, independent of the shaping backend.
 pub struct LabelPlan {
     pub size: Size,
+    pub metrics: xrack_runtime::TextViewMetrics,
     pub lines: Vec<PlannedLabelLine>,
 }
 
@@ -1037,6 +1050,10 @@ impl LabelPlan {
         if limit == 0 || available.width <= 0.0 {
             return Self {
                 size: Size::default(),
+                metrics: xrack_runtime::TextViewMetrics {
+                    truncated: !text.is_empty(),
+                    ..Default::default()
+                },
                 lines: Vec::new(),
             };
         }
@@ -1483,6 +1500,8 @@ impl LabelPlan {
 
         let truncated = raw.len() > limit;
         raw.truncate(limit);
+        let mut shortened = truncated;
+        let line_count = raw.len();
         let last = raw.len().saturating_sub(1);
         let height = raw.len() as f32 * line_height;
         let free = if available.height.is_finite() {
@@ -1549,6 +1568,7 @@ impl LabelPlan {
                     }
                     let mut ellipsis = false;
                     if elide && (span > available.width || truncated && index == last) {
+                        shortened = true;
                         (range, ellipsis) = elided(text, range, available.width, &mut advance);
                         span = advance(range.clone(), ellipsis);
                     }
@@ -1587,6 +1607,12 @@ impl LabelPlan {
         }
         Self {
             size: Size::new(width.min(available.width), height),
+            metrics: xrack_runtime::TextViewMetrics {
+                width,
+                height,
+                lines: line_count,
+                truncated: shortened,
+            },
             lines,
         }
     }

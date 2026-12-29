@@ -87,10 +87,14 @@ impl Tree {
             root: frame.scene(),
             input,
             items: Vec::new(),
+            labels: semantics::LabelRelations::default(),
             routes: Vec::new(),
             path: Vec::new(),
         };
         builder.visit(frame.scene(), frame.layout(), None, None, None);
+        for (field, label) in builder.labels.pairs() {
+            builder.items[field].push(("labelledBy", (label as u32).into()));
+        }
         self.root = Rc::downgrade(frame.scene());
         self.focus = input.focused.clone();
         self.generation = frame.generation();
@@ -152,6 +156,7 @@ struct Builder<'a> {
     root: &'a Node,
     input: &'a Interaction,
     items: Vec<Vec<(&'static str, Attribute)>>,
+    labels: semantics::LabelRelations,
     routes: Vec<Route>,
     path: Vec<usize>,
 }
@@ -174,7 +179,8 @@ impl Builder<'_> {
         if matches!(
             node.kind,
             ItemKind::Tooltip | ItemKind::StandardListItem | ItemKind::ScrollIndicator
-        ) {
+        ) || semantics::ignored(node)
+        {
             return;
         }
         let rect = layout.visible_window_bounds(bounds);
@@ -327,6 +333,7 @@ impl Builder<'_> {
                 _ => {}
             }
             let id = self.items.len() as u32;
+            self.labels.record(node, self.items.len());
             self.items.push(item);
             self.routes.push(Route {
                 target,

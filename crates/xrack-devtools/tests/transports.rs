@@ -160,6 +160,73 @@ fn same_disk_result_for_cli_mcp_and_studio_adapter() {
 }
 
 #[test]
+fn text_view_properties_queries_and_events_agree_in_cli_mcp_and_resources() {
+    let root = tempfile::tempdir().unwrap();
+    let mut input = start();
+    let mut expected = Vec::new();
+    for (index, name) in ["TextArea", "StyledText"].into_iter().enumerate() {
+        let result = Command::new(binary(
+            "XRACK_DEV_CLI",
+            option_env!("CARGO_BIN_EXE_xrack-dev"),
+        ))
+        .arg("--workspace")
+        .arg(root.path())
+        .args(["language", "component", "--component", name, "--json"])
+        .output()
+        .unwrap();
+        assert!(result.status.success());
+        let cli: Value = serde_json::from_slice(&result.stdout).unwrap();
+        expected.push(cli["data"].clone());
+        input += &request(
+            2 + 2 * index as u32,
+            "tools/call",
+            json!({"name":"xrack_language_component","arguments":{"component":name}}),
+        );
+        input += &request(
+            3 + 2 * index as u32,
+            "resources/read",
+            json!({"uri":format!("xrack://builtin/components/{name}")}),
+        );
+    }
+    let replies = exchange(root.path(), &input);
+    assert_eq!(replies.len(), 5);
+    for (spec, messages) in expected.iter().zip(replies[1..].chunks_exact(2)) {
+        let tool = &messages[0]["result"]["structuredContent"]["data"];
+        let resource: Value = serde_json::from_str(
+            messages[1]["result"]["contents"][0]["text"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(tool, spec);
+        assert_eq!(&resource, spec);
+        let caret = &spec["properties"]["cursor-rectangle"];
+        assert_eq!(caret["type"], "bounds2d");
+        assert_eq!(caret["bindable"], false);
+        assert!(
+            spec["methods"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|m| m["signature"]
+                    == "get-formatted-text(start: int, end: int) -> styled-text"
+                    && m["handlerOnly"] == false)
+        );
+    }
+    let props = &expected[0]["properties"];
+    assert_eq!(props["preedit-text"]["type"], "string");
+    assert_eq!(props["cursor-color"]["type"], "color");
+    assert_eq!(props["cursor-visible"]["type"], "bool");
+    assert!(
+        expected[1]["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["signature"] == "link-hovered(string)")
+    );
+}
+
+#[test]
 fn filtered_component_and_session_metadata_match_across_transports() {
     let root = tempfile::tempdir().unwrap();
     let mut input = start();

@@ -1374,7 +1374,7 @@ LogicalResult ElementVerifier::verifyMemberRules(Operation &child) {
            ScrollTargetOp, SplitFillOp, AnimateOp, ShowIfOp, RepeatOp,
            ControlLinkOp, RowLinkOp, HandlerOp, CallbackOp, ElementOp,
            InstanceOp, PropertyOp, StateSelectOp, StateSetOp, StateTimingOp,
-           FocusTargetOp, EndOp>(child) &&
+           AccessibleLabelOp, FocusTargetOp, EndOp>(child) &&
       !isExpression(child))
     return child.emitOpError("is not valid in an element body");
   if (auto name = child.getAttrOfType<StringAttr>("name")) {

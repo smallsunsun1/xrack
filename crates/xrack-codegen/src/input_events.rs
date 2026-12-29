@@ -131,13 +131,29 @@ impl<'a> Generator<'a> {
         } else {
             quote!(__xr_href.to_owned())
         };
-        let activated = self.typed_event_values_in(element, "link-activated", &[href], context)?;
+        let event = |name: &str| -> Result<TokenStream, String> {
+            if !element
+                .children_of(OperationKind::Handler)
+                .any(|h| h.attr("name") == Ok(name))
+            {
+                return Ok(quote!(false));
+            }
+            let body =
+                self.typed_event_values_in(element, name, ::std::slice::from_ref(&href), context)?;
+            Ok(quote!({#body true}))
+        };
+        let activated = event("link-activated")?;
+        let hovered = event("link-hovered")?;
         Ok(quote!((|| {
+            let (index, hover) = match __xr_link_action {
+                ::xrack_runtime::ControlAction::ActivateTextLink(i) => (Some(i),false),
+                ::xrack_runtime::ControlAction::HoverTextLink(i) => (i,true),
+                _ => return false,
+            };
             let Some(__xr_href) = node.prepare_text_link(index, input, || #text) else {
                 return false;
             };
-            #activated
-            true
+            if hover { #hovered } else { #activated }
         })()))
     }
 

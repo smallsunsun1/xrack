@@ -4319,6 +4319,9 @@ impl PreviewScene {
             }
             self.session
                 .sync_observers(&prepared, &self.input, self.clock + self.sampled_at);
+            self.session
+                .observers
+                .sync_text(&prepared, &self.input, &mut renderer.text);
             let delivered = self
                 .session
                 .dispatch_component_events(&mut self.component, scene);
@@ -4621,16 +4624,34 @@ impl PreviewScene {
         let Some((scene, layout)) = self.frame.as_ref().map(PreparedFrame::parts) else {
             return;
         };
+        let follow = std::mem::take(&mut self.reveal_editor_caret);
+        let previous_scroll = self
+            .input
+            .focused
+            .as_ref()
+            .map(|t| self.input.text_scroll(&t.path));
         self.ime_area = renderer
             .text
-            .editor_ime_area(
-                &mut self.input,
-                scene,
-                layout,
-                std::mem::take(&mut self.reveal_editor_caret),
-            )
+            .editor_ime_area(&mut self.input, scene, layout, follow)
             .or_else(|| self.input.custom_ime_area(scene, layout))
             .or_else(|| self.input.list_typeahead_ime_area(scene, layout));
+        // Pointer placement and following the caret can both change the
+        // painted position after the main layout loop has settled.
+        let current_scroll = self
+            .input
+            .focused
+            .as_ref()
+            .map(|t| self.input.text_scroll(&t.path));
+        if (placed || scrolled || previous_scroll != current_scroll)
+            && let Some(frame) = self.frame.as_ref()
+        {
+            self.session
+                .observers
+                .sync_text(frame, &self.input, &mut renderer.text);
+            if self.component.scene_dirty() {
+                self.refresh_input_frame(renderer);
+            }
+        }
     }
 
     fn flush_pointer_carets(&mut self, renderer: &Renderer, now: Instant) -> bool {
@@ -4735,6 +4756,11 @@ impl PreviewScene {
                 &frame,
                 self.window_status.active,
             );
+            if had_requests || delivered {
+                self.session
+                    .observers
+                    .sync_text(&frame, &self.input, &mut renderer.text);
+            }
             // A continuously invalidated scene has already been through
             // settle_frame. Do not multiply its retry budget by the focus
             // loop when no focus command or event could have changed it.

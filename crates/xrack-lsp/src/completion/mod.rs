@@ -2931,8 +2931,10 @@ fn suggest<'a>(
         && matches!(op.text, ":" | "<-")
         && let Role::Element { kind, .. } = index.scopes[scope].role
         && let Some(item) = builtins::ItemKind::from_name(kind)
-        && xrack_ir::semantic::binding_target(item, first)
-            == Some(xrack_ir::semantic::BindingTarget::LayoutItem)
+        && let Some(
+            target @ (xrack_ir::semantic::BindingTarget::LayoutItem
+            | xrack_ir::semantic::BindingTarget::AccessibleLabel),
+        ) = xrack_ir::semantic::binding_target(item, first)
     {
         let component = index.component(scope);
         for (slot, candidate) in index.scopes.iter().enumerate() {
@@ -2945,7 +2947,13 @@ fn suggest<'a>(
                     .ancestors(slot)
                     .all(|i| index.scopes[i].repeat_model.is_empty())
             {
-                items.add(id, VARIABLE, "layout target");
+                if target == xrack_ir::semantic::BindingTarget::AccessibleLabel {
+                    if matches!(kind, "Label" | "Text" | "StyledText") {
+                        items.add(id, VARIABLE, "accessible label");
+                    }
+                } else {
+                    items.add(id, VARIABLE, "layout target");
+                }
             }
         }
         return;

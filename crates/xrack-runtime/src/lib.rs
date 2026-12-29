@@ -332,6 +332,8 @@ pub use scene::custom_item::{
 pub use scene::custom_item::{register_item, register_typed_item};
 pub use scene::paint_geometry::{PaintGeometry, PaintGeometryError, PaintMaterial, PaintVertex};
 pub use scene::paint_node::{PaintNode, PaintNodeContext};
+#[doc(hidden)]
+pub use scene::text_view::{TextPositionMap, TextView, TextViewLink, TextViewMetrics};
 pub use scene::tiles::{
     DEFAULT_TRAFFIC_BUDGET, TileCells, TileGrid, TileSurfaces, TileTerrain, check_stage_route,
     find_linked_tile_path, find_stage_route, find_tile_path, find_tile_path_with_costs,
@@ -388,6 +390,8 @@ pub use split::{
 pub use stack::{StackChange, StackEvent, StackNavigationArgument, StackNavigationMethod};
 pub use stack::{StackNavigation, StackSnapshot, StackState};
 use std::{cell::OnceCell, collections::BTreeMap, rc::Rc, sync::Arc};
+#[doc(hidden)]
+pub use styled_text::floor_grapheme_boundary;
 pub use styled_text::{
     MarkdownStream, StyledLink, StyledLinkRewriter, StyledRun, StyledText, StyledTextError,
     TextStyle,
@@ -473,6 +477,8 @@ pub use window_status::{WindowCommandMethod, WindowLifecycle, WindowMetric, Wind
 pub use xrack_syntax::builtins::ItemKind;
 #[doc(hidden)]
 pub use xrack_syntax::builtins::WindowGeometryProperty;
+#[doc(hidden)]
+pub use xrack_syntax::text_query;
 
 /// The backend-independent interface implemented by generated UI components.
 pub trait Component {
@@ -2249,6 +2255,7 @@ pub enum SceneFeature {
     ModelBoundsObservation = 262144,
     Area2D = 524288,
     ComponentObserver = 1048576,
+    TextLinks = 2097152,
 }
 
 /// Optional local translation segment for each row of a visual model.
@@ -2356,6 +2363,7 @@ pub struct NodeMetadata {
     combo_option_renderer: Option<ComboOptionRenderer>,
     focus_target: Option<FocusTarget>,
     initial_focus_target: Option<FocusTarget>,
+    accessible_label: Option<GeometryTarget>,
     geometry_target: Option<GeometryTarget>,
     instance_geometry_target: Option<GeometryTarget>,
     button_press_handle: Option<ItemBinding<ButtonPressHandle>>,
@@ -2912,6 +2920,13 @@ impl Node {
         let mut features = 0;
         if self.observations.is_some() {
             features |= ComponentObserver as u32;
+        }
+        if self.kind == ItemKind::StyledText
+            && self
+                .styled_text(PropertyId::TEXT)
+                .is_some_and(|value| !value.links().is_empty())
+        {
+            features |= TextLinks as u32;
         }
         if self.mounted_item.is_some() {
             features |= MountedItem as u32;
@@ -3614,6 +3629,16 @@ impl Node {
     }
 
     #[doc(hidden)]
+    pub fn set_accessible_label(&mut self, handle: &GeometryHandle) {
+        self.data_mut().accessible_label = Some(handle.target());
+    }
+
+    #[doc(hidden)]
+    pub fn accessible_label(&self) -> Option<&GeometryTarget> {
+        self.accessible_label.as_ref()
+    }
+
+    #[doc(hidden)]
     pub fn set_geometry_handle(&mut self, handle: &GeometryHandle) {
         self.data_mut().geometry_target = Some(handle.target());
     }
@@ -3803,26 +3828,29 @@ impl Node {
     #[doc(hidden)]
     pub fn try_prepare_text_link<E>(
         &self,
-        index: usize,
+        index: impl Into<Option<usize>>,
         input: InputRoute<'_>,
         live: impl FnOnce() -> Result<StyledText, E>,
     ) -> Result<Option<&str>, E> {
         let Some(document) = self.styled_text(PropertyId::TEXT) else {
             return Ok(None);
         };
-        let Some(link) = document.links().get(index) else {
-            return Ok(None);
+        let href = match index.into() {
+            None => "",
+            Some(i) => {
+                let Some(link) = document.links().get(i) else {
+                    return Ok(None);
+                };
+                link.href.as_ref()
+            }
         };
-        input.try_prepare(
-            || Ok(true),
-            || Ok((live()? == *document).then_some(link.href.as_ref())),
-        )
+        input.try_prepare(|| Ok(true), || Ok((live()? == *document).then_some(href)))
     }
 
     #[doc(hidden)]
     pub fn prepare_text_link(
         &self,
-        index: usize,
+        index: impl Into<Option<usize>>,
         input: InputRoute<'_>,
         live: impl FnOnce() -> StyledText,
     ) -> Option<&str> {

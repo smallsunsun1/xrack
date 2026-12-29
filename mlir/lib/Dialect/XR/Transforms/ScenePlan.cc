@@ -1030,6 +1030,8 @@ struct StaticSceneAnalysis {
     module->walk([&](Operation *op) {
       if (auto geometry = dyn_cast<GeometryReadOp>(op))
         observe(op, geometry.getOwner());
+      if (auto text = dyn_cast<TextQueryOp>(op))
+        observe(op, text.getOwner());
       if (auto camera = dyn_cast<Camera2DQueryOp>(op))
         observe(op, camera.getOwner());
       if (auto pose = dyn_cast<SpatialPoseQueryOp>(op))
@@ -1048,6 +1050,8 @@ struct StaticSceneAnalysis {
         observe(op, command.getOwner());
       if (auto command = dyn_cast<FocusCommandOp>(op))
         observe(op, command.getTarget());
+      if (auto target = dyn_cast<AccessibleLabelOp>(op))
+        observe(op, target.getTarget());
       if (auto target = dyn_cast<FocusTargetOp>(op))
         observe(op, target.getTarget());
     });

@@ -13431,6 +13431,121 @@ fn styled_text_selectable_enables_read_only_text_commands() {
 }
 
 #[test]
+fn text_view_accessible_label_requires_a_stable_text_target() {
+    let source = r#"export component App inherits Window {
+        field := TextArea { accessible-labelled-by: title; }
+        LineEdit { accessible-labelled-by: title; }
+        ComboBox { editable: true; accessible-labelled-by: title; }
+        TextInput { accessible-labelled-by: title; }
+        TextEdit { accessible-labelled-by: title; }
+        SearchField { accessible-labelled-by: title; }
+        title := Label { text: "Message"; accessible-ignored: false; }
+        button := Button { text: "Submit"; }
+    }"#;
+    if let Err(err) = compile(source, "labels.xr") {
+        panic!("{err}")
+    }
+    let raw = lower(source, "labels.xr");
+    assert!(raw.contains("accessible_label"));
+    let bad = raw.replacen(r#"target = "title""#, r#"target = "button""#, 1);
+    assert_ne!(raw, bad);
+    assert!(mlir::process(&bad).is_err());
+    for (from, to) in [
+        (
+            "accessible-labelled-by: title",
+            "accessible-labelled-by: field",
+        ),
+        (
+            "accessible-labelled-by: title",
+            "accessible-labelled-by: \"title\"",
+        ),
+        (
+            "accessible-labelled-by: title",
+            "accessible-labelled-by: button",
+        ),
+        ("accessible-ignored: false", "accessible-ignored: 1"),
+        ("field := TextArea {", "field := Button {"),
+        (
+            "title := Label",
+            "for label in [\"a\", \"b\"]: title := Label",
+        ),
+    ] {
+        let invalid = source.replacen(from, to, 1);
+        assert!(compile(&invalid, "invalid-labels.xr").is_err(), "{invalid}");
+    }
+}
+
+#[test]
+fn text_view_queries_check_receiver_arguments_and_result_types_in_mlir() {
+    let source = r#"export component Demo inherits Window {
+        f := TextArea { text: "北👩‍💻"; }
+        out property <int> index <- f.position-at(2px,3px);
+        out property <bounds2d> box <- f.position-to-rectangle(1);
+        out property <bounds2d> caret <- f.cursor-rectangle;
+        out property <string> display <- f.display-text;
+        out property <string> mark <- f.preedit-text;
+        out property <bool> rtl <- f.is-right-to-left(0, f.text-length);
+        out property <length> width-read <- f.content-width;
+        out property <int> count <- f.line-count;
+        t := StyledText { text: @markdown("[title](#url)"); }
+        out property <string> url <- t.link-at(2px,3px);
+        out property <string> hover <- t.hovered-link;
+        out property <string> sub <- t.get-text(0,2);
+        out property <styled-text> part <- t.get-formatted-text(0,2);
+        out property <styled-text> html <- Strings.from-html(root.sub);
+        out property <styled-text> md <- Strings.from-markdown(root.sub);
+        out property <string> plain <- Strings.plain-text(root.part);
+        label := Label { text:"truncated"; max-lines: 1; }
+        out property <bool> clipped <- label.truncated;
+    }"#;
+    if let Err(error) = compile(source, "queries.xr") {
+        panic!("{error}")
+    }
+    let raw = lower(source, "queries.xr");
+    assert!(raw.contains("text_query"));
+    for (from, to) in [
+        (
+            r#"value = "cursor-rectangle""#,
+            r#"value = "content-width""#,
+        ),
+        (r#"value = "position-at""#, r#"value = "get-text""#),
+        (r#"value = "get-formatted-text""#, r#"value = "get-text""#),
+        (r#"value = "from-html""#, r#"value = "plain-text""#),
+        (r#"value = "plain-text""#, r#"value = "trim""#),
+        (r#"value = "preedit-text""#, r#"value = "hovered-link""#),
+    ] {
+        let bad = raw.replacen(from, to, 1);
+        assert_ne!(raw, bad);
+        assert!(mlir::process(&bad).is_err(), "{from} replaced with {to}");
+    }
+    for (from, to) in [
+        ("f.position-at(2px,3px)", "f.position-at(2px)"),
+        ("f.position-to-rectangle(1)", "f.position-to-rectangle(1px)"),
+        ("f.display-text", "label.display-text"),
+        ("f.line-count", "label.position-at(1px,2px)"),
+        ("t.link-at", "f.link-at"),
+        (
+            "Strings.from-html(root.sub)",
+            "Strings.from-html(root.part)",
+        ),
+        (
+            "Strings.from-markdown(root.sub)",
+            "Strings.from-markdown(2)",
+        ),
+        (
+            "Strings.plain-text(root.part)",
+            "Strings.plain-text(root.sub)",
+        ),
+        ("f := TextArea {", "f := TextArea { line-count: 2;"),
+    ] {
+        assert!(
+            compile(&source.replace(from, to), "bad-query.xr").is_err(),
+            "{to}"
+        );
+    }
+}
+
+#[test]
 fn editor_document_revisions_use_integer_bindings_in_both_frontends() {
     let source = r#"export component App inherits Window {
         in property <int> revision;

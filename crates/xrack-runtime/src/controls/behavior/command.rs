@@ -37,6 +37,8 @@ pub enum ControlAction {
     ActivateMenuItem,
     TextCommand(crate::TextCommand),
     ActivateTextLink(usize),
+    /// A different link is under the pointer, or the pointer left all links.
+    HoverTextLink(Option<usize>),
     ActivateAction,
     ActivateShortcut,
     AmbiguousShortcut,

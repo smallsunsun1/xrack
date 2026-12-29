@@ -260,6 +260,10 @@ pub enum LoweredMember {
     StateSelection(ir::StateSelection),
     StateBinding(ir::StateBinding),
     StateTiming(ir::StateTiming),
+    AccessibleLabel {
+        target: String,
+        span: Span,
+    },
     InitialFocus {
         target: String,
         span: Span,

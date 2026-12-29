@@ -9,29 +9,118 @@ pub(crate) struct HoverEntry {
     pub cursor_shape: CursorShape,
 }
 
-pub struct HoverDelivery {
-    path: Vec<usize>,
-    row_key: Option<RowKey>,
-    handle: HoverHandle,
-    event: &'static str,
+pub struct HoverDelivery(Delivery);
+
+enum Delivery {
+    Handler {
+        path: Vec<usize>,
+        row_key: Option<RowKey>,
+        handle: HoverHandle,
+        event: &'static str,
+    },
+    Link {
+        target: crate::Target,
+        index: Option<usize>,
+    },
+}
+
+struct HoveredLink {
+    target: crate::Target,
+    observations: Vec<xrack_runtime::GeometryTarget>,
+}
+
+impl HoveredLink {
+    fn hit(input: &Interaction, scene: &Node, layout: &LayoutNode, point: Point) -> Option<Self> {
+        if input.menu_open()
+            || input.choice_open()
+            || !scene.contains_scene_feature(xrack_runtime::SceneFeature::TextLinks)
+        {
+            return None;
+        }
+        let super::Hit::ControlPart(target, xrack_runtime::ControlAction::ActivateTextLink(_)) =
+            input.hit_at(scene, layout, point)
+        else {
+            return None;
+        };
+        let observations = target.node_in(scene)?.geometry_targets().cloned().collect();
+        Some(Self {
+            target,
+            observations,
+        })
+    }
+
+    fn href(&self) -> &str {
+        self.target
+            .text_link
+            .as_ref()
+            .and_then(|link| link.document.links().get(link.index))
+            .map_or("", |link| link.href.as_ref())
+    }
+
+    fn same_owner(&self, other: &Self) -> bool {
+        self.target.path == other.target.path
+            && self.target.row_key == other.target.row_key
+            && self.target.mounted_item() == other.target.mounted_item()
+            && self.target.document_revision == other.target.document_revision
+            && self.target.element_id() == other.target.element_id()
+            && self.observations == other.observations
+    }
+
+    fn publish(&self, href: &str) {
+        for target in &self.observations {
+            if let Some(handle) = target.resolve()
+                && let Some(view) = handle.observed_text()
+            {
+                view.publish_hovered_link(href);
+            }
+        }
+    }
 }
 
 impl HoverDelivery {
     fn new(entry: &HoverEntry, event: &'static str) -> Self {
-        Self {
+        Self(Delivery::Handler {
             path: entry.path.clone(),
             row_key: entry.row_key,
             handle: entry.handle.clone(),
             event,
-        }
+        })
     }
 
     pub fn apply(self, component: &mut impl Component, scene: &Node) -> bool {
-        scene.row_key_at(&self.path) == self.row_key
-            && scene
-                .at_path(&self.path)
-                .is_some_and(|node| node.hover_handle().as_ref() == Some(&self.handle))
-            && component.dispatch_at(scene, &self.path, self.event)
+        match self.0 {
+            Delivery::Handler {
+                path,
+                row_key,
+                handle,
+                event,
+            } => {
+                scene.row_key_at(&path) == row_key
+                    && scene
+                        .at_path(&path)
+                        .is_some_and(|node| node.hover_handle().as_ref() == Some(&handle))
+                    && component.dispatch_at(scene, &path, event)
+            }
+            Delivery::Link { target, index } => {
+                let Some(node) = target.node_in(scene) else {
+                    return false;
+                };
+                if node.text_document_revision() != target.document_revision
+                    || (index.is_some()
+                        && target
+                            .text_link
+                            .as_ref()
+                            .is_none_or(|link| node.styled_text("text") != Some(&link.document)))
+                {
+                    return false;
+                }
+                component.control_at(
+                    scene,
+                    &target.path,
+                    xrack_runtime::ControlAction::HoverTextLink(index),
+                )
+            }
+        }
     }
 }
 
@@ -39,6 +128,7 @@ impl HoverDelivery {
 #[derive(Default)]
 pub struct HoverObservers {
     entries: Vec<HoverEntry>,
+    link: Option<HoveredLink>,
     touch_area: Option<PointerHandle>,
     touch_area_cursor: CursorShape,
 }
@@ -78,6 +168,32 @@ impl HoverObservers {
         let next = pointer.map_or_else(Vec::new, |point| input.hover_entries(scene, layout, point));
         let previous = std::mem::replace(&mut self.entries, next);
         let mut events = Vec::new();
+        let next_link = pointer.and_then(|point| HoveredLink::hit(input, scene, layout, point));
+        let same = self
+            .link
+            .as_ref()
+            .zip(next_link.as_ref())
+            .is_some_and(|(a, b)| a.same_owner(b));
+        if !same && let Some(old) = self.link.take() {
+            old.publish("");
+            events.push(HoverDelivery(Delivery::Link {
+                target: old.target,
+                index: None,
+            }));
+        }
+        if let Some(link) = &next_link
+            && self
+                .link
+                .as_ref()
+                .is_none_or(|old| old.href() != link.href())
+        {
+            link.publish(link.href());
+            events.push(HoverDelivery(Delivery::Link {
+                target: link.target.clone(),
+                index: link.target.text_link_index(),
+            }));
+        }
+        self.link = next_link;
         for old in &previous {
             if !self.entries.iter().any(|entry| entry.handle == old.handle) {
                 old.handle.publish(None);
@@ -97,6 +213,9 @@ impl HoverObservers {
     }
 
     pub fn clear(&mut self) {
+        if let Some(link) = self.link.take() {
+            link.publish("");
+        }
         self.touch_area_cursor = CursorShape::Auto;
         if let Some(handle) = self.touch_area.take() {
             handle.publish_hover(None);

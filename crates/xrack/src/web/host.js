@@ -297,6 +297,7 @@ function semanticTree(canvas, input, session, listen, schedule, syncEditor) {
             for (const name of ["min", "max", "now"])
                 attribute(el, "aria-value" + name, item[name]);
             attribute(el, "aria-label", isText ? null : item.name);
+            attribute(el, "aria-labelledby", item.labelledBy == null ? null : root.id + "-" + item.labelledBy);
             attribute(el, "aria-description", item.description);
             if (isText && el.textContent !== item.name) el.textContent = item.name || "";
             if (item.role === "slider") {
@@ -318,6 +319,7 @@ function semanticTree(canvas, input, session, listen, schedule, syncEditor) {
         }
         while (nodes.length > items.length) nodes.pop().remove();
         attribute(canvas, "aria-activedescendant", focused?.id);
+        attribute(input, "aria-labelledby", focused?.getAttribute("aria-labelledby"));
         attribute(input, "aria-label", focused?.getAttribute("aria-label") || canvas.getAttribute("aria-label") || "XRack input");
     }
     function action(e, kind) {

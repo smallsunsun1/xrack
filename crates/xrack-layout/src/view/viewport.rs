@@ -241,6 +241,7 @@ struct ScrollActivity {
 
 #[derive(Default)]
 struct GeometryObservations {
+    text: Vec<(Vec<usize>, GeometryTarget)>,
     layout: BTreeMap<usize, GeometryTarget>,
     spatial_poses: BTreeMap<usize, GeometryTarget>,
     model_bounds: BTreeMap<usize, GeometryTarget>,
@@ -384,6 +385,9 @@ impl LayoutObservers {
                         || crate::spatial_items::viewport_panel_bounds(node, item),
                     );
                     handle.publish_baseline(item.baseline_offset());
+                    if handle.observed_text().is_some() {
+                        geometry.text.push((path.clone(), target.clone()));
+                    }
                     handle.publish_with_content(
                         [
                             f64::from(rect.x - parent.x),
@@ -468,6 +472,40 @@ impl LayoutObservers {
         }
         self.geometry = geometry;
         self.custom_items.sync(scene, layout);
+    }
+
+    /// Publish only explicitly observed text fields after focus, caret and
+    /// scroll changes, including frames that reused a cached layout.
+    #[doc(hidden)]
+    pub fn sync_text(
+        &self,
+        frame: &crate::PreparedFrame,
+        input: &crate::Interaction,
+        text: &mut impl crate::TextMeasurer,
+    ) {
+        if frame.generation() < self.last_frame {
+            return;
+        }
+        for (path, target) in &self.geometry.text {
+            let Some(handle) = target.resolve() else {
+                continue;
+            };
+            let Some(view) = handle.observed_text() else {
+                continue;
+            };
+            let Some((node, item)) = frame
+                .scene()
+                .at_path(path)
+                .zip(frame.layout().at_path(path))
+                .filter(|(node, item)| {
+                    item.visible && node.geometry_targets().any(|t| t == target)
+                })
+            else {
+                view.clear();
+                continue;
+            };
+            crate::text::observation::publish(view, node, item, input, path, text);
+        }
     }
 
     /// Samples input against the same mounted bars used for hit testing.

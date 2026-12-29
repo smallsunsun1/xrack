@@ -86,13 +86,28 @@ impl RichDocument {
 }
 
 impl StyledText {
+    /// A binding may be evaluated while the user is still typing markup.
+    /// Keep the entire input visible on error, with no partial annotations.
+    pub fn html_or_plain(source: &str) -> Self {
+        Self::from_html(source).unwrap_or_else(|_| Self::from_plain_text(source))
+    }
+
+    /// Runtime Markdown uses the document importer's link and nesting policy.
+    /// Resolving image bytes always requires an explicit host decision.
+    pub fn markdown_or_plain(source: &str) -> Self {
+        RichDocument::from_markdown_with_images(source, reject_image)
+            .and_then(|doc| doc.styled_text())
+            .unwrap_or_else(|_| Self::from_plain_text(source))
+    }
+
     /// Import supported HTML formatting without resolving any image sources.
     pub fn from_html(source: &str) -> Result<Self> {
-        RichDocument::from_html_with_images(source, |_| {
-            Err("use RichDocument with an image resolver".into())
-        })?
-        .styled_text()
+        RichDocument::from_html_with_images(source, reject_image)?.styled_text()
     }
+}
+
+fn reject_image(_: &str) -> std::result::Result<ImageAsset, String> {
+    Err("use RichDocument with an image resolver".into())
 }
 
 #[derive(Default)]

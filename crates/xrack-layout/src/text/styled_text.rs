@@ -1155,6 +1155,7 @@ impl StyledFragment {
 #[derive(Clone, Debug, PartialEq)]
 pub struct StyledTextLayout {
     pub size: Size,
+    pub metrics: xrack_runtime::TextViewMetrics,
     pub fragments: StyledFragments,
 }
 
@@ -1743,7 +1744,16 @@ impl StyledTextLayout {
             .fragments
             .replace_tail(prefix_fragments, tail.fragments.into_vec());
         (
-            Self { size, fragments },
+            Self {
+                size,
+                metrics: xrack_runtime::TextViewMetrics {
+                    width: max_width.max(tail.metrics.width),
+                    height: size.height,
+                    lines: lines.len(),
+                    truncated: tail.metrics.truncated,
+                },
+                fragments,
+            },
             StyledTextLineIndex {
                 lines,
                 reusable_widths: None,
@@ -1995,6 +2005,7 @@ impl StyledTextLayout {
         }
         Self {
             size: plan.size,
+            metrics: plan.metrics,
             fragments: StyledFragments::from_replayed_layout(
                 fragments,
                 duplicate_ink,
@@ -2779,6 +2790,7 @@ mod tests {
             let text = document.text();
             let linear = StyledTextLayout {
                 size: plan.size,
+                metrics: plan.metrics,
                 fragments: plan.fragments.to_vec().into(),
             };
             let last = plan.fragments.len() - 1;

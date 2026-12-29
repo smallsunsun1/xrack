@@ -162,6 +162,105 @@ export component InteractionStates inherits Window {
     }
 }
 
+// One owner for the same text queries in generated components and imported MLIR.
+export component TextSurfaceDemo inherits Window {
+    width: 460px; height: 320px;
+    in-out property <string> draft: "North\nSouth";
+    in property <int> revision: 0;
+    in property <bool> blocked: false;
+    in property <bool> locked: false;
+    in property <bool> shown: true;
+    in property <length> field-width: 240px;
+    in property <int> first: 0;
+    in property <int> last: 5;
+    in property <length> probe-x: 0px;
+    in property <length> probe-y: 0px;
+    in property <bool> decorative: false;
+    in property <bool> draw-caret: true;
+    in property <color> caret-ink: #e92352;
+    in property <string> spoken: "";
+    out property <string> marked <- field.preedit-text;
+    out property <string> display <- field.display-text;
+    out property <int> bytes <- field.text-length;
+    out property <int> lines <- field.line-count;
+    out property <length> ink-width <- field.content-width;
+    out property <length> ink-height <- field.content-height;
+    out property <bounds2d> caret-box <- field.cursor-rectangle;
+    out property <int> caret <- field.cursor-offset;
+    out property <string> slice <- field.get-text(root.first, root.last);
+    out property <styled-text> styled-slice <- field.get-formatted-text(root.first, root.last);
+    out property <bool> rtl <- field.is-right-to-left(root.first, root.last);
+    out property <bounds2d> located <- field.position-to-rectangle(root.first);
+    out property <int> hit <- field.position-at(root.probe-x, root.probe-y);
+    out property <int> edits: 0;
+    public function select-range(a: int, b: int) {
+        field.focus();
+        field.set-selection-offsets(a, b);
+    }
+    field := TextArea {
+        x: 36px; y: 16px; width <- root.field-width; height: 100px;
+        font-size: 16px; padding: 6px; wrap: word-wrap;
+        text <-> root.draft;
+        styled-content <- root.formatted;
+        accessible-labelled-by: caption;
+        cursor-visible <- root.draw-caret;
+        cursor-color <- root.caret-ink;
+        accessible-name <- root.spoken;
+        document-revision <- root.revision;
+        enabled <- !root.blocked; read-only <- root.locked;
+        visible <- root.shown;
+        edited(value) => { root.edits += 1; }
+    }
+    out property <string> safe-display <- secret.display-text;
+    out property <string> safe-marked <- secret.preedit-text;
+    out property <string> safe-slice <- secret.get-text(0, 100);
+    out property <styled-text> safe-formatted <- secret.get-formatted-text(0, 100);
+    secret := LineEdit {
+        cursor-visible <- root.draw-caret;
+        cursor-color <- root.caret-ink;
+        x: 36px; y: 130px; width: 220px; height: 40px;
+        input-type: password; password-character: "*";
+        text: "a👩‍💻b";
+    }
+    out property <string> over <- guide.hovered-link;
+    out property <string> link <- guide.link-at(root.probe-x, root.probe-y);
+    out property <string> last-hover: "";
+    out property <int> changes: 0;
+    out property <string> opened: "";
+    in property <bool> covering: false;
+    in property <bool> guide-active: true;
+    in property <string> markup: "[North](#n) and [South](#s)";
+    in property <bool> use-html: false;
+    out property <styled-text> formatted <- root.use-html ? Strings.from-html(root.markup) : Strings.from-markdown(root.markup);
+    out property <string> plain <- Strings.plain-text(root.formatted);
+    out property <styled-text> excerpt <- guide.get-formatted-text(root.first, root.last);
+    out property <int> guide-position <- guide.position-at(root.probe-x, root.probe-y);
+    out property <bounds2d> guide-box <- guide.position-to-rectangle(root.first);
+    out property <int> guide-lines <- guide.line-count;
+    out property <bool> guide-truncated <- guide.truncated;
+    guide := StyledText {
+        x: 36px; y: 188px; width: 320px; height: 48px;
+        enabled <- root.guide-active;
+        text <- root.formatted;
+        font-size: 16px; selectable: true;
+        link-hovered(href) => { root.last-hover = href; root.changes += 1; }
+        link-activated(href) => { root.opened = href; }
+    }
+    if root.covering: Button {
+        x: 36px; y: 188px; width: 320px; height: 48px;
+        text: "Cover";
+    }
+    out property <bool> elided <- caption.truncated;
+    out property <int> label-lines <- caption.line-count;
+    out property <length> label-width <- caption.content-width;
+    caption := Text {
+        accessible-ignored <- root.decorative;
+        text: "North and south are opposite directions";
+        x: 36px; y: 250px; width: 110px; height: 32px;
+        overflow: elide; max-lines: 1; font-size: 16px;
+    }
+}
+
 export component EditingStates inherits Window {
     width <- 320px; height <- 360px;
     in-out property <string> draft: "Base";

@@ -47,6 +47,62 @@ pub fn target(node: &Node, path: &[usize], row: Option<RowKey>) -> Target {
     Target::from_node(path.to_vec(), node, focusable(node), row)
 }
 
+/// Hiding a decorative label changes neither painting nor pointer delivery.
+pub fn ignored(node: &Node) -> bool {
+    matches!(
+        node.kind,
+        ItemKind::Label | ItemKind::Text | ItemKind::StyledText
+    ) && node.boolean("accessible-ignored", false)
+}
+
+/// Resolve label relationships using only objects that were actually
+/// projected into this platform tree. The label can appear after its field.
+/// A weak identity keeps separate instances of a delegate independent.
+#[derive(Default)]
+pub struct LabelRelations {
+    labels: std::collections::BTreeMap<usize, Option<usize>>,
+    fields: Vec<(usize, usize)>,
+}
+
+impl LabelRelations {
+    pub fn record(&mut self, node: &Node, index: usize) {
+        if ignored(node) {
+            return;
+        }
+        if let Some(label) = node.accessible_label()
+            && node
+                .text("accessible-name")
+                .is_none_or(|s| s.trim().is_empty())
+        {
+            self.fields.push((index, label.identity()));
+        }
+        if matches!(
+            node.kind,
+            ItemKind::Text | ItemKind::Label | ItemKind::StyledText
+        ) && let Some(handle) = node.geometry_target()
+            && ["accessible-name", "text"]
+                .iter()
+                .any(|name| node.text(name).is_some_and(|s| !s.trim().is_empty()))
+        {
+            // Ambiguous recycled identities must not link across rows.
+            self.labels
+                .entry(handle.identity())
+                .and_modify(|slot| *slot = None)
+                .or_insert(Some(index));
+        }
+    }
+
+    pub fn pairs(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
+        self.fields.iter().filter_map(|&(field, handle)| {
+            self.labels
+                .get(&handle)
+                .copied()
+                .flatten()
+                .map(|label| (field, label))
+        })
+    }
+}
+
 pub fn role(node: &Node, view: Option<ItemKind>) -> Role {
     if xrack_runtime::is_exclusive_push_option(node) {
         return Role::RadioButton;

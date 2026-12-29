@@ -463,7 +463,8 @@ static LogicalResult verifyParameter(ParamOp param) {
       auto handler = dyn_cast<HandlerOp>(scope);
       allowsRow = handler && (isVirtualItemDelegate(element) ||
                               (element.getItemKind() == ItemKind::StyledText &&
-                               handler.getName() == "link-activated") ||
+                               (handler.getName() == "link-activated" ||
+                                handler.getName() == "link-hovered")) ||
                               (isPushButton(element.getItemKind()) &&
                                (handler.getName() == "clicked" ||
                                 handler.getName() == "toggled")));
@@ -969,7 +970,7 @@ LogicalResult verification::verifyReferences(ComponentOp component,
       if (!owner || owner.getItemKind() != ItemKind::SceneView3D ||
           !staticPropertyOwner(owner))
         result = op->emitOpError("requires a statically addressed SceneView3D");
-    } else if (isa<GeometryReadOp, SpatialPoseQueryOp, Camera2DQueryOp, Trigger3DReadOp>(op)) {
+    } else if (isa<GeometryReadOp, TextQueryOp, SpatialPoseQueryOp, Camera2DQueryOp, Trigger3DReadOp>(op)) {
       auto ownerName = op->getAttrOfType<StringAttr>("owner").getValue();
       auto value = op->getAttrOfType<StringAttr>("value").getValue();
       auto *owner = owners.lookup(ownerName);
@@ -993,6 +994,8 @@ LogicalResult verification::verifyReferences(ComponentOp component,
           element.getItemKind() == ItemKind::ComboPopup ||
           isNativeDialog(element.getItemKind()))
         result = op->emitOpError("layout geometry requires a statically addressed visual target");
+      else if (isa<TextQueryOp>(op) && !supportsTextQuery(element.getItemKind(), value))
+        result = op->emitOpError("text query requires a compatible text item");
       else if ((value == "available-width" || value == "available-height") &&
                !isPane(element.getItemKind()) &&
                element.getItemKind() != ItemKind::ApplicationWindow)
@@ -1395,6 +1398,17 @@ LogicalResult verification::verifyReferences(ComponentOp component,
             break;
           }
       }
+    } else if (auto label = dyn_cast<AccessibleLabelOp>(op)) {
+      auto target = elementOwner(label.getTarget());
+      auto parent = cast<ElementOp>(op->getParentOp());
+      auto labels = parent.getBody().front().getOps<AccessibleLabelOp>();
+      if (!isTextEditor(parent.getItemKind()) || !llvm::hasSingleElement(labels) ||
+          !target || !isStaticViewport(target) ||
+          (target.getItemKind() != ItemKind::Text &&
+           target.getItemKind() != ItemKind::Label &&
+           target.getItemKind() != ItemKind::StyledText))
+        result = op->emitOpError(
+            "requires one statically addressed text label on a text editor");
     } else if (auto focus = dyn_cast<FocusTargetOp>(op)) {
       auto target = elementOwner(focus.getTarget());
       auto parent = cast<ElementOp>(op->getParentOp());

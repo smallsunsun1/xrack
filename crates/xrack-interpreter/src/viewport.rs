@@ -94,6 +94,11 @@ impl Handles {
                 } else {
                     handle
                 };
+                let handle = if let Some(needs) = definition.text_view_targets.get(key) {
+                    handle.with_text_view(*needs)
+                } else {
+                    handle
+                };
                 let handle = if definition.render_stats_targets.contains(key) {
                     handle.with_render_stats()
                 } else {
@@ -465,6 +470,9 @@ impl Instance {
     }
 
     pub(crate) fn populate_layout_handles(&self, element: &Element, node: &mut Node) -> Result<()> {
+        if let Some(label) = &element.accessible_label {
+            self.geometry_value(label, |handle| node.set_accessible_label(handle))?;
+        }
         if let Some(handle) = self.0.layout.geometry.get(&element.key) {
             match element.visual {
                 Visual::Builtin(_) => node.set_geometry_handle(handle),

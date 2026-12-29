@@ -32,6 +32,7 @@ pub enum BindingTarget {
     ActionGroup,
     GroupValue,
     LayoutItem,
+    AccessibleLabel,
     Viewport,
     Pane,
 }

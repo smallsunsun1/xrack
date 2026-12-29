@@ -1,0 +1,221 @@
+//! Reactive text observations belong to a mounted control, never to a
+//! renderer or an IME. Native and interpreted components share this state.
+use crate::{Bounds2D, Length, Property, StyledText, text_query};
+use std::{any::Any, rc::Rc};
+use unicode_bidi::{BidiClass, bidi_class};
+
+/// Geometry supplied by the layout engine. Coordinates are local logical
+/// pixels and offsets refer to committed UTF-8, including during composition.
+pub trait TextPositionMap: Any {
+    fn position_at(&self, x: f32, y: f32) -> usize;
+    fn position_to_rectangle(&self, offset: usize) -> Bounds2D;
+}
+
+#[derive(Default, Debug, Clone, Copy, PartialEq)]
+pub struct TextViewMetrics {
+    pub width: f32,
+    pub height: f32,
+    pub lines: usize,
+    pub truncated: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextViewLink {
+    pub bounds: Bounds2D,
+    pub href: Rc<str>,
+}
+
+#[derive(Default)]
+pub struct TextView {
+    needs: u8,
+    bytes: Property<i64>,
+    committed: Property<StyledText>,
+    display: Property<Rc<str>>,
+    preedit: Property<Rc<str>>,
+    metrics: Property<TextViewMetrics>,
+    cursor: Property<Bounds2D>,
+    map: Property<Option<Rc<dyn TextPositionMap>>>,
+    links: Property<Rc<[TextViewLink]>>,
+    hovered: Property<Rc<str>>,
+}
+
+fn update(value: &Property<Rc<str>>, text: &str) {
+    if value.explicit_value().as_deref() != Some(text) {
+        value.set(Rc::from(text));
+    }
+}
+
+impl TextView {
+    pub(crate) fn new(needs: u8) -> Self {
+        Self {
+            needs,
+            ..Default::default()
+        }
+    }
+
+    pub fn observes(&self, mask: u8) -> bool {
+        self.needs & mask != 0
+    }
+
+    pub fn publish_text(
+        &self,
+        source: &str,
+        styles: Option<&StyledText>,
+        display: &str,
+        preedit: &str,
+        password: bool,
+    ) {
+        if self.observes(text_query::LENGTH) {
+            self.bytes.set_if_changed(source.len() as i64);
+        }
+        if self.observes(text_query::SOURCE) {
+            if password {
+                self.committed.set_if_changed(StyledText::default());
+            } else if let Some(value) = styles.filter(|value| value.text() == source) {
+                self.committed.set_if_changed(value.clone());
+            } else if self
+                .committed
+                .explicit_value()
+                .is_none_or(|v| v.text() != source || !v.runs().is_empty() || !v.links().is_empty())
+            {
+                self.committed.set(StyledText::from_plain_text(source));
+            }
+        }
+        if self.observes(text_query::DISPLAY) {
+            update(&self.display, display);
+        }
+        if self.observes(text_query::PREEDIT) {
+            update(&self.preedit, if password { "" } else { preedit });
+        }
+    }
+
+    pub fn publish_metrics(&self, metrics: TextViewMetrics) {
+        self.metrics.set_if_changed(metrics);
+    }
+
+    pub fn publish_cursor(&self, cursor: Bounds2D) {
+        self.cursor.set_if_changed(cursor);
+    }
+
+    pub fn publish_map<T: TextPositionMap + PartialEq>(&self, map: T) {
+        if let Some(Some(previous)) = self.map.explicit_value()
+            && (previous.as_ref() as &dyn Any).downcast_ref::<T>() == Some(&map)
+        {
+            return;
+        }
+        self.map.set(Some(Rc::new(map)));
+    }
+
+    pub fn clear_map(&self) {
+        if self.map.explicit_value().flatten().is_some() {
+            self.map.set(None);
+        }
+    }
+
+    pub fn publish_links(&self, links: Vec<TextViewLink>) {
+        if self.links.explicit_value().as_deref() != Some(links.as_slice()) {
+            self.links.set(links.into());
+        }
+    }
+
+    pub fn publish_hovered_link(&self, href: &str) {
+        update(&self.hovered, href);
+    }
+
+    pub fn clear(&self) {
+        self.publish_text("", None, "", "", false);
+        self.publish_cursor(Bounds2D::default());
+        self.publish_metrics(TextViewMetrics::default());
+        self.clear_map();
+        if self.observes(text_query::LINKS) {
+            self.publish_links(Vec::new());
+            self.publish_hovered_link("");
+        }
+    }
+
+    pub fn text_length(&self) -> i64 {
+        self.bytes.get(|| 0)
+    }
+    pub fn display_text(&self) -> String {
+        self.display.get(Default::default).to_string()
+    }
+    pub fn preedit_text(&self) -> String {
+        self.preedit.get(Default::default).to_string()
+    }
+    pub fn content_width(&self) -> Length {
+        Length(self.metrics.get(Default::default).width.into())
+    }
+    pub fn content_height(&self) -> Length {
+        Length(self.metrics.get(Default::default).height.into())
+    }
+    pub fn line_count(&self) -> i64 {
+        self.metrics.get(Default::default).lines as i64
+    }
+    pub fn truncated(&self) -> bool {
+        self.metrics.get(Default::default).truncated
+    }
+    pub fn cursor_rectangle(&self) -> Bounds2D {
+        self.cursor.get(Default::default)
+    }
+    pub fn hovered_link(&self) -> String {
+        self.hovered.get(Default::default).to_string()
+    }
+    pub fn link_at(&self, x: Length, y: Length) -> String {
+        self.links
+            .get(Default::default)
+            .iter()
+            .find(|link| {
+                let (min, max) = (link.bounds.min(), link.bounds.max());
+                x.0 >= min.x.0 && x.0 < max.x.0 && y.0 >= min.y.0 && y.0 < max.y.0
+            })
+            .map(|link| link.href.to_string())
+            .unwrap_or_default()
+    }
+    pub fn position_at(&self, x: Length, y: Length) -> i64 {
+        if !x.0.is_finite() || !y.0.is_finite() {
+            return -1;
+        }
+        self.map
+            .get(|| None)
+            .map_or(-1, |map| map.position_at(x.0 as f32, y.0 as f32) as i64)
+    }
+    pub fn position_to_rectangle(&self, offset: i64) -> Bounds2D {
+        let offset = usize::try_from(offset.max(0)).unwrap_or(usize::MAX);
+        self.map
+            .get(|| None)
+            .map_or_else(Bounds2D::default, |map| map.position_to_rectangle(offset))
+    }
+
+    fn read_range<T>(
+        &self,
+        a: i64,
+        b: i64,
+        f: impl FnOnce(&StyledText, std::ops::Range<usize>) -> T,
+    ) -> T {
+        let value = self.committed.get(Default::default);
+        let text = value.text();
+        let clamp = |i: i64| {
+            crate::floor_grapheme_boundary(text, usize::try_from(i.max(0)).unwrap_or(usize::MAX))
+        };
+        f(&value, clamp(a.min(b))..clamp(a.max(b)))
+    }
+
+    pub fn get_text(&self, start: i64, end: i64) -> String {
+        self.read_range(start, end, |value, range| value.text()[range].to_owned())
+    }
+    pub fn get_formatted_text(&self, start: i64, end: i64) -> StyledText {
+        self.read_range(start, end, StyledText::clipped)
+    }
+    pub fn is_right_to_left(&self, start: i64, end: i64) -> bool {
+        self.read_range(start, end, |value, range| {
+            value.text()[range]
+                .chars()
+                .find_map(|c| match bidi_class(c) {
+                    BidiClass::R | BidiClass::AL => Some(true),
+                    BidiClass::L => Some(false),
+                    _ => None,
+                })
+                .unwrap_or(false)
+        })
+    }
+}

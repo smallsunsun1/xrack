@@ -6,10 +6,10 @@ use crate::{
 use std::{borrow::Cow, ops::Range, time::Duration};
 use web_time::Instant;
 use xrack_layout::{
-    ComboGeometry, Interaction, LayoutNode, PasswordMask, Point, Rect, SearchGeometry,
+    ComboGeometry, DisplayText, Interaction, LayoutNode, PasswordMask, Point, Rect, SearchGeometry,
     SpinGeometry, Target, TextAlignment, TextAreaLayout, TextAreaMotion, TextEdit, TextMeasurer,
-    TextPosition, ToggleGeometry, VisualTextLine, selection_drag_axis, text_editor_line_bounds,
-    text_editor_viewport,
+    TextPosition, ToggleGeometry, VisualTextLine, display_text, entry_origin, selection_drag_axis,
+    text_editor_line_bounds, text_editor_viewport,
 };
 use xrack_painter::{Canvas, Color, Paint, Path, renderer::WGPURenderer};
 use xrack_runtime::ItemKind;
@@ -781,22 +781,17 @@ pub(crate) struct EntryText<'a> {
     pub completion: Option<(&'a str, Rect)>,
 }
 
-struct DisplayText<'a> {
-    content: Cow<'a, str>,
-    styles: Option<Cow<'a, xrack_runtime::StyledText>>,
-    selection: Range<usize>,
-    composition: Range<usize>,
-    caret: Option<TextPosition>,
-    placeholder: bool,
+trait DisplayLayout {
+    fn area_layout(
+        &self,
+        system: &TextSystem,
+        node: &Node,
+        bounds: Rect,
+        direction: Option<LayoutDirection>,
+    ) -> TextAreaLayout;
 }
 
-impl DisplayText<'_> {
-    fn value(&self) -> &str {
-        self.styles
-            .as_deref()
-            .map_or(&self.content, |style| style.text())
-    }
-
+impl DisplayLayout for DisplayText<'_> {
     fn area_layout(
         &self,
         system: &TextSystem,
@@ -824,70 +819,6 @@ struct LineHit {
     position: TextPosition,
     drag_scroll: Option<f32>,
     pending: bool,
-}
-
-fn display_text<'a>(
-    node: &'a Node,
-    value: &'a str,
-    editor: Option<&TextEdit>,
-    active: bool,
-) -> DisplayText<'a> {
-    let mut content = Cow::Borrowed(value);
-    let mut styles = if is_multiline_text_input(node.kind) {
-        crate::text::editor::content(node, value).map(Cow::Borrowed)
-    } else {
-        None
-    };
-    let mut selection = 0..0;
-    let mut composition = 0..0;
-    let mut caret = None;
-    if let Some(edit) = editor {
-        selection = edit.selection(value);
-        if !active || edit.preedit.is_empty() {
-            caret = Some(edit.position(value));
-        } else {
-            styles = styles
-                .and_then(|style| style.with_preedit(selection.clone(), &edit.preedit).ok())
-                .map(Cow::Owned);
-            if styles.is_none() {
-                content
-                    .to_mut()
-                    .replace_range(selection.clone(), &edit.preedit);
-            }
-            composition = selection.start..selection.start + edit.preedit.len();
-            caret = edit.preedit_cursor.map(|cursor| TextPosition {
-                offset: composition.start + cursor,
-                trailing: cursor > 0,
-            });
-            selection = edit.preedit_selection().map_or(0..0, |range| {
-                composition.start + range.start..composition.start + range.end
-            });
-        }
-    }
-    let placeholder = styles.is_none() && content.is_empty();
-    if placeholder {
-        content = node.text("placeholder-text").unwrap_or("").into();
-    } else if node.password_masked() {
-        let mask = PasswordMask::for_editor(
-            node,
-            &content,
-            editor.filter(|_| active && composition.is_empty()),
-        );
-        selection = mask.display_offset(selection.start)..mask.display_offset(selection.end);
-        composition = mask.display_offset(composition.start)..mask.display_offset(composition.end);
-        if let Some(caret) = &mut caret {
-            caret.offset = mask.display_offset(caret.offset);
-        }
-        content = mask.into_display().into();
-    }
-    DisplayText {
-        content,
-        styles,
-        selection,
-        composition,
-        caret,
-        placeholder,
-    }
 }
 
 impl TextSystem {
@@ -1383,39 +1314,6 @@ impl TextSystem {
     }
 }
 
-fn entry_origin(
-    node: &Node,
-    area: Rect,
-    line: &VisualTextLine,
-    caret: Option<TextPosition>,
-    placeholder: bool,
-    direction: Option<LayoutDirection>,
-    drag_scroll: Option<f32>,
-) -> (f32, Option<f32>) {
-    let alignment = TextAlignment::editor(node, direction);
-    let advance = if placeholder {
-        None
-    } else {
-        caret.map(|position| line.caret_x(position))
-    };
-    let x = area.x
-        + alignment.single_line_view_offset(
-            area.width,
-            line.width(),
-            line.is_rtl(),
-            advance,
-            if placeholder { None } else { drag_scroll },
-        );
-    let caret_x = if placeholder {
-        caret.map(|_| {
-            area.x + alignment.single_line_offset(area.width, 0.0, line.is_rtl(), Some(0.0))
-        })
-    } else {
-        advance.map(|advance| x + advance)
-    };
-    (x, caret_x)
-}
-
 pub(crate) fn passive_origin(
     text_system: &TextSystem,
     node: &Node,
@@ -1547,6 +1445,7 @@ pub(crate) fn draw(
         );
     }
     if text.active
+        && node.boolean("cursor-visible", true)
         && let Some(caret_x) = caret_x
     {
         rect(
@@ -1554,7 +1453,7 @@ pub(crate) fn draw(
             y + 1.0,
             1.0,
             (height - 2.0).max(0.0),
-            color(theme.focus),
+            color(node.color("cursor-color").unwrap_or(theme.focus)),
         );
     }
     fill_selected_text(
@@ -1695,6 +1594,7 @@ pub(crate) fn draw_area(
         }
     }
     if text.active
+        && node.boolean("cursor-visible", true)
         && let Some(position) = display.caret
     {
         let caret = layout.caret_point(display.value(), position, advance);
@@ -1706,7 +1606,7 @@ pub(crate) fn draw_area(
                 1.0,
                 height - 2.0,
             ),
-            color(theme.focus),
+            color(node.color("cursor-color").unwrap_or(theme.focus)),
         );
     }
     if layout.max_scroll.y > 0.0 && area.width > 6.0 {

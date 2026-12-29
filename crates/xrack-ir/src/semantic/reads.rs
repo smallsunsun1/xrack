@@ -571,8 +571,12 @@ impl<'a> Scope<'a> {
         if element.nonvisual {
             return Ok(None);
         }
+        let text = ItemKind::from_name(&element.kind)
+            .and_then(|kind| xrack_syntax::text_query::property(kind, name));
+        let text_query = text.is_some();
         let Some(ty) = self
             .inherited_spatial_pose_property(&element.kind, name)
+            .or(text)
             .or_else(|| geometry_property(name))
         else {
             return Ok(None);
@@ -600,7 +604,9 @@ impl<'a> Scope<'a> {
             ancestor = target.parent.as_deref();
         }
         Ok(Some(ir::Expr {
-            op: if builtins::trigger_occupancy_property(name).is_some() {
+            op: if text_query {
+                "text_query"
+            } else if builtins::trigger_occupancy_property(name).is_some() {
                 "trigger_3d_read"
             } else {
                 "geometry_read"

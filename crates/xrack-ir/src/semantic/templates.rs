@@ -689,7 +689,8 @@ pub(super) fn validate_template(
             Member::Binding(_) | Member::Animation(_) | Member::States(_) => {}
             Member::Handler(handler)
                 if checkable_button && matches!(handler.name.as_str(), "clicked" | "toggled")
-                    || kind == "StyledText" && handler.name == "link-activated" => {}
+                    || kind == "StyledText"
+                        && matches!(handler.name.as_str(), "link-activated" | "link-hovered") => {}
             Member::Element(child) => {
                 if (kind == "TableRow" || tree)
                     && let Some((property, _)) = row_editor_binding(&child.ty)

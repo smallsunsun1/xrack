@@ -350,6 +350,11 @@ impl<C: Component> Application<C> {
             #[cfg(target_os = "android")]
             let _ = caret;
         }
+        if let Some(frame) = self.frame.prepared() {
+            self.session
+                .observers
+                .sync_text(frame, &self.input, &mut state.renderer.text);
+        }
         #[cfg(target_os = "ios")]
         if let Some(menu) = &state.ios_edit_menu {
             menu.sync_anchor(|menu| {

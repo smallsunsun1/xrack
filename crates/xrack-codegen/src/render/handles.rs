@@ -168,6 +168,10 @@ impl<'a> Generator<'a> {
         if element.require_item_kind() == Ok(ItemKind::CustomItem) {
             out.extend(quote!(#name.observe_custom_item_updates();));
         }
+        if let Some(target) = element.children_of(OperationKind::AccessibleLabel).next() {
+            let handle = geometry_handle(target.attr("target")?);
+            out.extend(quote!(#name.set_accessible_label(&self.__state.#handle);));
+        }
         if let Some(target) = element.children_of(OperationKind::FocusTarget).next() {
             let handle = focus_handle(target.attr("target")?);
             out.extend(quote!(#name.set_initial_focus(&self.__state.#handle);));

@@ -17,6 +17,7 @@ bool geometryProperty(llvm::StringRef name);
 bool isPane(ItemKind kind);
 bool isTextSubmissionRule(ItemKind kind, llvm::StringRef name);
 bool isTextEditor(ItemKind kind);
+bool supportsTextQuery(ItemKind kind, llvm::StringRef name);
 bool validTextEditorAppearance(ItemKind kind, llvm::StringRef name,
                                mlir::Type type);
 bool isTextCommandProperty(ItemKind kind, llvm::StringRef name);

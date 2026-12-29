@@ -343,6 +343,14 @@ impl<'a> Generator<'a> {
                 quote!(#receiver.__state.#handle.#getter())
             }
             OperationKind::SceneViewQuery => self.emit_scene_view_query(op, context, value)?,
+            OperationKind::TextQuery => {
+                let handle = geometry_handle(owner(op));
+                let getter = ident(value);
+                let inputs = (0..op.operand_count())
+                    .map(|i| self.expr_in(self.operand(op, i)?, context))
+                    .collect::<Result<Vec<_>, String>>()?;
+                quote!(#receiver.__state.#handle.text_view().#getter(#(#inputs),*))
+            }
             OperationKind::SpatialPoseQuery => self.emit_spatial_pose_query(op, context, value)?,
             OperationKind::Camera2DQuery => self.emit_camera2_dquery(op, context, value)?,
             OperationKind::GeometryRead => self.emit_geometry_read(op, context, value)?,

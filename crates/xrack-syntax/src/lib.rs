@@ -13,6 +13,7 @@ pub mod property;
 pub mod source;
 pub mod specialize;
 pub mod stage_route;
+pub mod text_query;
 pub mod texture_source;
 pub mod uniforms;
 pub mod wavefront;

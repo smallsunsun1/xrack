@@ -186,6 +186,7 @@ pub(crate) const SELECTION: &[PropertyDecl] = properties! {
     "can-copy": Bool => ReadOnly,
     "color": Color => Binding affects Paint(StyledText),
     "cursor-offset": Int => ReadOnly,
+    "cursor-rectangle": Bounds2D => ReadOnly,
     "document-revision": Int => Binding,
     "enabled": Bool => Binding,
     "mouse-selection-mode": MouseSelectionMode => Binding,
@@ -197,10 +198,21 @@ pub(crate) const SELECTION: &[PropertyDecl] = properties! {
     "selection-start-offset": Int => ReadOnly,
 };
 pub(crate) const EDITOR_STATE: &[PropertyDecl] = properties! {
+    "accessible-labelled-by": String => Binding with Target(AccessibleLabel) affects Accessibility,
     "can-cut": Bool => ReadOnly,
     "can-redo": Bool => ReadOnly,
     "can-undo": Bool => ReadOnly,
+    "cursor-color": Color => Binding affects Paint,
+    "cursor-visible": Bool => Binding affects Paint,
+    "display-text": String => ReadOnly,
     "input-method-composing": Bool => ReadOnly,
+    "preedit-text": String => ReadOnly,
+};
+pub(crate) const TEXT_METRICS: &[PropertyDecl] = properties! {
+    "content-height": Length => ReadOnly,
+    "content-width": Length => ReadOnly,
+    "line-count": Int => ReadOnly,
+    "text-length": Int => ReadOnly,
 };
 pub(crate) const TEXT_EDITOR: &[PropertyDecl] = properties! {
     "acceptable-input": Bool => ReadOnly,
@@ -230,12 +242,14 @@ pub(crate) const WRAP: &[PropertyDecl] = properties! {
 };
 pub(crate) const TEXT: &[PropertyDecl] = properties! {
     "accessible-heading-level": Int => Binding affects Accessibility,
+    "accessible-ignored": Bool => Binding affects Accessibility,
     "accessible-live": AccessibleLive => Binding affects Accessibility,
     "color": Color => Binding affects Paint,
     "horizontal-alignment": TextHorizontalAlignment => Binding,
     "max-lines": Int => Binding,
     "overflow": TextOverflow => Binding,
     "text": String => Binding affects FixedText,
+    "truncated": Bool => ReadOnly,
     "vertical-alignment": TextVerticalAlignment => Binding,
 };
 pub(crate) const BUTTON: &[PropertyDecl] = properties! {

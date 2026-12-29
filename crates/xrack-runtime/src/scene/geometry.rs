@@ -171,6 +171,7 @@ impl CustomItemUpdater {
 #[derive(Default)]
 struct Geometry {
     values: [Property<Length>; 11],
+    text: OnceCell<Box<crate::TextView>>,
     ready: Property<bool>,
     custom_item: OnceCell<Box<CustomItemState>>,
     scene_view: Option<Box<SceneViewObservation>>,
@@ -204,7 +205,8 @@ impl PartialEq for GeometryTarget {
 impl Eq for GeometryTarget {}
 
 impl GeometryTarget {
-    pub(crate) fn identity(&self) -> usize {
+    #[doc(hidden)]
+    pub fn identity(&self) -> usize {
         self.0.as_ptr() as usize
     }
 
@@ -343,6 +345,23 @@ impl GeometryHandle {
             })),
             ..Geometry::default()
         }))
+    }
+
+    pub fn with_text_view(self, needs: u8) -> Self {
+        self.0
+            .text
+            .get_or_init(|| Box::new(crate::TextView::new(needs)));
+        self
+    }
+
+    pub fn observed_text(&self) -> Option<&crate::TextView> {
+        self.0.text.get().map(Box::as_ref)
+    }
+
+    pub fn text_view(&self) -> &crate::TextView {
+        self.0
+            .text
+            .get_or_init(|| Box::new(crate::TextView::new(u8::MAX)))
     }
 
     pub fn with_scene_texture_size(self) -> Self {
@@ -988,6 +1007,9 @@ impl GeometryHandle {
     }
 
     pub fn clear(&self) {
+        if let Some(text) = self.observed_text() {
+            text.clear();
+        }
         if let Some(view) = &self.0.scene_view {
             view.query.set_if_changed(Default::default());
             if let Some(sources) = &view.texture_sources {

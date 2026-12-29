@@ -60,6 +60,52 @@ impl<'a> MemberContext<'a, '_> {
                 );
             }
         }
+        if b.name == "accessible-labelled-by" {
+            if b.two_way
+                || !builtins::ItemKind::from_name(kind).is_some_and(|item| {
+                    super::super::binding_target(item, &b.name)
+                        == Some(super::super::BindingTarget::AccessibleLabel)
+                })
+            {
+                return fail(
+                    b.span,
+                    "accessible-labelled-by requires a one-way reference on a text editor",
+                );
+            }
+            let ExprKind::Reference(target) = &b.value.kind else {
+                return fail(
+                    b.span,
+                    "accessible-labelled-by requires a label id, not a string",
+                );
+            };
+            let Some(label) = scope.owners.get(target).filter(|element| {
+                !element.instance
+                    && matches!(element.kind.as_str(), "Text" | "Label" | "StyledText")
+            }) else {
+                return fail(
+                    b.span,
+                    "accessible-labelled-by requires a Text, Label or StyledText in this component",
+                );
+            };
+            let mut current = Some(label);
+            while let Some(element) = current {
+                if element.repeated {
+                    return fail(
+                        b.span,
+                        "a repeated accessible label requires a component delegate",
+                    );
+                }
+                current = element
+                    .parent
+                    .as_ref()
+                    .and_then(|key| scope.owners.get(key));
+            }
+            lowered.push(LoweredMember::AccessibleLabel {
+                target: target.clone(),
+                span: b.span,
+            });
+            return Ok(true);
+        }
         if kind == "LayoutItemProxy" && b.name == "target" {
             // Already validated and stored as an element reference.
             return Ok(true);

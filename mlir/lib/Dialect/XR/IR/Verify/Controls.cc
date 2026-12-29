@@ -363,6 +363,55 @@ LogicalResult GameActionReadOp::verify() {
   return success();
 }
 
+bool verification::supportsTextQuery(ItemKind kind, llvm::StringRef name) {
+  bool editor = isTextEditor(kind);
+  bool styled = kind == ItemKind::StyledText;
+  bool label = kind == ItemKind::Text || kind == ItemKind::Label;
+  if (name == "link-at" || name == "hovered-link")
+    return styled;
+  if (name == "truncated")
+    return styled || label;
+  if (name == "preedit-text" || name == "display-text")
+    return editor;
+  if (name == "content-width" || name == "content-height" ||
+      name == "line-count" || name == "text-length")
+    return editor || styled || label;
+  return (editor || styled) &&
+         (name == "cursor-rectangle" || name == "position-at" ||
+          name == "position-to-rectangle" || name == "get-text" ||
+          name == "get-formatted-text" || name == "is-right-to-left");
+}
+
+LogicalResult TextQueryOp::verify() {
+  auto name = getValue();
+  auto type = getResult().getType();
+  auto inputs = getInputs();
+  if (getOwner().empty())
+    return emitOpError("requires a text owner");
+  if (inputs.empty()) {
+    if (((name == "line-count" || name == "text-length") && isa<IntType>(type)) ||
+        ((name == "content-width" || name == "content-height") && isa<LengthType>(type)) ||
+        ((name == "display-text" || name == "preedit-text" || name == "hovered-link") &&
+         isa<StringType>(type)) ||
+        (name == "cursor-rectangle" && isa<Bounds2DType>(type)) ||
+        (name == "truncated" && isa<BoolType>(type)))
+      return success();
+  } else if (inputs.size() == 1 && name == "position-to-rectangle" &&
+             isa<IntType>(inputs[0].getType()) && isa<Bounds2DType>(type)) {
+    return success();
+  } else if (inputs.size() == 2 && inputs[0].getType() == inputs[1].getType()) {
+    if ((isa<IntType>(inputs[0].getType()) &&
+         ((name == "get-text" && isa<StringType>(type)) ||
+          (name == "get-formatted-text" && isa<StyledTextType>(type)) ||
+          (name == "is-right-to-left" && isa<BoolType>(type)))) ||
+        (isa<LengthType>(inputs[0].getType()) &&
+         ((name == "position-at" && isa<IntType>(type)) ||
+          (name == "link-at" && isa<StringType>(type)))))
+      return success();
+  }
+  return emitOpError("invalid text query signature");
+}
+
 LogicalResult Camera2DQueryOp::verify() {
   if (getOwner().empty() || (getValue() != "map-to-world" && getValue() != "map-from-world") ||
       getInputs().empty() || getInputs().size() > 2)

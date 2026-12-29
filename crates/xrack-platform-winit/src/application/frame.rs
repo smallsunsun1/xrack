@@ -174,6 +174,11 @@ impl<C: Component> Application<C> {
             .map(|event| (self.frame.scene().clone(), event));
         if self.scroll_requests.is_empty() {
             self.session.observers.sync_frame(&frame);
+            if let Some(state) = self.state.as_mut() {
+                self.session
+                    .observers
+                    .sync_text(&frame, &self.input, &mut state.renderer.text);
+            }
         }
         if let Some(state) = &self.state {
             self.web_views

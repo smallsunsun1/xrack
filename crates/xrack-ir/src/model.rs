@@ -418,6 +418,8 @@ pub struct Element {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub initial_focus: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accessible_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scroll_target: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub split_fill: Option<String>,

@@ -90,6 +90,12 @@ bazel build --config=android //examples/native-modules:webview_apk
 
 Register the `on_*` callback of the component and start the interface with the normal `run(ui)` or `Desktop::open(ui)`. `bazel run //examples/async_demo:async_demo` Run a background search using multi-wire Tokio Runtime, and use `spawn_local` to wait for Tokio `JoinHandle`. Upon completion of the request, UI Future check the request ID and update the results list, candidate and single-line data. You can also call the weak handle `upgrade_in_event_loop` directly after the result is obtained from the background. The network request is driven by the applied Tokio runtime.
 
+## Text geometry in an embedded host
+
+Built-in windows, the embedded preview and the headless driver publish [text queries](controls.md#text-measurements-and-queries) from the prepared frame. A custom host using `LayoutObservers` directly should call `sync_frame` and then `sync_text(frame, input, measurer)`. Refresh after caret placement, composition or text scrolling even when the component reuses its previous layout. Reuse the renderer's text measurer to preserve font fallback and visual line breaks.
+
+The control reports local logical coordinates. The native IME instead needs the visible caret in window coordinates. Apply the host transform and clipping once. A popup may use `cursor-rectangle` to follow the marked cursor. Use `position-to-rectangle(offset)` to follow a committed byte offset through a transient replacement.
+
 ## Desktop voice input
 
 When the `media` feature is enabled, the desktop Rust application can access the microphone and voice output `xrack::voice`. Bazel used `--config=media`. Collects the callintogen FFmpeg `libavdevice`, each frame providing 48 kHz mono-channel PCM for 10 ms. Apply a connection to the call transfer and send it to the play Queue upon receipt of the frame.

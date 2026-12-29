@@ -7,15 +7,7 @@ use super::{
 use std::ops::Range;
 use xrack_runtime::{Node, StyledText};
 
-/// Check against the committed value before projecting any marked text.
-/// Never index the editor's current text with stale highlighter offsets.
-pub(crate) fn content<'a>(node: &'a Node, text: &str) -> Option<&'a StyledText> {
-    let style = node.styled_text("styled-content")?;
-    (!node.is_password()
-        && style.text() == text
-        && (!style.runs().is_empty() || !style.links().is_empty()))
-    .then_some(style)
-}
+pub(crate) use xrack_layout::editor_styles as content;
 
 pub(crate) struct StyledEditor<'a> {
     pub system: &'a TextSystem,

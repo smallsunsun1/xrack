@@ -175,7 +175,7 @@ impl TextAreaMotion {
 }
 
 /// The same visual lines drive hit testing, selection, and drawing.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct TextAreaLayout {
     pub area: Rect,
     pub line_height: f32,
@@ -249,6 +249,20 @@ pub(crate) fn paragraphs(text: &str) -> impl Iterator<Item = Range<usize>> {
 }
 
 impl TextAreaLayout {
+    /// A one-line editor uses its own vertically centered viewport and
+    /// horizontal scroll origin but shares shaping and hit testing.
+    #[doc(hidden)]
+    pub fn single_line(line: VisualTextLine, len: usize, bounds: Rect, origin: f32) -> Self {
+        Self {
+            area: bounds,
+            line_height: bounds.height.max(1.),
+            lines: std::sync::Arc::from([0..len]),
+            max_scroll: Point::default(),
+            visual: Some(std::sync::Arc::from([line])),
+            offsets: Some(std::sync::Arc::from([origin - bounds.x])),
+        }
+    }
+
     pub fn new(
         text: &str,
         area: Rect,

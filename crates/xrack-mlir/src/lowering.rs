@@ -936,6 +936,15 @@ impl Builder<'_> {
                         attrs,
                     )?;
                 }
+                LoweredMember::AccessibleLabel { target, span } => {
+                    self.emit(
+                        "accessible_label",
+                        span,
+                        &[],
+                        &[],
+                        &self.strings(&[("target", &target)]),
+                    )?;
+                }
                 LoweredMember::InitialFocus { target, span } => {
                     self.emit(
                         "focus_target",

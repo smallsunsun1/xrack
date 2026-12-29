@@ -67,6 +67,9 @@ impl PropertySpec {
                 sem::BindingTarget::GroupValue => "unique string in the ActionGroup",
                 sem::BindingTarget::Viewport => "Viewport id",
                 sem::BindingTarget::Pane => "direct pane id",
+                sem::BindingTarget::AccessibleLabel => {
+                    "Text, Label or StyledText id in the same component"
+                }
                 sem::BindingTarget::LayoutItem => "visual item id in the same component",
             }
             .into(),

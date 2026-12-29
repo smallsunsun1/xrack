@@ -49,6 +49,18 @@ LogicalResult ElementVerifier::verifyIndicatorsAndText(BindOp bind) {
   if ((name == "accessible-name" || name == "accessible-description") &&
       !isa<StringType>(bind.getInput().getType()))
     return child.emitOpError("accessibility labels require strings");
+  if (name == "accessible-labelled-by")
+    return child.emitOpError("accessible-labelled-by requires an xr.accessible_label reference");
+  if ((name == "cursor-visible" &&
+       (!isTextEditor(kind) || !isa<BoolType>(bind.getInput().getType()))) ||
+      (name == "cursor-color" &&
+       (!isTextEditor(kind) || !isa<ColorType>(bind.getInput().getType()))))
+    return child.emitOpError("incorrect editor cursor property or type");
+  if (name == "accessible-ignored" &&
+      ((kind != ItemKind::Text && kind != ItemKind::Label &&
+        kind != ItemKind::StyledText) ||
+       !isa<BoolType>(bind.getInput().getType())))
+    return child.emitOpError("accessible-ignored requires a boolean on a text label");
   if (name == "accessible-live" &&
       ((kind != ItemKind::Text && kind != ItemKind::Label) ||
        !isa<AccessibleLiveType>(bind.getInput().getType())))
@@ -420,7 +432,7 @@ LogicalResult ElementVerifier::verifyActionsAndViews(BindOp bind) {
   if ((name == "pasteable" || name == "undoable") &&
       (!table || !isa<BoolType>(bind.getInput().getType())))
     return child.emitOpError() << name << " requires a boolean on a table view";
-  if (geometryProperty(name) ||
+  if (supportsTextQuery(kind, name) || geometryProperty(name) ||
       isSpatialPoseProperty(kind, name, ownerOp.getContext()))
     return child.emitOpError("geometry properties are read-only");
   if (name == "clipboard-text") {

@@ -199,12 +199,65 @@ Run `bazel run //examples/slots:slots` to try content slots, buttons with counts
 
 ## Text and input
 
-`StyledText` accepts `styled-text` and supports label layout properties. The compiler turns ``@markdown("**Bold**, *italic* and `xrackc`")`` into text and style ranges. Supported elements include paragraphs, headings, bold, italics, strikethrough, code and links. Images and HTML produce diagnostics. In Rust, use `StyledText::from_markdown` for dynamic content or `StyledText::from_parts` for explicit text, style ranges and links.
+`StyledText` accepts a `styled-text` value. The compiler turns ``@markdown("**Bold**, *italic* and `xrackc`")`` into text and style ranges. This literal form supports paragraphs, headings, bold, italic, strikethrough, code and links. It diagnoses images and HTML at compile time. For changing strings, use `Strings.from-markdown(source)` or `Strings.from-html(source)`. Both return the entire input as plain text when the markup is unsupported or incomplete. Neither loads external content. Rust hosts can supply custom ranges with `StyledText::from_parts`.
+
+The following preview renders provisional IME text without changing the document during composition. To wait for commits, bind the preview to `root.source` instead.
+
+```xr
+export component Preview inherits Window {
+    in-out property <string> source: "Open the **route** [map](#trail)";
+    out property <string> link <- result.hovered-link;
+    out property <string> destination: "";
+    VerticalLayout {
+        caption := Label { text: "Message"; }
+        editor := TextArea {
+            accessible-labelled-by: caption;
+            text <-> root.source;
+            wrap: word-wrap;
+        }
+        result := StyledText {
+            text <- Strings.from-markdown(editor.display-text);
+            selectable: true;
+            link-activated(href) => { root.destination = href; }
+        }
+    }
+}
+```
+
+Run [Draft's live preview](../examples/document-editor/README.md#live-text-preview) to compare Markdown and HTML, inspect link destinations and copy a selection.
+
+### Text measurements and queries
+
+Read these values from a named item after its host has prepared a frame. They update when the text, layout, selection or input method changes. Use a component delegate to give each repeated item its own named controls.
+
+| Available on | Read or call | Meaning |
+| --- | --- | --- |
+| `Label`, `Text`, `StyledText` and editors | `text-length`, `line-count` | Committed UTF-8 byte count and visual line count after wrapping |
+| Same | `content-width`, `content-height` | Text extent in logical pixels, excluding editor padding, placeholders and scroll offsets |
+| `Label`, `Text`, `StyledText` | `truncated` | A line limit or elision removed content. Ordinary viewport clipping alone leaves this false. |
+| Editors | `display-text`, `preedit-text` | The displayed draft including the temporary replacement, and the marked string alone |
+| Editors and `StyledText` | `cursor-rectangle`, `position-to-rectangle(offset)` | Local `bounds2d` for the current caret or a committed offset. Use `.min.x` and `.max.y` to position a popup below the caret. |
+| Editors and `StyledText` | `position-at(x, y)` | Nearest committed byte offset at two local lengths, or `-1` when there is no prepared layout |
+| Editors and `StyledText` | `get-text(start, end)`, `get-formatted-text(start, end)` | Committed substring as `string` or `styled-text`. Style runs and link ranges are rebased to zero. |
+| Editors and `StyledText` | `is-right-to-left(start, end)` | Whether the first strong character in the range has right-to-left direction |
+| `StyledText` | `link-at(x, y)`, `hovered-link` | Link target at a local point or under the pointer. Both use an empty string outside a link. |
+
+Editors here are `TextArea`, `TextEdit`, `TextInput`, `LineEdit`, `SearchField` and an editable `ComboBox`. Before a frame is available, hidden controls and inactive combo editors return empty text, zero metrics and invalid bounds. Convert window points to control coordinates first. A scrolled position can be outside the viewport. An input method can place its caret inside the marked text even though no committed offset exists there.
+
+Offsets follow the same UTF-8 convention as `set-selection-offsets`. Order is immaterial for range reads. Both endpoints clamp down to extended grapheme boundaries, so a combining mark or an emoji sequence stays together. `text-length` is suitable as the final offset. It differs from character counts and from UTF-16 offsets in Qt or a native text client. The upper endpoint is exclusive.
+
+Password queries never return raw text, styled ranges or marked text. `display-text` uses the configured mask even during visual reveal. Length and geometry remain observable. Applications should treat these as sensitive metadata.
+
+`accessible-labelled-by: caption` refers to a named `Text`, `Label` or `StyledText` in the same component. A nonempty `accessible-name` takes priority. Use `accessible-ignored: true` on a decorative text item to omit it from the accessibility tree, including its link entries. Avoid ignoring interactive text. A label that is hidden, empty, ignored or outside the projected tree contributes no relation.
+
+Editors draw the insertion caret in `cursor-color` when supplied, falling back to the focus color. Set `cursor-visible: false` to draw your own caret using `cursor-rectangle`. The binding controls painting only. Focus, selection, the marked underline, native candidate anchor and text commands continue to work.
+
+### Links and selection
 Use `[label](target)` in Markdown to create a link. Set `link-color` to style it. A click or keyboard activation with Enter emits `link-activated(target)`. The application decides how to handle that target.
 
-An anonymous `StyledText` inside a `for` template also supports `link-activated(target)`. The handler can read the row record. A stale activation is discarded if the row has disappeared or its link has changed.
+Use `link-hovered(href)` to show a destination without opening it. It fires when the target changes and receives an empty string on leave. A direct transition from one link to the next delivers the next target once. The pointer respects clipping, disabled items and overlapping controls. A geometric `link-at` query is independent of pointer ownership. Anonymous `StyledText` items inside `for` templates can handle both events using their row record. A stale activation is discarded if the row disappears or its link changes.
 
-After setting `selectable: true;`, `StyledText` you can drag, double-click, select and copy pure text. The selection is positioned in a typed font, and styles and links remain valid. Short click Link Trigger `link-activated` and drag from the link to select text. The selection can be read `selected-text` and the focusded selections can be operated `select-all()`, `select-word()`, `set-selection-offsets(anchor, focus)`, `clear-selection()` and `copy()`. The selection of the text contains the cut-off part of the original text. Run `bazel run //examples/layout:layout -- --selectable-styled-text` experience.
+Set `selectable: true` to enable dragging, word selection by double-click and plain text copying. A short click activates a link. Dragging from the link selects text. Read `selected-text` or call `select-all()`, `select-word()`, `set-selection-offsets(anchor, focus)`, `clear-selection()` and `copy()`. A full selection includes content hidden by elision.
 
 An example of Android inventory **Open bulletin** shows light-touch links, long word selections, copying of pure text from the edit menu, and post-cut link hits. The device returns to a target `//examples/android:bulletin_ui_test`. [Android Example](../examples/android/guide.md#rich-text-touch-input)
 

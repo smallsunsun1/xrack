@@ -59,6 +59,9 @@ pub(super) fn spatial_pose_property_for(kind: ItemKind, name: &str) -> Option<Ty
 }
 
 pub(super) fn item_geometry_property_for(kind: ItemKind, name: &str) -> Option<Type> {
+    if let Some(ty) = xrack_syntax::text_query::property(kind, name) {
+        return Some(ty);
+    }
     if let Some(ty) = spatial_pose_property_for(kind, name) {
         return Some(ty);
     }

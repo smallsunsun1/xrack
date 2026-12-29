@@ -245,6 +245,9 @@ def XR_RadioGroupRefOp : XR_Op<"radio_group_ref", [HasParent<"ElementOp">]> {
 def XR_CheckGroupRefOp : XR_Op<"check_group_ref", [HasParent<"ElementOp">]> {
   let arguments = (ins StrAttr:$group, StrAttr:$property);
 }
+def XR_AccessibleLabelOp : XR_Op<"accessible_label", [HasParent<"ElementOp">]> {
+  let arguments = (ins StrAttr:$target);
+}
 def XR_FocusTargetOp : XR_Op<"focus_target", [HasParent<"ElementOp">]> {
   let arguments = (ins StrAttr:$target);
   let hasVerifier = 1;
@@ -659,6 +662,10 @@ def XR_GameActionReadOp : XR_ExpressionOp<"game_action_read",
     AnyTypeOf<[XR_Bool, XR_Int]>, [MemoryEffects<[MemRead]>]> {
   let hasVerifier = 1;
 }
+def XR_TextQueryOp : XR_ExpressionOp<"text_query",
+    (ins Variadic<AnyTypeOf<[XR_Length, XR_Int]>>:$inputs, StrAttr:$owner),
+    AnyTypeOf<[XR_Int, XR_Bool, XR_Length, XR_String, XR_StyledText, XR_Bounds2D]>,
+    [MemoryEffects<[MemRead]>]> { let hasVerifier = 1; }
 def XR_Camera2DQueryOp : XR_ExpressionOp<"camera_2d_query",
     (ins Variadic<XR_Point2D>:$inputs, StrAttr:$owner), XR_Point2D,
     [MemoryEffects<[MemRead]>]> { let hasVerifier = 1; }
@@ -846,8 +853,9 @@ def XR_RenderStats3DFieldOp : XR_ExpressionOp<"render_stats3d_field",
 def XR_Vector2DFieldOp : XR_ExpressionOp<"vector2d_field", (ins XR_Vector2D:$input), XR_Length, [Pure]> {
   let hasVerifier = 1;
 }
-def XR_StringFunctionOp : XR_ExpressionOp<"string_function", (ins Variadic<AnyTypeOf<[XR_String, XR_Int, XR_Float]>>:$inputs),
-    AnyTypeOf<[XR_String, XR_Bool, XR_Int, XR_Float]>, [Pure]> { let hasVerifier = 1; }
+def XR_StringFunctionOp : XR_ExpressionOp<"string_function",
+    (ins Variadic<AnyTypeOf<[XR_String, XR_StyledText, XR_Int, XR_Float]>>:$inputs),
+    AnyTypeOf<[XR_String, XR_StyledText, XR_Bool, XR_Int, XR_Float]>, [Pure]> { let hasVerifier = 1; }
 def XR_StringSplitOp : XR_ExpressionOp<"string_split",
     (ins XR_String:$input, XR_String:$separator), XR_StringList, [Pure]>;
 def XR_StringJoinOp : XR_ExpressionOp<"string_join",

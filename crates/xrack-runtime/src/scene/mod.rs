@@ -10,6 +10,7 @@ pub(crate) mod paint_geometry;
 pub(crate) mod paint_node;
 pub(crate) mod scene_plan;
 pub(crate) mod scene_tracking;
+pub(crate) mod text_view;
 pub(crate) mod tiles;
 pub(crate) mod traffic;
 pub(crate) mod visual_transform;

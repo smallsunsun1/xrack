@@ -69,6 +69,8 @@ pub struct UiDriver<C, T = FixedText> {
     scroll_requests: ScrollRequests,
     focus_requests: xrack_runtime::FocusRequests,
     focus_observers: FocusObservers,
+    hover_observers: xrack_layout::HoverObservers,
+    hover_point: Option<Point>,
     now: Instant,
     pointers: pointer::PointerStream,
     application_state: Option<ApplicationState>,
@@ -130,6 +132,8 @@ impl<C: Component, T: TextMeasurer> UiDriver<C, T> {
             scroll_requests: ScrollRequests::default(),
             focus_requests: xrack_runtime::FocusRequests::default(),
             focus_observers: FocusObservers::default(),
+            hover_observers: Default::default(),
+            hover_point: None,
             now,
             pointers: Default::default(),
             application_state,
@@ -147,6 +151,10 @@ impl<C: Component, T: TextMeasurer> UiDriver<C, T> {
             if pass != 0 {
                 self.prepare();
             }
+            self.session.observers.sync_frame(&self.frame);
+            self.session
+                .observers
+                .sync_text(&self.frame, &self.input, &mut self.text);
             let delivered = self
                 .session
                 .dispatch_component_events(&mut self.component, self.frame.scene());
@@ -340,9 +348,34 @@ impl<C: Component, T: TextMeasurer> UiDriver<C, T> {
         // next key event. Deliver the same committed frame as a native host.
         self.focus_observers
             .publish_frame(&mut self.input, &mut self.component, &self.frame, true);
+        self.session
+            .observers
+            .sync_text(&self.frame, &self.input, &mut self.text);
+        let events = self.hover_observers.sync(
+            &self.input,
+            self.frame.scene(),
+            self.frame.layout(),
+            self.hover_point,
+        );
+        for event in events {
+            event.apply(&mut self.component, self.frame.scene());
+        }
         if self.component.scene_dirty() {
             self.prepare_and_settle();
         }
+    }
+
+    /// Move a mouse without pressing it. Coordinates are logical window pixels.
+    /// Passing None delivers a window leave and clears all hover observations.
+    pub fn hover_at(&mut self, point: Option<Point>) {
+        if let Some(point) = point {
+            self.input
+                .pointer_move(self.frame.scene(), self.frame.layout(), point);
+        } else {
+            self.input.pointer_leave();
+        }
+        self.hover_point = point;
+        self.refresh();
     }
 
     pub fn finish_loader_frame(&mut self) -> bool {

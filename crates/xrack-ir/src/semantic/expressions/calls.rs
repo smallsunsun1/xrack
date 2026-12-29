@@ -140,6 +140,9 @@ pub(super) fn call(
     if let Some(value) = scope.game_action_call(call, owner)? {
         return Ok(value);
     }
+    if let Some(value) = scope.text_query_call(call, owner)? {
+        return Ok(value);
+    }
     if let Some(value) = scope.camera_2d_call(call, owner)? {
         return Ok(value);
     }

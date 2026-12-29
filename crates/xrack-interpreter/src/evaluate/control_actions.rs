@@ -298,7 +298,12 @@ impl Instance {
             (Behavior::StyledText, Action::ActivateTextLink(index))
                 if element.handlers.contains_key("link-activated") =>
             {
-                self.activate_link(element, node, index, input)
+                self.text_link_event(element, node, Some(index), "link-activated", input)
+            }
+            (Behavior::StyledText, Action::HoverTextLink(index))
+                if element.handlers.contains_key("link-hovered") =>
+            {
+                self.text_link_event(element, node, index, "link-hovered", input)
             }
             _ => Ok(false),
         }
@@ -451,11 +456,12 @@ impl Instance {
         Ok(true)
     }
 
-    fn activate_link(
+    fn text_link_event(
         &self,
         element: &Element,
         node: &Node,
-        index: usize,
+        index: Option<usize>,
+        event: &str,
         input: InputRoute<'_>,
     ) -> Result<bool> {
         let target = node.try_prepare_text_link(index, input, || {
@@ -472,7 +478,7 @@ impl Instance {
         let Some(target) = target else {
             return Ok(false);
         };
-        self.handler(element, "link-activated", &[target.to_owned().into()])
+        self.handler(element, event, &[target.to_owned().into()])
     }
 
     pub(super) fn editor_input_type(&self, element: &Element) -> Result<xrack_runtime::InputType> {

@@ -604,6 +604,14 @@ impl Declaration {
                 add(method, Some(cap));
             }
             match cap {
+                Capability::TextEditing | Capability::SelectableText => {
+                    for method in crate::text_query::METHODS {
+                        add(&method.signature, Some(cap));
+                    }
+                    if cap == Capability::SelectableText {
+                        add(&crate::text_query::LINK_AT.signature, Some(cap));
+                    }
+                }
                 Capability::SceneView => {
                     for method in builtins::SCENE_VIEW_METHODS {
                         add(&method.signature, Some(cap));

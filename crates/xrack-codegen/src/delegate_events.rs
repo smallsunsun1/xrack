@@ -196,7 +196,7 @@ impl<'a> Generator<'a> {
                 quote! {
                     if matches!(action,
                         ::xrack_runtime::RoutedEvent::Dispatch("clicked")
-                        | ::xrack_runtime::RoutedEvent::Control(::xrack_runtime::ControlAction::ActivateTextLink(_))) {
+                        | ::xrack_runtime::RoutedEvent::Control(::xrack_runtime::ControlAction::ActivateTextLink(_) | ::xrack_runtime::ControlAction::HoverTextLink(_))) {
                         let __xr_rest = rest;
                         let __xr_row_node = row;
                         let handled = (|| {
@@ -749,7 +749,7 @@ impl<'a> Generator<'a> {
             [#(#prefix,)* #slot, __xr_rest @ ..] => Some((|| {
                 if !matches!(action,
                     ::xrack_runtime::RoutedEvent::Dispatch("clicked")
-                    | ::xrack_runtime::RoutedEvent::Control(::xrack_runtime::ControlAction::ActivateTextLink(_))) {
+                    | ::xrack_runtime::RoutedEvent::Control(::xrack_runtime::ControlAction::ActivateTextLink(_) | ::xrack_runtime::ControlAction::HoverTextLink(_))) {
                     return None;
                 }
                 let __xr_container = scene.at_path(&[#(#prefix),*])?;
@@ -843,10 +843,8 @@ impl<'a> Generator<'a> {
             let activate = self.text_link_activation(node, context)?;
             out.extend(quote! {
                 [#(#path),*] => {
-                    let ::xrack_runtime::RoutedEvent::Control(
-                        ::xrack_runtime::ControlAction::ActivateTextLink(index)
-                    ) = action else { return Some(false); };
-                    let index = *index;
+                    let ::xrack_runtime::RoutedEvent::Control(link_action) = action else { return Some(false); };
+                    let __xr_link_action = *link_action;
                     let node = __xr_row_node.at_path(&[#(#path),*])?;
                     Some((#available) && #activate)
                 },

@@ -339,6 +339,9 @@ impl<'a> Generator<'a> {
             if self.scene_texture_size_targets.contains(target) {
                 initial.extend(quote!(.with_scene_texture_size()));
             }
+            if let Some(needs) = self.text_view_targets.get(target) {
+                initial.extend(quote!(.with_text_view(#needs)));
+            }
             if self.render_stats_targets.contains(target) {
                 initial.extend(quote!(.with_render_stats()));
             }

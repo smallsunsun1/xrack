@@ -159,7 +159,7 @@ builtin_item!(
 
 builtin_item!(
     LABEL => Display,
-    [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, FONT, WRAP, TEXT],
+    [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, FONT, WRAP, TEXT, TEXT_METRICS],
     [],
     properties {}
     events {}
@@ -292,19 +292,23 @@ builtin_item!(
 
 builtin_item!(
     STYLED_TEXT => StyledText,
-    [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, FONT, SELECTION, WRAP],
+    [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, FONT, SELECTION, WRAP, TEXT_METRICS],
     [Focusable, SelectableText],
     properties {
+        "accessible-ignored": Bool => Binding affects Accessibility,
         "horizontal-alignment": TextHorizontalAlignment => Binding,
+        "hovered-link": String => ReadOnly,
         "link-color": Color => Binding affects Paint,
         "max-lines": Int => Binding,
         "overflow": TextOverflow => Binding,
         "selectable": Bool => Binding,
+        "truncated": Bool => ReadOnly,
         "text": StyledText => Binding,
         "vertical-alignment": TextVerticalAlignment => Binding,
     }
     events {
         "link-activated"(String),
+        "link-hovered"(String),
     }
 );
 
@@ -383,7 +387,7 @@ builtin_item!(
 
 builtin_item!(
     TEXT => Display,
-    [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, FONT, WRAP, TEXT],
+    [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, FONT, WRAP, TEXT, TEXT_METRICS],
     [],
     properties {}
     events {}

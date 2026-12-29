@@ -365,6 +365,20 @@ fn typing_attributes(
 }
 
 impl StyledText {
+    /// Extract a committed range without merging adjacent, distinct links.
+    /// The caller has clamped both offsets to grapheme boundaries.
+    pub(crate) fn clipped(&self, range: Range<usize>) -> Self {
+        if range.is_empty() || self.text().get(range.clone()).is_none() {
+            return Self::default();
+        }
+        if range == (0..self.text().len()) {
+            return self.clone();
+        }
+        let mut part = ParagraphBuilder::default();
+        part.append(self, range);
+        Self::from_parts(part.text, part.runs, part.links).unwrap_or_default()
+    }
+
     /// Display a transient IME replacement without writing to the document.
     /// Both endpoints are UTF-8 byte offsets at extended grapheme boundaries.
     /// Surviving ranges are rebased, including links and combining sequences.

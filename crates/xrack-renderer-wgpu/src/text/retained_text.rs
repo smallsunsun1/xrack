@@ -423,6 +423,8 @@ impl Cache {
         let mut y = 0.0;
         let mut bottom = 0.0_f32;
         let mut width = 0.0_f32;
+        let mut lines = 0;
+        let mut truncated = false;
         let mut blocks = Vec::with_capacity(
             document
                 .chunks
@@ -432,19 +434,23 @@ impl Cache {
         );
         for paragraph in document.paragraphs() {
             if y >= available.height {
+                truncated = true;
                 break;
             }
             let placement = paragraph.placement.as_ref()?;
             let height = if y + placement.size.height <= available.height {
                 bottom = y + placement.size.height;
                 width = width.max(placement.size.width);
+                lines += placement.lines.len();
                 f32::INFINITY
             } else {
                 for (_, metrics) in &placement.lines {
                     let top = y + metrics.block_min_coord;
                     if top >= available.height {
+                        truncated = true;
                         break;
                     }
+                    lines += 1;
                     bottom = bottom.max(top + metrics.line_height);
                     width = width.max(metrics.advance - metrics.hanging_advance);
                 }
@@ -463,6 +469,12 @@ impl Cache {
         }
         let plan = Rc::new(StyledTextLayout {
             size: Size::new(width.min(available.width), bottom),
+            metrics: xrack_runtime::TextViewMetrics {
+                width,
+                height: bottom,
+                lines,
+                truncated,
+            },
             fragments: StyledFragments::from_blocks(blocks),
         });
         document.plan = Some((dimensions, plan.clone()));

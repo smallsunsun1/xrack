@@ -1274,7 +1274,10 @@ pub fn has_text_link_handler(element: OperationRef<'_>) -> bool {
     element.item_kind() == Some(ItemKind::StyledText)
         && element.children().any(|child| {
             child.kind() == OperationKind::Handler
-                && child.attribute("name") == Some("link-activated")
+                && matches!(
+                    child.attribute("name"),
+                    Some("link-activated" | "link-hovered")
+                )
         })
 }
 

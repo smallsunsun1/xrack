@@ -1,7 +1,9 @@
 use crate::{Interaction, Target};
 use std::{ops::Range, time::Duration};
 use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
-use xrack_runtime::{KeyModifiers, Node, TextCommand, spin_editable};
+use xrack_runtime::{
+    KeyModifiers, Node, TextCommand, floor_grapheme_boundary as boundary, spin_editable,
+};
 
 #[derive(Clone, Debug, Default)]
 pub struct TextEdit {
@@ -203,23 +205,6 @@ impl SelectionState {
     pub(crate) fn collapsed(self) -> bool {
         self.caret.offset == self.anchor
     }
-}
-
-fn boundary(text: &str, position: usize) -> usize {
-    if position >= text.len() {
-        return text.len();
-    }
-    // Start after the requested byte's scalar. The previous grapheme starts
-    // at or before that byte, including when the byte is inside UTF-8.
-    let next = text.ceil_char_boundary(position + 1);
-    let mut cursor = GraphemeCursor::new(next, text.len(), true);
-    if let Ok(Some(index)) = cursor.prev_boundary(text, 0) {
-        return index;
-    }
-    text.grapheme_indices(true)
-        .take_while(|(index, _)| *index <= position)
-        .last()
-        .map_or(0, |(index, _)| index)
 }
 
 fn boundary_after(text: &str, position: usize) -> usize {

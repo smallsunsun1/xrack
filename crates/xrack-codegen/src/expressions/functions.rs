@@ -161,51 +161,61 @@ impl<'a> Generator<'a> {
         let arg = |i| self.expr_in(self.operand(op, i)?, context);
 
         let text = |index| self.text_fragment(self.operand(op, index)?, context);
-        let a = text(0)?;
-        Ok(
-            match StringFunction::parse(value).ok_or("unknown string function")? {
-                StringFunction::Trim => quote!((#a).as_ref().trim().to_owned()),
-                StringFunction::IsEmpty => quote!((#a).as_ref().is_empty()),
-                StringFunction::Contains => {
-                    let b = text(1)?;
-                    quote!((#a).as_ref().contains((#b).as_ref()))
-                }
-                StringFunction::StartsWith => {
-                    let b = text(1)?;
-                    quote!((#a).as_ref().starts_with((#b).as_ref()))
-                }
-                StringFunction::EndsWith => {
-                    let b = text(1)?;
-                    quote!((#a).as_ref().ends_with((#b).as_ref()))
-                }
-                StringFunction::ReplaceAll => {
-                    let (from, to) = (text(1)?, text(2)?);
-                    quote!((#a).as_ref().replace((#from).as_ref(), (#to).as_ref()))
-                }
-                StringFunction::Lowercase => quote!((#a).as_ref().to_lowercase()),
-                StringFunction::Uppercase => quote!((#a).as_ref().to_uppercase()),
-                StringFunction::IsInt => {
-                    quote!(::xrack_runtime::parse_int((#a).as_ref()).is_some())
-                }
-                StringFunction::IsFloat => {
-                    quote!(::xrack_runtime::parse_float((#a).as_ref()).is_some())
-                }
-                StringFunction::ToInt | StringFunction::ToFloat => {
-                    let fallback = arg(1)?;
-                    let parse = if value == "to-int" {
-                        quote!(::xrack_runtime::parse_int)
-                    } else {
-                        quote!(::xrack_runtime::parse_float)
-                    };
-                    quote!(#parse((#a).as_ref()).unwrap_or(#fallback))
-                }
-                StringFunction::CharacterCount => {
-                    quote!(::xrack_runtime::character_count((#a).as_ref()))
-                }
-                StringFunction::Split | StringFunction::Join => {
-                    return Err("invalid scalar string function".into());
-                }
-            },
-        )
+        let kind = StringFunction::parse(value).ok_or("unknown string function")?;
+        let a = if kind == StringFunction::PlainText {
+            arg(0)?
+        } else {
+            text(0)?
+        };
+        Ok(match kind {
+            StringFunction::FromMarkdown => {
+                quote!(::xrack_runtime::StyledText::markdown_or_plain((#a).as_ref()))
+            }
+            StringFunction::FromHtml => {
+                quote!(::xrack_runtime::StyledText::html_or_plain((#a).as_ref()))
+            }
+            StringFunction::PlainText => quote!((#a).text().to_owned()),
+            StringFunction::Trim => quote!((#a).as_ref().trim().to_owned()),
+            StringFunction::IsEmpty => quote!((#a).as_ref().is_empty()),
+            StringFunction::Contains => {
+                let b = text(1)?;
+                quote!((#a).as_ref().contains((#b).as_ref()))
+            }
+            StringFunction::StartsWith => {
+                let b = text(1)?;
+                quote!((#a).as_ref().starts_with((#b).as_ref()))
+            }
+            StringFunction::EndsWith => {
+                let b = text(1)?;
+                quote!((#a).as_ref().ends_with((#b).as_ref()))
+            }
+            StringFunction::ReplaceAll => {
+                let (from, to) = (text(1)?, text(2)?);
+                quote!((#a).as_ref().replace((#from).as_ref(), (#to).as_ref()))
+            }
+            StringFunction::Lowercase => quote!((#a).as_ref().to_lowercase()),
+            StringFunction::Uppercase => quote!((#a).as_ref().to_uppercase()),
+            StringFunction::IsInt => {
+                quote!(::xrack_runtime::parse_int((#a).as_ref()).is_some())
+            }
+            StringFunction::IsFloat => {
+                quote!(::xrack_runtime::parse_float((#a).as_ref()).is_some())
+            }
+            StringFunction::ToInt | StringFunction::ToFloat => {
+                let fallback = arg(1)?;
+                let parse = if value == "to-int" {
+                    quote!(::xrack_runtime::parse_int)
+                } else {
+                    quote!(::xrack_runtime::parse_float)
+                };
+                quote!(#parse((#a).as_ref()).unwrap_or(#fallback))
+            }
+            StringFunction::CharacterCount => {
+                quote!(::xrack_runtime::character_count((#a).as_ref()))
+            }
+            StringFunction::Split | StringFunction::Join => {
+                return Err("invalid scalar string function".into());
+            }
+        })
     }
 }

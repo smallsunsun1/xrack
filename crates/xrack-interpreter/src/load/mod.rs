@@ -307,6 +307,7 @@ struct Loader<'m> {
     scene_view_targets: BTreeSet<String>,
     scene_item_targets: BTreeSet<String>,
     scene_texture_size_targets: BTreeSet<String>,
+    text_view_targets: BTreeMap<String, u8>,
     spatial_pose_targets: BTreeSet<String>,
     camera_2d_targets: BTreeSet<String>,
     physics_body_targets: BTreeSet<String>,

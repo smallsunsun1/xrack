@@ -6,6 +6,24 @@ use std::{
 };
 use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
 
+/// Shared by editing commands and text queries. Positions are UTF-8 bytes.
+pub fn floor_grapheme_boundary(text: &str, position: usize) -> usize {
+    if position >= text.len() {
+        return text.len();
+    }
+    // Start after the requested byte's scalar. The previous grapheme starts
+    // at or before that byte, including when the byte is inside UTF-8.
+    let next = text.ceil_char_boundary(position + 1);
+    let mut cursor = GraphemeCursor::new(next, text.len(), true);
+    if let Ok(Some(index)) = cursor.prev_boundary(text, 0) {
+        return index;
+    }
+    text.grapheme_indices(true)
+        .take_while(|(index, _)| *index <= position)
+        .last()
+        .map_or(0, |(index, _)| index)
+}
+
 #[derive(Clone, Copy, Debug, Default, Hash, PartialEq, Eq)]
 pub struct TextStyle {
     pub bold: bool,

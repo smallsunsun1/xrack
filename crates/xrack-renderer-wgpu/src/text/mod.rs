@@ -216,6 +216,7 @@ struct PreparedLabelLine {
 
 pub(crate) struct PreparedLabel {
     size: Size,
+    metrics: xrack_runtime::TextViewMetrics,
     lines: Vec<PreparedLabelLine>,
     owned_lines: Vec<String>,
     source: Option<Rc<LabelSource>>,
@@ -1108,6 +1109,7 @@ impl LabelCache {
             .collect();
         let label = Rc::new(PreparedLabel {
             size: plan.size,
+            metrics: plan.metrics,
             lines,
             owned_lines,
             source,
@@ -3311,6 +3313,64 @@ impl TextSystem {
 }
 
 impl TextMeasurer for TextSystem {
+    fn shape_observed_span(
+        &mut self,
+        node: &Node,
+        value: &str,
+        style: xrack_runtime::TextStyle,
+    ) -> VisualTextLine {
+        self.shape_visual_line(
+            value,
+            &self.paint_styled(node, Color::white(), style),
+            false,
+        )
+    }
+    fn observed_label(
+        &mut self,
+        node: &Node,
+        available: Size,
+        direction: Option<LayoutDirection>,
+    ) -> xrack_runtime::TextViewMetrics {
+        self.prepared_label(node, available, direction).metrics
+    }
+
+    fn measure_editor(
+        &mut self,
+        node: &Node,
+        request: xrack_layout::EditorMeasure<'_>,
+    ) -> TextAreaLayout {
+        if xrack_runtime::is_multiline_text_input(node.kind) {
+            return self.text_area_layout_with_styles(
+                node,
+                request.bounds,
+                request.value,
+                request.direction,
+                request.styles,
+            );
+        }
+        let size = self.entry_font_size(node, request.bounds);
+        let line = self.single_line_layout_at_size(node, request.value, size);
+        let area = xrack_layout::text_editor_viewport(node, request.bounds);
+        let (x, _) = xrack_layout::entry_origin(
+            node,
+            area,
+            &line,
+            request.caret,
+            false,
+            request.direction,
+            request.drag_scroll,
+        );
+        let x = request
+            .completion
+            .and_then(|hint| self.inline_completion_positions(node, area, &line, x, hint))
+            .map_or(x, |(draft, _)| draft);
+        TextAreaLayout::single_line(
+            (*line).clone(),
+            request.value.len(),
+            xrack_layout::text_editor_line_bounds(area, size * 1.4),
+            x,
+        )
+    }
     fn begin_window(&mut self, scene: &Node) {
         self.set_window(scene);
     }
@@ -3733,6 +3793,7 @@ mod prepared_labels_tests {
         };
         let plan = |ellipsis| LabelPlan {
             size: Size::new(50.0, 20.0),
+            metrics: Default::default(),
             lines: vec![PlannedLabelLine {
                 range: 0..6,
                 ellipsis,
@@ -3792,6 +3853,7 @@ mod prepared_labels_tests {
             (
                 LabelPlan {
                     size: Size::new(20.0, 18.0),
+                    metrics: Default::default(),
                     lines: vec![PlannedLabelLine {
                         range: 0..1,
                         ellipsis: false,

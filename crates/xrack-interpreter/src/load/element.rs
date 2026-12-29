@@ -35,6 +35,7 @@ struct ElementMembers {
     read_only_bindings: BTreeSet<&'static str>,
     offsets: Vec<(xrack_runtime::Orientation, viewport::Offset)>,
     scroll_target: Option<String>,
+    accessible_label: Option<String>,
     initial_focus: Option<String>,
     action: Option<String>,
     action_group: Option<action::Membership>,
@@ -271,6 +272,7 @@ impl<'m> Loader<'m> {
             read_only_bindings,
             offsets,
             scroll_target,
+            accessible_label,
             initial_focus,
             action,
             action_group,
@@ -375,6 +377,7 @@ impl<'m> Loader<'m> {
         let fixed_instance_placement = is_instance
             && repeat.is_none()
             && scroll_target.is_none()
+            && accessible_label.is_none()
             && initial_focus.is_none()
             && action.is_none()
             && render_selector.is_none()
@@ -504,6 +507,7 @@ impl<'m> Loader<'m> {
             controls,
             offsets,
             scroll_target,
+            accessible_label,
             initial_focus,
             action,
             action_group,
@@ -639,6 +643,7 @@ impl<'m> Loader<'m> {
         let mut read_only_bindings = BTreeSet::new();
         let mut offsets = Vec::new();
         let mut scroll_target = None;
+        let mut accessible_label = None;
         let mut initial_focus = None;
         let mut action = None;
         let mut action_group = None;
@@ -795,6 +800,11 @@ impl<'m> Loader<'m> {
                         group: attribute(child, "group")?.into(),
                         value: attribute(child, "value")?.into(),
                     });
+                }
+                OperationKind::AccessibleLabel => {
+                    let target = attribute(child, "target")?;
+                    self.geometry_targets.insert(target.into());
+                    accessible_label = Some(target.into());
                 }
                 OperationKind::FocusTarget => {
                     let target = attribute(child, "target")?;
@@ -955,6 +965,7 @@ impl<'m> Loader<'m> {
             read_only_bindings,
             offsets,
             scroll_target,
+            accessible_label,
             initial_focus,
             action,
             action_group,

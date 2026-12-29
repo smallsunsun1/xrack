@@ -384,6 +384,46 @@ impl<'a> Scope<'a> {
         }))
     }
 
+    pub(super) fn text_query_call(
+        &self,
+        call: &ast::Call,
+        current: &str,
+    ) -> Result<Option<ir::Expr>> {
+        let Some((receiver, name)) = call.callee.rsplit_once('.') else {
+            return Ok(None);
+        };
+        let Some(owner) = self.receiver(current, receiver) else {
+            return Ok(None);
+        };
+        let target = &self.owners[owner];
+        if target.callbacks.contains_key(name) {
+            return Ok(None);
+        }
+        let Some(method) = ItemKind::from_name(&target.kind)
+            .and_then(|kind| xrack_syntax::text_query::method(kind, name))
+        else {
+            return Ok(None);
+        };
+        self.require_static_viewport(owner, call.span)?;
+        if call.arguments.len() != method.inputs.len() {
+            return fail(
+                call.span,
+                format!("expected {}", method.signature.signature()),
+            );
+        }
+        let args = call
+            .arguments
+            .iter()
+            .zip(method.inputs)
+            .map(|(expr, ty)| expression_as(expr, self, current, ty.clone()))
+            .collect::<Result<Vec<_>>>()?;
+        Ok(Some(ir::Expr {
+            owner: Some(owner.into()),
+            value: name.into(),
+            ..ir::Expr::operation("text_query", method.output.clone(), args, call.span)
+        }))
+    }
+
     pub(super) fn camera_2d_call(
         &self,
         call: &ast::Call,

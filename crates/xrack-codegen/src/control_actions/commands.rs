@@ -28,7 +28,7 @@ impl<'a> Generator<'a> {
         let receiver = quote!(self);
         let activate = self.text_link_activation(element, ExpressionContext::new(&receiver))?;
         Ok(quote!({
-            let ::xrack_runtime::ControlAction::ActivateTextLink(index) = action else { return false; };
+            let __xr_link_action = action;
             #activate
         }))
     }

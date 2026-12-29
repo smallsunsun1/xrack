@@ -358,6 +358,73 @@ fn styled_text_completes_read_only_selection_operations() {
 }
 
 #[test]
+fn text_view_reads_and_point_queries_complete_only_on_compatible_items() {
+    for (kind, prefix, expected) in [
+        ("TextArea", "preedit-", "preedit-text"),
+        ("TextEdit", "cursor-rec", "cursor-rectangle"),
+        ("TextArea", "get-fo", "get-formatted-text"),
+        ("TextInput", "display-", "display-text"),
+        ("SearchField", "get-te", "get-text"),
+        ("LineEdit", "position-a", "position-at"),
+        ("ComboBox", "position-to-", "position-to-rectangle"),
+        ("StyledText", "link-a", "link-at"),
+        ("StyledText", "hovered-", "hovered-link"),
+        ("Label", "line-co", "line-count"),
+        ("Text", "trun", "truncated"),
+    ] {
+        let items = complete_at(&format!(
+            "component Demo inherits Window {{ f := {kind} {{}} out property <int> n <- f.{prefix}|"
+        ));
+        assert!(
+            items.iter().any(|item| item["label"] == expected),
+            "{kind}.{expected} {items:?}"
+        );
+    }
+    let handlers = complete_at("component Demo inherits Window { StyledText { link-h|");
+    assert!(
+        handlers
+            .iter()
+            .any(|item| item["label"] == "link-hovered"
+                && item["detail"] == "event handler (string)")
+    );
+    let unrelated =
+        complete_at("component Demo inherits Window { f := Button {} out property <int> n <- f.|");
+    assert!(!unrelated.iter().any(|item| matches!(
+        item["label"].as_str(),
+        Some("position-at" | "preedit-text" | "get-text" | "line-count")
+    )));
+    let call = "component Demo inherits Window { f := TextArea {} out property <int> n <- f.position-at(1px, ";
+    let help = completion::signature_help(call, (0, call.len()), None);
+    assert!(
+        help["signatures"][0]["label"]
+            .as_str()
+            .is_some_and(|s| s.contains("position-at(x: length, y: length)")),
+        "{help}"
+    );
+    assert_eq!(help["activeParameter"], 1);
+    let valid = r#"export component App inherits Window {
+        f := TextArea { text: "山"; }
+        out property <bounds2d> box <- f.position-to-rectangle(f.text-length);
+        out property <length> caret-y <- f.cursor-rectangle.min.y;
+        out property <string> draft <- f.get-text(0, f.cursor-offset);
+    }"#;
+    let report = analysis::analyze(URI, valid, None).diagnostics;
+    assert!(report.is_empty(), "{report:?}");
+    for invalid in [
+        valid.replace("f.text-length", "1px"),
+        valid.replace("text:", "display-text:"),
+        valid.replace("f.get-text(0, f.cursor-offset)", "f.link-at(0px, 1px)"),
+    ] {
+        assert!(
+            !analysis::analyze(URI, &invalid, None)
+                .diagnostics
+                .is_empty(),
+            "{invalid}"
+        );
+    }
+}
+
+#[test]
 fn document_revision_is_an_integer_on_editors_and_selectable_text() {
     for kind in [
         "TextArea",
@@ -483,6 +550,109 @@ fn text_submission_completes_rules_and_read_only_status() {
 
     let items = complete_at("component App inherits Window { Rectangle { | } }");
     assert!(!items.iter().any(|item| item["label"] == "submit-when"));
+}
+
+#[test]
+fn text_view_accessible_labels_complete_only_stable_static_text_targets() {
+    for kind in [
+        "TextArea",
+        "TextEdit",
+        "LineEdit",
+        "TextInput",
+        "SearchField",
+        "ComboBox",
+    ] {
+        let items = complete_at(&format!(
+            "component Demo inherits Window {{ {kind} {{ cursor-|"
+        ));
+        for (name, ty) in [("cursor-visible", "bool"), ("cursor-color", "color")] {
+            assert!(
+                items
+                    .iter()
+                    .any(|item| item["label"] == name && item["detail"] == ty),
+                "{kind}.{name}"
+            );
+        }
+        assert!(!items.iter().any(|item| item["label"] == "cursor-rectangle"));
+    }
+    let source = "component Demo inherits Window { title := Label {} note := StyledText {} other := Button {} input := TextInput { accessible-labelled-by: | } }";
+    let items = complete_at(source);
+    for id in ["title", "note"] {
+        assert!(
+            items
+                .iter()
+                .any(|item| item["label"] == id && item["detail"] == "accessible label"),
+            "{id}: {items:?}"
+        );
+    }
+    assert!(
+        !items
+            .iter()
+            .any(|item| matches!(item["label"].as_str(), Some("input" | "other")))
+    );
+    let items = complete_at("component Demo inherits Window { Text { accessible-i|");
+    assert!(
+        items
+            .iter()
+            .any(|item| item["label"] == "accessible-ignored" && item["detail"] == "bool")
+    );
+    let valid = source.replace('|', "title;");
+    let report = analysis::analyze(URI, &valid, None).diagnostics;
+    assert!(report.is_empty(), "{report:?}");
+    for id in ["other", "input", "missing", "\"title\""] {
+        let invalid = source.replace('|', &format!("{id};"));
+        assert!(
+            !analysis::analyze(URI, &invalid, None)
+                .diagnostics
+                .is_empty(),
+            "{id}"
+        );
+    }
+}
+
+#[test]
+fn text_view_live_markup_has_typed_signatures_and_diagnostics() {
+    for (member, signature) in [
+        (
+            "from-html",
+            "Strings.from-html(text: string) -> styled-text",
+        ),
+        (
+            "from-markdown",
+            "Strings.from-markdown(text: string) -> styled-text",
+        ),
+        (
+            "plain-text",
+            "Strings.plain-text(value: styled-text) -> string",
+        ),
+    ] {
+        let call = format!(
+            "component App inherits Window {{ property <styled-text> body <- Strings.{member}("
+        );
+        let help = completion::signature_help(&call, (0, call.len()), None);
+        assert_eq!(help["signatures"][0]["label"], signature);
+        let items =
+            complete_at("component App inherits Window { property <styled-text> body <- Strings.|");
+        assert!(items.iter().any(|item| item["label"] == member), "{member}");
+    }
+    let source = r#"export component App inherits Window {
+        in property <string> input;
+        property <styled-text> rich <- Strings.from-html(root.input);
+        field := TextArea {
+            text <- Strings.plain-text(root.rich);
+            styled-content <- root.rich;
+        }
+        StyledText { text <- field.get-formatted-text(0, field.text-length); }
+    }"#;
+    let report = analysis::analyze(URI, source, None).diagnostics;
+    assert!(report.is_empty(), "{report:?}");
+    for bad in [
+        source.replace("from-html(root.input)", "from-html(true)"),
+        source.replace("plain-text(root.rich)", "plain-text(root.input)"),
+        source.replace("get-formatted-text", "get-text"),
+    ] {
+        assert!(!analysis::analyze(URI, &bad, None).diagnostics.is_empty());
+    }
 }
 
 #[test]

@@ -109,6 +109,10 @@ pub use swipe_delegate::SwipeDelegateGeometry;
 pub use swipe_gesture::SwipeDelivery;
 pub use table::{TableGeometry, table_heading_font_size};
 pub use text::font_scale::FontScale;
+#[doc(hidden)]
+pub use text::observation::EditorMeasure;
+#[doc(hidden)]
+pub use text::presentation::{DisplayText, display_text, editor_styles, entry_origin};
 use text::{label, password, styled_fragments, styled_text, text_area, visual_text};
 #[doc(hidden)]
 pub use text_area::is_basic_han_text;
@@ -249,6 +253,45 @@ pub trait TextMeasurer {
             |value| self.measure_node(node, value, f32::MAX).width,
         )
         .size
+    }
+
+    /// Hosts can reuse their exact label plans, including font fallback,
+    /// instead of measuring each line of a display item twice.
+    #[doc(hidden)]
+    fn observed_label(
+        &mut self,
+        node: &Node,
+        available: Size,
+        direction: Option<xrack_runtime::LayoutDirection>,
+    ) -> xrack_runtime::TextViewMetrics {
+        LabelPlan::measured_text(
+            node.text("text").unwrap_or(""),
+            available,
+            self.font_size(node),
+            LabelStyle::for_node(node, direction),
+            None,
+            |part| self.measure_node(node, part, f32::MAX).width,
+        )
+        .metrics
+    }
+
+    /// Provide the same line geometry as the host renderer. The default
+    /// shapes deterministic grapheme cells for a headless measurer.
+    #[doc(hidden)]
+    fn measure_editor(&mut self, node: &Node, request: EditorMeasure<'_>) -> TextAreaLayout {
+        request.measure(node, self)
+    }
+
+    #[doc(hidden)]
+    fn shape_observed_span(
+        &mut self,
+        node: &Node,
+        value: &str,
+        _style: xrack_runtime::TextStyle,
+    ) -> VisualTextLine {
+        text::observation::shape_default(value, |part| {
+            self.measure_node(node, part, f32::MAX).width
+        })
     }
 }
 

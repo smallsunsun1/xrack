@@ -58,6 +58,42 @@ impl Instance {
             Camera2DQuery(target, to_world, inputs) => {
                 self.eval_camera_2d_query(target, *to_world, inputs, args)
             }
+            TextQuery(target, method, inputs) => {
+                let values = self.arguments(inputs, args)?;
+                self.geometry_value(target, |handle| {
+                    let view = handle.text_view();
+                    Ok(match (method.as_str(), values.as_slice()) {
+                        ("content-width", []) => Value::Length(view.content_width()),
+                        ("content-height", []) => Value::Length(view.content_height()),
+                        ("line-count", []) => Value::Int(view.line_count()),
+                        ("text-length", []) => Value::Int(view.text_length()),
+                        ("truncated", []) => Value::Bool(view.truncated()),
+                        ("display-text", []) => Value::String(view.display_text()),
+                        ("preedit-text", []) => Value::String(view.preedit_text()),
+                        ("hovered-link", []) => Value::String(view.hovered_link()),
+                        ("cursor-rectangle", []) => Value::Bounds2D(view.cursor_rectangle()),
+                        ("get-text", [Value::Int(a), Value::Int(b)]) => {
+                            Value::String(view.get_text(*a, *b))
+                        }
+                        ("get-formatted-text", [Value::Int(a), Value::Int(b)]) => {
+                            Value::StyledText(view.get_formatted_text(*a, *b))
+                        }
+                        ("is-right-to-left", [Value::Int(a), Value::Int(b)]) => {
+                            Value::Bool(view.is_right_to_left(*a, *b))
+                        }
+                        ("position-to-rectangle", [Value::Int(i)]) => {
+                            Value::Bounds2D(view.position_to_rectangle(*i))
+                        }
+                        ("position-at", [Value::Length(x), Value::Length(y)]) => {
+                            Value::Int(view.position_at(*x, *y))
+                        }
+                        ("link-at", [Value::Length(x), Value::Length(y)]) => {
+                            Value::String(view.link_at(*x, *y))
+                        }
+                        _ => return Err(evaluation("invalid text query")),
+                    })
+                })?
+            }
             SpatialPoseQuery(target, method, inputs) => {
                 self.eval_spatial_pose_query(target, method, inputs, args)
             }

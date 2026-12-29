@@ -59,6 +59,7 @@ pub fn analyze(doc: &Document) -> Result<ir::Module, Vec<Diagnostic>> {
                     state_bindings: vec![],
                     state_timings: vec![],
                     initial_focus: None,
+                    accessible_label: None,
                     scroll_target: None,
                     split_fill: None,
                     layout_target,
@@ -100,6 +101,9 @@ pub fn analyze(doc: &Document) -> Result<ir::Module, Vec<Diagnostic>> {
                 }
                 LoweredMember::StateTiming(timing) => {
                     current_element(&mut elements).state_timings.push(timing)
+                }
+                LoweredMember::AccessibleLabel { target, .. } => {
+                    current_element(&mut elements).accessible_label = Some(target)
                 }
                 LoweredMember::InitialFocus { target, .. } => {
                     current_element(&mut elements).initial_focus = Some(target)

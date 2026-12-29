@@ -2789,6 +2789,7 @@ operations!(StringFunction {
     StartsWith => "starts-with", EndsWith => "ends-with", CharacterCount => "character-count",
     ReplaceAll => "replace-all", Lowercase => "lowercase", Uppercase => "uppercase",
     Split => "split", Join => "join",
+    FromMarkdown => "from-markdown", FromHtml => "from-html", PlainText => "plain-text",
     IsInt => "is-int", IsFloat => "is-float", ToInt => "to-int", ToFloat => "to-float",
 });
 
@@ -2800,9 +2801,13 @@ impl StringFunction {
     pub const fn result(self) -> crate::ast::Type {
         use crate::ast::Type;
         match self {
-            Self::Trim | Self::ReplaceAll | Self::Lowercase | Self::Uppercase | Self::Join => {
-                Type::String
-            }
+            Self::FromMarkdown | Self::FromHtml => Type::StyledText,
+            Self::Trim
+            | Self::ReplaceAll
+            | Self::Lowercase
+            | Self::Uppercase
+            | Self::Join
+            | Self::PlainText => Type::String,
             Self::Split => Type::StringList,
             Self::CharacterCount | Self::ToInt => Type::Int,
             Self::ToFloat => Type::Float,
@@ -8515,6 +8520,27 @@ const STANDARD_FUNCTIONS: &[Function] = &[
         ],
         "string",
         "Concatenates the fields with the separator between them. Bindings update when the fields change.",
+    ),
+    string(
+        StringFunction::FromMarkdown,
+        &[TEXT],
+        "styled-text",
+        "Formats runtime Markdown and supported inline HTML. Invalid or unsupported markup is displayed literally. Images are never loaded.",
+    ),
+    string(
+        StringFunction::FromHtml,
+        &[TEXT],
+        "styled-text",
+        "Formats a supported HTML fragment. Invalid or unsupported markup is displayed literally. No scripts or external resources are loaded.",
+    ),
+    string(
+        StringFunction::PlainText,
+        &[Parameter::with_type(
+            "value: styled-text",
+            &Type::StyledText,
+        )],
+        "string",
+        "Returns the visible characters of a styled value, without formatting or link destinations.",
     ),
     string(
         StringFunction::Lowercase,

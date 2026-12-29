@@ -115,6 +115,7 @@ impl<'m> Loader<'m> {
             scene_view_targets: loader.scene_view_targets,
             scene_item_targets: loader.scene_item_targets,
             scene_texture_size_targets: loader.scene_texture_size_targets,
+            text_view_targets: loader.text_view_targets,
             spatial_pose_targets: loader.spatial_pose_targets,
             camera_2d_targets: loader.camera_2d_targets,
             physics_body_targets: loader.physics_body_targets,

@@ -13,7 +13,8 @@ use std::{
 };
 use xrack_layout::{
     CalendarGeometry, Interaction, LayoutNode, MenuEntry, MenuPanel, NavigationKey, Rect,
-    SearchGeometry, SplitHandleRange, Target, TextPosition, swipe_view_selection, tooltip_text,
+    SearchGeometry, SplitHandleRange, Target, TextPosition, semantics, swipe_view_selection,
+    tooltip_text,
 };
 use xrack_renderer_wgpu::TextSystem;
 #[cfg(test)]
@@ -459,6 +460,7 @@ impl Projection {
             refresh_viewports: BTreeMap::new(),
             documents: BTreeMap::new(),
             nodes: Vec::new(),
+            labels: semantics::LabelRelations::default(),
             radio_groups: Vec::new(),
             lists: Vec::new(),
             ios_overlay: Vec::new(),
@@ -530,6 +532,10 @@ impl Projection {
         root.set_bounds(bounds(layout.bounds, scale));
         root.set_children(children);
         builder.nodes.push((ROOT, root));
+        for (field, label) in builder.labels.pairs() {
+            let id = builder.nodes[label].0;
+            builder.nodes[field].1.push_labelled_by(id);
+        }
 
         let Builder {
             nodes,
@@ -594,6 +600,7 @@ struct Builder<'a> {
     refresh_viewports: BTreeMap<NodeId, Option<ViewportHandle>>,
     documents: BTreeMap<NodeId, TextDocument>,
     nodes: Vec<(NodeId, AccessibleNode)>,
+    labels: semantics::LabelRelations,
     radio_groups: Vec<NodeId>,
     lists: Vec<NodeId>,
     ios_overlay: Vec<NodeId>,
@@ -867,6 +874,9 @@ impl Builder<'_> {
         row: Option<(RowKey, usize)>,
         view: Option<ItemKind>,
     ) -> Option<NodeId> {
+        if semantics::ignored(node) {
+            return None;
+        }
         let rect = item.visible_window_bounds(
             item.tab_header
                 .or_else(|| item.visible.then_some(item.bounds))?,
@@ -1287,6 +1297,7 @@ impl Builder<'_> {
         if ios_list_kind(node.kind) && node.list.is_some() {
             self.lists.push(id);
         }
+        self.labels.record(node, self.nodes.len());
         self.nodes.push((id, accessible));
         let refresh = (self.ios && node.boolean("pull-to-refresh", false))
             .then(|| self.input.refresh_viewport(self.scene, self.layout, path));
@@ -3246,7 +3257,7 @@ fn visible_tree_label<'a>(node: &'a Node, item: &LayoutNode) -> Option<&'a str> 
 }
 
 fn role(node: &Node, view: Option<ItemKind>) -> Role {
-    use xrack_layout::semantics::{self, Role as ItemRole};
+    use xrack_layout::semantics::Role as ItemRole;
     match semantics::role(node, view) {
         // AccessKit's Windows range provider treats Splitter as read-only.
         ItemRole::Splitter if cfg!(target_os = "windows") => Role::Slider,
@@ -3728,6 +3739,68 @@ mod tests {
             assert_eq!(node.description(), expected);
             assert!(node.supports_action(Action::Click));
             assert_eq!(update.nodes.len(), 2);
+        }
+    }
+
+    #[test]
+    fn text_view_label_relations_resolve_forward_references_only_in_the_exposed_tree() {
+        let mut window = Node::new("Window", None);
+        let target = xrack_runtime::GeometryHandle::default();
+        let mut field = Node::new("TextArea", Some("field"));
+        length(&mut field, "width", 190.);
+        length(&mut field, "height", 52.);
+        field.set_accessible_label(&target);
+        let mut label = Node::new("Label", Some("title"));
+        label.set_geometry_handle(&target);
+        length(&mut label, "y", 56.);
+        length(&mut label, "width", 190.);
+        length(&mut label, "height", 32.);
+        window.children.extend([field, label]);
+        let mut projection = Projection::default();
+        let mut previous = None;
+        for (ignored, visible, title, explicit, linked) in [
+            (false, true, "Message", "", true),
+            (false, true, "留言", "", true),
+            (true, true, "Message", "", false),
+            (false, true, "Message", "Note", false),
+            (false, false, "Message", "", false),
+            (false, true, "", "", false),
+            (false, true, "Message", "", true),
+        ] {
+            window.children[0].set_property("accessible-name", explicit.to_owned().into());
+            let label = &mut window.children[1];
+            label.set_property("text", title.to_owned().into());
+            label.set_property("visible", visible.into());
+            label.set_property("accessible-ignored", ignored.into());
+            let scene = Rc::new(window.clone());
+            let frame = Rc::new(layout(&scene, Size::new(200., 120.), &mut Text));
+            let input = Interaction::default();
+            let tree = projection
+                .update_tree(&scene, &frame, &input, 1., None, false)
+                .unwrap();
+            let (id, editor) = tree
+                .nodes
+                .iter()
+                .find(|(_, node)| node.role() == Role::MultilineTextInput)
+                .unwrap();
+            assert_eq!(*previous.get_or_insert(*id), *id);
+            let source = tree
+                .nodes
+                .iter()
+                .find(|(_, node)| node.role() == Role::Label);
+            if linked {
+                let (label, text) = source.unwrap();
+                assert_eq!(text.value(), Some(title));
+                assert_eq!(editor.labelled_by(), &[*label]);
+            } else {
+                assert!(editor.labelled_by().is_empty());
+            }
+            if ignored || !visible {
+                assert!(source.is_none());
+            }
+            if !explicit.is_empty() {
+                assert_eq!(editor.label(), Some(explicit));
+            }
         }
     }
 

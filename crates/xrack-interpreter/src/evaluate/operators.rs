@@ -164,6 +164,13 @@ pub(super) fn string_function(
 ) -> Result<Value> {
     use xrack_syntax::builtins::StringFunction::*;
     match (kind, inputs) {
+        (FromMarkdown, [Value::String(text)]) => Ok(Value::StyledText(
+            xrack_runtime::StyledText::markdown_or_plain(text),
+        )),
+        (FromHtml, [Value::String(text)]) => Ok(Value::StyledText(
+            xrack_runtime::StyledText::html_or_plain(text),
+        )),
+        (PlainText, [Value::StyledText(value)]) => Ok(Value::String(value.text().to_owned())),
         (Trim, [Value::String(text)]) => Ok(Value::String(text.trim().to_owned())),
         (IsEmpty, [Value::String(text)]) => Ok(Value::Bool(text.is_empty())),
         (Contains, [Value::String(text), Value::String(part)]) => {
