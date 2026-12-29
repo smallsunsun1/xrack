@@ -256,6 +256,9 @@ fn text_view_properties_queries_and_events_agree_in_cli_mcp_and_resources() {
         "reset-font-size()",
         "toggle-superscript()",
         "toggle-subscript()",
+        "set-heading-level(level: int)",
+        "set-paragraph-alignment(alignment: TextHorizontalAlignment)",
+        "reset-paragraph-alignment()",
         "insert-formatted-text(fragment: styled-text)",
     ] {
         assert!(

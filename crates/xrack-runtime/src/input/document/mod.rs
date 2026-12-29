@@ -7,11 +7,14 @@ mod export;
 mod inline;
 mod markup;
 mod model;
+mod paragraphs;
+pub(super) use paragraphs::paragraph_ranges;
 mod sections;
 mod typography;
 pub use editor::{DocumentMark, SelectionAttribute};
 pub use inline::RichTextFormat;
 pub use model::{DocumentChange, DocumentModel, TextDocument};
+pub use paragraphs::{HeadingLevel, ParagraphFormat, ParagraphStyle, StyledParagraph};
 pub use sections::DocumentSection;
 pub use typography::{FontFamilyName, InlineFontSize, TextBaseline};
 
@@ -211,6 +214,7 @@ impl RichDocument {
             first_block.id
         };
         let mut offset = 0;
+        let before = first_text.paragraph_style_at(0);
         for (index, line) in text.split('\n').enumerate() {
             if index != 0 {
                 replacement.push(builder.build_block(id)?);
@@ -221,6 +225,17 @@ impl RichDocument {
                     take_id(&mut next_id)?
                 };
             }
+            builder.paragraph = Some(if index == 0 && start != 0 {
+                before
+            } else if end == 0 && index + 1 == line_count && line.is_empty() {
+                last_text.paragraph_style_at(0)
+            } else if let Some(fragment) = fragment.filter(|value| !value.paragraphs().is_empty()) {
+                fragment.paragraph_style_at(offset)
+            } else if index == 0 {
+                before
+            } else {
+                before.continuation()
+            });
             if let Some(fragment) = fragment {
                 builder.append(fragment, offset..offset + line.len());
                 offset += line.len() + 1;
@@ -437,8 +452,9 @@ impl StyledText {
             return self.clone();
         }
         let mut part = ParagraphBuilder::default();
-        part.append(self, range);
-        Self::from_parts(part.text, part.runs, part.links).unwrap_or_default()
+        part.append(self, range.clone());
+        let clipped = Self::from_parts(part.text, part.runs, part.links).unwrap_or_default();
+        self.slice_paragraphs(range, clipped)
     }
 
     /// Display a transient IME replacement without writing to the document.
@@ -483,7 +499,7 @@ impl StyledText {
             link,
         );
         builder.append(self, replaced.end..text.len());
-        builder.finish()
+        self.preserve_paragraphs(replaced, marked, None, builder.finish()?)
     }
 }
 
@@ -492,11 +508,15 @@ struct ParagraphBuilder {
     text: String,
     runs: Vec<StyledRun>,
     links: Vec<StyledLink>,
+    paragraph: Option<ParagraphStyle>,
 }
 
 impl ParagraphBuilder {
     fn append(&mut self, source: &StyledText, range: Range<usize>) {
         let base = self.text.len();
+        if base == 0 && self.paragraph.is_none() {
+            self.paragraph = Some(source.paragraph_style_at(range.start));
+        }
         self.text.push_str(&source.text()[range.clone()]);
         let map_range = |start: usize, end: usize| {
             let start = start.max(range.start);
@@ -555,9 +575,10 @@ impl ParagraphBuilder {
     }
 
     fn build_block(self, id: DocumentBlockId) -> Result<DocumentBlock, DocumentError> {
+        let style = self.paragraph.unwrap_or_default();
         Ok(DocumentBlock {
             id,
-            kind: DocumentBlockKind::Paragraph(self.finish()?),
+            kind: DocumentBlockKind::Paragraph(self.finish()?.single_paragraph(style)?),
         })
     }
 

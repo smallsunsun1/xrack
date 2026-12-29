@@ -1443,6 +1443,8 @@ LogicalResult verification::verifyReferences(ComponentOp component,
                   "reset-text-background", "clear-formatting",
                   "set-font-size", "reset-font-size", "set-font-family",
                   "reset-font-family", "toggle-superscript", "toggle-subscript",
+                  "set-paragraph-alignment", "reset-paragraph-alignment",
+                  "set-heading-level",
                   "insert-formatted-text"}, true)
           .Default(false);
       if (richEdit && !hasWritableStyledContent(target)) {

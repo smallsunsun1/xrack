@@ -58,10 +58,28 @@ pub(crate) fn declaration(name: &Ident, text: &StyledText, shared: &TokenStream)
             ::xrack_runtime::StyledLink { start: #start, end: #end, href: ::std::borrow::Cow::Borrowed(#href) }
         }
     });
+    let init = if text.paragraphs().is_empty() {
+        quote!(::xrack_runtime::StyledText::from_compiled_parts(#plain, &[#(#runs),*], LINKS))
+    } else {
+        let paragraphs=text.paragraphs().iter().map(|p|{
+            let start=p.start;
+            let end=p.end;
+            let alignment=p.style.alignment.map_or_else(||quote!(::core::option::Option::None),|value|{
+                let name=quote::format_ident!("{}",format!("{value:?}"));
+                quote!(::core::option::Option::Some(::xrack_runtime::TextHorizontalAlignment::#name))
+            });
+            let heading=p.style.heading.map_or_else(||quote!(::core::option::Option::None),|value|{
+                let name=quote::format_ident!("{}",format!("{value:?}"));
+                quote!(::core::option::Option::Some(::xrack_runtime::HeadingLevel::#name))
+            });
+            quote!(::xrack_runtime::StyledParagraph{start:#start,end:#end,style: ::xrack_runtime::ParagraphStyle {alignment:#alignment,heading:#heading}})
+        });
+        quote!(::xrack_runtime::StyledText::from_compiled_document(#plain,&[#(#runs),*],LINKS,&[#(#paragraphs),*]))
+    };
     quote! {
         #shared static #name: ::xrack_runtime::StyledText = {
             static LINKS: &[::xrack_runtime::StyledLink] = &[#(#links),*];
-            ::xrack_runtime::StyledText::from_compiled_parts(#plain, &[#(#runs),*], LINKS)
+            #init
         };
     }
 }

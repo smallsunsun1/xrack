@@ -518,7 +518,7 @@ export component TextPreview inherits Window {
 // One two-way value, no host edit callback and no separate undo stack.
 export component RichPad inherits Window {
     title <- @tr("pad-window");
-    width: 960px; height: 692px;
+    width: 960px; height: 724px;
     background: #f1f4f0; color-scheme: light; accent-color: #145c49;
     in-out property <styled-text> note;
     out property <string> selected <- body.selected-text;
@@ -633,7 +633,43 @@ export component RichPad inherits Window {
                     edited(value) => { root.destination = ""; }
                 }
                 HorizontalLayout {
-                    height: 22px; spacing: 16px;
+                    height: 34px; spacing: 6px;
+                    normal-block := Tool {
+                        caption <- @tr("pad-paragraph"); available <- root.ready;
+                        mark <- body.heading-level == 0 ? CheckState.checked : CheckState.unchecked;
+                        triggered => { body.focus(); body.set-heading-level(0); }
+                    }
+                    main-heading := Tool {
+                        caption <- @tr("pad-heading-one"); strong: true; available <- root.ready;
+                        mark <- body.heading-level == 1 ? CheckState.checked : CheckState.unchecked;
+                        triggered => { body.focus(); body.set-heading-level(1); }
+                    }
+                    subheading := Tool {
+                        caption <- @tr("pad-heading-two"); available <- root.ready;
+                        mark <- body.heading-level == 2 ? CheckState.checked : CheckState.unchecked;
+                        triggered => { body.focus(); body.set-heading-level(2); }
+                    }
+                    Rectangle { width: 1px; background: #dfe7e2; }
+                    align-left := Tool {
+                        caption <- @tr("pad-left"); available <- root.ready;
+                        mark <- body.paragraph-alignment == TextHorizontalAlignment.left ? CheckState.checked : CheckState.unchecked;
+                        triggered => { body.focus(); body.set-paragraph-alignment(TextHorizontalAlignment.left); }
+                    }
+                    align-center := Tool {
+                        caption <- @tr("pad-center"); available <- root.ready;
+                        mark <- body.paragraph-alignment == TextHorizontalAlignment.center ? CheckState.checked : CheckState.unchecked;
+                        triggered => { body.focus(); body.set-paragraph-alignment(TextHorizontalAlignment.center); }
+                    }
+                    align-right := Tool {
+                        caption <- @tr("pad-right"); available <- root.ready;
+                        mark <- body.paragraph-alignment == TextHorizontalAlignment.right ? CheckState.checked : CheckState.unchecked;
+                        triggered => { body.focus(); body.set-paragraph-alignment(TextHorizontalAlignment.right); }
+                    }
+                    inherit-align := Tool {
+                        caption <- @tr("pad-inherit-align"); available <- root.ready;
+                        triggered => { body.focus(); body.reset-paragraph-alignment(); }
+                    }
+                    Rectangle { width: 10px; }
                     Label {
                         horizontal-stretch: 1; vertical-alignment: center;
                         font-size: 14px; color: #145c49; overflow: elide;

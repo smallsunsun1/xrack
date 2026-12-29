@@ -360,3 +360,104 @@ fn typography_preedit_inherits_caret_font_and_cancels_if_the_document_changes() 
     );
     p.assert_property("note", Demo::get_note, host);
 }
+
+fn heading(p: &mut Pair, n: i64) {
+    p.aot.update(|ui| ui.invoke_heading(n));
+    p.interpreter.update(|ui| {
+        ui.invoke("heading", &[Value::Int(n)]).unwrap();
+    });
+}
+
+#[test]
+fn paragraph_commands_share_undo_and_leave_the_next_paragraph_untouched() {
+    use xrack_runtime::{HeadingLevel, TextHorizontalAlignment::*};
+    let mut p = make();
+    let original = StyledText::from_html(r##"<a href="#n">A</a><br>BB<br>C"##).unwrap();
+    p.set("note", original.clone(), |ui| ui.set_note(original.clone()));
+    let chapter = StyledText::from_markdown("# First\n\n### Third").unwrap();
+    p.assert_property("chapter", Demo::get_chapter, chapter.clone());
+    assert_eq!(
+        chapter.paragraphs()[0].style.heading,
+        Some(HeadingLevel::H1)
+    );
+    select(&mut p, 5, 0);
+    p.assert_property("level", Demo::get_level, 0);
+    let natural = p.aot.component().get_cursor_box();
+    let height = p.aot.component().get_measured_height();
+    command(&mut p, "align-right", |ui| ui.invoke_align_right());
+    let right = document(&p);
+    assert_eq!(right.text(), original.text());
+    assert_eq!(right.links(), original.links());
+    assert_eq!(right.paragraphs().len(), 2);
+    p.assert_property("alignment", Demo::get_alignment, Right);
+    assert_eq!(right.paragraph_style_at(5).alignment, None);
+    let aligned = p.aot.component().get_cursor_box();
+    p.assert_property("cursor-box", Demo::get_cursor_box, aligned);
+    assert!(aligned.min().x.0 - natural.min().x.0 > 200.);
+    p.assert_property("caret", Demo::get_caret, 0);
+    heading(&mut p, 2);
+    p.assert_property("level", Demo::get_level, 2);
+    p.assert_property("mirror-level", Demo::get_mirror_level, 2);
+    let h2 = document(&p);
+    assert!(p.aot.component().get_measured_height().0 > height.0);
+    assert_eq!(h2.paragraph_style_at(2).heading, Some(HeadingLevel::H2));
+    assert_eq!(h2.paragraph_style_at(5).heading, None);
+    assert_eq!(h2.runs(), original.runs());
+    assert_eq!(h2.links(), original.links());
+    p.assert_property("edits", Demo::get_edits, 0);
+    undo(&mut p);
+    p.assert_property("note", Demo::get_note, right.clone());
+    p.assert_property("selected", Demo::get_selected, "A\nBB\n".into());
+    p.assert_property("caret", Demo::get_caret, 0);
+    undo(&mut p);
+    p.assert_property("note", Demo::get_note, original.clone());
+    p.assert_property("cursor-box", Demo::get_cursor_box, natural);
+    redo(&mut p);
+    redo(&mut p);
+    p.assert_property("note", Demo::get_note, h2.clone());
+    heading(&mut p, 7);
+    p.assert_property("note", Demo::get_note, h2);
+    heading(&mut p, 0);
+    command(&mut p, "inherit-alignment", |ui| {
+        ui.invoke_inherit_alignment()
+    });
+    p.assert_property("note", Demo::get_note, original);
+}
+
+#[test]
+fn paragraph_empty_caret_enter_and_stale_composition_respect_the_same_style_owner() {
+    use xrack_runtime::{HeadingLevel, TextHorizontalAlignment::Center};
+    let mut p = make();
+    p.set("note", StyledText::default(), |ui| {
+        ui.set_note(StyledText::default())
+    });
+    select(&mut p, 0, 0);
+    command(&mut p, "align-center", |ui| ui.invoke_align_center());
+    heading(&mut p, 1);
+    let blank = document(&p);
+    assert_eq!(blank.paragraph_style_at(0).heading, Some(HeadingLevel::H1));
+    p.assert_property("level", Demo::get_level, 1);
+    for text in ["Heading", "\n", "Body"] {
+        assert!(p.aot.edit_focused(EditAction::Insert(text)));
+        assert!(p.interpreter.edit_focused(EditAction::Insert(text)));
+    }
+    let written = document(&p);
+    assert_eq!(written.text(), "Heading\nBody");
+    assert_eq!(
+        written.paragraph_style_at(0).heading,
+        Some(HeadingLevel::H1)
+    );
+    assert_eq!(written.paragraph_style_at(8).heading, None);
+    p.assert_property("level", Demo::get_level, 0);
+    p.assert_property("alignment", Demo::get_alignment, Center);
+    assert!(p.aot.begin_composition(51) && p.interpreter.begin_composition(51));
+    heading(&mut p, 3);
+    p.assert_property("note", Demo::get_note, written.clone());
+    let replacement = written.with_paragraphs(vec![]).unwrap();
+    p.set("note", replacement.clone(), |ui| {
+        ui.set_note(replacement.clone())
+    });
+    assert!(!p.aot.finish_composition(51, "late") && !p.interpreter.finish_composition(51, "late"));
+    p.assert_property("back", Demo::get_back, false);
+    p.assert_property("note", Demo::get_note, replacement);
+}

@@ -117,18 +117,21 @@ impl StyledText {
         if plain.chars().any(|ch| ch.is_control() && ch != '\n') {
             return None;
         }
-        let html = match html.split_once("<!--StartFragment-->") {
-            Some((_, body)) => body.split_once("<!--EndFragment-->")?.0,
+        let (html, initial) = match html.split_once("<!--StartFragment-->") {
+            Some((prefix, body)) => (
+                body.split_once("<!--EndFragment-->")?.0,
+                first_clipboard_paragraph(prefix).ok()?,
+            ),
             None if html.contains("<!--EndFragment-->") => return None,
-            None => html,
+            None => (html, Default::default()),
         };
         // Keep spaces inside their original links and marks when the
         // clipboard places white-space rules outside the fragment.
-        let value = Import::fragment(html, HtmlMode::VerbatimClipboard)?;
+        let value = Import::fragment(html, HtmlMode::VerbatimClipboard, initial)?;
         let value = if value.text() == plain {
             value
         } else {
-            Import::fragment(html, HtmlMode::Clipboard)?
+            Import::fragment(html, HtmlMode::Clipboard, initial)?
         };
         (value.text() == plain
             && value
@@ -147,8 +150,9 @@ enum HtmlMode {
 }
 
 impl Import {
-    fn fragment(html: &str, mode: HtmlMode) -> Option<StyledText> {
+    fn fragment(html: &str, mode: HtmlMode, initial: crate::ParagraphStyle) -> Option<StyledText> {
         let mut importer = Self::default();
+        importer.text.paragraph = initial;
         importer.tokens(html, mode).ok()?;
         // A clipboard is a flat fragment. Avoid splitting a long link into
         // a separate copy of its destination for every line of text.
@@ -173,11 +177,13 @@ struct Import {
     blocks: Vec<Pending>,
     tags: Vec<Frame>,
     pending_space: bool,
+    compact_block: bool,
 }
 
 struct Frame {
     name: String,
     style: TextStyle,
+    paragraph: crate::ParagraphStyle,
     preserve_spaces: bool,
     depth: usize,
 }
@@ -294,13 +300,16 @@ impl Import {
                 // inside another. Accept only a matched separator pair.
                 Token::String(value)
                     if paragraph_gap && string(&value.value)?.trim().is_empty() => {}
-                Token::StartTag(tag) if paragraph_gap && clipboard_paragraph(&tag)? => {
-                    self.text.append("\n", TextStyle::default());
+                Token::StartTag(tag) if paragraph_gap => {
+                    let style = clipboard_paragraph(&tag)?;
+                    self.text.compact_paragraph(style, true);
                     paragraph_gap = false;
                 }
                 _ if paragraph_gap => return Err(Markup("invalid paragraph boundary")),
                 Token::EndTag(tag)
-                    if mode != HtmlMode::Document && self.tags.is_empty() && tag.name == b"p" =>
+                    if mode != HtmlMode::Document
+                        && self.tags.is_empty()
+                        && paragraph_element(string(&tag.name)?) =>
                 {
                     self.pending_space = false;
                     paragraph_gap = true;
@@ -365,7 +374,8 @@ impl Import {
                 "lang" | "dir" | "title" | "id" | "class" => true,
                 "href" => name == "a",
                 "alt" | "src" | "width" | "height" => name == "img",
-                "style" => name == "span",
+                "style" => name == "span" || paragraph_element(name),
+                "align" => paragraph_element(name),
                 "start" => name == "ol",
                 "charset" => name == "meta",
                 _ => false,
@@ -404,12 +414,24 @@ impl Import {
             self.space();
         }
         let previous = self.text.style.clone();
+        let paragraph = self.text.paragraph;
         let mut preserve_spaces =
             name == "pre" || self.tags.last().is_some_and(|f| f.preserve_spaces);
+        if paragraph_element(name) {
+            let block = paragraph_tag(&tag, paragraph)?;
+            preserve_spaces |= block.preserve;
+            if block.compact {
+                self.text.compact_paragraph(block.style, self.compact_block);
+            } else {
+                self.text.paragraph = block.style;
+            }
+            self.compact_block = block.compact;
+        }
         match name {
             "html" | "head" | "body" | "title" | "p" | "div" | "article" | "section" | "main"
             | "figure" | "figcaption" | "blockquote" => {}
-            "b" | "strong" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => self.text.style.bold = true,
+            "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {}
+            "b" | "strong" => self.text.style.bold = true,
             "i" | "em" => self.text.style.italic = true,
             "u" | "ins" => self.text.style.underline = true,
             "del" | "s" | "strike" => self.text.style.strikethrough = true,
@@ -418,7 +440,12 @@ impl Import {
             "code" | "kbd" | "pre" => self.text.style.monospace = true,
             "span" => {
                 if let Some(css) = attr(&tag, b"style")? {
-                    inline_style(&mut self.text.style, css, &mut preserve_spaces)?;
+                    inline_style(
+                        &mut self.text.style,
+                        css,
+                        &mut preserve_spaces,
+                        self.text.paragraph.heading,
+                    )?;
                 }
             }
             "a" => {
@@ -454,6 +481,7 @@ impl Import {
         self.tags.push(Frame {
             name: name.to_owned(),
             style: previous,
+            paragraph,
             preserve_spaces,
             depth: self.text.stack.len(),
         });
@@ -481,43 +509,105 @@ impl Import {
             self.text.paragraph_break = true;
         }
         self.text.style = frame.style;
+        self.text.paragraph = frame.paragraph;
         Ok(())
     }
 }
 
-// Clipboard paragraph margins are discarded. Only numeric layout values
-// are accepted. Embedded stylesheets, URLs and event attributes stay out.
-fn clipboard_paragraph(tag: &StartTag<()>) -> Result<bool> {
-    if tag.name != b"p"
-        || tag.self_closing
-        || tag.attributes.keys().any(|key| key.as_ref() != b"style")
-    {
-        return Ok(false);
+fn paragraph_element(name: &str) -> bool {
+    matches!(name, "p" | "div" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6")
+}
+
+fn parse_alignment(value: &str) -> Result<crate::TextHorizontalAlignment> {
+    use crate::TextHorizontalAlignment::*;
+    Ok(match value.trim().to_ascii_lowercase().as_str() {
+        "left" => Left,
+        "center" => Center,
+        "right" => Right,
+        "start" => Start,
+        "end" => End,
+        _ => return Err(Markup("unsupported paragraph alignment")),
+    })
+}
+
+#[derive(Default)]
+struct ParagraphTag {
+    style: crate::ParagraphStyle,
+    compact: bool,
+    preserve: bool,
+}
+
+/// Keep only paragraph properties with a local representation. Numeric
+/// margins in a Qt clipboard are harmless hints, never executable CSS.
+fn paragraph_tag(tag: &StartTag<()>, inherited: crate::ParagraphStyle) -> Result<ParagraphTag> {
+    let name = string(&tag.name)?;
+    let mut result = ParagraphTag {
+        style: inherited,
+        ..Default::default()
+    };
+    if let Some(level) = name.strip_prefix('h').and_then(|v| v.parse().ok()) {
+        result.style.heading = crate::HeadingLevel::new(level);
+    }
+    if let Some(align) = attr(tag, b"align")? {
+        result.style.alignment = Some(parse_alignment(align)?);
     }
     let style = attr(tag, b"style")?.unwrap_or_default();
-    Ok(style
+    for part in style
         .split(';')
         .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .all(|declaration| {
-            let Some((key, value)) = declaration.split_once(':') else {
-                return false;
-            };
-            let value = value.trim();
-            matches!(
-                key.trim(),
-                "margin-top"
-                    | "margin-bottom"
-                    | "margin-left"
-                    | "margin-right"
-                    | "text-indent"
-                    | "-qt-block-indent"
-            ) && value
-                .strip_suffix("px")
-                .unwrap_or(value)
-                .parse::<f32>()
-                .is_ok_and(f32::is_finite)
-        }))
+        .filter(|part| !part.is_empty())
+    {
+        let (key, value) = part
+            .split_once(':')
+            .ok_or(Markup("invalid paragraph style"))?;
+        let value = value.trim();
+        match key.trim().to_ascii_lowercase().as_str() {
+            "text-align" => result.style.alignment = Some(parse_alignment(value)?),
+            "white-space" if matches!(value, "pre" | "pre-wrap") => result.preserve = true,
+            "margin" if matches!(value, "0" | "0px") => result.compact = true,
+            "margin-top" | "margin-bottom" | "margin-left" | "margin-right" | "text-indent"
+            | "-qt-block-indent"
+                if value
+                    .strip_suffix("px")
+                    .unwrap_or(value)
+                    .parse::<f32>()
+                    .is_ok_and(f32::is_finite) => {}
+            _ => return Err(Markup("unsupported paragraph style")),
+        }
+    }
+    Ok(result)
+}
+
+fn clipboard_paragraph(tag: &StartTag<()>) -> Result<crate::ParagraphStyle> {
+    if !paragraph_element(string(&tag.name)?)
+        || tag.self_closing
+        || tag
+            .attributes
+            .keys()
+            .any(|key| !matches!(key.as_ref(), b"style" | b"align"))
+    {
+        return Err(Markup("invalid clipboard paragraph"));
+    }
+    Ok(paragraph_tag(tag, Default::default())?.style)
+}
+
+/// CF_HTML and Qt place the initial block's tag before StartFragment.
+/// Only accept a single adjacent opening tag. Never import header text,
+/// stylesheets or resources outside the fragment.
+fn first_clipboard_paragraph(prefix: &str) -> Result<crate::ParagraphStyle> {
+    let source = prefix.trim_end();
+    if let Some(index) = source.rfind('<')
+        && source.ends_with('>')
+    {
+        let mut tokens = Tokenizer::new(&source[index..]);
+        if let Some(Ok(Token::StartTag(tag))) = tokens.next()
+            && tokens.next().is_none()
+            && paragraph_element(string(&tag.name)?)
+        {
+            return clipboard_paragraph(&tag);
+        }
+    }
+    Ok(Default::default())
 }
 
 fn inline_font_size(value: &str) -> Result<crate::InlineFontSize> {
@@ -539,7 +629,12 @@ fn inline_font_size(value: &str) -> Result<crate::InlineFontSize> {
 }
 
 // This allowlist maps author formatting to TextStyle. It never evaluates CSS.
-fn inline_style(style: &mut TextStyle, input: &str, preserve_spaces: &mut bool) -> Result<()> {
+fn inline_style(
+    style: &mut TextStyle,
+    input: &str,
+    preserve_spaces: &mut bool,
+    heading: Option<crate::HeadingLevel>,
+) -> Result<()> {
     for declaration in input.split(';').map(str::trim).filter(|s| !s.is_empty()) {
         let (name, value) = declaration
             .split_once(':')
@@ -577,6 +672,16 @@ fn inline_style(style: &mut TextStyle, input: &str, preserve_spaces: &mut bool) 
                         .ok_or(Markup("expected a single local font family"))?,
                 );
             }
+            // Qt exports the heading's default size as an equivalent keyword.
+            ("font-size", v)
+                if heading.is_some_and(|level| match level {
+                    crate::HeadingLevel::H1 => v == "xx-large",
+                    crate::HeadingLevel::H2 => v == "x-large",
+                    crate::HeadingLevel::H3 => v == "large",
+                    crate::HeadingLevel::H4 => v == "medium",
+                    crate::HeadingLevel::H5 => v == "small",
+                    crate::HeadingLevel::H6 => v == "x-small",
+                }) => {}
             ("font-size", v) => style.font_size = Some(inline_font_size(v)?),
             ("vertical-align", "sub") => style.baseline = crate::TextBaseline::Subscript,
             ("vertical-align", "super") => style.baseline = crate::TextBaseline::Superscript,

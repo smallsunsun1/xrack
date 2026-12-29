@@ -1517,9 +1517,12 @@ pub(crate) fn draw_area(
     let selected_color = node.color("selected-text-color").map(color);
     let highlight = color(theme.text_selection(node));
     canvas.intersect_scissor(area.x, area.y, area.width, area.height);
-    let styled = display
+    let projected = display
         .styles
         .as_deref()
+        .map(|text| text_system.styled_projection(node, text));
+    let styled = projected
+        .as_ref()
         .map(|styles| crate::text::editor::StyledEditor {
             system: text_system,
             node,

@@ -91,6 +91,7 @@ pub struct TextView {
     links: Property<Rc<[TextViewLink]>>,
     hovered: Property<Rc<str>>,
     marks: Property<SelectionMarks>,
+    paragraph: Property<crate::ParagraphStyle>,
 }
 
 fn update(value: &Property<Rc<str>>, text: &str) {
@@ -207,6 +208,9 @@ impl TextView {
     }
 
     pub fn clear(&self) {
+        if self.observes(text_query::PARAGRAPH) {
+            self.publish_paragraph(Default::default());
+        }
         self.publish_text("", None, "", "", false);
         self.publish_cursor(Bounds2D::default());
         self.publish_metrics(TextViewMetrics::default());
@@ -222,6 +226,22 @@ impl TextView {
 
     pub fn selection_bold(&self) -> CheckState {
         self.marks.get(Default::default).bold
+    }
+
+    pub fn publish_paragraph(&self, style: crate::ParagraphStyle) {
+        self.paragraph.set_if_changed(style);
+    }
+    pub fn paragraph_alignment(&self) -> crate::TextHorizontalAlignment {
+        self.paragraph
+            .get(Default::default)
+            .alignment
+            .unwrap_or_default()
+    }
+    pub fn heading_level(&self) -> i64 {
+        self.paragraph
+            .get(Default::default)
+            .heading
+            .map_or(0, |level| i64::from(level.number()))
     }
     pub fn selection_italic(&self) -> CheckState {
         self.marks.get(Default::default).italic

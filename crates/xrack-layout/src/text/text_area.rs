@@ -416,12 +416,25 @@ impl TextAreaLayout {
     }
 
     pub fn aligned(
-        mut self,
+        self,
         text: &str,
         alignment: TextAlignment,
         advance: impl Fn(&str) -> f32,
     ) -> Self {
-        self.offsets = alignment.has_offset().then(|| {
+        self.aligned_paragraphs(text, None, alignment, advance)
+    }
+
+    #[doc(hidden)]
+    pub fn aligned_paragraphs(
+        mut self,
+        text: &str,
+        document: Option<&xrack_runtime::StyledText>,
+        alignment: TextAlignment,
+        advance: impl Fn(&str) -> f32,
+    ) -> Self {
+        self.offsets = (alignment.has_offset()
+            || document.is_some_and(|d| !d.paragraphs().is_empty()))
+        .then(|| {
             self.lines
                 .iter()
                 .enumerate()
@@ -431,7 +444,9 @@ impl TextAreaLayout {
                         || (advance(value), get_base_direction(value) == Direction::Rtl),
                         |line| (line.width(), line.is_rtl()),
                     );
-                    alignment.offset((self.area.width - width - 1.0).max(0.0), rtl)
+                    alignment
+                        .at_paragraph(document, line.start)
+                        .offset((self.area.width - width - 1.0).max(0.0), rtl)
                 })
                 .collect()
         });

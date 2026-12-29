@@ -262,6 +262,13 @@ pub(crate) fn project_text(
     let styles = node.styled_text("styled-content").filter(|rich| {
         mask.is_none() && is_multiline_text_input(node.kind) && rich.text() == source
     });
+    let projection = styles.map(|doc| {
+        text_system.map_or_else(
+            || doc.resolve_headings(font_size(node)),
+            |system| system.styled_projection(node, doc),
+        )
+    });
+    let styles = projection.as_ref();
     let editor = input.displayed_editor(node, path);
     let displayed_mask = node
         .password_masked()
@@ -416,6 +423,7 @@ pub(crate) fn project_text(
             let id = allocate_id(start_byte, text);
             let mut run = text_run(text, offsets, &word_starts);
             annotate_run(&mut run, node, style, link, text_system);
+            annotate_paragraph(&mut run, styles, start_byte);
             if first != 0
                 && let Some((previous_id, previous)) = nodes.last_mut()
             {
@@ -464,10 +472,18 @@ pub(crate) fn project_styled_text(
     layout: &xrack_layout::LayoutNode,
     path: &[usize],
     scale: f64,
+    text_system: Option<&TextSystem>,
     mut allocate_id: impl FnMut(usize, &str) -> NodeId,
 ) -> (TextDocument, Vec<(NodeId, AccessibleNode)>) {
     let value = text_input_value(node);
     let styles = node.styled_text("text").filter(|rich| rich.text() == value);
+    let projection = styles.map(|doc| {
+        text_system.map_or_else(
+            || doc.resolve_headings(font_size(node)),
+            |system| system.styled_projection(node, doc),
+        )
+    });
+    let styles = projection.as_ref();
     let mut fragments = layout
         .styled_text
         .iter()
@@ -521,7 +537,8 @@ pub(crate) fn project_styled_text(
             let text = &value[start..end];
             let id = allocate_id(start, text);
             let mut run = text_run(text, offsets, &starts);
-            annotate_run(&mut run, node, style, link, None);
+            annotate_run(&mut run, node, style, link, text_system);
+            annotate_paragraph(&mut run, styles, start);
             if let Some(((bounds, _, _), positions)) = geometry.as_ref().zip(positions.as_ref()) {
                 publish_geometry(
                     &mut run,
@@ -575,6 +592,22 @@ fn annotated_span<'a>(
     // Keep the same character boundaries as the selection and bidi geometry.
     let count = offsets[first..=limit].partition_point(|byte| *byte < span.end);
     (first + count, style, link.map(|l| l.href.as_ref()))
+}
+
+fn annotate_paragraph(run: &mut AccessibleNode, document: Option<&StyledText>, start: usize) {
+    use xrack_runtime::TextHorizontalAlignment;
+    let Some(style) = document.map(|doc| doc.paragraph_style_at(start)) else {
+        return;
+    };
+    if let Some(level) = style.heading {
+        run.set_level(level.number().into());
+    }
+    match style.alignment {
+        Some(TextHorizontalAlignment::Center) => run.set_text_align(accesskit::TextAlign::Center),
+        Some(TextHorizontalAlignment::Left) => run.set_text_align(accesskit::TextAlign::Left),
+        Some(TextHorizontalAlignment::Right) => run.set_text_align(accesskit::TextAlign::Right),
+        _ => {}
+    }
 }
 
 fn annotate_run(

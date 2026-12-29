@@ -814,6 +814,9 @@ fn formatted_commands_require_a_writable_styled_owner_and_typed_arguments() {
                 "reset-font-family",
                 "toggle-superscript",
                 "toggle-subscript",
+                "set-heading-level",
+                "set-paragraph-alignment",
+                "reset-paragraph-alignment",
                 "insert-formatted-text",
                 "clear-formatting",
             ] {

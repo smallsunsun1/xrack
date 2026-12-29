@@ -230,6 +230,24 @@ pub(crate) const RICH_TEXT_EDITING: &[BuiltinSignature] = &[
         "Lower the selection or future input, replacing superscript. Toggle again to restore the normal baseline."
     ),
     method!(
+        "set-paragraph-alignment",
+        ["alignment: TextHorizontalAlignment"],
+        None,
+        "Align all selected paragraphs, or just the paragraph at the caret."
+    ),
+    method!(
+        "reset-paragraph-alignment",
+        [],
+        None,
+        "Restore the control's horizontal alignment on the selected paragraphs."
+    ),
+    method!(
+        "set-heading-level",
+        ["level: int"],
+        None,
+        "Set heading level 1 through 6, or use 0 to restore body text and preserve inline styles."
+    ),
+    method!(
         "clear-formatting",
         [],
         None,

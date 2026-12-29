@@ -885,3 +885,200 @@ fn typography_document_and_preedit_preserve_directed_selection_links_and_typing(
     assert!(restored.runs().iter().all(|r| r.style.baseline == Normal));
     assert_eq!(restored.links(), original.links());
 }
+
+#[test]
+fn paragraph_formats_round_trip_headings_empty_lines_and_links_without_changing_text() {
+    use crate::TextHorizontalAlignment::*;
+    let html = r##"<h2 align="right">北<span style="font-size:18px">风</span></h2><p style="text-align:center"><a href="#map">South</a></p>"##;
+    let value = StyledText::from_html(html).unwrap();
+    assert_eq!(value.text(), "北风\n\nSouth");
+    assert_eq!(value.paragraphs().len(), 2);
+    assert_eq!(
+        value.paragraph_style_at(0),
+        ParagraphStyle {
+            alignment: Some(Right),
+            heading: Some(HeadingLevel::H2)
+        }
+    );
+    assert_eq!(value.paragraph_style_at(7), ParagraphStyle::default());
+    assert_eq!(value.paragraph_style_at(8).alignment, Some(Center));
+    let shown = value.resolve_headings(16.);
+    assert_eq!(shown.text(), value.text());
+    assert_eq!(shown.links(), value.links());
+    assert_eq!(shown.runs()[0].style.font_size.unwrap().pixels(), 24.);
+    assert!(shown.runs()[0].style.bold);
+    assert_eq!(shown.runs()[1].style.font_size.unwrap().pixels(), 18.);
+    assert_eq!(value.runs().len(), 1);
+    let encoded = value.to_html();
+    assert_eq!(StyledText::from_html(&encoded).unwrap(), value, "{encoded}");
+    assert_eq!(
+        StyledText::from_clipboard_html(value.text(), &encoded),
+        Some(value.clone())
+    );
+    let clipped = value.clipped(3..10);
+    assert_eq!(clipped.text(), "风\n\nSo");
+    assert_eq!(
+        clipped.paragraph_style_at(0).heading,
+        Some(HeadingLevel::H2)
+    );
+    assert_eq!(clipped.paragraph_style_at(5).alignment, Some(Center));
+    assert_eq!(
+        StyledText::from_html(&value.html_fragment(3..10).unwrap()).unwrap(),
+        clipped
+    );
+    let mut doc = RichDocument::from_styled_text(value.clone()).unwrap();
+    doc.select_offsets(8, 0).unwrap();
+    doc.format_paragraphs(ParagraphFormat::Alignment(Some(Left)))
+        .unwrap();
+    let edited = doc.styled_text().unwrap();
+    assert_eq!(edited.paragraph_style_at(0).alignment, Some(Left));
+    assert_eq!(edited.paragraph_style_at(7).alignment, Some(Left));
+    assert_eq!(edited.paragraph_style_at(8).alignment, Some(Center));
+    assert_eq!(edited.links(), value.links());
+    assert!(doc.undo());
+    assert_eq!(doc.selection_offsets().unwrap(), (8, 0));
+    assert_eq!(doc.styled_text().unwrap(), value);
+    assert!(doc.redo());
+    assert_eq!(doc.styled_text().unwrap(), edited);
+}
+
+#[test]
+fn paragraph_splice_rules_agree_for_flat_and_block_documents() {
+    use crate::TextHorizontalAlignment::*;
+    let input = StyledText::from_plain_text("First\nNext")
+        .with_paragraph_format(1..1, ParagraphFormat::Heading(Some(HeadingLevel::H1)))
+        .unwrap()
+        .with_paragraph_format(0..5, ParagraphFormat::Alignment(Some(Center)))
+        .unwrap()
+        .with_paragraph_format(6..6, ParagraphFormat::Alignment(Some(Right)))
+        .unwrap();
+    let first = input.paragraph_style_at(0);
+    let second = input.paragraph_style_at(6);
+    for (range, inserted) in [
+        (0..0, "Title\n"),
+        (5..5, "\n"),
+        (2..2, "\n"),
+        (1..4, "A"),
+        (0..6, ""),
+        (5..6, ""),
+        (0..10, "new"),
+        (6..10, "end"),
+        (10..10, "\n"),
+    ] {
+        let flat = input
+            .with_typed_text(range.clone(), inserted, None)
+            .unwrap();
+        let mut doc = RichDocument::from_styled_text(input.clone()).unwrap();
+        doc.select_offsets(range.end, range.start).unwrap();
+        doc.replace_selection(inserted).unwrap();
+        assert_eq!(doc.styled_text().unwrap(), flat, "{range:?} {inserted:?}");
+        assert!(doc.undo());
+        assert_eq!(doc.styled_text().unwrap(), input);
+    }
+    let split = input.with_typed_text(5..5, "\n", None).unwrap();
+    assert_eq!(split.paragraph_style_at(0), first);
+    assert_eq!(
+        split.paragraph_style_at(6),
+        ParagraphStyle {
+            alignment: Some(Center),
+            heading: None
+        }
+    );
+    assert_eq!(split.paragraph_style_at(7), second);
+    let removed = input.with_typed_text(0..6, "", None).unwrap();
+    assert_eq!(removed.paragraph_style_at(0), second);
+    let merged = input.with_typed_text(5..6, "", None).unwrap();
+    assert_eq!(merged.paragraph_style_at(0), first);
+    let fragment = StyledText::from_plain_text("a\nb\n")
+        .with_paragraph_format(0..3, ParagraphFormat::Heading(Some(HeadingLevel::H3)))
+        .unwrap();
+    let pasted = input.with_fragment(6..6, &fragment).unwrap();
+    assert_eq!(pasted.paragraph_style_at(6).heading, Some(HeadingLevel::H3));
+    assert_eq!(pasted.paragraph_style_at(10), second);
+    let mut doc = RichDocument::from_styled_text(input.clone()).unwrap();
+    doc.select_offsets(6, 6).unwrap();
+    doc.replace_selection_with_styled_text(&fragment).unwrap();
+    assert_eq!(doc.styled_text().unwrap(), pasted);
+}
+
+#[test]
+fn paragraph_validation_preserves_crlf_and_empty_paragraphs() {
+    let text = StyledText::from_plain_text("X\r\n\r\n中\n");
+    let style = ParagraphStyle {
+        alignment: Some(crate::TextHorizontalAlignment::Right),
+        heading: None,
+    };
+    let record = |start, end| StyledParagraph { start, end, style };
+    for bad in [
+        vec![record(1, 1)],
+        vec![record(0, 2)],
+        vec![record(2, 3)],
+        vec![record(0, 1), record(0, 1)],
+        vec![record(0, 1), record(5, 7)],
+        vec![record(5, 8), record(3, 3)],
+        vec![record(0, 9999)],
+    ] {
+        assert!(text.with_paragraphs(bad).is_err());
+    }
+    let rich = text
+        .with_paragraphs(vec![record(0, 1), record(3, 3), record(5, 8), record(9, 9)])
+        .unwrap();
+    let normalized = rich.normalized_lines().unwrap();
+    assert_eq!(normalized.text(), "X\n\n中\n");
+    assert_eq!(
+        normalized.paragraphs(),
+        &[record(0, 1), record(2, 2), record(3, 6), record(7, 7)]
+    );
+    assert_eq!(
+        StyledText::from_html(&normalized.to_html()).unwrap(),
+        normalized
+    );
+    let empty = StyledText::default()
+        .with_paragraph_format(0..0, ParagraphFormat::Alignment(style.alignment))
+        .unwrap();
+    assert_eq!(empty.paragraph_style_at(0), style);
+    assert_eq!(
+        empty
+            .with_typed_text(0..0, "A", None)
+            .unwrap()
+            .paragraph_style_at(0),
+        style
+    );
+}
+
+#[test]
+fn paragraph_import_and_clipboard_recover_the_initial_block_only() {
+    use crate::TextHorizontalAlignment::*;
+    let source = "<html><body><p align=\"right\" style=\"margin-top:12px;\"><!--StartFragment-->Right</p>\n<p style=\"margin-bottom:1px;\">Left<!--EndFragment--></p></body></html>";
+    let doc = StyledText::from_clipboard_html("Right\r\nLeft", source).unwrap();
+    assert_eq!(doc.paragraph_style_at(0).alignment, Some(Right));
+    assert_eq!(doc.paragraph_style_at(6).alignment, None);
+    assert_eq!(StyledText::from_html(&doc.to_html()).unwrap(), doc);
+    for bad in [
+        source.replace("right", "remote"),
+        source.replace("align=", "onload="),
+        source.replace("margin-top:12px", "background:url(file.png)"),
+    ] {
+        assert!(StyledText::from_clipboard_html("Right\nLeft", &bad).is_none());
+    }
+    let headings = StyledText::from_markdown("# First\n\n### Third").unwrap();
+    assert_eq!(
+        headings.paragraph_style_at(0).heading,
+        Some(HeadingLevel::H1)
+    );
+    assert_eq!(
+        headings.paragraph_style_at(7).heading,
+        Some(HeadingLevel::H3)
+    );
+    assert_eq!(
+        StyledText::from_html(&headings.to_html()).unwrap(),
+        headings
+    );
+    let mut stream = crate::MarkdownStream::default();
+    for text in ["# First\n\nPart 1\n\n", "# First\n\nPart 1\n\n### Third"] {
+        assert_eq!(
+            stream.update(text).unwrap(),
+            StyledText::from_markdown(text).unwrap()
+        );
+    }
+}

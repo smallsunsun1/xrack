@@ -250,6 +250,10 @@ export component FormattedEditorDemo inherits Window {
     out property <bounds2d> cursor-box <- field.cursor-rectangle;
     out property <bounds2d> last-box <- field.position-to-rectangle(field.text-length);
     out property <CheckState> mirror-script <- mirror.selection-superscript;
+    out property <TextHorizontalAlignment> alignment <- field.paragraph-alignment;
+    out property <int> level <- field.heading-level;
+    out property <int> mirror-level <- mirror.heading-level;
+    out property <styled-text> chapter: @markdown("# First\n\n### Third");
     out property <CheckState> weight <- field.selection-bold;
     out property <CheckState> slant <- field.selection-italic;
     out property <styled-text> slice <- field.get-formatted-text(field.selection-start-offset,field.selection-end-offset);
@@ -269,6 +273,10 @@ export component FormattedEditorDemo inherits Window {
     public function set-family(name: string) { field.set-font-family(name); }
     public function reset-family() { field.reset-font-family(); }
     public function reset-size() { field.reset-font-size(); }
+    public function align-right() { field.set-paragraph-alignment(TextHorizontalAlignment.right); }
+    public function align-center() { field.set-paragraph-alignment(TextHorizontalAlignment.center); }
+    public function inherit-alignment() { field.reset-paragraph-alignment(); }
+    public function heading(n:int) { field.set-heading-level(n); }
     public function plain() { field.clear-formatting(); }
     public function insert-fragment(value:styled-text) { field.insert-formatted-text(value); }
     public function append-word() { field.append-text("!"); }

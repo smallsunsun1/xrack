@@ -1,0 +1,261 @@
+//! Paragraph properties are sparse and independent of character styles.
+//! Offsets exclude the line terminator, including for empty paragraphs.
+use super::{DocumentBlockKind, DocumentError, RichDocument, StyledRun, StyledText};
+use crate::{InlineFontSize, TextHorizontalAlignment};
+use std::ops::Range;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum HeadingLevel {
+    H1 = 1,
+    H2,
+    H3,
+    H4,
+    H5,
+    H6,
+}
+
+impl HeadingLevel {
+    pub fn new(level: i64) -> Option<Self> {
+        Some(match level {
+            1 => Self::H1,
+            2 => Self::H2,
+            3 => Self::H3,
+            4 => Self::H4,
+            5 => Self::H5,
+            6 => Self::H6,
+            _ => return None,
+        })
+    }
+    pub fn number(self) -> u8 {
+        self as u8
+    }
+    pub fn scale(self) -> f32 {
+        match self {
+            Self::H1 => 2.,
+            Self::H2 => 1.5,
+            Self::H3 => 1.17,
+            Self::H4 => 1.,
+            Self::H5 => 0.83,
+            Self::H6 => 0.67,
+        }
+    }
+}
+
+/// None inherits the control's alignment or the ordinary body font.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ParagraphStyle {
+    pub alignment: Option<TextHorizontalAlignment>,
+    pub heading: Option<HeadingLevel>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StyledParagraph {
+    pub start: usize,
+    pub end: usize,
+    pub style: ParagraphStyle,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ParagraphFormat {
+    Alignment(Option<TextHorizontalAlignment>),
+    Heading(Option<HeadingLevel>),
+}
+
+impl ParagraphStyle {
+    pub fn changed(mut self, format: ParagraphFormat) -> Self {
+        match format {
+            ParagraphFormat::Alignment(value) => self.alignment = value,
+            ParagraphFormat::Heading(value) => self.heading = value,
+        }
+        self
+    }
+    pub(super) fn continuation(self) -> Self {
+        Self {
+            heading: None,
+            ..self
+        }
+    }
+}
+
+pub(crate) fn paragraph_ranges(text: &str) -> impl Iterator<Item = Range<usize>> + '_ {
+    let mut start = 0;
+    text.match_indices(['\r', '\n'])
+        .chain(std::iter::once((text.len(), "")))
+        .filter_map(move |(end, separator)| {
+            if end < start {
+                return None;
+            }
+            let range = start..end;
+            start = end + separator.len();
+            if separator == "\r" && text[start..].starts_with('\n') {
+                start += 1;
+            }
+            Some(range)
+        })
+}
+
+impl StyledText {
+    /// At a line terminator the caret still belongs to the preceding paragraph.
+    pub fn paragraph_style_at(&self, offset: usize) -> ParagraphStyle {
+        let items = self.paragraphs();
+        let i = items.partition_point(|p| p.end < offset);
+        items
+            .get(i)
+            .filter(|p| p.start <= offset)
+            .map_or_else(ParagraphStyle::default, |p| p.style)
+    }
+
+    /// Style all touched paragraphs. An end exactly at the start of the
+    /// following paragraph leaves that paragraph alone.
+    pub fn with_paragraph_format(
+        &self,
+        range: Range<usize>,
+        format: ParagraphFormat,
+    ) -> Result<Self, DocumentError> {
+        self.check_editor_range(&range)?;
+        let entries = paragraph_ranges(self.text())
+            .filter_map(|line| {
+                let mut style = self.paragraph_style_at(line.start);
+                if range.start <= line.end
+                    && (line.start < range.end || range.is_empty() && line.start == range.start)
+                {
+                    style = style.changed(format);
+                }
+                (style != ParagraphStyle::default()).then_some(StyledParagraph {
+                    start: line.start,
+                    end: line.end,
+                    style,
+                })
+            })
+            .collect();
+        Ok(self.with_paragraphs(entries)?)
+    }
+
+    pub(super) fn single_paragraph(&self, style: ParagraphStyle) -> Result<Self, DocumentError> {
+        let paragraphs = if style == ParagraphStyle::default() {
+            Vec::new()
+        } else {
+            vec![StyledParagraph {
+                start: 0,
+                end: self.text().len(),
+                style,
+            }]
+        };
+        Ok(self.with_paragraphs(paragraphs)?)
+    }
+
+    /// Resolve heading defaults only at layout time. Clearing a heading
+    /// recovers the exact explicit sizes and marks from the authored runs.
+    #[doc(hidden)]
+    pub fn resolve_headings(&self, body_pixels: f32) -> Self {
+        let mut edits = Vec::new();
+        for p in self.paragraphs() {
+            let Some(heading) = p.style.heading else {
+                continue;
+            };
+            let size =
+                InlineFontSize::from_pixels((body_pixels * heading.scale()).clamp(1., 512.).into());
+            for (range, mut style, _) in self.spans(p.start..p.end) {
+                style.bold = true;
+                if style.font_size.is_none() {
+                    style.font_size = size;
+                }
+                edits.push(StyledRun {
+                    start: range.start,
+                    end: range.end,
+                    style,
+                });
+            }
+        }
+        self.with_style_edits(edits)
+            .unwrap_or_else(|_| self.clone())
+    }
+
+    pub(super) fn slice_paragraphs(&self, range: Range<usize>, value: Self) -> Self {
+        if self.paragraphs().is_empty() {
+            return value;
+        }
+        let entries = paragraph_ranges(value.text())
+            .filter_map(|line| {
+                let style = self.paragraph_style_at(range.start + line.start);
+                (style != ParagraphStyle::default()).then_some(StyledParagraph {
+                    start: line.start,
+                    end: line.end,
+                    style,
+                })
+            })
+            .collect();
+        value.with_paragraphs(entries).unwrap_or(value)
+    }
+
+    pub(super) fn preserve_paragraphs(
+        &self,
+        range: Range<usize>,
+        inserted: &str,
+        fragment: Option<&Self>,
+        value: Self,
+    ) -> Result<Self, DocumentError> {
+        if self.paragraphs().is_empty() && fragment.is_none_or(|f| f.paragraphs().is_empty()) {
+            return Ok(value);
+        }
+        let before = self.paragraph_style_at(range.start);
+        let after = self.paragraph_style_at(range.end);
+        let at_start = |at| at == 0 || self.text()[..at].ends_with(['\r', '\n']);
+        let tail = range.start + inserted.len();
+        let entries = paragraph_ranges(value.text())
+            .filter_map(|line| {
+                let start = line.start;
+                let style = if start < range.start {
+                    self.paragraph_style_at(start)
+                } else if start > tail {
+                    self.paragraph_style_at(range.end + (start - tail))
+                } else if start == tail && at_start(range.end) {
+                    after
+                } else if let Some(fragment) = fragment.filter(|f| !f.paragraphs().is_empty()) {
+                    fragment.paragraph_style_at(start - range.start)
+                } else if start == range.start {
+                    before
+                } else {
+                    before.continuation()
+                };
+                (style != ParagraphStyle::default()).then_some(StyledParagraph {
+                    start,
+                    end: line.end,
+                    style,
+                })
+            })
+            .collect();
+        Ok(value.with_paragraphs(entries)?)
+    }
+}
+
+impl RichDocument {
+    /// Apply one paragraph command across a directed selection. Pictures
+    /// between the endpoint paragraphs keep their identity and contents.
+    pub fn format_paragraphs(&mut self, format: ParagraphFormat) -> Result<(), DocumentError> {
+        let selection = self.selection();
+        let ((first, _), (last, end)) = self.ordered(selection)?;
+        let limit = if end == 0 && last != first {
+            last
+        } else {
+            last + 1
+        };
+        let mut blocks = self.blocks().to_vec();
+        let mut changed = false;
+        for block in &mut blocks[first..limit] {
+            if let DocumentBlockKind::Paragraph(text) = &mut block.kind {
+                let old = text.paragraph_style_at(0);
+                let style = old.changed(format);
+                if old != style {
+                    *text = text.single_paragraph(style)?;
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            self.commit(blocks, selection);
+        }
+        Ok(())
+    }
+}

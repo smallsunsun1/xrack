@@ -37,7 +37,7 @@ use xrack_runtime::{
 
 #[derive(Clone, PartialEq)]
 struct DocumentKey {
-    identity: [(usize, usize); 3],
+    identity: crate::styled_text::DocumentIdentity,
     family: String,
     size: u32,
     weight: u16,

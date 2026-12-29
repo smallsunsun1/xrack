@@ -1677,8 +1677,12 @@ impl StyledTextLayout {
     ) {
         let alignment =
             TextAlignment::from_node(node, Some(direction), TextHorizontalAlignment::Start);
-        self.fragments
-            .align_horizontally(|line_width| alignment.offset(width - line_width, false));
+        let document = node.styled_text("text");
+        self.fragments.align_horizontally(|line_width, offset| {
+            alignment
+                .at_paragraph(document, offset.unwrap_or_default())
+                .offset(width - line_width, false)
+        });
     }
 
     pub fn new(
@@ -1692,7 +1696,7 @@ impl StyledTextLayout {
             let scale = crate::FontScale::default();
             return Self::with_run_metrics(
                 node,
-                document,
+                &document.resolve_headings(font_size),
                 available,
                 font_size,
                 advance,

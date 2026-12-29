@@ -1222,3 +1222,89 @@ fn typography_large_run_drives_link_bounds_selection_and_native_ime_anchor() {
         assert_eq!(scene.children[0].editable_styled_text(), Some(&styled));
     }
 }
+
+#[test]
+fn paragraph_alignment_and_heading_change_both_pixels_and_hit_regions() {
+    use xrack_layout::layout;
+    use xrack_runtime::{
+        HeadingLevel, Length, Node, ParagraphFormat, StyledText, TextHorizontalAlignment,
+    };
+    let (mut renderer, _) = renderers();
+    let original = StyledText::from_html(
+        r##"<a href="#w"><span style="color:#df182a">WWW</span></a><br>body"##,
+    )
+    .unwrap();
+    let aligned = original
+        .with_paragraph_format(
+            0..0,
+            ParagraphFormat::Alignment(Some(TextHorizontalAlignment::Right)),
+        )
+        .unwrap();
+    let heading = aligned
+        .with_paragraph_format(0..0, ParagraphFormat::Heading(Some(HeadingLevel::H1)))
+        .unwrap();
+    assert!(std::ptr::eq(aligned.text(), original.text()));
+    assert!(std::ptr::eq(aligned.runs(), original.runs()));
+    assert!(std::ptr::eq(aligned.links(), original.links()));
+    for kind in ["StyledText", "TextArea", "TextEdit"] {
+        let mut root = Node::new("Window", None);
+        let mut node = Node::new(kind, Some("sample"));
+        for (key, px) in [
+            ("width", 380.),
+            ("height", 140.),
+            ("font-size", 16.),
+            ("padding", 4.),
+        ] {
+            node.set_property(key, Length(px).into());
+        }
+        if kind == "StyledText" {
+            node.set_property("selectable", true.into());
+        }
+        root.children.push(node);
+        let input = Interaction::default();
+        let mut render = |value: &StyledText| {
+            if kind == "StyledText" {
+                root.children[0].set_property("text", value.clone().into());
+            } else {
+                root.children[0].set_editable_styled_text(value.clone());
+            }
+            let plan = layout(&root, Size::new(380., 140.), &mut renderer.text);
+            let rect = input
+                .visible_text_links(&root.children[0], &plan.children[0], &[0])
+                .next()
+                .unwrap()
+                .1;
+            let image = renderer.snapshot(&root, 380, 140, 1., &input).unwrap();
+            let red: Vec<_> = image
+                .rgba
+                .chunks_exact(4)
+                .enumerate()
+                .filter(|(_, p)| p[0] > 158 && p[1] < 90 && p[2] < 110 && p[3] > 160)
+                .map(|(i, _)| (i % 380, i / 380))
+                .collect();
+            assert!(red.len() > 20, "{kind}, no visible red text");
+            assert!(
+                red.iter().all(|(x, y)| *x as f32 >= rect.x - 2.
+                    && *x as f32 <= rect.x + rect.width + 2.
+                    && *y as f32 >= rect.y - 2.
+                    && *y as f32 <= rect.y + rect.height + 2.),
+                "{kind} {rect:?}"
+            );
+            (image, rect)
+        };
+        let (before, left) = render(&original);
+        let (_, right) = render(&aligned);
+        let (_, large) = render(&heading);
+        assert!(
+            right.x > left.x + 225. && (right.width - left.width).abs() < 1.0,
+            "{kind} {left:?} {right:?}"
+        );
+        assert!(
+            large.height > right.height * 1.6 && large.width > right.width * 1.5,
+            "{kind} {right:?} {large:?}"
+        );
+        let (after, restored) = render(&original);
+        assert_eq!(left, restored);
+        assert_same_pixels(&before, &after);
+    }
+}

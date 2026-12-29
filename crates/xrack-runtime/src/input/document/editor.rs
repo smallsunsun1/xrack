@@ -114,14 +114,23 @@ impl RichDocument {
             return paragraph(block).cloned();
         }
         let mut out = ParagraphBuilder::default();
+        let mut paragraphs = Vec::new();
         for (i, block) in blocks.iter().enumerate() {
             if i != 0 {
                 out.text.push('\n');
             }
             let text = paragraph(block)?;
+            let start = out.text.len();
             out.append(text, 0..text.text().len());
+            if let Some(p) = text.paragraphs().first() {
+                paragraphs.push(StyledParagraph {
+                    start,
+                    end: out.text.len(),
+                    style: p.style,
+                });
+            }
         }
-        Ok(StyledText::from_parts(out.text, out.runs, out.links)?)
+        Ok(StyledText::from_parts(out.text, out.runs, out.links)?.with_paragraphs(paragraphs)?)
     }
 
     /// Convert an LF-normalized editor byte offset to a grapheme-safe position.
@@ -284,7 +293,9 @@ impl RichDocument {
                         .filter(|r| r.start <= from && change.end <= base + r.end);
                     for (line, text) in replacement.split('\n').enumerate() {
                         if line > 0 {
+                            let continuation = pending.paragraph.unwrap_or_default().continuation();
                             blocks.push(std::mem::take(&mut pending).build_block(id)?);
+                            pending.paragraph = Some(continuation);
                             id = take_id(&mut next_id)?;
                         }
                         pending.insert(text, style.clone(), link);

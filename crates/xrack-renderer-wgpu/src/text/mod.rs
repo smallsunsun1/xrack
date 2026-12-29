@@ -2608,7 +2608,7 @@ impl TextSystem {
     pub(crate) fn reused_styled_prefix(
         &self,
         plan: &Rc<StyledTextLayout>,
-        document: [(usize, usize); 3],
+        document: crate::styled_text::DocumentIdentity,
     ) -> Option<crate::styled_text::ReusedPrefix> {
         self.styled_layouts.borrow().reused_prefix(plan, document)
     }
@@ -2963,6 +2963,19 @@ impl TextSystem {
         xrack_layout::InlineFontMetrics::resolve(style, self.font_size(node), &self.font_scale)
     }
 
+    #[doc(hidden)]
+    pub fn styled_projection(
+        &self,
+        node: &Node,
+        document: &xrack_runtime::StyledText,
+    ) -> xrack_runtime::StyledText {
+        document.resolve_headings(
+            node.font_size()
+                .or(self.default_size)
+                .unwrap_or(xrack_layout::DEFAULT_FONT_SIZE),
+        )
+    }
+
     pub(crate) fn inline_line(
         &self,
         node: &Node,
@@ -3171,6 +3184,8 @@ impl TextSystem {
         }
         let paint = self.paint_face(face, size, Color::white(), false);
         let layout = if let Some(styles) = styles {
+            let projected = self.styled_projection(node, styles);
+            let styles = &projected;
             let styled = editor::StyledEditor {
                 system: self,
                 node,
@@ -3200,7 +3215,9 @@ impl TextSystem {
                 |text| self.shape_visual_line(text, &paint, false),
             )
         }
-        .aligned(text, alignment, |text| self.advance_painted(text, &paint));
+        .aligned_paragraphs(text, styles, alignment, |text| {
+            self.advance_painted(text, &paint)
+        });
         self.edit_layout.replace(Some(EditLayout {
             styles: styles.cloned(),
             text: text.into(),

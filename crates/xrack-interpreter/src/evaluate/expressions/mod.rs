@@ -89,6 +89,10 @@ impl Instance {
                             Value::CheckState(view.selection_subscript())
                         }
                         ("cursor-rectangle", []) => Value::Bounds2D(view.cursor_rectangle()),
+                        ("paragraph-alignment", []) => {
+                            Value::TextHorizontalAlignment(view.paragraph_alignment())
+                        }
+                        ("heading-level", []) => Value::Int(view.heading_level()),
                         ("get-text", [Value::Int(a), Value::Int(b)]) => {
                             Value::String(view.get_text(*a, *b))
                         }

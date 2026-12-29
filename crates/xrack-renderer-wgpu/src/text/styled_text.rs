@@ -28,7 +28,7 @@ const MAX_CACHE_BYTES: usize = 32 * 1024 * 1024;
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct LayoutKey {
     // The entry owns a clone of the immutable document, keeping these addresses live.
-    document: [(usize, usize); 3],
+    document: DocumentIdentity,
     settings: LayoutSettings,
 }
 
@@ -69,7 +69,7 @@ impl FontScope {
 }
 
 struct ReflowMeasurements {
-    document: [(usize, usize); 3],
+    document: DocumentIdentity,
     scope: FontScope,
     registered_fonts: [usize; 2],
     measurements: StyledTextMeasurements,
@@ -85,7 +85,7 @@ struct ShapedSpans {
 }
 
 struct SelectionDocument {
-    identity: [(usize, usize); 3],
+    identity: DocumentIdentity,
     spans: StyledSelectionSpans,
 }
 
@@ -173,7 +173,7 @@ impl ShapedSpans {
     fn selection_caches(
         &mut self,
         document: &StyledText,
-        identity: [(usize, usize); 3],
+        identity: DocumentIdentity,
     ) -> (&mut SelectionShapes, &mut StyledSelectionSpans) {
         let make_document = || SelectionDocument {
             identity,
@@ -262,7 +262,7 @@ struct SelectionAllocation {
 #[derive(Clone)]
 pub(crate) struct ReusedPrefix {
     pub(crate) source: Weak<StyledTextLayout>,
-    pub(crate) source_document: [(usize, usize); 3],
+    pub(crate) source_document: DocumentIdentity,
     pub(crate) fragments: usize,
 }
 
@@ -280,20 +280,29 @@ pub(crate) fn document_bytes(document: &StyledText) -> usize {
                 .sum(),
         )
         .saturating_add(std::mem::size_of_val(document.links()))
+        .saturating_add(std::mem::size_of_val(document.paragraphs()))
         .saturating_add(document.links().iter().map(|link| link.href.len()).sum())
 }
 
-pub(crate) fn document_identity(document: &StyledText) -> [(usize, usize); 3] {
+pub(crate) type DocumentIdentity = [(usize, usize); 4];
+pub(crate) fn document_identity(document: &StyledText) -> DocumentIdentity {
     [
         (document.text().as_ptr() as usize, document.text().len()),
         (document.runs().as_ptr() as usize, document.runs().len()),
         (document.links().as_ptr() as usize, document.links().len()),
+        (
+            document.paragraphs().as_ptr() as usize,
+            document.paragraphs().len(),
+        ),
     ]
 }
 
 /// Complete paragraphs whose bytes, inline styles and link destinations still
 /// match after parsing a later document revision.
 pub(crate) fn unchanged_paragraph_prefix(previous: &StyledText, next: &StyledText) -> usize {
+    if !previous.paragraphs().is_empty() || !next.paragraphs().is_empty() {
+        return 0;
+    }
     let (verified_bytes, verified_runs, verified_links) =
         next.verified_prefix_from(previous).unwrap_or_default();
     let old = previous.text().as_bytes();
@@ -365,7 +374,7 @@ impl LayoutCache {
     pub(crate) fn reused_prefix(
         &self,
         plan: &Rc<StyledTextLayout>,
-        document: [(usize, usize); 3],
+        document: DocumentIdentity,
     ) -> Option<ReusedPrefix> {
         self.order.iter().rev().take(32).find_map(|key| {
             if key.document != document {
@@ -469,7 +478,7 @@ impl LayoutCache {
             let mut cached = self.take(&key).unwrap_or_else(|| {
                 let plan = StyledTextLayout::with_run_metrics(
                     node,
-                    document,
+                    &system.styled_projection(node, document),
                     available,
                     system.font_size(node),
                     |text, style| {

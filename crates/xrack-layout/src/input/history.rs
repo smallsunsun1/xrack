@@ -159,6 +159,7 @@ impl<T: Clone + Eq> RangeChange<T> {
 struct AnnotationChange {
     runs: RangeChange<StyledRun>,
     links: RangeChange<StyledLink>,
+    paragraphs: RangeChange<xrack_runtime::StyledParagraph>,
     bytes: usize,
 }
 
@@ -172,7 +173,11 @@ impl AnnotationChange {
         let links = RangeChange::between(before.links(), after.links(), |a, b| {
             aligned(a.start, b.start) && aligned(a.end, b.end) && a.href == b.href
         });
+        let paragraphs = RangeChange::between(before.paragraphs(), after.paragraphs(), |a, b| {
+            aligned(a.start, b.start) && aligned(a.end, b.end) && a.style == b.style
+        });
         let bytes = runs.bytes()
+            + paragraphs.bytes()
             + runs
                 .before
                 .iter()
@@ -187,7 +192,12 @@ impl AnnotationChange {
                 .chain(links.after.iter())
                 .map(|link| link.href.len())
                 .sum::<usize>();
-        Self { runs, links, bytes }
+        Self {
+            runs,
+            links,
+            paragraphs,
+            bytes,
+        }
     }
 
     fn replay(&self, value: &StyledText, text: &str, redo: bool) -> Option<StyledText> {
@@ -203,7 +213,13 @@ impl AnnotationChange {
         let links = self.links.replay(value.links(), redo, |link| {
             shift(&mut link.start, &mut link.end)
         })?;
-        StyledText::from_parts(text, runs, links).ok()
+        let paragraphs = self.paragraphs.replay(value.paragraphs(), redo, |p| {
+            shift(&mut p.start, &mut p.end)
+        })?;
+        StyledText::from_parts(text, runs, links)
+            .ok()?
+            .with_paragraphs(paragraphs)
+            .ok()
     }
 }
 

@@ -153,7 +153,7 @@ impl Interaction {
         let selection = editor.selection(text);
         let history = self.history.entry(EditorKey::new(scene, target));
         history.observe_content(text, Some(document));
-        if selection.is_empty() {
+        if selection.is_empty() && !matches!(format, RichTextFormat::Paragraph(_)) {
             let Ok(inherited) = document.typing_style_at(selection.start) else {
                 return false;
             };

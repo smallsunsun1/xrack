@@ -54,6 +54,65 @@ struct Formatted {
     text: String,
     runs: Vec<Run>,
     links: Vec<(usize, usize, String)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    paragraphs: Vec<ParagraphEntry>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ParagraphEntry {
+    start: usize,
+    end: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    alignment: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    heading: Option<u8>,
+}
+
+impl ParagraphEntry {
+    fn decode(self) -> io::Result<xrack::StyledParagraph> {
+        use xrack::TextHorizontalAlignment::*;
+        let alignment = match self.alignment.as_deref() {
+            None => None,
+            Some("left") => Some(Left),
+            Some("right") => Some(Right),
+            Some("center") => Some(Center),
+            Some("start") => Some(Start),
+            Some("end") => Some(End),
+            _ => return Err(io::Error::other("Unknown paragraph alignment")),
+        };
+        let heading = self
+            .heading
+            .map(|n| {
+                xrack::HeadingLevel::new(n.into())
+                    .ok_or_else(|| io::Error::other("Heading level must be 1 to 6"))
+            })
+            .transpose()?;
+        Ok(xrack::StyledParagraph {
+            start: self.start,
+            end: self.end,
+            style: xrack::ParagraphStyle { alignment, heading },
+        })
+    }
+    fn encode(value: &xrack::StyledParagraph) -> Self {
+        use xrack::TextHorizontalAlignment::*;
+        let alignment = value.style.alignment.map(|v| {
+            match v {
+                Left => "left",
+                Right => "right",
+                Center => "center",
+                Start => "start",
+                End => "end",
+            }
+            .into()
+        });
+        Self {
+            start: value.start,
+            end: value.end,
+            alignment,
+            heading: value.style.heading.map(|level| level.number()),
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -126,11 +185,23 @@ impl Formatted {
                 href: href.into(),
             })
             .collect();
-        StyledText::from_parts(self.text, runs, links).map_err(io::Error::other)
+        let paragraphs = self
+            .paragraphs
+            .into_iter()
+            .map(ParagraphEntry::decode)
+            .collect::<io::Result<_>>()?;
+        StyledText::from_parts(self.text, runs, links)
+            .and_then(|value| value.with_paragraphs(paragraphs))
+            .map_err(io::Error::other)
     }
     fn encode(styled: &StyledText) -> Self {
         Self {
             text: styled.text().to_owned(),
+            paragraphs: styled
+                .paragraphs()
+                .iter()
+                .map(ParagraphEntry::encode)
+                .collect(),
             runs: styled
                 .runs()
                 .iter()
@@ -537,6 +608,29 @@ mod tests {
         let before = fs::read(&copy).unwrap();
         assert!(save(&copy, &broken).is_err());
         assert_eq!(fs::read(copy).unwrap(), before);
+    }
+
+    #[test]
+    fn paragraph_formats_round_trip_and_invalid_block_ranges_fail_before_loading() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("paragraph.xrdoc");
+        let source = StyledText::from_html(r#"<h2 align="right">北风</h2><p>South</p>"#).unwrap();
+        let doc = RichDocument::from_styled_text(source.clone()).unwrap();
+        save(&path, &doc).unwrap();
+        assert_eq!(read(&path).unwrap().styled_text().unwrap(), source);
+        let file: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(file["paragraphs"][0]["heading"], 2);
+        for (name, value) in [
+            ("end", serde_json::json!(1)),
+            ("alignment", serde_json::json!("up")),
+            ("heading", serde_json::json!(7)),
+        ] {
+            let mut invalid = file.clone();
+            invalid["paragraphs"][0][name] = value;
+            fs::write(&path, invalid.to_string()).unwrap();
+            assert!(read(&path).is_err(), "{name}");
+        }
     }
 
     #[test]

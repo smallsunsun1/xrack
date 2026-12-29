@@ -125,7 +125,7 @@ impl InkSpans {
 struct CachedInk {
     // Keep the storage addresses in the key alive.
     source: StyledText,
-    document: [(usize, usize); 3],
+    document: crate::styled_text::DocumentIdentity,
     context: Rc<()>,
     typography: Rc<()>,
     registered_fonts: [usize; 2],

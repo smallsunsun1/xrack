@@ -218,7 +218,11 @@ pub trait TextMeasurer {
             let scale = self.font_scale();
             return Some(StyledTextLayout::with_run_metrics(
                 node,
-                document,
+                &document.resolve_headings(
+                    node.font_size()
+                        .or(self.default_font_size())
+                        .unwrap_or(size),
+                ),
                 available,
                 size,
                 |text, style| {

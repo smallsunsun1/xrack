@@ -192,6 +192,59 @@ mod tests {
     }
 
     #[test]
+    fn paragraph_alignment_uses_the_whole_wrapped_block_and_respects_direction() {
+        use xrack_runtime::{LayoutDirection, ParagraphFormat, TextHorizontalAlignment as H};
+        let original = StyledText::from_plain_text("abc def ghi jkl mno\nمرحبا\nend");
+        let split = original.text().find('\n').unwrap();
+        let doc = original
+            .with_paragraph_format(0..split + 1, ParagraphFormat::Alignment(Some(H::Right)))
+            .unwrap()
+            .with_paragraph_format(
+                split + 1..split + 1,
+                ParagraphFormat::Alignment(Some(H::Start)),
+            )
+            .unwrap();
+        let mut field = Node::new("TextEdit", None);
+        field.set_editable_styled_text(doc.clone());
+        field.set_property("padding", xrack_runtime::Length(0.).into());
+        field.set_property("wrap", TextWrap::WordWrap.into());
+        let measure = |direction| {
+            Cells.measure_editor(
+                &field,
+                EditorMeasure {
+                    value: doc.text(),
+                    styles: Some(&doc),
+                    bounds: Rect::new(0., 0., 45., 190.),
+                    direction,
+                    caret: None,
+                    drag_scroll: None,
+                    completion: None,
+                },
+            )
+        };
+        let natural = measure(None);
+        let ltr = measure(Some(LayoutDirection::LeftToRight));
+        let rtl = measure(Some(LayoutDirection::RightToLeft));
+        assert!(natural.lines.len() > 3);
+        for (index, range) in natural.lines.iter().enumerate() {
+            let offset = natural.line_offset(index);
+            let right = natural.area.width - 1. - natural.visual_line(index).unwrap().width();
+            if range.start < split {
+                near(offset, right);
+                near(ltr.line_offset(index), right);
+                near(rtl.line_offset(index), right);
+            } else if range.start == split + 1 {
+                near(offset, right);
+                near(ltr.line_offset(index), 0.);
+                near(rtl.line_offset(index), right);
+            } else {
+                near(offset, 0.);
+                near(rtl.line_offset(index), right);
+            }
+        }
+    }
+
+    #[test]
     fn typography_script_offsets_scale_once_and_do_not_change_the_document() {
         let scale = FontScale::linear(1.5).unwrap();
         let mut style = TextStyle {

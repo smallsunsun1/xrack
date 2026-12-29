@@ -1176,7 +1176,7 @@ impl Builder<'_> {
                 self.id(key)
             };
             let (document, runs) = if node.selectable_styled_text() {
-                project_styled_text(node, item, path, scale, allocate)
+                project_styled_text(node, item, path, scale, text_system, allocate)
             } else {
                 project_text(
                     node,

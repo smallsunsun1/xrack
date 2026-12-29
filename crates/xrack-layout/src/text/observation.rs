@@ -52,6 +52,8 @@ impl EditorMeasure<'_> {
                 .styles
                 .filter(|value| value.has_typography() && value.text() == self.value)
             {
+                let projected = styles.resolve_headings(node.font_size().unwrap_or(size));
+                let styles = &projected;
                 let font = |style: &xrack_runtime::TextStyle| {
                     crate::InlineFontMetrics::resolve(style, size, &scale)
                 };
@@ -85,8 +87,9 @@ impl EditorMeasure<'_> {
                     },
                 )
                 .with_run_metrics(styles, |style| font(style).estimated_line())
-                .aligned(
+                .aligned_paragraphs(
                     self.value,
+                    Some(styles),
                     TextAlignment::editor(node, self.direction),
                     width,
                 );
@@ -366,6 +369,32 @@ pub(crate) fn publish(
     path: &[usize],
     text: &mut impl TextMeasurer,
 ) {
+    if view.observes(text_query::PARAGRAPH) {
+        let doc = if node.kind == ItemKind::StyledText {
+            node.styled_text("text")
+        } else {
+            crate::editor_styles(node, text_input_value(node))
+        };
+        let mut style = doc.map_or_else(xrack_runtime::ParagraphStyle::default, |doc| {
+            let caret = input
+                .displayed_editor(node, path)
+                .map_or(0, |edit| edit.caret(doc.text()));
+            doc.paragraph_style_at(caret)
+        });
+        if style.alignment.is_none()
+            && let Some(xrack_runtime::Value::TextHorizontalAlignment(value)) =
+                node.properties.get("horizontal-alignment")
+        {
+            style.alignment = Some(*value);
+        }
+        if style.alignment.is_none()
+            && node.kind != ItemKind::StyledText
+            && item.layout_direction_override().is_none()
+        {
+            style.alignment = Some(xrack_runtime::TextHorizontalAlignment::Left);
+        }
+        view.publish_paragraph(style);
+    }
     if view.observes(text_query::FORMATTING) {
         let doc = if node.kind == ItemKind::StyledText {
             node.styled_text("text")

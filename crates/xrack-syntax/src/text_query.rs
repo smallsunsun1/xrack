@@ -18,6 +18,7 @@ pub const LENGTH: Requirements = 128;
 
 pub const HOVER: Requirements = 256;
 pub const FORMATTING: Requirements = 512;
+pub const PARAGRAPH: Requirements = 1024;
 
 pub fn requirements(name: &str) -> Option<Requirements> {
     Some(match name {
@@ -30,6 +31,7 @@ pub fn requirements(name: &str) -> Option<Requirements> {
         "position-at" | "position-to-rectangle" => POSITIONS,
         "hovered-link" => HOVER,
         "link-at" => LINKS,
+        "paragraph-alignment" | "heading-level" => PARAGRAPH,
         "selection-bold"
         | "selection-italic"
         | "selection-underline"

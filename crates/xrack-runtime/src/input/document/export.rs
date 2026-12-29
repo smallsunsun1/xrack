@@ -23,10 +23,63 @@ impl StyledText {
     }
 
     fn serialize_html(&self, range: Range<usize>) -> String {
-        if range.is_empty() {
+        if range.is_empty() && self.paragraphs().is_empty() {
             return String::new();
         }
+        // A cross-paragraph anchor is kept as one inline link. Do not
+        // duplicate an unbounded URL for each newline in its label.
+        let blocks = self
+            .paragraphs()
+            .iter()
+            .any(|p| p.start <= range.end && p.end >= range.start)
+            && !self.links().iter().any(|link| {
+                link.start < range.end
+                    && link.end > range.start
+                    && self.text()[link.start..link.end].contains(['\r', '\n'])
+            });
+        if blocks {
+            let mut out = String::new();
+            for line in super::paragraph_ranges(&self.text()[range.clone()]) {
+                let line = range.start + line.start..range.start + line.end;
+                let style = self.paragraph_style_at(line.start);
+                let tag = match style.heading.map(|level| level.number()) {
+                    Some(1) => "h1",
+                    Some(2) => "h2",
+                    Some(3) => "h3",
+                    Some(4) => "h4",
+                    Some(5) => "h5",
+                    Some(6) => "h6",
+                    _ => "p",
+                };
+                let _ = write!(out, "<{tag} style=\"margin:0;white-space:pre-wrap");
+                if let Some(alignment) = style.alignment {
+                    use crate::TextHorizontalAlignment::*;
+                    let name = match alignment {
+                        Left => "left",
+                        Center => "center",
+                        Right => "right",
+                        Start => "start",
+                        End => "end",
+                    };
+                    if matches!(alignment, Start | End) {
+                        let _ = write!(out, ";text-align:{name}");
+                    } else {
+                        let _ = write!(out, "\" align=\"{name}");
+                    }
+                }
+                out.push_str("\">");
+                self.write_inline(line, &mut out);
+                let _ = write!(out, "</{tag}>");
+            }
+            return out;
+        }
         let mut out = String::from("<span style=\"white-space:pre-wrap\">");
+        self.write_inline(range, &mut out);
+        out.push_str("</span>");
+        out
+    }
+
+    fn write_inline(&self, range: Range<usize>, out: &mut String) {
         let mut active = None;
         let mut anchor = false;
         for (part, style, link) in self.spans(range) {
@@ -40,18 +93,16 @@ impl StyledText {
                 anchor = false;
                 if let Some(link) = link.filter(|l| portable_href(&l.href)) {
                     out.push_str("<a href=\"");
-                    escape(&mut out, &link.href);
+                    escape(out, &link.href);
                     out.push_str("\">");
                     anchor = true;
                 }
             }
-            write_span(&mut out, &self.text()[part], style);
+            write_span(out, &self.text()[part], style);
         }
         if anchor {
             out.push_str("</a>");
         }
-        out.push_str("</span>");
-        out
     }
 }
 

@@ -506,6 +506,9 @@ pub enum FocusCommandMethod {
     ResetFontSize,
     ToggleSuperscript,
     ToggleSubscript,
+    SetParagraphAlignment,
+    ResetParagraphAlignment,
+    SetHeadingLevel,
     ClearFormatting,
     InsertFormattedText,
 }
@@ -548,6 +551,9 @@ impl FocusCommandMethod {
             "reset-font-size" => Self::ResetFontSize,
             "toggle-superscript" => Self::ToggleSuperscript,
             "toggle-subscript" => Self::ToggleSubscript,
+            "set-paragraph-alignment" => Self::SetParagraphAlignment,
+            "reset-paragraph-alignment" => Self::ResetParagraphAlignment,
+            "set-heading-level" => Self::SetHeadingLevel,
             "clear-formatting" => Self::ClearFormatting,
             "insert-formatted-text" => Self::InsertFormattedText,
             _ => return None,
@@ -603,6 +609,9 @@ impl FocusCommandMethod {
                 | Self::ResetFontSize
                 | Self::ToggleSuperscript
                 | Self::ToggleSubscript
+                | Self::SetParagraphAlignment
+                | Self::ResetParagraphAlignment
+                | Self::SetHeadingLevel
                 | Self::ClearFormatting
                 | Self::InsertFormattedText
         )
@@ -641,6 +650,19 @@ impl FocusCommandMethod {
                 RichTextFormat::ToggleBaseline(crate::TextBaseline::Subscript)
             }
             (Self::ClearFormatting, None) => RichTextFormat::Clear,
+            (Self::SetParagraphAlignment, Some(Value::TextHorizontalAlignment(align))) => {
+                RichTextFormat::Paragraph(crate::ParagraphFormat::Alignment(Some(align)))
+            }
+            (Self::ResetParagraphAlignment, None) => {
+                RichTextFormat::Paragraph(crate::ParagraphFormat::Alignment(None))
+            }
+            (Self::SetHeadingLevel, Some(Value::Int(level))) => {
+                RichTextFormat::Paragraph(crate::ParagraphFormat::Heading(if level == 0 {
+                    None
+                } else {
+                    Some(crate::HeadingLevel::new(level)?)
+                }))
+            }
             (Self::InsertFormattedText, Some(Value::StyledText(fragment))) => {
                 return Some(RichTextCommand::Insert(fragment));
             }

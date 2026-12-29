@@ -13504,8 +13504,12 @@ fn typography_commands_and_selection_properties_remain_typed_in_raw_mlir() {
         body := TextArea { styled-content <-> root.content; }
         out property <CheckState> hi <- body.selection-superscript;
         out property <CheckState> lo <- body.selection-subscript;
+        out property <int> level <- body.heading-level;
+        out property <TextHorizontalAlignment> alignment <- body.paragraph-alignment;
         public function choose(name:string, size:length) {
             body.set-font-family(name); body.set-font-size(size);
+            body.set-heading-level(2); body.set-paragraph-alignment(TextHorizontalAlignment.center);
+            body.reset-paragraph-alignment();
             body.toggle-superscript(); body.toggle-subscript();
             body.reset-font-size(); body.reset-font-family();
         }
@@ -13542,6 +13546,11 @@ fn typography_commands_and_selection_properties_remain_typed_in_raw_mlir() {
         }
         for (from, to) in [
             ("set-font-family(name)", "set-font-family(size)"),
+            ("set-heading-level(2)", "set-heading-level(true)"),
+            (
+                "set-paragraph-alignment(TextHorizontalAlignment.center)",
+                "set-paragraph-alignment(2)",
+            ),
             ("set-font-size(size)", "set-font-size(18)"),
             ("toggle-subscript()", "toggle-subscript(false)"),
             ("reset-font-family()", "reset-font-family(name)"),

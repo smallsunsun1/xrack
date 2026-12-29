@@ -219,6 +219,8 @@ pub(crate) const RICH_TEXT: &[PropertyDecl] = properties! {
     "selection-monospace": CheckState => ReadOnly,
     "selection-superscript": CheckState => ReadOnly,
     "selection-subscript": CheckState => ReadOnly,
+    "paragraph-alignment": TextHorizontalAlignment => ReadOnly,
+    "heading-level": Int => ReadOnly,
 };
 pub(crate) const TEXT_METRICS: &[PropertyDecl] = properties! {
     "content-height": Length => ReadOnly,

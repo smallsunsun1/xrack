@@ -445,13 +445,16 @@ impl StyledFragments {
         Some((adjacent, 0.0))
     }
 
-    pub(crate) fn align_horizontally(&mut self, mut offset: impl FnMut(f32) -> f32) {
+    pub(crate) fn align_horizontally(&mut self, mut offset: impl FnMut(f32, Option<usize>) -> f32) {
         let selection_bounds = self.selection_bounds.take();
         let ordered_line_height = self.ordered_line_height;
         for line in self.chunk_by_mut(|left, right| left.bounds.y == right.bounds.y) {
             let first = line[0].bounds.x;
             let last = line[line.len() - 1].bounds;
-            let shift = offset(last.x + last.width - first) - first;
+            let source = line
+                .iter()
+                .find_map(|part| part.source_span().0.map(|range| range.start));
+            let shift = offset(last.x + last.width - first, source) - first;
             for fragment in line {
                 fragment.bounds.x += shift;
             }

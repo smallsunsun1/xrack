@@ -14,6 +14,7 @@ pub enum RichTextFormat {
     FontSize(Option<crate::InlineFontSize>),
     FontFamily(Option<crate::FontFamilyName>),
     ToggleBaseline(crate::TextBaseline),
+    Paragraph(crate::ParagraphFormat),
     Clear,
 }
 
@@ -36,13 +37,14 @@ impl RichTextFormat {
                 }
             }
             Self::Clear => style = TextStyle::default(),
+            Self::Paragraph(_) => {}
         }
         style
     }
 }
 
 impl StyledText {
-    fn check_editor_range(&self, range: &Range<usize>) -> Result<(), DocumentError> {
+    pub(super) fn check_editor_range(&self, range: &Range<usize>) -> Result<(), DocumentError> {
         if range.start > range.end
             || range.end > self.text().len()
             || [range.start, range.end]
@@ -75,11 +77,15 @@ impl StyledText {
             link.start = normalized(link.start);
             link.end = normalized(link.end);
         }
-        Ok(Self::from_parts(
-            super::normalize_lines(self.text()),
-            runs,
-            links,
-        )?)
+        let mut paragraphs = self.paragraphs().to_vec();
+        for p in &mut paragraphs {
+            p.start = normalized(p.start);
+            p.end = normalized(p.end);
+        }
+        Ok(
+            Self::from_parts(super::normalize_lines(self.text()), runs, links)?
+                .with_paragraphs(paragraphs)?,
+        )
     }
 
     /// Exact replacement, including the case where the visible text remains
@@ -94,7 +100,7 @@ impl StyledText {
         builder.append(self, 0..range.start);
         builder.append(fragment, 0..fragment.text().len());
         builder.append(self, range.end..self.text().len());
-        builder.finish()
+        self.preserve_paragraphs(range, fragment.text(), Some(fragment), builder.finish()?)
     }
 
     pub fn typing_style_at(&self, offset: usize) -> Result<TextStyle, DocumentError> {
@@ -126,7 +132,7 @@ impl StyledText {
             link,
         );
         builder.append(self, range.end..self.text().len());
-        builder.finish()
+        self.preserve_paragraphs(range, value, None, builder.finish()?)
     }
 
     /// A mixed range is enabled on toggle. Do not format paragraph breaks,
@@ -136,6 +142,9 @@ impl StyledText {
         range: Range<usize>,
         format: RichTextFormat,
     ) -> Result<Self, DocumentError> {
+        if let RichTextFormat::Paragraph(paragraph) = format {
+            return self.with_paragraph_format(range, paragraph);
+        }
         self.check_editor_range(&range)?;
         if range.is_empty() {
             return Ok(self.clone());

@@ -1,4 +1,4 @@
-use crate::Color;
+use crate::{Color, StyledParagraph};
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use std::{
     borrow::Cow,
@@ -66,7 +66,12 @@ pub struct StyledLink {
 
 #[derive(Clone, Debug)]
 enum Storage {
-    Compiled(&'static str, &'static [StyledRun], &'static [StyledLink]),
+    Compiled(
+        &'static str,
+        &'static [StyledRun],
+        &'static [StyledLink],
+        &'static [StyledParagraph],
+    ),
     Owned(Arc<OwnedText>),
 }
 
@@ -75,6 +80,7 @@ struct OwnedText {
     text: Arc<str>,
     runs: Arc<[StyledRun]>,
     links: Arc<[StyledLink]>,
+    paragraphs: Arc<[StyledParagraph]>,
     prefix: Option<VerifiedPrefix>,
     highlighted: std::sync::OnceLock<bool>,
     typography: std::sync::OnceLock<bool>,
@@ -98,6 +104,8 @@ pub enum StyledTextError {
     InvalidRange,
     #[error("link ranges must be ordered, nonempty and aligned to grapheme boundaries")]
     InvalidLinkRange,
+    #[error("paragraph ranges must be ordered, unique and cover complete paragraphs")]
+    InvalidParagraphRange,
     #[error("unsupported Markdown syntax: {0}")]
     Unsupported(&'static str),
 }
@@ -114,14 +122,32 @@ impl StyledText {
         runs: &'static [StyledRun],
         links: &'static [StyledLink],
     ) -> Self {
-        Self(Storage::Compiled(text, runs, links))
+        Self::from_compiled_document(text, runs, links, &[])
+    }
+    #[doc(hidden)]
+    pub const fn from_compiled_document(
+        text: &'static str,
+        runs: &'static [StyledRun],
+        links: &'static [StyledLink],
+        paragraphs: &'static [StyledParagraph],
+    ) -> Self {
+        Self(Storage::Compiled(text, runs, links, paragraphs))
     }
 
     fn from_owned(text: Arc<str>, runs: Arc<[StyledRun]>, links: Arc<[StyledLink]>) -> Self {
+        Self::from_owned_document(text, runs, links, Arc::default())
+    }
+    fn from_owned_document(
+        text: Arc<str>,
+        runs: Arc<[StyledRun]>,
+        links: Arc<[StyledLink]>,
+        paragraphs: Arc<[StyledParagraph]>,
+    ) -> Self {
         Self(Storage::Owned(Arc::new(OwnedText {
             text,
             runs,
             links,
+            paragraphs,
             prefix: None,
             highlighted: Default::default(),
             typography: Default::default(),
@@ -138,10 +164,15 @@ impl StyledText {
             return Err(StyledTextError::InvalidRange);
         }
         let (text, links) = match &self.0 {
-            Storage::Compiled(text, _, links) => (Arc::from(*text), Arc::from(*links)),
+            Storage::Compiled(text, _, links, _) => (Arc::from(*text), Arc::from(*links)),
             Storage::Owned(value) => (value.text.clone(), value.links.clone()),
         };
-        Ok(Self::from_owned(text, runs.into(), links))
+        Ok(Self::from_owned_document(
+            text,
+            runs.into(),
+            links,
+            self.shared_paragraphs(),
+        ))
     }
 
     pub fn from_runs(
@@ -175,13 +206,16 @@ impl StyledText {
 
     pub fn runs(&self) -> &[StyledRun] {
         match &self.0 {
-            Storage::Compiled(_, runs, _) => runs,
+            Storage::Compiled(_, runs, ..) => runs,
             Storage::Owned(document) => &document.runs,
         }
     }
 
     #[doc(hidden)]
     pub fn has_typography(&self) -> bool {
+        if !self.paragraphs().is_empty() {
+            return true;
+        }
         let check = || self.runs().iter().any(|run| run.style.has_typography());
         match &self.0 {
             Storage::Owned(value) => *value.typography.get_or_init(check),
@@ -201,9 +235,54 @@ impl StyledText {
 
     pub fn links(&self) -> &[StyledLink] {
         match &self.0 {
-            Storage::Compiled(_, _, links) => links,
+            Storage::Compiled(_, _, links, _) => links,
             Storage::Owned(document) => &document.links,
         }
+    }
+
+    /// Only explicitly styled paragraphs have an entry. A zero-length
+    /// range represents an empty paragraph, including the final one.
+    pub fn paragraphs(&self) -> &[StyledParagraph] {
+        match &self.0 {
+            Storage::Compiled(_, _, _, paragraphs) => paragraphs,
+            Storage::Owned(doc) => &doc.paragraphs,
+        }
+    }
+
+    fn shared_paragraphs(&self) -> Arc<[StyledParagraph]> {
+        match &self.0 {
+            Storage::Compiled(_, _, _, paragraphs) => Arc::from(*paragraphs),
+            Storage::Owned(doc) => doc.paragraphs.clone(),
+        }
+    }
+
+    /// Replace paragraph metadata without changing the string, runs or links.
+    pub fn with_paragraphs(
+        &self,
+        mut paragraphs: Vec<StyledParagraph>,
+    ) -> Result<Self, StyledTextError> {
+        if paragraphs == self.paragraphs() {
+            return Ok(self.clone());
+        }
+        let mut lines = super::document::paragraph_ranges(self.text());
+        for p in &paragraphs {
+            if lines.find(|line| line.start >= p.start) != Some(p.start..p.end) {
+                return Err(StyledTextError::InvalidParagraphRange);
+            }
+        }
+        paragraphs.retain(|p| p.style != crate::ParagraphStyle::default());
+        let (text, runs, links) = match &self.0 {
+            Storage::Compiled(text, runs, links, ..) => {
+                (Arc::from(*text), Arc::from(*runs), Arc::from(*links))
+            }
+            Storage::Owned(doc) => (doc.text.clone(), doc.runs.clone(), doc.links.clone()),
+        };
+        Ok(Self::from_owned_document(
+            text,
+            runs,
+            links,
+            paragraphs.into(),
+        ))
     }
 
     /// Split a UTF-8 range at each change of style or link, including plain
@@ -324,13 +403,14 @@ impl StyledText {
             return self.clone();
         }
         let (text, runs) = match &self.0 {
-            Storage::Compiled(text, runs, _) => (Arc::from(*text), Arc::from(*runs)),
+            Storage::Compiled(text, runs, ..) => (Arc::from(*text), Arc::from(*runs)),
             Storage::Owned(document) => (document.text.clone(), document.runs.clone()),
         };
         Self(Storage::Owned(Arc::new(OwnedText {
             text,
             runs,
             links: links.into(),
+            paragraphs: self.shared_paragraphs(),
             prefix,
             highlighted: Default::default(),
             typography: Default::default(),
@@ -497,10 +577,14 @@ impl PartialEq for StyledText {
         if std::ptr::eq(self.text(), other.text())
             && std::ptr::eq(self.runs(), other.runs())
             && std::ptr::eq(self.links(), other.links())
+            && std::ptr::eq(self.paragraphs(), other.paragraphs())
         {
             return true;
         }
-        self.text() == other.text() && self.runs() == other.runs() && self.links() == other.links()
+        self.text() == other.text()
+            && self.runs() == other.runs()
+            && self.links() == other.links()
+            && self.paragraphs() == other.paragraphs()
     }
 }
 
@@ -535,6 +619,8 @@ pub(super) struct Markdown {
     text: String,
     runs: Vec<StyledRun>,
     links: Vec<StyledLink>,
+    pub(super) paragraph: crate::ParagraphStyle,
+    paragraphs: Vec<StyledParagraph>,
     pub(super) active_link: Option<StyledLink>,
     pub(super) style: TextStyle,
     pub(super) stack: Vec<TextStyle>,
@@ -554,6 +640,12 @@ impl Markdown {
             text: document.text()[..end].to_owned(),
             runs: document.runs()[..trusted_runs].to_vec(),
             links: document.links()[..trusted_links].to_vec(),
+            paragraphs: document
+                .paragraphs()
+                .iter()
+                .take_while(|p| p.end <= end)
+                .copied()
+                .collect(),
             trusted_runs,
             trusted_links,
             paragraph_break: true,
@@ -567,7 +659,10 @@ impl Markdown {
                 self.stack.push(self.style.clone());
                 match tag {
                     Tag::Paragraph => {}
-                    Tag::Strong | Tag::Heading { .. } => self.style.bold = true,
+                    Tag::Strong => self.style.bold = true,
+                    Tag::Heading { level, .. } => {
+                        self.paragraph.heading = crate::HeadingLevel::new(level as i64)
+                    }
                     Tag::Emphasis => self.style.italic = true,
                     Tag::CodeBlock(_) => self.style.monospace = true,
                     Tag::Strikethrough => self.style.strikethrough = true,
@@ -581,6 +676,9 @@ impl Markdown {
             }
             Event::End(tag) => {
                 self.style = self.stack.pop().unwrap_or_default();
+                if matches!(tag, TagEnd::Heading(_)) {
+                    self.paragraph.heading = None;
+                }
                 if tag == TagEnd::Link {
                     self.end_link();
                 }
@@ -651,6 +749,32 @@ impl Markdown {
         }
     }
 
+    /// A compact HTML paragraph has precisely one separator. Empty lines
+    /// can carry alignment even if they have no text or style runs.
+    pub(super) fn compact_paragraph(&mut self, style: crate::ParagraphStyle, separator: bool) {
+        self.paragraph_break = false;
+        if separator {
+            self.text.push('\n');
+        }
+        self.paragraph = style;
+        self.record_paragraph(self.text.len(), self.text.len());
+    }
+
+    fn record_paragraph(&mut self, start: usize, end: usize) {
+        if self.paragraph == crate::ParagraphStyle::default() {
+            return;
+        }
+        if let Some(last) = self.paragraphs.last_mut().filter(|p| p.end == start) {
+            last.end = end;
+        } else {
+            self.paragraphs.push(StyledParagraph {
+                start,
+                end,
+                style: self.paragraph,
+            });
+        }
+    }
+
     pub(super) fn append(&mut self, text: &str, style: TextStyle) {
         if text.is_empty() {
             return;
@@ -665,6 +789,11 @@ impl Markdown {
         }
         let start = self.text.len();
         self.text.push_str(text);
+        if self.paragraph != crate::ParagraphStyle::default() {
+            for line in super::document::paragraph_ranges(text) {
+                self.record_paragraph(start + line.start, start + line.end);
+            }
+        }
         if let Some(link) = &mut self.active_link {
             if link.start == link.end {
                 link.start = start;
@@ -686,7 +815,7 @@ impl Markdown {
     /// list state. This is used only by the non-streaming document importer.
     pub(super) fn take_text(&mut self) -> Option<StyledText> {
         self.paragraph_break = false;
-        if self.text.is_empty() {
+        if self.text.is_empty() && self.paragraphs.is_empty() {
             return None;
         }
         Some(
@@ -694,6 +823,7 @@ impl Markdown {
                 text: std::mem::take(&mut self.text),
                 runs: std::mem::take(&mut self.runs),
                 links: std::mem::take(&mut self.links),
+                paragraphs: std::mem::take(&mut self.paragraphs),
                 ..Self::default()
             }
             .finish(),
@@ -749,6 +879,7 @@ impl Markdown {
             text: self.text.into(),
             runs: runs.into(),
             links: links.into(),
+            paragraphs: self.paragraphs.into(),
             prefix,
             highlighted: Default::default(),
             typography: Default::default(),

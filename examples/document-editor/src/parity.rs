@@ -384,7 +384,7 @@ fn formatted_scratchpad_is_a_host_free_two_way_editor_in_both_backends() {
     let _guard = word_meter::register().unwrap();
     let program = editor_program();
     for locale in ["en-US", "zh-CN"] {
-        let size = Size::new(960., 692.);
+        let size = Size::new(960., 724.);
         let language = xrack::LocaleContext::default();
         language.set_locale(locale).unwrap();
         let compiled = RichPad::new();

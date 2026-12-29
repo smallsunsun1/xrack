@@ -55,6 +55,17 @@ impl TextAlignment {
         self.mode != TextHorizontalAlignment::Left
     }
 
+    pub(crate) fn at_paragraph(
+        self,
+        document: Option<&xrack_runtime::StyledText>,
+        offset: usize,
+    ) -> Self {
+        let mode = document
+            .and_then(|text| text.paragraph_style_at(offset).alignment)
+            .unwrap_or(self.mode);
+        Self { mode, ..self }
+    }
+
     fn factor(self, natural_rtl: bool) -> f32 {
         use TextHorizontalAlignment as Horizontal;
         let rtl = self.direction.map_or(natural_rtl, |direction| {
@@ -415,6 +426,7 @@ pub struct PlannedLabelLine {
 
 struct LineHeights<'a> {
     nominal: f32,
+    document: Option<&'a xrack_runtime::StyledText>,
     measure: Option<&'a mut dyn FnMut(&Range<usize>) -> f32>,
 }
 impl From<f32> for LineHeights<'_> {
@@ -422,6 +434,7 @@ impl From<f32> for LineHeights<'_> {
         Self {
             nominal: size * 1.4,
             measure: None,
+            document: None,
         }
     }
 }
@@ -950,6 +963,7 @@ impl LabelPlan {
             available,
             LineHeights {
                 nominal: size * 1.4,
+                document: node.styled_text("text"),
                 measure: Some(&mut measure),
             },
             LabelStyle::for_node(node, node.layout_direction()),
@@ -1645,7 +1659,9 @@ impl LabelPlan {
                         });
                     }
                     let free = available.width - span;
-                    let x = horizontal.offset(free, rtl);
+                    let x = horizontal
+                        .at_paragraph(heights.document, range.start)
+                        .offset(free, rtl);
                     PlannedLabelLine {
                         range,
                         ellipsis,

@@ -412,7 +412,7 @@ fn main() -> Result<(), String> {
         return display(TextPreview::new(), &args, [1920, 1200]);
     }
     if args.rich_demo {
-        return display(RichPad::new(), &args, [1920, 1384]);
+        return display(RichPad::new(), &args, [1920, 1448]);
     }
     let document = if let Some(path) = &args.input {
         storage::read(path).map_err(|e| e.to_string())?
