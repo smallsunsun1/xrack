@@ -265,6 +265,71 @@ fn unix_discovery_uses_the_private_socket_and_current_pid() {
 }
 
 #[test]
+fn mapped_controls_keep_navigation_and_snapshot_identity_in_sync() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let ui = root.join("ui");
+    fs::create_dir(&ui).unwrap();
+    let map = ui.join("xrack-imports.json");
+    let source = r#"import { Meter } from "meter.xr";
+export component Demo inherits Window {
+    Meter { caption: "雪"; }
+}"#;
+    fs::write(ui.join("main.xr"), source).unwrap();
+    let control = "export component Meter inherits Rectangle { in property <string> caption; }";
+    for filename in ["original.xr", "next.xr"] {
+        fs::write(root.join(filename), control).unwrap();
+    }
+    fs::write(&map, r#"{"meter.xr":"../original.xr"}"#).unwrap();
+    let ws = Workspace::open(root).unwrap().for_mcp().unwrap();
+    let entry = "ui/main.xr";
+    let initial = ws.check_source(entry, "before");
+    assert_eq!(initial.exit, 0, "{}", initial.value);
+    assert_eq!(initial.value["data"]["summary"]["files"], 2);
+    let mut args = json!({"entry":entry,"line":2,"character":15,"snapshotId":initial.value["source"]["snapshotId"]});
+    let definition = run(&ws, Operation::Definition, args.clone());
+    assert_eq!(
+        definition.value["data"]["definition"]["path"], "original.xr",
+        "{}",
+        definition.value
+    );
+    let site = &definition.value["data"]["definition"]["range"]["start"];
+    let refs = run(
+        &ws,
+        Operation::References,
+        json!({"entry":entry,"file":"original.xr","line":site["line"],"character":site["character"]}),
+    );
+    assert_eq!(
+        refs.value["data"]["items"][0]["path"], entry,
+        "{}",
+        refs.value
+    );
+    // A mapping-only edit must invalidate the old cursor, even if it points
+    // at the same source bytes after the edit.
+    fs::write(&map, r#"{ "meter.xr": "../original.xr" }"#).unwrap();
+    assert_eq!(
+        run(&ws, Operation::Definition, args.clone()).value["error"]["code"],
+        "CURSOR_STALE"
+    );
+    fs::write(&map, r#"{"meter.xr":"../next.xr"}"#).unwrap();
+    args.as_object_mut().unwrap().remove("snapshotId");
+    assert_eq!(
+        run(&ws, Operation::Definition, args).value["data"]["definition"]["path"],
+        "next.xr"
+    );
+    let symbols = run(
+        &ws,
+        Operation::Symbols,
+        json!({"entry":entry,"query":"Meter"}),
+    );
+    assert_eq!(
+        symbols.value["data"]["items"][0]["path"], "next.xr",
+        "{}",
+        symbols.value
+    );
+}
+
+#[test]
 fn semantic_navigation_resolves_exact_sites_and_checks_snapshot() {
     let tmp = tempfile::tempdir().unwrap();
     let ws = Workspace::open(tmp.path()).unwrap();

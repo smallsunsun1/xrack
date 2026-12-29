@@ -95,8 +95,15 @@ the process. The MCP argument names appear in parentheses below.
 | `language references` | `xrack_language_references` | Find compiler-resolved uses of a declaration at the same position |
 
 Check a saved UTF-8 `.xr` file. Disk analysis follows local `.xr` imports
-inside the workspace. It rejects symlinks and Windows reparse points in
-source paths. The limits are 512 files, 8 MiB per file and 32 MiB total.
+inside the workspace. A source next to its caller takes precedence. A
+missing bare filename can use the importing file's adjacent
+[`xrack-imports.json`](../examples/document-editor/xrack-imports.json).
+Targets are relative to that map. The CLI and MCP use the same rules for
+checks, symbols, definitions and references. They do not scan parent
+directories for Cargo manifests or follow SDK and process import paths.
+Symlinks and Windows reparse points are rejected for maps and sources.
+Limits are 512 inputs, 8 MiB per source, 256 KiB per map and 32 MiB in
+total. The file count in a check result counts XR source files only.
 Read `data.summary` for diagnostic totals. Up to 32 diagnostics are included.
 A truncated report retains the totals. Positions use zero-based lines and
 UTF-16 columns with an exclusive end. Human-readable CLI diagnostics start
@@ -112,7 +119,8 @@ one workspace and process, never written to disk or client state, and cleared
 when a larger graph is collected.
 
 When navigating, pass `source.snapshotId` back as `snapshotId` or `--snapshot`.
-The snapshot covers entry path, relative paths and source bytes. Compare
+The snapshot covers entry path, relative paths, source bytes and each import
+map that was consulted. Changing a map invalidates earlier cursors. Compare
 snapshots within one workspace and engine build. Choose `file` from this
 entry's import graph. Page results with `offset` and `limit`. A null
 `nextOffset` marks the end. Navigation covers the symbol sites available to

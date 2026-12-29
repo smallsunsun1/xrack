@@ -86,8 +86,23 @@ fn same_disk_result_for_cli_mcp_and_studio_adapter() {
     let root = tempfile::tempdir().unwrap();
     let ws = Workspace::open(root.path()).unwrap();
     let entry = "项目 file.xr";
+    fs::create_dir(root.path().join("controls")).unwrap();
+    fs::write(
+        root.path().join("controls/计数器.xr"),
+        "export component Meter inherits Rectangle { in property <int> count; }",
+    )
+    .unwrap();
+    fs::write(
+        root.path().join("xrack-imports.json"),
+        r#"{"meter.xr":"controls/计数器.xr"}"#,
+    )
+    .unwrap();
     for (source, exit) in [
         ("export component Demo inherits Window {}", 0),
+        (
+            r#"import { Meter } from "meter.xr"; export component Demo inherits Window { Meter { count: 2; } }"#,
+            0,
+        ),
         (
             "export component Demo inherits Window {\r\n Text { text <- \"中🙂\" + unknown; }\r\n}",
             1,

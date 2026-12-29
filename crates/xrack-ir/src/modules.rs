@@ -50,7 +50,7 @@ fn is_search_path(path: &Path) -> bool {
         .all(|part| matches!(part, Component::Normal(_) | Component::CurDir))
 }
 
-const IMPORTS: &str = "xrack-imports.json";
+pub const IMPORT_MAP_FILE: &str = "xrack-imports.json";
 
 /// Discover checked interface files from local Cargo dependencies without
 /// invoking Cargo, running a build script or loading a native library.
@@ -166,30 +166,36 @@ pub fn project_imports_with(
 /// alias is a single .xr filename. Targets are relative to the map itself.
 fn mapped_imports(file: &Path) -> Result<BTreeMap<String, PathBuf>, String> {
     let parent = file.parent().unwrap_or_else(|| Path::new("."));
-    let map = parent.join(IMPORTS);
+    let map = parent.join(IMPORT_MAP_FILE);
     let bytes = match fs::read(&map) {
         Ok(bytes) => bytes,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
         Err(err) => return Err(format!("{}: {err}", map.display())),
     };
-    let bindings: BTreeMap<String, PathBuf> =
-        serde_json::from_slice(&bytes).map_err(|err| format!("{}: {err}", map.display()))?;
-    bindings
+    let bindings = parse_import_map(&bytes).map_err(|err| format!("{}: {err}", map.display()))?;
+    Ok(bindings
         .into_iter()
-        .map(|(alias, path)| {
-            if alias.contains(['/', '\\', ':'])
-                || !alias.ends_with(".xr")
-                || path.is_absolute()
-                || path.extension().is_none_or(|ext| ext != "xr")
-            {
-                return Err(format!(
-                    "{}: expected an .xr filename and a relative .xr target for {alias}",
-                    map.display()
-                ));
-            }
-            Ok((alias, parent.join(path)))
-        })
-        .collect()
+        .map(|(alias, path)| (alias, parent.join(path)))
+        .collect())
+}
+
+/// Parse an explicit xrack-imports.json without performing any I/O. Targets
+/// are relative to the map. Hosts still enforce their own path permissions.
+pub fn parse_import_map(bytes: &[u8]) -> Result<BTreeMap<String, PathBuf>, String> {
+    let bindings: BTreeMap<String, PathBuf> =
+        serde_json::from_slice(bytes).map_err(|err| err.to_string())?;
+    for (alias, path) in &bindings {
+        if alias.contains(['/', '\\', ':'])
+            || !alias.ends_with(".xr")
+            || path.is_absolute()
+            || path.extension().is_none_or(|ext| ext != "xr")
+        {
+            return Err(format!(
+                "expected an .xr filename and a relative .xr target for {alias}"
+            ));
+        }
+    }
+    Ok(bindings)
 }
 
 /// Resolve a relative import, keeping the source directory ahead of SDK roots.
@@ -226,7 +232,7 @@ fn resolve_import_path_with_ui(
         {
             return Ok(entry);
         }
-        let map = parent.join(IMPORTS);
+        let map = parent.join(IMPORT_MAP_FILE);
         if map.is_file()
             && track_map(&map)
             && let Some(target) = mapped_imports(file)?.remove(relative.to_string_lossy().as_ref())
@@ -333,6 +339,7 @@ pub fn resolve_modular_document(
             widget_library: false,
             buffers: &BTreeMap::new(),
             parsed: None,
+            imports: None,
             ui_modules: None,
         },
         &mut BTreeMap::new(),
@@ -360,6 +367,7 @@ pub fn resolve_document(
             widget_library: false,
             buffers,
             parsed: None,
+            imports: None,
             ui_modules: None,
         },
         inputs,
@@ -385,6 +393,7 @@ pub fn resolve_document_with_ui_modules(
             widget_library: false,
             buffers,
             parsed: None,
+            imports: None,
             ui_modules: Some(ui_modules),
         },
         inputs,
@@ -410,9 +419,43 @@ pub fn resolve_indexed_document(
             widget_library: false,
             buffers: &BTreeMap::new(),
             parsed: Some(parsed),
+            imports: None,
             ui_modules: None,
         },
         inputs,
+        Some(source_files),
+    )
+}
+
+/// Canonical source paths and the exact dependency chosen for each import
+/// spelling. Populated by a host that owns its workspace and file budgets.
+pub type ResolvedImports = BTreeMap<PathBuf, BTreeMap<String, PathBuf>>;
+
+/// Resolve an immutable, prevalidated local source graph. No SDK roots,
+/// environment overrides, package manifests or on-disk files are consulted.
+/// This also prevents the resolver from seeing a different mapping from
+/// the one that was used to identify the caller's snapshot.
+pub fn resolve_snapshot_document(
+    entry: ast::Document,
+    file: &Path,
+    parsed: &BTreeMap<PathBuf, &ast::Document>,
+    imports: &ResolvedImports,
+    source_files: &mut Vec<PathBuf>,
+) -> Result<ast::Document, ModuleError> {
+    resolve(
+        entry,
+        file,
+        None,
+        SourceLookup {
+            cache: None,
+            modular: false,
+            widget_library: false,
+            buffers: &BTreeMap::new(),
+            parsed: Some(parsed),
+            imports: Some(imports),
+            ui_modules: None,
+        },
+        &mut BTreeMap::new(),
         Some(source_files),
     )
 }
@@ -435,6 +478,7 @@ pub fn resolve_widget_library(
             widget_library: true,
             buffers: &BTreeMap::new(),
             parsed: Some(parsed),
+            imports: None,
             ui_modules: None,
         },
         &mut BTreeMap::new(),
@@ -517,6 +561,7 @@ impl ParseCache {
                 widget_library: false,
                 buffers,
                 parsed: None,
+                imports: None,
                 ui_modules: None,
             },
             inputs,
@@ -534,7 +579,18 @@ struct SourceLookup<'a> {
     widget_library: bool,
     buffers: &'a BTreeMap<PathBuf, &'a str>,
     parsed: Option<&'a BTreeMap<PathBuf, &'a ast::Document>>,
+    imports: Option<&'a ResolvedImports>,
     ui_modules: Option<&'a Path>,
+}
+
+impl SourceLookup<'_> {
+    fn key(&self, path: &Path) -> PathBuf {
+        if self.imports.is_some() {
+            path.to_owned()
+        } else {
+            normalize_source_path(path)
+        }
+    }
 }
 
 fn resolve(
@@ -560,7 +616,7 @@ fn resolve(
         .filter(|path| !path.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     let base = if source_files.is_some() {
-        normalize_source_path(directory)
+        lookup.key(directory)
     } else {
         directory.canonicalize().map_err(|source| ModuleError::Io {
             path: file.into(),
@@ -604,7 +660,7 @@ fn resolve(
         fonts: Vec::new(),
         global_symbols: BTreeSet::new(),
     };
-    loader.active.insert(normalize_source_path(file));
+    loader.active.insert(loader.lookup.key(file));
     let translations = entry.translations.clone();
     loader.resolve(entry, file, None)?;
     Ok(ast::Document {
@@ -676,7 +732,7 @@ impl Loader<'_> {
             .lookup
             .modular
             .then(|| module_number(&module_key(&self.entry_path, file)));
-        let direct = self.public_records.get(&normalize_source_path(file));
+        let direct = self.public_records.get(&self.lookup.key(file));
         let components = doc
             .components
             .iter()
@@ -752,38 +808,51 @@ impl Loader<'_> {
                     "imports require a relative .xr path or xrack-module.json".into(),
                 ));
             }
-            let requested = resolve_import_path_with_ui(
-                file,
-                relative,
-                self.lookup.ui_modules,
-                |path| {
-                    let normalized = normalize_source_path(path);
-                    if let Some(declared) = &self.declared {
-                        return declared.contains(&normalized);
-                    }
-                    self.lookup.buffers.contains_key(&normalized)
-                        || self
-                            .lookup
-                            .parsed
-                            .is_some_and(|parsed| parsed.contains_key(&normalized))
-                        || path.is_file()
-                },
-                |map| {
-                    let path = normalize_source_path(map);
-                    if self
-                        .declared
-                        .as_ref()
-                        .is_some_and(|declared| !declared.contains(&path))
-                    {
-                        return false;
-                    }
-                    self.inputs
-                        .entry(path)
-                        .or_insert(entry_import.unwrap_or(import.span));
-                    true
-                },
-            )
-            .map_err(diagnostic)?;
+            let requested = if let Some(imports) = self.lookup.imports {
+                if packaged || relative.extension().is_none_or(|ext| ext != "xr") {
+                    return Err(diagnostic(
+                        "snapshot imports must be local .xr files".into(),
+                    ));
+                }
+                imports
+                    .get(file)
+                    .and_then(|edges| edges.get(&path))
+                    .cloned()
+                    .ok_or_else(|| diagnostic(format!("{path:?} is missing from the snapshot")))?
+            } else {
+                resolve_import_path_with_ui(
+                    file,
+                    relative,
+                    self.lookup.ui_modules,
+                    |path| {
+                        let normalized = normalize_source_path(path);
+                        if let Some(declared) = &self.declared {
+                            return declared.contains(&normalized);
+                        }
+                        self.lookup.buffers.contains_key(&normalized)
+                            || self
+                                .lookup
+                                .parsed
+                                .is_some_and(|parsed| parsed.contains_key(&normalized))
+                            || path.is_file()
+                    },
+                    |map| {
+                        let path = normalize_source_path(map);
+                        if self
+                            .declared
+                            .as_ref()
+                            .is_some_and(|declared| !declared.contains(&path))
+                        {
+                            return false;
+                        }
+                        self.inputs
+                            .entry(path)
+                            .or_insert(entry_import.unwrap_or(import.span));
+                        true
+                    },
+                )
+                .map_err(diagnostic)?
+            };
             let entry_import = entry_import.unwrap_or(import.span);
             let input = if packaged {
                 let manifest_path = normalize_source_path(&requested);
@@ -805,7 +874,7 @@ impl Loader<'_> {
             } else {
                 requested
             };
-            let canonical = normalize_source_path(&input);
+            let canonical = self.lookup.key(&input);
             self.inputs.entry(canonical.clone()).or_insert(entry_import);
             if self.lookup.parsed.is_none() && !self.lookup.buffers.contains_key(&canonical) {
                 input
@@ -904,7 +973,7 @@ impl Loader<'_> {
             relative_directory(&self.base, &actual)
         };
         if let Some(files) = &mut self.source_files {
-            files.push(normalize_source_path(file));
+            files.push(self.lookup.key(file));
         }
         self.locations.push(file.to_string_lossy().into_owned());
         let source = self.locations.len();

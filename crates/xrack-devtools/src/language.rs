@@ -8,7 +8,9 @@ use std::{
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
-use xrack_ir::modules::{ModuleError, resolve_indexed_document};
+use xrack_ir::modules::{
+    ModuleError, ResolvedImports, parse_import_map, resolve_snapshot_document,
+};
 use xrack_syntax::{
     ast::{Diagnostic, Document, Span},
     builtins::ItemKind,
@@ -97,6 +99,7 @@ pub fn component(name: &str, member: Option<&str>) -> Result<Value, Failure> {
 }
 
 const MAX_FILE: u64 = 8 << 20;
+const MAX_IMPORT_MAP: u64 = 256 << 10;
 const MAX_TOTAL: usize = 32 << 20;
 const MAX_FILES: usize = 512;
 const MAX_ERRORS: usize = 32;
@@ -190,10 +193,19 @@ impl Source {
     }
 }
 
+struct ImportMap {
+    path: String,
+    digest: [u8; 32],
+    targets: BTreeMap<String, PathBuf>,
+}
+
 #[derive(Default)]
 struct Snapshot {
     sources: BTreeMap<PathBuf, Source>,
     parsed: BTreeMap<PathBuf, Arc<Document>>,
+    imports: ResolvedImports,
+    maps: BTreeMap<PathBuf, Option<ImportMap>>,
+    input_count: usize,
     size: usize,
     diagnostics: Vec<Value>,
     errors: usize,
@@ -214,6 +226,65 @@ impl Snapshot {
         }
     }
 
+    fn read_input(&mut self, path: &Path, limit: u64) -> Result<String, Failure> {
+        if self.input_count >= MAX_FILES {
+            return Err(Failure::invalid("Too many source files"));
+        }
+        if !path.is_file() {
+            return Err(Failure::denied());
+        }
+        let mut text = String::new();
+        File::open(path)
+            .map_err(Failure::io)?
+            .take(limit + 1)
+            .read_to_string(&mut text)
+            .map_err(Failure::io)?;
+        self.input_count += 1;
+        self.size += text.len();
+        if text.len() as u64 > limit || self.size > MAX_TOTAL {
+            return Err(Failure::invalid("Source size limit exceeded"));
+        }
+        Ok(text)
+    }
+
+    // A file beside the importing module wins. Only a missing bare name
+    // allows the explicit map in that same directory to participate.
+    fn dependency(
+        &mut self,
+        workspace: &Workspace,
+        folder: &Path,
+        name: &str,
+    ) -> Result<PathBuf, Failure> {
+        let missing = match workspace.source(folder, name) {
+            Err(err) if err.code == "NOT_FOUND" && !name.contains('/') => err,
+            other => return other,
+        };
+        if !self.maps.contains_key(folder) {
+            let mapping = match workspace.resolve(folder, xrack_ir::modules::IMPORT_MAP_FILE) {
+                Ok(path) => {
+                    let bytes = self.read_input(&path, MAX_IMPORT_MAP)?;
+                    let path = workspace.relative(&path)?;
+                    let targets = parse_import_map(bytes.as_bytes()).map_err(|err| {
+                        Failure::new("INVALID_SOURCE", format!("{path}: {err}"), 3)
+                    })?;
+                    Some(ImportMap {
+                        path,
+                        digest: Sha256::digest(bytes.as_bytes()).into(),
+                        targets,
+                    })
+                }
+                Err(err) if err.code == "NOT_FOUND" => None,
+                Err(err) => return Err(err),
+            };
+            self.maps.insert(folder.to_owned(), mapping);
+        }
+        let target = self.maps[folder]
+            .as_ref()
+            .and_then(|map| map.targets.get(name))
+            .ok_or(missing)?;
+        workspace.source(folder, target.to_str().ok_or_else(Failure::denied)?)
+    }
+
     // Only visit explicit local XR imports. Missing or undeclared inputs must never
     // trigger SDK search paths, Cargo project discovery or access to a parent tree.
     fn collect(&mut self, workspace: &Workspace, entry: &Path) -> Result<(), Failure> {
@@ -222,19 +293,7 @@ impl Snapshot {
             if self.sources.contains_key(&file) {
                 continue;
             }
-            if self.sources.len() >= MAX_FILES {
-                return Err(Failure::invalid("Too many source files"));
-            }
-            let mut text = String::new();
-            File::open(&file)
-                .map_err(Failure::io)?
-                .take(MAX_FILE + 1)
-                .read_to_string(&mut text)
-                .map_err(Failure::io)?;
-            self.size += text.len();
-            if text.len() as u64 > MAX_FILE || self.size > MAX_TOTAL {
-                return Err(Failure::invalid("Source size limit exceeded"));
-            }
+            let text = self.read_input(&file, MAX_FILE)?;
             let lines = std::iter::once(0)
                 .chain(text.match_indices('\n').map(|(i, _)| i + 1))
                 .collect();
@@ -277,8 +336,14 @@ impl Snapshot {
                     );
                     continue;
                 }
-                match workspace.source(folder, &path) {
-                    Ok(dep) => todo.push(dep),
+                match self.dependency(workspace, folder, &path) {
+                    Ok(dep) => {
+                        self.imports
+                            .entry(file.clone())
+                            .or_default()
+                            .insert(path, dep.clone());
+                        todo.push(dep);
+                    }
                     Err(e) if e.code == "NOT_FOUND" => self.report(
                         &file,
                         Diagnostic {
@@ -313,8 +378,7 @@ impl Snapshot {
             .map(|(p, d)| (p.clone(), d.as_ref()))
             .collect();
         let mut files = Vec::new();
-        let resolved =
-            resolve_indexed_document(main, entry, &parsed, &mut BTreeMap::new(), &mut files);
+        let resolved = resolve_snapshot_document(main, entry, &parsed, &self.imports, &mut files);
         let doc = match resolved {
             Ok(doc) => doc,
             Err(ModuleError::Io { source, .. }) => return Err(Failure::io(source)),
@@ -323,12 +387,12 @@ impl Snapshot {
                 diagnostics,
                 syntax,
             }) => {
-                let file = Path::new(&filename).canonicalize().map_err(Failure::io)?;
-                if !self.sources.contains_key(&file) {
+                let file = Path::new(&filename);
+                if !self.sources.contains_key(file) {
                     return Err(Failure::denied());
                 }
                 for error in diagnostics {
-                    self.report(&file, error, if syntax { "syntax" } else { "semantic" });
+                    self.report(file, error, if syntax { "syntax" } else { "semantic" });
                 }
                 return Ok(None);
             }
@@ -404,6 +468,11 @@ fn check_disk(
         hash.update(item.path.as_bytes());
         hash.update([0]);
         hash.update(item.digest);
+    }
+    for map in view.maps.values().flatten() {
+        hash.update(map.path.as_bytes());
+        hash.update([0]);
+        hash.update(map.digest);
     }
     source["snapshotId"] = json!(crate::workspace::digest_id(&hash.finalize()));
     if args
@@ -597,6 +666,103 @@ mod tests {
         let mut view = Snapshot::default();
         view.collect(ws, entry).unwrap();
         view
+    }
+
+    #[test]
+    fn snapshot_resolves_only_the_validated_import_edges() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let entry = root.join("main.xr");
+        let leaf = root.join("api.xr");
+        let map = root.join("xrack-imports.json");
+        fs::write(&entry, r#"import { Meter } from "meter.xr"; export component App inherits Window { Meter {} }"#).unwrap();
+        fs::write(&map, r#"{"meter.xr":"api.xr"}"#).unwrap();
+        fs::write(&leaf, "export component Meter inherits Rectangle {}").unwrap();
+        let ws = Workspace::open(&root).unwrap().for_mcp().unwrap();
+        let mut view = collect(&ws, &entry);
+        // The live filesystem can change between collection and semantic
+        // resolution. The captured paths and buffers still belong together.
+        fs::write(&map, "invalid").unwrap();
+        fs::write(root.join("meter.xr"), "broken").unwrap();
+        fs::remove_file(&leaf).unwrap();
+        let (_, files) = view.resolve(&entry).unwrap().unwrap();
+        assert!(files.contains(&leaf));
+        assert_eq!(view.errors, 0);
+        let current = ws.check_source("main.xr", "current");
+        assert_ne!(current.exit, 0);
+        assert_eq!(current.value["data"]["diagnostics"][0]["path"], "meter.xr");
+    }
+
+    #[test]
+    fn import_maps_are_local_bounded_and_validated_before_use() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("app");
+        fs::create_dir(&root).unwrap();
+        fs::write(
+            dir.path().join("outside.xr"),
+            "export component Meter inherits Text {}",
+        )
+        .unwrap();
+        fs::write(
+            dir.path().join("xrack-imports.json"),
+            r#"{"meter.xr":"outside.xr"}"#,
+        )
+        .unwrap();
+        fs::write(root.join("main.xr"), r#"import { Meter } from "meter.xr"; export component App inherits Window { Meter {} }"#).unwrap();
+        let ws = Workspace::open(&root).unwrap().for_mcp().unwrap();
+        let check = || ws.check_source("main.xr", "current").value;
+        assert_eq!(check()["data"]["diagnostics"][0]["code"], "import");
+        let map = root.join("xrack-imports.json");
+        fs::write(&map, r#"{"meter.xr":"../outside.xr"}"#).unwrap();
+        assert_eq!(check()["error"]["code"], "DENIED");
+        for invalid in [
+            "{",
+            r#"{"meter.xr":"file.txt"}"#,
+            r#"{"nested/meter.xr":"api.xr"}"#,
+        ] {
+            fs::write(&map, invalid).unwrap();
+            assert_eq!(check()["error"]["code"], "INVALID_SOURCE");
+        }
+        fs::write(&map, " ".repeat(MAX_IMPORT_MAP as usize + 1)).unwrap();
+        assert_eq!(check()["error"]["code"], "INVALID_ARGUMENT");
+        fs::write(
+            root.join("meter.xr"),
+            "export component Meter inherits Rectangle {}",
+        )
+        .unwrap();
+        assert_eq!(check()["data"]["passed"], true);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_cached_module_cannot_hide_a_replaced_map_or_target_symlink() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let map = root.join("xrack-imports.json");
+        let nested = root.join("ui");
+        fs::create_dir(&nested).unwrap();
+        fs::write(root.join("main.xr"), r#"import { Meter } from "meter.xr"; export component App inherits Window { Meter {} }"#).unwrap();
+        fs::write(&map, r#"{"meter.xr":"ui/api.xr"}"#).unwrap();
+        fs::write(
+            nested.join("api.xr"),
+            "export component Meter inherits Rectangle {}",
+        )
+        .unwrap();
+        let ws = Workspace::open(root).unwrap().for_mcp().unwrap();
+        let check = || ws.check_source("main.xr", "test").value;
+        assert_eq!(check()["data"]["passed"], true);
+        let saved = root.join("original.json");
+        fs::rename(&map, &saved).unwrap();
+        symlink(&saved, &map).unwrap();
+        assert_eq!(check()["error"]["code"], "DENIED");
+        fs::remove_file(&map).unwrap();
+        fs::rename(&saved, &map).unwrap();
+        assert_eq!(check()["data"]["passed"], true);
+        let renamed = root.join("renamed");
+        fs::rename(&nested, &renamed).unwrap();
+        symlink(&renamed, &nested).unwrap();
+        assert_eq!(check()["error"]["code"], "DENIED");
     }
 
     #[test]
