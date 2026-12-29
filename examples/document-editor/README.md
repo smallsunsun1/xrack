@@ -35,6 +35,19 @@ cargo test --manifest-path examples/document-editor/Cargo.toml --workspace
 cargo run --manifest-path examples/document-editor/Cargo.toml
 ```
 
+## Rich notes
+
+```sh
+bazel run --config=fast-ui //examples/document-editor:document-editor -- --rich-demo --locale en-US
+bazel run --config=fast-ui //examples/document-editor:document-editor -- --rich-demo --locale zh-CN
+```
+
+Select several words and toggle Bold, Italic or Underline. Use Ctrl+B, Ctrl+I or Ctrl+U on Windows and Linux, or Command+B, Command+I or Command+U on macOS. Try the same actions with only a caret, then type. Select a link and change its color or clear its marks. Its destination stays attached. Highlight the selection and use **No highlight** to remove only the background.
+
+Use **Insert excerpt** to replace the selection with a styled quotation. Undo once to recover the selection, original text, formatting and links. Copy and paste between two windows to try the [formatted clipboard](../../docs/desktop.md#formatted-paste). This in-memory scratchpad never opens or saves a file.
+
+`RichPad` in [editor.xr](editor.xr) uses a single `styled-content <-> root.note` binding. Its toolbar and shortcuts call the editor directly. The main Draft window uses a separate `RichDocument` model to manage image blocks and files.
+
 ## Live text preview
 
 ```sh
@@ -67,12 +80,12 @@ Use Command on macOS or Control elsewhere with B, I, U, F, Z, Shift+Z, O or S.
 
 Draft imports UTF-8 text, Markdown (`.md`, `.markdown`) and a subset of HTML (`.html`, `.htm`). Both markup paths support picture blocks. For example, place a PNG next to a document and write `![A blue ridge and a lake](landscape.png)` or `<img src="landscape.png" alt="A blue ridge and a lake">`. An inline picture starts a new block. Use one picture per paragraph when authoring a source file.
 
-- Headings become bold. The importer supports paragraphs, breaks, lists, code, emphasis, underline, strikethrough, links and common structural tags. A `span` can set a six-digit RGB color, bold, italic, monospace and text decorations. HTML fragments can also appear in Markdown.
+- Headings become bold. The importer supports paragraphs, breaks, lists, code, emphasis, underline, strikethrough, links and common structural tags. A `span` can set six-digit RGB values for `color` and `background-color`, bold, italic, monospace and text decorations. HTML fragments can also appear in Markdown.
 - The host loads PNG or JPEG files under the source directory. Use relative paths with forward slashes. Absolute paths, parent traversal, symbolic links, network addresses and data URLs are rejected. The file picker can explicitly select an image from elsewhere.
 - Scripts, event handlers, external stylesheets, linked images, unknown HTML elements and unsupported style declarations fail the import. Links in the preview show their destination without launching it. An invalid document leaves the current draft intact.
 - Imported text is limited to 8 MiB and each imported picture to 16 MiB. A document supports 128 images, at most 4096 pixels per edge and 16,777,216 pixels in total. A description can use up to 4096 UTF-8 bytes. An encoded document can use up to 64 MiB.
 
-[Storage](src/storage.rs) validates the complete document before replacing the editor and saves through a temporary file in the destination directory. The example JSON format uses UTF-8 byte offsets. Text-only documents read and write version 1. Version 2 stores an ordered `blocks` array of paragraphs and pictures with embedded base64 PNG data and alt text. Original image filenames, source markup, undo history and caret state are not required to reopen the file. The format does not provide page layout, floating objects, inline image wrapping or arbitrary HTML/CSS round trips.
+[Storage](src/storage.rs) validates the complete document before replacing the editor and saves through a temporary file in the destination directory. The `background` field is optional on each run. A missing value means no highlight. The example JSON format uses UTF-8 byte offsets. Text-only documents read and write version 1. Version 2 stores an ordered `blocks` array of paragraphs and pictures with embedded base64 PNG data and alt text. Original image filenames, source markup, undo history and caret state are not required to reopen the file. The format does not provide page layout, floating objects, inline image wrapping or arbitrary HTML/CSS round trips.
 
 ## How it works
 

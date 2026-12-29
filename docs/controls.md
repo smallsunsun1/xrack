@@ -277,9 +277,9 @@ export component LinkedNote inherits Window {
 
 The editor uses the same wrapped glyphs for hit testing and paint. Pass local coordinates to `link-at` without subtracting padding or adding scroll. A drag selects text. Changing the text, link or document revision between press and release invalidates the press. Editors suspend link targeting during IME composition and whenever `styled-content` no longer matches `text`. This prevents a late highlighter or a transient replacement from activating a stale destination. The desktop accessibility projection exposes visible links as individual actions.
 
-Formatting observations report `CheckState.checked` when all selected characters carry an explicit mark and `CheckState.partially-checked` for a mix. Other selections report `CheckState.unchecked`. Line breaks alone carry no marks. A caret reads the typing style to its left, or the style on its right at the start of a paragraph. Readback ignores link decoration, the control's base font and provisional IME text. Use `persistent-selection` when moving focus to a toolbar. For writes, the [Draft example](../examples/document-editor/README.md) uses `RichDocument` to preserve one undo history.
+Formatting observations report `CheckState.checked` when all selected characters carry an explicit mark and `CheckState.partially-checked` for a mix. Other selections report `CheckState.unchecked`. Line breaks alone carry no marks. A caret reads the typing style to its left, or the style on its right at the start of a paragraph, including any active typing override. Readback ignores link decoration, the control's base font and provisional IME text. Keep the editor focused with `focus-on-click: false` on toolbar buttons.
 
-Copy and cut send plain text by default. Set `copy-with-formatting: true` to add a `text/html` representation on desktop and in the main-thread browser host. A destination can choose either representation. The plain representation contains the visible selection. The optional HTML can include its link destinations. Passwords, active composition and stale style ranges never produce a formatted copy. Paste continues to read plain text. See [host behavior](desktop.md#formatted-clipboard-output) and [comparison cases](testing/rich-text.md).
+Copy and cut send plain text by default. Set `copy-with-formatting: true` to add a `text/html` representation on desktop and in the main-thread browser host. A destination can choose either representation. The plain representation contains the visible selection. The optional HTML can include its link destinations. Passwords, active composition and stale style ranges never produce a formatted copy. A writable styled editor can opt into HTML on paste separately. See [host behavior](desktop.md#formatted-clipboard-output) and [comparison cases](testing/rich-text.md).
 
 Use `link-hovered(href)` to show a destination without opening it. It fires when the target changes and receives an empty string on leave. A direct transition from one link to the next delivers the next target once. The pointer respects clipping, disabled items and overlapping controls. A geometric `link-at` query is independent of pointer ownership. Anonymous `StyledText` items inside `for` templates can handle both events using their row record. A stale activation is discarded if the row disappears or its link changes.
 
@@ -297,7 +297,45 @@ Compiler validates fonts and embeds bytes into the generated Rust. The same file
 
 During desktop IME composition, the editor draws the marked selection separately from the committed selection. The input method cannot transfer a pending commit to another editor or replace a selection changed after composition began. Starting composition invalidates pending clipboard mutations. A table or tree cell keeps its draft during composition, including the interval before the first mark. Replacing the row identity, original value or cell editor type cancels an incompatible draft.
 
-`TextArea` and `TextEdit` accept `styled-content` of type `styled-text`. Keep the committed string in `text` and publish matching runs for colors, emphasis, links and monospace text. During IME composition the editor projects the replacement onto those ranges. Wrapping, painting, selection, caret geometry and the native input-method anchor share the same glyph advances. An outdated highlighter result falls back to ordinary text. Password inputs ignore styled content.
+### Editing a styled value
+
+Use a two-way `styled-content` binding on `TextArea` or `TextEdit` for formatted notes, chat drafts and editable help text. The single `styled-text` property contains the committed UTF-8 text, runs and links. The compiler rejects a separate `text` binding on this editor.
+
+```xr
+export component Note inherits Window {
+    in-out property <styled-text> note: @markdown("**North** and [South](#map)");
+    VerticalLayout {
+        bold := Button {
+            text: "Bold";
+            focus-on-click: false;
+            clicked => { body.toggle-bold(); }
+        }
+        body := TextArea {
+            styled-content <-> root.note;
+            copy-with-formatting: true;
+            paste-with-formatting: true;
+        }
+    }
+}
+```
+
+Formatting commands act on the focused, enabled, writable editor. They leave the document alone during composition. The selection keeps its original direction. Each command on a non-empty selection is one undoable edit.
+
+| Command | Effect |
+| --- | --- |
+| `toggle-bold()`, `toggle-italic()`, `toggle-underline()`, `toggle-strikethrough()`, `toggle-monospace()` | Apply the mark to a mixed or unmarked selection. Remove it from a uniformly marked selection. |
+| `set-text-color(color)`, `reset-text-color()` | Set the foreground or restore the inherited color. |
+| `set-text-background(color)`, `reset-text-background()` | Add or remove a highlight. A selection is drawn over the highlight. |
+| `clear-formatting()` | Clear the five marks, foreground and highlight. Keep link destinations. |
+| `insert-formatted-text(fragment)` | Insert a `styled-text` value at the caret or replace the selection with its own marks and links. |
+
+At a caret, mark, foreground and highlight commands set the style for subsequent input, including IME preedit. Moving the caret or explicitly selecting text clears that override. Undo and redo restore the text, styles, links and selection together. Replacing the bound value externally invalidates incompatible history even if the text is identical. Use the bound property for style changes. The `edited(value)` event reports changes to the committed string only.
+
+The [rich notes example](../examples/document-editor/README.md#rich-notes) includes toolbar commands, shortcuts and formatted paste. The HTML subset accepts `color` and `background-color` on `span` with six-digit RGB values. Rust callers can apply `RichTextFormat::Background` to a `StyledText` range or call `RichDocument::set_text_background` on an existing document selection.
+
+### Editing text with a separate model
+
+For highlighting or a separate document model, bind `text` to the committed string and supply `styled-content` one way. During IME composition the editor projects the replacement onto matching runs. Wrapping, painting, selection, caret geometry and the native input-method anchor share the same glyph advances. An outdated highlighter result falls back to ordinary text. Password inputs ignore styled content.
 
 `document-revision` is an integer binding on `TextArea`, `TextEdit`, `LineEdit`, `TextInput`, `SearchField`, `ComboBox` and `StyledText`. It defaults to zero. Assign a new value whenever a control switches to another document or editing section, including when the old and new text are equal. Keep it stable during ordinary typing, selection, scrolling and preedit. The change keeps focus on the control while invalidating prior input, retained selection and undo identity. An old clipboard reply or IME commit must never edit the replacement.
 

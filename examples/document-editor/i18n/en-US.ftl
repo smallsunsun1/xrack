@@ -92,3 +92,20 @@ demo-html-source =
     <p>The boardwalk has reopened. Take the <i>east path</i> past the bird hide.</p>
     <p>Listen for kingfishers around the footbridge. The best light is just before sunset.</p>
     <p><a href="#bridge">Find the footbridge</a></p>
+
+pad-window = Draft · Rich notes
+pad-title = Rich notes
+pad-insert = Insert excerpt
+pad-copy = Copy
+pad-paste = Paste
+pad-ink = Rust
+pad-ink-description = Set text color to rust red
+pad-highlight = Highlight
+pad-highlight-description = Highlight text in yellow
+pad-no-highlight = No highlight
+pad-selection = Selected text
+pad-insertion = Typing style
+pad-hint = Select text to format it, or pick a style before typing. This scratchpad does not save files.
+pad-excerpt = <b>Field note</b> · <i>A kingfisher dives from a low branch.</i><br>
+pad-source =
+    <b>First light on the canal</b><br><br>Follow the old tram line east on Saturday morning. Walk through the <span style="color:#b3452c"><b>red brick arch</b></span> to see the wooden boats moored along the bank.<br><br>Meet at <span style="background-color:#ffeb9d"><b>07:30</b></span> on the <a href="#bridge">north side of the bridge</a>. Bring a camera and a flask of tea for the walk to the reed beds.<br><br><i>“As the sun rose over the water, even the shadows of the bridge turned gold.”</i><br><br><u>Pack for the walk</u> · binoculars, a notebook and a light raincoat.

@@ -378,3 +378,64 @@ fn picker_uses_the_original_selection_and_ignores_stale_drafts_in_both_backends(
         assert_eq!(b.component().take_error(), None);
     }
 }
+
+#[test]
+fn formatted_scratchpad_is_a_host_free_two_way_editor_in_both_backends() {
+    let _guard = word_meter::register().unwrap();
+    let program = editor_program();
+    for locale in ["en-US", "zh-CN"] {
+        let size = Size::new(960., 600.);
+        let language = xrack::LocaleContext::default();
+        language.set_locale(locale).unwrap();
+        let compiled = RichPad::new();
+        let interpreted = program.create("RichPad").unwrap();
+        xrack::Component::set_locale_context(&compiled, language.clone());
+        xrack::Component::set_locale_context(&interpreted, language);
+        let mut aot = UiDriver::headless(compiled, size);
+        let mut live = UiDriver::headless(interpreted, size);
+        let check = |aot: &UiDriver<RichPad, _>,
+                     live: &UiDriver<xrack_interpreter::Instance, _>| {
+            let note = aot.component().get_note();
+            assert_eq!(
+                live.component().get("note").unwrap(),
+                Value::StyledText(note.clone())
+            );
+            assert_eq!(aot.node("body").text("text"), Some(note.text()));
+            assert_eq!(live.node("body").text("text"), Some(note.text()));
+            note
+        };
+        let source = check(&aot, &live);
+        assert_eq!(source.links().len(), 1);
+        assert!(
+            source
+                .text()
+                .contains(if locale == "en-US" { "canal" } else { "运河" })
+        );
+        aot.click("select");
+        live.click("select");
+        assert_eq!(aot.component().get_selected(), source.text());
+        aot.click("bold");
+        live.click("bold");
+        let strong = check(&aot, &live);
+        assert_ne!(strong, source);
+        assert_eq!(strong.links(), source.links());
+        assert!(strong.runs().iter().all(|r| r.style.bold));
+        aot.click("excerpt");
+        live.click("excerpt");
+        let fragment = check(&aot, &live);
+        assert!(fragment.text().contains(if locale == "en-US" {
+            "Field note"
+        } else {
+            "观察记录"
+        }));
+        assert!(fragment.runs().iter().any(|r| r.style.italic));
+        for before in [&strong, &source] {
+            aot.click("undo");
+            live.click("undo");
+            assert_eq!(&check(&aot, &live), before);
+        }
+        aot.click("redo");
+        live.click("redo");
+        assert_eq!(check(&aot, &live), strong);
+    }
+}

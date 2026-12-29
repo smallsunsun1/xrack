@@ -9,7 +9,9 @@ param(
     [Parameter(ParameterSetName = 'Preview')]
     [switch] $TextDemo,
     [Parameter(ParameterSetName = 'RichEditor')]
-    [switch] $RichEditor
+    [switch] $RichEditor,
+    [Parameter(ParameterSetName = 'RichDemo')]
+    [switch] $RichDemo
 )
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient
@@ -130,6 +132,64 @@ function Test-DraftRichEditor($Root, $Nodes, $Language) {
     Write-Output "Passed $Language UI Automation for an editable link, mixed selection, formatting and undo."
 }
 
+function Test-DraftRichNotes($Nodes, $Language) {
+    $bold, $insert, $undo, $redo, $prefix, $quote = if ($Language -eq 'zh-CN') {
+        '粗体', '插入摘录', '撤销', '重做', '沿着', '观察记录'
+    } else {
+        'Bold', 'Insert excerpt', 'Undo', 'Redo', 'Fi', 'Field note'
+    }
+    $buttons = @{}
+    $editor = $null
+    foreach ($node in $Nodes) {
+        if ($node.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button) {
+            $buttons[$node.Current.Name] = $node
+        } elseif ($node.Current.ControlType -eq [System.Windows.Automation.ControlType]::Edit) {
+            $node.SetFocus()
+            $editor = $node.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern)
+        }
+    }
+    if (!$editor -or !$buttons[$bold] -or !$buttons[$insert] -or !$buttons[$undo] -or !$buttons[$redo]) {
+        throw "Missing rich note editor or toolbar in $Language"
+    }
+    $weight = [System.Windows.Automation.TextPattern]::FontWeightAttribute
+    $original = $editor.DocumentRange.GetText(-1)
+    $selection = Get-DraftRange $editor.DocumentRange 0 $prefix.Length
+    if ($selection.GetText(-1) -cne $prefix -or $selection.GetAttributeValue($weight) -ne 700) {
+        throw "Missing formatted title in $Language"
+    }
+    $selection.Select()
+    $until = [DateTime]::UtcNow.AddSeconds(8)
+    do {
+        Start-Sleep -Milliseconds 100
+        $ranges = $editor.GetSelection()
+    } while ((!$ranges -or $ranges[0].GetText(-1) -cne $prefix) -and [DateTime]::UtcNow -lt $until)
+    if (!$ranges -or $ranges[0].GetText(-1) -cne $prefix) { throw 'Cannot select the note title' }
+
+    # One history contains the formatting-only edit and the styled insertion.
+    $steps = @($bold, $insert, $undo, $undo, $redo, $redo)
+    for ($index = 0; $index -lt $steps.Count; $index++) {
+        $button = $buttons[$steps[$index]]
+        $button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        $until = [DateTime]::UtcNow.AddSeconds(8)
+        do {
+            Start-Sleep -Milliseconds 100
+            $range = $editor.DocumentRange
+            $text = $range.GetText(-1)
+            $first = Get-DraftRange $range 0 $prefix.Length
+            $strong = $first.GetAttributeValue($weight) -eq 700
+            if ($index -in 1, 5) {
+                $verified = $text.StartsWith($quote) -and $text.EndsWith($original.Substring($prefix.Length)) -and $strong
+            } else {
+                $ranges = $editor.GetSelection()
+                $verified = $text -ceq $original -and $strong -eq ($index -eq 3) -and
+                    $ranges -and $ranges[0].GetText(-1) -ceq $prefix
+            }
+        } while (!$verified -and [DateTime]::UtcNow -lt $until)
+        if (!$verified) { throw "Rich note step $index failed for $($steps[$index]) in $Language" }
+    }
+    Write-Output "Passed $Language UI Automation for rich note selection, styling, insertion, undo and redo."
+}
+
 function Test-DraftPreview($Root, $Nodes, $Language) {
     $caption, $preview, $link, $updatedLink = if ($Language -eq 'zh-CN') {
         '原文', '预览', '路线图', '查看小桥的位置'
@@ -179,6 +239,8 @@ $instance = $null
 try {
     if ($TextDemo) {
         $arguments = @('--locale', $Locale, '--text-demo')
+    } elseif ($RichDemo) {
+        $arguments = @('--locale', $Locale, '--rich-demo')
     } elseif ($RichEditor) {
         [System.IO.File]::WriteAllText($document, '[**North**](#north) and South')
         $arguments = @('--locale', $Locale, ('"' + $document + '"'))
@@ -211,6 +273,10 @@ try {
     }
     if ($RichEditor) {
         Test-DraftRichEditor $root $nodes $Locale
+        return
+    }
+    if ($RichDemo) {
+        Test-DraftRichNotes $nodes $Locale
         return
     }
 

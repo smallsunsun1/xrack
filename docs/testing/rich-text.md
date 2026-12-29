@@ -6,15 +6,15 @@ This comparison is for chat, notes, help pages and editing surfaces. It covers t
 
 Qt Quick exposes [TextEdit](https://doc.qt.io/qt-6/qml-qtquick-textedit.html) and its control variant [TextArea](https://doc.qt.io/qt-6/qml-qtquick-controls-textarea.html). An editor can parse markup, retain the formatted document and operate on the selection. Qt also documents [TextSelection](https://doc.qt.io/qt-6/qml-qtquick-textselection.html) and the file operations on [TextDocument](https://doc.qt.io/qt-6/qml-qtquick-textdocument.html) as technology previews in Qt 6.12.
 
-XRack stores committed input in `text` and renders `styled-content` only when it describes exactly those bytes. The application owns the document. This lets a chat editor, code highlighter or external model replace the styles independently. It also means a standalone `TextArea` cannot automatically carry styles through a paste or serialize a styled file. Draft connects the editor to `RichDocument` for style edits, undo, redo and saving.
+XRack offers two ownership models. A `TextArea` or `TextEdit` with `styled-content <-> root.note` writes the complete styled value. Typing, selection formatting and paste share the editor's undo history. See [rich notes](../../examples/document-editor/README.md#rich-notes). For application-controlled editing, keep the committed string in `text` and supply matching `styled-content` one way. The main Draft window uses this approach with `RichDocument` for images, search, formatting history and saving.
 
 | Use case | XRack status | Important boundary |
 | --- | --- | --- |
 | Inline emphasis and links | Display, selection, hit testing and activation in `StyledText`, `TextEdit` and `TextArea` | Use local logical points including padding. The Qt `TextEdit.linkAt` API uses content coordinates. |
-| Formatting toolbar | Five independent three-state reads, including mixed and backward selections | Reads describe explicit marks. The insertion caret follows typing affinity. Apply changes with the document model. |
+| Formatting toolbar | Five three-state reads, five toggles, set or reset foreground and highlight and clear marks | A writable styled editor changes the selection or typing attributes. The control keeps link destinations. |
 | Composing text | The projected replacement carries its inline style | The committed selection is authoritative. Editor links are suspended while composing. |
 | Copy or cut | Opt-in HTML alongside plain text on desktop, browser main thread and participating Rust hosts | Plain text is the default. Passwords are excluded. The C and native mobile paths still use plain text. |
-| Paste | Inserts plain text using the existing identity and revision checks | Importing an HTML string explicitly is a separate operation. A normal paste does not apply clipboard markup. |
+| Paste | Optional, bounded HTML input with a required matching plain representation | Available to writable styled editors on desktop, the main-thread Web host and participating Rust hosts. Unsupported input uses plain text. |
 | Document structure | Text paragraphs, explicit inline marks and host-resolved image blocks | No inline object occupying a caret stop, structured table, paragraph format model or automatic renumbering of edited lists. |
 
 ## Reproducing the comparison
@@ -28,7 +28,7 @@ The reference run used Qt Quick 6.12.1 with the offscreen platform and a private
 | Two different heading levels | Distinct block heading levels | Bold text with paragraph breaks, no heading levels |
 | Right-aligned paragraph followed by a left-aligned one | Per-paragraph alignment | Unsupported attribute causes literal fallback |
 | Font family and 24 pt size on a span | Font attributes on the run | Literal fallback for unsupported declarations |
-| Inline background color | Character background brush | Literal fallback |
+| Inline background color | Character background brush | `span` with a six-digit `background-color` round-trips as an inline highlight. Test display, editing, selection precedence and restored pixels. |
 | Subscript and superscript | Distinct vertical alignments | Literal fallback |
 | Ordered list starting at four | List membership and numbering | Visible 4 and 5 prefixes in the text |
 | HTML table with four cells | Four table cells | Literal fallback |
@@ -51,14 +51,14 @@ Test font fallback separately from format metadata. With an upright-only family,
 bazel test --config=fast-ui //crates/xrack-runtime:property_test //crates/xrack-layout:layout_test \
   //tests:control_states_test //crates/xrack-platform-winit:async_test \
   //tests:compiler_test //crates/xrack-lsp:xrack_lsp_test //examples/document-editor:editor_test
-bazel test --config=fast-ui //tests:gpu_test --test_arg=rich_text_editor_links
+bazel test --config=fast-ui //tests:gpu_test --test_arg=rich_text_editor_links --test_arg=formatted_clipboard
 ```
 
 The tests use one [control fixture](../../tests/ui/controls/control_states.xr) for generated and interpreted execution. Clipboard tests inspect outgoing data and simulate failed or delayed replies. They do not require Qt or replace the user's clipboard. See [system input checks](document-input.md) for real platform probes.
 
-## Recommended next steps
+For incoming clipboard tests, use Qt Quick `TextEdit.selectAll()` and `copy()` on the offscreen platform. Pass both MIME representations to `StyledText::from_clipboard_html`. Check the text, explicit runs and URLs separately. Qt can put paragraph boundaries inside the fragment markers, omit the outer white-space rule and emit adjacent anchors for different styles of one link. Exercise each case with a reversed selection in XRack. A single undo should restore the old text, annotations and caret. Also test a stale reply after changing only the styles and a second reply for the same request ID.
 
-1. **Make rich paste one document edit.** Offer an explicit document-owned paste path. Recheck the focused item, row, document revision, selection and composition after each asynchronous read. Accept a bounded, validated subset, prefer the plain alternative on rejection and perform no network or file access. One undo should restore text, marks, links and selection together.
-2. **Expose formatting commands to declarative clients.** Provide one writable owner for the text and runs. A toolbar toggle should preserve unrelated marks and links, support caret typing attributes and share the editor's undo history. A highlighter-owned value must remain read-only to these commands.
-3. **Model blocks and typography.** Store heading level, alignment, direction, list identity and indentation separately from characters. Add font family, size, background and vertical position with consistent metrics in layout, hit testing, IME and accessibility. Splitting a list item should create another item and renumber the rest.
-4. **Add inline objects before tables.** Give images a stable identity, measured baseline, alt text and a single selectable position. Require an application-supplied resolver. Verify wrapping, deletion, copy, undo, save and screen reader traversal before introducing table cells and cell navigation.
+## Remaining work
+
+1. **Model blocks and typography.** Store heading level, alignment, direction, list identity and indentation separately from characters. Add font family, size and vertical position with consistent metrics in layout, hit testing, IME and accessibility. Splitting a list item should create another item and renumber the rest.
+2. **Add inline objects before tables.** Give images a stable identity, measured baseline, alt text and a single selectable position. Require an application-supplied resolver. Verify wrapping, deletion, copy, undo, save and screen reader traversal before introducing table cells and cell navigation.

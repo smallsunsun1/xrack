@@ -89,3 +89,20 @@ demo-html-source =
     <p>木栈道重新开放了。从观鸟亭旁的<i>东侧小径</i>出发，一直走到小桥。</p>
     <p>日落前的光线最适合拍照，桥边偶尔能看到翠鸟。</p>
     <p><a href="#bridge">查看小桥的位置</a></p>
+
+pad-window = Draft · 富文本便笺
+pad-title = 富文本便笺
+pad-insert = 插入摘录
+pad-copy = 复制
+pad-paste = 粘贴
+pad-ink = 赭红
+pad-ink-description = 将文字设为赭红色
+pad-highlight = 高亮
+pad-highlight-description = 用黄色高亮显示文字
+pad-no-highlight = 取消高亮
+pad-selection = 已选文字
+pad-insertion = 输入样式
+pad-hint = 选中文字来修改格式，也可以先选择样式再输入。此便笺不会保存到文件。
+pad-excerpt = <b>观察记录</b>　<i>一只翠鸟从树枝上飞向水面。</i><br>
+pad-source =
+    <b>沿着运河，寻找第一束光</b><br><br>星期六清晨，沿着老电车线往东走。穿过<span style="color:#b3452c"><b>红砖拱门</b></span>，就能看到停在岸边的木船。<br><br>我们在 <span style="background-color:#ffeb9d"><b>07:30</b></span> 于<a href="#bridge">石桥北侧</a>集合。带上相机和一壶热茶，沿栈道慢慢走到芦苇荡。<br><br><i>“太阳从水里升起时，连桥上的影子都染成了金色。”</i><br><br><u>记得带上</u>　望远镜、笔记本和一件轻便的雨衣。

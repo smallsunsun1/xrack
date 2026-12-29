@@ -76,11 +76,15 @@ $bin = bazel info --config=fast-ui bazel-bin
 & ./examples/document-editor/check-windows.ps1 -Executable "$bin/examples/document-editor/document-editor.exe" -TextDemo -Locale zh-CN
 & ./examples/document-editor/check-windows.ps1 -Executable "$bin/examples/document-editor/document-editor.exe" -RichEditor
 & ./examples/document-editor/check-windows.ps1 -Executable "$bin/examples/document-editor/document-editor.exe" -RichEditor -Locale zh-CN
+& ./examples/document-editor/check-windows.ps1 -Executable "$bin/examples/document-editor/document-editor.exe" -RichDemo
+& ./examples/document-editor/check-windows.ps1 -Executable "$bin/examples/document-editor/document-editor.exe" -RichDemo -Locale zh-CN
 ```
 
 With `-TextDemo`, the probe reads the accessible name of the source editor and the plain text of the preview. It invokes the HTML button through UI Automation and waits for the HTML link to replace the Markdown links. It does not inject keystrokes.
 
 With `-RichEditor`, the probe creates a temporary linked paragraph, invokes its exposed link, selects a mixed-format range and verifies both Bold and Undo through the native text pattern.
+
+With `-RichDemo`, the probe selects part of the title using UI Automation. It toggles bold, inserts a styled excerpt, then undoes and redoes both operations. The checks cover the remaining text, font weight and selection in the same editor. The probe leaves the system clipboard unchanged.
 
 The [probe](../../examples/document-editor/check-windows.ps1) uses a temporary document and restricts window discovery to the process it starts. It checks editable and read-only text patterns, bold and italic ranges, format-unit navigation, mixed scripts, a named image and a working counter toggle. It does not send global keystrokes or change system accessibility settings.
 

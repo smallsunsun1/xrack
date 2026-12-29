@@ -11,7 +11,7 @@ use xrack::{
 #[cfg(not(xrack_bazel))]
 xrack::include_modules!();
 #[cfg(xrack_bazel)]
-use document_editor_ui::{EditCommand, Editor, PageSection, TextPreview};
+use document_editor_ui::{EditCommand, Editor, PageSection, RichPad, TextPreview};
 
 #[cfg(test)]
 mod derive_example;
@@ -384,6 +384,9 @@ struct Options {
     /// Try live Markdown and HTML input without opening or saving a document.
     #[arg(long, conflicts_with_all = ["input", "export_xrdoc"])]
     text_demo: bool,
+    /// Edit a formatted note directly in XR, without opening or saving a file.
+    #[arg(long,conflicts_with_all=["text_demo","input","export_xrdoc"])]
+    rich_demo: bool,
     /// Render the initial view to a PNG and exit.
     #[arg(long, value_name = "PNG")]
     snapshot: Option<std::path::PathBuf>,
@@ -407,6 +410,9 @@ fn main() -> Result<(), String> {
     let args = Options::parse();
     if args.text_demo {
         return display(TextPreview::new(), &args, [1920, 1200]);
+    }
+    if args.rich_demo {
+        return display(RichPad::new(), &args, [1920, 1200]);
     }
     let document = if let Some(path) = &args.input {
         storage::read(path).map_err(|e| e.to_string())?

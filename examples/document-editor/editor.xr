@@ -514,3 +514,111 @@ export component TextPreview inherits Window {
         }
     }
 }
+
+// One two-way value, no host edit callback and no separate undo stack.
+export component RichPad inherits Window {
+    title <- @tr("pad-window");
+    width: 960px; height: 600px;
+    background: #f1f4f0; color-scheme: light; accent-color: #145c49;
+    in-out property <styled-text> note;
+    out property <string> selected <- body.selected-text;
+    out property <string> destination: "";
+    private property <bool> ready <- !body.input-method-composing;
+    private property <bool> has-selection <- body.selection-start-offset != body.selection-end-offset;
+
+    mounted => {
+        root.note = Strings.from-html(@tr("pad-source"));
+        body.focus();
+    }
+
+    Shortcut { sequence: "Primary+B"; enabled <- root.ready && body.has-focus; activated => { body.toggle-bold(); } }
+    Shortcut { sequence: "Primary+I"; enabled <- root.ready && body.has-focus; activated => { body.toggle-italic(); } }
+    Shortcut { sequence: "Primary+U"; enabled <- root.ready && body.has-focus; activated => { body.toggle-underline(); } }
+
+    VerticalLayout {
+        padding: 28px; spacing: 16px;
+        HorizontalLayout {
+            height: 44px; spacing: 14px;
+            Label { text: "Draft"; font-size: 28px; font-weight: 700; color: #123b32; vertical-alignment: center; }
+            Label { text <- @tr("pad-title"); font-size: 18px; color: #4c655b; vertical-alignment: center; accessible-heading-level: 1; }
+            Rectangle { horizontal-stretch: 1; }
+            undo := Tool { caption <- @tr("undo"); available <- body.can-undo; triggered => { body.focus(); body.undo(); } }
+            redo := Tool { caption <- @tr("redo"); available <- body.can-redo; triggered => { body.focus(); body.redo(); } }
+            Rectangle { width: 1px; background: #dfe7e2; }
+            select := Tool { caption <- @tr("demo-select"); triggered => { body.focus(); body.select-all(); } }
+            copy := Tool { caption <- @tr("pad-copy"); available <- body.can-copy; triggered => { body.focus(); body.copy(); } }
+            paste := Tool { caption <- @tr("pad-paste"); available <- root.ready; triggered => { body.focus(); body.paste(); } }
+            excerpt := Button {
+                text <- @tr("pad-insert"); focus-on-click: false; padding: 6px; width: 142px;
+                height: 38px; background: #145c49; color: #ffffff; border-radius: 8px;
+                font-weight: 600; enabled <- root.ready;
+                clicked => { body.focus(); body.insert-formatted-text(Strings.from-html(@tr("pad-excerpt"))); }
+            }
+        }
+        Rectangle {
+            vertical-stretch: 1;
+            background: #ffffff; border-color: #cedad2; border-width: 1px; border-radius: 14px;
+            VerticalLayout {
+                width: 100%; height: 100%; padding: 16px; spacing: 12px;
+                HorizontalLayout {
+                    height: 36px; spacing: 6px;
+                    bold := Tool { mark <- body.selection-bold; strong: true; caption <- @tr("bold"); available <- root.ready; triggered => { body.focus(); body.toggle-bold(); } }
+                    italic := Tool { mark <- body.selection-italic; emphasis: true; caption <- @tr("italic"); available <- root.ready; triggered => { body.focus(); body.toggle-italic(); } }
+                    underline := Tool { mark <- body.selection-underline; caption <- @tr("underline"); available <- root.ready; triggered => { body.focus(); body.toggle-underline(); } }
+                    strike := Tool { mark <- body.selection-strikethrough; caption <- @tr("strike"); available <- root.ready; triggered => { body.focus(); body.toggle-strikethrough(); } }
+                    mono := Tool { mark <- body.selection-monospace; caption <- @tr("mono"); available <- root.ready; triggered => { body.focus(); body.toggle-monospace(); } }
+                    Rectangle { width: 1px; background: #dfe7e2; }
+                    ink := Button {
+                        text <- @tr("pad-ink"); accessible-name <- @tr("pad-ink-description");
+                        color: #9d351e; background: #fbeae2; border-radius: 6px;
+                        height: 34px; padding: 6px; focus-on-click: false; enabled <- root.ready;
+                        clicked => { body.focus(); body.set-text-color(#b3452c); }
+                    }
+                    automatic := Tool { caption <- @tr("reset"); available <- root.ready; triggered => { body.focus(); body.reset-text-color(); } }
+                    Rectangle { horizontal-stretch: 1; }
+                    highlight := Button {
+                        text <- @tr("pad-highlight"); accessible-name <- @tr("pad-highlight-description");
+                        color: #59410b; background: #ffeb9d; border-radius: 6px;
+                        height: 34px; padding: 6px; focus-on-click: false; enabled <- root.ready;
+                        clicked => { body.focus(); body.set-text-background(#ffeb9d); }
+                    }
+                    reset-highlight := Tool { caption <- @tr("pad-no-highlight"); available <- root.ready; triggered => { body.focus(); body.reset-text-background(); } }
+                    Rectangle { width: 1px; background: #dfe7e2; }
+                    clear := Tool { caption <- @tr("clear"); available <- root.ready; triggered => { body.focus(); body.clear-formatting(); } }
+                }
+                Rectangle { height: 1px; background: #dfe7e2; }
+                body := TextArea {
+                    vertical-stretch: 1; padding: 18px; font-size: 19px;
+                    accessible-name <- @tr("pad-title");
+                    color: #233b36; background: #ffffff;
+                    wrap: word-wrap; link-color: #146759;
+                    border-width: 1px; border-radius: 8px;
+                    border-color <- body.has-focus ? #b2d0c1 : #ffffff;
+                    cursor-color: #00765b; persistent-selection: true;
+                    styled-content <-> root.note;
+                    copy-with-formatting: true; paste-with-formatting: true;
+                    link-activated(href) => { root.destination = href; }
+                    edited(value) => { root.destination = ""; }
+                }
+                HorizontalLayout {
+                    height: 22px; spacing: 16px;
+                    Label {
+                        horizontal-stretch: 1; vertical-alignment: center;
+                        font-size: 14px; color: #145c49; overflow: elide;
+                        text <- body.hovered-link != "" ? @tr("link-preview", href: body.hovered-link) :
+                            (root.destination != "" ? @tr("demo-target", href: root.destination) :
+                                (root.has-selection ? @tr("pad-selection") : @tr("pad-insertion")));
+                    }
+                    Label {
+                        text <- @tr("demo-lines", count: body.line-count);
+                        color: #516960; font-size: 14px; vertical-alignment: center;
+                    }
+                }
+            }
+        }
+        Label {
+            height: 22px; font-size: 14px; color: #516960; overflow: elide;
+            text <- body.input-method-composing ? @tr("demo-composing", text: body.preedit-text) : @tr("pad-hint");
+        }
+    }
+}

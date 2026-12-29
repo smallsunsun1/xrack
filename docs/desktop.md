@@ -92,11 +92,17 @@ Register the `on_*` callback of the component and start the interface with the n
 
 ## Formatted clipboard output
 
-The default clipboard representation remains plain text. Opt in on an individual `TextArea`, `TextEdit` or selectable `StyledText` with `copy-with-formatting: true`. A desktop host offers the selected plain text and HTML through the same clipboard request. If the optional format fails, it retries the plain representation. The browser's main-thread adapter writes the HTML only after the clipboard event accepts `text/plain`. Paste reads plain text. Android and iOS native adapters and the C host retain their existing plain-text behavior.
+The default clipboard representation is plain text. Opt in on an individual `TextArea`, `TextEdit` or selectable `StyledText` with `copy-with-formatting: true`. A desktop host offers the selected plain text and HTML through the same clipboard request. If the optional format fails, it retries the plain representation. The browser's main-thread adapter writes the HTML only after the clipboard event accepts `text/plain`. Android and iOS native adapters and the C host use plain text.
 
 A Rust host can call `take_clipboard_request_with_html()` on an `EmbeddedView` or `PreviewScene`. It returns `Option<(ClipboardRequest, Option<String>)>`. Take each request once. The existing `take_clipboard_request()` consumes the same request and discards the optional HTML. A missing `request.text` means a read. For a write, offer the plain text and any HTML together. Acknowledge the original request ID through `finish_clipboard`. A failed or superseded cut cannot remove the selection.
 
-`StyledText::to_html()` exports a complete inline fragment. `html_fragment(range)` rejects endpoints outside the string or inside a grapheme. Output includes RGB colors, five inline marks, escaped text and eligible destinations. It excludes application actions, file paths and URLs with embedded credentials. A web link may still contain sensitive query parameters. Keep formatted copy off for confidential views. No rendering or copy operation opens the destination.
+### Formatted paste
+
+Set `paste-with-formatting: true` on a [two-way styled editor](controls.md#editing-a-styled-value) to read optional HTML. On desktop, the clipboard worker parses the fragment. The main-thread Web adapter reads data from the user's paste event. A Rust host can query `wants_formatted_paste(id)` and supply `finish_clipboard_with_html(id, success, plain, html.as_deref())`. Existing hosts that call `finish_clipboard(id, success, plain)` continue to work.
+
+`StyledText::from_clipboard_html` requires matching visible text after line-ending normalization. Both representations must fit the 1 MiB parsing limit. Unsupported markup, non-portable links, images and mismatches fall back to the plain alternative. There is no automatic image or URL loading. Plain pastes into styled editors inherit the surviving style to the left of the insertion point, or the base style at paragraph start. An explicit typing override takes precedence. A paste at a link endpoint does not extend its destination. A missing or empty plain representation cannot delete the selection. The host rechecks the target, row, document revision, content, selection, caret and composition before editing. Formatting, text and links are committed together and restored by one undo.
+
+`StyledText::to_html()` exports a complete inline fragment. `html_fragment(range)` rejects endpoints outside the string or inside a grapheme. Output includes RGB foreground and background colors, five inline marks, escaped text and eligible destinations. It excludes application actions, file paths and URLs with embedded credentials. A web link may still contain sensitive query parameters. Keep formatted copy off for confidential views. No rendering or copy operation opens the destination.
 
 ## Text geometry in an embedded host
 
