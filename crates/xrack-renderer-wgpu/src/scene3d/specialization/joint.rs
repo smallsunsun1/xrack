@@ -113,11 +113,14 @@ impl Search {
 
 #[derive(Default)]
 pub(super) struct Composition {
+    pub(super) view: Option<u64>,
     previous: Option<Members>,
     current: Members,
     duplicate: bool,
     overrides: u8,
     applied: u8,
+    replayed: bool,
+    replay: Option<(u64, u8)>,
     search: Option<Search>,
     trial: Option<FrameCheck>,
 }
@@ -133,9 +136,11 @@ impl Composition {
         }
         self.previous = actual;
         self.current = [None; 3];
+        self.view = None;
         self.duplicate = false;
         self.overrides = 0;
         self.applied = 0;
+        self.replayed = false;
     }
 
     pub fn register(&mut self, stage: Stage, d: &mut Decision) {
@@ -167,9 +172,23 @@ impl Composition {
     }
 }
 
+pub(crate) fn view_signature(key: u64) {
+    ACTIVE.with_borrow(|active| {
+        if let Some(frame) = active {
+            frame.service.0.borrow_mut().composition.view = Some(key);
+        }
+    });
+}
+
 impl super::Service {
     /// Return only the actually submitted combination on a measured frame.
     /// Local trials and invalidated plans must not appear as joint trials.
+    pub(crate) fn joint_replay(&self) -> Option<&'static str> {
+        let c = self.0.borrow();
+        let s = &c.composition;
+        (s.replayed && !s.duplicate && s.applied == s.overrides && Some(s.current) == s.previous)
+            .then(|| NAMES[s.applied as usize])
+    }
     pub(crate) fn joint_trial(&self) -> Option<&'static str> {
         let c = self.0.borrow();
         let s = &c.composition;
@@ -179,6 +198,57 @@ impl super::Service {
             && Some(s.current) == s.previous)
             .then(|| NAMES[s.applied as usize])
     }
+}
+
+// Each cached round is keyed by its incoming incumbent and legal labels.
+// A partial set or a new feature set always falls back to local choices.
+fn replay(
+    mut search: Search,
+    name: &'static str,
+    mut read: impl FnMut(Family<u8>, u8) -> Option<u8>,
+) -> Option<u8> {
+    for _ in 0..4 {
+        let family = search.family(name);
+        let mask = read(family, search.remaining)?;
+        if !(0..3).any(|i| family.mask & (1 << i) != 0 && family.choices[i].1 == mask) {
+            return None;
+        }
+        if search.finalists() {
+            return Some(mask);
+        }
+        search.advance(mask);
+    }
+    None
+}
+
+/// Reuse calibration without enqueueing another benchmark in auto mode.
+pub(crate) fn restore(size: [u32; 2], graph: impl Hash) -> Option<()> {
+    let frame = ACTIVE.with_borrow(Clone::clone)?;
+    let (members, prior) = {
+        let controller = frame.service.0.borrow();
+        if !controller.idle() {
+            return None;
+        }
+        (
+            controller.composition.previous?,
+            controller.composition.replay,
+        )
+    };
+    let name = family_name(members)?;
+    let key = super::controller::signature((size, graph, members));
+    let choice = if let Some((_, mask)) = prior.filter(|v| v.0 == key) {
+        mask
+    } else {
+        replay(Search::new(key, members), name, |f, remaining| {
+            f.cached(size, (key, remaining))
+        })?
+    };
+    let mut controller = frame.service.0.borrow_mut();
+    let c = &mut controller.composition;
+    c.replay = Some((key, choice));
+    c.replayed = true;
+    c.overrides = choice;
+    Some(())
 }
 
 /// The frame signature and all live local workload keys must match.
@@ -214,6 +284,30 @@ pub(crate) fn compare(size: [u32; 2], graph: impl Hash) -> Option<Measurement> {
         controller.composition.overrides = selected;
     }
     tx
+}
+
+#[test]
+fn specialization_replay_requires_every_round_and_a_valid_choice() {
+    let member = Some(Member {
+        key: 32,
+        winner: 0,
+        next: 2,
+    });
+    let search = Search::new(6, [member; 3]);
+    let mut calls = 0;
+    assert_eq!(
+        replay(search, "stage", |f, _| {
+            calls += 1;
+            Some(f.choices[1].1)
+        }),
+        Some(5)
+    );
+    assert_eq!(calls, 4);
+    assert_eq!(replay(search, "stage", |_, _| Some(5)), None);
+    assert_eq!(
+        replay(search, "stage", |_, m| (m == 254).then_some(7)),
+        None
+    );
 }
 
 #[test]

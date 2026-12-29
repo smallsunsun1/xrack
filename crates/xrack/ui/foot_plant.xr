@@ -9,7 +9,7 @@ export struct FootContact2D {
 }
 
 struct FootAttachment3D {
-    world: physicsworld3d, body: int, offset: vector3d, normal: vector3d,
+    world: physicsworld3d, body: int, offset: vector3d, normal: vector3d, heading: vector3d,
 }
 
 export component FootPlant3D inherits Rectangle {
@@ -19,6 +19,12 @@ export component FootPlant3D inherits Rectangle {
     in property <float> probe-above: 0.20;
     in property <float> probe-below: 0.40;
     in property <float> sole-offset: 0;
+    in property <float> sole-length: 0;
+    in property <float> sole-width: 0;
+    in property <float> sole-tolerance: 0.02;
+    in property <vector3d> sole-forward: Vector3D.new(0,0,-1);
+    in property <float> max-lock-distance: 0;
+    out property <vector3d> planted-forward;
     in property <float> contact-tolerance: 0.004;
     in property <float> min-ground-dot: 0.65;
     in property <int> ground-mask: 4294967295;
@@ -38,6 +44,9 @@ export component FootPlant3D inherits Rectangle {
         && Math.is-finite(root.probe-above + root.probe-below)
         && root.contact-tolerance > 0 && Math.is-finite(2 * root.contact-tolerance)
         && root.sole-offset >= 0 && Math.is-finite(root.sole-offset)
+        && root.sole-length >= 0 && root.sole-width >= 0 && Math.is-finite(root.sole-length + root.sole-width)
+        && root.sole-tolerance > 0 && Math.is-finite(2 * root.sole-tolerance)
+        && root.max-lock-distance >= 0 && Math.is-finite(root.max-lock-distance)
         && root.min-ground-dot > 0 && root.min-ground-dot <= 1
         && root.ground-mask >= 0 && root.ground-mask <= 4294967295 && root.ignore-body >= 0;
 
@@ -73,6 +82,52 @@ export component FootPlant3D inherits Rectangle {
         root.ground(hit) ? hit : root.miss
     }
 
+    private pure function tangent(heading:vector3d, normal:vector3d) -> vector3d {
+        Vector3D.normalized(Vector3D.cross(normal,Vector3D.cross(heading,normal)))
+    }
+    private pure function vector(a:point3d,b:point3d) -> vector3d {
+        Vector3D.new(b.x - a.x,b.y - a.y,b.z - a.z)
+    }
+    private pure function corner(center:point3d, axis:vector3d, along:vector3d, across:vector3d,
+        toe:float, side:float) -> physicshit3d {
+        let at = root.offset(root.offset(center,along,toe * root.sole-length * 0.5),across,side * root.sole-width * 0.5);
+        root.probe(at,axis,root.sole-tolerance,2 * root.sole-tolerance)
+    }
+    private pure function supported(sample:physicshit3d, body:int, normal:vector3d) -> bool {
+        sample.body == body && root.ground(sample) && Vector3D.dot(sample.normal,normal) > 0.8
+    }
+    // A heel over a ledge must not attach to a different step. Test the
+    // footprint in the support's tangent plane, including after rotation.
+    private pure function fit(center:point3d, axis:vector3d, heading:vector3d, body:int,
+        missing:FootPlantState) -> FootContact3D {
+        if root.sole-length == 0 && root.sole-width == 0 {
+            return root.planted(center,axis,body);
+        }
+        let along = root.tangent(heading,axis);
+        let across = Vector3D.cross(along,axis);
+        if Vector3D.dot(across,across) < 0.5 { return root.unplanted(missing); }
+        let a = root.corner(center,axis,along,across,1,1);
+        let b = root.corner(center,axis,along,across,1,-1);
+        let c = root.corner(center,axis,along,across,-1,1);
+        let d = root.corner(center,axis,along,across,-1,-1);
+        if !root.supported(a,body,axis) || !root.supported(b,body,axis)
+            || !root.supported(c,body,axis) || !root.supported(d,body,axis) {
+            return root.unplanted(missing);
+        }
+        let ac = root.vector(c.position,a.position);
+        let bd = root.vector(d.position,b.position);
+        let ab = root.vector(b.position,a.position);
+        let cd = root.vector(d.position,c.position);
+        let forward = root.sole-length > 0 ? Vector3D.new(ac.x + bd.x, ac.y + bd.y, ac.z + bd.z) : along;
+        let right = root.sole-width > 0 ? Vector3D.new(ab.x + cd.x, ab.y + cd.y, ab.z + cd.z) : across;
+        let normal = Vector3D.normalized(Vector3D.cross(right,forward));
+        if Vector3D.dot(normal,root.unit-up) < root.min-ground-dot { return root.unplanted(missing); }
+        let high = Math.max(0,Math.max(
+            Math.max(Vector3D.dot(root.vector(center,a.position),normal),Vector3D.dot(root.vector(center,b.position),normal)),
+            Math.max(Vector3D.dot(root.vector(center,c.position),normal),Vector3D.dot(root.vector(center,d.position),normal))));
+        high <= root.sole-tolerance ? root.planted(root.offset(center,normal,high),normal,body) : root.unplanted(missing)
+    }
+
     public function acquire() -> FootContact3D {
         let hit = root.surface(root.target);
         let valid = root.ground(hit);
@@ -83,12 +138,14 @@ export component FootPlant3D inherits Rectangle {
             root.attachment = FootAttachment3D {
                 world: root.world, body: hit.body,
                 offset: Quaternion3D.rotate(inverse, offset), normal: Quaternion3D.rotate(inverse, hit.normal),
+                heading: Quaternion3D.rotate(inverse,root.tangent(root.sole-forward,hit.normal)),
             };
         }
-        valid ? root.planted(hit.position, hit.normal, hit.body) : root.unplanted(FootPlantState::Seeking)
+        valid ? root.fit(hit.position,hit.normal,root.sole-forward,hit.body,FootPlantState::Seeking)
+            : root.unplanted(FootPlantState::Seeking)
     }
 
-    public pure function follow(attachment: FootAttachment3D) -> FootContact3D {
+    private pure function follow(attachment: FootAttachment3D) -> FootContact3D {
         let can-follow = root.usable && attachment.body > 0 && attachment.world == root.world;
         let orientation = Physics3D.orientation(root.world, attachment.body);
         let normal = Quaternion3D.rotate(orientation, attachment.normal);
@@ -96,7 +153,7 @@ export component FootPlant3D inherits Rectangle {
         let point = root.offset(Physics3D.position(root.world, attachment.body), local, 1);
         let hit = can-follow ? root.probe(point, normal, root.contact-tolerance, 2 * root.contact-tolerance) : root.miss;
         can-follow && root.ground(hit) && hit.body == attachment.body
-            ? root.planted(point, hit.normal, hit.body)
+            ? root.fit(point,hit.normal,Quaternion3D.rotate(orientation,attachment.heading),hit.body,FootPlantState::Lost)
             : root.unplanted(FootPlantState::Lost)
     }
 
@@ -105,7 +162,20 @@ export component FootPlant3D inherits Rectangle {
         root.contact = !stance ? root.unplanted(FootPlantState::Swing)
             : state == FootPlantState::Lost ? root.unplanted(FootPlantState::Lost)
             : state == FootPlantState::Planted ? root.follow(root.attachment) : root.acquire();
-        if root.contact.state != FootPlantState::Planted { root.attachment = root.empty-attachment; }
+        if root.contact.state == FootPlantState::Planted && root.max-lock-distance > 0 {
+            let delta = root.vector(root.contact.position,root.target);
+            let distance = Math.hypot(Math.hypot(delta.x,delta.y),delta.z);
+            if !Math.is-finite(distance) || distance > root.max-lock-distance {
+                root.contact = root.unplanted(FootPlantState::Lost);
+            }
+        }
+        if root.contact.state != FootPlantState::Planted {
+            root.attachment = root.empty-attachment;
+            root.planted-forward = Vector3D.new(0,0,0);
+        } else {
+            let rotation = Physics3D.orientation(root.world,root.attachment.body);
+            root.planted-forward = root.tangent(Quaternion3D.rotate(rotation,root.attachment.heading),root.contact.normal);
+        }
         root.contact.state == FootPlantState::Planted
     }
 }

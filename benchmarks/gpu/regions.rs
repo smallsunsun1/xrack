@@ -694,8 +694,12 @@ fn sprite_cache_checks_order_source_and_frame_edits() -> Result {
         if (1..4).contains(&step) {
             assert!(after.reused_sprite_quads >= before.reused_sprite_quads + 126);
         }
-        if step == 5 || step == 7 {
+        if step == 5 {
+            assert!(after.reused_sprite_quads >= before.reused_sprite_quads + 125);
+            assert_eq!(after.sprite_texture_runs - before.sprite_texture_runs, 3);
+        } else if step == 7 {
             assert_eq!(before.reused_sprite_quads, after.reused_sprite_quads);
+            assert_eq!(after.sprite_texture_runs, before.sprite_texture_runs);
         }
         assert!(
             gpu_readback::read_texture(&renderer, &actual)?
@@ -741,10 +745,15 @@ fn retained_tile_cells_invalidate_on_live_model_and_uv_edits() -> Result {
         }
         let size = Size::new(640., 360.);
         let layout = renderer.layout(&root, size);
-        let before = renderer.display_batch_stats().reused_tile_quads;
+        let before = renderer.display_batch_stats();
         renderer.draw_with_layout(&root, &layout, &shown, 1., &Interaction::default())?;
-        let reused = renderer.display_batch_stats().reused_tile_quads - before;
-        assert_eq!(reused > 0, step % 2 == 1, "step {step}");
+        let after = renderer.display_batch_stats();
+        let reused = after.reused_tile_quads - before.reused_tile_quads;
+        assert_eq!(reused, [0, 200, 199, 200, 199, 199, 0][step], "step {step}");
+        assert_eq!(
+            after.patched_tile_cells - before.patched_tile_cells,
+            u64::from(step == 2 || step == 4)
+        );
         let mut cold = root.clone();
         cold.children[0].set_property(
             "tiles",
@@ -888,6 +897,109 @@ fn main() -> Result {
     };
     for &name in scenarios {
         run(gpu.clone(), name, check)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn large_tile_layers_patch_visible_pages_and_keep_translucent_order() -> Result {
+    let gpu = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut renderer = Renderer::with_device(gpu.clone())?;
+    let mut reference = Renderer::with_device(gpu)?;
+    let (actual, expected) = (target(&renderer), target(&reference));
+    let mut root = sprites(frame_regions_ui::Regions::new().render());
+    let source = root.children[0].properties.get("source").unwrap().clone();
+    // The camera shows 128 x 72 cells in each of two larger maps. Exercise
+    // a page boundary, UV changes and a write wholly outside the window.
+    let mut values = vec![0i64; 256 * 128];
+    let mut flips = values.clone();
+    let cells = xrack_runtime::VecModel::from(values.clone());
+    let axes = xrack_runtime::VecModel::from(flips.clone());
+    let mut layer = Node::new(ItemKind::TileMap2D, None);
+    layer.set_property("source", source);
+    layer.set_property("width", Length(640.).into());
+    layer.set_property("height", Length(360.).into());
+    layer.set_property("map-columns", Value::Int(256));
+    layer.set_property("tile-width", Length(5.).into());
+    layer.set_property("tile-height", Length(5.).into());
+    layer.set_property("tiles", Value::IntModel(cells.clone()));
+    layer.set_property("tile-transforms", Value::IntModel(axes.clone()));
+    let mut overlay = layer.clone();
+    overlay.set_property(
+        "source",
+        Value::Image(Image::Embedded {
+            format: ImageFormat::Rgba8,
+            size: [1, 1],
+            bytes: &[224, 80, 23, 87],
+        }),
+    );
+    root.children = vec![layer, overlay];
+    let size = Size::new(640., 360.);
+    let mut previous = None;
+    for step in 0..7 {
+        let edit = 32 * 256;
+        match step {
+            2 => {
+                values[edit] = -1;
+                assert!(cells.set_row(edit, -1));
+                flips[edit] = 7;
+                assert!(axes.set_row(edit, 7));
+            }
+            3 => {
+                values[edit] = 0;
+                assert!(cells.set_row(edit, 0));
+            }
+            4 => {
+                values[200] = -1;
+                assert!(cells.set_row(200, -1));
+            }
+            5 => {
+                flips[edit - 129] = 6;
+                assert!(axes.set_row(edit - 129, 6));
+            }
+            6 => {
+                assert!(cells.move_row(200, 0));
+                values.remove(200);
+                values.insert(0, -1);
+            }
+            _ => {}
+        }
+        let layout = renderer.layout(&root, size);
+        let before = renderer.display_batch_stats();
+        renderer.draw_with_layout(&root, &layout, &actual, 1., &Interaction::default())?;
+        let after = renderer.display_batch_stats();
+        assert_eq!(
+            after.reused_tile_quads - before.reused_tile_quads,
+            [0, 18432, 18430, 18430, 18432, 18430, 0][step],
+            "step {step}"
+        );
+        assert_eq!(
+            after.patched_tile_cells - before.patched_tile_cells,
+            [0, 0, 2, 2, 0, 2, 0][step],
+            "step {step}"
+        );
+        let mut cold = root.clone();
+        for item in &mut cold.children {
+            item.set_property("tiles", Value::IntList(values.clone()));
+            item.set_property("tile-transforms", Value::IntList(flips.clone()));
+        }
+        reference.draw_with_layout(&cold, &layout, &expected, 1., &Interaction::default())?;
+        let pixels = gpu_readback::read_texture(&renderer, &actual)?;
+        assert!(
+            pixels == gpu_readback::read_texture(&reference, &expected)?,
+            "pixels at {step}"
+        );
+        if let Some(prior) = previous {
+            assert_eq!(
+                prior == pixels,
+                step == 1 || step == 4,
+                "visual edit {step}"
+            );
+        }
+        previous = Some(pixels);
     }
     Ok(())
 }

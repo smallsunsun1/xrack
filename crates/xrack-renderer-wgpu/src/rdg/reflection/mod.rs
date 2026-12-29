@@ -19,12 +19,15 @@ pub struct ShaderBinding {
     pub kind: BindingKind,
     /// Samplers have no mutable payload or transition.
     pub access: Option<Access>,
+    /// Minimum protocol payload, including one element for a runtime array.
+    pub minimum_bytes: u64,
 }
 #[derive(Debug, Clone)]
 pub struct ShaderEntry {
     pub stage: n::ShaderStage,
     pub bindings: Vec<ShaderBinding>,
     pub colors: usize,
+    pub workgroup_size: [u32; 3],
 }
 #[derive(Debug, Clone)]
 pub struct ShaderInterface(BTreeMap<String, ShaderEntry>);
@@ -51,6 +54,8 @@ impl ShaderInterface {
         )
         .validate(module)
         .map_err(|e| e.to_string())?;
+        let mut layouts = n::proc::Layouter::default();
+        layouts.update(module.to_ctx()).map_err(|e| e.to_string())?;
         let mut entries = BTreeMap::new();
         for (i, ep) in module.entry_points.iter().enumerate() {
             let mut bindings = Vec::new();
@@ -89,6 +94,11 @@ impl ShaderInterface {
                     }
                 };
                 bindings.push(ShaderBinding {
+                    minimum_bytes: if kind == BindingKind::Buffer {
+                        u64::from(layouts[var.ty].size)
+                    } else {
+                        0
+                    },
                     group: at.group,
                     binding: at.binding,
                     name: var.name.clone().unwrap_or_default(),
@@ -124,6 +134,7 @@ impl ShaderInterface {
                 .insert(
                     ep.name.clone(),
                     ShaderEntry {
+                        workgroup_size: ep.workgroup_size,
                         stage: ep.stage,
                         bindings,
                         colors,
@@ -196,7 +207,7 @@ impl FrameGraph {
                 .filter(|r| r.id == id)
                 .ok_or("foreign shader resource")?;
             let ok = match (desc.kind, b.kind) {
-                (Kind::Buffer { .. }, BindingKind::Buffer) => true,
+                (Kind::Buffer { bytes }, BindingKind::Buffer) => bytes >= b.minimum_bytes,
                 (
                     Kind::Image { format, .. },
                     BindingKind::Texture {

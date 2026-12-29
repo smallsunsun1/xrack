@@ -55,9 +55,45 @@ impl Compaction {
 
     pub fn dispatch(&self, enc: &mut wgpu::CommandEncoder, count: u32) -> bool {
         if let Some((mark, prefix)) = &self.parallel {
-            mark.dispatch(enc, 0, [count.div_ceil(32 * 64), 1, 1]);
-            prefix.dispatch(enc, 0, [1; 3]);
-            self.pack.dispatch(enc, 0, [count.div_ceil(64), 1, 1]);
+            let groups = [
+                (mark, count.div_ceil(32 * 64)),
+                (prefix, 1),
+                (&self.pack, count.div_ceil(64)),
+            ];
+            let adaptive = crate::rdg::adaptive();
+            let choice = if adaptive {
+                crate::specialization::Family::new(
+                    "Particle compaction",
+                    1,
+                    ("one pass", true),
+                    ("split passes", false),
+                )
+                .measure(
+                    [count.checked_next_power_of_two().unwrap_or(u32::MAX), 1],
+                    (),
+                    [1, 3, 0],
+                )
+            } else {
+                None
+            };
+            if choice.as_ref().map_or(adaptive, |v| v.value) {
+                crate::rdg::dispatches(
+                    enc,
+                    "Particle compaction",
+                    groups.map(|(stage, n)| crate::rdg::Dispatch {
+                        pipeline: &stage.pipeline,
+                        groups: &stage.groups,
+                        grid: [n, 1, 1],
+                    }),
+                );
+            } else {
+                for (stage, n) in groups {
+                    stage.dispatch(enc, 0, [n, 1, 1]);
+                }
+            }
+            if let Some(probe) = choice.and_then(|v| v.probe) {
+                probe.finish(enc);
+            }
             true
         } else {
             self.pack.dispatch(enc, 0, [1; 3]);

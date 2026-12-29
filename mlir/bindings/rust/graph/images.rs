@@ -226,29 +226,40 @@ impl RenderGraph {
             {
                 uses[roots[dep.index()]] += 1;
             }
-            let mut depth = 1;
-            for pair in original.windows(2) {
-                let (a, b) = (pair[0], pair[1]);
-                let inputs = &self.nodes[b].inputs;
-                if depth < FUSION_BATCH
-                    && uses[a] == 1
-                    && pointwise[a]
-                    && pointwise[b]
-                    && descs[a].kernel != 0
-                    && descs[b].kernel != 0
-                    && descs[a].storage != 0
-                    && descs[a].storage == descs[b].storage
-                    && self.nodes[a].inputs.len() <= 1
-                    && inputs.len() == 1
-                    && roots[inputs[0].index()] == a
-                {
-                    previous[b] = Some(Id(a as u32));
-                    head[b] = head[a];
-                    live[a] = false;
-                    depth += 1;
-                } else {
-                    depth = 1;
+            let mut depth = vec![1usize; n];
+            let mut begin = 0;
+            for (rank, &b) in original.iter().enumerate() {
+                if !pointwise[b] || descs[b].kernel == 0 || descs[b].storage == 0 {
+                    begin = b + 1;
+                    continue;
                 }
+                let [input] = self.nodes[b].inputs.as_slice() else {
+                    continue;
+                };
+                let a = roots[input.index()];
+                if a < begin
+                    || uses[a] != 1
+                    || !pointwise[a]
+                    || descs[a].kernel == 0
+                    || descs[a].storage != descs[b].storage
+                    || self.nodes[a].inputs.len() > 1
+                    || depth[a] >= FUSION_BATCH
+                {
+                    continue;
+                }
+                if rank > 0
+                    && original[rank - 1] != a
+                    && let Some(base) = self.nodes[head[a]].inputs.first()
+                {
+                    let source = descs[roots[base.index()]].storage;
+                    if source != 0 && source != descs[a].storage {
+                        continue;
+                    }
+                }
+                previous[b] = Some(Id(a as u32));
+                head[b] = head[a];
+                live[a] = false;
+                depth[b] = depth[a] + 1;
             }
             original.retain(|&i| live[i]);
         }
@@ -460,6 +471,50 @@ mod tests {
         assert_eq!(fusion_widths(&heavy, false, 256).0[0], 1);
         assert!(fusion_widths(&[Some((20, 5)); 11], false, 256).0[0] <= 8);
     }
+    #[test]
+    fn fuse_interleaved_branches_only_across_proven_pure_work() {
+        let mut g = RenderGraph::default();
+        let nodes = [vec![], vec![0], vec![0], vec![1], vec![2]];
+        for deps in nodes {
+            g.add(
+                "branch",
+                Op::Raster,
+                &deps.into_iter().map(Id).collect::<Vec<_>>(),
+            )
+            .unwrap();
+        }
+        g.output(Id(3)).unwrap();
+        g.output(Id(4)).unwrap();
+        let mut d = [1, 2, 3, 4, 5].map(|kernel| ImageDesc { kernel, storage: 1 });
+        let check = |g: &RenderGraph, d: &[ImageDesc], flags: &[bool]| {
+            let p = g
+                .plan_pointwise_images(d, flags, Backend::Rust, false)
+                .unwrap()
+                .0;
+            if Backend::Mlir.available() {
+                assert_eq!(
+                    p,
+                    g.plan_pointwise_images(d, flags, Backend::Mlir, true)
+                        .unwrap()
+                        .0
+                );
+            }
+            p
+        };
+        let fused = check(&g, &d, &[true; 5]);
+        assert_eq!(fused.tasks, 3);
+        assert_eq!(fused.stages(Id(3)), [Id(1), Id(3)]);
+        assert_eq!(fused.stages(Id(4)), [Id(2), Id(4)]);
+        assert_eq!(check(&g, &d, &[true, true, false, true, true]).tasks, 5);
+        d[0].storage = 2;
+        assert_eq!(check(&g, &d, &[true; 5]).tasks, 5);
+        d[0].storage = 1;
+        g.output(Id(1)).unwrap();
+        assert!(check(&g, &d, &[true; 5]).runs(1));
+        d[2].storage = 0;
+        assert!(check(&g, &d, &[true; 5]).runs(2));
+    }
+
     #[test]
     fn fuse_chains_but_keep_shared_outputs_and_storage_boundaries() {
         for n in (2usize..=12).chain([FUSION_BATCH, FUSION_BATCH + 1, 2 * FUSION_BATCH + 3]) {

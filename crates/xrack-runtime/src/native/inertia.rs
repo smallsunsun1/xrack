@@ -43,7 +43,7 @@ fn difference(a: &BoneSample, b: &BoneSample) -> Channels {
 
 // Quintic Hermite residual. Match the outgoing velocity at the start.
 // Both derivatives of the correction vanish at the end of the interval.
-fn weights(time: f64, duration: f64) -> [f64; 4] {
+pub(super) fn weights(time: f64, duration: f64) -> [f64; 4] {
     let t = time / duration;
     let u = 1. - t;
     let q = u * u;

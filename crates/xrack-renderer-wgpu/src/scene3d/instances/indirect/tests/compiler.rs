@@ -1,8 +1,7 @@
 //! End-to-end comparison with the previous independent GPU selectors.
 use super::*;
 
-fn workload(width: u32, height: u32) -> (Node, [Value; 2]) {
-    let (mut root, models) = moving_ao_scene(width, height);
+pub(super) fn scene_lights() -> Value {
     let rows = (0..20)
         .map(|i| {
             RecordValue::new(
@@ -33,9 +32,15 @@ fn workload(width: u32, height: u32) -> (Node, [Value; 2]) {
             )
         })
         .collect();
-    let lights = xrack_runtime::scene3d::record_lights(&RecordList::new("Row", rows));
+    Value::SceneLights(xrack_runtime::scene3d::record_lights(&RecordList::new(
+        "Row", rows,
+    )))
+}
+
+fn workload(width: u32, height: u32) -> (Node, [Value; 2]) {
+    let (mut root, models) = moving_ao_scene(width, height);
     root.children[0].set_properties([
-        ("lights", Value::SceneLights(lights)),
+        ("lights", scene_lights()),
         ("shadows", Value::Bool(true)),
         ("shadow-map-size", Value::Int(256)),
         ("ao-softness", Value::Float(10.)),
@@ -151,7 +156,7 @@ fn benchmark_compiled_families() -> Result<()> {
                 };
                 selected.map(|r| r.3).max().unwrap() - begin
             };
-            let (gpu, bloom, ao) = (span(""), span("bloom"), span("occlusion softening"));
+            let (gpu, bloom, ao) = (span(""), span("bloom"), span("ambient occlusion"));
             if round == 10 {
                 println!("timeline {i} {rows:?}");
             }

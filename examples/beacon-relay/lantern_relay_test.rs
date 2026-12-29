@@ -540,3 +540,105 @@ fn shared_grid_keeps_the_route_lit_without_repainting_moving_shadow_maps() -> Re
     );
     Ok(())
 }
+
+#[test]
+fn moving_polygon_keeps_the_static_occupancy_texture_and_lamp_pose() -> ResultBox {
+    const FILE: &str = "examples/beacon-relay/lantern-relay.xr";
+    let preview = xrack_compiler::prepare_preview(
+        include_str!("lantern-relay.xr"),
+        FILE,
+        Default::default(),
+    )?;
+    let (program, _) = Program::from_module_with_file_resources(&preview.module, FILE, None)?;
+    let live = program.create("LanternRelay")?;
+    live.set("realtime", false.into())?;
+    lantern_relay_ui::xrack_assets()?.verify()?;
+    let mut game = LanternRelay::new();
+    game.set_realtime(false);
+    game.invoke_reset();
+    live.invoke("reset", &[])?;
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut a = Renderer::with_device(device.clone())?;
+    let mut b = Renderer::with_device(device)?;
+    let mut run = |opening: f64| -> ResultBox<(Vec<u8>, u64)> {
+        game.set_gate_opening(opening);
+        live.set("gate-opening", Value::Float(opening))?;
+        assert!(game.get_ready() && live.get("ready")? == Value::Bool(true));
+        let left = a.snapshot(&game.render(), 960, 576, 1., &Default::default())?;
+        let right = b.snapshot(&live.render(), 960, 576, 1., &Default::default())?;
+        assert!(left.rgba == right.rgba, "live polygon at {opening}");
+        assert_eq!(live.take_error(), None);
+        Ok((left.rgba, a.scene_draw_stats().lit_layer_texels))
+    };
+    let (original, writes) = run(1.)?;
+    let (closed, after_close) = run(0.)?;
+    let (part, after_motion) = run(0.5)?;
+    let (restored, after_open) = run(1.)?;
+    assert_eq!([after_close, after_motion, after_open], [writes; 3]);
+    assert!(original == restored);
+    let changed = |a: &[u8], b: &[u8]| {
+        a.chunks_exact(4)
+            .zip(b.chunks_exact(4))
+            .filter(|(x, y)| x[0].abs_diff(y[0]) > 5)
+            .count()
+    };
+    assert!(changed(&original, &closed) > 256);
+    assert!(changed(&part, &closed) > 32 && changed(&part, &original) > 32);
+    Ok(())
+}
+
+#[test]
+fn shadow_windows_cover_only_the_requested_rectangle_of_a_large_map() -> ResultBox {
+    const FILE: &str = "examples/beacon-relay/lantern-relay.xr";
+    let preview = xrack_compiler::prepare_preview(
+        include_str!("lantern-relay.xr"),
+        FILE,
+        Default::default(),
+    )?;
+    let (program, _) = Program::from_module_with_file_resources(&preview.module, FILE, None)?;
+    let live = program.create("ShadowWindowProbe")?;
+    let mut native = lantern_relay_ui::ShadowWindowProbe::new();
+    let mut cells = vec![0; 320 * 256];
+    cells[320 * 138 + 190] = 1;
+    native.set_cells(cells.clone());
+    live.set("cells", Value::IntList(cells))?;
+    for (x, y, w, h, spans) in [
+        (0, 0, 7, 4, 4),
+        (187, 137, 7, 4, 5),
+        (318, 253, 2, 3, 3),
+        (320, 0, 0, 0, 0),
+        (-1, 2, 0, 0, 0),
+    ] {
+        native.set_first_x(x);
+        native.set_first_y(y);
+        live.set("first-x", x.into())?;
+        live.set("first-y", y.into())?;
+        assert_eq!(
+            (
+                native.get_visible_columns(),
+                native.get_visible_rows(),
+                native.get_spans()
+            ),
+            (w, h, spans)
+        );
+        assert_eq!(live.get("corner")?, Value::Point2D(native.get_corner()));
+        if w > 0 {
+            assert_eq!(
+                [native.get_corner().x.0, native.get_corner().y.0],
+                [x as f64 * 8., y as f64 * 16.]
+            );
+        }
+        for (key, value) in [
+            ("visible-columns", w),
+            ("visible-rows", h),
+            ("spans", spans),
+        ] {
+            assert_eq!(live.get(key)?, Value::Int(value));
+        }
+        assert_eq!(live.take_error(), None);
+    }
+    Ok(())
+}

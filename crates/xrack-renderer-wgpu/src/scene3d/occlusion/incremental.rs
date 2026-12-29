@@ -1,6 +1,34 @@
 //! One GPU depth history per renderer. Every retained AO sample depends only
 //! on depth within 64 texels and the exact projection and sampling uniforms.
 use super::*;
+use crate::rdg::{
+    Argument::{Buffer, Sample},
+    ComputeChain, Kernel,
+};
+
+static INCREMENTAL: ComputeChain<5, 2> = ComputeChain::new(
+    "incremental AO",
+    occlusion_source,
+    [
+        "AO depth",
+        "motion parameters",
+        "previous depth",
+        "affected tiles",
+        "AO samples",
+    ],
+    [
+        Kernel {
+            label: "XRack compare AO depth",
+            entry: "mark_depth",
+            bindings: &[(0, 0), (1, 1), (4, 2), (5, 3)],
+        },
+        Kernel {
+            label: "XRack update AO regions",
+            entry: "update_occlusion",
+            bindings: &[(0, 0), (1, 1), (2, 4), (5, 3)],
+        },
+    ],
+);
 
 #[derive(Default)]
 pub(super) struct History {
@@ -114,6 +142,29 @@ impl History {
                 Evaluator::new(d, mode, "update_occlusion"),
             )
         });
+        enc.clear_buffer(&state.dirty, 0, None);
+        match INCREMENTAL.prepare([
+            Sample(&frame.depth),
+            Buffer(&uniform),
+            Buffer(&state.depth),
+            Buffer(&state.dirty),
+            Buffer(&frame.raw),
+        ]) {
+            Ok(region) => {
+                region.record(
+                    d,
+                    enc,
+                    "XRack incremental ambient occlusion",
+                    crate::rdg::adaptive(),
+                    [
+                        mark.launch(frame.size),
+                        update.launch([frame.area[2], frame.area[3]]),
+                    ],
+                );
+                return;
+            }
+            Err(error) => tracing::warn!(%error,"unable to prepare incremental AO graph"),
+        }
         let source = wgpu::BindGroupEntry {
             binding: 0,
             resource: wgpu::BindingResource::TextureView(&frame.depth),
@@ -126,7 +177,6 @@ impl History {
             binding: 5,
             resource: state.dirty.as_entire_binding(),
         };
-        enc.clear_buffer(&state.dirty, 0, None);
         mark.dispatch(
             d,
             enc,
@@ -242,6 +292,7 @@ fn gpu_delta_matches_full_ao_across_motion_and_resets() -> Result<(), Box<dyn st
     let mut ao = [0, 1].map(|_| AmbientOcclusion::new(&device, &queue));
     ao[0].incremental = None;
     ao[1].incremental = Some(History::default());
+    ao[1].comparison = None;
     let mut previous = Vec::new();
     for (iteration, x) in [
         None,
@@ -298,7 +349,27 @@ fn gpu_delta_matches_full_ao_across_motion_and_resets() -> Result<(), Box<dyn st
             if iteration >= 5 {
                 frames[i].area = [31, 33, 511, 427];
             }
-            ao[i].evaluate(&device, &mut enc, &frames[i], camera, settings);
+            let (_, report) = crate::rdg::capture(|| {
+                ao[i].evaluate(&device, &mut enc, &frames[i], camera, settings)
+            });
+            assert!(report.issues.is_empty(), "{:?}", report.issues);
+            if i == 1 {
+                let (_, logical) = report
+                    .graphs
+                    .iter()
+                    .find(|(s, _)| s == "incremental AO")
+                    .ok_or("missing history graph")?;
+                assert_eq!(logical.passes[1].dependencies, [0]);
+                let (_, physical) = report
+                    .graphs
+                    .iter()
+                    .find(|(s, _)| s == "frame attachments")
+                    .ok_or("no physical dispatch")?;
+                assert_eq!(
+                    physical.passes.len(),
+                    if crate::rdg::adaptive() { 1 } else { 2 }
+                );
+            }
             enc.copy_buffer_to_buffer(&frames[i].raw, 0, &read, bytes * i as u64, bytes);
         }
         queue.submit([enc.finish()]);

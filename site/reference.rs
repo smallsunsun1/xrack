@@ -270,11 +270,14 @@ fn game_modules(rendered: &mut String) -> Result<(), Box<dyn std::error::Error>>
     for (file, source) in [
         module_source!("animation3d.xr"),
         module_source!("animation_timeline.xr"),
+        module_source!("foot_ik.xr"),
+        module_source!("foot_plant.xr"),
         module_source!("game2d.xr"),
         module_source!("game_viewport2d.xr"),
         module_source!("lighting2d.xr"),
         module_source!("skeleton2d.xr"),
         module_source!("tile_lighting.xr"),
+        module_source!("two_bone_ik.xr"),
     ] {
         let module = xrack_parser::parse(source).map_err(|errors| format!("{file}: {errors:?}"))?;
         for component in module.components.iter().filter(|c| c.exported) {
@@ -290,11 +293,35 @@ fn game_modules(rendered: &mut String) -> Result<(), Box<dyn std::error::Error>>
                 public_members(component)?,
             ));
         }
-        for record in module
-            .records
-            .into_iter()
-            .filter(|r| r.exported && r.variants.is_empty())
-        {
+        for record in module.records.into_iter().filter(|r| r.exported) {
+            if !record.variants.is_empty() {
+                let variants = record
+                    .variants
+                    .iter()
+                    .map(|v| {
+                        use xrack_syntax::ast::EnumShape;
+                        let name = format!("{}::{}", record.name, v.name);
+                        match v.shape {
+                            EnumShape::Unit => name,
+                            EnumShape::Tuple => {
+                                let args =
+                                    v.fields.iter().map(|f| spelling(&f.ty)).collect::<Vec<_>>();
+                                format!("{name}({})", args.join(", "))
+                            }
+                            EnumShape::Named => {
+                                let args = v
+                                    .fields
+                                    .iter()
+                                    .map(|f| format!("{}: {}", f.name, spelling(&f.ty)))
+                                    .collect::<Vec<_>>();
+                                format!("{name} {{ {} }}", args.join(", "))
+                            }
+                        }
+                    })
+                    .collect();
+                entries.push((record.name, "Enum", file, variants));
+                continue;
+            }
             let fields = record
                 .fields
                 .into_iter()

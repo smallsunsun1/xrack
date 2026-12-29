@@ -128,3 +128,45 @@ fn a_support_that_becomes_too_steep_is_released_until_the_next_stance() -> TestR
     contact(&aot, 0.16, 0.02);
     Ok(())
 }
+
+#[test]
+fn sole_corners_follow_tilt_and_release_at_an_edge_or_tether_limit() -> TestResult {
+    use xrack_runtime::Vector3D;
+    let mut aot = FootPlantRelay::new();
+    let live = interpret()?;
+    aot.set_use_sole(true);
+    live.set("use-sole", true.into())?;
+    assert!(aot.invoke_reset());
+    assert_eq!(live.invoke("reset", &[])?, Some(true.into()));
+    move_deck(&mut aot, &live, 0., 18.)?;
+    check(&aot, &live, "Planted")?;
+    let heading = aot.get_depth_heading();
+    assert_eq!(live.get("depth-heading")?, Value::Vector3D(heading));
+    assert!((heading.y - 18f64.to_radians().sin()).abs() < 1e-4);
+    assert!(heading.dot(aot.get_depth_normal()).abs() < 1e-5);
+    move_deck(&mut aot, &live, 0., 0.)?;
+    aot.set_break_distance(0.3);
+    live.set("break-distance", 0.3.into())?;
+    aot.invoke_shift_actor(0.53);
+    live.invoke("shift-actor", &[0.53.into()])?;
+    assert_eq!(aot.get_depth_status(), "Support lost");
+    assert_eq!(aot.get_depth_heading(), Vector3D::default());
+    assert_eq!(
+        live.get("depth-status")?,
+        Value::String("Support lost".into())
+    );
+    // The ankle is over the top face but the front edge of the shoe is not.
+    sample(&mut aot, &live, false, "Swing")?;
+    assert!(!aot.invoke_sample(true));
+    assert_eq!(live.invoke("sample", &[true.into()])?, Some(false.into()));
+    assert_eq!(aot.get_depth_status(), "Seeking ground");
+    assert_eq!(
+        live.get("depth-status")?,
+        Value::String("Seeking ground".into())
+    );
+    aot.invoke_shift_actor(0.25);
+    live.invoke("shift-actor", &[0.25.into()])?;
+    check(&aot, &live, "Planted")?;
+    assert_eq!(live.take_error(), None);
+    Ok(())
+}

@@ -1118,6 +1118,21 @@ macro_rules! native_schema {
         $record!(BoneSamples {
             keys: [BoneSample] => "keys",
         });
+        $record!(RootMotionPoseOverride3D {
+            node: String => "node",
+            translation: Vector3D => "translation",
+            rotation: Quaternion3D => "rotation",
+            scale: Vector3D => "scale",
+        });
+        $record!(JointPose3D {
+            rig: String => "rig",
+            joints: [RootMotionPoseOverride3D] => "joints",
+        });
+        $record!(InertialPose3D {
+            valid: bool => "valid",
+            active: bool => "active",
+            pose: JointPose3D => "pose",
+        });
         $record!(InertialPose2D {
             valid: bool => "valid",
             active: bool => "active",

@@ -1,4 +1,24 @@
 use super::*;
+
+/// Keep one standard offscreen device for graph tests. Resource graphs,
+/// encoders and renderers are per case. Tests of device creation, native
+/// queue negotiation and explicit device shutdown use their own devices.
+#[cfg(not(target_family = "wasm"))]
+pub(super) fn renderer() -> Result<crate::Renderer, String> {
+    static DEVICE: std::sync::OnceLock<Result<crate::RenderDevice, String>> =
+        std::sync::OnceLock::new();
+    let gpu = DEVICE
+        .get_or_init(|| {
+            pollster::block_on(crate::RenderDevice::request(
+                wgpu::Instance::new(
+                    wgpu::InstanceDescriptor::new_without_display_handle_from_env(),
+                ),
+                None,
+            ))
+        })
+        .clone()?;
+    crate::Renderer::with_device(gpu)
+}
 fn image() -> Kind {
     Kind::Image {
         size: [64, 64],
@@ -75,10 +95,7 @@ fn rdg_aot_submission_masks_and_imports() -> Result<(), String> {
 #[ignore = "requires an adapter"]
 fn rdg_parallel_recording_reuses_transients_and_matches_one_encoder()
 -> Result<(), Box<dyn std::error::Error>> {
-    let renderer = pollster::block_on(crate::Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))?;
+    let renderer = crate::rdg::tests::renderer()?;
     let (d, q) = (&renderer.device, &renderer.queue);
     let mut g = FrameGraph::default();
     let [src, a, b, c, dst] = ["src", "a", "b", "c", "dst"]
@@ -262,10 +279,7 @@ fn rdg_rejects_foreign_resources_and_preserves_imported_writes() -> Result<(), S
 #[ignore = "requires an adapter"]
 fn rdg_capture_includes_submission_and_actual_images() -> Result<(), Box<dyn std::error::Error>> {
     use xrack_runtime::{Color, Length, Node, Value};
-    let mut renderer = pollster::block_on(crate::Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))?;
+    let mut renderer = crate::rdg::tests::renderer()?;
     let mut root = Node::new("Window", None);
     let mut scene = Node::new("SceneView3D", Some("capture"));
     scene.properties.insert("width", Length(640.).into());
@@ -310,8 +324,23 @@ fn rdg_capture_includes_submission_and_actual_images() -> Result<(), Box<dyn std
     let names: Vec<_> = report.graphs.iter().map(|(s, _)| s.as_str()).collect();
     println!("RDG scopes {names:?}");
     assert!(names.contains(&"submission") && names.contains(&"recorded effect images"));
+    let (_, frame) = report
+        .graphs
+        .iter()
+        .find(|(name, _)| name == "frame attachments")
+        .ok_or("missing frame graph")?;
+    let effects = frame
+        .passes
+        .iter()
+        .filter(|p| matches!(p.name.as_str(), "XRack scene effect" | "XRS neighborhood"))
+        .collect::<Vec<_>>();
+    assert!(
+        !effects.is_empty() && effects.iter().all(|p| !p.dependencies.is_empty()),
+        "{frame:?}"
+    );
     assert!(!report.timings.samples.is_empty());
-    assert_eq!(report.json()["format"], "xrack.rdg.v1");
+    assert_eq!(report.json()["format"], "xrack.rdg.v2");
+    assert!(report.issues.is_empty(), "{:?}", report.issues);
     assert!(report.html().contains("recorded effect images"));
     if let Some(directory) = std::env::var_os("XRACK_RDG_CAPTURE_DIR") {
         let folder = std::path::Path::new(&directory);
@@ -328,10 +357,7 @@ fn rdg_capture_includes_submission_and_actual_images() -> Result<(), Box<dyn std
 #[test]
 #[ignore = "requires an adapter"]
 fn rdg_mip_transitions_and_texture_slots() -> Result<(), Box<dyn std::error::Error>> {
-    let renderer = pollster::block_on(crate::Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))?;
+    let renderer = crate::rdg::tests::renderer()?;
     let mut graph = FrameGraph::default();
     let a = graph.resource("a", image(), false);
     let b = graph.resource("b", image(), false);
@@ -456,10 +482,7 @@ fn rdg_packing_keeps_observable_boundaries_and_versions() -> Result<(), String> 
 #[test]
 #[ignore = "requires a graphics adapter"]
 fn rdg_packed_gpu_branches_match_reference() -> Result<(), Box<dyn std::error::Error>> {
-    let renderer = pollster::block_on(crate::Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))?;
+    let renderer = crate::rdg::tests::renderer()?;
     let (d, q) = (&renderer.device, &renderer.queue);
     const BLOCK: u64 = 1024 * 1024;
     let mut g = FrameGraph::default();
@@ -646,5 +669,85 @@ fn rdg_storage_floor_is_a_bound_not_a_guessed_optimum() -> Result<(), String> {
     let pinned = graph.compile_packed(false, None)?;
     assert!(pinned.minimum_storage_proven());
     assert_eq!(pinned.schedules_tested, 1);
+    Ok(())
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[test]
+#[ignore = "requires a native GPU"]
+fn rdg_profiled_worker_recording_matches_serial() -> Result<(), Box<dyn std::error::Error>> {
+    let renderer = crate::rdg::tests::renderer()?;
+    let (d, q) = (&renderer.device, &renderer.queue);
+    const PASSES: u64 = 24;
+    let mut graph = FrameGraph::default();
+    let source = graph.resource("input", Kind::Buffer { bytes: PASSES * 4 }, true);
+    let result = graph.resource("out", Kind::Buffer { bytes: PASSES * 4 }, true);
+    for i in 0..PASSES {
+        let range = i * 4..i * 4 + 4;
+        graph.pass(
+            format!("span {i}"),
+            Pipe::Copy,
+            [
+                source.at(range.clone(), Access::CopySrc),
+                result.at(range, Access::CopyDst),
+            ],
+            false,
+        );
+    }
+    let source_buf = d.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: PASSES * 4,
+        usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let output = d.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: PASSES * 4,
+        usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let mut serial = Arena::new(d, &graph)?;
+    let mut auto = Arena::new(d, &graph)?;
+    for a in [&mut serial, &mut auto] {
+        a.import_buffer(source, &source_buf)?;
+        a.import_buffer(result, &output)?;
+    }
+    let commands = |pass: &Scheduled, b: Bindings<'_>, enc: &mut wgpu::CommandEncoder| {
+        let off = 4 * pass.index as u64;
+        // The first jobs deliberately cost more. The range partitioner
+        // must keep their output order even when later jobs finish first.
+        for _ in 0..if pass.index < 3 { 160 } else { 20 } {
+            enc.copy_buffer_to_buffer(b.buffer(source)?, off, b.buffer(result)?, off, 4);
+        }
+        Ok::<(), String>(())
+    };
+    let mut trials = std::collections::BTreeSet::new();
+    for i in 0..32 {
+        for workers in if i % 2 == 0 { [1, 0] } else { [0, 1] } {
+            let bytes = (0..PASSES as u32)
+                .flat_map(|n| (n + 100 * i + workers as u32).to_le_bytes())
+                .collect::<Vec<_>>();
+            q.write_buffer(&source_buf, 0, &bytes);
+            let arena = if workers == 0 { &auto } else { &serial };
+            let start = std::time::Instant::now();
+            let buffers = arena.record_parallel(workers, commands)?;
+            let elapsed = start.elapsed().as_nanos();
+            if workers == 0 {
+                trials.insert(buffers.len());
+            }
+            println!("workers,{i},{workers},{},{elapsed}", buffers.len());
+            q.submit(buffers);
+            let (tx, rx) = std::sync::mpsc::channel();
+            output.slice(..).map_async(wgpu::MapMode::Read, move |v| {
+                let _ = tx.send(v);
+            });
+            d.poll(wgpu::PollType::wait_indefinitely())?;
+            rx.recv()??;
+            assert_eq!(&output.slice(..).get_mapped_range()?[..], &bytes);
+            output.unmap();
+        }
+    }
+    assert!(trials.contains(&1));
+    println!("recording tested {trials:?}");
     Ok(())
 }

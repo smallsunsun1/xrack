@@ -110,7 +110,7 @@ impl Tiles {
             _ => return None,
         };
         let mut tiles = Self::new(device, queue, mode)?;
-        tiles.background = compile::background();
+        tiles.background = compile::prewarm();
         if tiles.period.is_some()
             && let Some(dir) = std::env::var_os("XRACK_XRG_PROFILE_CACHE")
         {
@@ -896,6 +896,10 @@ mod tests {
                         5
                     };
                     assert_eq!(result.passes, expected);
+                    assert_eq!(
+                        result.passes + result.tile_savings,
+                        if mask == 1 { 1 } else { 5 }
+                    );
                     assert_eq!(result.allocations, if i == 0 { 3 } else { 0 });
                     if mask != 1 && matches!(mode, Mode::Fused | Mode::Split) {
                         assert_eq!(
@@ -1122,6 +1126,7 @@ mod tests {
                     .unwrap();
                 drop(viewport);
                 assert!(matches!(output.passes, 4 | 5));
+                assert_eq!(output.passes + output.tile_savings, 5);
                 seen[usize::from(output.passes == 4)] = true;
                 let mut encoder = Some(encoder);
                 timer.finish(&device, &mut encoder);

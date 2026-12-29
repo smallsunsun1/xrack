@@ -342,9 +342,20 @@ fn check(gpu: &Gpu, size: [u32; 2], chain: Chain, lanes: u32, per_channel: bool)
         assert!(retained.iter().all(|&v| v == 0));
     }
     if let Some((expected, mid)) = reference {
-        assert!(compare(&mid, &first, "legacy-mid").1 <= 1);
-        assert!(compare(&expected, &split, "legacy-split").1 <= 1);
-        assert!(compare(&expected, &fused, "legacy-final").1 <= 1);
+        let adapter = gpu.device.adapter_info();
+        let bit_exact = adapter.vendor == 0x10de
+            && matches!(adapter.backend, gpu::Backend::Vulkan | gpu::Backend::Dx12);
+        for (a, b, label) in [
+            (&mid, &first, "raster-mid"),
+            (&expected, &split, "raster-split"),
+            (&expected, &fused, "raster-fused"),
+        ] {
+            let delta = compare(a, b, label);
+            if bit_exact {
+                assert_eq!(delta.0, 0, "{label} changed a stored half value");
+            }
+            assert!(delta.1 <= 1);
+        }
     }
     let diff = compare(&split, &fused, "split-final");
     assert!(diff.1 <= 1);

@@ -1,7 +1,31 @@
 //! Directional light fitting on the current, unpermuted instance stream.
 //! No queue wait or readback between parent composition and shadow depth.
 use super::*;
+use crate::rdg::{Argument::Buffer, ComputeChain, Kernel, Launch};
 use wgpu::BufferUsages as Use;
+
+static FIT: ComputeChain<4, 2> = ComputeChain::new(
+    "directional shadow fitting",
+    || include_str!("fit.wgsl").to_owned(),
+    [
+        "caster ranges",
+        "instances",
+        "light-space bounds",
+        "shadow atlas projections",
+    ],
+    [
+        Kernel {
+            entry: "bounds",
+            label: "Project resident shadow bounds",
+            bindings: &[(0, 0), (1, 1), (2, 2)],
+        },
+        Kernel {
+            entry: "finish",
+            label: "Fit directional shadow maps",
+            bindings: &[(0, 0), (2, 2), (3, 3)],
+        },
+    ],
+);
 
 const TILE: usize = 128;
 pub(super) const CAMERA_BASE: usize = 176 * 16;
@@ -142,7 +166,7 @@ impl Dispatch {
             mapped_at_creation: false,
         });
         let matrices = atlas.matrices(device);
-        for (entry, label, x, y) in [
+        let stages = [
             (
                 "bounds",
                 "Project resident shadow bounds",
@@ -150,7 +174,8 @@ impl Dispatch {
                 self.lights,
             ),
             ("finish", "Fit directional shadow maps", self.lights, 1),
-        ] {
+        ]
+        .map(|(entry, label, x, y)| {
             let pipeline = device.cached_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some(label),
                 layout: None,
@@ -159,6 +184,54 @@ impl Dispatch {
                 compilation_options: Default::default(),
                 cache: None,
             });
+            let layout = pipeline.get_bind_group_layout(0);
+            (entry, label, pipeline, layout, [x, y, 1])
+        });
+        match FIT.prepare([
+            Buffer(&input),
+            Buffer(instances),
+            Buffer(&partial),
+            Buffer(&matrices),
+        ]) {
+            Ok(region) => {
+                let adaptive = crate::rdg::adaptive();
+                let choice = if adaptive {
+                    crate::specialization::Family::new(
+                        "shadow fit recording",
+                        1,
+                        ("combined", true),
+                        ("split", false),
+                    )
+                    .measure(
+                        [self.tiles.next_power_of_two(), self.lights],
+                        self.lights,
+                        [1, 2, 0],
+                    )
+                } else {
+                    None
+                };
+                let merge = adaptive && choice.as_ref().is_none_or(|c| c.value);
+                region.record(
+                    device,
+                    ctx.encoder,
+                    "Fit directional shadow maps",
+                    merge,
+                    stages
+                        .each_ref()
+                        .map(|(_, _, pipeline, layout, grid)| Launch {
+                            pipeline,
+                            layout,
+                            grid: *grid,
+                        }),
+                );
+                if let Some(probe) = choice.and_then(|c| c.probe) {
+                    probe.finish(ctx.encoder);
+                }
+                return;
+            }
+            Err(error) => tracing::warn!(%error,"unable to prepare shadow fitting graph"),
+        }
+        for (entry, label, pipeline, layout, [x, y, _]) in stages {
             let bindings = if entry == "bounds" {
                 [(0, &input), (1, instances), (2, &partial)]
             } else {
@@ -166,7 +239,7 @@ impl Dispatch {
             };
             let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some(label),
-                layout: &pipeline.get_bind_group_layout(0),
+                layout: &layout,
                 entries: &bindings.map(|(binding, b)| wgpu::BindGroupEntry {
                     binding,
                     resource: b.as_entire_binding(),

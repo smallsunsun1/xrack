@@ -513,18 +513,27 @@ rust_binary(
     edition = "2024",
     deps = [
         ":material_layers_ui",
+        ":surface_profiles_ui",
         "//crates/xrack-platform-winit:xrack_platform_winit",
     ],
+)
+
+xr_ui_library(
+    name = "surface_profiles_ui",
+    src = "surface_profiles.xr",
+    assets = ["effects/surface_profiles.wgsl"],
 )
 
 rust_test(
     name = "material_layers_test",
     srcs = ["material_layers_test.rs"],
-    compile_data = ["material_layers.xr"],
+    compile_data = ["material_layers.xr", "surface_profiles.xr"],
+    data = ["effects/surface_profiles.wgsl", "surface_profiles.xr"],
     edition = "2024",
     tags = ["local", "manual", "no-sandbox", "requires-gpu"],
     deps = [
         ":material_layers_ui",
+        ":surface_profiles_ui",
         "//crates/xrack-assets:xrack_assets",
         "//crates/xrack-compiler:xrack_compiler",
         "//crates/xrack-interpreter:xrack_interpreter",
@@ -1326,6 +1335,11 @@ SPRITE_PARTICLE_ASSETS = [
 exports_files(["sprite_particles.xr"] + SPRITE_PARTICLE_ASSETS, visibility = ["//tests:__pkg__"])
 
 xr_ui_library(
+    name = "impact_study_ui",
+    src = "impact_study.xr",
+)
+
+xr_ui_library(
     name = "particle_grid_ui",
     src = "particle_grid.xr",
 )
@@ -1333,7 +1347,7 @@ xr_ui_library(
 rust_test(
     name = "particle_grid_test",
     srcs = ["particle_grid_test.rs"],
-    compile_data = ["animation_cues.xr", "particle_grid.xr", "particle_trails.xr"],
+    compile_data = ["animation_cues.xr", "impact_study.xr", "particle_grid.xr", "particle_trails.xr"],
     data = [
         "models/animated-panel.glb",
         "models/particle-marks.png",
@@ -1344,6 +1358,7 @@ rust_test(
     tags = ["local", "manual", "no-sandbox", "requires-gpu"],
     deps = [
         ":animation_cues_ui",
+        ":impact_study_ui",
         ":particle_grid_ui",
         ":particle_trails_ui",
         "//crates/xrack-assets:xrack_assets",
@@ -1368,6 +1383,7 @@ rust_binary(
     srcs = ["play_sprite_particles.rs"],
     edition = "2024",
     deps = [
+        ":impact_study_ui",
         ":sprite_particles_ui",
         "//crates/xrack-platform-winit:xrack_platform_winit",
     ],

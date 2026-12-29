@@ -2448,6 +2448,15 @@ impl Pipelines {
                     f64::from(augment_color && augmented && custom_fragment.is_some()),
                 ),
                 (
+                    "RAY_PROFILE_OUTPUT",
+                    f64::from(
+                        !output.named_geometry
+                            && output.capture_geometry.is_some_and(|geometry| {
+                                geometry.has_attachment(CaptureAttachment::BaseColorMetalness)
+                            }),
+                    ),
+                ),
+                (
                     "CAPTURE_MATERIAL_OCCLUSION",
                     f64::from(output.capture_geometry.is_some_and(|geometry| {
                         geometry.has_attachment(CaptureAttachment::EmissiveOcclusion)

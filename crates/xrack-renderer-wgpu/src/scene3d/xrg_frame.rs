@@ -101,6 +101,7 @@ impl Signature {
 
 pub(crate) struct Controller {
     tune: bool,
+    replay: bool,
     shared: bool,
     forward: u8,
     namespace: u64,
@@ -129,7 +130,8 @@ impl Controller {
     pub fn new(device: &wgpu::Device) -> Option<Box<Self>> {
         let variable = crate::optimization::setting("XRACK_XRG_VIEW");
         let tune = variable.as_deref() == Ok("tune");
-        let active = tune || variable.as_deref() == Ok("auto");
+        let replay = variable.as_deref() == Ok("auto");
+        let active = tune || replay;
         let budget = std::env::var("XRACK_XRG_FRAME_BUDGET")
             .ok()
             .and_then(|v| v.parse().ok());
@@ -138,6 +140,9 @@ impl Controller {
         }
         let timestamps = device.features().contains(wgpu::Features::TIMESTAMP_QUERY);
         let shared = active && timestamps && crate::rdg::adaptive();
+        // An explicit view override requests replay only. The automatic
+        // policy can also complete an incomplete or invalidated profile.
+        let tune = tune || (shared && replay && std::env::var_os("XRACK_XRG_VIEW").is_none());
         let signature = (
             (
                 "forward-ui-v9",
@@ -184,6 +189,7 @@ impl Controller {
         };
         Some(Box::new(Self {
             tune,
+            replay,
             shared,
             forward: 0,
             namespace: digest.finish(),
@@ -310,11 +316,24 @@ impl Controller {
                 family = family.with_third(("receiver", Strategy::Receiver));
             }
             let key = (previous, self.namespace);
-            if !self.tune {
-                if let Some(hint) = family.cached(self.size, key) {
+            if self.replay {
+                let current = if self.forward == 0 {
+                    true
+                } else if let Some(hint) = family.cached(self.size, key) {
                     self.choice = hint;
+                    true
+                } else {
+                    false
+                };
+                if current
+                    && crate::specialization::joint::restore(self.size, (key, self.choice as u8))
+                        .is_some()
+                {
+                    return None;
                 }
-                return None;
+                if !self.tune {
+                    return None;
+                }
             }
             let proposal = if self.forward != 0 {
                 let p = family.propose(self.size, key, true)?;
@@ -347,6 +366,9 @@ impl Controller {
     ) -> Plan {
         use xrg_plans::graph::view::ForwardChoice;
         self.shape.add(plan, shape);
+        if self.shared {
+            crate::specialization::joint::view_signature(self.shape.digest.finish());
+        }
         let Some(planner) = planner.filter(|_| plan.tasks > 0) else {
             return plan;
         };
@@ -369,7 +391,7 @@ impl Controller {
     pub fn end(&mut self, queue: &wgpu::Queue, submitted: bool) {
         self.previous = if submitted { self.shape.key() } else { None };
         self.forward = self.shape.choices();
-        if self.shared && submitted && self.shape.views > 0 && (self.tune || self.forward != 0) {
+        if self.shared && submitted && self.shape.views > 0 {
             self.previous = Some(self.shape.digest.finish());
         }
         if let Some((expected, valid)) = self.validation.take() {

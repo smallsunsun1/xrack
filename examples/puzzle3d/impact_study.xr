@@ -1,0 +1,129 @@
+// A deterministic effects study. The host only advances the playhead.
+// The GPU reconstructs birth, impact, trail points and smoke at that time.
+struct ForgeLight {
+    kind: string, x: float, y: float, z: float, color: color, intensity: float, range: float,
+    yaw: float, elevation: float, inner-angle: float, outer-angle: float, visible: bool,
+}
+struct ForgeStream {
+    enabled: bool, position: point3d, size: float, end-size: float, color: color,
+    rate: float, lifetime: float, lifetime-variation: float, velocity: vector3d,
+    velocity-spread: vector3d, gravity: vector3d, seed: int, intensity: float,
+    fade-in: float, fade-out: float, depth-fade-distance: float,
+    depth-collision-radius: float, depth-restitution: float,
+    smoke-density: float, light-anisotropy: float, particle-lights: [ForgeLight],
+    trail-segments: int, trail-duration: float, trail-end-scale: float, trail-fade: float,
+    particle-blend-mode: string, particle-sort-mode: string,
+}
+struct ForgeSurface { base-color: color, roughness: float, metalness: float, emissive-factor: vector3d }
+
+component ForgeToggle inherits Button {
+    in-out property <bool> active;
+    in property <string> caption;
+    text <- root.caption;
+    width: 112px; height: 36px;
+    border-radius: 6px; border-width: 1px;
+    background <- self.pressed ? #27384a : root.active ? #1c3839 : #151e2a;
+    border-color <- root.active ? #40857f : #33404d;
+    clicked => { root.active = !root.active; }
+    ButtonContent {
+        Text { text <- root.caption; font-size: 14px; font-weight: 600;
+            horizontal-alignment: center; vertical-alignment: center;
+            color <- root.active ? #85e6cd : #a6b5c7;
+        }
+    }
+}
+
+export component ImpactStudy inherits Window {
+    title: "XRack · Ember fall"; width: 920px; height: 548px; resizable: false;
+    background: #101720;
+    in property <bool> auto-clock: true;
+    in property <bool> traced: true;
+    in-out property <float> time: 1.8;
+    in-out property <float> rebound: 0.52;
+    in-out property <bool> playing: true;
+    in-out property <bool> contact: true;
+    in-out property <bool> smoke: true;
+    in-out property <bool> trails: true;
+    in-out property <bool> illuminated: true;
+    private property <[ForgeLight]> none;
+    private property <[ForgeLight]> lights <- [
+        ForgeLight { kind: "point", yaw: 0, elevation: 0, inner-angle: 30, outer-angle: 50, visible: true, x: 0, y: -0.58, z: 0.75, color: #ff9951, intensity: 1.6, range: 3.6 },
+        ForgeLight { kind: "point", yaw: 0, elevation: 0, inner-angle: 30, outer-angle: 50, visible: true, x: -1, y: 0.6, z: -1, color: #62caff, intensity: 1.9, range: 4.2 },
+    ];
+    private property <ForgeStream> sparks <- ForgeStream {
+        enabled: true, position: Point3D.new(0,1.12,0), size: 0.028, end-size: 0.009,
+        color: #ff974b, rate: 265, lifetime: 1.22, lifetime-variation: 0.19,
+        velocity: Vector3D.new(0,-1.3,0), velocity-spread: Vector3D.new(1.85,1.4,0.72),
+        gravity: Vector3D.new(0,-6,0), seed: 91, intensity: 4.2, fade-in: 0.035, fade-out: 0.48,
+        depth-fade-distance: 0.018, depth-collision-radius: root.contact ? 0.032 : 0,
+        depth-restitution: root.rebound, smoke-density: 0, light-anisotropy: 0, particle-lights: root.none,
+        trail-segments: root.trails ? 6 : 0, trail-duration: 0.062, trail-end-scale: 0.09, trail-fade: 1,
+        particle-blend-mode: "additive", particle-sort-mode: "none",
+    };
+    private property <ForgeStream> vapor <- ForgeStream {
+        enabled: root.smoke, position: Point3D.new(0,-0.89,0), size: 0.19, end-size: 1.26,
+        color: #bdcad936, rate: 30, lifetime: 2.48, lifetime-variation: 0.35,
+        velocity: Vector3D.new(-0.24,0.92,0), velocity-spread: Vector3D.new(0.74,0.37,0.4),
+        gravity: Vector3D.new(0.48,-0.08,0), seed: 217, intensity: 1.1, fade-in: 0.31, fade-out: 1.1,
+        depth-fade-distance: 0.28, depth-collision-radius: 0, smoke-density: 0.75, light-anisotropy: 0.43,
+        particle-lights: root.illuminated ? root.lights : root.none,
+        trail-segments: 0, particle-blend-mode: "source-over", particle-sort-mode: "distance", ..root.sparks
+    };
+    private property <ForgeSurface> iron: ForgeSurface {
+        base-color: #384d61, roughness: 0.43, metalness: 0.46, emissive-factor: Vector3D.new(0.012,0.029,0.046)
+    };
+    private property <ForgeSurface> heated: ForgeSurface {
+        base-color: #ff984a, roughness: 0.51, metalness: 0.1, emissive-factor: Vector3D.new(4.3,0.86,0.14)
+    };
+    clock := FrameAnimation {
+        running <- root.playing && root.auto-clock;
+        triggered(dt,elapsed,frame) => { root.time += dt; }
+    }
+    Text { x: 24px; y: 15px; text: "Ember fall"; color: #f3eee7; font-size: 24px; font-weight: 700; }
+    Text { x: 177px; y: 24px; text: "Depth collision   /   Scattering"; color: #9ab2c6; font-size: 14px; }
+    ForgeToggle { x: 784px; y: 12px; caption <- root.playing ? "Pause" : "Play"; active <-> root.playing; }
+    SceneView3D {
+        x: 20px; y: 60px; width: 880px; height: 414px;
+        scene-background: #0b111b; scene-hdr: true; scene-tone-map: aces;
+        bloom: true; bloom-strength: 0.29; bloom-threshold: 0.85;
+        camera-yaw: -12; camera-pitch: 21; camera-distance: 6.8; camera-orthographic-height: 4.48;
+        ray-tracing <- root.traced;
+        ambient-intensity: 0.29; shadows: true;
+        particle-time <- root.time;
+        particle-emitters <- [root.vapor,root.sparks];
+        Light3D { kind: "directional"; intensity: 2.0; color: #9ac6fa;
+            orientation: Quaternion3D.from-euler(Vector3D.new(-47,-29,0)); }
+        Light3D { kind: "point"; color: #ff953f; intensity: 3.3; range: 4; position: Point3D.new(0,-0.54,0.48); }
+        Model3D { mesh: "primitive:box"; position: Point3D.new(0,-1.24,0);
+            scale: Vector3D.new(6.2,0.48,3.3); material <- root.iron; }
+        for i in 9: Model3D {
+            mesh: "primitive:box"; position <- Point3D.new((i - 4) * 0.64,-1.24,1.67);
+            scale: Vector3D.new(0.44,0.024,0.04); material <- root.heated;
+        }
+        for i in 2: Model3D {
+            mesh: "primitive:box"; position <- Point3D.new(i * 3.2 - 1.6,0.35,-1.1);
+            scale: Vector3D.new(0.17,2.7,0.17); material <- root.iron;
+        }
+        Model3D { mesh: "primitive:box"; scale: Vector3D.new(3.54,0.18,0.22);
+            position: Point3D.new(0,1.67,-1.1); material <- root.iron; }
+        Model3D { mesh: "primitive:box"; scale: Vector3D.new(0.36,0.28,1.45);
+            position: Point3D.new(0,1.57,-0.51); material <- root.iron; }
+        for i in 2: Model3D {
+            mesh: "primitive:box"; position <- Point3D.new(i * 3.2 - 1.6,0.35,-1.0);
+            scale: Vector3D.new(0.028,2.15,0.02);
+            material: ForgeSurface {base-color: #7ae0ec, roughness: 0.4, metalness: 0,
+                emissive-factor: Vector3D.new(0.04,0.47,0.56)};
+        }
+        Model3D { mesh: "primitive:cylinder"; scale: Vector3D.new(0.48,0.35,0.48);
+            position: Point3D.new(0,1.35,0); material <- root.iron; }
+        Model3D { mesh: "primitive:cylinder"; scale: Vector3D.new(0.32,0.085,0.32);
+            position: Point3D.new(0,1.12,0); material <- root.heated; }
+    }
+    ForgeToggle { x: 24px; y: 493px; caption: "Collision"; active <-> root.contact; }
+    ForgeToggle { x: 146px; y: 493px; caption: "Trails"; active <-> root.trails; }
+    ForgeToggle { x: 268px; y: 493px; caption: "Smoke"; active <-> root.smoke; }
+    ForgeToggle { x: 390px; y: 493px; caption: "Lighting"; active <-> root.illuminated; }
+    Text { x: 536px; y: 501px; text: "Rebound"; color: #c9d4df; font-size: 14px; }
+    Slider { x: 620px; y: 493px; width: 211px; height: 36px; minimum: 0; maximum: 1; value <-> root.rebound; }
+    Text { x: 844px; y: 501px; text <- Math.round(root.rebound * 100) + "%"; color: #ffbd77; font-size: 15px; }
+}

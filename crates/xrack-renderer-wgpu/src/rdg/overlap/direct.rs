@@ -98,7 +98,7 @@ impl OverlapArena {
             target_arch = "x86_64",
             any(target_os = "windows", target_os = "linux")
         ))]
-        let native = self.slots.first().map(|slot| slot.read_group(d, &layout));
+        let native = self.slots.read_group(d, &layout);
         #[cfg(not(all(
             target_arch = "x86_64",
             any(target_os = "windows", target_os = "linux")

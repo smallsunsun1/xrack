@@ -1,0 +1,127 @@
+struct ProfileSurface {
+    base-color: color, roughness: float, metalness: float,
+    material-shader: string, shader-parameters: vector3d,
+}
+
+export component SurfaceProfiles inherits Window {
+    width: 352px; height: 224px; background: #141c21;
+    in property <bool> traced;
+    in property <float> tissue;
+    in property <float> radius: 3.5;
+    in property <float> strand;
+    in property <float> angle;
+    in property <float> metal;
+
+    SceneView3D {
+        width: 352px; height: 224px;
+        scene-background: #141c21; scene-hdr: true; scene-tone-map: reinhard;
+        camera-yaw: 0; camera-pitch: 0; camera-distance: 0.45; camera-orthographic-height: 0.26;
+        ray-tracing <- root.traced;
+        ambient-intensity: 0.08;
+        Light3D {
+            kind: "directional"; intensity: 3.5;
+            orientation: Quaternion3D.from-euler(Vector3D.new(-18,57,0));
+        }
+        Model3D {
+            mesh: "primitive:sphere"; scale: Vector3D.new(0.20,0.20,0.20);
+            material <- ProfileSurface {
+                base-color: #a3735e, roughness: 0.34, metalness: root.metal,
+                material-shader: @material-shader-url("effects/surface_profiles.wgsl"),
+                shader-parameters: Vector3D.new(root.tissue - root.strand, root.radius, root.angle),
+            };
+        }
+    }
+}
+
+// Hold projection, roughness, pigment and illumination constant. The center
+// sphere changes just the skin response, the right one just the fiber axis.
+component OpticsDial inherits Rectangle {
+    in property <string> label;
+    in property <string> reading;
+    in property <float> low;
+    in property <float> high;
+    in property <float> interval: 1;
+    in property <bool> adjustable: true;
+    in-out property <float> amount;
+    width: 256px; height: 70px; background: #00000000;
+    Text { text <- root.label; color: #c7d5df; font-size: 15px; }
+    Text { width: 100%; text <- root.reading; color: #fcdaac;
+        font-size: 15px; font-weight: 600; horizontal-alignment: right; }
+    Slider { y: 27px; height: 34px; width: 100%; minimum <- root.low; enabled <- root.adjustable;
+        maximum <- root.high; step <- root.interval; value <-> root.amount; }
+}
+
+component OpticsButton inherits Button {
+    in property <string> caption;
+    text <- root.caption;
+    signal chosen();
+    clicked => { root.chosen.emit(); }
+    width: 118px; height: 36px; border-radius: 6px; border-width: 1px; border-color: #526477;
+    background <- self.pressed ? #354960 : #1b2938;
+    ButtonContent {
+        Text { text <- root.caption; font-size: 14px; color: #d5e8fa; font-weight: 600;
+            horizontal-alignment: center; vertical-alignment: center; }
+    }
+}
+
+export component OpticalStudy inherits Window {
+    title: "XRack · Optical response"; width: 984px; height: 548px;
+    background: #101923; resizable: false;
+    in-out property <bool> traced: true;
+    in-out property <bool> profiles: true;
+    in-out property <float> light-yaw: 56;
+    in-out property <float> radius: 4.5;
+    in-out property <float> strand-angle: 25;
+
+    public function reset-study() {
+        root.light-yaw = 56;
+        root.radius = 4.5;
+        root.strand-angle = 25;
+        root.profiles = true;
+    }
+    public function switch-profiles() { root.profiles = !root.profiles; }
+
+    Text { x: 25px; y: 17px; text: "Optical response"; color: #edf4ff; font-size: 25px; font-weight: 700; }
+    Text { x: 256px; y: 26px; text: "One pigment   /   One light"; color: #9fb5ca; font-size: 14px; }
+    ray-toggle := OpticsButton { x: 576px; y: 16px; caption <- root.traced ? "Rays on" : "Rays off";
+        chosen => { root.traced = !root.traced; } }
+    response-toggle := OpticsButton { x: 704px; y: 16px; width: 152px; caption <- root.profiles ? "Show reference" : "Show profiles";
+        chosen => { root.switch-profiles(); } }
+    reset-toggle := OpticsButton { x: 866px; y: 16px; width: 94px; caption: "Reset"; chosen => { root.reset-study(); } }
+    SceneView3D {
+        x: 24px; y: 68px; width: 936px; height: 312px;
+        scene-background: #172331; scene-hdr: true; scene-tone-map: reinhard;
+        camera-yaw: 0; camera-pitch: 0; camera-distance: 0.45; camera-orthographic-height: 0.26;
+        ray-tracing <- root.traced;
+        ambient-intensity: 0.095;
+        Light3D {
+            kind: "directional"; intensity: 3.8;
+            orientation <- Quaternion3D.from-euler(Vector3D.new(-22,root.light-yaw,0));
+        }
+        for i in 3: Model3D {
+            mesh: "primitive:sphere"; position <- Point3D.new((i - 1)*0.26,0,0);
+            scale: Vector3D.new(0.103,0.103,0.103);
+            material <- ProfileSurface {
+                base-color: #bf876b, roughness: 0.34, metalness: 0,
+                material-shader: @material-shader-url("effects/surface_profiles.wgsl"),
+                shader-parameters: Vector3D.new(!root.profiles || i==0 ? 0 : i==1 ? 0.95 : -0.93,
+                    i==1 ? root.radius : 0, i==2 ? Math.to-radians(root.strand-angle) : 0),
+            };
+        }
+    }
+    for i in 3: Text {
+        x <- 24px + i*312px; y: 390px; width: 312px; horizontal-alignment: center;
+        text <- i==0 || !root.profiles ? "Reference" : i==1 ? "Skin diffusion" : "Strand highlight";
+        color: #e5eef7; font-size: 16px; font-weight: 600;
+    }
+    Rectangle { x: 24px; y: 427px; width: 936px; height: 1px; background: #2e4056; }
+    OpticsDial { x: 52px; y: 450px; label: "Light direction";
+        reading <- Math.round(root.light-yaw) + "°"; low: -85; high: 85; amount <-> root.light-yaw; }
+    OpticsDial { x: 364px; y: 450px; label: "Diffusion radius";
+        adjustable <- root.profiles && root.traced;
+        reading <- !root.profiles ? "Off" : !root.traced ? "Rays only" : Math.round(root.radius*10)/10.0 + " mm";
+        low: 0.5; high: 8; interval: 0.5; amount <-> root.radius; }
+    OpticsDial { x: 676px; y: 450px; label: "Strand angle";
+        adjustable <- root.profiles;
+        reading <- root.profiles ? Math.round(root.strand-angle) + "°" : "Off"; low: 0; high: 180; amount <-> root.strand-angle; }
+}

@@ -179,8 +179,12 @@ pub(crate) fn shaders(multi: bool, query: bool, wave: bool, gi: bool) -> [String
         [
             header,
             include_str!("../light_eval.wgsl"),
+            include_str!("continuation.wgsl"),
             include_str!("trace.wgsl"),
+            include_str!("irradiance.wgsl"),
+            include_str!("depth.wgsl"),
             include_str!("../material_layers.wgsl"),
+            include_str!("medium.wgsl"),
             include_str!("path.wgsl"),
             backend,
             if wave { include_str!("wave.wgsl") } else { "" },
@@ -188,7 +192,12 @@ pub(crate) fn shaders(multi: bool, query: bool, wave: bool, gi: bool) -> [String
         ]
         .concat()
         .replace("DEPTH_TYPE", depth),
-        include_str!("filter.wgsl").replace("DEPTH_TYPE", depth),
+        concat!(
+            include_str!("filter.wgsl"),
+            include_str!("irradiance.wgsl"),
+            include_str!("depth.wgsl")
+        )
+        .replace("DEPTH_TYPE", depth),
     ]
 }
 
@@ -229,6 +238,285 @@ pub(crate) mod tests {
     }
 
     use super::*;
+    #[test]
+    fn skin_wrap_stays_continuous_and_preserves_hemisphere_energy()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let instance =
+            w::Instance::new(w::InstanceDescriptor::new_without_display_handle_from_env());
+        let adapter = pollster::block_on(crate::GpuSelection::from_env()?.select(&instance, None))?;
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&w::DeviceDescriptor::default()))?;
+        let count = device.create_buffer_init(&w::util::BufferInitDescriptor {
+            label: Some("Skin illumination quadrature"),
+            contents: &2048u32.to_le_bytes(),
+            usage: w::BufferUsages::STORAGE,
+        });
+        let errors = probe_pair(
+            &device,
+            &queue,
+            concat!(
+                include_str!("../material_layers.wgsl"),
+                r#"
+@group(0) @binding(0) var<storage,read> steps:u32;
+@group(0) @binding(1) var<storage,read_write> failures:vec2u;
+@compute @workgroup_size(1)
+fn main() {
+    let step=1./f32(steps);
+    let near=tissue_cosine(step,1.);
+    if any(tissue_cosine(0.,1.)!=vec3f(0.)) || any(tissue_cosine(-step,1.)!=vec3f(0.))
+        || !(near.r>near.g && near.g>near.b && near.b>step && near.r<1.6*step) {
+        failures.x=1u;
+    }
+    var sum=vec3f(0.);
+    for(var i=0u;i<steps;i++){
+        let n=(f32(i)+.5)*step;
+        let value=tissue_cosine(n,1.);
+        if any(value<vec3f(0.)) || any(value>vec3f(1.6*n)) || any(tissue_cosine(n,0.)!=vec3f(n)) {
+            failures.x|=2u;
+        }
+        sum+=value;
+    }
+    if !all(abs(2.*step*sum-1.)<vec3f(.00004)) {failures.y=1u;}
+}
+"#
+            ),
+            w::BindGroupEntry {
+                binding: 0,
+                resource: count.as_entire_binding(),
+            },
+            1,
+        )?;
+        assert_eq!(errors, [0, 0]);
+        Ok(())
+    }
+
+    #[test]
+    fn path_irradiance_preserves_dark_surfaces_and_profile_words()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let instance =
+            w::Instance::new(w::InstanceDescriptor::new_without_display_handle_from_env());
+        let adapter = pollster::block_on(crate::GpuSelection::from_env()?.select(&instance, None))?;
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&w::DeviceDescriptor::default()))?;
+        let input = device.create_buffer_init(&w::util::BufferInitDescriptor {
+            label: Some("Path signal radiance"),
+            contents: &[100f32, 0.003].map(f32::to_le_bytes).as_flattened(),
+            usage: w::BufferUsages::STORAGE,
+        });
+        let errors = probe_pair(
+            &device,
+            &queue,
+            concat!(
+                include_str!("irradiance.wgsl"),
+                r#"
+struct Parameters {viewport:vec4f,options:vec4f}
+var<private> u:Parameters;
+@group(0) @binding(2) var path_base:texture_2d<f32>;
+@group(0) @binding(0) var<storage,read> light:vec2f;
+@group(0) @binding(1) var<storage,read_write> failures:vec2u;
+@compute @workgroup_size(1)
+fn main(){
+    let pigment=vec3f(0.,.37,.81);
+    let scale=pt_signal_gain(vec4f(pigment,0.));
+    if scale.r<.25 || scale.b<=scale.g || scale.g<=scale.r
+        || any(pt_signal_gain(vec4f(pigment,-2048.))!=scale)
+        || any(pt_signal_gain(vec4f(pigment,-1.))!=scale)
+        || any(pt_signal_gain(vec4f(pigment,1.))!=vec3f(1.)) {
+        failures.x=1u;
+    }
+    let stored=pack2x16float(light/scale.xy);
+    let restored=unpack2x16float(stored)*scale.xy;
+    if any(abs(restored-light)>light*.001) {failures.y=1u;}
+}
+"#
+            ),
+            w::BindGroupEntry {
+                binding: 0,
+                resource: input.as_entire_binding(),
+            },
+            1,
+        )?;
+        assert_eq!(errors, [0, 0]);
+        Ok(())
+    }
+
+    #[test]
+    fn path_continuation_preserves_filter_inputs_and_rr_guides()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let instance =
+            w::Instance::new(w::InstanceDescriptor::new_without_display_handle_from_env());
+        let adapter = pollster::block_on(crate::GpuSelection::from_env()?.select(&instance, None))?;
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&w::DeviceDescriptor::default()))?;
+        let sample = device.create_buffer_init(&w::util::BufferInitDescriptor {
+            label: Some("Path continuation filter and guide sample"),
+            contents: &[65535u32, 2741].map(u32::to_le_bytes).as_flattened(),
+            usage: w::BufferUsages::STORAGE,
+        });
+        let errors = probe_pair(
+            &device,
+            &queue,
+            concat!(
+                include_str!("continuation.wgsl"),
+                r#"
+@group(0) @binding(0) var<storage,read> coord:vec2u;
+@group(0) @binding(1) var<storage,read_write> failures:vec2u;
+@compute @workgroup_size(1)
+fn main(){
+    var a:Receiver;
+    a.pixel=vec2i(coord);
+    a.old_pixel=a.pixel.yx;
+    a.origin=vec3f(1.,2.,3.);
+    a.z=.965;
+    a.n=vec3f(0.,1.,0.);
+    a.roughness=.43;
+    a.change=.015;
+    for (var i=0u;i<8u;i++) {
+        let rr=i>=4u;
+        a.accept=(i&1u)!=0u;
+        a.stable=(i&2u)!=0u;
+        let ray=vec4f(1.,0.,0.,23.);
+        let q=pt_continue(a,rr,vec4f(a.origin,.7),ray,vec3f(1.),4095u,vec3f(2.),99881u);
+        let b=pt_resume(q,rr);
+        if any(a.pixel!=b.pixel) || any(a.origin!=b.origin) || a.z!=b.z ||
+            (q.bits&4095u)!=4095u || q.seed!=99881u || any(q.light!=vec3f(2.)) {
+            failures.x|=1u;
+        }
+        if rr {
+            if any(a.n!=b.n) || any(ray!=q.dir_dist) || q.bits!=4095u {failures.y|=1u;}
+        } else if any(a.old_pixel!=b.old_pixel) || a.roughness!=b.roughness ||
+            a.change!=b.change || a.accept!=b.accept || a.stable!=b.stable {
+            failures.y|=2u;
+        }
+    }
+}
+"#
+            ),
+            w::BindGroupEntry {
+                binding: 0,
+                resource: sample.as_entire_binding(),
+            },
+            1,
+        )?;
+        assert_eq!(errors, [0, 0]);
+        Ok(())
+    }
+
+    #[test]
+    fn path_depth_rejects_hidden_surfaces_but_keeps_a_rounded_wall()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use wgpu::util::DeviceExt;
+        let instance =
+            w::Instance::new(w::InstanceDescriptor::new_without_display_handle_from_env());
+        let adapter = pollster::block_on(crate::GpuSelection::from_env()?.select(&instance, None))?;
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&w::DeviceDescriptor::default()))?;
+        let sample = device.create_buffer_init(&w::util::BufferInitDescriptor {
+            label: Some("Opaque wall depth and distance"),
+            contents: &[0.9997f32, 32.].map(f32::to_le_bytes).as_flattened(),
+            usage: w::BufferUsages::STORAGE,
+        });
+        let errors = probe_pair(
+            &device,
+            &queue,
+            concat!(
+                include_str!("depth.wgsl"),
+                r#"
+struct Params { inv:mat4x4f, options:vec4f }
+var<private> u:Params;
+@group(0) @binding(0) var<storage,read> wall:vec2f;
+@group(0) @binding(1) var<storage,read_write> failures:vec2u;
+@compute @workgroup_size(1)
+fn main(){
+    let z=wall.x;
+    let d=wall.y;
+    if raster_occludes(z-1.2e-7,z,d-.011,d,false)
+        || !raster_occludes(z-.001,z,d-.5,d,false)
+        || !raster_occludes(1.-z+.001,1.-z,d-.5,d,true)
+        || raster_occludes(0.,1.-z,d-.5,d,true)
+        || raster_occludes(1.,z,d-.5,d,false) {
+        failures.x=1u;
+    }
+    let at=vec3f(0.,0.,d);
+    let next=at+vec3f(.01,.01,0.);
+    let wall_normal=vec3f(0.,0.,1.);
+    let grazing=normalize(vec3f(0.,1.,.04));
+    if !same_raster_surface(at,next,at+vec3f(.001,.002,.008),wall_normal)
+        || same_raster_surface(at,next,at+vec3f(0.,0.,.3),wall_normal)
+        || !same_raster_surface(at,next,at+vec3f(0.,0.,.21),grazing)
+        || same_raster_surface(at,next,at+vec3f(0.,0.,1.),vec3f(0.,1.,0.)) {
+        failures.y=1u;
+    }
+}
+"#
+            ),
+            w::BindGroupEntry {
+                binding: 0,
+                resource: sample.as_entire_binding(),
+            },
+            1,
+        )?;
+        assert_eq!(errors, [0, 0]);
+        Ok(())
+    }
+
+    #[test]
+    fn nested_refraction_stays_in_the_correct_medium() -> Result<(), Box<dyn std::error::Error>> {
+        use wgpu::util::DeviceExt;
+        let instance =
+            w::Instance::new(w::InstanceDescriptor::new_without_display_handle_from_env());
+        let adapter = pollster::block_on(crate::GpuSelection::from_env()?.select(&instance, None))?;
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&w::DeviceDescriptor::default()))?;
+        let media = device.create_buffer_init(&w::util::BufferInitDescriptor {
+            label: Some("Glass and water indices"),
+            contents: &[21u32, 14].map(u32::to_le_bytes).as_flattened(),
+            usage: w::BufferUsages::STORAGE,
+        });
+        let errors = probe_pair(
+            &device,
+            &queue,
+            concat!(
+                include_str!("medium.wgsl"),
+                r#"
+@group(0) @binding(0) var<storage,read> index:vec2u;
+@group(0) @binding(1) var<storage,read_write> failures:vec2u;
+@compute @workgroup_size(1) fn main(){
+    let glass=pt_boundary(vec2u(0u),index.x,true);
+    let water=pt_boundary(glass.after,index.y,true);
+    let exit_water=pt_boundary(water.after,index.y,false);
+    let exit_glass=pt_boundary(exit_water.after,index.x,false);
+    let n=vec3f(0.,0.,1.);
+    let shallow=pt_dielectric(glass.after,exit_glass,vec3f(.8,0.,-.6),n,n);
+    let normal=pt_dielectric(glass.after,exit_glass,-n,n,n);
+    let inside=pt_boundary(vec2u(0u),index.x,false);
+    if abs(glass.eta-1./1.5)>1e-5 || abs(water.eta-1.5/1.325)>1e-5 ||
+       abs(exit_water.eta-1.325/1.5)>1e-5 || abs(exit_glass.eta-1.5)>1e-5 ||
+       abs(inside.eta-1.5)>1e-5 || any(exit_glass.after!=vec2u(0u)) ||
+       shallow.transmitted || any(shallow.media!=glass.after) || shallow.direction.z<=0. ||
+       !normal.transmitted || any(normal.media!=vec2u(0u)) || normal.direction.z>=0. {
+        failures.x=1u;
+    }
+    var stack=vec2u(0u);
+    for(var i=0u;i<8u;i++){stack=pt_boundary(stack,index.y+i,true).after;}
+    for(var i=8u;i>0u;i--){
+        if (stack.x&255u)!=index.y+i-1u {failures.y=1u;}
+        stack=pt_boundary(stack,index.y+i-1u,false).after;
+    }
+    if any(stack!=vec2u(0u)) {failures.y=1u;}
+}
+"#
+            ),
+            w::BindGroupEntry {
+                binding: 0,
+                resource: media.as_entire_binding(),
+            },
+            1,
+        )?;
+        assert_eq!(errors, [0, 0]);
+        Ok(())
+    }
+
     #[test]
     fn software_bvh_closes_shared_edges_without_growing_the_silhouette()
     -> Result<(), Box<dyn std::error::Error>> {

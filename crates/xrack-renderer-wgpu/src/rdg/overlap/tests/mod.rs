@@ -19,7 +19,19 @@ fn rdg_intervals_count_only_the_intersection() {
     );
     assert!(sample(&[30, 100, 150, 200], Some([10, 20, 210]), 1.).is_none());
     assert!(sample(&[30, 100, 150, 200], Some([10, 20, 160]), 1.).is_none());
-    assert!(sample(&[30, 100, 150, 200], Some([10, 20, 80]), 2.).is_none());
+    assert_eq!(
+        sample(&[30, 100, 150, 200], Some([10, 20, 80]), 2.)
+            .unwrap()
+            .gpu_ns,
+        380
+    );
+    assert_eq!(
+        sample(&[1, 9, 30, 100, 150, 200], Some([10, 20, 80]), 1.)
+            .unwrap()
+            .gpu_ns,
+        199
+    );
+    assert!(sample(&[10, 9, 30, 100, 150, 200], Some([10, 20, 80]), 1.).is_none());
     assert!(sample(&[30, 100, 150, 200], Some([10, 120, 80]), 1.).is_none());
     assert!(sample(&[30, 100, 150], None, 1.).is_none());
 }
@@ -171,15 +183,15 @@ fn rdg_overlap_real_dispatch_and_graphics() -> Result<(), Box<dyn std::error::Er
     let mut count = 0;
     let mut runs = 0;
     for round in 0..104 {
-        let modes = if round < 80 {
-            if (round + rotate) % 2 == 0 {
-                [QueuePolicy::Serial, QueuePolicy::Overlap]
-            } else {
-                [QueuePolicy::Overlap, QueuePolicy::Serial]
-            }
-        } else {
-            [QueuePolicy::Auto; 2]
-        };
+        let mut modes = [QueuePolicy::Auto; 3];
+        if round < 80 {
+            modes = [
+                QueuePolicy::Serial,
+                QueuePolicy::Overlap,
+                QueuePolicy::GraphicsFirst,
+            ];
+            modes.rotate_left((round + rotate) % 3);
+        }
         for mode in modes {
             let mut calls = 0;
             let start = std::time::Instant::now();
@@ -251,7 +263,8 @@ fn rdg_overlap_real_dispatch_and_graphics() -> Result<(), Box<dyn std::error::Er
                 assert!(row[512..].chunks_exact(4).all(|c| c[3] == 255));
                 expected = Some(row);
             }
-            if mode == QueuePolicy::Overlap && a.independent() {
+            if matches!(mode, QueuePolicy::Overlap | QueuePolicy::GraphicsFirst) && a.independent()
+            {
                 assert!(a.used_independent());
                 runs += 1;
             }

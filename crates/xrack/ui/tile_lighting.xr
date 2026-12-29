@@ -11,11 +11,23 @@ export component TileLight2D inherits Rectangle {
     in property <float> strength: 1;
     // A shared occupancy map is independent of light motion. Four logical
     // pixels per cell leave room for texture filtering and fractional DPI.
-    out property <int> grid-rows <- root.map-columns > 0 && root.map-columns <= 128
-        && Model.count(root.tiles) % root.map-columns == 0
-        && Model.count(root.tiles) <= root.map-columns * 128
+    // The backing model may be much larger than a lamp's working area.
+    // Snap only the occupancy window. Share these values with ShadowGrid2D.
+    in property <int> first-column;
+    in property <int> first-row;
+    in property <int> window-columns: 128;
+    in property <int> window-rows: 128;
+    private property <int> map-rows <- root.map-columns > 0 && Model.count(root.tiles) % root.map-columns == 0
         ? Math.floor(Model.count(root.tiles) / root.map-columns) : 0;
-    out property <length> grid-width <- root.grid-rows > 0 ? root.map-columns * 4px : 0px;
+    private property <bool> valid-window <- root.first-column >= 0 && root.first-row >= 0
+        && root.first-column < root.map-columns && root.first-row < root.map-rows
+        && root.window-columns > 0 && root.window-columns <= 128
+        && root.window-rows > 0 && root.window-rows <= 128;
+    out property <int> grid-columns <- root.valid-window ? Math.min(root.window-columns,root.map-columns - root.first-column) : 0;
+    out property <int> grid-rows <- root.valid-window ? Math.min(root.window-rows,root.map-rows - root.first-row) : 0;
+    out property <point2d> grid-origin <- root.valid-window
+        ? Point2D.new(root.first-column * root.tile-width,root.first-row * root.tile-height) : Point2D.new(0px,0px);
+    out property <length> grid-width <- root.grid-columns * 4px;
     out property <length> grid-height <- root.grid-rows * 4px;
     out property <[CanvasCommand]> grid-mask <- root.open-cells();
 
@@ -27,16 +39,17 @@ export component TileLight2D inherits Rectangle {
     private pure function open-cells() -> [CanvasCommand] {
         let mut spans: [CanvasCommand] = [];
         if root.grid-rows == 0 { return spans; }
-        let mut run = 0;
-        for tile[i] in root.tiles {
-            let x = i % root.map-columns;
-            let opaque = root.solid(tile);
-            if !opaque { run += 1; }
-            if run > 0 && (opaque || x == root.map-columns - 1) {
-                let end = opaque ? x : x + 1;
-                Model.append(spans,Canvas2D.rectangle((end - run) * 4px,
-                    Math.floor(i / root.map-columns) * 4px,run * 4px,4px,#ffffff));
-                run = 0;
+        for y in root.grid-rows {
+            let start = (root.first-row + y) * root.map-columns + root.first-column;
+            let mut run = 0;
+            for x in root.grid-columns {
+                let opaque = root.solid(Model.at(root.tiles,start + x,0));
+                if !opaque { run += 1; }
+                if run > 0 && (opaque || x == root.grid-columns - 1) {
+                    let end = opaque ? x : x + 1;
+                    Model.append(spans,Canvas2D.rectangle((end - run) * 4px,y * 4px,run * 4px,4px,#ffffff));
+                    run = 0;
+                }
             }
         }
         spans

@@ -1,5 +1,5 @@
 {
-  "checksum": "fa29f75a2a1e19a506ea1d646cd8b0ba2163a83f37822ab23f3252ad4e4b9394",
+  "checksum": "53b2c0ff1856881c7c2fd25e71b136502149e65d33fffbc281d6d9812d82ecce",
   "conditions": {
     "aarch64-apple-darwin": [
       "aarch64-apple-darwin"
@@ -120,6 +120,9 @@
     ],
     "cfg(all(target_os = \"emscripten\", wasm_bindgen_unstable_tokio))": [],
     "cfg(all(target_os = \"uefi\", getrandom_backend = \"efi_rng\"))": [],
+    "cfg(all(target_os = \"windows\", target_arch = \"x86_64\"))": [
+      "x86_64-pc-windows-msvc"
+    ],
     "cfg(all(unix, not(any(target_os = \"macos\", target_os = \"android\", target_os = \"emscripten\"))))": [
       "aarch64-apple-ios",
       "aarch64-apple-ios-sim",
@@ -33282,6 +33285,12 @@
                 "target": "libloading"
               }
             ],
+            "cfg(all(target_os = \"windows\", target_arch = \"x86_64\"))": [
+              {
+                "id": "windows 0.62.2",
+                "target": "windows"
+              }
+            ],
             "cfg(any(target_os = \"macos\", target_os = \"ios\"))": [
               {
                 "id": "objc2-core-foundation 0.3.2",
@@ -33307,6 +33316,10 @@
               }
             ],
             "cfg(not(target_arch = \"wasm32\"))": [
+              {
+                "id": "rayon-core 1.13.0",
+                "target": "rayon_core"
+              },
               {
                 "id": "reqwest 0.12.28",
                 "target": "reqwest"
@@ -35474,6 +35487,7 @@
     "web-time 1.1.0",
     "wgpu 30.0.0",
     "wgpu-core 30.0.1",
+    "windows 0.62.2",
     "windows-sys 0.61.2",
     "winit 0.30.13",
     "writeable 0.6.4",

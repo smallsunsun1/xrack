@@ -110,7 +110,7 @@ pub(super) struct Work {
     pub feedback: bool,
 }
 impl Work {
-    fn describe(self, mut record: impl FnMut(WorldPass, &[WorldPass])) -> WorldPass {
+    pub(super) fn describe(self, mut record: impl FnMut(WorldPass, &[WorldPass])) -> WorldPass {
         use WorldPass::*;
         let classify = self.classify.then_some(Classify);
         let pose = self
@@ -184,13 +184,6 @@ impl Work {
                 tracing::warn!(%error, "using Rust world schedule");
                 live::compile(self, xrg_plans::graph::Backend::Rust)
             });
-        }
-        #[cfg(all(xrg_experiment, xrg_live))]
-        if super::super::render_world::use_mlir() {
-            match live::compile(self, xrg_plans::graph::Backend::Mlir) {
-                Ok(plan) => return Ok(plan),
-                Err(error) => tracing::warn!(%error,"using native GPU scene graph"),
-            }
         }
         self.original()
     }

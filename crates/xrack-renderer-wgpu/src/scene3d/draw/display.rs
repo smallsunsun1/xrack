@@ -21,6 +21,7 @@ pub(super) struct Display<'a> {
 }
 
 pub(super) struct RayScene<'a> {
+    pub material_inputs: ray::MaterialInputs,
     pub node: &'a Node,
     pub path: &'a [usize],
     pub model: Option<&'a SceneModel>,
@@ -187,11 +188,11 @@ impl Display<'_> {
             ctx.device,
             ctx.encoder,
             ray::Inputs {
+                material_inputs: source.material_inputs,
                 node: source.node,
                 owner: self.owner,
                 queue,
-                surface: self.surface.filter(|_| source.ray_surface).map(|s| &s.view),
-                material: self.surface.and_then(|s| s.material.as_ref()),
+                capture: self.surface.filter(|_| source.ray_surface),
                 rr: matrices.is_some() && self.motion.is_some(),
                 color,
                 depth: &depth.view,
@@ -391,11 +392,21 @@ impl Completed {
         let rr = plan.reconstruction.as_ref().is_some_and(|p| p.vendor)
             && renderer.reconstruction.rr_available();
         let ray_guides = if let (Some(lighting), Some(objects)) = (ray_lights.as_ref(), objects) {
+            let material_inputs = ray::MaterialInputs::new(
+                renderer.viewport_item_versions(source.node, ctx.device),
+                source.extensions(),
+                source.color_pass.and_then(|p| p.extension).map_or_else(
+                    || source.node.int("render-extension-revision").unwrap_or(0),
+                    |extension| extension.revision,
+                ),
+                source.target.captures,
+            );
             display.trace(
                 renderer,
                 ctx,
                 queue,
                 display::RayScene {
+                    material_inputs,
                     node: source.node,
                     path: frame.path,
                     model: model.map(Arc::as_ref),

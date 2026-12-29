@@ -338,12 +338,13 @@ pub use scene::paint_node::{PaintNode, PaintNodeContext};
 #[doc(hidden)]
 pub use scene::text_view::{TextPositionMap, TextView, TextViewLink, TextViewMetrics};
 pub use scene::tiles::{
-    DEFAULT_TRAFFIC_BUDGET, TileCells, TileGrid, TileSurfaces, TileTerrain, check_stage_route,
-    find_linked_tile_path, find_stage_route, find_tile_path, find_tile_path_with_costs,
-    move_tile_box, move_tile_box_with_surfaces, move_tile_terrain_box, plan_tile_traffic,
-    tile_box_clear, tile_cell, tile_cell_index, tile_contact_cell, tile_contact_cell_with_surfaces,
-    tile_flow_field, tile_fog_texture, tile_line_of_sight, tile_map_cell_size, tile_reach_costs,
-    tile_terrain_contact_cell, tile_visibility_path, tile_visible_cells,
+    DEFAULT_TRAFFIC_BUDGET, TileCells, TileEdits, TileGrid, TileSurfaces, TileTerrain,
+    check_stage_route, find_linked_tile_path, find_stage_route, find_tile_path,
+    find_tile_path_with_costs, move_tile_box, move_tile_box_with_surfaces, move_tile_terrain_box,
+    plan_tile_traffic, tile_box_clear, tile_cell, tile_cell_index, tile_contact_cell,
+    tile_contact_cell_with_surfaces, tile_flow_field, tile_fog_texture, tile_line_of_sight,
+    tile_map_cell_size, tile_reach_costs, tile_terrain_contact_cell, tile_visibility_path,
+    tile_visible_cells,
 };
 pub use scene::widget::{
     ItemBindings, ItemDescriptor, ItemProperty, ItemPropertyInfo, ItemSignalInfo, ItemValueType,

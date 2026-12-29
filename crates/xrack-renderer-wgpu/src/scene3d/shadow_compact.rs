@@ -123,6 +123,20 @@ impl DepthPacker {
                 },
             ],
         });
+        crate::rdg::sample_images([source]);
+        let words = tile.range();
+        crate::rdg::compute_ranges([
+            (
+                output,
+                4 * u64::from(words.start)..4 * u64::from(words.end),
+                crate::rdg::Access::StorageWrite,
+            ),
+            (
+                &parameters,
+                0..parameters.size(),
+                crate::rdg::Access::Uniform,
+            ),
+        ]);
         let mut pass = crate::viewport_gpu_timing::compute_pass(
             encoder,
             &wgpu::ComputePassDescriptor {

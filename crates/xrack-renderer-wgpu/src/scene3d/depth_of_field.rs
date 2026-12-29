@@ -333,6 +333,7 @@ impl Pass {
                 })
             })
             .collect();
+        crate::rdg::sample_images(inputs.iter().map(|&(_, view)| view));
         let mut pass = crate::viewport_gpu_timing::render_pass(
             encoder,
             &wgpu::RenderPassDescriptor {

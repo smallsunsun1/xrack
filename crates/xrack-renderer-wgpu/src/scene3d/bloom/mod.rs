@@ -10,6 +10,10 @@ use super::{
 };
 
 mod paired;
+#[cfg(test)]
+thread_local! {pub(super) static TEST_DISJOINT:std::cell::Cell<bool>=const{std::cell::Cell::new(false)};}
+#[cfg(test)]
+thread_local! {pub(super) static TEST_PAIRS:std::cell::Cell<usize>=const{std::cell::Cell::new(0)};}
 mod shared;
 #[cfg(xrg_experiment)]
 mod tiles;
@@ -125,6 +129,7 @@ impl BloomSettings {
 }
 
 pub(super) struct BloomOutput {
+    pub tile_savings: u64,
     pub shared: bool,
     pub view: wgpu::TextureView,
     pub passes: u64,
@@ -306,6 +311,12 @@ impl Bloom {
         }
         #[cfg(xrg_experiment)]
         let prefix = self.tiles.as_mut().and_then(|tiles| {
+            // The forced comparison fixes the number of raster passes
+            // in both arms. Do not vary the tile kernel in the same trial.
+            #[cfg(test)]
+            if self.force_shared.is_some() {
+                return None;
+            }
             tiles.encode(device, encoder, source, &self.sampler, settings, pyramid)
         });
         #[cfg(xrg_experiment)]
@@ -338,6 +349,7 @@ impl Bloom {
                 pyramid.source_binding = Some((source.clone(), uniforms, inputs));
             }
             let (_, _, inputs) = pyramid.source_binding.as_ref()?;
+            crate::rdg::sample_images([source]);
             self.extract
                 .draw(encoder, &pyramid.levels.first()?.view, inputs);
         }
@@ -366,6 +378,7 @@ impl Bloom {
             } else {
                 (&self.reduce, &previous.reduce_input)
             };
+            crate::rdg::sample_images([&previous.view]);
             filter.draw(encoder, &smaller[0].view, input);
         }
         #[cfg(xrg_experiment)]
@@ -406,14 +419,22 @@ impl Bloom {
                     .get_or_insert_with(|| filter.bind(device, &next.view, &self.sampler, None));
                 (&*filter, &*input)
             };
+            crate::rdg::sample_images([&next.view]);
             filter.draw(encoder, &larger[index - 1].view, input);
+        }
+        let tile_savings = start - compute_passes.max(1);
+        if tile_savings > 0 {
+            crate::rdg::event(
+                || serde_json::json!({"type":"fusion","name":"Bloom tile prefix","before":start,"after":compute_passes}),
+            );
         }
         let area = |level: &Level| level.size.into_iter().map(u64::from).product::<u64>();
         Some((
             BloomOutput {
                 shared: branch.is_some(),
                 view: active.first()?.view.clone(),
-                passes: (2 * active.len() - 1 - (start - compute_passes.max(1))) as u64,
+                passes: (2 * active.len() - 1 - tile_savings) as u64,
+                tile_savings: tile_savings as u64,
                 allocations,
                 pixels: active.iter().map(area).sum::<u64>()
                     + active.iter().rev().skip(1).map(area).sum::<u64>()
@@ -434,6 +455,7 @@ impl Bloom {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct Filter {
     pipeline: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,

@@ -2,7 +2,11 @@ use super::*;
 #[cfg(all(xrg_experiment, xrg_live, not(target_family = "wasm")))]
 mod compiler;
 #[cfg(not(target_family = "wasm"))]
+mod dispatch;
+#[cfg(not(target_family = "wasm"))]
 mod highlights;
+#[cfg(all(xrg_experiment, xrg_live, not(target_family = "wasm")))]
+mod mixed;
 #[cfg(not(target_family = "wasm"))]
 mod screen;
 use crate::Renderer;
@@ -2283,9 +2287,9 @@ fn benchmark_adaptive_scene() -> Result<()> {
         }
         for (i, engine) in engines.iter().enumerate() {
             for entry in engine
-                .effect_feedback()
+                .specialization_feedback()
                 .iter()
-                .filter(|e| e.size == [width, height])
+                .filter(|e| e.family == crate::specialization::OFFLINE && e.size == [width, height])
             {
                 println!(
                     "feedback,{width},{i},{},{},{},{},{},{},{},{},{},{},{},{}",
@@ -2447,7 +2451,12 @@ fn specialization_unifies_ao_and_plugin_without_inspector() -> Result<()> {
             && v.kernel_ns.is_some()
             && v.frame_ns.is_some()));
     }
-    assert!(renderer.effect_feedback().is_empty());
+    assert!(
+        renderer
+            .specialization_feedback()
+            .iter()
+            .all(|e| e.family != crate::specialization::OFFLINE)
+    );
     let timeline = crate::GpuPassCapture::default();
     timeline.sample(&mut renderer, 1, 1);
     let (shot, mut report) = crate::rdg::capture(|| renderer.snapshot(&root, w, h, 1., &input));

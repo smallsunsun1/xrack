@@ -21,6 +21,8 @@ struct Emitter {
     color_variation: vec4<f32>,
     // Intersection fade distance and local sprite offset in full-size units.
     appearance: vec4<f32>,
+    // Depth contact radius, restitution, optical density and light phase.
+    interaction: vec4<f32>,
 }
 
 struct View {
@@ -612,7 +614,17 @@ fn billboard_section_position(center: vec3<f32>, offset: vec2<f32>) -> vec3<f32>
     return center;
 }
 
-fn particle_light_color(color: vec3<f32>, world: vec3<f32>) -> vec3<f32> {
+fn particle_contact(emitter:Emitter,center:vec3f,velocity:vec3f,age:f32)->vec3f {
+    return center; // XRack particle depth contact
+}
+
+fn contact_point(particle:Particle,point:TrailPoint,velocity:vec3f)->TrailPoint {
+    let age=effect_age(particle.emitter,point.center_age.w);
+    let center=particle_contact(particle.emitter,point.center_age.xyz,velocity,age);
+    return TrailPoint(vec4f(center,point.center_age.w),point.style);
+}
+
+fn particle_light_color(color: vec3<f32>, world: vec3<f32>, phase: f32) -> vec3<f32> {
     return color; // XRack particle lighting
 }
 
@@ -620,7 +632,7 @@ fn sprite_vertex(vertex: u32, source: ParticleCenter, in_field: bool) -> SpriteV
     let emitter = source.particle.emitter;
     let age = source.age;
     let seed = source.particle.seed;
-    let center = source.center;
+    let center = particle_contact(emitter,source.center,source.start_velocity,age);
     let lifetime = emitter.spread_lifetime.w;
     let visible = in_field && source.particle.seconds < lifetime;
     let age_fraction = clamp(age / lifetime, 0.0, 1.0);
@@ -650,13 +662,19 @@ fn sprite_vertex(vertex: u32, source: ParticleCenter, in_field: bool) -> SpriteV
     let clip = vec4<f32>(dot(view.clip_x, world), dot(view.clip_y, world),
         dot(view.clip_z, world), dot(view.clip_w, world)) + offset;
     let alpha = select(0.0, fade.x, visible);
-    let lit = particle_light_color(emitter.color.rgb, center);
+    let lit = particle_light_color(emitter.color.rgb, center,emitter.interaction.w);
+    var atlas = frame_origins(emitter, frames);
+    if !TEXTURED && emitter.interaction.z>0. {
+        // Untextured sprites have no atlas. Reuse the varying for a
+        // repeatable noise phase attached to the particle, not the camera.
+        atlas=vec4f(emitter.interaction.z,age,random01(seed)*6.2831853,random01(seed^0x6209123u)*6.2831853);
+    }
     var section_world = world.xyz;
     if (emitter.indices.z & 1u) == 0u {
         section_world = billboard_section_position(center, coordinates);
     }
     let sprite = Sprite(clip, uv, vec4<f32>(lit * alpha, alpha),
-        dot(view.view_depth, world), frame_sheet(emitter, frames), frame_origins(emitter, frames),
+        dot(view.view_depth, world), frame_sheet(emitter, frames), atlas,
         section_world, emitter.indices.z >> 16u,
         // XRack wireframe corner
         // XRack linked clip depth
@@ -1138,8 +1156,10 @@ fn trail_vertex(vertex: u32, sample: Displaced, interval: TrailInterval,
     let retention = trail_segment_factor(trail.sampling.z, vertex / 2u);
     let point = TrailPoint(vec4<f32>(sample.source.center, interval.age),
         vec4<f32>(radius * scale, alpha * retention, interval.fraction, 0.0));
-    return trail_point_vertex(vertex, particle, interval.head, point, younger, older,
-        sample.source.start_velocity);
+    let velocity=sample.source.start_velocity;
+    return trail_point_vertex(vertex,particle,interval.head,contact_point(particle,point,velocity),
+        particle_contact(emitter,younger,velocity,effect_age(emitter,interval.younger)),
+        particle_contact(emitter,older,velocity,effect_age(emitter,interval.older)),velocity);
 }
 
 fn trail_segment_factor(factor: f32, segment: u32) -> f32 {
@@ -1232,7 +1252,7 @@ fn trail_point_vertex(vertex: u32, particle: Particle, head: f32, point: TrailPo
     }
     let alpha = point.style.y;
     let sprite = Sprite(offset_clip, vec2<f32>(side, 1.0 - 2.0 * point.style.z),
-        vec4<f32>(particle_light_color(emitter.color.rgb, center) * alpha, alpha), projection.depth,
+        vec4<f32>(particle_light_color(emitter.color.rgb, center,emitter.interaction.w) * alpha, alpha), projection.depth,
         frame_sheet(emitter, frames), frame_origins(emitter, frames),
         projection.world, emitter.indices.z >> 16u,
         // XRack wireframe corner
@@ -1397,7 +1417,17 @@ fn fragment_sprite(sprite: Sprite) -> @location(0) vec4<f32> {
 }
 
 fn sprite_color(sprite: Sprite) -> vec4<f32> {
-    let coverage = 1.0 - smoothstep(0.15, 1.0, length(sprite.uv));
+    var coverage = 1.0 - smoothstep(0.15, 1.0, length(sprite.uv));
+    if sprite.frames.x>0. {
+        let phase=sprite.frames.zw;
+        let age=sprite.frames.y;
+        let curl=sin(sprite.uv.yx*5.+phase+vec2f(.87,-.61)*age);
+        let eddy=sin(sprite.uv*9.+phase.yx+curl*1.7+vec2f(.54,.73)*age);
+        let radius=length(sprite.uv+.055*curl+.022*eddy);
+        let chord=2.*sqrt(max(0.,1.-radius*radius));
+        let density=sprite.frames.x*max(0.,.73+.18*dot(curl,eddy)+.14*eddy.y);
+        coverage=(1.-exp(-density*chord))*(1.-smoothstep(.60,1.,radius));
+    }
     return sprite.color * (coverage * intersection_fade(sprite.position, sprite.sheet.w));
 }
 

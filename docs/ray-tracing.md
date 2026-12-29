@@ -49,7 +49,7 @@ Explicit `query` mode returns an unsupported-adapter error.
 | `XRACK_PT_RESTIR` | Set to `1` for temporal random replay or `spatial` to add a compatible neighbor's path. Requires path mode, denoising and temporal history. Off by default. |
 | `XRACK_PT_CACHE` | Reuse short-lived indirect radiance on rough dielectric surfaces in full-grid RR views with motion vectors. Enabled by default. Set to 0 for a fresh indirect path at each hit. |
 | `XRACK_PT_QUEUE` | Set to 1 for the experimental tile-local sorting pass. It disables column dispatch and the separate indirect worklist. |
-| `XRACK_PT_COMPACT` | Set to 0 to trace direct and indirect paths in the same pass. Windows NVIDIA Vulkan uses the compact worklist for full-grid RR with the indirect cache, column dispatch and no path replay. |
+| `XRACK_PT_COMPACT` | Set to 0 to trace direct and indirect paths in the same pass. Windows NVIDIA Vulkan can split full-grid paths using column dispatch. This covers RR with the indirect cache and full-grid filtered paths with material capture and a layered, emissive or transmissive shader. Plain filtered paths stay inline. Path replay stays inline. |
 | `XRACK_PT_STRIPES` | Automatic for native Windows NVIDIA Vulkan path tracing. Set to `1` for the single-dispatch reference or `2` through `32` for a column count. Explicit tile queues and software traversal keep their own dispatch. |
 | `XRACK_DLSS_RR_HIGHLIGHTS` | Set to 0 to disable the moving-light highlight correction after Ray Reconstruction. Enabled by default. |
 | `XRACK_DLSS_PROFILE` | `quality` (default), `balanced` or `performance` for explicit DLSS. See the [Vulkan integration](../crates/xrack-renderer-wgpu/native/ngx/README.md). |
@@ -66,6 +66,8 @@ Explicit `query` mode returns an unsupported-adapter error.
 | `XRACK_RT_RESTIR_GI` | Set to 1 with `gi` for experimental spatiotemporal secondary-hit reuse. It selects the fused shader when wavefront is also requested. |
 | `XRACK_RT_GPU_SKIN` | Set to 0 to force CPU pose generation. Native queries use compute skinning for eligible meshes by default. |
 | `XRACK_RT_REFIT` | Set to 0 to rebuild changed acceleration structures. Unchanged meshes are still retained. |
+| `XRACK_RT_VK_REFIT` | Use 0 for a full-build control or 1 to request skinned Vulkan BLAS updates on x64 Windows or Linux. Automatic on x64 Windows with NVIDIA Vulkan when refits are enabled. |
+| `XRACK_DLSS_MERGE_GUIDES` | Set to 0 to measure the separate motion/depth and material passes. The combined path requires five attachments and 28 bytes per sample. |
 | `XRACK_RT_GBUFFER` | Set to 0 to use a short primary ray at each receiver. |
 | `XRACK_RT_ADAPTIVE` | Set to 0 to disable interleaved reuse of stable pixels. |
 | `XRACK_RT_TEMPORAL` | Set to 0 to disable reprojected per-pixel history and interleaving. |
@@ -116,6 +118,20 @@ renderer recovery.
   simultaneous morph and skin jobs in `morph_skin`. Use
   `XRACK_RT_VERIFY_SKIN=1` in a separate validation run to compare the
   output positions to CPU deformation. Readback invalidates timing results.
+- [Ray depth](../crates/xrack-renderer-wgpu/src/scene3d/ray/depth.wgsl)
+  inverts the jittered projection with depth measured from the far plane.
+  Both forward and reverse depth can reconstruct distant receivers without
+  subtracting large inverse-matrix terms in the shader. Raster-only cutouts
+  must be closer than the ray hit in device and world depth. Secondary hits
+  can borrow visible material only within the raster surface's own footprint.
+- [Vulkan refit](../crates/xrack-renderer-wgpu/src/scene3d/ray/vulkan.rs)
+  updates posed geometry in place. Only the same owned BLAS, triangle layout
+  and vertex allocation are eligible. The queue submits the skinning prefix,
+  raw updates and TLAS build together. Distinct scratch buffers are retained
+  until queue completion, with a 64 MiB working budget. An unsupported or
+  oversized batch takes the full build path. Every 32nd reused pose rebuilds
+  its BLAS to limit tree degradation. Compare `rebuilt`, `skin` and `refits`
+  with moving geometry. `pose_reuse` alone only confirms buffer reuse.
 - [Metal refit](../crates/xrack-renderer-wgpu/src/scene3d/ray/metal.rs) uses
   dedicated raw encoders for updates. In wgpu-core 30 the public
   `PreferUpdate` request still performs a rebuild. Updated BLASes retain
@@ -130,12 +146,17 @@ renderer recovery.
   pager for BVH nodes.
 - The primary hit reuses world normals and roughness in the post-effect
   G-buffer. If the scene lacks one, a surface pass draws at ray resolution.
-  Missing data, the instance diagnostic and the path mode still use a
-  short camera ray at raster depth. Unsupported
-  surfaces keep their raster shading. Cutouts, transmission, transparent
-  meshes, procedural vertex programs and particle geometry do not have an
-  exact intersection representation. At MSAA edges the query samples depth
-  sample zero. Transparent overlays may inherit the opaque receiver's delta.
+  A path camera ray samples the pixel center. If the material pass has
+  the same extent, use its single-sampled depth for the primary hit,
+  visible secondary materials and skin diffusion. At a strand or fabric
+  edge, sample zero of the separate MSAA pass can belong to another
+  surface. This pairing needs no extra draw or depth allocation. The
+  main color pass keeps its selected sample count. Hybrid, diagnostic
+  and differently sized captures keep the main depth binding.
+  Unsupported surfaces retain raster shading. Cutouts, transparent
+  overlays, procedural vertex programs and particle geometry can still
+  lack matching intersections. An overlay can inherit the opaque
+  receiver's lighting change.
 - [Lighting](../crates/xrack-renderer-wgpu/src/scene3d/ray/trace.wgsl)
   adds bounded directional contact shadows, diffuse visibility, one diffuse
   bounce and rough reflections. The first shadow-casting directional light
@@ -168,6 +189,11 @@ renderer recovery.
   from a 32-entry stratified table weighted by world area and luminance.
   Temporary selection storage is bounded to 4096 records. Subsequent segments sample diffuse,
   GGX reflection or dielectric refraction with total internal reflection.
+  Closed, consistently wound nested volumes use the incident and transmitted
+  indices at each boundary. A stack holds up to eight crossings, including
+  the first interface of a compacted path. Reflection keeps the incident
+  medium. An unmatched exit uses the material index and preserves the
+  outer stack. Intersecting, non-nested shells need authored cleanup.
   Emissive triangle and BSDF samples share a solid-angle power heuristic.
   Ray misses sample the viewport lighting cube with the raster orientation
   and intensity. Without a probe, the clear color is visible to glossy
@@ -247,23 +273,52 @@ renderer recovery.
   still validate independently. A closer raster-only silhouette remains
   visible over the opaque ray scene. Off-screen hits can use transformed
   UV0 or UV1 coordinates for base color, emissive, metalness, roughness,
-  tangent normal and transmission textures. These level-zero samples use
-  per-map transforms, wrapping and filtering from a shared sparse table,
-  capped at the lesser of 96 MiB and the adapter buffer limits. Individual
-  textures that exceed the budget use scalar factors. If the descriptors
-  themselves cannot fit, the optional table and coat lobe are disabled. Glass transmittance uses authored thickness
-  and attenuation distance. Off-screen procedural shaders, deformed UVs,
-  layered skin and hair scattering, nested dielectrics and participating
-  media remain approximations or unsupported.
+  tangent normal and transmission textures. A projected camera footprint
+  grows with travelled distance. It uses the transformed UV gradients,
+  triangle scale and grazing angle at the hit. Minification honors nearest
+  and linear mip filters. A base-only sampler keeps level zero. Authored
+  mip levels are preserved. Generated color levels filter in linear light,
+  with separate data levels even when both views share the base image.
+  The sparse table is capped at the lesser of 96 MiB and the device buffer
+  limits. Allocate base maps and descriptors first and use remaining space
+  for the smallest mip levels across materials. Missing intermediate levels
+  interpolate between resident levels. A map whose base cannot fit uses
+  scalar factors. If the descriptors cannot fit, optional layers are omitted.
+  Glass transmittance uses authored thickness and attenuation distance.
+- Material hooks can request `material_subsurface` or `material_hair`
+  on visible dielectrics. Only the internal ray material pass stores these
+  profiles, using negative half-float codes in the otherwise zero metallic
+  channel. Named captures and DLSS reflectance guides retain their normal
+  meanings. Skin uses spectral diffuse wrap and short-range screen-space
+  diffusion with material, depth and normal rejection. Both forward and
+  path shading taper the wrap to zero at the shadow boundary. Each
+  channel preserves the integrated Lambertian response, and the weight
+  relative to a cosine sample stays finite at grazing incidence.
+  This models shallow transport. It cannot follow a random walk through
+  hidden tissue.
+  Hair uses the strand tangent to orient the anisotropic GGX lobe in both
+  sampling and evaluation. Off-screen procedural shaders, deformed UVs
+  and participating media still have limited support.
 - The built-in filter stabilizes reprojection with depth, normal and
   luminance tests and filters detail relative to diffuse albedo.
   In full-grid path views with motion vectors and alternating raster offsets,
   the filter removes the jitter delta when testing for a stationary receiver.
   A residual below 0.1 pixel per axis keeps the original pixel coordinate.
-  This avoids repeated rounding to a neighboring pixel. An accepted history
-  uses a moving average with an effective span of 2 to 14 observations.
-  Motion, smooth surfaces and a change in raster lighting shorten the span.
+  This avoids repeated rounding to a neighboring pixel. Moving or jittered
+  views with a validated prior sample can average up to 12 observations.
+  A jittered view that moves to another pixel caps this at six to limit
+  trails when an upscaler also uses history. Smooth surfaces and changes
+  in raster lighting shorten the span.
   Reservoir replay and RR retain their own correspondence rules.
+  For built-in denoising, the signal stores far-relative depth and removes
+  a bounded diffuse color before temporal accumulation. Each spatial tap
+  then reads the filtered signal and its guide. The center restores the
+  current material color after filtering. This keeps texture details
+  attached to the current receiver and avoids a material lookup per tap.
+  The skin diffusion stage decodes its own neighbors with the corresponding
+  local color. Hybrid lighting and unfiltered paths keep their radiance
+  convention. Fresh samples on tagged skin can use a wider spatial kernel
+  with depth, normal and luminance rejection.
   The opt-in RR path submits unfiltered ray results and guide buffers
   to NGX. Confirm successful RR with the dedicated counter.
 - Path resampling is separate from ReSTIR GI. A fresh sample competes
@@ -316,15 +371,22 @@ renderer recovery.
   emission, direct light and visibility. Completed pixels publish immediately.
   A surviving indirect path appends one 96-byte entry with its surface, ray,
   throughput, sampling probability, lighting and pixel seed. The second pass
-  finishes exactly those paths, writes the RR guides and updates the cache.
-  The camera pipeline stops its loop at the first vertex. The indirect
-  pipeline starts with the stored ray at bounce one, so its generated code
+  finishes exactly those paths. With RR it writes the normal and specular
+  distance and updates the cache. With the built-in filter, the first pass
+  writes the normal and luminance. The same slots in the worklist carry
+  the previous pixel, luminance change, roughness and history flags. The
+  second pass applies the same temporal filter, including the jitter
+  correction for super resolution. It does not reuse indirect light or
+  shorten the primary query. The camera pipeline stops its loop at the
+  first vertex. The indirect pipeline starts at bounce one, so its code
   can omit camera-only ambient light, guides and history checks. The inline
   path visits both types of vertex. All three use the same bounce budget,
   random seeds, visibility tests and throughput rules.
   Each column reuses the same allocation. At 2560 × 1440 the default grid
-  reserves 44,236,928 bytes including counters. If all rays in one column
-  would exceed 48 MiB or a device limit, the inline path stays active.
+  reserves 44,236,928 bytes including counters. At 3840 × 2160 the grid
+  uses 18 columns of up to 216 pixels and reserves 44,789,888 bytes.
+  If all rays in one column would exceed 48 MiB or a device limit, the
+  inline path stays active.
   Check `compact` and `scratch_bytes` with `XRACK_RT_STATS=1`. The ordering
   and floating-point evaluation can differ across these shader variants.
 - The optional tile-local queue holds at most 128 pixel indices and two counters in

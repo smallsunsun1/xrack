@@ -104,3 +104,54 @@ fn film_response(film: ThinFilm, cosine: f32, metallic: f32, dielectric_f0: vec3
     }
     return FilmReflection(mix(dielectric,conductor,metallic),diffuse);
 }
+
+// Redistribute diffuse light towards grazing angles, keeping the response
+// continuous at the shadow terminator. Factor 1 - (1 - n)^4 so the lobe
+// stays proportional to the cosine sampling PDF even very close to zero.
+// Its integral over n in [0,1] is 4/5, versus 1/2 for the cosine alone.
+fn tissue_cosine(nl:f32,amount:f32)->vec3f {
+    let n=clamp(nl,0.,1.);
+    let x=1.-n;
+    let wrap=vec3f(.36,.17,.085);
+    let gain=(1.+wrap*((1.+x)*(1.+x*x)))/(1.+1.6*wrap);
+    return n*mix(vec3f(1.),gain,amount);
+}
+// Store the broad axis across each bundle. The narrow GGX axis follows
+// the strand. This tangent frame is shared by the forward and ray passes.
+fn fiber_axis(n:vec3f,t:vec3f)->vec3f {
+    let axis=cross(n,t);
+    let len2=dot(axis,axis);
+    if !(len2>1e-10 && len2<1e20) {return vec3f(0.);}
+    return axis*inverseSqrt(len2);
+}
+fn fiber_basis(n:vec3f)->vec3f {
+    let basis_ref=select(vec3f(0.,1.,0.),vec3f(1.,0.,0.),abs(n.y)>.9);
+    return normalize(cross(n,basis_ref));
+}
+// Only the internal ray capture uses negative metalness. All integers
+// through 2048 are exact in half precision. An ordinary material always
+// keeps its original metalness. A named capture never sees these codes.
+fn profile_word(n:vec3f,metal:f32,skin:vec2f,hair:vec4f)->f32 {
+    if metal!=0. {return metal;}
+    if skin.x>0. && skin.y>0. {
+        let weight=clamp(round(32.*skin.x),1.,32.);
+        let radius=clamp(round(4.*skin.y),1.,32.);
+        return -(weight+32.*(radius-1.));
+    }
+    if hair.w>0. {
+        let axis=fiber_axis(n,hair.xyz);
+        if dot(axis,axis)<.5 {return 0.;}
+        let b=fiber_basis(n);
+        let angle=atan2(dot(axis,cross(n,b)),dot(axis,b));
+        let code=u32(round((angle+3.14159265)*20.3718327))&63u;
+        let weight=clamp(round(16.*hair.w),1.,16.);
+        return -(1025.+f32(code)+64.*(weight-1.));
+    }
+    return metal;
+}
+fn profile_brush(n:vec3f,code:f32)->vec4f {
+    let bits=u32(-code)-1025u;
+    let base=fiber_basis(n);
+    let angle=f32(bits&63u)*.049087385;
+    return vec4f(cos(angle)*base+sin(angle)*cross(n,base),f32(1u+(bits>>6u))/16.);
+}

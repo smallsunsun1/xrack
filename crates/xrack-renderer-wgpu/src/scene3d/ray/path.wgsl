@@ -6,6 +6,8 @@ override PT_TEXTURES:bool=true;
 override PT_OPAQUE:bool=false;
 override PT_CLEARCOAT:bool=false;
 override PT_ANISOTROPY:bool=false;
+override PT_FIBERS:bool=false;
+override PT_TISSUE:bool=false;
 override PT_SHEEN:bool=false;
 override PT_FILM:bool=false;
 override PT_SMOOTH_SHADOWS:bool=true;
@@ -57,6 +59,7 @@ struct PathMaterial {
     sheen:PathSheen,
     film:ThinFilm, view_film:FilmReflection,
     brush:vec4f, // tangent direction and anisotropic strength
+    tissue:f32,
     color:vec3f, roughness:f32, emission:vec3f, metal:f32, transmission:f32, ior:f32,
 }
 fn pt_emission(word:f32)->f32 {
@@ -91,7 +94,7 @@ fn pt_normal(hit:Hit,p:vec3f,geometric:vec3f)->vec3f {
 fn path_material(hit:Hit)->PathMaterial {
     let face=faces[hit.tri];
     let bits=bitcast<u32>(face.color.w);
-    return PathMaterial(PathCoat(),PathSheen(),ThinFilm(),FilmReflection(),vec4f(0.),albedo(hit),f32(bits&255u)/255.,vec3f(pt_emission(face.a.w),pt_emission(face.b.w),pt_emission(face.c.w)),
+    return PathMaterial(PathCoat(),PathSheen(),ThinFilm(),FilmReflection(),vec4f(0.),0.,albedo(hit),f32(bits&255u)/255.,vec3f(pt_emission(face.a.w),pt_emission(face.b.w),pt_emission(face.c.w)),
         f32((bits>>8u)&255u)/255.,select(f32((bits>>16u)&255u)/255.,0.,PT_OPAQUE),1.+(f32(bits>>24u)-1.)/40.);
 }
 // Binding 11 contains the sparse map table only in the dedicated path pass.
@@ -128,33 +131,102 @@ fn pt_barycentric(hit:Hit,p:vec3f)->vec3f{
     let w=clamp(dot(cross(e1,local),scaled),0.,1.-v);
     return vec3f(1.-v-w,v,w);
 }
-fn pt_sample(face:u32,map:u32,b:vec3f,color:bool)->vec4f{
-    let offset=previous_radiance[map];
-    if offset==0u {return vec4f(1.);}
-    let uv=pt_uv(face,map)*b.x+pt_uv(face+5u,map)*b.y+pt_uv(face+10u,map)*b.z;
+// A camera pixel covers a disk in the plane normal to the ray. Project
+// the two world-space barycentric gradients onto that disk, including
+// non-uniform instance scaling and grazing incidence. Reuse this Gram
+// matrix for UV0, UV1 and every independently transformed material map.
+struct PathUV { bary:vec3f, metric:vec3f }
+fn pt_footprint(hit:Hit,view:vec3f,n:vec3f,width:f32)->vec3f {
+    let tri=faces[hit.tri];
+    let ab=tri.b.xyz-tri.a.xyz;
+    let ac=tri.c.xyz-tri.a.xyz;
+    let axis=cross(ab,ac);
+    let dual=axis*(width/max(dot(axis,axis),1e-20));
+    let row=rows[hit.id];
+    let inverse=mat3x3f(row.x.xyz,row.y.xyz,row.z.xyz);
+    let v=inverse*cross(ac,dual);
+    let w=inverse*cross(dual,ab);
+    let slope=n/max(.08,dot(n,view));
+    let dv=v-slope*dot(v,view);
+    let dw=w-slope*dot(w,view);
+    return vec3f(dot(dv,dv),2.*dot(dv,dw),dot(dw,dw));
+}
+fn pt_width(origin:vec3f,extra:f32)->f32 {
+    // Orthographic pixel size is constant. Perspective rays continue
+    // spreading over the full travelled distance behind a reflector.
+    let depth=abs(dot(vec4f(origin,1.),u.clip[3]))+extra*length(u.clip[3].xyz);
+    return 2.*depth/max(1e-8,u.viewport.x*length(u.clip[0].xyz));
+}
+fn pt_filter(uv:vec2f,size:vec2i,offset:u32,flags:u32,color:bool,linear:bool)->vec4f {
+    let point=uv*vec2f(size);
+    if !linear {return pt_texel(vec2i(floor(point)),size,offset,flags,color);}
+    let a=vec2i(floor(point-.5));
+    let f=fract(point-.5);
+    let c00=pt_texel(a,size,offset,flags,color);
+    let c10=pt_texel(a+vec2i(1,0),size,offset,flags,color);
+    let c01=pt_texel(a+vec2i(0,1),size,offset,flags,color);
+    let c11=pt_texel(a+vec2i(1,1),size,offset,flags,color);
+    return mix(mix(c00,c10,f.x),mix(c01,c11,f.x),f.y);
+}
+fn pt_level(uv:vec2f,dims:vec2u,table:u32,level:u32,flags:u32,color:bool,linear:bool)->vec4f {
+    var offset=table;
+    if flags>=1024u {
+        let first=(flags>>15u)&15u;
+        let index=select(level+1u-first,0u,level==0u);
+        offset=previous_radiance[table+index];
+    }
+    let size=vec2i(max(vec2u(1u),dims>>vec2u(level)));
+    return pt_filter(uv,size,offset,flags,color,linear);
+}
+fn pt_sample(face:u32,map:u32,coord:PathUV,color:bool)->vec4f{
+    let table=previous_radiance[map];
+    if table==0u {return vec4f(1.);}
+    let a=pt_uv(face,map);
+    let b=pt_uv(face+5u,map);
+    let c=pt_uv(face+10u,map);
+    let uv=a*coord.bary.x+b*coord.bary.y+c*coord.bary.z;
     let dims=previous_radiance[map+1u];
     let flags=previous_radiance[map+2u];
-    let size=vec2i(vec2u(dims&65535u,dims>>16u));
-    let point=uv*vec2f(size);
-    var value:vec4f;
-    if (flags&16u)==0u {
-        value=pt_texel(vec2i(floor(point)),size,offset,flags,color);
-    }else{
-        let a=vec2i(floor(point-.5));
-        let f=fract(point-.5);
-        let c00=pt_texel(a,size,offset,flags,color);
-        let c10=pt_texel(a+vec2i(1,0),size,offset,flags,color);
-        let c01=pt_texel(a+vec2i(0,1),size,offset,flags,color);
-        let c11=pt_texel(a+vec2i(1,1),size,offset,flags,color);
-        value=mix(mix(c00,c10,f.x),mix(c01,c11,f.x),f.y);
+    let size=vec2u(dims&65535u,dims>>16u);
+    var linear=(flags&16u)!=0u;
+    var lower=0u;
+    var upper=0u;
+    var weight=0.;
+    if flags>=512u {
+        let v=(b-a)*vec2f(size);
+        let w=(c-a)*vec2f(size);
+        let g=coord.metric;
+        let area=max(vec2f(0.),v*v*g.x+v*w*g.y+w*w*g.z);
+        let rho2=max(area.x,area.y);
+        if rho2>1. {
+            if (flags&512u)!=0u {linear=!linear;}
+            if flags>=1024u {
+                let last=(flags>>10u)&15u;
+                let first=(flags>>15u)&15u;
+                let lod=min(.5*log2(rho2),f32(last));
+                // Tight budgets may omit intermediate levels. Interpolate
+                // across that gap without addressing an absent level.
+                lower=select(0u,u32(lod),lod>=f32(first));
+                upper=clamp(lower+1u,first,last);
+                weight=(lod-f32(lower))/f32(max(upper-lower,1u));
+                if (flags&16384u)==0u {
+                    lower=select(lower,upper,weight>=.5);
+                    weight=0.;
+                }
+            }
+        }
     }
-    let channel=flags>>6u;
+    var value=pt_level(uv,size,table,lower,flags,color,linear);
+    if weight>0. {
+        value=mix(value,pt_level(uv,size,table,upper,flags,color,linear),weight);
+    }
+    let channel=(flags>>6u)&7u;
     if channel<4u{return vec4f(value[channel]);}
     return value;
 }
 // Only the active sections carry this extension. Color uses sRGB
 // decoding before interpolation. The roughness map is linear.
-fn pt_sheen_at(face:u32,start:u32,bary:vec3f,nv:f32)->PathSheen {
+fn pt_sheen_at(face:u32,start:u32,bary:PathUV,nv:f32)->PathSheen {
     var color=vec3f(pt_float(start),pt_float(start+1u),pt_float(start+2u));
     if PT_TEXTURES {color*=pt_sample(face,start+4u,bary,true).rgb;}
     let strength=max(color.r,max(color.g,color.b));
@@ -164,7 +236,7 @@ fn pt_sheen_at(face:u32,start:u32,bary:vec3f,nv:f32)->PathSheen {
     let alpha=max(.005,rough*rough);
     return PathSheen(color,alpha,strength,sheen_albedo(clamp(nv,0.,1.),alpha));
 }
-fn pt_film_at(face:u32,start:u32,bary:vec3f)->ThinFilm {
+fn pt_film_at(face:u32,start:u32,bary:PathUV)->ThinFilm {
     var amount=pt_float(start);
     var thickness=pt_float(start+3u);
     if PT_TEXTURES {
@@ -257,7 +329,7 @@ fn pt_brush_tangent(hit:Hit,n:vec3f,face:u32,bary:vec3f,flags:u32)->vec4f {
 }
 // A direction map stores the local unit vector in RG and a strength
 // multiplier in B. Direction is measured on the base surface, beneath coat.
-fn pt_brush(hit:Hit,n:vec3f,record:u32,start:u32,bary:vec3f,flags:u32)->vec4f {
+fn pt_brush(hit:Hit,n:vec3f,record:u32,start:u32,bary:PathUV,flags:u32)->vec4f {
     var strength=pt_float(start);
     let spin=vec2f(pt_float(start+1u),pt_float(start+2u));
     var direction=vec2f(1.,0.);
@@ -271,7 +343,7 @@ fn pt_brush(hit:Hit,n:vec3f,record:u32,start:u32,bary:vec3f,flags:u32)->vec4f {
         if dot(dir,dir)>1e-8 {direction=normalize(dir);}
     }
     let rotated=vec2f(direction.x*spin.x-direction.y*spin.y,dot(direction,spin.yx));
-    var frame=pt_brush_tangent(hit,n,record,bary,flags);
+    var frame=pt_brush_tangent(hit,n,record,bary.bary,flags);
     if abs(frame.w)<.5 { frame=pt_tangent(hit,n,record,map); }
     if abs(frame.w)<.5 {
         // Without usable UV derivatives, orient with the instance axes.
@@ -297,14 +369,14 @@ fn pt_coat_mask(channels:u32,vertex:vec4f,role:u32)->f32 {
     if channel>=2u && channel<=5u {return clamp(vertex[channel-2u],0.,1.);}
     return 1.;
 }
-fn pt_coat_at(hit:Hit,p:vec3f,geom:vec3f,view:vec3f,record:u32,descriptor:u32,bary:vec3f)->PathCoat {
+fn pt_coat_at(hit:Hit,p:vec3f,geom:vec3f,view:vec3f,record:u32,descriptor:u32,bary:PathUV)->PathCoat {
     let start=descriptor+58u;
     let channels=previous_radiance[start+3u];
     var amount=pt_float(start);
     var roughness=pt_float(start+1u);
     var scale=pt_float(start+2u);
     if (channels&0x00ff8000u)!=0u {
-        let color=pt_vertex_color(record,bary);
+        let color=pt_vertex_color(record,bary.bary);
         amount*=pt_coat_mask(channels,color,5u);
         roughness*=pt_coat_mask(channels,color,6u);
         scale*=pt_coat_mask(channels,color,7u);
@@ -340,14 +412,13 @@ fn pt_coat_probability(coat:PathCoat,v:vec3f)->f32{
 }
 // Reproject a secondary intersection only onto the same visible surface.
 // The depth comparison excludes occluders, transparent glass and cutouts.
-fn pt_visible(uv:vec2f, p:vec3f)->bool {
+fn pt_visible(uv:vec2f,p:vec3f,geometric:vec3f)->bool {
     // Keep the depth read out of divergent early returns on D3D12 WARP.
     // Clamp only the read address. Off-screen hits still fail the test.
     let in_view=u.path_options.w!=0. && on_screen(uv);
     let pixel=clamp(vec2i(uv*u.viewport.xy),vec2i(0),vec2i(u.viewport.xy)-1);
     let z=textureLoad(depth,pixel,0);
-    let limit=max(0.003,distance(p,world(uv+1./u.viewport.xy,z))*2.);
-    let close=distance(world(uv,z),p)<=limit;
+    let close=same_raster_surface(world(uv,z),world(uv+1./u.viewport.xy,z),p,geometric);
     return in_view && close && z!=1.-u.options.y;
 }
 fn path_f0(m:PathMaterial)->vec3f {
@@ -396,8 +467,11 @@ fn pt_base_brdf(m:PathMaterial,n:vec3f,v:vec3f,l:vec3f)->vec3f{
     }
     let a=max(0.0025,m.roughness*m.roughness);
     let nh=clamp(dot(n,h),0.,1.);
-    let diffuse=energy*m.color*((1.-m.metal)*(1.-m.transmission)*nl/PT_PI);
-    if PT_ANISOTROPY && m.brush.w>0. {
+    var diffuse=energy*m.color*((1.-m.metal)*(1.-m.transmission)*nl/PT_PI);
+    if PT_TISSUE && m.tissue>0. {
+        diffuse=energy*m.color*tissue_cosine(nl,m.tissue)/PT_PI;
+    }
+    if (PT_ANISOTROPY || PT_FIBERS) && m.brush.w>0. {
         let axes=pt_axes(n,m.brush,a);
         let smith=nl*pt_mask_length(axes,v,nv)+nv*pt_mask_length(axes,l,nl);
         return diffuse+f*(pt_distribution(axes,h,nh)*nl*.5/max(smith,1e-5));
@@ -445,7 +519,7 @@ fn pt_base_pdf(m:PathMaterial,n:vec3f,v:vec3f,l:vec3f)->f32{
     let a=max(.0025,m.roughness*m.roughness);
     let q=nh*nh*(a*a-1.)+1.;
     var ggx=a*a*nh/(4.*PT_PI*q*q*max(dot(h,v),1e-6));
-    if PT_ANISOTROPY && m.brush.w>0. {
+    if (PT_ANISOTROPY || PT_FIBERS) && m.brush.w>0. {
         ggx=pt_distribution(pt_axes(n,m.brush,a),h,nh)*nh/(4.*max(dot(h,v),1e-6));
     }
     let diffuse=max(dot(n,l),0.)*(1.-(1.-m.metal)*m.transmission)/PT_PI;
@@ -610,7 +684,7 @@ fn pt_direct(m:PathMaterial,hit:Hit,p:vec3f,geom:vec3f,n:vec3f,v:vec3f,node:u32,
 fn pt_half_vector(n:vec3f,a:f32,brush:vec4f,seed:u32)->vec3f{
     let u1=min(hash(seed),0.999999);
     let phi=hash(seed+1u)*6.28318531;
-    if PT_ANISOTROPY && brush.w>0. {
+    if (PT_ANISOTROPY || PT_FIBERS) && brush.w>0. {
         let axes=pt_axes(n,brush,a);
         let slope=axes.t*(axes.at*cos(phi))+axes.b*(axes.ab*sin(phi));
         return normalize(n*sqrt(1.-u1)+slope*sqrt(u1));
@@ -633,6 +707,8 @@ fn path_radiance(r:Receiver,sequence:u32,cached:vec4f)->PathResult{
     var weight=vec3f(1.);
     var sum=vec3f(0.);
     var previous_pdf=0.;
+    var travelled=0.;
+    var media=vec2u(0u);
     let bounces=(u32(u.options.w)>>8u)&15u;
     // The second dispatch starts just before the first indirect query.
     // Preserve ray position and direction, including the geometric bias,
@@ -640,6 +716,7 @@ fn path_radiance(r:Receiver,sequence:u32,cached:vec4f)->PathResult{
     var begin=0u;
     if PT_PHASE==2u {
         let q=continuation;
+        if !PT_OPAQUE {media.x=(q.bits>>4u)&255u;}
         sum=q.light;
         direct=sum;
         cacheable=(q.bits&2u)!=0u;
@@ -663,10 +740,19 @@ fn path_radiance(r:Receiver,sequence:u32,cached:vec4f)->PathResult{
     // the sample sequence, or the weight used to terminate later bounces.
     for(var i=begin;i<=select(bounces,0u,PT_PHASE==1u);i++){
         let camera=PT_PHASE==1u || (PT_PHASE==0u && i==0u);
+        if PT_TEXTURES && !camera {travelled+=hit.t;}
         let seed=sequence+i*32771u+181u;
         let geom=normal(hit,-view);
         var n=geom;
         var m=path_material(hit);
+        var boundary:DielectricBoundary;
+        if !PT_OPAQUE && m.transmission>0. {
+            let tri=faces[hit.tri];
+            let outward=cross(tri.b.xyz-tri.a.xyz,tri.c.xyz-tri.a.xyz);
+            let local_view=to_local(rows[hit.id],vec4f(view,0.));
+            boundary=pt_boundary(media,bitcast<u32>(tri.color.w)>>24u,dot(local_view,outward)>0.);
+            m.ior=boundary.relative;
+        }
         let emitter=m.emission;
         var captured=false;
         var occlusion=1.;
@@ -682,7 +768,7 @@ fn path_radiance(r:Receiver,sequence:u32,cached:vec4f)->PathResult{
                 // against the visible surface independently.
                 let projected=vec4f(p,1.)*u.clip;
                 if !camera {uv=project(projected);}
-                if projected.w>0. && pt_visible(uv,p) {
+                if projected.w>0. && pt_visible(uv,p,geom) {
                     let at=vec2i(uv*vec2f(textureDimensions(path_base)));
                     let nr=textureLoad(surface_data,at,0);
                     if dot(nr.xyz,nr.xyz)>.5 {
@@ -698,6 +784,10 @@ fn path_radiance(r:Receiver,sequence:u32,cached:vec4f)->PathResult{
                 let emission=textureLoad(path_emissive,at,0);
                 m.color=clamp(base.rgb,vec3f(0.),vec3f(1.));
                 m.metal=clamp(base.a,0.,1.);
+                if PT_TISSUE && base.a<0. && base.a>=-1024. {
+                    m.tissue=f32(1u+((u32(-base.a)-1u)&31u))/32.;
+                }
+                if PT_FIBERS && base.a< -1024. {m.brush=profile_brush(n,base.a);}
                 m.emission=emission.rgb;
                 occlusion=clamp(emission.a,0.,1.);
             }
@@ -716,16 +806,19 @@ fn path_radiance(r:Receiver,sequence:u32,cached:vec4f)->PathResult{
                 // Plain fabric and film factors need neither UVs nor
                 // vertex interpolation. A coat can use vertex masks.
                 let painted=!captured && (flags&1u)!=0u;
-                var bary=vec3f(0.);
+                var bary:PathUV;
                 if PT_TEXTURES || painted || (flags&10u)!=0u {
-                    bary=pt_barycentric(hit,p);
+                    bary.bary=pt_barycentric(hit,p);
+                    if PT_TEXTURES && (flags&128u)!=0u {
+                        bary.metric=pt_footprint(hit,view,geom,pt_width(r.origin,travelled));
+                    }
                 }
                 if PT_CLEARCOAT && (flags&2u)!=0u {
                     m.coat=pt_coat_at(hit,p,geom,view,record,descriptor,bary);
                 }
                 if !captured {
                     absorption=unpack4x8unorm(previous_radiance[descriptor]).rgb;
-                    if (flags&1u)!=0u {m.color*=pt_vertex_color(record,bary).rgb;}
+                    if (flags&1u)!=0u {m.color*=pt_vertex_color(record,bary.bary).rgb;}
                 }
                 if !captured && PT_TEXTURES {
                     m.color*=pt_sample(record,map,bary,true).rgb;
@@ -743,7 +836,7 @@ fn path_radiance(r:Receiver,sequence:u32,cached:vec4f)->PathResult{
                     if !PT_OPAQUE {m.transmission*=pt_sample(record,map+45u,bary,false).r;}
                 }
                 let start=descriptor+58u+select(0u,34u,(flags&2u)!=0u);
-                if PT_ANISOTROPY && (flags&4u)!=0u {
+                if PT_ANISOTROPY && (flags&4u)!=0u && m.brush.w==0. {
                     m.brush=pt_brush(hit,n,record,start,bary,flags);
                 }
                 let fabric=start+select(0u,12u,(flags&4u)!=0u);
@@ -784,7 +877,7 @@ fn path_radiance(r:Receiver,sequence:u32,cached:vec4f)->PathResult{
         if camera && u.path_options.z>0. {
             direct=sum;
             cacheable=captured && (!PT_CLEARCOAT || m.coat.amount==0.) &&
-                (!PT_ANISOTROPY || m.brush.w==0.) && (!PT_SHEEN || m.sheen.strength==0.) &&
+                (!(PT_ANISOTROPY || PT_FIBERS) || m.brush.w==0.) && (!PT_SHEEN || m.sheen.strength==0.) &&
                 (!PT_FILM || m.film.strength==0.) && m.transmission==0. && m.metal<.18 &&
                 m.roughness>.32 && dot(view,n)>.22 && dot(n,r.n)>.995;
             if cacheable && cached.w>0. {
@@ -820,17 +913,12 @@ fn path_radiance(r:Receiver,sequence:u32,cached:vec4f)->PathResult{
             wi=reflect(-view,h);
             if dot(axis,wi)<=0. || dot(view,h)<=0. {break;}
         }else if through {
-            let face=faces[hit.tri];
-            let outward=cross(face.b.xyz-face.a.xyz,face.c.xyz-face.a.xyz);
-            let local_view=to_local(rows[hit.id],vec4f(view,0.));
-            let entering=dot(local_view,outward)>0.;
-            let eta=select(m.ior,1./m.ior,entering);
-            wi=refract(-view,n,eta);
-            let transmitted=dot(wi,wi)>0.5;
-            if !transmitted {wi=reflect(-view,n);}
+            let ray=pt_dielectric(media,boundary,-view,n,geom);
+            wi=ray.direction;
+            media=ray.media;
             var f=path_fresnel(path_f0(m),dot(view,n));
             if PT_FILM && m.film.strength>0. {f=m.view_film.specular;}
-            weight*=(1.-f)*select(vec3f(1.),m.color*absorption,transmitted && entering)/(1.-spec);
+            weight*=(1.-f)*select(vec3f(1.),m.color*absorption,ray.transmitted && boundary.entering)/(1.-spec);
             if PT_CLEARCOAT {weight*=undercoat/(1.-coat_probability);}
             if PT_SHEEN && m.sheen.strength>0. {
                 weight*=(1.-m.sheen.strength*m.sheen.view_albedo)/(1.-fiber_probability);
@@ -857,9 +945,12 @@ fn path_radiance(r:Receiver,sequence:u32,cached:vec4f)->PathResult{
         }
         p+=geom*select(-0.002,0.002,dot(wi,geom)>0.);
         if PT_PHASE==1u {
-            let bits=1u | select(0u,2u,cacheable) | select(0u,4u,glossy) | select(0u,8u,through);
-            let packed_pixel=u32(r.pixel.x)|(u32(r.pixel.y)<<16u);
-            continuation=PathContinuation(vec4f(p,previous_pdf),vec4f(wi,specular_distance),weight,bits,direct,sequence,r.n,r.z,r.origin,packed_pixel);
+            // At most one boundary precedes the compact continuation.
+            let bits=1u | select(0u,2u,cacheable) | select(0u,4u,glossy) | select(0u,8u,through) | ((media.x&255u)<<4u);
+            // The cache-only direct term stays zero on fresh native paths.
+            // Carry the complete lighting accumulated at the camera vertex.
+            continuation=pt_continue(r,(u32(u.options.w)&128u)!=0u,vec4f(p,previous_pdf),
+                                     vec4f(wi,specular_distance),weight,bits,sum,sequence);
             return PathResult();
         }
         hit=intersect(p,wi,u.options.x,4u);
@@ -890,9 +981,10 @@ fn pt_compatible(r:Receiver,at:vec2i)->bool {
     let z=textureLoad(history,at,0).w;
     let projected=vec4f(r.origin,1.)*u.previous;
     let depth=projected.z/projected.w;
-    let expected=select(depth+.01,pt_history_z(depth),u.path_options.z>0.);
+    let relative_depth=pt_relative_history();
+    let expected=select(depth+.01,pt_history_z(depth),relative_depth);
     let error=abs(z-expected);
-    let limit=select(.0005,max(.000002,.012*expected),u.path_options.z>0.);
+    let limit=select(.0005,max(.000002,.012*expected),relative_depth);
     return z>0. && error<limit && dot(textureLoad(previous_guide,at,0).xyz,r.n)>.985;
 }
 fn pt_lookup(r:Receiver,k:vec2i)->vec4f{
@@ -902,7 +994,7 @@ fn pt_lookup(r:Receiver,k:vec2i)->vec4f{
     // Rotate updates, with a hard expiry even under camera motion that
     // follows the update pattern. Newly visible pixels always trace.
     if ((u32(k.x)/8u+u32(k.y)/4u*3u+u32(u.viewport.w))&3u)==0u ||
-        !pt_compatible(r,r.old_pixel){return vec4f(0.);}
+        !r.cache_match{return vec4f(0.);}
     let cache=textureLoad(old_samples,r.old_pixel+pt_cache_offset(),0);
     if cache.w<1. {return vec4f(0.);}
     let key=u32(cache.w)-1u;

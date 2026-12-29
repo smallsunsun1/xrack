@@ -14,6 +14,21 @@ fn animation_player_module_completes_clip_properties_and_controls() {
     )
     .unwrap();
     std::fs::write(
+        root.join("foot_ik.xr"),
+        include_str!("../../../xrack/ui/foot_ik.xr"),
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("skeleton2d.xr"),
+        include_str!("../../../xrack/ui/skeleton2d.xr"),
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("animation_action.xr"),
+        include_str!("../../../xrack/ui/animation_action.xr"),
+    )
+    .unwrap();
+    std::fs::write(
         root.join("foot_plant.xr"),
         include_str!("../../../xrack/ui/foot_plant.xr"),
     )
@@ -102,6 +117,18 @@ fn animation_player_module_completes_clip_properties_and_controls() {
             "contact-tolerance",
         ),
         (
+            r#"import { FootPlant3D } from "foot_plant.xr"; component App inherits Window { FootPlant3D { sole-le| } }"#,
+            "sole-length",
+        ),
+        (
+            r#"import { FootPlant3D } from "foot_plant.xr"; component App inherits Window { FootPlant3D { max-lock-| } }"#,
+            "max-lock-distance",
+        ),
+        (
+            r#"import { FootIK3D } from "foot_ik.xr"; component App inherits Window { FootIK3D { planted-f| } }"#,
+            "planted-forward",
+        ),
+        (
             r#"import { FootPlant2D } from "foot_plant.xr"; component App inherits Window { foot := FootPlant2D {} property <int> platform <- foot.contact.sup|; }"#,
             "support",
         ),
@@ -156,6 +183,18 @@ fn animation_player_module_completes_clip_properties_and_controls() {
         (
             r#"import { AnimationMar| } from "animation3d.xr"; component App inherits Window {}"#,
             "AnimationMarker3D",
+        ),
+        (
+            r#"import { InertialSke| } from "animation3d.xr"; component App inherits Window {}"#,
+            "InertialSkeleton3D",
+        ),
+        (
+            r#"import { InertialSkeleton3D } from "animation3d.xr"; component App inherits Window { blend := InertialSkeleton3D {} callback tick() => { blend.step-mo|; } }"#,
+            "step-motion",
+        ),
+        (
+            r#"import { AnimationRootMotion3D } from "animation3d.xr"; component App inherits Window { motion := AnimationRootMotion3D {} callback tick() => { motion.tracked-|; } }"#,
+            "tracked-at",
         ),
         (
             r#"import { AnimationRootM| } from "animation3d.xr"; component App inherits Window {}"#,

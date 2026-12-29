@@ -24,13 +24,32 @@ pub(super) fn pool() -> Option<&'static tokio::runtime::Runtime> {
         .as_ref()
 }
 
+#[cfg(xrg_live)]
+/// User-authored effects rely on their declared plan from the first draw.
+/// Only optional replacements for an already resident kernel may warm
+/// asynchronously by default. Explicit compile settings take precedence.
 pub(super) fn background() -> bool {
+    allow_background(false)
+}
+pub(super) fn prewarm() -> bool {
+    allow_background(true)
+}
+fn allow_background(optional: bool) -> bool {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        std::env::var("XRACK_XRG_COMPILE").as_deref() == Ok("async") && pool().is_some()
+        let enabled = match std::env::var("XRACK_XRG_COMPILE").as_deref() {
+            Ok(mode) => mode == "async",
+            Err(_) => {
+                optional
+                    && crate::RenderOptimizer::configured() == crate::RenderOptimizer::Auto
+                    && crate::rdg::adaptive()
+            }
+        };
+        enabled && pool().is_some()
     }
     #[cfg(target_arch = "wasm32")]
     {
+        let _ = optional;
         false
     }
 }

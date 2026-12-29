@@ -72,16 +72,24 @@ export component StepDeck inherits Window {
         Point3D.new(top.x + 0.045 * Math.sin(radians),top.y - 0.045 * Math.cos(radians),top.z)
     }
 
-    left := FootPlant3D { world <- root.world; target <- root.top-a; sole-offset: 0.065; }
-    right := FootPlant3D { world <- root.world; target <- root.top-b; sole-offset: 0.065; }
+    left := FootPlant3D {
+        world <- root.world; target <- root.top-a; sole-offset: 0.065;
+        sole-length: 0.26; sole-width: 0.11;
+    }
+    right := FootPlant3D {
+        world <- root.world; target <- root.top-b; sole-offset: 0.065;
+        sole-length: 0.26; sole-width: 0.11;
+    }
 
     spatial-a := FootIK3D {
         source <- root.rig; upper-node: "Hip.R"; lower-node: "Knee.R"; foot-node: "Boot.R";
         model-position <- root.origin; contact <- left.contact; influence <- root.weight;
+        planted-forward <- left.planted-forward;
     }
     spatial-b := FootIK3D {
         source <- root.rig; upper-node: "Hip.L"; lower-node: "Knee.L"; foot-node: "Boot.L";
         model-position <- root.origin; contact <- right.contact; influence <- root.weight;
+        planted-forward <- right.planted-forward;
         previous <- spatial-a.rotations;
     }
 

@@ -313,7 +313,7 @@ fn scene_lut_uses_all_three_axes_and_reuses_uploaded_pngs() -> TestResult {
                 after.lut_resolves - before.lut_resolves,
                 after.lut_uploads - before.lut_uploads,
                 after.color_draws - before.color_draws,
-                after.bloom_passes - before.bloom_passes,
+                after.bloom_stages() - before.bloom_stages(),
             ],
         ))
     };
@@ -492,7 +492,7 @@ fn tone_curves_and_color_adjustments_match_aot_and_interpreter() -> TestResult {
             [
                 after.color_adjustment_resolves - before.color_adjustment_resolves,
                 after.color_draws - before.color_draws,
-                after.bloom_passes - before.bloom_passes,
+                after.bloom_stages() - before.bloom_stages(),
                 after.depth_of_field_passes - before.depth_of_field_passes,
                 renderer.scene_mesh_uploads(),
             ],
@@ -1038,7 +1038,7 @@ fn material_debug_views_use_resolved_channels_and_reuse_scene_resources() -> Tes
                 gpu.scene_instance_uploads(),
                 gpu.scene_shadow_passes(),
                 work.scene_capture_passes,
-                work.bloom_passes,
+                work.bloom_stages(),
                 work.viewport_cache_hits,
                 work.scene_image_uploads,
             ]
@@ -3524,7 +3524,7 @@ fn final_display_effects_share_one_resolve_and_preserve_alpha() -> TestResult {
                 uploads: [gpu.scene_mesh_uploads(), gpu.scene_instance_uploads()],
                 reused: after.display_input_cache_hits - before.display_input_cache_hits,
                 geometry: after.color_draws - before.color_draws,
-                bloom: after.bloom_passes - before.bloom_passes,
+                bloom: after.bloom_stages() - before.bloom_stages(),
                 focus: after.depth_of_field_passes - before.depth_of_field_passes,
                 effects: after.custom_effect_passes - before.custom_effect_passes,
             },
@@ -3998,9 +3998,11 @@ fn lens_flare_shares_highlights_and_keeps_optical_inputs_resident() -> TestResul
             Work {
                 flare: after.lens_flare_passes - before.lens_flare_passes,
                 pixels: after.lens_flare_pixels - before.lens_flare_pixels,
-                highlight: after.lens_flare_highlight_passes - before.lens_flare_highlight_passes,
+                // Compare logical stages even if a tile pipeline becomes ready
+                // between the independent authored and generated draws.
+                highlight: after.flare_highlight_stages() - before.flare_highlight_stages(),
                 shared: after.lens_flare_shared_highlights - before.lens_flare_shared_highlights,
-                bloom: after.bloom_passes - before.bloom_passes,
+                bloom: after.bloom_stages() - before.bloom_stages(),
                 display: after.display_resolves - before.display_resolves,
                 reuse: after.display_input_cache_hits - before.display_input_cache_hits,
                 uploads: after.lens_flare_image_uploads - before.lens_flare_image_uploads,
@@ -4384,7 +4386,7 @@ fn hdr_bloom_uses_visible_radiance_and_matches_both_backends() -> TestResult {
             image,
             [
                 after.hdr_resolves - before.hdr_resolves,
-                after.bloom_passes - before.bloom_passes,
+                after.bloom_stages() - before.bloom_stages(),
                 after.bloom_pixels - before.bloom_pixels,
                 after.color_draws - before.color_draws,
                 after.bloom_target_allocations - before.bloom_target_allocations,
@@ -6405,7 +6407,7 @@ fn viewport_cache_reuses_completed_color_across_2d_frames_and_compares_both_back
             ],
             allocations: after.viewport_cache_allocations,
             shadow_passes: gpu.scene_shadow_passes(),
-            effects: [after.bloom_passes, after.depth_of_field_passes],
+            effects: [after.bloom_stages(), after.depth_of_field_passes],
         })
     };
     let base = Settings {
@@ -7007,7 +7009,7 @@ fn scene_texture_resolution_is_independent_of_projection_and_device_scale() -> T
                 after.multisample_resolves - before.multisample_resolves,
                 after.supersample_resolves - before.supersample_resolves,
                 after.hdr_resolves - before.hdr_resolves,
-                after.bloom_passes - before.bloom_passes,
+                after.bloom_stages() - before.bloom_stages(),
                 after.depth_of_field_passes - before.depth_of_field_passes,
                 after.occlusion_evaluations - before.occlusion_evaluations,
             ],
@@ -17428,6 +17430,10 @@ fn soft_particles_share_scene_depth_and_preserve_occlusion_in_both_backends() ->
         for (name, value) in [
             ("gap", Value::Float(gap)),
             ("fade-distance", Value::Float(fade)),
+            ("contact-radius", Value::Float(app.get_contact_radius())),
+            ("restitution", Value::Float(app.get_restitution())),
+            ("density", Value::Float(app.get_density())),
+            ("motion-z", Value::Float(app.get_motion_z())),
             ("surface", Value::Bool(app.get_surface())),
             ("ribbons", Value::Bool(app.get_ribbons())),
             ("msaa", Value::Bool(app.get_msaa())),
@@ -17585,6 +17591,53 @@ fn soft_particles_share_scene_depth_and_preserve_occlusion_in_both_backends() ->
     let empty = frame(&mut app, 0.18, 0.8)?;
     assert_eq!((empty.snapshots, empty.draws), (0, 1));
     assert_eq!(empty.overlap, frame(&mut app, 0.18, 0.0)?.overlap);
+    app.set_comparison(false);
+    app.set_surface(true);
+    app.set_motion_z(-2.);
+    // A particle born 0.9 m in front of the panel would cross it by
+    // 0.3 m at 0.6 s. Resting and rebounding trajectories differ by
+    // 0.42 m. A particle born behind the wall must remain occluded.
+    for (ribbons, reversed, msaa) in [
+        (false, false, false),
+        (false, true, true),
+        (true, false, true),
+    ] {
+        app.set_ribbons(ribbons);
+        app.set_reversed(reversed);
+        app.set_msaa(msaa);
+        app.set_contact_radius(0.);
+        let through = frame(&mut app, 0.9, 0.)?;
+        assert_eq!(through.snapshots, 0);
+        app.set_contact_radius(0.12);
+        app.set_restitution(0.);
+        let rest = frame(&mut app, 0.9, 0.65)?;
+        app.set_restitution(1.);
+        let bounce = frame(&mut app, 0.9, 0.65)?;
+        let solid = frame(&mut app, 0.9, 0.)?;
+        assert_eq!(
+            (rest.snapshots, bounce.snapshots, solid.snapshots),
+            (1, 1, 1)
+        );
+        assert!(
+            difference(bounce.overlap, through.overlap)
+                > difference(rest.overlap, through.overlap) + 20,
+            "ribbon={ribbons} reversed={reversed}: {through:?} {rest:?} {bounce:?}"
+        );
+        if !ribbons {
+            assert_eq!(frame(&mut app, -0.1, 0.)?.overlap, through.overlap);
+            assert_eq!(bounce.outside, through.outside);
+        }
+    }
+    app.set_contact_radius(0.);
+    app.set_motion_z(0.);
+    app.set_ribbons(false);
+    app.set_density(0.2);
+    let haze = frame(&mut app, 0.5, 0.)?;
+    app.set_density(2.);
+    let cloud = frame(&mut app, 0.5, 0.)?;
+    assert!(cloud.overlap[0] > haze.overlap[0] + 20);
+    assert_eq!(frame(&mut app, 0.5, 0.)?.outside, cloud.outside);
+    assert_eq!((cloud.draws, cloud.snapshots), (1, 0));
     Ok(())
 }
 
@@ -23103,6 +23156,7 @@ fn sprite_and_ribbon_lights_match_both_backends_and_reuse_uniforms() -> TestResu
         for (name, value) in [
             ("time", Value::Float(app.get_time())),
             ("illuminated", Value::Bool(app.get_illuminated())),
+            ("phase", Value::Float(app.get_phase())),
             ("light-enabled", Value::Bool(app.get_light_enabled())),
             ("ribbons", Value::Bool(app.get_ribbons())),
             ("textured", Value::Bool(app.get_textured())),
@@ -23145,6 +23199,14 @@ fn sprite_and_ribbon_lights_match_both_backends_and_reuse_uniforms() -> TestResu
     let directional = render(&mut app)?;
     assert_eq!((directional.light_uploads, directional.draws), (1, 1));
     assert!(directional.rgb[2] > directional.rgb[0] + 70);
+    app.set_phase(0.55);
+    let forward = render(&mut app)?;
+    app.set_phase(-0.55);
+    let backward = render(&mut app)?;
+    assert_ne!(forward.rgb, backward.rgb);
+    assert_eq!(backward.light_uploads, 0, "the phase lives on the emitter");
+    app.set_phase(0.);
+    assert_eq!(render(&mut app)?.rgb, directional.rgb);
     app.set_light_enabled(false);
     let ambient = render(&mut app)?.rgb;
     assert_eq!(ambient, [ambient[0]; 3]);

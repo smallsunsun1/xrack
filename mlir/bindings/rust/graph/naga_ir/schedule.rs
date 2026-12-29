@@ -181,7 +181,6 @@ impl Reader<'_> {
                     b.call(self.producer, vec![b.compose(layout.int2, vec![x, y])])
                 }
                 Step::StoreHalf { value } => b.call(layout.store_half, vec![value]),
-                Step::ReadHalf { value } => b.call(layout.sample_half, vec![value]),
                 Step::Highlight { value } => b.call(layout.highlight, vec![value]),
                 Step::Mix {
                     a,

@@ -185,6 +185,9 @@ fn shared_screen_receivers_compare_pixels_and_time() -> Result<()> {
 }
 
 pub(super) fn reflective_scene(width: u32, height: u32) -> Result<Node> {
+    lit_scene(width, height, false)
+}
+pub(super) fn lit_scene(width: u32, height: u32, shadows: bool) -> Result<Node> {
     use xrack_runtime::{
         VecModel,
         scene3d::{SceneGeometryInput, SceneNodeDefinition, model_nodes},
@@ -193,6 +196,8 @@ pub(super) fn reflective_scene(width: u32, height: u32) -> Result<Node> {
     let model = model_nodes(&VecModel::from((0usize..120).collect::<Vec<_>>()), |i| {
         SceneNodeDefinition {
             id: format!("face-{i}"),
+            casts_shadow: shadows,
+            receives_shadow: shadows,
             visible: true,
             opacity: 1.,
             layers: u64::MAX,
@@ -230,7 +235,7 @@ pub(super) fn reflective_scene(width: u32, height: u32) -> Result<Node> {
         ("ssr-steps", Value::Int(32)),
         ("ray-tracing", Value::Bool(false)),
         ("cache-rendering", Value::Bool(false)),
-        ("shadows", Value::Bool(false)),
+        ("shadows", Value::Bool(shadows)),
         ("ambient-intensity", Value::Float(0.5)),
     ]);
     Ok(root)

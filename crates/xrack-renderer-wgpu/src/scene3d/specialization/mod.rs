@@ -42,10 +42,12 @@ pub struct Feedback {
     pub vetoes: u32,
     pub retests: u32,
     pub accepted: u32,
+    /// Calibration turns avoided when even a perfect remaining run cannot win.
+    pub avoided: u32,
     pub rejected: u32,
 }
 
-pub(crate) const OFFLINE: &str = "offline effects";
+pub const OFFLINE: &str = "offline effects";
 
 #[derive(Clone, Copy)]
 pub(crate) struct Request {
@@ -256,13 +258,6 @@ impl crate::Renderer {
     pub fn specialization_feedback(&self) -> Vec<crate::specialization::Feedback> {
         self.specializations.feedback()
     }
-    /// Compatibility view limited to registered offline image kernels.
-    pub fn effect_feedback(&self) -> Vec<crate::rdg::EffectFeedback> {
-        self.specialization_feedback()
-            .into_iter()
-            .filter(|e| e.family == OFFLINE)
-            .collect()
-    }
 }
 
 #[derive(Clone)]
@@ -381,20 +376,20 @@ impl crate::viewport_gpu_timing::profile::Pair {
 pub(crate) struct QueueTrial(race::Race);
 impl QueueTrial {
     pub fn new() -> Self {
-        Self(race::Race::new(3, 0))
+        Self(race::Race::new(7, 0))
     }
-    pub fn winner(&self) -> bool {
-        self.0.incumbent == 1
+    pub fn winner(&self) -> usize {
+        self.0.incumbent
     }
-    pub fn next(&mut self) -> Option<bool> {
-        self.0.next().map(|i| i == 1)
+    pub fn next(&mut self) -> Option<usize> {
+        self.0.next()
     }
     pub fn settled(&self) -> bool {
         self.0.settled() && self.0.baseline.is_some()
     }
     pub fn complete(&mut self, elapsed: Option<u64>) {
         if let Some(ns) = elapsed {
-            self.0.accept(race::Sample {
+            self.0.accept_frame(race::Sample {
                 kernel: ns,
                 frame: ns,
                 shape: 0,

@@ -15,7 +15,7 @@ use std::{
 };
 
 enum Message {
-    Render(Box<([u64; 20], Intervals)>),
+    Render(Box<([u64; 27], Intervals)>),
     #[cfg(target_os = "macos")]
     Presentation(u64, u64),
     Finish,
@@ -105,6 +105,13 @@ impl Stream {
                 r.encoding.thread_ns.map_or(0, |t| t.iter().sum()),
                 r.adaptation[2],
                 r.adaptation[3],
+                r.trace[0],
+                r.trace[1],
+                r.trace[2],
+                r.trace[3],
+                r.trace[4],
+                r.trace[5],
+                r.trace[6],
             ],
             intervals,
         ))));
@@ -130,7 +137,8 @@ fn write_events(
 ) -> io::Result<()> {
     writeln!(
         out,
-        "kind,frame,time_us,revision,width,height,raster_width,raster_height,samples,draws,prepare_us,acquire_us,draw_us,gate_us,forward_lights,pipeline_creations,creation_ns,record_ns,thread_ns,scale_presentations,scale_switches"
+        "kind,frame,time_us,revision,width,height,raster_width,raster_height,samples,draws,prepare_us,acquire_us,draw_us,gate_us,forward_lights,pipeline_creations,creation_ns,record_ns,thread_ns,scale_presentations,scale_switches,{}",
+        super::TRACE_COLUMNS
     )?;
     Intervals::header(&mut phases)?;
     let mut finishing = false;
@@ -175,9 +183,10 @@ mod tests {
             queue: tx,
             lost: Arc::new(AtomicU64::new(0)),
         };
-        let mut row = [0u64; 20];
+        let mut row = [0u64; 27];
         row[0] = 1;
         row[1] = 123;
+        row[20..].copy_from_slice(&[1, 1, 1, 1, 1, 0, 3]);
         sender.push(Message::Render(Box::new((row, Intervals::default()))));
         sender.push(Message::Render(Box::new((row, Intervals::default()))));
         let lost = sender.lost.clone();
@@ -186,6 +195,12 @@ mod tests {
         write_events(&mut out, io::sink(), rx, &lost)?;
         let csv = String::from_utf8(out).unwrap();
         assert!(csv.contains("submit,1,123,"));
+        let mut lines = csv.lines();
+        let header = lines.next().unwrap();
+        let values = lines.next().unwrap();
+        assert_eq!(header.split(',').count(), values.split(',').count());
+        assert!(header.ends_with(super::super::TRACE_COLUMNS));
+        assert!(values.ends_with(",1,1,1,1,1,0,3"));
         assert_eq!(csv.lines().count(), 3);
         assert!(csv.ends_with("lost,1,0\n"));
         Ok(())
@@ -195,7 +210,7 @@ mod tests {
     fn callback_and_submission_are_joined_by_frame_not_delivery_order() -> io::Result<()> {
         let (tx, rx) = mpsc::sync_channel(4);
         tx.send(Message::Presentation(8, 4455)).unwrap();
-        let mut row = [0; 20];
+        let mut row = [0; 27];
         row[0] = 8;
         tx.send(Message::Render(Box::new((row, Intervals::default()))))
             .unwrap();

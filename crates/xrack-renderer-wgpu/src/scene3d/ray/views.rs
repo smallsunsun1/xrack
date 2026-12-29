@@ -3,6 +3,50 @@
 use super::{GuideOutput, Inputs, ProgramCache, SceneDrawStats, Trace, w};
 use crate::scene3d::effect_history::{Owner, ViewKey};
 
+use crate::scene3d::{
+    color_capture::CaptureViews,
+    extensions::{ExtensionVersions, ViewExtensions},
+    item_textures::ItemTextureVersions,
+};
+
+/// Data outside the ray scene's own geometry and lighting records. A
+/// producer can replace coverage or shading without changing either one.
+#[derive(Default, PartialEq)]
+pub(in crate::scene3d) struct MaterialInputs {
+    items: ItemTextureVersions,
+    extensions: ExtensionVersions,
+    revision: i64,
+    reads: Vec<Option<(u64, u64)>>,
+}
+
+impl MaterialInputs {
+    pub(in crate::scene3d) fn new(
+        items: ItemTextureVersions,
+        extensions: &ViewExtensions,
+        revision: i64,
+        captures: &CaptureViews,
+    ) -> Self {
+        if extensions.is_empty() {
+            return Self {
+                items,
+                ..Self::default()
+            };
+        }
+        // The registration version fixes the binding order. Keep missing
+        // captures distinct from an existing value in the same slot.
+        let reads = extensions
+            .capture_reads()
+            .map(|key| captures.get(key).map(|v| (v.allocation, v.revision)))
+            .collect();
+        Self {
+            items,
+            extensions: extensions.versions(),
+            revision,
+            reads,
+        }
+    }
+}
+
 const RETAINED_VIEWS: usize = 4;
 const ADDITIONAL_BYTES: u64 = 256 * 1024 * 1024;
 
@@ -102,6 +146,16 @@ fn reserve(remaining: &mut u64, queue: u64, history: u64) -> bool {
 pub(in crate::scene3d) struct View {
     slots: Slots,
     cache: ProgramCache,
+}
+
+impl crate::scene3d::SceneRenderer {
+    /// A full cache trim invalidates view-owned acceleration structures,
+    /// queues, motion and sampling sequence. Keep compiled ray programs.
+    pub(crate) fn trim_ray_views(&mut self) {
+        if let Some(view) = self.ray.as_mut() {
+            view.slots = Slots::default();
+        }
+    }
 }
 
 impl View {

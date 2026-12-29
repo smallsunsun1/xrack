@@ -95,6 +95,7 @@ export component FootIK3D inherits Rectangle {
     in property <float> model-scale: 1;
     in property <meshnode3d> parent-frame;
     in property <FootContact3D> contact;
+    in property <vector3d> planted-forward;
     in property <vector3d> bend-direction: Vector3D.new(1,0,0);
     in property <float> influence: 1;
     in property <[JointRotation3D]> previous;
@@ -194,7 +195,10 @@ export component FootIK3D inherits Rectangle {
     private pure function write() -> [JointRotation3D] {
         let a = root.aim(root.upper,root.thigh,root.delta(root.anchor,leg.pose.joint));
         let b = root.aim(root.lower,root.shin,root.delta(leg.pose.joint,leg.pose.end));
-        let c = root.aim(root.foot,Vector3D.new(0,1,0),root.contact.normal);
+        let axis = Vector3D.cross(root.planted-forward,root.contact.normal);
+        let c = root.size(axis) > 0.000001 && Math.is-finite(root.size(axis))
+            ? Quaternion3D.compose(root.basis(root.foot), Quaternion3D.look-rotation(root.planted-forward,root.contact.normal))
+            : root.aim(root.foot,Vector3D.new(0,1,0),root.contact.normal);
         let mut result = root.previous;
         Model.append(result,root.local(root.upper-node,a,root.parent-world));
         Model.append(result,root.local(root.lower-node,b,a));

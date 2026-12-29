@@ -11,7 +11,10 @@ use std::{
     thread,
     time::Instant,
 };
-use xrack_renderer_wgpu::{EmbeddedView, RenderDevice, Renderer, compilation::VulkanArchive};
+use xrack_renderer_wgpu::{
+    EmbeddedView, RenderDevice, Renderer,
+    compilation::{VulkanArchive, VulkanCheckpoint},
+};
 use xrack_runtime::Component;
 
 thread_local! {
@@ -181,7 +184,7 @@ impl Drop for Registration {
     }
 }
 
-fn run(rx: Receiver<Command>, gpu: RenderDevice, archive: Option<VulkanArchive>, trace: bool) {
+fn run(rx: Receiver<Command>, gpu: RenderDevice, mut archive: Option<VulkanArchive>, trace: bool) {
     let mut draw: Option<Draw> = None;
     let mut expected = 1;
     while let Ok(command) = rx.recv() {
@@ -218,22 +221,31 @@ fn run(rx: Receiver<Command>, gpu: RenderDevice, archive: Option<VulkanArchive>,
             draw = None;
             expected = 1;
             if step.last && !abandoned {
-                persist(&archive, trace);
+                persist(archive.as_mut(), trace);
             }
         }
     }
     drop(draw);
-    persist(&archive, trace);
+    persist(archive.as_mut(), trace);
 }
 
-fn persist(archive: &Option<VulkanArchive>, trace: bool) {
+fn persist(archive: Option<&mut VulkanArchive>, trace: bool) {
     if let Some(archive) = archive {
         let start = Instant::now();
         match archive.save() {
-            Ok(n) if trace => eprintln!(
-                "XRack Vulkan cache saved={n} elapsed_ms={}",
-                start.elapsed().as_millis()
-            ),
+            Ok(state) if trace => {
+                let (event, bytes) = match state {
+                    VulkanCheckpoint::Stored(n) => ("saved", n),
+                    VulkanCheckpoint::Unchanged(n) => ("unchanged", n),
+                    VulkanCheckpoint::Rebuild(n) => ("rebuild", n),
+                    VulkanCheckpoint::Retained(n) => ("retained", n),
+                    VulkanCheckpoint::Unavailable => ("unavailable", 0),
+                };
+                eprintln!(
+                    "XRack Vulkan cache {event}={bytes} elapsed_ms={}",
+                    start.elapsed().as_millis()
+                );
+            }
             Err(e) => eprintln!("XRack Vulkan cache write skipped: {e}"),
             _ => {}
         }
@@ -285,7 +297,7 @@ fn private_dir(
         &info.driver_info,
     )
         .hash(&mut h);
-    for part in ["XRack", "Vulkan-v1", &format!("{:016x}", h.finish())] {
+    for part in ["XRack", "Vulkan-v2", &format!("{:016x}", h.finish())] {
         path.push(part);
         if let Err(e) = std::fs::create_dir(&path)
             && e.kind() != io::ErrorKind::AlreadyExists

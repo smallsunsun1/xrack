@@ -111,6 +111,30 @@ impl Visible<'_> {
         }
     }
 
+    // An unlit material contributes its own radiance. A hidden caster
+    // must not darken it when a native extension takes over a front mesh.
+    // Unknown geometry and lit overrides still need the tracing path.
+    fn needs_hybrid_lighting(&self) -> bool {
+        let receives = |mesh: &Mesh3D| {
+            mesh.parts().is_empty()
+                || mesh
+                    .sections()
+                    .any(|(_, mat)| mat.is_none_or(|v| v.pbr.is_some()))
+        };
+        self.extensions.is_some_and(|e| e.managed_world())
+            || self.mesh_draws.iter().any(|draw| {
+                draw.material
+                    .as_ref()
+                    .is_some_and(|v| v.material().pbr.is_some())
+            })
+            || self
+                .particles
+                .is_some_and(|draw| draw.model_meshes().any(receives))
+            || self
+                .objects
+                .is_none_or(|objects| objects.iter().any(|o| receives(&o.mesh)))
+    }
+
     pub(super) fn screen_effects(&self) -> ScreenSettings {
         let Self {
             objects,
@@ -538,6 +562,13 @@ impl Visible<'_> {
         stats: &mut SceneDrawStats,
         raster: RasterMode,
     ) -> SurfacePlan {
+        if plan.trace_rays
+            && ray::automatic_lighting(self.source.node)
+            && !self.needs_hybrid_lighting()
+        {
+            plan.trace_rays = false;
+            plan.ray_motion = None;
+        }
         let method = (!self.view.offscreen)
             .then(|| self.source.node.text("oit-method"))
             .flatten();

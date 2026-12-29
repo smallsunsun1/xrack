@@ -1,18 +1,148 @@
 use super::*;
 
 #[test]
+#[ignore = "requires GPU and screen lighting"]
+fn shared_highlight_screen_handoff() -> Result<()> {
+    use crate::scene3d::bloom::{TEST_DISJOINT, TEST_PAIRS};
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            TEST_DISJOINT.set(false);
+            TEST_PAIRS.set(0);
+        }
+    }
+    let _reset = Reset;
+    let gpu = pollster::block_on(crate::RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut renderers = [
+        Renderer::with_device(gpu.clone())?,
+        Renderer::with_device(gpu)?,
+    ];
+    for r in &mut renderers {
+        r.set_render_quality(crate::RenderQuality::Native);
+        r.scene3d.screen_lighting.force_shared_trace = Some(true);
+        r.scene3d
+            .postprocess
+            .select_highlights(&r.device, &r.queue, Some(true));
+    }
+    let mut root = super::screen::reflective_scene(640, 360)?;
+    root.children[0].set_properties([
+        ("ambient-occlusion", Value::Bool(false)),
+        ("bloom", Value::Bool(true)),
+        ("lens-flare", Value::Bool(true)),
+        ("bloom-threshold", Value::Float(0.2)),
+        ("lens-flare-threshold", Value::Float(0.48)),
+    ]);
+    let mut saved = 0;
+    for (i, (scale, pairs, ms, retain)) in [
+        (0.5, 2, false, false),
+        (0.25, 1, false, false),
+        (0.5, 0, true, false),
+        (0.5, 2, false, true),
+        (0.5, 2, false, true),
+        (0.5, 2, false, false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        TEST_PAIRS.set(pairs);
+        camera(&mut root, i as f64 * 0.3, true);
+        root.children[0].set_properties([
+            ("ssgi-scale", Value::Float(scale)),
+            ("ssr-scale", Value::Float(scale)),
+            ("multisampling", Value::Bool(ms)),
+            ("cache-rendering", Value::Bool(retain)),
+        ]);
+        let mut reference = None;
+        for (idx, r) in renderers.iter_mut().enumerate() {
+            TEST_DISJOINT.set(idx == 0);
+            let (image, report) =
+                crate::rdg::capture(|| r.snapshot(&root, 640, 360, 1., &Interaction::default()));
+            let image = image?.rgba;
+            assert!(report.issues.is_empty(), "frame {i}: {:?}", report.issues);
+            let trace = &report
+                .graphs
+                .iter()
+                .find(|(n, _)| n == "frame attachments")
+                .ok_or("missing frame resources")?
+                .1;
+            assert!(
+                trace
+                    .passes
+                    .iter()
+                    .any(|p| p.name == "XRack 3D HDR resolve" && !p.dependencies.is_empty()),
+                "missing HDR dependencies"
+            );
+            if idx == 0 {
+                reference = Some(image);
+                continue;
+            }
+            let before = reference.take().unwrap();
+            let delta = image
+                .iter()
+                .zip(&before)
+                .map(|(x, y)| x.abs_diff(*y))
+                .max()
+                .unwrap();
+            assert_eq!(image.len(), before.len());
+            assert_eq!(delta, 0);
+            let plan = report
+                .graphs
+                .iter()
+                .find(|g| g.0 == "view resources")
+                .map(|v| &v.1);
+            let bytes = plan.map_or(0, |p| p.baseline_bytes - p.allocated_bytes);
+            println!(
+                "linked frame={i} scale={scale:?} ms={ms} retained={retain} saved={bytes} delta={delta}"
+            );
+            saved += bytes;
+            if !ms && !retain {
+                assert!(
+                    bytes > 0,
+                    "missing shared slots {:?}",
+                    report.graphs.iter().map(|r| &r.0).collect::<Vec<_>>()
+                );
+            }
+        }
+    }
+    assert!(saved >= 921600);
+    Ok(())
+}
+
+#[test]
 #[ignore = "requires GPU timestamps"]
 fn shared_highlights_compare_pixels_and_time() -> Result<()> {
-    compare_highlights(false)
+    compare_highlights(false, 0)
 }
 
 #[test]
 #[ignore = "requires GPU timestamps"]
 fn shared_highlights_different_thresholds() -> Result<()> {
-    compare_highlights(true)
+    compare_highlights(true, 0)
 }
 
-fn compare_highlights(paired: bool) -> Result<()> {
+#[test]
+#[ignore = "requires GPU timestamps"]
+fn shared_highlight_outer_mip() -> Result<()> {
+    compare_highlights(true, 1)
+}
+#[test]
+#[ignore = "requires GPU timestamps"]
+fn shared_highlight_all_mips() -> Result<()> {
+    compare_highlights(true, 2)
+}
+
+fn compare_highlights(paired: bool, pairs: usize) -> Result<()> {
+    use crate::scene3d::bloom::TEST_PAIRS;
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            TEST_PAIRS.set(0);
+        }
+    }
+    let _reset = Reset;
     let rotation = std::env::var("XRACK_EFFECT_ROUND")
         .ok()
         .and_then(|v| v.parse::<usize>().ok())
@@ -56,16 +186,17 @@ fn compare_highlights(paired: bool) -> Result<()> {
         e.set_render_quality(crate::RenderQuality::Native);
         e.scene3d
             .postprocess
-            .select_highlights(&e.device, &e.queue, Some(i != 0));
+            .select_highlights(&e.device, &e.queue, Some(i != 0 || pairs > 0));
     }
     for (glow, flare) in [(3, 5), (4, 1), (4, 4), (5, 3)] {
         root.children[0].set_properties([
             ("bloom-levels", Value::Int(glow)),
             ("lens-flare-blur-levels", Value::Int(flare)),
         ]);
-        let images = engines
-            .each_mut()
-            .map(|e| e.snapshot(&root, width, height, 1., &input));
+        let images = [0usize, 1].map(|i| {
+            TEST_PAIRS.set(i * pairs);
+            engines[i].snapshot(&root, width, height, 1., &input)
+        });
         let [a, b] = images;
         let (a, b) = (a?.rgba, b?.rgba);
         assert!(a.chunks_exact(4).any(|p| p != &a[..4]));
@@ -100,9 +231,10 @@ fn compare_highlights(paired: bool) -> Result<()> {
                     Value::Float(if high { 1.3 } else { 1.0 }),
                 ),
             ]);
-            let [a, b] = engines
-                .each_mut()
-                .map(|e| e.snapshot(&root, w, h, 1., &input));
+            let [a, b] = [0usize, 1].map(|i| {
+                TEST_PAIRS.set(i * pairs);
+                engines[i].snapshot(&root, w, h, 1., &input)
+            });
             let (a, b) = (a?.rgba, b?.rgba);
             let max = a.iter().zip(&b).map(|(x, y)| x.abs_diff(*y)).max().unwrap();
             println!("size={w}x{h} mask={mask} bias={bias} high={high} max_delta={max}");
@@ -134,6 +266,7 @@ fn compare_highlights(paired: bool) -> Result<()> {
         camera(&mut root, (round % 32) as f64 * 0.17 - 3., true);
         let first = (round + rotation) % 2;
         for i in [first, 1 - first] {
+            TEST_PAIRS.set(i * pairs);
             let renderer = &mut engines[i];
             let id = round as u64 + 1;
             captures[i].sample(renderer, id, 1);
@@ -159,7 +292,12 @@ fn compare_highlights(paired: bool) -> Result<()> {
                 .iter()
                 .filter(|r| r.1.to_lowercase().contains("bloom"))
                 .count();
-            assert_eq!(count, [14, if paired { 13 } else { 11 }][i], "{rows:?}");
+            let counts = if pairs > 0 {
+                [13, 13 - 2 * pairs]
+            } else {
+                [14, if paired { 13 } else { 11 }]
+            };
+            assert_eq!(count, counts[i], "{rows:?}");
             println!(
                 "high,{round},{i},{},{},{},{},{count}",
                 (queued - start).as_nanos(),
@@ -179,19 +317,37 @@ fn compare_highlights(paired: bool) -> Result<()> {
     e.scene3d
         .postprocess
         .select_highlights(&e.device, &e.queue, None);
-    for i in 0..48 {
-        camera(&mut root, i as f64 * 0.25, true);
+    // Driver compilation can span several draws. Keep the same 48-frame
+    // selection budget once a candidate family is resident. A missing
+    // program also has a bounded wait and cannot silently pass this test.
+    let mut active = 0;
+    for i in 0..256 {
+        camera(&mut root, (i % 48) as f64 * 0.25, true);
         e.snapshot(&root, width, height, 1., &input)?;
-        if let Some(choice) = e
+        let Some(choice) = e
             .specialization_feedback()
             .into_iter()
-            .find(|x| x.family == family && x.settled)
-        {
+            .find(|x| x.family == family)
+        else {
+            continue;
+        };
+        if choice.settled && (choice.kernel_ns.is_some() || choice.frame_ns.is_some()) {
+            println!("highlight_frames total={} selected={}", i + 1, active + 1);
             println!("adaptive {choice:?}");
             return Ok(());
         }
+        if !choice.warming {
+            active += 1;
+            if active >= 48 {
+                break;
+            }
+        }
     }
-    Err("highlight policy did not settle".into())
+    Err(format!(
+        "highlight policy did not settle in {active} active frames: {:?}",
+        e.specialization_feedback()
+    )
+    .into())
 }
 
 #[cfg(all(xrg_experiment, xrg_live))]
@@ -235,11 +391,12 @@ fn joint_scene(ao: bool) -> Result<()> {
     } else {
         "screen lighting + Bloom"
     };
-    let mut history = crate::rdg::FrameHistory::new(120);
+    let mut history = crate::rdg::FrameHistory::new(256);
     let mut seen = std::collections::BTreeSet::new();
     let mut stable = false;
     let mut trials = std::collections::BTreeSet::new();
-    for i in 0..300 {
+    let replay = std::env::var_os("XRACK_TEST_REPLAY").is_some();
+    for i in 0..if replay { 32 } else { 300 } {
         camera(&mut root, (i % 32) as f64 * 0.17 - 3., true);
         history.record(&mut renderer, |r| r.snapshot(&root, w, h, 1., &input))?;
         assert!(renderer.specializations.started() <= 1);
@@ -251,15 +408,59 @@ fn joint_scene(ao: bool) -> Result<()> {
                 println!("frame={i} {f:?}");
             }
         }
+        if replay {
+            if let Some(choice) = renderer.specializations.joint_replay() {
+                let feedback = renderer.specialization_feedback();
+                for local in ["SSR + GI", "HDR sample sharing"]
+                    .into_iter()
+                    .chain(ao.then_some("AO workgroup"))
+                {
+                    assert!(
+                        feedback
+                            .iter()
+                            .any(|f| f.family == local && f.settled && f.restored)
+                    );
+                }
+                assert!(trials.is_empty());
+                println!("replayed {family} on frame {i}: {choice}");
+                assert!(
+                    history.json()["frames"]
+                        .as_array()
+                        .unwrap()
+                        .last()
+                        .is_some_and(|f| f["joint_replay"] == choice)
+                );
+                return Ok(());
+            }
+        }
         if seen.contains(family) {
             stable = true;
             break;
         }
     }
+    assert!(
+        !replay,
+        "cached joint decisions were not restored: {:?}",
+        renderer.specialization_feedback()
+    );
+    crate::scene3d::xrs_profile::drain();
     history.poll(&mut renderer);
     let data = history.json();
     let mut variants = std::collections::BTreeSet::new();
     for frame in data["frames"].as_array().unwrap() {
+        assert!(
+            frame["issues"].as_array().is_some_and(|v| v.is_empty()),
+            "capture {:?}",
+            frame["issues"]
+        );
+        assert_eq!(
+            frame["graphs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v["scope"] == "ambient occlusion"),
+            ao
+        );
         let mut lighting = None;
         let mut shared = None;
         for g in frame["graphs"].as_array().unwrap() {
@@ -275,7 +476,7 @@ fn joint_scene(ao: bool) -> Result<()> {
                 lighting = Some(has("trace_shared"));
             }
             if g["scope"] == "bloom and flare" {
-                shared = Some(has("Bloom + flare samples"));
+                shared = g["plan"]["tasks"].as_array().map(|v| v.len());
             }
         }
         variants.insert((
@@ -292,7 +493,13 @@ fn joint_scene(ao: bool) -> Result<()> {
         .iter()
         .find(|g| g["scope"] == "bloom and flare")
         .ok_or("missing bloom plan")?["plan"];
-    assert!(p["allocated_bytes"].as_u64() < p["logical_bytes"].as_u64());
+    assert!(p["allocated_bytes"].as_u64() <= p["logical_bytes"].as_u64());
+    assert!(data["frames"].as_array().unwrap().iter().any(|frame| {
+        frame["graphs"].as_array().unwrap().iter().any(|g| {
+            g["scope"] == "bloom and flare"
+                && g["plan"]["allocated_bytes"].as_u64() < g["plan"]["logical_bytes"].as_u64()
+        })
+    }));
     if let Some(dir) = std::env::var_os("XRACK_FRAME_IR_REPORT") {
         let dir = std::path::PathBuf::from(dir);
         let file = if ao { "ao-frames" } else { "frames" };
@@ -312,6 +519,173 @@ fn joint_scene(ao: bool) -> Result<()> {
     );
     println!("measured joint trials {trials:?}");
     assert_eq!(trials.len(), if ao { 8 } else { 4 });
-    assert_eq!(variants.len(), 4);
+    // Calibration can run a third local choice before comparing the two finalists.
+    let both = [9usize, 11, 13]
+        .into_iter()
+        .filter(|&n| variants.contains(&(false, n)) && variants.contains(&(true, n)))
+        .count();
+    assert!(both >= 2, "incomplete screen/mip combinations {variants:?}");
+    Ok(())
+}
+#[test]
+#[ignore = "requires GPU timestamps"]
+fn shared_ao_filter() -> Result<()> {
+    use crate::scene3d::occlusion::TEST_BATCH;
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            TEST_BATCH.set(None);
+        }
+    }
+    let _reset = Reset;
+    let gpu = pollster::block_on(crate::RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut renderers = [
+        Renderer::with_device(gpu.clone())?,
+        Renderer::with_device(gpu)?,
+    ];
+    let input = Interaction::default();
+    for r in &mut renderers {
+        r.set_render_quality(crate::RenderQuality::Native);
+    }
+    let scene = |w, h| -> Result<Node> {
+        let mut root = super::screen::reflective_scene(w, h)?;
+        root.children[0].set_properties([
+            ("screen-space-global-illumination", Value::Bool(false)),
+            ("screen-space-reflections", Value::Bool(false)),
+            ("multisampling", Value::Bool(false)),
+            ("ao-softness", Value::Float(10.)),
+        ]);
+        Ok(root)
+    };
+    let (w, h) = (641, 359);
+    let mut root = scene(w, h)?;
+    for (k, (angle, softness, dirty)) in [
+        (1., 10., true),
+        (1., 10., false),
+        (1., 50., false),
+        (2., 50., true),
+        (2., 0., false),
+        (3., 0., false),
+        (3., 10., false),
+        (4., 10., true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        camera(&mut root, angle, true);
+        root.children[0].set_property("ao-softness", Value::Float(softness));
+        let mut images = vec![];
+        for (i, r) in renderers.iter_mut().enumerate() {
+            TEST_BATCH.set(Some(i == 1));
+            let (snapshot, report) = crate::rdg::capture(|| r.snapshot(&root, w, h, 1., &input));
+            images.push(snapshot?.rgba);
+            assert!(report.issues.is_empty(), "{:?}", report.issues);
+            assert_eq!(
+                report.graphs.iter().any(|(s, _)| s == "ambient occlusion"),
+                i == 1 && dirty,
+                "case {k}"
+            );
+            if i == 1 && dirty {
+                let plan = &report
+                    .graphs
+                    .iter()
+                    .find(|(s, _)| s == "frame attachments")
+                    .ok_or("no attachments")?
+                    .1;
+                let ao = plan
+                    .passes
+                    .iter()
+                    .find(|p| p.name.contains("ambient occlusion and softening"))
+                    .ok_or("no AO pair")?;
+                assert!(!ao.dependencies.is_empty(), "AO missing depth");
+                assert!(
+                    plan.passes
+                        .iter()
+                        .any(|p| p.dependencies.contains(&ao.index)),
+                    "missing forward AO reader {plan:?}"
+                );
+            }
+        }
+        let delta = images[0]
+            .iter()
+            .zip(&images[1])
+            .map(|(x, y)| x.abs_diff(*y))
+            .max()
+            .unwrap();
+        println!("ao case={k} max_delta={delta}");
+        assert_eq!(delta, 0);
+    }
+    let height = std::env::var("XRACK_AO_HEIGHT")
+        .ok()
+        .and_then(|s| s.parse::<u32>().ok())
+        .unwrap_or(720);
+    let width = height * 16 / 9;
+    let mut root = scene(width, height)?;
+    let target = renderers[0]
+        .device
+        .create_texture(&wgpu::TextureDescriptor {
+            label: Some("AO recording"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::COPY_SRC
+                | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+    let captures = [
+        crate::GpuPassCapture::default(),
+        crate::GpuPassCapture::default(),
+    ];
+    let turn = std::env::var("XRACK_EFFECT_ROUND")
+        .ok()
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or_default();
+    for round in 0..128 {
+        camera(&mut root, (round % 32) as f64 * 0.17 - 3., true);
+        let first = (round + turn) % 2;
+        for i in [first, 1 - first] {
+            TEST_BATCH.set(Some(i == 1));
+            let r = &mut renderers[i];
+            let id = round as u64 + 1;
+            captures[i].sample(r, id, 1);
+            let start = Instant::now();
+            let (_, image) = r.draw_offscreen(&root, &target, 1., &input)?;
+            let queued = Instant::now();
+            r.device.poll(wgpu::PollType::wait_indefinitely())?;
+            let done = Instant::now();
+            r.poll_viewport_gpu_timing();
+            let rows = captures[i].intervals(id);
+            let times = |all: bool| -> Result<(usize, u64)> {
+                let stages = rows.iter().filter(|r| {
+                    all || r.1.to_lowercase().contains("ambient occlusion")
+                        && !r.1.to_lowercase().contains("depth")
+                });
+                let begin = stages.clone().map(|r| r.2).min().ok_or("no AO interval")?;
+                Ok((
+                    stages.clone().count(),
+                    stages.map(|r| r.3).max().unwrap() - begin,
+                ))
+            };
+            let (count, ao) = times(false)?;
+            assert_eq!(count, 2 - i, "{rows:?}");
+            println!(
+                "ao,{round},{i},{},{},{},{ao},{count}",
+                (queued - start).as_nanos(),
+                (done - start).as_nanos(),
+                times(true)?.1
+            );
+            drop(image);
+        }
+    }
     Ok(())
 }

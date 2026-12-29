@@ -272,6 +272,7 @@ struct SoftEmitter {
     bursts: [ParticleBurst], velocity: vector3d, trail-segments: int,
     trail-duration: float, trail-fade: float, trail-end-scale: float,
     depth-fade-distance: float, particle-blend-mode: string, sprite: image,
+    depth-collision-radius: float, depth-restitution: float, smoke-density: float,
 }
 
 struct SoftProjection {
@@ -294,6 +295,10 @@ export component SoftParticlesDemo inherits Window {
 
     in-out property <float> gap: 0.18;
     in-out property <float> fade-distance: 0.8;
+    in property <float> contact-radius;
+    in property <float> restitution: 0.5;
+    in property <float> density;
+    in property <float> motion-z;
     in-out property <bool> surface: true;
     in-out property <bool> ribbons: false;
     in-out property <bool> msaa: false;
@@ -322,7 +327,11 @@ export component SoftParticlesDemo inherits Window {
         position: Point3D.new(root.ribbons ? -0.35 : 0, 0, root.gap),
         color: root.textured ? #ffffff : #ff6a36, size: 1.65, lifetime: 4, fade-out: 0,
         bursts: [ParticleBurst { time: 0, count: 1 }],
-        velocity: Vector3D.new(root.ribbons ? 1.5 : 0, 0, 0),
+        // The depth sweep should reach the panel before the ribbon head
+        // passes the far edge. The earlier sample also stays over its face.
+        velocity: Vector3D.new(!root.ribbons ? 0 : root.motion-z == 0 ? 1.5 : 0.68, 0, root.motion-z),
+        depth-collision-radius: root.contact-radius, depth-restitution: root.restitution,
+        smoke-density: root.density,
         trail-segments: root.ribbons ? 8 : 0, trail-duration: 0.65,
         trail-fade: 0, trail-end-scale: 1,
         depth-fade-distance: root.fade-distance, particle-blend-mode: root.blend,

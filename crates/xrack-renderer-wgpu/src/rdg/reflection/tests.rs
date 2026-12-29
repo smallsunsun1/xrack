@@ -1,6 +1,62 @@
 use super::*;
 
 #[test]
+fn rdg_depth_discard_requires_new_contents() -> Result<(), String> {
+    let mut g = FrameGraph::default();
+    let depth = g.resource(
+        "depth",
+        Kind::Attachment {
+            size: [16, 16],
+            format: wgpu::TextureFormat::Depth32Float,
+            samples: 1,
+        },
+        true,
+    );
+    let p = g.pass(
+        "draw",
+        Pipe::Graphics,
+        [depth.all(Access::DepthWrite)],
+        false,
+    );
+    g.discard_after(p, depth)?;
+    assert_eq!(g.compile(false)?.culled.len(), 1);
+    let mut bad = g.clone();
+    bad.pass("read", Pipe::Graphics, [depth.all(Access::DepthRead)], true);
+    assert!(
+        bad.compile(false)
+            .unwrap_err()
+            .contains("read after discard")
+    );
+    g.pass(
+        "replace",
+        Pipe::Graphics,
+        [depth.all(Access::DepthWrite)],
+        false,
+    );
+    g.pass("test", Pipe::Graphics, [depth.all(Access::DepthRead)], true);
+    let plan = g.compile(false)?;
+    assert_eq!(plan.passes.len(), 2);
+    assert_eq!(plan.passes[1].dependencies, [1]);
+    let mut illegal = FrameGraph::default();
+    let args = illegal.resource("draw arguments", Kind::Buffer { bytes: 20 }, true);
+    illegal.pass(
+        "indirect",
+        Pipe::Graphics,
+        [args.all(Access::Indirect)],
+        true,
+    );
+    assert!(illegal.compile(false).is_ok());
+    illegal.pass(
+        "invalid",
+        Pipe::Graphics,
+        [args.all(Access::DepthWrite)],
+        true,
+    );
+    assert!(illegal.compile(false).is_err());
+    Ok(())
+}
+
+#[test]
 fn rdg_reflected_ranges_keep_disjoint_writers_and_reject_overflow() -> Result<(), String> {
     let module = ShaderInterface::wgsl(
         r#"
@@ -99,10 +155,7 @@ fn rdg_attachment_validation_and_adjacent_barriers() -> Result<(), String> {
 #[test]
 #[ignore = "requires GPU"]
 fn rdg_sized_storage_reuse_keeps_shader_lengths() -> Result<(), Box<dyn std::error::Error>> {
-    let renderer = pollster::block_on(crate::Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))?;
+    let renderer = crate::rdg::tests::renderer()?;
     let (device, queue) = (&renderer.device, &renderer.queue);
     const SHADER: &str = r#"
         @group(0) @binding(0) var<storage,read> src:array<u32>;
@@ -206,6 +259,84 @@ fn rdg_sized_storage_reuse_keeps_shader_lengths() -> Result<(), Box<dyn std::err
     println!(
         "RDG arrayLength sum={value} allocated={} logical={}",
         plan.allocated_bytes, plan.logical_bytes
+    );
+    Ok(())
+}
+#[test]
+fn rdg_discard_only_invalidates_written_subresources() -> Result<(), String> {
+    let mut g = FrameGraph::default();
+    let depth = g.resource(
+        "cascades",
+        Kind::Image {
+            size: [64, 64],
+            format: wgpu::TextureFormat::Depth32Float,
+            layers: 3,
+            mips: 2,
+        },
+        true,
+    );
+    let layer0 = g.pass(
+        "base",
+        Pipe::Graphics,
+        [depth.at(0..1, Access::DepthWrite)],
+        false,
+    );
+    let layer1 = g.pass(
+        "temporary",
+        Pipe::Graphics,
+        [depth.at(2..3, Access::DepthLoad)],
+        false,
+    );
+    g.discard_after(layer1, depth)?;
+    let sample = g.pass(
+        "sample visible layers",
+        Pipe::Graphics,
+        [
+            depth.at(0..2, Access::Sample),
+            depth.at(3..6, Access::Sample),
+        ],
+        true,
+    );
+    let plan = g.compile(false)?;
+    assert_eq!(
+        plan.passes.iter().map(|p| p.index).collect::<Vec<_>>(),
+        [layer0, sample]
+    );
+    assert_eq!(plan.passes[1].dependencies, [layer0]);
+    let mut read = g.clone();
+    read.pass(
+        "illegal load",
+        Pipe::Graphics,
+        [depth.at(2..3, Access::DepthLoad)],
+        true,
+    );
+    assert!(
+        read.compile(false)
+            .unwrap_err()
+            .contains("read after discard")
+    );
+    g.export(depth)?;
+    assert!(g.compile(false).unwrap_err().contains("discarded output"));
+    let rewrite = g.pass(
+        "restore",
+        Pipe::Graphics,
+        [depth.at(2..3, Access::DepthWrite)],
+        false,
+    );
+    let all = g.pass(
+        "full read",
+        Pipe::Graphics,
+        [depth.all(Access::Sample)],
+        true,
+    );
+    let plan = g.compile(false)?;
+    assert_eq!(
+        plan.passes
+            .iter()
+            .find(|p| p.index == all)
+            .unwrap()
+            .dependencies,
+        [layer0, rewrite]
     );
     Ok(())
 }

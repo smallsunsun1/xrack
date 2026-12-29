@@ -2,6 +2,8 @@ use std::{collections::BTreeSet, ops::Range};
 
 use crate::{Length, Node, Point2D, Value, VecModel, Vector2D};
 
+mod edits;
+pub use edits::TileEdits;
 mod navigation;
 mod slopes;
 mod traffic;

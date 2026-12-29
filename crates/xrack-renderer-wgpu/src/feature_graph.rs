@@ -47,6 +47,7 @@ pub struct RenderFeatureGraph {
     slices: std::collections::BTreeSet<&'static str>,
     storage: BTreeMap<&'static str, u64>,
     tasks: Vec<Task>,
+    kernels: BTreeMap<usize, Kernel>,
     depth: bool,
     required: wgpu::Features,
     limit: Option<u64>,
@@ -89,14 +90,16 @@ impl RenderFeatureGraph {
         self.slices.insert(name);
         Ok(())
     }
-    /// Infer one storage-only compute task from its reachable WGSL bindings.
-    /// Map group-zero bindings to storage names in the feature declaration.
-    pub fn prepare_wgsl(
+    /// Declare and execute an immutable-input WGSL pass. The renderer owns
+    /// pipeline creation, zeroing, binding, dispatch and compatible batching.
+    /// Map all live group-zero storage bindings to feature buffer names.
+    pub fn dispatch_wgsl(
         &mut self,
         name: &'static str,
         source: &str,
         entry: &str,
         bindings: &[(u32, &'static str)],
+        grid: [u32; 3],
         weight: u32,
     ) -> Result<(), String> {
         use crate::rdg::{Access, BindingKind, ShaderInterface};
@@ -104,6 +107,14 @@ impl RenderFeatureGraph {
         let ep = shader.entry(entry)?;
         if ep.stage != wgpu::naga::ShaderStage::Compute {
             return Err("expected compute entry".into());
+        }
+        if grid.contains(&0)
+            || ep.workgroup_size.contains(&0)
+            || bindings.len() != ep.bindings.len()
+        {
+            return Err(format!(
+                "invalid dispatch extent or binding count for {name}"
+            ));
         }
         let mut reads = Vec::new();
         let mut writes = Vec::new();
@@ -118,6 +129,13 @@ impl RenderFeatureGraph {
             if matches.next().is_some() {
                 return Err("duplicate storage binding".into());
             }
+            if self
+                .storage
+                .get(resource)
+                .is_none_or(|bytes| *bytes < b.minimum_bytes)
+            {
+                return Err(format!("missing or undersized storage {resource}"));
+            }
             match b.access {
                 Some(Access::StorageRead) => reads.push(resource),
                 Some(Access::StorageWrite) => writes.push(resource),
@@ -128,7 +146,19 @@ impl RenderFeatureGraph {
                 }
             }
         }
-        self.prepare(name, &reads, &writes, weight)
+        let local = ep.workgroup_size;
+        self.prepare(name, &reads, &writes, weight)?;
+        self.kernels.insert(
+            self.tasks.len() - 1,
+            Kernel {
+                source: source.to_owned(),
+                entry: entry.to_owned(),
+                bindings: bindings.to_vec(),
+                grid,
+                local,
+            },
+        );
+        Ok(())
     }
     pub fn require(&mut self, features: wgpu::Features) {
         self.required |= features;
@@ -380,15 +410,29 @@ fn feature_graph_reflected_slices_hold_only_live_bytes() -> Result<(), String> {
     g.storage_slice("small", 1024)?;
     g.storage("middle", 256)?;
     g.prepare("first", &[], &["large"], 1)?;
-    g.prepare_wgsl("second", code, "run", &[(0, "large"), (1, "middle")], 1)?;
-    g.prepare_wgsl("third", code, "run", &[(0, "middle"), (1, "small")], 1)?;
+    g.dispatch_wgsl(
+        "second",
+        code,
+        "run",
+        &[(0, "large"), (1, "middle")],
+        [1; 3],
+        1,
+    )?;
+    g.dispatch_wgsl(
+        "third",
+        code,
+        "run",
+        &[(0, "middle"), (1, "small")],
+        [1; 3],
+        1,
+    )?;
     g.color("draw", &["small"], false)?;
     g.scratch_limit(4352);
     let layout = g.compile()?;
     assert_eq!(layout.bindings["large"], layout.bindings["small"]);
     assert_eq!(layout.bytes, 4352);
     assert!(
-        g.prepare_wgsl("bad", code, "run", &[(1, "middle")], 1)
+        g.dispatch_wgsl("bad", code, "run", &[(1, "middle")], [1; 3], 1)
             .is_err()
     );
     Ok(())
@@ -504,11 +548,185 @@ impl Scratch {
     }
 }
 
+struct Kernel {
+    source: String,
+    entry: String,
+    bindings: Vec<(u32, &'static str)>,
+    grid: [u32; 3],
+    local: [u32; 3],
+}
+struct CompiledKernel {
+    pipeline: wgpu::ComputePipeline,
+    group: wgpu::BindGroup,
+    grid: [u32; 3],
+}
+impl CompiledKernel {
+    fn command(&self) -> crate::rdg::Dispatch<'_> {
+        crate::rdg::Dispatch {
+            pipeline: &self.pipeline,
+            groups: std::slice::from_ref(&self.group),
+            grid: self.grid,
+        }
+    }
+}
+impl Kernel {
+    fn compile(
+        &self,
+        d: &wgpu::Device,
+        resources: FeatureResources<'_>,
+    ) -> Result<CompiledKernel, String> {
+        use xrack_painter::renderer::programs::DevicePrograms as _;
+        let limits = d.limits();
+        let [x, y, z] = self.local;
+        if self
+            .grid
+            .iter()
+            .any(|&v| v > limits.max_compute_workgroups_per_dimension)
+            || x > limits.max_compute_workgroup_size_x
+            || y > limits.max_compute_workgroup_size_y
+            || z > limits.max_compute_workgroup_size_z
+            || x.saturating_mul(y).saturating_mul(z) > limits.max_compute_invocations_per_workgroup
+            || self.bindings.len() > limits.max_storage_buffers_per_shader_stage as usize
+            || self
+                .bindings
+                .iter()
+                .any(|(i, _)| *i >= limits.max_bindings_per_bind_group)
+        {
+            return Err(format!(
+                "{} exceeds device compute limits",
+                resources.task.name
+            ));
+        }
+        let label = Some(resources.task.name);
+        let shader = d.cached_shader_module(wgpu::ShaderModuleDescriptor {
+            label,
+            source: wgpu::ShaderSource::Wgsl(self.source.as_str().into()),
+        });
+        let pipeline = d.cached_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label,
+            layout: None,
+            module: &shader,
+            entry_point: Some(&self.entry),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let entries = self
+            .bindings
+            .iter()
+            .map(|&(binding, name)| {
+                Ok::<_, String>(wgpu::BindGroupEntry {
+                    binding,
+                    resource: wgpu::BindingResource::Buffer(resources.storage_binding(name)?),
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let group = d.create_bind_group(&wgpu::BindGroupDescriptor {
+            label,
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &entries,
+        });
+        Ok(CompiledKernel {
+            pipeline,
+            group,
+            grid: self.grid,
+        })
+    }
+}
+
+struct FeatureBatch {
+    tasks: Vec<usize>,
+    kernels: Vec<CompiledKernel>,
+}
+struct PreparedFeature {
+    device: wgpu::Device,
+    buffers: Vec<Arc<wgpu::Buffer>>,
+    batches: Vec<FeatureBatch>,
+}
+
+impl PreparedFeature {
+    fn new(
+        device: &wgpu::Device,
+        graph: &RenderFeatureGraph,
+        layout: &Layout,
+        buffers: Vec<Arc<wgpu::Buffer>>,
+    ) -> Result<Self, String> {
+        let jobs = layout
+            .order
+            .iter()
+            .filter_map(|&i| {
+                graph.kernels.get(&i).map(|k| {
+                    (
+                        i,
+                        k,
+                        FeatureResources {
+                            task: &graph.tasks[i],
+                            layout,
+                            buffers: &buffers,
+                        },
+                    )
+                })
+            })
+            .collect::<Vec<_>>();
+        let compile = |n: usize| {
+            let (i, shader, resources) = jobs[n];
+            Ok::<_, String>((i, shader.compile(device, resources)?))
+        };
+        #[cfg(not(target_family = "wasm"))]
+        let programs = crate::rdg::prepare_parallel(jobs.len(), compile)?;
+        #[cfg(target_family = "wasm")]
+        let programs = (0..jobs.len())
+            .map(compile)
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut programs: BTreeMap<_, _> = programs.into_iter().collect();
+        let mut batches: Vec<FeatureBatch> = Vec::new();
+        let mut live = std::collections::BTreeSet::new();
+        for &i in &layout.order {
+            let task = &graph.tasks[i];
+            if task.writes.is_empty() {
+                break;
+            }
+            let kernel = programs.remove(&i);
+            // All clears must precede a compute pass. If a later output
+            // reuses even part of an earlier binding we cannot hoist that
+            // clear, so end the pass before the alias changes owners.
+            let extend = crate::rdg::adaptive()
+                && kernel.is_some()
+                && batches.last().is_some_and(|b| !b.kernels.is_empty())
+                && task
+                    .writes
+                    .iter()
+                    .all(|name| !live.contains(&layout.bindings[name]));
+            if !extend {
+                live.clear();
+                batches.push(FeatureBatch {
+                    tasks: Vec::new(),
+                    kernels: Vec::new(),
+                });
+            }
+            let group = batches
+                .last_mut()
+                .ok_or("missing feature recording group")?;
+            group.tasks.push(i);
+            if let Some(k) = kernel {
+                group.kernels.push(k);
+                for name in task.reads.iter().chain(&task.writes) {
+                    live.insert(layout.bindings[name]);
+                }
+            }
+        }
+        Ok(Self {
+            device: device.clone(),
+            buffers,
+            batches,
+        })
+    }
+}
+
 struct Plugin<P> {
     plugin: P,
     graph: RenderFeatureGraph,
     layout: Layout,
-    resident: RefCell<Option<(wgpu::Device, Vec<Arc<wgpu::Buffer>>)>>,
+    resident: RefCell<Option<PreparedFeature>>,
 }
 impl<P: RenderFeaturePlugin> SceneRenderExtension for Plugin<P> {
     fn needs_depth(&self) -> bool {
@@ -528,7 +746,7 @@ impl<P: RenderFeaturePlugin> SceneRenderExtension for Plugin<P> {
             crate::feature_profile::decision("plugin", "missing device features");
             return Err("unsupported GPU feature requirements".into());
         }
-        if cache.as_ref().is_none_or(|(old, _)| old != device) {
+        if cache.as_ref().is_none_or(|p| p.device != *device) {
             let limits = device.limits();
             if self.layout.sizes.iter().any(|&size| {
                 size > limits
@@ -539,30 +757,79 @@ impl<P: RenderFeaturePlugin> SceneRenderExtension for Plugin<P> {
             }
             let allocation = crate::feature_profile::begin("plugin storage");
             let (buffers, allocated) = ctx.targets.feature_buffers.allocate(device, &self.layout);
-            *cache = Some((device.clone(), buffers));
+            *cache = Some(PreparedFeature::new(
+                device,
+                &self.graph,
+                &self.layout,
+                buffers,
+            )?);
             if let Some(marker) = allocation {
                 marker.finish("allocate", 0, allocated);
             }
         }
-        let (_, buffers) = cache.as_ref().ok_or("missing feature buffers")?;
-        for &i in &self.layout.order {
-            let task = &self.graph.tasks[i];
-            if task.writes.is_empty() {
-                break;
+        let prepared = cache.as_ref().ok_or("missing feature buffers")?;
+        for batch in &prepared.batches {
+            for &i in &batch.tasks {
+                let task = &self.graph.tasks[i];
+                let resources = FeatureResources {
+                    task,
+                    layout: &self.layout,
+                    buffers: &prepared.buffers,
+                };
+                for &name in &task.writes {
+                    let target = resources.storage_binding(name)?;
+                    ctx.encoder
+                        .clear_buffer(target.buffer, 0, target.size.map(|v| v.get()));
+                }
             }
-            let resources = FeatureResources {
-                task,
-                layout: &self.layout,
-                buffers,
-            };
-            for &output in &task.writes {
-                let bind = resources.storage_binding(output)?;
-                ctx.encoder
-                    .clear_buffer(bind.buffer, 0, bind.size.map(|n| n.get()));
+            let task = &self.graph.tasks[batch.tasks[0]];
+            if batch.kernels.is_empty() {
+                let resources = FeatureResources {
+                    task,
+                    layout: &self.layout,
+                    buffers: &prepared.buffers,
+                };
+                crate::feature_profile::record(task.name, "plugin prepare", || {
+                    self.plugin.prepare(task.name, &mut ctx, resources)
+                })?;
+            } else {
+                if crate::rdg::capturing() {
+                    use crate::rdg::Access::{StorageRead, StorageWrite};
+                    let mut first = std::collections::BTreeSet::new();
+                    for &i in &batch.tasks {
+                        let task = &self.graph.tasks[i];
+                        let resources = FeatureResources {
+                            task,
+                            layout: &self.layout,
+                            buffers: &prepared.buffers,
+                        };
+                        for (set, access) in
+                            [(&task.reads, StorageRead), (&task.writes, StorageWrite)]
+                        {
+                            for &name in set {
+                                // No output can reuse a live slot inside the group. A read
+                                // of an earlier output stays local to this compute pass.
+                                if first.insert(self.layout.bindings[name]) {
+                                    let b = resources.storage_binding(name)?;
+                                    let bytes = b.size.map_or_else(|| b.buffer.size(), |s| s.get());
+                                    crate::rdg::compute_ranges([(b.buffer, 0..bytes, access)]);
+                                }
+                            }
+                        }
+                    }
+                }
+                crate::feature_profile::record(task.name, "plugin dispatch", || {
+                    crate::rdg::dispatches(
+                        ctx.encoder,
+                        task.name,
+                        batch.kernels.iter().map(|k| k.command()),
+                    );
+                });
+                crate::rdg::event(|| {
+                    serde_json::json!({"type":"batch","logical":batch.tasks.len(),"physical":1,"compute":1,
+                    "passes":batch.tasks.iter().map(|&i|self.graph.tasks[i].name).collect::<Vec<_>>() })
+                });
             }
-            crate::feature_profile::record(task.name, "plugin prepare", || {
-                self.plugin.prepare(task.name, &mut ctx, resources)
-            })?;
         }
         Ok(())
     }
@@ -571,8 +838,9 @@ impl<P: RenderFeaturePlugin> SceneRenderExtension for Plugin<P> {
             .resident
             .try_borrow()
             .map_err(|_| "recursive feature recording")?;
-        let (device, buffers) = cache.as_ref().ok_or("feature was not prepared")?;
-        if device != ctx.device {
+        let prepared = cache.as_ref().ok_or("feature was not prepared")?;
+        let buffers = &prepared.buffers;
+        if prepared.device != *ctx.device {
             return Err("feature changed devices during recording".into());
         }
         for &i in &self.layout.order {

@@ -117,6 +117,7 @@ pub(crate) struct WindowProfiler {
     pass_capture: Option<(u64, u64, xrack_renderer_wgpu::GpuPassCapture)>,
     draws: u64,
     replay: [u64; 8],
+    trace: [u64; 6],
     pub(crate) preparation: Preparation,
     pub(crate) actions: Recorder,
 }
@@ -133,7 +134,32 @@ struct Scheduling {
     prepare_ahead: bool,
     deferred: bool,
 }
+const TRACE_COLUMNS: &str = "ray_frames,ray_query_frames,path_frames,dlss_frames,dlss_rr_frames,ray_budget_skips,path_bounces";
+
+fn trace_delta(last: &mut [u64; 6], stats: &xrack_renderer_wgpu::SceneDrawStats) -> [u64; 7] {
+    let current = [
+        stats.ray_frames,
+        stats.ray_query_frames,
+        stats.path_frames,
+        stats.dlss_frames,
+        stats.dlss_rr_frames,
+        stats.ray_budget_skips,
+    ];
+    let mut result = [0; 7];
+    for (out, (now, previous)) in result.iter_mut().zip(current.into_iter().zip(*last)) {
+        *out = now.saturating_sub(previous);
+    }
+    // The configured bounce count persists in SceneDrawStats across
+    // menus. Report it only on submissions containing an actual path pass.
+    if result[2] != 0 {
+        result[6] = stats.path_bounces.into();
+    }
+    *last = current;
+    result
+}
+
 struct WindowFrame {
+    trace: [u64; 7],
     scheduling: Scheduling,
     adaptation: [u64; 5],
     pipelines: xrack_renderer_wgpu::PipelineActivity,
@@ -199,6 +225,7 @@ impl WindowProfiler {
                 }),
             draws: 0,
             replay: [0; 8],
+            trace: [0; 6],
             preparation: Preparation::default(),
         })
     }
@@ -353,6 +380,7 @@ impl WindowProfiler {
             stats.scene_depth_pyramids,
         ];
         self.rendered.push_back(WindowFrame {
+            trace: trace_delta(&mut self.trace, &stats),
             encoding: std::mem::take(&mut self.encoding),
             pipelines: self
                 .pso_start
@@ -421,7 +449,7 @@ impl Drop for WindowProfiler {
             let mut renders = BufWriter::new(File::create(path.with_extension("render.csv"))?);
             writeln!(
                 renders,
-                "frame,at_us,revision,width,height,raster_width,raster_height,samples,draws,prepare_us,acquire_us,draw_us,input_to_submit_us,shaded_candidates,shaded_hits,animated_hits,bundled_draws,shared_depth_draws,shared_shadow_ranges,merged_ranges,depth_pyramids,redraw_at_us,gate_us,drawable_us,prefetched,scale_samples,scale_feedback_ns,scale_presentations,scale_switches,motion_reconstruction_frames,pipeline_requests,pipeline_creations,pipeline_ns,creation_ns,ui_group_hits,ui_group_builds,forward_lights,{},prepare_ahead,deferred,drawable_wait_us,input_defer_us,input_overshoot_us",
+                "frame,at_us,revision,width,height,raster_width,raster_height,samples,draws,prepare_us,acquire_us,draw_us,input_to_submit_us,shaded_candidates,shaded_hits,animated_hits,bundled_draws,shared_depth_draws,shared_shadow_ranges,merged_ranges,depth_pyramids,redraw_at_us,gate_us,drawable_us,prefetched,scale_samples,scale_feedback_ns,scale_presentations,scale_switches,motion_reconstruction_frames,pipeline_requests,pipeline_creations,pipeline_ns,creation_ns,ui_group_hits,ui_group_builds,forward_lights,{},prepare_ahead,deferred,drawable_wait_us,input_defer_us,input_overshoot_us,{TRACE_COLUMNS}",
                 xrack_renderer_wgpu::EncodingSample::COLUMNS
             )?;
             for r in &self.rendered {
@@ -461,7 +489,7 @@ impl Drop for WindowProfiler {
                     write!(renders, ",{}", value)?;
                 }
                 let metrics = r.pipelines;
-                writeln!(
+                write!(
                     renders,
                     ",{},{},{},{},{},{},{},{},{},{},{},{},{}",
                     metrics.requests,
@@ -478,6 +506,10 @@ impl Drop for WindowProfiler {
                     s.input_defer_us,
                     s.input_overshoot_us
                 )?;
+                for count in r.trace {
+                    write!(renders, ",{count}")?;
+                }
+                writeln!(renders)?;
             }
             renders.flush()?;
             #[cfg(not(any(target_os = "android", target_os = "ios", target_family = "wasm")))]
@@ -533,4 +565,23 @@ impl Drop for WindowProfiler {
             eprintln!("XRack frame profile {}: {error}", path.display());
         }
     }
+}
+
+#[test]
+fn path_receipts_are_per_submission_and_never_reuse_menu_counters() {
+    let mut last = [0; 6];
+    let mut stats = xrack_renderer_wgpu::SceneDrawStats {
+        ray_frames: 1,
+        ray_query_frames: 1,
+        path_frames: 1,
+        path_bounces: 3,
+        dlss_frames: 1,
+        dlss_rr_frames: 1,
+        ..Default::default()
+    };
+    assert_eq!(trace_delta(&mut last, &stats), [1, 1, 1, 1, 1, 0, 3]);
+    assert_eq!(trace_delta(&mut last, &stats), [0; 7]);
+    stats.dlss_frames += 1;
+    assert_eq!(trace_delta(&mut last, &stats), [0, 0, 0, 1, 0, 0, 0]);
+    assert_eq!(trace_delta(&mut last, &Default::default()), [0; 7]);
 }

@@ -109,7 +109,8 @@ impl Planner {
             reuse,
             overlap,
             #[cfg(all(xrg_experiment, xrg_live))]
-            mlir: (features_only || use_mlir()).then(|| super::xrg_view::profile(device)),
+            mlir: (features_only || crate::optimization::view_mlir())
+                .then(|| super::xrg_view::profile(device)),
             #[cfg(all(xrg_experiment, xrg_live))]
             features_only,
             #[cfg(all(xrg_experiment, xrg_live))]
@@ -448,15 +449,6 @@ fn taps(lights: &[SceneLight], active: impl Fn(usize) -> bool) -> u8 {
     taps
 }
 
-#[cfg(all(xrg_experiment, xrg_live))]
-pub(super) fn use_mlir() -> bool {
-    match crate::optimization::setting("XRACK_XRG_VIEW").as_deref() {
-        Ok("off" | "rust") => false,
-        Ok("order" | "receiver" | "joint" | "prepared" | "auto" | "tune" | "mlir") => true,
-        _ => crate::optimization::setting("XRACK_XRG").as_deref() == Ok("live-mlir"),
-    }
-}
-
 /// A short and a long kernel write disjoint ranges. Keep the Rust schedule
 /// when native MLIR support is not linked or rejects this device's plan.
 pub(super) fn visibility_order(
@@ -472,7 +464,7 @@ pub(super) fn visibility_order(
         (true, true, false) => [Some(0), Some(1)],
     };
     #[cfg(all(xrg_experiment, xrg_live))]
-    if use_mlir() {
+    if crate::optimization::view_mlir() {
         let dump = std::env::var_os("XRACK_XRG_DUMP").is_some();
         if let Ok((order, t)) = xrg_plans::graph::view::visibility_order(
             small,

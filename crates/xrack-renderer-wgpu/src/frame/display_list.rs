@@ -4236,8 +4236,12 @@ pub struct DisplayBatchStats {
     pub recorded_fill_stacks: u64,
     /// Pixel-aligned sprite quads retained after validating the source lease.
     pub reused_sprite_quads: u64,
-    /// Tile quads reused for an unchanged viewport and data revision.
+    /// Contiguous image runs emitted in original sprite paint order.
+    pub sprite_texture_runs: u64,
+    /// Visible tile quads replayed without regenerating geometry or UVs.
     pub reused_tile_quads: u64,
+    /// Distinct visible cell edits, including inserted and removed tiles.
+    pub patched_tile_cells: u64,
     /// Sprite quads rebuilt when their item or geometry changed.
     pub prepared_sprite_quads: u64,
     /// Mixed scopes in which every material run was replayed.

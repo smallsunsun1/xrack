@@ -78,7 +78,7 @@ impl ScreenProgram {
         projection: screen_depth::Mode,
         clip: bool,
         stats: &mut PipelineCoverage,
-    ) -> &PassPipeline {
+    ) -> Result<&PassPipeline, String> {
         let clip = clip && matches!(entry, "trace" | "trace_shared");
         let projection = if entry == "denoise_indirect" {
             screen_depth::Mode::Flat
@@ -98,7 +98,7 @@ impl ScreenProgram {
             clip,
         };
         stats.draws += 1;
-        match self.pipelines.ready.entry(id) {
+        Ok(match self.pipelines.ready.entry(id) {
             std::collections::hash_map::Entry::Occupied(v) => {
                 stats.cached += 1;
                 v.into_mut()
@@ -108,12 +108,12 @@ impl ScreenProgram {
                 if let Some(slot) = self.pipelines.pending.remove(&id) {
                     if let Some(Some(value)) = slot.get() {
                         stats.prewarmed += 1;
-                        return v.insert(value.clone());
+                        return Ok(v.insert(value.clone()));
                     }
                     stats.late += 1;
                 }
                 stats.cold += 1;
-                let targets = self.reflected.entry(entry).expect("reflected pass").colors;
+                let targets = self.reflected.entry(entry)?.colors;
                 v.insert(PassPipeline::new(
                     d,
                     &self.shader,
@@ -124,7 +124,7 @@ impl ScreenProgram {
                     targets,
                 ))
             }
-        }
+        })
     }
 }
 impl crate::Renderer {

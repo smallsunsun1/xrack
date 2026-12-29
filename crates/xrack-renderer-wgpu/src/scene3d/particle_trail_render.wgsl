@@ -10,10 +10,11 @@ fn prepared_trail(vertex: u32, index: u32) -> SpriteVertex {
         start_velocity = trail_points[base].center_age.xyz;
     }
     let point = vertex / 2u;
-    let younger = trail_points[first + max(point, 1u) - 1u].center_age.xyz;
-    let older = trail_points[first + min(point + 1u, segments)].center_age.xyz;
-    return trail_point_vertex(vertex, particle, trail_points[first].center_age.w,
-        trail_points[first + point], younger, older, start_velocity);
+    let younger=contact_point(particle,trail_points[first+max(point,1u)-1u],start_velocity);
+    let older=contact_point(particle,trail_points[first+min(point+1u,segments)],start_velocity);
+    return trail_point_vertex(vertex,particle,trail_points[first].center_age.w,
+        contact_point(particle,trail_points[first+point],start_velocity),
+        younger.center_age.xyz,older.center_age.xyz,start_velocity);
 }
 
 @vertex

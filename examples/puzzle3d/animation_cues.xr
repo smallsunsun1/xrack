@@ -1,4 +1,4 @@
-import { AnimationMarker3D, AnimationPlayer3D, AnimationRootMotion3D, RootMotionWarp3D } from "../../crates/xrack/ui/animation3d.xr";
+import { AnimationMarker3D, AnimationPlayer3D, AnimationRootMotion3D, RootMotionWarp3D, RootMotionSample3D, InertialSkeleton3D, RootMotionPoseOverride3D } from "../../crates/xrack/ui/animation3d.xr";
 
 struct CueMaterial { unlit: bool }
 
@@ -406,4 +406,59 @@ export component MotionDock inherits Window {
     BerthButton { x: 318px; y: 478px; label: "Exhaust"; active <- root.exhaust; chosen => { root.exhaust = !root.exhaust; } }
     Text { x: 466px; y: 488px; width: 395px; horizontal-alignment: right; font-size: 14px; color: #97abc3;
         text: "Compare both end poses at the same clip time."; }
+}
+
+// Headless choreography fixture. The same local pose list can be bound to
+// Model3D.animation-node-overrides after the animation graph is evaluated.
+export component MotionHandoff inherits Window {
+    width: 320px; height: 180px;
+    in property <string> rig: "carrier";
+    in property <float> bone-x;
+    in property <float> yaw;
+    in property <float> stretch: 1;
+    in property <float> lane;
+    in property <float> turn;
+    in property <bool> duplicate;
+    private property <RootMotionPoseOverride3D> hip <- RootMotionPoseOverride3D {
+        node: "#0", translation: Vector3D.new(root.bone-x,0,0),
+        rotation: Quaternion3D.from-axis-angle(Vector3D.new(0,1,0),root.yaw),
+        scale: Vector3D.new(root.stretch,1,1),
+    };
+    blend := InertialSkeleton3D {
+        rig <- root.rig;
+        pose <- root.duplicate ? [root.hip,root.hip] : [root.hip];
+    }
+    private property <RootMotionPoseOverride3D> shown <- Model.at(blend.overrides,0,root.hip);
+    out property <float> position-x <- root.shown.translation.x;
+    out property <float> scale-x <- root.shown.scale.x;
+    out property <vector3d> forward <- Quaternion3D.rotate(root.shown.rotation,Vector3D.new(1,0,0));
+    out property <bool> carrying <- blend.inertializing;
+    public function step-pose(dt: float, duration: float) -> bool { blend.step-motion(dt,duration) }
+    public function reset-pose() { blend.reset-motion(); }
+
+    driver := AnimationRootMotion3D {
+        source: @mesh-url("models/animated-panel.glb");
+        clip-name: "Slide"; node: "#0"; extract-yaw: true;
+    }
+    private property <RootMotionWarp3D> target <- RootMotionWarp3D {
+        start: 0, end: 1, target: Vector3D.new(4,0,root.lane), yaw: root.turn,
+    };
+    private property <RootMotionSample3D> reached;
+    out property <float> cursor;
+    out property <vector3d> placed <- root.reached.displacement;
+    out property <vector3d> direction <- Quaternion3D.rotate(root.reached.rotation,Vector3D.new(1,0,0));
+    private property <RootMotionSample3D> fixed <- driver.warped-between(0,root.cursor,root.target);
+    out property <vector3d> fixed-goal <- root.fixed.displacement;
+    public function restart() {
+        root.reached = driver.between(0,0);
+        root.cursor = 0;
+    }
+    public function follow(at: float) -> bool {
+        let sample = driver.tracked-at(root.cursor,at,root.target,root.reached);
+        if sample.valid {
+            root.reached = sample;
+            root.cursor = at;
+        }
+        sample.valid
+    }
 }

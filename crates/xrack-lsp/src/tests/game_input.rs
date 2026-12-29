@@ -936,6 +936,22 @@ fn phase_sync_lighting_and_particle_tracks_complete_from_game_imports() {
             "shadow-grid",
         ),
         (
+            r#"import { LitLayer2D } from "lighting2d.xr"; component App inherits Window { LitLayer2D { shadow-ed| } }"#,
+            "shadow-edges",
+        ),
+        (
+            r#"import { ShadowE| } from "lighting2d.xr"; component App inherits Window {}"#,
+            "ShadowEdge2D",
+        ),
+        (
+            r#"import { TileLight2D } from "tile_lighting.xr"; component App inherits Window { TileLight2D { first-col| } }"#,
+            "first-column",
+        ),
+        (
+            r#"import { TileLight2D as Light } from "tile_lighting.xr"; component App inherits Window { lamp := Light {} property <point2d> o <- lamp.grid-or|; }"#,
+            "grid-origin",
+        ),
+        (
             r#"import { TileLight2D as Light } from "tile_lighting.xr"; component App inherits Window { lamp := Light {} property <length> w <- lamp.grid-wi|; }"#,
             "grid-width",
         ),

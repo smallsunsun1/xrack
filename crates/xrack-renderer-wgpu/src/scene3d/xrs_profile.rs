@@ -7,8 +7,16 @@ use std::{
     sync::{OnceLock, mpsc},
 };
 
-const LIMIT: usize = 16;
-type Record = [u64; 6];
+// Match the renderer's bounded resident workload set. Keep the three
+// candidate medians in the same atomic record as the incumbent.
+const LIMIT: usize = 64;
+const MAX_BYTES: u64 = 16384;
+type Record = [u64; 9];
+fn record(id: u64, [choice, ns, shape, frame]: [u64; 4], [a, b, c]: [u64; 3]) -> Record {
+    let mut row = [id, choice, ns, shape, frame, a, b, c, 0];
+    row[8] = hash(&row[..8]);
+    row
+}
 
 fn hash(value: impl Hash) -> u64 {
     let mut h = DefaultHasher::new();
@@ -23,9 +31,9 @@ fn read(path: &std::path::Path) -> Vec<Record> {
     };
     if !file
         .metadata()
-        .is_ok_and(|v| v.is_file() && v.len() <= 8192)
-        || file.take(8193).read_to_end(&mut bytes).is_err()
-        || bytes.len() > 8192
+        .is_ok_and(|v| v.is_file() && v.len() <= MAX_BYTES)
+        || file.take(MAX_BYTES + 1).read_to_end(&mut bytes).is_err()
+        || bytes.len() as u64 > MAX_BYTES
     {
         return vec![];
     }
@@ -118,7 +126,7 @@ impl Cache {
         let limits = device.limits();
         // Increment revision when codegen or the measurement policy changes.
         hash((
-            "xrs-profile-v1",
+            "xrs-profile-v2",
             env!("CARGO_PKG_VERSION"),
             info.name,
             info.vendor,
@@ -166,7 +174,12 @@ impl Cache {
         true
     }
 
+    #[cfg(any(xrg_experiment, test))]
     pub fn lookup(&self, key: impl Hash) -> Option<[u64; 4]> {
+        self.lookup_race(key).map(|(winner, _)| winner)
+    }
+
+    pub fn lookup_race(&self, key: impl Hash) -> Option<([u64; 4], [u64; 3])> {
         let id = hash(key);
         let row = match &self.target {
             Store::Session(scope) => SESSION.with_borrow(|rows| {
@@ -176,18 +189,23 @@ impl Cache {
             }),
             Store::Disk(_) => self.records.iter().find(|r| r[0] == id).copied(),
         }?;
-        if hash(&row[..5]) != row[5]
+        if hash(&row[..8]) != row[8]
+            || row[5..8].iter().any(|&ns| ns > 1_000_000_000)
             || !(1..=1_000_000_000).contains(&row[2])
             || row[4] > 1_000_000_000
         {
             return None;
         }
-        Some([row[1], row[2], row[3], row[4]])
+        Some(([row[1], row[2], row[3], row[4]], [row[5], row[6], row[7]]))
     }
 
+    #[cfg(any(xrg_experiment, test))]
     pub fn store(&mut self, key: impl Hash, data: [u64; 4]) {
-        let mut row = [hash(key), data[0], data[1], data[2], data[3], 0];
-        row[5] = hash(&row[..5]);
+        self.store_race(key, data, [0; 3]);
+    }
+
+    pub fn store_race(&mut self, key: impl Hash, data: [u64; 4], medians: [u64; 3]) {
+        let row = record(hash(key), data, medians);
         let dest = match &self.target {
             Store::Session(scope) => {
                 SESSION.with_borrow_mut(|rows| {
@@ -227,10 +245,12 @@ fn bad_profile_rows_are_ignored() {
     let path = dir.path().join("test.json");
     std::fs::write(&path, b"broken").unwrap();
     assert!(read(&path).is_empty());
-    std::fs::write(&path, [0; 8193]).unwrap();
+    std::fs::write(&path, b"[[1,2,3,4,5,6]]").unwrap();
+    assert!(read(&path).is_empty());
+    std::fs::write(&path, [0; MAX_BYTES as usize + 1]).unwrap();
     assert!(read(&path).is_empty());
     let mut cache = Cache::load(path.clone()).unwrap();
-    for id in 0..20 {
+    for id in 0..LIMIT as i32 + 4 {
         cache.store(id, [1, 400, 0, 0]);
     }
     drain();
@@ -238,10 +258,20 @@ fn bad_profile_rows_are_ignored() {
     cache.records = read(&path);
     assert_eq!(cache.records.len(), LIMIT);
     assert!(cache.lookup(0).is_none());
-    assert_eq!(cache.lookup(19), Some([1, 400, 0, 0]));
+    let newest = LIMIT as i32 + 3;
+    assert_eq!(cache.lookup(newest), Some([1, 400, 0, 0]));
     cache.records[0][1] = u64::MAX;
-    assert!(cache.lookup(19).is_none());
+    assert!(cache.lookup(newest).is_none());
     cache.store(21, [1, 0, 0, 0]);
     assert!(cache.lookup(21).is_none());
+    cache.store_race(32, [0, 400, 33, 600], [400, 500, 790]);
+    drain();
+    cache.records = read(&path);
+    assert_eq!(
+        cache.lookup_race(32),
+        Some(([0, 400, 33, 600], [400, 500, 790]))
+    );
+    cache.records[0][7] += 1;
+    assert_eq!(cache.lookup_race(32), None);
     drain();
 }

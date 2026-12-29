@@ -735,3 +735,122 @@ fn docking_reuses_the_gltf_clock_and_preserves_both_nozzle_offsets() -> TestResu
     assert!(!app.get_playing() && app.get_time() == 1.);
     Ok(())
 }
+
+#[test]
+fn impact_study_reconstructs_impacts_and_smoke_at_the_same_playhead() -> TestResult {
+    const FILE: &str = "examples/puzzle3d/impact_study.xr";
+    let preview =
+        xrack_compiler::prepare_preview(include_str!("impact_study.xr"), FILE, Default::default())?;
+    let (program, _) = Program::from_module_with_file_resources(&preview.module, FILE, None)?;
+    let live = program.create("ImpactStudy")?;
+    let mut app = impact_study_ui::ImpactStudy::new();
+    // Compare the deterministic particle clock independently of a stochastic
+    // scene lighting history. Check the ray path on both backends below.
+    app.set_traced(false);
+    live.set("traced", false.into())?;
+    app.set_auto_clock(false);
+    live.set("auto-clock", false.into())?;
+    let weak = app.as_weak();
+    let mut native = PreviewScene::new(Box::new(app));
+    let mut interpreted = PreviewScene::new(Box::new(live.clone()));
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut a = Renderer::with_device(device.clone())?;
+    let mut b = Renderer::with_device(device)?;
+    let mut sample = |name: &str,
+                      seconds: f64,
+                      contact: bool,
+                      smoke: bool,
+                      trails: bool,
+                      lighting: bool|
+     -> TestResult<Vec<u8>> {
+        let mut ui = weak.upgrade().ok_or("impact view")?;
+        ui.set_time(seconds);
+        ui.set_traced(name == "traced");
+        live.set("traced", Value::Bool(name == "traced"))?;
+        ui.set_contact(contact);
+        ui.set_smoke(smoke);
+        ui.set_trails(trails);
+        ui.set_illuminated(lighting);
+        live.set("time", Value::Float(seconds))?;
+        for (k, x) in [
+            ("contact", contact),
+            ("smoke", smoke),
+            ("trails", trails),
+            ("illuminated", lighting),
+        ] {
+            live.set(k, Value::Bool(x))?;
+        }
+        let before = a.scene_draw_stats();
+        let png = native.render(&mut a)?;
+        assert!(png == interpreted.render(&mut b)?, "impact {name}");
+        assert_eq!(live.take_error(), None);
+        let after = a.scene_draw_stats();
+        assert_eq!(
+            after.particle_depth_captures - before.particle_depth_captures,
+            1
+        );
+        assert_eq!(
+            after.particle_trail_segments > before.particle_trail_segments,
+            trails
+        );
+        if let Some(folder) = std::env::var_os("TEST_UNDECLARED_OUTPUTS_DIR") {
+            std::fs::write(
+                std::path::PathBuf::from(folder).join(format!("impact-{name}.png")),
+                png,
+            )?;
+        }
+        let frame = xrack_assets::decode_png(png)?;
+        assert_eq!(frame.size, [920, 548]);
+        Ok(frame.rgba[4 * 920 * 60..4 * 920 * 474].to_vec())
+    };
+    let original = sample("study", 1.8, true, true, true, true)?;
+    let clear = sample("clear", 1.8, true, false, true, true)?;
+    let fall = sample("fall", 1.8, false, false, true, true)?;
+    // The near edge of the workbench ends just above this strip. A full
+    // ballistic step would miss the slab and show sparks below that edge.
+    let sparks_below = |frame: &[u8]| {
+        frame
+            .as_chunks::<{ 920 * 4 }>()
+            .0
+            .iter()
+            .skip(459 - 60)
+            .flat_map(|row| row[330 * 4..585 * 4].as_chunks::<4>().0)
+            .filter(|px| px[0] > 170 && px[1] > 70 && px[2] < 180)
+            .count()
+    };
+    let blocked = sparks_below(&clear);
+    let free = sparks_below(&fall);
+    assert!(
+        free > 30 && blocked * 8 < free,
+        "sparks below platform: {blocked} with contact, {free} without"
+    );
+    let unlit = sample("unlit", 1.8, true, true, true, false)?;
+    let dot = sample("sprites", 1.8, true, true, false, true)?;
+    let next = sample("next", 2.1, true, true, true, true)?;
+    let rewind = sample("rewind", 1.8, true, true, true, true)?;
+    assert!(original == rewind, "replay depends on frame history");
+    sample("traced", 1.8, true, true, true, true)?;
+    let difference = |x: &[u8], y: &[u8]| {
+        x.as_chunks::<4>()
+            .0
+            .iter()
+            .zip(y.as_chunks::<4>().0)
+            .filter(|(x, y)| (0..3).any(|k| x[k].abs_diff(y[k]) > 3))
+            .count()
+    };
+    for (name, a, b) in [
+        ("impact", &clear, &fall),
+        ("smoke", &original, &clear),
+        ("lighting", &original, &unlit),
+        ("trails", &original, &dot),
+        ("motion", &original, &next),
+    ] {
+        let n = difference(a, b);
+        eprintln!("{name} changed {n} pixels");
+        assert!(n > 100, "{name}: {n}");
+    }
+    Ok(())
+}

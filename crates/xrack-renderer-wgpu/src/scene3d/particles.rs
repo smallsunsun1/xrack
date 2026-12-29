@@ -38,7 +38,7 @@ use super::{
 const VIEW_BYTES: usize = 160 + super::SECTION_UNIFORM_BYTES;
 const VIEW_CACHE_CAPACITY: usize = 32;
 // Every emitter occupies fourteen aligned vec4 slots in the shader.
-const EMITTER_BYTES: usize = 224;
+const EMITTER_BYTES: usize = 240;
 const MOTION_BYTES: usize = 208;
 const TRAIL_BYTES: usize = 48;
 const POSE_BYTES: usize = 80;
@@ -103,6 +103,19 @@ impl<'a> DisplayDepth<'a> {
     }
 }
 
+fn intersection_shader(source: &str) -> String {
+    let mut output=source.replacen(
+        "return 1.0; // XRack particle intersection fade",
+        "return sample_intersection(position, distance);",1,
+    ).replacen(
+        "return center; // XRack particle depth contact",
+        "return contact_position(center,velocity,emitter.gravity.xyz,age,emitter.interaction.xy);",1,
+    );
+    output.push('\n');
+    output.push_str(include_str!("particle_contact.wgsl"));
+    output
+}
+
 fn display_depth_shader(source: &str, multi: bool) -> String {
     let mut output = source.replacen(
         "return 1.0; // XRack particle intersection fade",
@@ -124,6 +137,27 @@ fn display_depth_shader(source: &str, multi: bool) -> String {
             .replace("SAMPLE_COUNT", samples),
     );
     output
+}
+
+#[test]
+fn contact_particles_validate_without_changing_the_depth_buffer_contract() {
+    use wgpu::naga::{front::wgsl, valid};
+    for (tracked, oriented, sorted) in [(false, false, false), (true, true, true)] {
+        let source =
+            intersection_shader(&particles_shader(tracked, oriented, sorted, false, false));
+        let module = wgsl::parse_str(&source)
+            .unwrap_or_else(|error| panic!("{}", error.emit_to_string(&source)));
+        valid::Validator::new(valid::ValidationFlags::all(), valid::Capabilities::all())
+            .validate(&module)
+            .unwrap();
+        let stride = module.types.iter().find_map(|(_, ty)| match &ty.inner {
+            wgpu::naga::TypeInner::Struct { span, .. } if ty.name.as_deref() == Some("Emitter") => {
+                Some(*span as usize)
+            }
+            _ => None,
+        });
+        assert_eq!(stride, Some(EMITTER_BYTES));
+    }
 }
 
 #[test]
@@ -521,7 +555,10 @@ impl<'a> ParticleDraw<'a> {
     /// require the original scene attachments and ordering.
     pub fn can_overlay(&self) -> bool {
         self.emitters.iter().all(|(e, _, _)| {
-            e.model.is_none() && e.depth_fade_distance == 0. && e.blend == ParticleBlend::SourceOver
+            e.model.is_none()
+                && e.depth_fade_distance == 0.
+                && e.depth_collision_radius == 0.
+                && e.blend == ParticleBlend::SourceOver
         })
     }
 
@@ -555,7 +592,10 @@ impl<'a> ParticleDraw<'a> {
     pub fn depth_fade(&self, weighted: bool) -> Option<bool> {
         self.emitters
             .iter()
-            .filter(|(emitter, _, _)| emitter.model.is_none() && emitter.depth_fade_distance > 0.0)
+            .filter(|(emitter, _, _)| {
+                emitter.model.is_none()
+                    && (emitter.depth_fade_distance > 0.0 || emitter.depth_collision_radius > 0.)
+            })
             .map(|(emitter, _, _)| !weighted || emitter.blend != ParticleBlend::SourceOver)
             .reduce(|direct, next| direct || next)
     }
@@ -662,6 +702,7 @@ struct Batch {
     slots: usize,
     affected: bool,
     depth_fade: bool,
+    collision: bool,
     shadow_bounds: Option<[[f32; 3]; 2]>,
     shadow_ranks: Vec<u16>,
 }
@@ -678,6 +719,7 @@ impl Batch {
             slots: 0,
             affected: false,
             depth_fade: false,
+            collision: false,
             shadow_bounds: None,
             shadow_ranks: Vec::new(),
         }
@@ -689,7 +731,8 @@ impl Batch {
             .map_or(0, |start| start as i32 - self.instances as i32);
         self.instances += sample.count;
         self.affected |= mask != 0;
-        self.depth_fade |= emitter.depth_fade_distance > 0.0;
+        self.collision |= emitter.depth_collision_radius > 0.;
+        self.depth_fade |= emitter.depth_fade_distance > 0.0 || self.collision;
         if self.material.casts_shadow && !self.shadow_ranks.contains(&emitter.section_rank()) {
             self.shadow_ranks.push(emitter.section_rank());
         }
@@ -884,6 +927,15 @@ impl Batch {
                 offset as f32,
             ],
         );
+        append_floats(
+            bytes,
+            [
+                emitter.depth_collision_radius,
+                emitter.depth_restitution,
+                emitter.smoke_density,
+                emitter.light_anisotropy,
+            ],
+        );
     }
 
     fn upload(mut self, device: &wgpu::Device) -> GpuParticleBatch {
@@ -906,7 +958,8 @@ impl Batch {
             }),
             trails: (self.material.trail_segments != 0).then(|| {
                 self.trails.resize(MAX_PARTICLE_EMITTERS * TRAIL_BYTES, 0);
-                for value in [self.material.trail_segments, 0, 0, 0] {
+                let header = u32::from(!self.pose_settings.is_empty() || self.collision);
+                for value in [self.material.trail_segments, header, 0, 0] {
                     self.trails.extend_from_slice(&value.to_ne_bytes());
                 }
                 buffer(
@@ -932,6 +985,7 @@ impl Batch {
             instances: self.instances,
             affected: self.affected,
             depth_fade: self.depth_fade,
+            collision: self.collision,
             shadow_bounds: self.shadow_bounds,
             shadow_ranks: self.shadow_ranks,
         }
@@ -949,6 +1003,7 @@ pub(super) struct GpuParticleBatch {
     pub instances: u32,
     affected: bool,
     depth_fade: bool,
+    collision: bool,
     shadow_bounds: Option<[[f32; 3]; 2]>,
     shadow_ranks: Vec<u16>,
 }
@@ -978,7 +1033,7 @@ impl GpuParticleBatch {
                 affectors: affectors.filter(|_| self.affected),
                 instances: self.instances,
                 segments: self.material.trail_segments,
-                world_oriented: self.pose_settings.is_some(),
+                needs_velocity: self.pose_settings.is_some() || self.collision,
             },
         );
         *slot += usize::from(self.trail_path.is_some());
@@ -1392,12 +1447,20 @@ impl ParticlePipelines {
             let lighting = emitter.lights.as_ref().map(|lights| {
                 let layers = emitter.layers & layer_mask;
                 let node_rank = emitter.node_rank();
+                let directional_phase = emitter.light_anisotropy != 0.;
                 prepared_lights
-                    .entry((Arc::as_ptr(lights), layers, node_rank))
+                    .entry((Arc::as_ptr(lights), layers, node_rank, directional_phase))
                     .or_insert_with(|| {
                         self.sprite_lights.get(
                             device,
-                            LightSet::for_particles(draw.node, lights, geometry, layers, node_rank),
+                            LightSet::for_particles(
+                                draw.node,
+                                lights,
+                                geometry,
+                                layers,
+                                node_rank,
+                                directional_phase,
+                            ),
                             [0; MAX_SCENE_LIGHTS],
                         )
                     })
@@ -1706,7 +1769,7 @@ impl ParticlePipelines {
                     path.push('\n');
                     path.push_str(&include_str!("particle_trail_render.wgsl")
                         .replace("XRACK_TRAIL_BINDING", &PARTICLE_TRAIL_BINDING.to_string())
-                        .replace("XRACK_TRAIL_HEADER_ROWS", if oriented { "1u" } else { "0u" }));
+                        .replace("XRACK_TRAIL_HEADER_ROWS","trails.segment_count.y"));
                     std::borrow::Cow::Owned(path)
                 } else {
                     source
@@ -1714,7 +1777,7 @@ impl ParticlePipelines {
                 let source = if lighting.is_some() {
                     let mut lit = source.replacen(
                         "return color; // XRack particle lighting",
-                        "return color * particle_irradiance(world);",
+                        "return color * particle_irradiance(world,phase);",
                         1,
                     );
                     lit.push_str("\n");
@@ -1722,11 +1785,19 @@ impl ParticlePipelines {
                     lit.push_str(&format!("\n@group(0) @binding({PARTICLE_LIGHT_BINDING}) var<uniform> lighting: Lighting;\n"));
                     lit.push_str(
                         r#"
-fn particle_irradiance(world: vec3<f32>) -> vec3<f32> {
+fn particle_irradiance(world: vec3<f32>,phase:f32) -> vec3<f32> {
     var irradiance = lighting.ambient.rgb;
     let cluster_bits = cluster_mask(world, u32(lighting.settings.x));
     for (var index = next_light(cluster_bits, 0u, u32(lighting.settings.x)); index < u32(lighting.settings.x); index = next_light(cluster_bits, index + 1u, u32(lighting.settings.x))) {
-        irradiance += incident_light(lighting.lights[index], world).radiance;
+        let light = incident_light(lighting.lights[index],world);
+        var weight=1.;
+        if phase!=0. {
+            // Henyey-Greenstein phase relative to isotropic scattering.
+            let cosine=clamp(dot(light.axis,view.view_depth.xyz),-1.,1.);
+            let d=max(.0001,1.+phase*phase-2.*phase*cosine);
+            weight=(1.-phase*phase)/(d*sqrt(d));
+        }
+        irradiance += light.radiance*weight;
     }
     return min(irradiance, vec3<f32>(1000000.0));
 }
@@ -1739,11 +1810,7 @@ fn particle_irradiance(world: vec3<f32>) -> vec3<f32> {
                 let source = if display.is_some() {
                     std::borrow::Cow::Owned(display_depth_shader(&source,display_msaa))
                 } else if soft.is_some() {
-                    std::borrow::Cow::Owned(source.replacen(
-                        "return 1.0; // XRack particle intersection fade",
-                        "return sample_intersection(position, distance);",
-                        1,
-                    ))
+                    std::borrow::Cow::Owned(intersection_shader(&source))
                 } else {
                     source
                 };

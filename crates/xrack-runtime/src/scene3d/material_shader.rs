@@ -216,6 +216,25 @@ fn xr_set_graph_occlusion(visibility: f32) {
     xr_graph_occlusion = clamp(visibility, 0.0, 1.0);
 }
 
+// Optional dielectric responses, kept outside the surface constructor.
+// A shader can select one response per invocation, including by mask.
+var<private> xr_tissue_profile: vec2f;
+var<private> xr_fiber_profile: vec4f;
+fn material_subsurface(amount: f32, radius_mm: f32) {
+    xr_fiber_profile = vec4f(0.);
+    xr_tissue_profile = vec2f(0.);
+    if amount>0. && amount<=1e20 && radius_mm>0. && radius_mm<=1e20 {
+        xr_tissue_profile = vec2f(min(amount,1.),clamp(radius_mm,.25,8.));
+    }
+}
+fn material_hair(tangent: vec3f, strength: f32) {
+    xr_tissue_profile = vec2f(0.);
+    xr_fiber_profile = vec4f(0.);
+    if strength>0. && strength<=1e20 && all(abs(tangent)<vec3f(1e10)) {
+        xr_fiber_profile = vec4f(tangent,min(strength,1.));
+    }
+}
+
 struct XrMaterialSurface {
     base_color: vec3<f32>,
     emissive: vec3<f32>,
@@ -296,12 +315,22 @@ pub struct MaterialHooks {
 impl MaterialHooks {
     const HEADER: &str = "// XRack material hooks: ";
 
-    pub fn from_source(source: &str) -> Self {
-        let mask = source
+    fn mask(source: &str) -> u16 {
+        source
             .strip_prefix(Self::HEADER)
             .and_then(|rest| rest.split_once('\n'))
-            .and_then(|(mask, _)| u8::from_str_radix(mask, 16).ok())
-            .unwrap_or(0);
+            .and_then(|(mask, _)| u16::from_str_radix(mask, 16).ok())
+            .unwrap_or(0)
+    }
+
+    /// Conservative shader capabilities, independent of the current pose.
+    pub fn optical_profiles(source: &str) -> (bool, bool) {
+        let mask = Self::mask(source);
+        (mask & 128 != 0, mask & 256 != 0)
+    }
+
+    pub fn from_source(source: &str) -> Self {
+        let mask = Self::mask(source);
         Self {
             vertex: mask & 1 != 0,
             surface: mask & 2 != 0,
@@ -333,6 +362,11 @@ impl MaterialHooks {
             | (u8::from(self.capture_position) << 4)
             | (u8::from(self.data) << 5)
             | (u8::from(self.indexed_data) << 6);
+        // Inspect source only at preparation time. Masks can change
+        // dynamically without reclassifying a scene or rebuilding a BLAS.
+        let mask = u16::from(mask)
+            | (u16::from(self.surface && source.contains("material_subsurface")) << 7)
+            | (u16::from(self.surface && source.contains("material_hair")) << 8);
         let mut prepared = format!(
             "{}{mask:x}\n{source}\nconst XRACK_VERTEX_PROGRAM: bool = {};\nconst XRACK_DIRECT_LIGHT_PROGRAM: bool = {};\nconst XRACK_AMBIENT_PROGRAM: bool = {};\nconst XRACK_MATERIAL_UV_GRADIENTS: bool = {};\n",
             Self::HEADER,

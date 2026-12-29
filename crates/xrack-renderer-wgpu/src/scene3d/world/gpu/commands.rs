@@ -32,17 +32,16 @@ impl Resources {
         };
         #[cfg(xrg_experiment)]
         let plan_start = std::time::Instant::now();
-        let entry = self.plans.entry(work);
-        #[cfg(xrg_experiment)]
-        let missed = matches!(&entry, std::collections::btree_map::Entry::Vacant(_));
-        let plan = match entry {
-            std::collections::btree_map::Entry::Vacant(entry) => entry.insert(work.compile()?),
-            std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
-        };
+        let missed = !self.plans.contains_key(&work);
+        if missed {
+            let plan = self.bind_plan(work, work.compile()?)?;
+            self.plans.insert(work, plan);
+        }
+        let plan = self.plans.get(&work).ok_or("missing resident schedule")?;
         #[cfg(xrg_experiment)]
         let plan_ns = plan_start.elapsed().as_nanos();
         self.plan = Some(work);
-        crate::rdg::observe("world dependencies", &plan.region);
+        crate::rdg::observe("world resources", &plan.region);
         stats.passes.clear();
         stats.passes.extend_from_slice(&plan.commands);
         stats.passes.extend_from_slice(&plan.raster);
@@ -73,7 +72,8 @@ impl Resources {
             start
         };
         let mut probe_marker = None;
-        for &command in &plan.commands {
+        let mut joined_until = 0;
+        for (index, &command) in plan.commands.iter().enumerate() {
             if matches!(command, ProbeGrid(_)) && probe_marker.is_none() {
                 probe_marker = crate::feature_profile::begin("voxel-gi");
             }
@@ -250,10 +250,72 @@ impl Resources {
                     stats,
                 )?,
                 ViewGeometry => self.view_geometry.dispatch(enc),
-                Inject => self.inject.dispatch(enc, 0, grid),
-                Bounce(i) => self.bounce.dispatch(enc, (i % 2) as usize, grid),
+                Inject => {
+                    // Only compact an uninterrupted propagation chain. Grid
+                    // parameter copies and every other host command are cuts.
+                    let n = work.bounces as usize + 2;
+                    let group = plan.commands.get(index..index + n).filter(|ops| {
+                        ops[n - 1] == Accumulate
+                            && ops[1..n - 1]
+                                .iter()
+                                .enumerate()
+                                .all(|(i, &op)| op == Bounce(i as u32))
+                    });
+                    if let Some(ops) =
+                        group.filter(|_| crate::rdg::adaptive() && !grid.contains(&0))
+                    {
+                        let choice = crate::specialization::Family::new(
+                            "Voxel propagation",
+                            1,
+                            ("one pass", true),
+                            ("split passes", false),
+                        )
+                        .measure(
+                            [grid[0], grid[1]],
+                            (grid[2], work.bounces),
+                            [1, n, 0],
+                        );
+                        if choice.as_ref().is_none_or(|v| v.value) {
+                            crate::rdg::dispatches(
+                                enc,
+                                "World radiance",
+                                ops.iter().map(|op| {
+                                    let (kernel, set) = match op {
+                                        Inject => (&self.inject, 0),
+                                        Bounce(i) => (&self.bounce, (*i % 2) as usize),
+                                        _ => (&self.accumulate, 0),
+                                    };
+                                    crate::rdg::Dispatch {
+                                        pipeline: &kernel.pipeline,
+                                        groups: std::slice::from_ref(&kernel.groups[set]),
+                                        grid,
+                                    }
+                                }),
+                            );
+                        } else {
+                            self.inject.dispatch(enc, 0, grid);
+                            for i in 0..work.bounces {
+                                self.bounce.dispatch(enc, (i % 2) as usize, grid);
+                            }
+                            self.accumulate.dispatch(enc, 0, grid);
+                        }
+                        if let Some(probe) = choice.and_then(|c| c.probe) {
+                            probe.finish(enc);
+                        }
+                        joined_until = index + n;
+                    } else {
+                        self.inject.dispatch(enc, 0, grid);
+                    }
+                }
+                Bounce(i) => {
+                    if index >= joined_until {
+                        self.bounce.dispatch(enc, (i % 2) as usize, grid);
+                    }
+                }
                 Accumulate => {
-                    self.accumulate.dispatch(enc, 0, grid);
+                    if index >= joined_until {
+                        self.accumulate.dispatch(enc, 0, grid);
+                    }
                     stats.probe_updates += 1;
                     stats.updated_probe_cells += u64::from(regions[level as usize].cells());
                     stats.level_updates[level as usize] += 1;

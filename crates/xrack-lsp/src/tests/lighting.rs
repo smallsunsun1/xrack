@@ -110,6 +110,11 @@ fn scene_tone_map_completes_typed_curves_and_color_adjustments() {
     for expected in [
         "scene-tone-map",
         "scene-white-point",
+        "scene-auto-exposure",
+        "scene-exposure-min",
+        "scene-exposure-max",
+        "scene-exposure-rate",
+        "scene-exposure-target",
         "scene-brightness",
         "scene-contrast",
         "scene-saturation",

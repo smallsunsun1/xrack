@@ -9,8 +9,8 @@ use std::{
 pub struct ValueId(usize, usize);
 
 struct Node {
-    kernel: u32,
-    descriptor: u32,
+    kernel: usize,
+    descriptor: usize,
     inputs: Vec<ValueId>,
 }
 
@@ -19,8 +19,8 @@ struct Node {
 /// The graph compares keys by equality, never by a truncated hash.
 pub struct CommonGraph<K, D> {
     id: usize,
-    kernels: BTreeMap<K, u32>,
-    descriptors: BTreeMap<D, u32>,
+    kernels: BTreeMap<K, usize>,
+    descriptors: BTreeMap<D, usize>,
     nodes: Vec<Node>,
 }
 
@@ -35,8 +35,9 @@ impl<K, D> Default for CommonGraph<K, D> {
         }
     }
 }
-fn intern<T: Ord>(table: &mut BTreeMap<T, u32>, value: T) -> u32 {
-    let next = u32::try_from(table.len() + 1).expect("exhausted graph identities");
+fn intern<T: Ord>(table: &mut BTreeMap<T, usize>, value: T) -> usize {
+    // Keep identities at host width. Only MLIR's wire format needs u32.
+    let next = table.len() + 1;
     *table.entry(value).or_insert(next)
 }
 
@@ -115,9 +116,9 @@ impl<K: Ord, D: Ord> CommonGraph<K, D> {
                 Err(error) => tracing::debug!(%error,"falling back to native value numbering"),
             }
         }
-        Ok(self.native(outputs))
+        self.native(outputs)
     }
-    fn native(&self, outputs: &[ValueId]) -> CommonPlan {
+    fn native(&self, outputs: &[ValueId]) -> Result<CommonPlan, String> {
         let mut live = vec![false; self.nodes.len()];
         let mut pending = outputs.to_vec();
         while let Some(id) = pending.pop() {
@@ -136,7 +137,12 @@ impl<K: Ord, D: Ord> CommonGraph<K, D> {
             let owner = if n.kernel == 0 {
                 id
             } else {
-                let deps: Vec<_> = n.inputs.iter().map(|v| owners[v.1].unwrap()).collect();
+                let deps = n
+                    .inputs
+                    .iter()
+                    .map(|v| owners[v.1])
+                    .collect::<Option<Vec<_>>>()
+                    .ok_or("common graph input must precede its consumer")?;
                 *unique.entry((n.kernel, n.descriptor, deps)).or_insert(id)
             };
             owners[i] = Some(owner);
@@ -144,12 +150,12 @@ impl<K: Ord, D: Ord> CommonGraph<K, D> {
                 order.push(id);
             }
         }
-        CommonPlan {
+        Ok(CommonPlan {
             owners,
             order,
             id: self.id,
             mlir: false,
-        }
+        })
     }
     #[cfg(all(xrg_experiment, xrg_live))]
     fn lower(&self, outputs: &[ValueId]) -> Result<CommonPlan, String> {
@@ -161,8 +167,9 @@ impl<K: Ord, D: Ord> CommonGraph<K, D> {
             let deps: Vec<_> = n.inputs.iter().map(|v| ids[v.1]).collect();
             ids.push(g.add(format!("expr{i}"), Op::Raster, &deps)?);
             images.push(ImageDesc {
-                kernel: n.kernel,
-                storage: n.descriptor,
+                kernel: u32::try_from(n.kernel).map_err(|_| "too many kernel identities")?,
+                storage: u32::try_from(n.descriptor)
+                    .map_err(|_| "too many descriptor identities")?,
             });
         }
         for &id in outputs {
@@ -190,6 +197,16 @@ impl<K: Ord, D: Ord> CommonGraph<K, D> {
 }
 
 #[test]
+fn native_plan_rejects_a_read_before_its_producer() -> Result<(), String> {
+    let mut graph = CommonGraph::default();
+    let consumer = graph.pure("read", 1, &[])?;
+    let later = graph.import(1);
+    graph.nodes[consumer.1].inputs.push(later);
+    assert!(graph.native(&[consumer]).is_err());
+    Ok(())
+}
+
+#[test]
 fn rdg_common_graph_is_versioned_ordered_and_transitive() -> Result<(), String> {
     let mut g = CommonGraph::default();
     let a = g.import(1);
@@ -207,7 +224,7 @@ fn rdg_common_graph_is_versioned_ordered_and_transitive() -> Result<(), String> 
     assert!(g.compile(&[other]).is_err());
     let outputs = [s, t, u, v];
     let p = g.compile(&outputs)?;
-    assert_eq!(p.owners, g.native(&outputs).owners);
+    assert_eq!(p.owners, g.native(&outputs)?.owners);
     assert_eq!(p.producer(dead), None);
     assert!(p.shared(s, t) && p.shared(x, y));
     assert!(!p.shared(s, u) && !p.shared(s, v) && !p.shared(x, z) && !p.shared(other, other));

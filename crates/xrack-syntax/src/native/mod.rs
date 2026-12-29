@@ -256,6 +256,8 @@ macro_rules! native_calls {
         BlendBones "blend-bones" skeleton::blend(source:BoneSamples,target:BoneSamples,weight:f64) -> BoneSamples @BoneSamples "Crossfade local transforms before applying a masked action and IK.";
         ClipPhaseMap "clip-phase-map" animation::phase_map(input:ClipSyncInput) -> ClipPhaseMap @ClipPhaseMap "Match named contacts between two cyclic clips in playback order.";
         ClipPhase "clip-phase" animation::sync_phase(plan:ClipPhaseMap,phase:f64) -> f64 "Map a phase through a pair of adjacent synchronization markers.";
+        StepJoints3D "step-joints-3d" joint_inertia::step(pose:JointPose3D,seconds:f64,transition:f64) -> InertialPose3D @InertialPose3D using JointHistory "Carry the local position, angular velocity and signed scale of 3D joints through an interruptible handoff.";
+        ClearJoints3D "clear-joints-3d" joint_inertia::clear() -> bool using JointHistory "Clear the 3D pose and velocity history for this component.";
         StepBones "step-bones" inertia::step(bones:BonesInput,pose:BoneSamples,seconds:f64,transition:f64) -> InertialPose2D @InertialPose2D using PoseHistory "Preserve local joint position and velocity at a motion cut and decay the residual over a finite interval.";
         ClearBones "clear-bones" inertia::clear() -> bool using PoseHistory "Discard the current inertial transition and all pose history.";
         TraceParticles "trace-particles" particles::along(input:ParticleCommand,path:ParticlePath2D) -> ParticleChange @ParticleChange using Emitter "Merge time and distance births along a swept emitter segment.";

@@ -14,13 +14,13 @@ use super::viewport_commands::{PassCommands, ViewportCommands};
 use crate::scene3d::RenderSampleTarget;
 
 pub(crate) mod profile;
+mod queries;
+pub(crate) use queries::QueryPages;
 
 mod capture;
 pub use capture::GpuPassCapture;
 use capture::Request;
 const UI: usize = usize::MAX;
-const MAX_PASSES: usize = 512;
-const QUERY_COUNT: u32 = 2 * MAX_PASSES as u32;
 
 #[derive(Default)]
 pub(crate) struct ViewportGpuTimer {
@@ -140,9 +140,7 @@ fn frame_span_handles_overlap_and_bad_samples() {
     assert_eq!(gpu_span(&ticks(&[10, 20, 30]), 1.), None);
 }
 struct Slot {
-    queries: wgpu::QuerySet,
-    resolve: wgpu::Buffer,
-    readback: wgpu::Buffer,
+    labels: Arc<Mutex<Labels>>,
     pending: Option<Pending>,
 }
 
@@ -163,53 +161,50 @@ struct Pending {
     ready: mpsc::Receiver<Result<(), wgpu::BufferAsyncError>>,
 }
 
-// Only labels, never viewport objects or UI state, cross the recording boundary.
-#[derive(Default)]
+// The UI recording worker shares labels and the timestamp pool, never
+// viewport objects or UI state. Seal at resolve to exclude late markers.
 struct Labels {
     entries: Vec<(usize, String)>,
     truncated: bool,
+    sealed: bool,
+    device: wgpu::Device,
+    queries: QueryPages,
 }
 impl Labels {
-    fn reserve(&mut self, view: usize, label: &str) -> Option<u32> {
-        if self.entries.len() >= MAX_PASSES {
-            self.truncated = true;
+    fn reserve(&mut self, view: usize, label: &str) -> Option<(wgpu::QuerySet, u32)> {
+        if self.sealed || self.truncated {
             return None;
         }
-        let first = self.entries.len() as u32 * 2;
+        let Some(pair) = self.queries.reserve(&self.device, self.entries.len()) else {
+            self.truncated = true;
+            return None;
+        };
         self.entries.push((view, label.to_owned()));
-        Some(first)
+        Some(pair)
     }
 }
 
 pub(crate) struct Resolve {
     labels: Arc<Mutex<Labels>>,
-    queries: wgpu::QuerySet,
-    resolve: wgpu::Buffer,
-    readback: wgpu::Buffer,
     complete: mpsc::SyncSender<Result<(), wgpu::BufferAsyncError>>,
 }
 impl Resolve {
     pub(crate) fn encode(self, device: &wgpu::Device, encoder: &mut Option<wgpu::CommandEncoder>) {
-        let count = 2 * self
-            .labels
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .entries
-            .len() as u32;
+        let mut labels = self.labels.lock().unwrap_or_else(|p| p.into_inner());
+        labels.sealed = true;
+        let count = labels.entries.len();
         if count == 0 {
             return;
         }
-        let bytes = u64::from(count) * u64::from(wgpu::QUERY_SIZE);
         let encoder = encoder.get_or_insert_with(|| {
             device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("XRack frame timestamp readback"),
             })
         });
-        encoder.resolve_query_set(&self.queries, 0..count, &self.resolve, 0);
-        encoder.copy_buffer_to_buffer(&self.resolve, 0, &self.readback, 0, bytes);
+        let bytes = labels.queries.resolve(encoder, count);
         let complete = self.complete;
         encoder.map_buffer_on_submit(
-            &self.readback,
+            &labels.queries.read,
             wgpu::MapMode::Read,
             0..bytes,
             move |result| {
@@ -224,7 +219,6 @@ struct Passes {
     inspected: bool,
     labels: Arc<Mutex<Labels>>,
     spans: Vec<profile::Span>,
-    queries: wgpu::QuerySet,
     viewports: Vec<Viewport>,
     entries: Vec<(usize, String)>,
     truncated: bool,
@@ -348,31 +342,30 @@ impl Drop for ViewportScope {
 
 impl Slot {
     fn new(device: &wgpu::Device) -> Self {
-        let bytes = u64::from(QUERY_COUNT) * u64::from(wgpu::QUERY_SIZE);
-        let buffer = |label, usage| {
-            device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some(label),
-                size: bytes,
-                usage,
-                mapped_at_creation: false,
-            })
-        };
         Self {
-            queries: device.create_query_set(&wgpu::QuerySetDescriptor {
-                label: Some("XRack 3D GPU pass timestamps"),
-                ty: wgpu::QueryType::Timestamp,
-                count: QUERY_COUNT,
-            }),
-            resolve: buffer(
-                "XRack 3D timestamp resolve",
-                wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
-            ),
-            readback: buffer(
-                "XRack 3D timestamp readback",
-                wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-            ),
+            labels: Arc::new(Mutex::new(Labels {
+                entries: Vec::new(),
+                truncated: false,
+                sealed: false,
+                device: device.clone(),
+                queries: QueryPages::frame(device),
+            })),
             pending: None,
         }
+    }
+
+    fn start(&mut self, device: &wgpu::Device) -> Arc<Mutex<Labels>> {
+        if let Some(lock) = Arc::get_mut(&mut self.labels) {
+            let labels = lock.get_mut().unwrap_or_else(|p| p.into_inner());
+            labels.entries.clear();
+            labels.truncated = false;
+            labels.sealed = false;
+        } else {
+            // A UI scope still owns the old provider. Its timestamps must
+            // never be inserted in a new frame using the same ring slot.
+            *self = Self::new(device);
+        }
+        self.labels.clone()
     }
 }
 
@@ -558,9 +551,8 @@ impl ViewportGpuTimer {
                 passes: Rc::new(RefCell::new(Passes {
                     effect_frame: None,
                     inspected: false,
-                    labels: Default::default(),
+                    labels: slot.start(device),
                     spans: Vec::new(),
-                    queries: slot.queries.clone(),
                     viewports: Vec::new(),
                     entries: Vec::new(),
                     truncated: false,
@@ -582,17 +574,15 @@ impl ViewportGpuTimer {
         };
         let passes = passes.borrow();
         let labels = passes.labels.clone();
-        let queries = passes.queries.clone();
         #[cfg(target_family = "wasm")]
         use std::rc::Rc as Provider;
         #[cfg(not(target_family = "wasm"))]
         use std::sync::Arc as Provider;
         timing::scope(Some(Provider::new(move |label| {
-            let index = labels
+            labels
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
-                .reserve(UI, label)?;
-            Some((queries.clone(), index))
+                .reserve(UI, label)
         })))
     }
     // Only the last canvas flush can resolve UI markers. The readback buffer
@@ -630,9 +620,6 @@ impl ViewportGpuTimer {
         let (complete, ready) = mpsc::sync_channel(1);
         let resolve = Resolve {
             labels: passes.labels.clone(),
-            queries: slot.queries.clone(),
-            resolve: slot.resolve.clone(),
-            readback: slot.readback.clone(),
             complete,
         };
         slot.pending = Some(Pending {
@@ -697,18 +684,15 @@ impl ViewportGpuTimer {
             if !matches!(readiness, Ok(Ok(()))) {
                 continue;
             }
-            if pending.epoch == self.epoch {
-                let labels = std::mem::take(
-                    &mut *pending
-                        .passes
-                        .labels
-                        .lock()
-                        .unwrap_or_else(|p| p.into_inner()),
-                );
-                pending.passes.entries = labels.entries;
+            let readback = {
+                let mut labels = slot.labels.lock().unwrap_or_else(|p| p.into_inner());
+                pending.passes.entries = std::mem::take(&mut labels.entries);
                 pending.passes.truncated = labels.truncated;
+                labels.queries.read.clone()
+            };
+            if pending.epoch == self.epoch {
                 let bytes = pending.passes.entries.len() as u64 * 2 * u64::from(wgpu::QUERY_SIZE);
-                if let Ok(mapped) = slot.readback.slice(0..bytes).get_mapped_range() {
+                if let Ok(mapped) = readback.slice(0..bytes).get_mapped_range() {
                     let period = queue.get_timestamp_period();
                     if let Some(watch) = pending.passes.effect_frame.take() {
                         let ns = if pending.passes.truncated {
@@ -779,7 +763,7 @@ impl ViewportGpuTimer {
                     {
                         // Timing-only consumers need no command report or per-pass maps.
                         drop(mapped);
-                        slot.readback.unmap();
+                        readback.unmap();
                         continue;
                     }
                     let (frame, published) = sum_passes(
@@ -801,7 +785,7 @@ impl ViewportGpuTimer {
                     }
                 }
             }
-            slot.readback.unmap();
+            readback.unmap();
         }
         (latest, sampled)
     }
@@ -905,12 +889,11 @@ fn observe_pass(
             .filter(|_| timestamp)
             .and_then(|timing| {
                 let passes = timing.passes.borrow();
-                let begin = passes
+                passes
                     .labels
                     .lock()
                     .unwrap_or_else(|p| p.into_inner())
-                    .reserve(timing.view, label.unwrap_or("3D pass"))?;
-                Some((passes.queries.clone(), begin))
+                    .reserve(timing.view, label.unwrap_or("3D pass"))
             });
         (counts, query)
     })
@@ -1009,6 +992,7 @@ impl BundleCommand {
 }
 
 pub(crate) struct RecordedRenderPass<'a> {
+    trace: Option<crate::rdg::Recorded>,
     pass: wgpu::RenderPass<'a>,
     counts: Option<PassCommands>,
     bundle_commands: Option<Vec<BundleCommand>>,
@@ -1083,6 +1067,9 @@ impl<'a> RecordedRenderPass<'a> {
         Option<&'b wgpu::BindGroup>: From<BG>,
     {
         let group = Option::<&wgpu::BindGroup>::from(group);
+        if let (Some(trace), Some(binding)) = (self.trace, group) {
+            trace.bind(binding);
+        }
         if let Some(commands) = &mut self.bundle_commands {
             if let Some(group) = group {
                 commands.push(BundleCommand::Bind(index, group.clone(), offsets.to_vec()));
@@ -1124,6 +1111,14 @@ impl<'a> RecordedRenderPass<'a> {
     }
 
     pub fn set_index_buffer(&mut self, buffer: wgpu::BufferSlice<'_>, format: wgpu::IndexFormat) {
+        if let Some(trace) = self.trace {
+            trace.buffer(
+                buffer.buffer(),
+                buffer.offset(),
+                buffer.size(),
+                crate::rdg::Access::Index,
+            );
+        }
         if let Some(commands) = &mut self.bundle_commands {
             commands.push(BundleCommand::Index(
                 buffer.buffer().clone(),
@@ -1139,6 +1134,14 @@ impl<'a> RecordedRenderPass<'a> {
         Option<wgpu::BufferSlice<'b>>: From<B>,
     {
         let buffer = Option::<wgpu::BufferSlice<'b>>::from(buffer);
+        if let (Some(trace), Some(slice)) = (self.trace, buffer) {
+            trace.buffer(
+                slice.buffer(),
+                slice.offset(),
+                slice.size(),
+                crate::rdg::Access::Vertex,
+            );
+        }
         if let Some(commands) = &mut self.bundle_commands {
             if let Some(slice) = buffer {
                 commands.push(BundleCommand::Vertex(
@@ -1204,6 +1207,14 @@ impl<'a> RecordedRenderPass<'a> {
     }
 
     pub(crate) fn indirect(&mut self, args: &wgpu::Buffer, offset: u64, indexed: bool) {
+        if let Some(trace) = self.trace {
+            trace.buffer(
+                args,
+                offset,
+                if indexed { 20 } else { 16 },
+                crate::rdg::Access::Indirect,
+            );
+        }
         // Querying actual GPU instance counts here would serialize the frame.
         if let Some(counts) = &mut self.counts {
             counts.mark_incomplete();
@@ -1229,6 +1240,7 @@ impl<'a> RecordedRenderPass<'a> {
 }
 
 pub(crate) struct RecordedComputePass<'a> {
+    trace: Option<crate::rdg::Recorded>,
     pass: wgpu::ComputePass<'a>,
     counts: Option<PassCommands>,
 }
@@ -1246,6 +1258,9 @@ impl RecordedComputePass<'_> {
     }
 
     pub fn dispatch_workgroups_indirect(&mut self, buffer: &wgpu::Buffer, offset: u64) {
+        if let Some(trace) = self.trace {
+            trace.buffer(buffer, offset, 12, crate::rdg::Access::Indirect);
+        }
         if let Some(counts) = &mut self.counts {
             counts.dispatch();
         }
@@ -1287,6 +1302,7 @@ pub(crate) fn render_pass<'a>(
         encoder.begin_render_pass(descriptor)
     };
     RecordedRenderPass {
+        trace: crate::rdg::record_raster(descriptor),
         pass,
         counts,
         bundle_commands: None,
@@ -1320,5 +1336,9 @@ pub(crate) fn compute_pass<'a>(
     } else {
         encoder.begin_compute_pass(descriptor)
     };
-    RecordedComputePass { pass, counts }
+    RecordedComputePass {
+        trace: crate::rdg::record_compute(descriptor.label),
+        pass,
+        counts,
+    }
 }

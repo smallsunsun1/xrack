@@ -15385,6 +15385,34 @@ fn combined_capture_requires_a_boolean_in_source_and_mlir() {
 }
 
 #[test]
+fn exposure_meter_requires_a_switch_and_numeric_controls() {
+    let flag =
+        "export component App inherits Window { SceneView3D { scene-auto-exposure <- true; } }";
+    let number = "export component App inherits Window { SceneView3D { scene-exposure <- 1.25; } }";
+    let raw_flag = lower(flag, "meter-flag.xr");
+    let raw_value = lower(number, "meter-value.xr");
+    for name in [
+        "scene-exposure-min",
+        "scene-exposure-max",
+        "scene-exposure-target",
+        "scene-exposure-rate",
+    ] {
+        let valid = number.replace("scene-exposure", name);
+        assert!(compile(&valid, "exposure.xr").is_ok());
+        assert!(compile(&flag.replace("scene-auto-exposure", name), "exposure.xr").is_err());
+        assert!(mlir::process(&raw_flag.replace("scene-auto-exposure", name)).is_err());
+    }
+    assert!(
+        compile(
+            &number.replace("scene-exposure", "scene-auto-exposure"),
+            "exposure.xr"
+        )
+        .is_err()
+    );
+    assert!(mlir::process(&raw_value.replace("scene-exposure", "scene-auto-exposure")).is_err());
+}
+
+#[test]
 fn reflection_work_budgets_require_integers_in_source_and_mlir() {
     let source = r#"
         export component App inherits Window {

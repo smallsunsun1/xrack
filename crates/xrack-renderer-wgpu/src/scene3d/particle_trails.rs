@@ -22,7 +22,7 @@ pub(super) struct TrailInputs<'a> {
     pub affectors: Option<&'a AffectorBindings>,
     pub instances: u32,
     pub segments: u32,
-    pub world_oriented: bool,
+    pub needs_velocity: bool,
 }
 
 #[derive(Default)]
@@ -41,7 +41,7 @@ impl TrailGenerator {
         slot: usize,
         input: TrailInputs<'_>,
     ) -> Option<wgpu::Buffer> {
-        let heading_rows = u32::from(input.world_oriented);
+        let heading_rows = u32::from(input.needs_velocity);
         let stride = u64::from(input.segments + 1 + heading_rows) * POINT_BYTES;
         let bytes = stride * u64::from(input.instances);
         let limits = device.limits();

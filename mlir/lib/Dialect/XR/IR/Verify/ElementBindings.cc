@@ -366,6 +366,7 @@ LogicalResult ElementVerifier::verifySceneView(BindOp bind) {
          name == "multisampling" || name == "specular-aa" ||
          name == "temporal-aa" || name == "order-independent-transparency" ||
          name == "ambient-occlusion" || name == "scene-hdr" ||
+         name == "scene-auto-exposure" ||
          name == "bloom" || name == "bloom-high-quality" ||
          name == "bloom-bicubic-upscale" ||
          name == "screen-space-reflections" || name == "ssr-clip-depth" ||
@@ -419,6 +420,8 @@ LogicalResult ElementVerifier::verifySceneView(BindOp bind) {
          name == "shadow-cascade-blend" || name == "shadow-split-balance" ||
          name == "environment-yaw" || name == "environment-intensity" ||
          name == "scene-exposure" || name == "environment-pitch" ||
+         name == "scene-exposure-max" || name == "scene-exposure-min" ||
+         name == "scene-exposure-rate" || name == "scene-exposure-target" ||
          name == "environment-roll" || name == "environment-horizon" ||
          name == "skybox-yaw" || name == "skybox-pitch" ||
          name == "skybox-roll" || name == "skybox-intensity" ||

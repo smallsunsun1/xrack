@@ -37,6 +37,7 @@ pub(super) struct PostSettings<'a> {
     composite_alpha: bool,
     pub focus: Option<FocusSettings>,
     exposure: f32,
+    metering: Option<super::exposure::Settings>,
     bloom: Option<BloomSettings>,
     flare: Option<FlareSettings>,
     tone_map: SceneToneMap,
@@ -108,6 +109,7 @@ impl<'a> PostSettings<'a> {
     ) -> Self {
         let bloom = BloomSettings::from_node(node);
         let flare = FlareSettings::from_node(node);
+        let metering = super::exposure::Settings::from_node(node);
         let curve = match node.properties.get("scene-tone-map") {
             Some(Value::SceneToneMap(curve)) => Some(*curve),
             _ => None,
@@ -117,7 +119,9 @@ impl<'a> PostSettings<'a> {
         let effects = EffectList::from_node(node);
         Self {
             identity_region: None,
+            metering,
             hdr: environment
+                || metering.is_some()
                 || node.boolean("scene-hdr", false)
                 || bloom.is_some()
                 || flare.is_some()
@@ -155,6 +159,7 @@ impl<'a> PostSettings<'a> {
             composite_alpha,
             focus: None,
             exposure: 1.0,
+            metering: None,
             bloom: None,
             flare: None,
             tone_map: SceneToneMap::None,
@@ -217,7 +222,8 @@ impl<'a> PostSettings<'a> {
                 && self.tone_map == SceneToneMap::Reinhard)
     }
     pub(super) fn reconstruction_exposure(&self) -> Option<f32> {
-        (self.tone_map == SceneToneMap::Reinhard).then_some(self.exposure)
+        (self.metering.is_none() && self.tone_map == SceneToneMap::Reinhard)
+            .then_some(self.exposure)
     }
     fn simple_display(&self) -> bool {
         #[cfg(all(xrg_experiment, xrg_live))]
@@ -225,6 +231,7 @@ impl<'a> PostSettings<'a> {
             return false;
         }
         self.hdr
+            && self.metering.is_none()
             && !self.composite_alpha
             && !self.linear_intermediate
             && self.adjustments.is_none()
@@ -271,6 +278,7 @@ pub(super) struct PostStats {
     pub fxaa_pixels: u64,
     pub fxaa_input_allocations: u64,
     pub bloom_passes: u64,
+    pub bloom_tile_savings: u64,
     pub bloom_pixels: u64,
     pub bloom_target_allocations: u64,
     pub flare: FlareStats,
@@ -290,6 +298,7 @@ pub(super) struct FlareStats {
     pub passes: u64,
     pub pixels: u64,
     pub highlight_passes: u64,
+    pub highlight_tile_savings: u64,
     pub shared_highlights: u64,
     pub uploads: u64,
     pub allocations: u64,
@@ -321,8 +330,21 @@ struct DisplayInputs {
     settings: Vec<u8>,
 }
 
+impl DisplayInputs {
+    fn observe(&self, group: &wgpu::BindGroup) {
+        crate::rdg::image_group(
+            group,
+            std::iter::once(&self.source)
+                .chain(&self.glow)
+                .chain(&self.flare)
+                .chain(self.lookup.as_ref().map(|v| &v.0)),
+        );
+    }
+}
+
 #[derive(Default)]
 pub(super) struct PostProcess {
+    pub(super) meter: super::exposure::Meter,
     pub(super) window_target: Option<wgpu::TextureView>,
     pub(super) window_display: Option<DisplayDraw>,
     display_inputs: Option<(DisplayInputs, wgpu::BindGroup)>,
@@ -494,6 +516,7 @@ impl PostProcess {
             Option<Owner<'_>>,
             bool,
         ),
+        lighting: Option<super::screen_lighting::Released<'_>>,
     ) -> (PostStats, Option<Rc<DisplayFrame>>) {
         // Custom pipelines may sample sources at different resolutions. Their
         // final pass scales directly into the viewport without the SSAA resolve.
@@ -662,6 +685,8 @@ impl PostProcess {
                     bloom.source,
                     settings.flare.as_ref().map(|flare| flare.source),
                     &self.leases,
+                    lighting.filter(|v| v.view == *source),
+                    retain_display,
                 )
         });
         if let Some(m) = bloom_marker {
@@ -689,8 +714,9 @@ impl PostProcess {
             hdr: settings.hdr,
             composite_alpha: settings.composite_alpha,
         };
-        let mut work = self.render_display(ctx, queue, &frame, settings);
+        let mut work = self.render_display(ctx, queue, &frame, settings, owner);
         work.bloom_passes = glow.as_ref().map_or(0, |glow| glow.passes);
+        work.bloom_tile_savings = glow.as_ref().map_or(0, |glow| glow.tile_savings);
         work.bloom_pixels = glow.as_ref().map_or(0, |glow| glow.pixels);
         work.bloom_target_allocations = glow.as_ref().map_or(0, |glow| glow.allocations);
         work.flare = flare_work;
@@ -717,6 +743,7 @@ impl PostProcess {
         let mut work = FlareStats::default();
         let highlights = if let Some(output) = shared {
             work.highlight_passes = output.passes;
+            work.highlight_tile_savings = output.tile_savings;
             work.shared_highlights = u64::from(output.shared);
             work.allocations = output.allocations;
             output.view
@@ -740,6 +767,7 @@ impl PostProcess {
                     (&self.leases, glow.map(|(_, view)| view)),
                 )?;
             work.highlight_passes = output.passes;
+            work.highlight_tile_savings = output.tile_savings;
             output.view
         };
         let output = self
@@ -795,11 +823,11 @@ impl PostProcess {
                 hdr: frame.hdr,
                 composite_alpha: frame.composite_alpha,
             };
-            let mut work = self.render_display(ctx, queue, &frame, settings);
+            let mut work = self.render_display(ctx, queue, &frame, settings, None);
             work.flare = flare_work;
             return (work, Some(self.pin(frame)));
         }
-        (self.render_display(ctx, queue, frame, settings), None)
+        (self.render_display(ctx, queue, frame, settings, None), None)
     }
 
     pub fn pin_direct(&mut self, color: &wgpu::TextureView) -> Rc<DisplayFrame> {
@@ -825,9 +853,10 @@ impl PostProcess {
         queue: &wgpu::Queue,
         frame: &DisplayFrame,
         settings: &PostSettings<'_>,
+        owner: Option<Owner<'_>>,
     ) -> PostStats {
         let Some(fxaa) = &settings.fxaa else {
-            return self.tone_map(ctx, queue, frame, settings, false);
+            return self.tone_map(ctx, queue, frame, settings, false, owner);
         };
         let packed = ctx.format == COLOR_FORMAT;
         let dithering = packed && settings.finish.dithering;
@@ -862,6 +891,7 @@ impl PostProcess {
                 frame,
                 settings,
                 packed,
+                owner,
             );
             (work, input, allocated)
         };
@@ -881,6 +911,7 @@ impl PostProcess {
         frame: &DisplayFrame,
         settings: &PostSettings<'_>,
         packed: bool,
+        owner: Option<Owner<'_>>,
     ) -> PostStats {
         let texture = frame.color.texture();
         // A separate pipeline pays off in large opaque views. The general
@@ -891,6 +922,7 @@ impl PostProcess {
         let use_grade = false;
         if !packed
             && !use_grade
+            && settings.metering.is_none()
             && ctx.format == COLOR_FORMAT
             && settings.hdr
             && matches!(
@@ -1040,9 +1072,11 @@ impl PostProcess {
             lut_uploads: u64::from(lut.as_ref().is_some_and(|lut| lut.uploaded)),
             ..Default::default()
         };
-        if let Some((old, bindings)) = &self.display_inputs
+        if settings.metering.is_none()
+            && let Some((old, bindings)) = &self.display_inputs
             && *old == key
         {
+            key.observe(bindings);
             tone_map.draw(
                 ctx,
                 bindings,
@@ -1051,12 +1085,20 @@ impl PostProcess {
             );
             return result;
         }
-        let uniform = buffer(
-            ctx.device,
-            "XRack 3D HDR resolve settings",
-            &key.settings,
-            wgpu::BufferUsages::UNIFORM,
-        );
+        let uniform = settings
+            .metering
+            .and_then(|params| {
+                self.meter
+                    .record(ctx, &frame.color, owner, params, &key.settings)
+            })
+            .unwrap_or_else(|| {
+                buffer(
+                    ctx.device,
+                    "XRack 3D HDR resolve settings",
+                    &key.settings,
+                    wgpu::BufferUsages::UNIFORM,
+                )
+            });
         let mut inputs = vec![
             wgpu::BindGroupEntry {
                 binding: 0,
@@ -1106,13 +1148,18 @@ impl PostProcess {
             layout: &tone_map.layout,
             entries: &inputs,
         });
+        key.observe(&bindings);
         tone_map.draw(
             ctx,
             &bindings,
             self.window_target.as_ref(),
             &mut self.window_display,
         );
-        self.display_inputs = Some((key, bindings));
+        // A histogram writes a view-specific gain directly to the uniform.
+        // A manual view must never inherit that gain on a cache hit.
+        if settings.metering.is_none() {
+            self.display_inputs = Some((key, bindings));
+        }
         result
     }
 
@@ -1159,6 +1206,7 @@ impl PostProcess {
                 group,
             }
         });
+        crate::rdg::image_group(&entry.group, [source]);
         tone_map.draw(
             ctx,
             &entry.group,

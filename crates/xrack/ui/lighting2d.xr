@@ -12,7 +12,24 @@ export struct ShadowGrid2D {
     texture: string, origin: point2d, tile-size: vector2d, columns: int, rows: int,
 }
 
+// Dynamic, infinitely tall occluders in the same coordinates as a lamp.
+export struct ShadowEdge2D { a: point2d, b: point2d }
+export struct ShadowVertex2D { point: point2d }
+
 export global Lights2D {
+    // Close the outline without duplicating the last vertex. A concave
+    // outline uses the same segment tests as separate moving door leaves.
+    pure function polygon(vertices: [ShadowVertex2D]) -> [ShadowEdge2D] {
+        let mut edges: [ShadowEdge2D] = [];
+        let count = Model.count(vertices);
+        if count < 3 { return edges; }
+        for vertex[i] in vertices {
+            let next = Model.at(vertices,(i + 1) % count,vertex);
+            Model.append(edges,ShadowEdge2D { a: vertex.point, b: next.point });
+        }
+        edges
+    }
+
     pure function point(at: point2d, height: length, radius: length, tint: color, power: float) -> Light2D {
         Light2D {
             position: at, elevation: height, radius: radius, tint: tint, intensity: power,
@@ -47,6 +64,15 @@ struct LayerLightParameters {
     lamp-count: int, use-normal: bool, use-orm: bool, use-emission: bool, green-up: bool,
     sun: vector3d, sun-color: color, sun-intensity: float, shadow-radius: float,
     grid-origin: point2d, grid-pitch: vector2d, grid-size: vector2d, grid-lamps: int,
+    edge-count: int,
+    edge0-a: point2d, edge0-b: point2d,
+    edge1-a: point2d, edge1-b: point2d,
+    edge2-a: point2d, edge2-b: point2d,
+    edge3-a: point2d, edge3-b: point2d,
+    edge4-a: point2d, edge4-b: point2d,
+    edge5-a: point2d, edge5-b: point2d,
+    edge6-a: point2d, edge6-b: point2d,
+    edge7-a: point2d, edge7-b: point2d,
     pose0: vector3d, limits0: vector3d, cone0: vector3d, tint0: color, mask0: float, region0: vector3d,
     pose1: vector3d, limits1: vector3d, cone1: vector3d, tint1: color, mask1: float, region1: vector3d,
     pose2: vector3d, limits2: vector3d, cone2: vector3d, tint2: color, mask2: float, region2: vector3d,
@@ -83,6 +109,24 @@ export component LitLayer2D inherits CustomRender {
     in property <float> emission-strength: 1;
     in property <float> exposure: 1;
     in property <ShadowGrid2D> shadow-grid;
+    in property <[ShadowEdge2D]> shadow-edges;
+    out property <int> edge-count <- Model.count(root.shadow-edges);
+    private property <ShadowEdge2D> missing-edge;
+    private property <bool> edges-valid <- root.check-edges();
+
+    private pure function check-edges() -> bool {
+        if root.edge-count > 8 { return false; }
+        for edge in root.shadow-edges {
+            if edge.a == edge.b || !Math.is-finite(edge.a.x / 1px) || !Math.is-finite(edge.a.y / 1px)
+                || !Math.is-finite(edge.b.x / 1px) || !Math.is-finite(edge.b.y / 1px) { return false; }
+        }
+        true
+    }
+
+    private pure function endpoint(index: int, last: bool) -> point2d {
+        let edge = root.edges-valid ? Model.at(root.shadow-edges,index,root.missing-edge) : root.missing-edge;
+        last ? edge.b : edge.a
+    }
     in property <[Light2D]> lights;
     private property <bool> grid-valid <- root.shadow-grid.texture == "" || (
         root.shadow-grid.columns > 0 && root.shadow-grid.columns <= 128
@@ -123,7 +167,7 @@ export component LitLayer2D inherits CustomRender {
     private property <Light2D> lamp7 <- root.checked(7);
 
     private pure function check-inputs() -> bool {
-        if root.albedo-map == "" || root.overflow || !root.sun-valid || !root.radius-valid || !root.grid-valid
+        if root.albedo-map == "" || root.overflow || !root.edges-valid || !root.sun-valid || !root.radius-valid || !root.grid-valid
             || !Math.is-finite(root.origin.x / 1px) || !Math.is-finite(root.origin.y / 1px)
             || !Math.is-finite(root.roughness) || !Math.is-finite(root.metalness)
             || !Math.is-finite(root.normal-strength) || !Math.is-finite(root.emission-strength)
@@ -162,7 +206,9 @@ export component LitLayer2D inherits CustomRender {
     }
 
     private pure function visibility-weight(light: Light2D) -> float {
-        light.visibility == "" ? 0.0 : light.shadow-strength
+        // Negative values select edges only, without a named mask.
+        light.visibility == "" ? (root.edges-valid && root.edge-count > 0 ? -light.shadow-strength : 0.0)
+            : light.shadow-strength
     }
 
     private pure function region(light: Light2D) -> vector3d {
@@ -191,6 +237,15 @@ export component LitLayer2D inherits CustomRender {
         sun-color: root.sun-color, sun-intensity: root.sun-valid ? root.sun-intensity : 0,
         shadow-radius: root.radius-valid ? root.shadow-softness / 1px : 0,
         grid-lamps: root.selected-grid,
+        edge-count: root.edges-valid ? root.edge-count : 0,
+        edge0-a: root.endpoint(0,false), edge0-b: root.endpoint(0,true),
+        edge1-a: root.endpoint(1,false), edge1-b: root.endpoint(1,true),
+        edge2-a: root.endpoint(2,false), edge2-b: root.endpoint(2,true),
+        edge3-a: root.endpoint(3,false), edge3-b: root.endpoint(3,true),
+        edge4-a: root.endpoint(4,false), edge4-b: root.endpoint(4,true),
+        edge5-a: root.endpoint(5,false), edge5-b: root.endpoint(5,true),
+        edge6-a: root.endpoint(6,false), edge6-b: root.endpoint(6,true),
+        edge7-a: root.endpoint(7,false), edge7-b: root.endpoint(7,true),
         grid-origin: root.selected-grid != 0 ? root.shadow-grid.origin : Point2D.new(0px,0px),
         grid-pitch: root.selected-grid != 0 ? root.shadow-grid.tile-size : Vector2D.new(1px,1px),
         grid-size: root.selected-grid != 0

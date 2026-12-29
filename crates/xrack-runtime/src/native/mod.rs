@@ -20,6 +20,7 @@ pub mod grid;
 pub mod history;
 pub mod inertia;
 pub mod input;
+pub mod joint_inertia;
 pub mod level;
 pub mod machine;
 pub mod maze;

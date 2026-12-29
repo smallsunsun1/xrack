@@ -5,6 +5,7 @@ use ash::vk::Handle;
 use libloading::Library;
 use std::{ffi::c_void, path::PathBuf};
 use wgpu::{self as w, hal::api::Vulkan};
+use xrack_painter::renderer::programs::DevicePrograms as _;
 
 #[derive(Clone, Copy)]
 #[repr(C)]
@@ -260,7 +261,6 @@ impl Bridge {
         let s = self
             .resources
             .get_or_insert_with(|| Surfaces::new(ctx.device, key));
-        s.prepare(ctx, vectors, &depth.view);
         let guides = guides.filter(|g| {
             self.rr.is_some()
                 && [&g.base, &g.normals, &g.hits].iter().all(|v| {
@@ -268,6 +268,7 @@ impl Bridge {
                     [t.width(), t.height()] == size && t.format() == w::TextureFormat::Rgba16Float
                 })
         });
+        s.prepare(ctx, vectors, &depth.view, guides);
         let mut frame = Frame {
             command: 0,
             color: Image::new(color)?,
@@ -296,10 +297,7 @@ impl Bridge {
             .into_iter(),
         );
         let mut ray_frame = if let Some(g) = guides {
-            let aux = s
-                .guides
-                .get_or_insert_with(|| GuidePass::new(ctx.device, size));
-            aux.prepare(ctx, g);
+            let aux = s.guides.as_ref()?;
             ctx.encoder.transition_resources(
                 std::iter::empty(),
                 [&aux.diffuse, &aux.specular, &g.normals, &aux.distance]
@@ -371,272 +369,293 @@ impl Drop for Bridge {
 
 type Key = ([u32; 2], [u32; 2], bool, bool);
 struct Surfaces {
-    guides: Option<GuidePass>,
     key: Key,
     output: w::TextureView,
     motion: w::TextureView,
     depth: w::TextureView,
-    prepass: w::RenderPipeline,
+    prepass: Option<w::RenderPipeline>,
+    guides: Option<GuidePass>,
 }
+
+fn image(
+    device: &w::Device,
+    [width, height]: [u32; 2],
+    format: w::TextureFormat,
+    usage: w::TextureUsages,
+) -> w::TextureView {
+    device
+        .create_texture(&w::TextureDescriptor {
+            label: Some("NGX surface"),
+            size: w::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            format,
+            usage: usage | w::TextureUsages::TEXTURE_BINDING,
+            dimension: w::TextureDimension::D2,
+            mip_level_count: 1,
+            sample_count: 1,
+            view_formats: &[],
+        })
+        .create_view(&Default::default())
+}
+
+fn supports_merged(limits: &w::Limits) -> bool {
+    // R32F depth, RG16F motion, two RGBA16F albedos and R32F hit distance.
+    limits.max_color_attachments >= 5 && limits.max_color_attachment_bytes_per_sample >= 28
+}
+
 impl Surfaces {
     fn new(device: &w::Device, key: Key) -> Self {
-        let (size, target, multi, _) = key;
-        let make =
-            |[width, height]: [u32; 2], format: w::TextureFormat, usage: w::TextureUsages| {
-                device
-                    .create_texture(&w::TextureDescriptor {
-                        label: Some("NGX surface"),
-                        size: w::Extent3d {
-                            width,
-                            height,
-                            depth_or_array_layers: 1,
-                        },
-                        format,
-                        usage: usage | w::TextureUsages::TEXTURE_BINDING,
-                        dimension: w::TextureDimension::D2,
-                        mip_level_count: 1,
-                        sample_count: 1,
-                        view_formats: &[],
-                    })
-                    .create_view(&Default::default())
-            };
-        let motion = make(
-            size,
-            w::TextureFormat::Rg16Float,
-            w::TextureUsages::RENDER_ATTACHMENT,
-        );
-        let depth = make(
-            size,
-            w::TextureFormat::R32Float,
-            w::TextureUsages::RENDER_ATTACHMENT,
-        );
-        let output = make(
-            target,
-            w::TextureFormat::Rgba16Float,
-            w::TextureUsages::STORAGE_BINDING,
-        );
-        let source = PREPASS.replace(
-            "DEPTH",
-            if multi {
-                "texture_depth_multisampled_2d"
-            } else {
-                "texture_depth_2d"
-            },
-        );
-        let module = device.create_shader_module(w::ShaderModuleDescriptor {
-            label: Some("NGX motion and depth"),
-            source: w::ShaderSource::Wgsl(source.into()),
-        });
-        let prepass = device.create_render_pipeline(&w::RenderPipelineDescriptor {
-            label: Some("NGX prepare"),
-            layout: None,
-            vertex: w::VertexState {
-                module: &module,
-                entry_point: Some("vertex"),
-                buffers: &[],
-                compilation_options: Default::default(),
-            },
-            fragment: Some(w::FragmentState {
-                module: &module,
-                entry_point: Some("fragment"),
-                compilation_options: Default::default(),
-                targets: &[
-                    Some(w::TextureFormat::R32Float.into()),
-                    Some(w::TextureFormat::Rg16Float.into()),
-                ],
-            }),
-            primitive: Default::default(),
-            depth_stencil: None,
-            multisample: Default::default(),
-            multiview_mask: None,
-            cache: None,
-        });
+        let (size, target, ..) = key;
         Self {
-            guides: None,
             key,
-            motion,
-            depth,
-            output,
-            prepass,
+            output: image(
+                device,
+                target,
+                w::TextureFormat::Rgba16Float,
+                w::TextureUsages::STORAGE_BINDING,
+            ),
+            motion: image(
+                device,
+                size,
+                w::TextureFormat::Rg16Float,
+                w::TextureUsages::RENDER_ATTACHMENT,
+            ),
+            depth: image(
+                device,
+                size,
+                w::TextureFormat::R32Float,
+                w::TextureUsages::RENDER_ATTACHMENT,
+            ),
+            prepass: None,
+            guides: None,
         }
     }
+
     fn prepare(
-        &self,
+        &mut self,
         ctx: &mut GpuPaintContext<'_>,
         motion: &w::TextureView,
         depth: &w::TextureView,
+        guides: Option<&super::RayGuides>,
     ) {
-        let bind = ctx.device.create_bind_group(&w::BindGroupDescriptor {
-            label: Some("NGX inputs"),
-            layout: &self.prepass.get_bind_group_layout(0),
-            entries: &[
-                w::BindGroupEntry {
-                    binding: 0,
-                    resource: w::BindingResource::TextureView(depth),
-                },
-                w::BindGroupEntry {
-                    binding: 1,
-                    resource: w::BindingResource::TextureView(motion),
-                },
-            ],
+        let (size, _, multi, _) = self.key;
+        if let Some(g) = guides {
+            let p = self
+                .guides
+                .get_or_insert_with(|| GuidePass::new(ctx.device, size, multi));
+            if p.merged {
+                prepare_views(
+                    ctx,
+                    "XRack RR depth, motion and material guides",
+                    &p.pipeline,
+                    [(0, depth), (1, motion), (2, &g.base), (3, &g.hits)],
+                    [
+                        &self.depth,
+                        &self.motion,
+                        &p.diffuse,
+                        &p.specular,
+                        &p.distance,
+                    ],
+                );
+                return;
+            }
+            prepare_views(
+                ctx,
+                "XRack RR material guides",
+                &p.pipeline,
+                [(2, &g.base), (3, &g.hits)],
+                [&p.diffuse, &p.specular, &p.distance],
+            );
+        }
+        let pipe = self.prepass.get_or_insert_with(|| {
+            input_pipeline(
+                ctx.device,
+                multi,
+                "motion_depth",
+                &[w::TextureFormat::R32Float, w::TextureFormat::Rg16Float],
+            )
         });
-        let colors = [&self.depth, &self.motion].map(|view| {
-            Some(w::RenderPassColorAttachment {
-                view,
-                resolve_target: None,
-                depth_slice: None,
-                ops: w::Operations {
-                    load: w::LoadOp::Clear(w::Color::TRANSPARENT),
-                    store: w::StoreOp::Store,
-                },
-            })
-        });
-        let mut pass = crate::viewport_gpu_timing::render_pass(
-            ctx.encoder,
-            &w::RenderPassDescriptor {
-                label: Some("NGX motion and depth"),
-                color_attachments: &colors,
-                ..Default::default()
-            },
+        prepare_views(
+            ctx,
+            "NGX motion and depth",
+            pipe,
+            [(0, depth), (1, motion)],
+            [&self.depth, &self.motion],
         );
-        pass.set_pipeline(&self.prepass);
-        pass.set_bind_group(0, &bind, &[]);
-        pass.draw(0..3, 0..1);
     }
 }
-const PREPASS: &str = r#"
-@group(0) @binding(0) var z: DEPTH;
-@group(0) @binding(1) var velocity: texture_2d<f32>;
-@vertex fn vertex(@builtin(vertex_index) i:u32)->@builtin(position) vec4f {
-    return vec4f(f32((i<<1u)&2u)*2.-1.,f32(i&2u)*2.-1.,0.,1.);
-}
-struct Inputs { @location(0) depth:f32, @location(1) motion:vec2f }
-@fragment fn fragment(@builtin(position) p:vec4f)->Inputs{
-    let at=vec2i(p.xy);
-    let m=textureLoad(velocity,at,0);
-    let pixels=m.xy*vec2f(textureDimensions(velocity));
-    return Inputs(textureLoad(z,at,0),select(pixels,vec2f(0.),m.z < -60.));
-}
-"#;
 
 struct GuidePass {
     pipeline: w::RenderPipeline,
+    merged: bool,
     diffuse: w::TextureView,
     specular: w::TextureView,
     distance: w::TextureView,
 }
 impl GuidePass {
-    fn new(device: &w::Device, [width, height]: [u32; 2]) -> Self {
-        let make = |format| {
-            device
-                .create_texture(&w::TextureDescriptor {
-                    label: Some("XRack RR guide"),
-                    size: w::Extent3d {
-                        width,
-                        height,
-                        depth_or_array_layers: 1,
-                    },
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: w::TextureDimension::D2,
-                    format,
-                    usage: w::TextureUsages::TEXTURE_BINDING | w::TextureUsages::RENDER_ATTACHMENT,
-                    view_formats: &[],
-                })
-                .create_view(&Default::default())
-        };
+    fn new(device: &w::Device, size: [u32; 2], multi: bool) -> Self {
         let hdr = w::TextureFormat::Rgba16Float;
-        let distance = w::TextureFormat::R32Float;
-        let shader = device.create_shader_module(w::ShaderModuleDescriptor {
-            label: Some("NGX reflectance guides"),
-            source: w::ShaderSource::Wgsl(GUIDES.into()),
-        });
-        let pipeline = device.create_render_pipeline(&w::RenderPipelineDescriptor {
-            label: Some("NGX reflectance and distance"),
-            layout: None,
-            vertex: w::VertexState {
-                module: &shader,
-                entry_point: Some("vertex"),
-                buffers: &[],
-                compilation_options: Default::default(),
-            },
-            fragment: Some(w::FragmentState {
-                module: &shader,
-                entry_point: Some("fragment"),
-                compilation_options: Default::default(),
-                targets: &[Some(hdr.into()), Some(hdr.into()), Some(distance.into())],
-            }),
-            primitive: Default::default(),
-            depth_stencil: None,
-            multisample: Default::default(),
-            multiview_mask: None,
-            cache: None,
-        });
+        let scalar = w::TextureFormat::R32Float;
+        let formats = [scalar, w::TextureFormat::Rg16Float, hdr, hdr, scalar];
+        let merged = supports_merged(&device.limits())
+            && std::env::var("XRACK_DLSS_MERGE_GUIDES").as_deref() != Ok("0");
+        let pipeline = if merged {
+            input_pipeline(device, multi, "combined", &formats)
+        } else {
+            input_pipeline(device, multi, "materials", &formats[2..])
+        };
+        let make = |format| image(device, size, format, w::TextureUsages::RENDER_ATTACHMENT);
         Self {
             pipeline,
+            merged,
             diffuse: make(hdr),
             specular: make(hdr),
-            distance: make(distance),
+            distance: make(scalar),
         }
     }
+}
 
-    fn prepare(&self, ctx: &mut GpuPaintContext<'_>, guides: &super::RayGuides) {
-        let entries =
-            [(0, &guides.base), (1, &guides.hits)].map(|(binding, view)| w::BindGroupEntry {
-                binding,
-                resource: w::BindingResource::TextureView(view),
-            });
-        let group = ctx.device.create_bind_group(&w::BindGroupDescriptor {
-            label: Some("RR guide inputs"),
-            layout: &self.pipeline.get_bind_group_layout(0),
-            entries: &entries,
-        });
-        let colors = [&self.diffuse, &self.specular, &self.distance].map(|view| {
-            Some(w::RenderPassColorAttachment {
-                view,
-                depth_slice: None,
-                resolve_target: None,
-                ops: w::Operations {
-                    load: w::LoadOp::Clear(w::Color::TRANSPARENT),
-                    store: w::StoreOp::Store,
-                },
-            })
-        });
-        let mut pass = crate::viewport_gpu_timing::render_pass(
-            ctx.encoder,
-            &w::RenderPassDescriptor {
-                label: Some("XRack RR material guides"),
-                color_attachments: &colors,
-                ..Default::default()
+fn guide_shader(multi: bool) -> String {
+    GUIDES.replace(
+        "DEPTH_TYPE",
+        if multi {
+            "texture_depth_multisampled_2d"
+        } else {
+            "texture_depth_2d"
+        },
+    )
+}
+
+fn input_pipeline(
+    device: &w::Device,
+    multi: bool,
+    entry: &'static str,
+    formats: &[w::TextureFormat],
+) -> w::RenderPipeline {
+    let shader = device.cached_shader_module(w::ShaderModuleDescriptor {
+        label: Some("XRack NGX guides"),
+        source: w::ShaderSource::Wgsl(guide_shader(multi).into()),
+    });
+    let targets: Vec<_> = formats.iter().map(|&f| Some(f.into())).collect();
+    device.cached_render_pipeline(&w::RenderPipelineDescriptor {
+        label: Some("XRack NGX input preparation"),
+        layout: None,
+        vertex: w::VertexState {
+            module: &shader,
+            entry_point: Some("vertex"),
+            buffers: &[],
+            compilation_options: Default::default(),
+        },
+        fragment: Some(w::FragmentState {
+            module: &shader,
+            entry_point: Some(entry),
+            compilation_options: Default::default(),
+            targets: &targets,
+        }),
+        primitive: Default::default(),
+        depth_stencil: None,
+        multisample: Default::default(),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+fn prepare_views<const N: usize, const M: usize>(
+    ctx: &mut GpuPaintContext<'_>,
+    label: &'static str,
+    pipeline: &w::RenderPipeline,
+    inputs: [(u32, &w::TextureView); N],
+    outputs: [&w::TextureView; M],
+) {
+    let entries = inputs.map(|(binding, view)| w::BindGroupEntry {
+        binding,
+        resource: w::BindingResource::TextureView(view),
+    });
+    let group = ctx.device.create_bind_group(&w::BindGroupDescriptor {
+        label: Some(label),
+        layout: &pipeline.get_bind_group_layout(0),
+        entries: &entries,
+    });
+    let colors = outputs.map(|view| {
+        Some(w::RenderPassColorAttachment {
+            view,
+            depth_slice: None,
+            resolve_target: None,
+            ops: w::Operations {
+                load: w::LoadOp::Clear(w::Color::TRANSPARENT),
+                store: w::StoreOp::Store,
             },
-        );
-        pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(0, &group, &[]);
-        pass.draw(0..3, 0..1);
-    }
+        })
+    });
+    let mut pass = crate::viewport_gpu_timing::render_pass(
+        ctx.encoder,
+        &w::RenderPassDescriptor {
+            label: Some(label),
+            color_attachments: &colors,
+            ..Default::default()
+        },
+    );
+    pass.set_pipeline(pipeline);
+    pass.set_bind_group(0, &group, &[]);
+    pass.draw(0..3, 0..1);
 }
 
 const GUIDES: &str = r#"
-@group(0) @binding(0) var base:texture_2d<f32>;
-@group(0) @binding(1) var hits:texture_2d<f32>;
+@group(0) @binding(0) var z:DEPTH_TYPE;
+@group(0) @binding(1) var velocity:texture_2d<f32>;
+@group(0) @binding(2) var base:texture_2d<f32>;
+@group(0) @binding(3) var hits:texture_2d<f32>;
 @vertex fn vertex(@builtin(vertex_index) i:u32)->@builtin(position) vec4f {
     return vec4f(f32((i<<1u)&2u)*2.-1.,f32(i&2u)*2.-1.,0.,1.);
 }
+struct Inputs { @location(0) depth:f32, @location(1) motion:vec2f }
 struct Outputs { @location(0) diffuse:vec4f, @location(1) specular:vec4f, @location(2) distance:f32 }
-@fragment fn fragment(@builtin(position) p:vec4f)->Outputs{
-    let at=vec2i(p.xy);
+struct AllGuides {
+    @location(0) depth:f32, @location(1) motion:vec2f,
+    @location(2) diffuse:vec4f, @location(3) specular:vec4f, @location(4) distance:f32,
+}
+fn motion_at(at:vec2i)->Inputs {
+    let m=textureLoad(velocity,at,0);
+    let pixels=m.xy*vec2f(textureDimensions(velocity));
+    return Inputs(textureLoad(z,at,0),select(pixels,vec2f(0.),m.z < -60.));
+}
+fn material_at(at:vec2i)->Outputs {
     let mat=clamp(textureLoad(base,at,0),vec4f(0.),vec4f(1.));
     let hit=textureLoad(hits,at,0);
     let f0=mix(vec3f(0.04),mat.rgb,mat.a);
     return Outputs(vec4f(mat.rgb*(1.-mat.a),1.),vec4f(f0,1.),max(hit.w,0.));
+}
+@fragment fn motion_depth(@builtin(position) p:vec4f)->Inputs {return motion_at(vec2i(p.xy));}
+@fragment fn materials(@builtin(position) p:vec4f)->Outputs {return material_at(vec2i(p.xy));}
+@fragment fn combined(@builtin(position) p:vec4f)->AllGuides {
+    let at=vec2i(p.xy);
+    let a=motion_at(at);
+    let b=material_at(at);
+    return AllGuides(a.depth,a.motion,b.diffuse,b.specular,b.distance);
 }
 "#;
 
 #[test]
 fn ray_reconstruction_guide_shader() -> Result<(), Box<dyn std::error::Error>> {
     use wgpu::naga::{front::wgsl, valid};
-    let module = wgsl::parse_str(GUIDES)?;
-    valid::Validator::new(valid::ValidationFlags::all(), valid::Capabilities::empty())
-        .validate(&module)?;
+    for multi in [false, true] {
+        let module = wgsl::parse_str(&guide_shader(multi))?;
+        valid::Validator::new(valid::ValidationFlags::all(), valid::Capabilities::empty())
+            .validate(&module)?;
+    }
+    let mut limits = w::Limits {
+        max_color_attachments: 5,
+        max_color_attachment_bytes_per_sample: 28,
+        ..Default::default()
+    };
+    assert!(supports_merged(&limits));
+    limits.max_color_attachment_bytes_per_sample = 27;
+    assert!(!supports_merged(&limits));
+    limits.max_color_attachment_bytes_per_sample = 32;
+    limits.max_color_attachments = 4;
+    assert!(!supports_merged(&limits));
     Ok(())
 }

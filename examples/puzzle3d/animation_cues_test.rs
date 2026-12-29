@@ -381,3 +381,113 @@ fn a_spatial_emitter_uses_the_baked_gltf_source_or_a_handwritten_override() -> T
     }
     Ok(())
 }
+
+#[test]
+fn split_warps_and_interrupted_skeletal_cuts_use_the_displayed_pose() -> TestResult {
+    use xrack_runtime::Vector3D;
+    const FILE: &str = "examples/puzzle3d/animation_cues.xr";
+    animation_cues_ui::xrack_assets()?.verify()?;
+    let preview = xrack_compiler::prepare_preview(
+        include_str!("animation_cues.xr"),
+        FILE,
+        Default::default(),
+    )?;
+    let (program, _) = Program::from_module_with_file_resources(&preview.module, FILE, None)?;
+    let live = program.create("MotionHandoff")?;
+    let mut app = animation_cues_ui::MotionHandoff::new();
+    let close = |a: Vector3D, b: Vector3D| {
+        assert!(
+            (a.x - b.x).abs() + (a.y - b.y).abs() + (a.z - b.z).abs() < 1e-6,
+            "{a:?} != {b:?}"
+        );
+    };
+    let mut tick = |x: f64,
+                    yaw: f64,
+                    dt: f64,
+                    d: f64,
+                    duplicate: bool|
+     -> TestResult<(bool, f64, Vector3D, bool)> {
+        app.set_bone_x(x);
+        app.set_yaw(yaw);
+        app.set_duplicate(duplicate);
+        live.set("bone-x", Value::Float(x))?;
+        live.set("yaw", Value::Float(yaw))?;
+        live.set("duplicate", Value::Bool(duplicate))?;
+        let ok = app.invoke_step_pose(dt, d);
+        assert_eq!(
+            live.invoke("step-pose", &[dt.into(), d.into()])?,
+            Some(Value::Bool(ok))
+        );
+        for (key, expected) in [
+            ("position-x", Value::Float(app.get_position_x())),
+            ("scale-x", Value::Float(app.get_scale_x())),
+            ("forward", Value::Vector3D(app.get_forward())),
+            ("carrying", Value::Bool(app.get_carrying())),
+        ] {
+            assert_eq!(live.get(key)?, expected, "{key}");
+        }
+        Ok((
+            ok,
+            app.get_position_x(),
+            app.get_forward(),
+            app.get_carrying(),
+        ))
+    };
+    tick(0., 169., 0.1, 0., false)?;
+    let old = tick(1., 179., 0.1, 0., false)?;
+    let edge = tick(7., -179., 0., 0.5, false)?;
+    assert_eq!(edge, (true, old.1, old.2, true));
+    let after = tick(7.001, -178.99, 0.0001, 0., false)?;
+    assert!((after.1 - 1.001).abs() < 1e-6 && after.2.x < -0.99);
+    let invalid = tick(-9., 0., 0.1, 0., true)?;
+    assert_eq!(invalid, (false, after.1, after.2, true));
+    let interrupted = tick(-2., 90., 0., 0.2, false)?;
+    assert_eq!(interrupted, (true, after.1, after.2, true));
+    let settled = tick(-1., 90., 0.2, 0., false)?;
+    assert!(settled.0 && !settled.3);
+    assert_eq!(settled.1, -1.);
+    app.invoke_reset_pose();
+    live.invoke("reset-pose", &[])?;
+    assert!(!app.get_carrying());
+    app.invoke_restart();
+    live.invoke("restart", &[])?;
+    for (at, lane, turn, ok) in [
+        (0.21, 1., -32., true),
+        (0.52, 1., -32., true),
+        (0.52, -2., 73., true),
+        (0.51, -2., 73., false),
+        (0.79, -2., 73., true),
+        (1., -2., 73., true),
+    ] {
+        let before = app.get_placed();
+        app.set_lane(lane);
+        app.set_turn(turn);
+        live.set("lane", Value::Float(lane))?;
+        live.set("turn", Value::Float(turn))?;
+        assert_eq!(app.invoke_follow(at), ok);
+        assert_eq!(
+            live.invoke("follow", &[Value::Float(at)])?,
+            Some(Value::Bool(ok))
+        );
+        for (key, expected) in [
+            ("placed", Value::Vector3D(app.get_placed())),
+            ("direction", Value::Vector3D(app.get_direction())),
+            ("cursor", Value::Float(app.get_cursor())),
+        ] {
+            assert_eq!(live.get(key)?, expected, "{key}");
+        }
+        if lane == 1. {
+            close(app.get_placed(), app.get_fixed_goal());
+        }
+        if lane < 0. && at <= 0.52 {
+            close(app.get_placed(), before);
+        }
+    }
+    close(app.get_placed(), Vector3D::new(4., 0., -2.));
+    close(
+        app.get_direction(),
+        Vector3D::new(73_f64.to_radians().cos(), 0., -73_f64.to_radians().sin()),
+    );
+    assert_eq!(live.take_error(), None);
+    Ok(())
+}

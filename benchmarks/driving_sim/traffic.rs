@@ -373,10 +373,23 @@ fn soak(
                 {
                     return Err(format!("retained scene resources after cycle {cycle}").into());
                 }
+                #[cfg(test)]
+                {
+                    let report = renderer.gpu_report();
+                    for item in ["ray_history", "ray_queues"] {
+                        assert_eq!(
+                            report["memory"][item].as_u64(),
+                            Some(0),
+                            "retained {item} after trim cycle {cycle}"
+                        );
+                    }
+                }
                 let passes = renderer.scene_shadow_passes();
                 let restored = renderer.snapshot(&scene, 960, 540, 1., &input)?.rgba;
                 if image != restored || renderer.scene_shadow_passes() <= passes {
-                    return Err(format!("failed to reconstruct shadows at cycle {cycle}").into());
+                    let changed = image.iter().zip(&restored).filter(|(a, b)| a != b).count();
+                    let next = renderer.scene_shadow_passes();
+                    return Err(format!("failed to reconstruct shadows at cycle {cycle}, passes {passes} to {next}, changed channels {changed}").into());
                 }
                 renderer.trim_render_caches();
             }

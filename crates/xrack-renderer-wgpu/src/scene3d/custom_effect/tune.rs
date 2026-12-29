@@ -260,8 +260,10 @@ fn render_feature_feedback_without_inspector_and_reopen() -> Result<(), Box<dyn 
         let mut ready = false;
         for _ in 0..120 {
             renderer.snapshot(&window, 320, 192, 1., &Default::default())?;
-            let state = renderer.effect_feedback();
-            if let Some(e) = state.first()
+            let state = renderer.specialization_feedback();
+            if let Some(e) = state
+                .iter()
+                .find(|e| e.family == crate::specialization::OFFLINE)
                 && e.settled
                 && e.frame_ns.is_some()
             {
@@ -278,13 +280,23 @@ fn render_feature_feedback_without_inspector_and_reopen() -> Result<(), Box<dyn 
                 break;
             }
         }
-        assert!(ready, "feedback stalled: {:?}", renderer.effect_feedback());
+        assert!(
+            ready,
+            "feedback stalled: {:?}",
+            renderer.specialization_feedback()
+        );
         crate::scene3d::xrs_profile::drain();
         if restored {
             window.children[0].set_property("width", Length(312.).into());
             renderer.snapshot(&window, 320, 192, 1., &Default::default())?;
-            let observations = renderer.effect_feedback();
-            assert!(observations.iter().any(|e| e.size[0] == 312 && !e.restored));
+            let observations = renderer.specialization_feedback();
+            assert!(
+                observations
+                    .iter()
+                    .any(|e| e.family == crate::specialization::OFFLINE
+                        && e.size[0] == 312
+                        && !e.restored)
+            );
             let (_, mut report) = crate::rdg::capture(|| ());
             report.attach_feedback(&renderer);
             assert!(report.html().contains("GPU specialization"));

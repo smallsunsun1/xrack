@@ -3,7 +3,7 @@
 //! alpha convention and strength of every original stage.
 use super::{
     Bin, Builder, E, Math, Module, Scalar, TypeInner, Val, builder::operands, ffi, helper, lower,
-    tile::metal_half, ty, validate,
+    tile::truncate_half, ty, validate,
 };
 use crate::xrs_ops;
 use naga::{
@@ -343,7 +343,7 @@ fn store_function(module: &mut Module, rgba: Ty, metal: bool) -> FnId {
     });
     let color = b.arg(rgba, None);
     if metal {
-        b.ret(metal_half(&b, color, Quad, false));
+        b.ret(truncate_half(&b, color, Quad));
     } else {
         let boolean = ty(module, TypeInner::Scalar(Scalar::BOOL));
         let init = module
@@ -359,7 +359,7 @@ fn store_function(module: &mut Module, rgba: Ty, metal: bool) -> FnId {
             Span::UNDEFINED,
         );
         b.when(b.expr(E::Override(setting)), || {
-            b.ret(metal_half(&b, color, Quad, false));
+            b.ret(truncate_half(&b, color, Quad));
         });
         b.ret(b.math(Math::QuantizeToF16, color, None, None));
     }

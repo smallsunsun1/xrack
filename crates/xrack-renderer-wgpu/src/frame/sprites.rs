@@ -1,4 +1,4 @@
-//! Retain independent homogeneous sprite layers across adjacent frames.
+//! Retain ordered sprite runs across adjacent frames.
 //! The normal painter remains responsible for clipping, blending and order.
 use crate::{CanvasTransform, Rect, Renderer, image::QuadBounds, primitive::Primitive};
 use xrack_layout::LayoutNode;
@@ -9,6 +9,7 @@ const MIN: usize = 32;
 const MAX: usize = 16384;
 
 struct Slot {
+    source: ImageId,
     node: SharedNodeIdentity,
     bounds: Rect,
     clip: Rect,
@@ -24,7 +25,7 @@ pub(crate) struct Cache {
 
 #[derive(Default)]
 struct Run {
-    source: Option<ImageId>,
+    spans: Vec<(usize, ImageId)>,
     slots: Vec<Slot>,
     quads: Vec<Quad>,
     placement: Option<([f32; 6], Rect, f32)>,
@@ -58,7 +59,10 @@ impl Cache {
             self.runs.push(Run::default());
         }
         let mut run = std::mem::take(&mut self.runs[index]);
-        if run.slots.capacity() > count * 2 || run.quads.capacity() > count * 2 {
+        if run.slots.capacity() > count * 2
+            || run.quads.capacity() > count * 2
+            || run.spans.capacity() > count * 2
+        {
             // Release the memory of a formerly large layer after a split.
             run = Run::default();
         }
@@ -86,10 +90,13 @@ impl Renderer {
             // A late rejection must not publish a partially patched run.
             return Ok(false);
         }
-        let Some(texture) = cache.source else {
-            return Ok(false);
-        };
-        self.draw_image_batch_with_uv_axes(texture, &cache.quads, &[]);
+        // A change of texture ends the current contiguous run. Never sort
+        // translucent sprites by image or move them past an overlapping quad.
+        for (i, &(start, texture)) in cache.spans.iter().enumerate() {
+            let end = cache.spans.get(i + 1).map_or(count, |s| s.0);
+            self.draw_image_batch_with_uv_axes(texture, &cache.quads[start..end], &[]);
+        }
+        self.display_batch_stats.sprite_texture_runs += cache.spans.len() as u64;
         self.sprites.retained += count;
         self.sprites.runs[index] = cache;
         Ok(true)
@@ -108,9 +115,11 @@ impl Renderer {
         // bounds, for example when a parent panel is resized.
         let signature = (transform.coefficients(), clip, scale);
         if cache.placement != Some(signature) {
-            cache.source = None;
+            cache.slots.clear();
+            cache.quads.clear();
             cache.placement = Some(signature);
         }
+        cache.spans.clear();
         let mut texture = None;
         let mut reused = 0;
         let mut count = 0;
@@ -126,11 +135,11 @@ impl Renderer {
                 return Ok(false);
             }
             let in_layout = path.in_layout(group);
-            // Always resolve the first sprite. It renews this exact image's
-            // lifetime and detects a replaced texture or a changed canvas.
-            if texture.is_some()
-                && cache.source == texture
+            // Resolve the first sprite of each run. A retained quad can
+            // only follow an image whose lease was renewed in this paint.
+            if let Some(active) = texture
                 && let Some(slot) = cache.slots.get(count)
+                && slot.source == active
                 && slot.bounds == placed.bounds
                 && slot.clip == placed.clip
                 && slot.in_layout == in_layout
@@ -156,10 +165,12 @@ impl Renderer {
             let Some((image, quad)) = self.prepare_image_quad(&item, clip, transform)? else {
                 return Ok(false);
             };
-            if *texture.get_or_insert(image) != image {
-                return Ok(false);
+            if texture != Some(image) {
+                cache.spans.push((count, image));
+                texture = Some(image);
             }
             let slot = Slot {
+                source: image,
                 node: node.snapshot_identity(),
                 bounds: placed.bounds,
                 clip: placed.clip,
@@ -179,7 +190,6 @@ impl Renderer {
         }
         cache.slots.truncate(count);
         cache.quads.truncate(count);
-        cache.source = texture;
         self.display_batch_stats.reused_sprite_quads += reused;
         self.display_batch_stats.prepared_sprite_quads += count as u64 - reused;
         Ok(true)

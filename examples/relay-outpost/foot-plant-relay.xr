@@ -31,7 +31,16 @@ export component FootPlantRelay inherits Window {
 
     planar := PhysicsWorld2D { gravity: Vector2D.new(0px, 0px); }
     foot2 := FootPlant2D { world <- planar.physics-world; target <- root.flat-target; sole-offset: 2px; }
-    foot3 := FootPlant3D { world <- root.world; target <- root.desired; sole-offset: 0.02; }
+    in property <bool> use-sole;
+    in property <float> break-distance;
+    out property <vector3d> depth-heading <- foot3.planted-forward;
+    foot3 := FootPlant3D {
+        world <- root.world; target <- root.desired; sole-offset: 0.02;
+        sole-length <- root.use-sole ? 0.24 : 0;
+        sole-width <- root.use-sole ? 0.10 : 0;
+        sole-forward: Vector3D.new(1,0,0);
+        max-lock-distance <- root.break-distance;
+    }
 
     leg2 := TwoBoneIK2D {
         anchor <- root.flat-hip; target <- foot2.contact.position;

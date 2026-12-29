@@ -84,9 +84,20 @@ impl Bloom {
         glow: HighlightSettings,
         flare: Option<HighlightSettings>,
         leases: &DisplayLeases,
+        lighting: Option<super::super::screen_lighting::Released<'_>>,
+        retained: bool,
     ) -> (Option<BloomOutput>, Option<BloomOutput>) {
         if let Some(f) = flare
-            && let Some([a, b]) = self.paired(device, encoder, source, size, [glow, f], leases)
+            && let Some([a, b]) = self.paired(
+                device,
+                encoder,
+                source,
+                size,
+                [glow, f],
+                leases,
+                lighting,
+                retained,
+            )
         {
             return (Some(a), Some(b));
         }
@@ -178,6 +189,11 @@ pub(super) fn reconstruct(
         } else {
             &scratch[i].input
         };
+        crate::rdg::sample_images([if i == raw.len() - 1 {
+            &raw[i].view
+        } else {
+            &scratch[i].view
+        }]);
         expand.draw(encoder, &scratch[i - 1].view, from);
         pixels += raw[i - 1].size.into_iter().map(u64::from).product::<u64>();
     }
@@ -185,6 +201,7 @@ pub(super) fn reconstruct(
         shared: true,
         view: scratch[0].view.clone(),
         passes: (raw.len() - 1) as u64,
+        tile_savings: 0,
         pixels,
         allocations,
     }

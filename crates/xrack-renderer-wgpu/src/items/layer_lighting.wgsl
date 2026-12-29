@@ -13,6 +13,15 @@ struct EffectUniforms {
     green_up: bool,
     sun: vec3<f32>, sun_color: vec4<f32>, sun_intensity: f32, shadow_radius: f32,
     grid_origin: vec2<f32>, grid_pitch: vec2<f32>, grid_size: vec2<f32>, grid_lamps: i32,
+    edge_count: i32,
+    edge0_a: vec2<f32>, edge0_b: vec2<f32>,
+    edge1_a: vec2<f32>, edge1_b: vec2<f32>,
+    edge2_a: vec2<f32>, edge2_b: vec2<f32>,
+    edge3_a: vec2<f32>, edge3_b: vec2<f32>,
+    edge4_a: vec2<f32>, edge4_b: vec2<f32>,
+    edge5_a: vec2<f32>, edge5_b: vec2<f32>,
+    edge6_a: vec2<f32>, edge6_b: vec2<f32>,
+    edge7_a: vec2<f32>, edge7_b: vec2<f32>,
     pose0: vec3<f32>, limits0: vec3<f32>, cone0: vec3<f32>, tint0: vec4<f32>, mask0: f32, region0: vec3<f32>,
     pose1: vec3<f32>, limits1: vec3<f32>, cone1: vec3<f32>, tint1: vec4<f32>, mask1: f32, region1: vec3<f32>,
     pose2: vec3<f32>, limits2: vec3<f32>, cone2: vec3<f32>, tint2: vec4<f32>, mask2: f32, region2: vec3<f32>,
@@ -86,6 +95,8 @@ struct ShadowGrid {
     size: vec2f,
     lamps: u32,
     pixel: f32,
+    count: u32,
+    edges: array<vec4f,8>,
 }
 
 // Occupancy, not a screen-space mask. Sampling a cell center also
@@ -146,6 +157,40 @@ fn grid_visibility(grid: ShadowGrid, light: vec2f, point: vec2f, radius: f32) ->
     return sum / f32(taps);
 }
 
+fn cross2(a:vec2f,b:vec2f)->f32 {
+    return a.x*b.y-a.y*b.x;
+}
+
+// Test a finite light-to-receiver segment. Both endpoints of an edge are
+// included so adjacent sides of a polygon cannot leak at the shared vertex.
+fn trace_edges(light:vec2f,point:vec2f,grid:ShadowGrid)->f32 {
+    let ray=point-light;
+    for(var i=0u;i<grid.count;i++) {
+        let edge=grid.edges[i];
+        let side=edge.zw-edge.xy;
+        let start=edge.xy-light;
+        let determinant=cross2(ray,side);
+        if abs(determinant)<1e-7 {continue;}
+        let orientation=sign(determinant);
+        let distance=cross2(start,side)*orientation;
+        let along=cross2(start,ray)*orientation;
+        let area=abs(determinant);
+        if distance>0. && distance<area && along>=0. && along<=area {return 0.;}
+    }
+    return 1.;
+}
+
+fn edge_visibility(light:vec2f,point:vec2f,radius:f32,grid:ShadowGrid)->f32 {
+    let offsets=array<vec2f,4>(
+        vec2f(-.375,-.125),vec2f(.125,-.375),vec2f(.375,.125),vec2f(-.125,.375));
+    let spread=max(grid.pixel,2.*radius);
+    var visibility=0.;
+    for(var i=0u;i<4u;i++){
+        visibility+=trace_edges(light,point+offsets[i]*spread,grid);
+    }
+    return .25*visibility;
+}
+
 // Bounded attenuation equals one at the projected center and joins
 // the unlit region smoothly.
 fn evaluate(s: Surface, light: vec3f, limits: vec3f, cone: vec3f,
@@ -165,9 +210,9 @@ fn evaluate(s: Surface, light: vec3f, limits: vec3f, cone: vec3f,
             intensity *= smoothstep(limits.z, cone.z, cosine);
         }
     }
+    var alpha=1.;
     if (grid.lamps & (1u << (slot - 4u))) != 0u {
-        let alpha = grid_visibility(grid,light.xy,s.xy,penumbra.z);
-        intensity *= mix(1.0,alpha,visibility);
+        alpha=grid_visibility(grid,light.xy,s.xy,penumbra.z);
     } else if visibility > 0.0 {
         var mask_uv = uv;
         var spread = penumbra.xy;
@@ -175,9 +220,12 @@ fn evaluate(s: Surface, light: vec3f, limits: vec3f, cone: vec3f,
             mask_uv = (s.xy - region.xy) / region.z;
             spread = vec2f(penumbra.z / region.z);
         }
-        let alpha = mask_visibility(slot,mask_uv,spread);
-        intensity *= mix(1.0, alpha, visibility);
+        alpha = mask_visibility(slot,mask_uv,spread);
     }
+    if grid.count!=0u && visibility!=0. && alpha>0. {
+        alpha*=edge_visibility(light.xy,s.xy,penumbra.z,grid);
+    }
+    intensity*=mix(1.,alpha,abs(visibility));
     let l = normalize(vec3f(d, max(light.z, 0.001)));
     return incident(s,l,tint,intensity);
 }
@@ -212,7 +260,16 @@ fn shade(uv: vec2f, frame: vec4f) -> vec4f {
     if cfg.sun_intensity > 0.0 {
         result += incident(surface,cfg.sun,cfg.sun_color,cfg.sun_color.a * cfg.sun_intensity);
     }
-    let grid = ShadowGrid(cfg.grid_origin,cfg.grid_pitch,cfg.grid_size,u32(cfg.grid_lamps),1.0 / frame.z);
+    let grid = ShadowGrid(cfg.grid_origin,cfg.grid_pitch,cfg.grid_size,u32(cfg.grid_lamps),1.0 / frame.z,
+        u32(clamp(cfg.edge_count,0,8)),array<vec4f,8>(
+        vec4f(cfg.edge0_a,cfg.edge0_b),
+        vec4f(cfg.edge1_a,cfg.edge1_b),
+        vec4f(cfg.edge2_a,cfg.edge2_b),
+        vec4f(cfg.edge3_a,cfg.edge3_b),
+        vec4f(cfg.edge4_a,cfg.edge4_b),
+        vec4f(cfg.edge5_a,cfg.edge5_b),
+        vec4f(cfg.edge6_a,cfg.edge6_b),
+        vec4f(cfg.edge7_a,cfg.edge7_b)));
     let penumbra = vec3f(cfg.shadow_radius * frame.z / frame.xy, cfg.shadow_radius);
     if cfg.lamp_count > 0 {
         result += evaluate(surface, cfg.pose0, cfg.limits0, cfg.cone0, cfg.tint0, cfg.mask0, cfg.region0, 4u, uv, penumbra, grid);

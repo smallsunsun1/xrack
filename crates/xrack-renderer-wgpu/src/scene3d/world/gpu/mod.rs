@@ -15,6 +15,7 @@ mod parallel_tests;
 mod particles;
 pub(crate) mod pick;
 pub mod resolve;
+mod resources;
 pub(crate) mod shadow;
 mod upload;
 mod view;
@@ -272,6 +273,7 @@ pub(super) struct Resources {
     voxelizer: Option<VoxelPipelines>,
     particles: Option<ParticleBuffers>,
     plans: BTreeMap<Work, Plan>,
+    probe_sizes: [u64; 3],
     plan: Option<Work>,
     groups: u32,
     viewport: Option<[u32; 2]>,
@@ -1100,6 +1102,7 @@ impl Resources {
             particles,
             groups,
             plans: Default::default(),
+            probe_sizes: [injection.size(), ping.size(), pong.size()],
             plan: None,
             viewport: None,
             compact,

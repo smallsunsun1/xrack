@@ -11,11 +11,16 @@ mod path;
 mod scene;
 mod skin;
 mod views;
+#[cfg(all(
+    target_arch = "x86_64",
+    any(target_os = "windows", target_os = "linux")
+))]
+mod vulkan;
 mod wave;
 use super::{HDR_FORMAT, SceneCamera, SceneDrawStats, SceneObject};
 use scene::{Scene, floats};
 use std::sync::OnceLock;
-pub(super) use views::View;
+pub(super) use views::{MaterialInputs, View};
 use wgpu::{self as w, util::DeviceExt};
 use xrack_painter::renderer::programs::DevicePrograms as _;
 use xrack_runtime::scene3d::{SceneLight, SceneLightSource};
@@ -85,6 +90,15 @@ pub(super) fn enabled(node: &xrack_runtime::Node, device: &w::Device) -> bool {
 fn view_enabled(node: &xrack_runtime::Node, mode: Backend, native: bool, scene_only: bool) -> bool {
     let inherited = !scene_only && (mode != Backend::Default || native);
     mode != Backend::Off && node.boolean("ray-tracing", inherited)
+}
+
+/// Only skip implicit hybrid lighting. A requested tracing mode may need
+/// primary visibility, emission or diagnostic signals on unlit geometry.
+pub(super) fn automatic_lighting(node: &xrack_runtime::Node) -> bool {
+    backend() == Backend::Default
+        && !node.boolean("ray-tracing", false)
+        && settings().debug == 0
+        && settings().flags & PATH == 0
 }
 
 fn auto_query(info: &w::AdapterInfo) -> bool {
@@ -274,10 +288,10 @@ pub(super) struct GuideOutput {
 }
 
 pub(super) struct Inputs<'a> {
+    pub material_inputs: MaterialInputs,
     pub node: &'a xrack_runtime::Node,
     pub owner: Option<super::effect_history::Owner<'a>>,
-    pub surface: Option<&'a w::TextureView>,
-    pub material: Option<&'a [w::TextureView; 2]>,
+    pub capture: Option<&'a super::EffectSurface>,
     pub rr: bool,
     pub queue: &'a w::Queue,
     pub color: &'a w::TextureView,
@@ -295,6 +309,8 @@ pub(super) struct Inputs<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct ProgramKey {
     shading: path::Shading,
+    fibers: bool,
+    tissue: bool,
     multi: bool,
     query: bool,
     linear_lights: bool,
@@ -312,6 +328,7 @@ struct ProgramCache {
 
 #[derive(Default)]
 struct Trace {
+    material_inputs: MaterialInputs,
     recorded: bool,
     refining: bool,
     scene: Scene,
@@ -482,15 +499,16 @@ fn path_history_fits_both_planes_or_preserves_replay() {
 }
 
 impl Programs {
-    fn new(
-        d: &w::Device,
-        multi: bool,
-        query: bool,
-        shading: path::Shading,
-        linear_lights: bool,
-        mode: dispatch::Mode,
-        compact: bool,
-    ) -> Self {
+    fn new(d: &w::Device, key: ProgramKey, mode: dispatch::Mode) -> Self {
+        let ProgramKey {
+            multi,
+            query,
+            shading,
+            linear_lights,
+            compact,
+            fibers,
+            tissue,
+        } = key;
         let [main, resolve] = native::shaders(multi, query, settings().wave, settings().indirect);
         let shader = |source: String| {
             d.cached_shader_module(w::ShaderModuleDescriptor {
@@ -539,6 +557,8 @@ impl Programs {
                             f64::from(path::enabled() && settings().debug == 0),
                         ),
                         ("PT_LINEAR_LIGHTS", f64::from(linear_lights)),
+                        ("PT_TISSUE", f64::from(tissue)),
+                        ("PT_FIBERS", f64::from(fibers)),
                         ("PT_PHASE", f64::from(phase)),
                         ("PT_TEXTURES", f64::from(shading.features().textures)),
                         ("PT_OPAQUE", f64::from(shading.opaque())),
@@ -577,7 +597,10 @@ impl Programs {
             fragment: Some(w::FragmentState {
                 module: &fs,
                 entry_point: Some("filter_delta"),
-                compilation_options: Default::default(),
+                compilation_options: w::PipelineCompilationOptions {
+                    constants: &[("PT_TISSUE", f64::from(tissue))],
+                    ..Default::default()
+                },
                 targets: &[Some(w::ColorTargetState {
                     format: HDR_FORMAT,
                     blend: Some(w::BlendState {
@@ -808,10 +831,10 @@ impl Trace {
         cache: &mut ProgramCache,
     ) -> Option<GuideOutput> {
         let Inputs {
+            material_inputs,
             node,
             owner: _,
-            surface,
-            material,
+            capture,
             rr,
             queue,
             color,
@@ -824,9 +847,7 @@ impl Trace {
             path,
             motion,
         } = input;
-        let Some(inv) = camera.inverse_clip_rows() else {
-            return None;
-        };
+        let inv = camera.inverse_reversed_clip_rows()?;
         let cfg = settings();
         let FrameLights {
             state: lighting,
@@ -850,6 +871,19 @@ impl Trace {
         }
         let size = [color.texture().width(), color.texture().height()];
         let extent = size.map(|n| n.div_ceil(cfg.step));
+        let surface = capture.map(|s| &s.view);
+        let material = capture.and_then(|s| s.material.as_ref());
+        // The material pass and camera ray both sample the pixel center.
+        // Main-pass MSAA sample zero may hit a different strand or the wall
+        // behind it. Only use the paired depth on a matching path grid.
+        let depth = capture
+            .filter(|s| {
+                flags == PATH
+                    && cfg.debug == 0
+                    && s.material.is_some()
+                    && s.depth.view.texture().size() == color.texture().size()
+            })
+            .map_or(depth, |s| &s.depth.view);
         let multi = depth.texture().sample_count() > 1;
         let rr = rr && material.is_some() && cfg.step == 1 && cfg.debug == 0 && !cfg.wave;
         let path_resample = cfg.path_resample && cfg.temporal && flags == PATH && cfg.debug == 0;
@@ -902,7 +936,17 @@ impl Trace {
         let linear_lights = flags == PATH && cfg.debug == 0 && lights.len() <= 16;
         let mode =
             *cache.dispatch[usize::from(query)].get_or_init(|| dispatch::Mode::select(d, query));
-        let work = mode.work_bytes(extent, path_cache, path_resample);
+        // Separate costly indirect shading from the camera work even
+        // without RR. The plain shader saves more by skipping the worklist.
+        let filtered_grid = !rr
+            && gpu.shading != path::Shading::Plain
+            && query
+            && flags == PATH
+            && cfg.debug == 0
+            && cfg.step == 1
+            && material.is_some()
+            && surface.is_some();
+        let work = mode.work_bytes(extent, path_cache || filtered_grid, path_resample);
         let split_paths = work.is_some();
         // FXC can spend over a minute compiling one portable path
         // variant. Reuse a layered program when changing DX12 materials.
@@ -918,8 +962,13 @@ impl Trace {
                     _ => d.adapter_info().backend == w::Backend::Dx12,
                 }
             });
+        // Captured strands share the anisotropic lobe, but never need
+        // the sparse brush's UV, vertex and tangent decoders by themselves.
+        let captured = flags == PATH && surface.is_some();
         let key = ProgramKey {
             shading: gpu.shading.program(shared),
+            tissue: captured && gpu.tissue,
+            fibers: captured && gpu.fibers,
             multi,
             query,
             linear_lights,
@@ -928,15 +977,7 @@ impl Trace {
         let pipeline = cache.pipelines.entry(key).or_insert_with(|| {
             #[cfg(not(target_family = "wasm"))]
             let start = cfg.log.then(std::time::Instant::now);
-            let program = Box::new(Programs::new(
-                d,
-                multi,
-                query,
-                key.shading,
-                linear_lights,
-                mode,
-                split_paths,
-            ));
+            let program = Box::new(Programs::new(d, key, mode));
             #[cfg(not(target_family = "wasm"))]
             if let Some(start) = start {
                 eprintln!(
@@ -1061,7 +1102,12 @@ impl Trace {
         let geometry = [self.scene.count(), self.scene.triangles];
         let moving =
             self.scene.changed || lighting_changed || (flags & PATH != 0 && h.clip != clip);
-        let cut = light_cut
+        // Live textures and native material overrides can invalidate
+        // secondary rays while leaving the mesh and light counts unchanged.
+        let inputs_changed = self.material_inputs != material_inputs;
+        self.material_inputs = material_inputs;
+        let cut = inputs_changed
+            || light_cut
             || (flags & PATH != 0 && self.scene.layer_edit)
             || h.geometry
                 .into_iter()
@@ -1410,6 +1456,7 @@ impl Trace {
         h.frame = h.frame.wrapping_add(1);
         h.clip = clip;
         h.clip_offset = clip_offset;
+        stats.ray_query_frames += u64::from(query);
         rr.then(|| GuideOutput {
             hits: h.guide[curr].clone(),
             reset,

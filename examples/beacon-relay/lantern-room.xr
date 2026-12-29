@@ -1,5 +1,5 @@
 import { Canvas, Canvas2D } from "../../crates/xrack/ui/canvas.xr";
-import { Light2D, Lights2D, LitLayer2D, ShadowGrid2D } from "../../crates/xrack/ui/lighting2d.xr";
+import { Light2D, Lights2D, LitLayer2D, ShadowGrid2D, ShadowEdge2D, ShadowVertex2D } from "../../crates/xrack/ui/lighting2d.xr";
 import { TileLight2D } from "../../crates/xrack/ui/tile_lighting.xr";
 
 // Each plate contributes to the paint, normal and roughness buffers at
@@ -58,6 +58,16 @@ export component LanternHall inherits Rectangle {
     in property <bool> shadows: true;
     in property <bool> local-shadows: true;
     in property <bool> grid-shadows: false;
+    in property <float> gate-opening: 1;
+    private property <length> gate-x <- root.light.x + (root.left ? -46px : 46px);
+    private property <length> gate-y <- root.light.y - 48px - Math.clamp(root.gate-opening,0.0,1.0) * 112px;
+    private property <[ShadowEdge2D]> empty-gate;
+    private property <[ShadowEdge2D]> gate <- root.gate-opening >= 1 || !root.shadows ? root.empty-gate : Lights2D.polygon([
+        ShadowVertex2D {point: Point2D.new(root.gate-x,root.gate-y)},
+        ShadowVertex2D {point: Point2D.new(root.gate-x + 8px,root.gate-y + 6px)},
+        ShadowVertex2D {point: Point2D.new(root.gate-x + 8px,root.gate-y + 92px)},
+        ShadowVertex2D {point: Point2D.new(root.gate-x,root.gate-y + 96px)},
+    ]);
     in property <bool> materials: true;
     in property <bool> moonlight: false;
     out property <bool> valid <- final-pass.valid;
@@ -108,9 +118,10 @@ export component LanternHall inherits Rectangle {
         sun-color: #84bdff;
         sun-intensity <- root.moonlight ? 0.54 : 0;
         shadow-softness <- root.moonlight ? 3.5px : 0px;
+        shadow-edges <- root.gate;
         shadow-grid <- ShadowGrid2D {
-            texture: root.grid-shadows ? "relay-mask" : "", origin: Point2D.new(0px,0px),
-            tile-size: Vector2D.new(32px,32px), columns: 30, rows: visibility.grid-rows,
+            texture: root.grid-shadows ? "relay-mask" : "", origin: visibility.grid-origin,
+            tile-size: Vector2D.new(32px,32px), columns: visibility.grid-columns, rows: visibility.grid-rows,
         };
         lights <- [
             root.local-shadows && !root.grid-shadows ? Lights2D.mask-region(root.cone,"relay-mask",root.shadows ? 0.96 : 0.0,

@@ -22,6 +22,7 @@ use xrg_plans::graph::{
 struct Key {
     size: [u32; 2],
     radius: u32,
+    evaluation: Option<(usize, u32)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -214,7 +215,7 @@ impl Windows {
             "predicate" | "tune" => WindowPass::Predicate,
             _ => return None,
         };
-        let mut windows = Self::fixed(pass, xrs_compile::background());
+        let mut windows = Self::fixed(pass, xrs_compile::prewarm());
         if mode == "tune" {
             // The original 8x8 dispatch remains the fallback without timestamps.
             // Only the active selector uses the device-specific seed.
@@ -252,6 +253,7 @@ impl Windows {
         device: &wgpu::Device,
         size: [u32; 2],
         amount: f32,
+        evaluation: Option<(usize, u32)>,
     ) -> Option<(&Evaluator, Option<Probe>)> {
         // Only a hint. The shader rechecks the rounded radius for every invocation.
         #[cfg(test)]
@@ -262,6 +264,7 @@ impl Windows {
         let key = Key {
             size,
             radius: slot as u32 + 1,
+            evaluation,
         };
         let program = Self::program(&self.programs[slot], key.radius, self.pass, self.background)?;
         let variants = &self.slots[slot];
@@ -288,7 +291,15 @@ impl Windows {
                 )?;
                 *prepared = Some((
                     key,
-                    family.prepare(size, (key.radius, program.steps, program.candidates)),
+                    family.prepare(
+                        size,
+                        (
+                            key.radius,
+                            key.evaluation,
+                            program.steps,
+                            program.candidates,
+                        ),
+                    ),
                 ));
             }
             prepared

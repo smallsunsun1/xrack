@@ -55,6 +55,7 @@ impl Program {
 pub(super) struct Chain {
     program: Program,
     plan: crate::rdg::Plan,
+    batches: crate::rdg::BatchPlan,
     stages: Vec<Compute>,
     groups: u32,
 }
@@ -120,8 +121,10 @@ impl Chain {
         if plan.passes.len() != stages.len() {
             return Err("visibility program lost a required dispatch".into());
         }
+        let batches = graph.recording_plan(&plan, &[])?;
         Ok(Self {
             program,
+            batches,
             plan,
             stages,
             groups,
@@ -142,7 +145,7 @@ impl Chain {
         .measure(
             [count.next_power_of_two(), self.groups],
             self.program,
-            [1, self.stages.len(), 0],
+            [self.batches.physical_count(), self.stages.len(), 0],
         );
         self.encode(enc, count, choice.as_ref().is_none_or(|v| v.value));
         if let Some(probe) = choice.and_then(|v| v.probe) {
@@ -153,21 +156,20 @@ impl Chain {
     pub(super) fn encode(&self, enc: &mut wgpu::CommandEncoder, count: u32, joined: bool) {
         crate::rdg::observe(self.program.label(), &self.plan);
         let grid = [count.div_ceil(32), self.groups, count.div_ceil(64), 1];
-        if joined {
-            let mut pass = crate::viewport_gpu_timing::compute_pass(
-                enc,
-                &wgpu::ComputePassDescriptor {
-                    label: Some(self.program.label()),
-                    timestamp_writes: None,
-                },
-            );
-            for task in &self.plan.passes {
-                let stage = &self.stages[task.index];
-                pass.set_pipeline(&stage.pipeline);
-                pass.set_bind_group(0, &stage.groups[0], &[]);
-                pass.dispatch_workgroups(grid[task.index], 1, 1);
+        let dispatch = |i: usize| {
+            let stage = &self.stages[i];
+            crate::rdg::Dispatch {
+                pipeline: &stage.pipeline,
+                groups: &stage.groups,
+                grid: [grid[i], 1, 1],
             }
-        } else {
+        };
+        if self
+            .batches
+            .encode_compute(enc, self.program.label(), joined, dispatch)
+            .is_err()
+        {
+            // Mixed regions are rejected before any encoder work is issued.
             for task in &self.plan.passes {
                 self.stages[task.index].dispatch(enc, 0, [grid[task.index], 1, 1]);
             }

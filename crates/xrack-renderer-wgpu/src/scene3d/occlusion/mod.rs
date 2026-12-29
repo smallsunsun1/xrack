@@ -20,6 +20,9 @@ use super::{
     screen_depth,
 };
 
+mod pair;
+#[cfg(test)]
+thread_local! {pub(in crate::scene3d) static TEST_BATCH:std::cell::Cell<Option<bool>>=const{std::cell::Cell::new(None)};}
 const AO_HEADER_BYTES: u64 = 16;
 const AO_SAMPLE_BYTES: u64 = 8;
 const MAX_RESIDENT_VIEWS: usize = 3;
@@ -424,13 +427,13 @@ impl AmbientOcclusion {
                         c.key = Some(key);
                     }
                     let delta_passes = if history.ready(frame, mode, &bytes) {
-                        2
+                        if crate::rdg::adaptive() { 1 } else { 2 }
                     } else {
                         0
                     };
                     let family = crate::specialization::Family::new(
                         "ambient occlusion",
-                        1,
+                        2,
                         ("incremental", 0),
                         ("full", 1),
                     );
@@ -467,6 +470,13 @@ impl AmbientOcclusion {
             &bytes,
             wgpu::BufferUsages::UNIFORM,
         );
+        if frame.occlusion_dirty
+            && frame.softening_dirty
+            && probe.is_none()
+            && self.record_pair(device, encoder, frame, camera, settings, &uniform)
+        {
+            return;
+        }
         let inputs = wgpu::BindGroupEntry {
             binding: 1,
             resource: uniform.as_entire_binding(),
@@ -475,6 +485,11 @@ impl AmbientOcclusion {
             let mode = screen_depth::mode(camera);
             let evaluator = self.evaluators[mode as usize]
                 .get_or_insert_with(|| Evaluator::new(device, mode, "compute"));
+            crate::rdg::sample_images([&frame.depth]);
+            crate::rdg::compute_buffers([
+                (&frame.raw, crate::rdg::Access::StorageWrite),
+                (&uniform, crate::rdg::Access::Uniform),
+            ]);
             evaluator.dispatch(
                 device,
                 encoder,
@@ -501,7 +516,7 @@ impl AmbientOcclusion {
             let (specialized, probe) = self
                 .windows
                 .as_mut()
-                .and_then(|w| w.get(device, frame.size, settings.softness))
+                .and_then(|w| w.get(device, frame.size, settings.softness, None))
                 .map_or((None, None), |(p, probe)| (Some(p), probe));
             #[cfg(not(all(xrg_experiment, xrg_live)))]
             let specialized: Option<&Evaluator> = None;
@@ -510,6 +525,11 @@ impl AmbientOcclusion {
                     Evaluator::new(device, screen_depth::Mode::Flat, "soften")
                 })
             });
+            crate::rdg::compute_buffers([
+                (&frame.raw, crate::rdg::Access::StorageRead),
+                (&frame.map, crate::rdg::Access::StorageWrite),
+                (&uniform, crate::rdg::Access::Uniform),
+            ]);
             softener.dispatch(
                 device,
                 encoder,

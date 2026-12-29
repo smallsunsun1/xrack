@@ -14,6 +14,65 @@ impl Retirement {
     }
 }
 
+/// Track candidates by last use. A slot enters a free set only after its
+/// preceding owner dies. Cross-queue retirement is checked separately for
+/// each claimant, so a slot that is still busy can serve a later pass.
+#[derive(Default)]
+pub(super) struct SlotIndex {
+    active: std::collections::BinaryHeap<std::cmp::Reverse<(usize, usize, bool)>>,
+    exact: std::collections::HashMap<Kind, BTreeSet<usize>>,
+    slices: BTreeMap<u64, BTreeSet<usize>>,
+}
+impl SlotIndex {
+    pub(super) fn track(&mut self, last: usize, slot: usize, sized: bool) {
+        self.active.push(std::cmp::Reverse((last, slot, sized)));
+    }
+    pub(super) fn take(
+        &mut self,
+        first: usize,
+        slots: &[Kind],
+        kind: Kind,
+        sized: bool,
+        ready: impl Fn(usize) -> bool,
+    ) -> Option<usize> {
+        while let Some(&std::cmp::Reverse((last, slot, slice))) = self.active.peek() {
+            if last >= first {
+                break;
+            }
+            self.active.pop();
+            if slice {
+                self.slices
+                    .entry(slots[slot].bytes())
+                    .or_default()
+                    .insert(slot);
+            } else {
+                self.exact.entry(slots[slot]).or_default().insert(slot);
+            }
+        }
+        let pick = |ids: &BTreeSet<usize>| ids.iter().copied().find(|&i| ready(i));
+        if !sized {
+            let ids = self.exact.get_mut(&kind)?;
+            let slot = pick(ids)?;
+            ids.remove(&slot);
+            return Some(slot);
+        }
+        // Prefer the smallest sufficient buffer. If all need growth,
+        // extend the largest available one. Break all ties by slot ID.
+        let bytes = kind.bytes();
+        let (size, slot) = self
+            .slices
+            .range(bytes..)
+            .chain(self.slices.range(..bytes).rev())
+            .find_map(|(&size, ids)| pick(ids).map(|slot| (size, slot)))?;
+        let ids = self.slices.get_mut(&size)?;
+        ids.remove(&slot);
+        if ids.is_empty() {
+            self.slices.remove(&size);
+        }
+        Some(slot)
+    }
+}
+
 #[derive(Clone)]
 struct Candidate {
     done: u64,
@@ -109,13 +168,94 @@ impl FrameGraph {
         spans
     }
 
+    fn observable(&self, i: usize) -> bool {
+        let task = &self.tasks[i];
+        task.keep
+            || task
+                .uses
+                .iter()
+                .any(|u| u.access.writes() && self.resources[u.resource.0].imported)
+    }
+
+    /// Each visible side effect gets a region of its own. Every edge points
+    /// forward in declaration order, so the lowest unfinished region always
+    /// has a ready task. No quadratic mesh of synthetic fence edges is needed.
+    pub(super) fn ready_order<K: Ord>(
+        &self,
+        live: &[usize],
+        edges: &[BTreeSet<usize>],
+        priority: impl Fn(usize) -> K,
+    ) -> Option<Vec<usize>> {
+        use std::cmp::Reverse;
+        use std::collections::BinaryHeap;
+        let mut next = vec![Vec::new(); self.tasks.len()];
+        let mut pending = vec![0usize; self.tasks.len()];
+        let mut regions = vec![0usize; self.tasks.len()];
+        let mut region = 0;
+        let mut ready = BinaryHeap::new();
+        for &i in live {
+            let boundary = usize::from(self.observable(i));
+            region += boundary;
+            regions[i] = region;
+            region += boundary;
+            pending[i] = edges[i].len();
+            if pending[i] == 0 {
+                ready.push((Reverse(regions[i]), priority(i), Reverse(i)));
+            }
+            for &producer in &edges[i] {
+                next[producer].push(i);
+            }
+        }
+        let mut order = Vec::with_capacity(live.len());
+        while let Some((_, _, Reverse(i))) = ready.pop() {
+            order.push(i);
+            for &j in &next[i] {
+                pending[j] -= 1;
+                if pending[j] == 0 {
+                    ready.push((Reverse(regions[j]), priority(j), Reverse(j)));
+                }
+            }
+        }
+        (order.len() == live.len()).then_some(order)
+    }
+
+    /// Rank wide graphs by how much private storage a pass could retire.
+    /// These first and last uses are estimates in the original order. The
+    /// candidate goes back through place() for the actual lifetime proof.
+    fn pressure_order(&self, live: &[usize], edges: &[BTreeSet<usize>]) -> Option<Vec<usize>> {
+        let mut lifetimes = vec![None; self.resources.len()];
+        for &i in live {
+            for u in &self.tasks[i].uses {
+                let id = u.resource.0;
+                if !self.resources[id].imported {
+                    lifetimes[id].get_or_insert((i, i)).1 = i;
+                }
+            }
+        }
+        let mut pressure = vec![(0i128, 0u64); self.tasks.len()];
+        for (range, r) in lifetimes.into_iter().zip(&self.resources) {
+            let Some((first, last)) = range else { continue };
+            let bytes = r.kind.bytes();
+            pressure[first].0 -= i128::from(bytes);
+            if !r.exported {
+                pressure[last].0 += i128::from(bytes);
+                pressure[last].1 = pressure[last].1.saturating_add(bytes);
+            }
+        }
+        self.ready_order(live, edges, |i| pressure[i])
+            .filter(|p| p.as_slice() != live)
+    }
+
     /// Bounded beam search at registration, never inside a draw. Keep tasks
     /// with observable side effects at their original boundary. A pass owns
     /// all its outputs before it can release any input.
     pub(super) fn orders(&self, live: &[usize], edges: &[BTreeSet<usize>]) -> Vec<Vec<usize>> {
         const WIDTH: usize = 12;
-        if !(3..=64).contains(&live.len()) || self.resources.len() > 256 {
+        if live.len() < 3 {
             return Vec::new();
+        }
+        if live.len() > 64 || self.resources.len() > 256 {
+            return self.pressure_order(live, edges).into_iter().collect();
         }
         let mut bits = vec![0u64; self.tasks.len()];
         let mut deps = Vec::with_capacity(live.len());
@@ -143,12 +283,7 @@ impl FrameGraph {
             bits[i] = bit;
             let task = &self.tasks[i];
             let mut needed = edges[i].iter().fold(fence, |mask, &j| mask | bits[j]);
-            if task.keep
-                || task
-                    .uses
-                    .iter()
-                    .any(|u| u.access.writes() && self.resources[u.resource.0].imported)
-            {
+            if self.observable(i) {
                 needed |= bit - 1;
                 fence = bit;
             }
@@ -221,5 +356,60 @@ impl FrameGraph {
             .map(|s| s.path)
             .filter(|p| p.as_slice() != live)
             .collect()
+    }
+}
+#[test]
+fn rdg_slot_index_matches_linear_placement_with_delayed_queue_retirement() {
+    // Model interleaved lifetimes with growth, identical descriptors and
+    // temporary cross-queue exclusions. Replay each decision by a full scan.
+    let mut seed = 0x329f_2713u32;
+    let mut next = || {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        seed >> 8
+    };
+    for delayed in [false, true] {
+        let mut pool = SlotIndex::default();
+        let mut owners = Vec::<(usize, bool, bool)>::new();
+        let mut slots = Vec::<Kind>::new();
+        for i in 0..4096 {
+            let first = i / 5;
+            let last = first + next() as usize % 29;
+            let sized = next() % 3 == 0;
+            let pinned = next() % 47 == 0;
+            let kind = Kind::Buffer {
+                bytes: 4 * (1 + u64::from(next() % 23)),
+            };
+            let ready = |id: usize| !delayed || !(id + first).is_multiple_of(4);
+            let expected = owners
+                .iter()
+                .enumerate()
+                .filter(|(j, (end, slice, fixed))| {
+                    *end < first
+                        && !*fixed
+                        && *slice == sized
+                        && (sized || slots[*j] == kind)
+                        && ready(*j)
+                })
+                .min_by_key(|(j, _)| {
+                    let bytes = slots[*j].bytes();
+                    (kind.bytes().saturating_sub(bytes), bytes)
+                })
+                .map(|(j, _)| j);
+            let choice = pool.take(first, &slots, kind, sized, ready);
+            assert_eq!(choice, expected, "step {i}, delayed={delayed}");
+            let slot = choice.unwrap_or(slots.len());
+            if slot == slots.len() {
+                slots.push(kind);
+                owners.push((last, sized, pinned));
+            } else {
+                if slots[slot].bytes() < kind.bytes() {
+                    slots[slot] = kind;
+                }
+                owners[slot] = (last, sized, pinned);
+            }
+            if !pinned {
+                pool.track(last, slot, sized);
+            }
+        }
     }
 }

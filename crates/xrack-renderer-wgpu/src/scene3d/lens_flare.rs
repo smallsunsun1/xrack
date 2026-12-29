@@ -316,6 +316,7 @@ impl LensFlare {
                 view_entry(5, starburst),
             ],
         });
+        crate::rdg::sample_images([highlights]);
         let mut pass = crate::viewport_gpu_timing::render_pass(
             encoder,
             &wgpu::RenderPassDescriptor {
@@ -416,6 +417,7 @@ impl FlareBlur {
                 wgpu::BufferUsages::UNIFORM,
             );
             let inputs = self.filter.bind(device, input, sampler, Some(&uniform));
+            crate::rdg::sample_images([input]);
             self.filter.draw(encoder, output, &inputs);
         }
         self.scratch.truncate(RETAINED_VIEW_SIZES - 1);

@@ -471,6 +471,7 @@ impl SceneRenderer {
     ) -> Option<Rc<DisplayFrame>> {
         #[cfg(all(xrg_experiment, xrg_live))]
         trace_stages.mark("visibility");
+        self.screen_lighting.clear_finished();
         let scene = self.scene.get_or_insert_with(|| {
             SceneGpu::new(
                 ctx.device,
@@ -716,7 +717,7 @@ impl SceneRenderer {
         if let Some(marker) = fog_marker {
             marker.finish("shared forward pass", None, 0);
         }
-        completed.present(
+        let display = completed.present(
             self,
             &mut ctx,
             queue,
@@ -725,6 +726,8 @@ impl SceneRenderer {
             display_particles.map(|sample| sprites::Overlay { sample, output }),
             #[cfg(all(xrg_experiment, xrg_live))]
             &mut trace_stages,
-        )
+        );
+        self.screen_lighting.clear_finished();
+        display
     }
 }

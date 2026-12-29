@@ -566,6 +566,30 @@ py_test(
 )
 
 py_test(
+    name = "rdg_compare_test",
+    size = "small",
+    srcs = [
+        "profiling/rdg_compare.py",
+        "profiling/rdg_compare_test.py",
+    ],
+    imports = ["profiling"],
+    main = "profiling/rdg_compare_test.py",
+    python_version = "3.11",
+)
+
+py_test(
+    name = "rdg_trace_test",
+    size = "small",
+    srcs = [
+        "profiling/rdg_trace.py",
+        "profiling/rdg_trace_test.py",
+    ],
+    imports = ["profiling"],
+    main = "profiling/rdg_trace_test.py",
+    python_version = "3.11",
+)
+
+py_test(
     name = "gpu_bench_test",
     size = "small",
     srcs = [

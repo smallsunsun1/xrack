@@ -70,6 +70,7 @@ mod depth;
 mod depth_of_field;
 mod draw;
 pub(super) mod effect_history;
+mod exposure;
 pub(super) mod extensions;
 mod fxaa;
 mod skeleton;
@@ -258,6 +259,8 @@ pub struct SceneDrawStats {
     pub motion_binding_reuses: u64,
     /// Optional scene-query work. These counters never require a GPU readback.
     pub ray_frames: u64,
+    /// Ray passes that encoded a hardware query against a live TLAS.
+    pub ray_query_frames: u64,
     /// Hybrid passes encoded with wavefront traversal. Compact path
     /// continuations also allocate queue memory but do not use this kernel.
     pub ray_wave_frames: u64,
@@ -743,6 +746,8 @@ pub struct SceneDrawStats {
     pub lut_uploads: u64,
     /// Bloom extraction, reduction and expansion passes.
     pub bloom_passes: u64,
+    /// Reductions omitted by fused workgroup kernels on the Bloom prefix.
+    pub bloom_tile_savings: u64,
     /// Total pixels filtered below full resolution by the bloom pyramid.
     pub bloom_pixels: u64,
     /// Bloom texture allocations, including new viewport sizes and levels.
@@ -752,6 +757,8 @@ pub struct SceneDrawStats {
     pub lens_flare_pixels: u64,
     /// Highlight passes exclusive to the flare and viewports that shared bloom's highlights.
     pub lens_flare_highlight_passes: u64,
+    /// Reductions omitted by fused workgroup kernels exclusive to lens flare.
+    pub lens_flare_tile_savings: u64,
     pub lens_flare_shared_highlights: u64,
     pub lens_flare_image_uploads: u64,
     pub lens_flare_target_allocations: u64,
@@ -776,6 +783,17 @@ pub struct SceneDrawStats {
 }
 
 impl SceneDrawStats {
+    /// Bloom stages before combining workgroup reductions.
+    pub fn bloom_stages(&self) -> u64 {
+        self.bloom_passes.saturating_add(self.bloom_tile_savings)
+    }
+
+    /// Flare-only highlight stages before combining workgroup reductions.
+    pub fn flare_highlight_stages(&self) -> u64 {
+        self.lens_flare_highlight_passes
+            .saturating_add(self.lens_flare_tile_savings)
+    }
+
     fn submit(&mut self, range: &Range<u32>, vertices: &Range<u32>) {
         let instances = u64::from(range.end - range.start);
         let vertices = u64::from(vertices.end - vertices.start);
@@ -2599,6 +2617,7 @@ impl SceneRenderer {
         self.animated_effects = false;
         self.postprocess.effects.history.begin_frame();
         self.postprocess.effects.clocks.begin_frame(now);
+        self.postprocess.meter.begin_frame(now);
         self.postprocess.effects.images.borrow_mut().prune();
         if let Some(scene) = &mut self.scene {
             scene.environment.begin_frame();
@@ -2638,6 +2657,7 @@ impl SceneRenderer {
         self.extension_redraws.finish_frame(submitted);
         self.postprocess.effects.history.finish_frame(submitted);
         self.postprocess.effects.clocks.finish_frame(submitted);
+        self.postprocess.meter.finish_frame(submitted);
         let images = self.postprocess.effects.images.borrow();
         self.stats.material_mip_levels_uploaded = images.mip_levels_uploaded;
         self.stats.material_block_bytes_uploaded = images.block_bytes_uploaded;
@@ -4115,6 +4135,7 @@ impl SceneRenderer {
             source,
             (depth, surface, camera),
             (&settings, sample, motion, owner, retain_display),
+            self.screen_lighting.take_finished(),
         );
         self.stats.progressive_aa_samples = self
             .stats
@@ -4166,6 +4187,7 @@ impl SceneRenderer {
             .custom_effect_bytes_allocated
             .saturating_add(work.custom_effect_bytes_allocated);
         self.stats.bloom_passes = self.stats.bloom_passes.saturating_add(work.bloom_passes);
+        self.stats.bloom_tile_savings += work.bloom_tile_savings;
         self.stats.bloom_pixels = self.stats.bloom_pixels.saturating_add(work.bloom_pixels);
         self.stats.bloom_target_allocations = self
             .stats
@@ -4201,6 +4223,7 @@ impl SceneRenderer {
         self.stats.lens_flare_passes += work.flare.passes;
         self.stats.lens_flare_pixels += work.flare.pixels;
         self.stats.lens_flare_highlight_passes += work.flare.highlight_passes;
+        self.stats.lens_flare_tile_savings += work.flare.highlight_tile_savings;
         self.stats.lens_flare_shared_highlights += work.flare.shared_highlights;
         self.stats.lens_flare_image_uploads += work.flare.uploads;
         self.stats.lens_flare_target_allocations += work.flare.allocations;

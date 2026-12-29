@@ -127,7 +127,7 @@ struct SpriteLamp {
 
 struct LitSprite {
     position: point3d, velocity: vector3d, size: float, color: color, lifetime: float,
-    bursts: [ParticleBurst], fade-out: float, particle-lights: [SpriteLamp],
+    bursts: [ParticleBurst], fade-out: float, particle-lights: [SpriteLamp], light-anisotropy: float,
     sprite: image, sprite-frames: int, sprite-playback: string,
     trail-segments: int, trail-duration: float, trail-fade: float,
 }
@@ -137,6 +137,7 @@ export component SpriteLightDemo inherits Window {
     width <- 600px; height <- 410px;
     background <- #182333;
     in-out property <bool> illuminated: true;
+    in property <float> phase;
     in-out property <bool> light-enabled: true;
     in-out property <bool> ribbons: false;
     in-out property <bool> textured: false;
@@ -166,6 +167,7 @@ export component SpriteLightDemo inherits Window {
         size: 1.5, color: #ffffff, lifetime: 3, fade-out: 0,
         bursts: [ParticleBurst { time: 0, count: 1 }],
         particle-lights: root.illuminated ? [root.key] : root.lamps-off,
+        light-anisotropy: root.phase,
         sprite: root.textured ? @image-url("models/particle-marks.png") : root.empty-image,
         sprite-frames: 4, sprite-playback: "single-frame",
         trail-segments: root.ribbons ? 8 : 0, trail-duration: 0.55, trail-fade: 0,

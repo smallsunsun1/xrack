@@ -106,7 +106,7 @@ The regular renderer runs the pruned graph directly. In an XRG renderer built wi
 
 ## Offline effect packages
 
-Use [the XRS compiler](Authoring.md) on a build machine to package one or more full-resolution WGSL color effects. The default renderer can load the resulting UTF-8 file without runtime MLIR. Version 2 (`xrack.effects.v2`) stores the input shaders in order and a list of non-overlapping optimized ranges. The loader also accepts version 1 point packages. GPU pipelines are still created on the target device.
+Use [the XRS compiler](Authoring.md) on a build machine to package one or more full-resolution WGSL color effects. The default renderer can load the resulting UTF-8 file without runtime MLIR. The loader requires `xrack.effects.v2` with the input shaders in order and a list of non-overlapping optimized ranges. Each range declares a unit-strength guard and sampling offsets. Rebuild older files with the current compiler. GPU pipelines are still created on the target device.
 
 ```sh
 bazel build --config=xrs-wgsl //mlir/xrg:xrs-shader
@@ -275,7 +275,7 @@ The graph-level API requires that the caller ensures that the same non-zero kern
 [Images.cc](../lib/Dialect/XRG/Transforms/Images.cc) is responsible for the transformation, while [RenderPipelines.cc](../lib/Pass/RenderPipelines.cc) is in charge of the combination.
 
 1. In `xrg-fold-images`, private results that have no consumers are removed from the end in reverse order. Then, equivalent results are merged according to the execution direction. Subsequent nodes immediately obtain the standardized producer, so all results in the same branch can be merged. In `xrg.producers`, the actual producers are specified by their original IDs. −1 indicates that the result is useless.
-2. `xrg-fuse-images` only applies to the stages that have been proven to have per-pixel access. The predecessors in the group are recorded using `xrg.previous`, and only the target texture at the lowest level is required. The regular planning mode does not mark the fusion stage.
+2. `xrg-fuse-images` follows single-use SSA edges through verified pure work. It can fuse two operations separated by an independent branch. Opaque kernels and external writes end a fusion region. A nonadjacent fusion must keep the storage class of any input whose lifetime would extend across the intervening work. The pass preserves fan-out, exports, operand order and the 32-stage limit. The `xrg.previous` map identifies each surviving chain in both Rust and MLIR.
 3. `xrg-schedule-images` compares the order of declarations and the order of traversal based on dependencies. The arrangement is only done when the peak values of all texture specifications do not increase, and at least one specification decreases. The order is preserved for nodes that have external writes or are not allowed to be shared. Currently, two candidates are compared, without exhaustively listing all topological orders.
 4. `xrg-assign-images` calculates the last read in the final execution order. The same texture cannot be reused for input and output within the same pass. Only after the consumer's execution is completed can the slot be used by subsequent results of the same specification. The exported results are retained until the end of the diagram. `xrg.last` uses an execution position starting from zero, and the exported values use the original number of nodes in the diagram. `xrg.slot` is a reusable physical texture identifier.
 

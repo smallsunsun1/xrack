@@ -29,6 +29,8 @@ struct Draw {
 }
 pub(super) struct Layout {
     key: Key,
+    graph: FrameGraph,
+    output: Resource,
     plan: Plan,
     draws: Vec<Draw>,
 }
@@ -145,7 +147,7 @@ impl Layout {
                 b.add("trace_indirect", &[], &[raw, guide], false)?;
             }
             let kind = Kind::Image {
-                size: key.gi.unwrap(),
+                size: key.gi.ok_or("GI trace has no extent")?,
                 format: HDR_FORMAT,
                 mips: 1,
                 layers: 1,
@@ -184,13 +186,16 @@ impl Layout {
             .graph
             .resource("lit viewport", image(key.format, samples), true);
         b.add(key.composite, &final_inputs, &[target], samples > 1)?;
-        if key.resolve {
+        let output = if key.resolve {
             let resolved = b
                 .graph
                 .resource("lighting resolve", image(key.format, 1), true);
             b.graph
                 .resolve_color(b.passes.len() - 1, target, resolved)?;
-        }
+            resolved
+        } else {
+            target
+        };
         let plan = b.graph.compile(false)?;
         let mut draws = Vec::new();
         for p in &plan.passes {
@@ -207,7 +212,13 @@ impl Layout {
         if draws.last().is_none_or(|v| v.entry != key.composite) {
             return Err("missing composite".into());
         }
-        Ok(Self { key, plan, draws })
+        Ok(Self {
+            key,
+            graph: b.graph,
+            output,
+            plan,
+            draws,
+        })
     }
 }
 
@@ -215,6 +226,40 @@ impl Layout {
 pub(super) struct Frames {
     plans: VecDeque<Layout>,
     textures: Vec<Option<Attachment>>,
+    finished: Option<(usize, wgpu::TextureView)>,
+}
+
+/// Only the final consumer in the same view can take these private slots.
+/// Externally owned G-buffer inputs and the lit output are never borrowed.
+pub(in crate::scene3d) struct Released<'a> {
+    pub graph: &'a FrameGraph,
+    pub plan: &'a Plan,
+    pub output: Resource,
+    pub view: wgpu::TextureView,
+    slots: &'a [Option<Attachment>],
+}
+
+impl Released<'_> {
+    pub fn texture(&self, index: usize) -> Option<&wgpu::TextureView> {
+        Some(&self.slots.get(index)?.as_ref()?.view)
+    }
+}
+
+impl ScreenLighting {
+    pub(in crate::scene3d) fn take_finished(&mut self) -> Option<Released<'_>> {
+        let (i, view) = self.frames.finished.take()?;
+        let layout = &self.frames.plans[i];
+        Some(Released {
+            graph: &layout.graph,
+            plan: &layout.plan,
+            output: layout.output,
+            view,
+            slots: &self.frames.textures,
+        })
+    }
+    pub(in crate::scene3d) fn clear_finished(&mut self) {
+        self.frames.finished = None;
+    }
 }
 
 impl Frames {
@@ -234,6 +279,7 @@ impl Frames {
         clip: bool,
         stats: &mut crate::rdg::PipelineCoverage,
     ) -> Result<(), String> {
+        self.finished = None;
         let index = if let Some(i) = self.plans.iter().position(|v| v.key == key) {
             i
         } else {
@@ -251,16 +297,23 @@ impl Frames {
             };
             Attachment::get(slot, d, size, format, 1, true);
         }
-        let view = |i: usize| &self.textures[i].as_ref().unwrap().view;
+        let view = |i: usize| {
+            self.textures
+                .get(i)
+                .and_then(Option::as_ref)
+                .map(|image| &image.view)
+                .ok_or("unallocated screen-lighting image")
+        };
         let mut entries = Vec::with_capacity(12);
+        let target = attachment.resolve_target.unwrap_or(attachment.view).clone();
         let mut output = Some(attachment);
         for draw in &layout.draws {
-            let pass = program.pipeline(d, draw.entry, key, projection, clip, stats);
+            let pass = program.pipeline(d, draw.entry, key, projection, clip, stats)?;
             entries.clear();
             for &(binding, slot) in &draw.inputs {
                 use wgpu::BindingResource::TextureView as Texture;
                 let resource = match (slot, binding) {
-                    (Some(i), _) => Texture(view(i)),
+                    (Some(i), _) => Texture(view(i)?),
                     (_, 0) => params.as_entire_binding(),
                     (_, 1) => Texture(&surfaces.radiance),
                     (_, 2) => Texture(depth),
@@ -277,9 +330,12 @@ impl Frames {
             } else {
                 let mut colors = [const { None }; 4];
                 for (dst, &i) in colors.iter_mut().zip(&draw.outputs) {
-                    *dst = Some(color_attachment(view(i), wgpu::Color::TRANSPARENT));
+                    *dst = Some(color_attachment(view(i)?, wgpu::Color::TRANSPARENT));
                 }
-                pass.draw(d, enc, &entries, &colors[..draw.outputs.len()]);
+                let outputs = colors
+                    .get(..draw.outputs.len())
+                    .ok_or("too many screen-lighting targets")?;
+                pass.draw(d, enc, &entries, outputs);
             }
             if matches!(draw.entry, "trace_shared" | "trace_indirect")
                 && let Some(p) = probe.take()
@@ -287,6 +343,7 @@ impl Frames {
                 p.finish(enc);
             }
         }
+        self.finished = Some((index, target));
         Ok(())
     }
 }

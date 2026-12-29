@@ -5,6 +5,8 @@ pub(super) const TIMED_PER_COMPARISON: u64 = (2 * PAIRS) as u64;
 const SAMPLES: usize = 2 + 2 * PAIRS;
 const PROBE_INTERVAL: u16 = 16;
 const HOLD: u16 = 240;
+const MAX_RENEWALS: u8 = 2;
+const CONFIRMATIONS: u8 = 8;
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct Sample {
     pub kernel: u64,
@@ -61,12 +63,15 @@ pub(super) struct Race {
     samples: [[Sample; PAIRS]; 2],
     hold: u16,
     stale: u8,
+    confirmed: u8,
+    renewals: u8,
     failed: u8,
     pub changes: u32,
     pub vetoes: u32,
     pub retests: u32,
     pub valid: u32,
     pub invalid: u32,
+    pub saved: u32,
 }
 impl Race {
     pub fn new(eligible: u8, seed: usize) -> Self {
@@ -82,24 +87,45 @@ impl Race {
             samples: [[Sample::default(); PAIRS]; 2],
             hold: 0,
             stale: 0,
+            confirmed: 0,
+            renewals: 0,
             failed: 0,
             changes: 0,
             vetoes: 0,
             retests: 0,
             valid: 0,
             invalid: 0,
+            saved: 0,
         };
         race.restart();
         race
     }
-    pub fn restore(&mut self, choice: usize, sample: Sample) -> bool {
-        if choice >= 3 || self.eligible & (1 << choice) == 0 || !sample.valid() {
+    pub fn recorded(&self) -> [u64; 3] {
+        self.medians
+    }
+    pub fn restore_profile(&mut self, choice: usize, sample: Sample, medians: [u64; 3]) -> bool {
+        if choice >= 3
+            || !sample.valid()
+            || self.eligible & (1 << choice) == 0
+            || medians[choice] != sample.kernel
+            || medians
+                .iter()
+                .enumerate()
+                .any(|(i, &ns)| ns > 1_000_000_000 || (ns != 0) != (self.eligible & (1 << i) != 0))
+        {
             return false;
         }
+        self.medians = medians;
         self.incumbent = choice;
         self.baseline = Some(sample);
         self.remaining = 0;
-        self.hold = HOLD;
+        // Publish a measured profile before the first periodic probe. Cold
+        // pipeline creation must not look like drift on the very first draw.
+        self.hold = HOLD - 1;
+        self.stale = 0;
+        self.failed = 0;
+        self.confirmed = 0;
+        self.renewals = 0;
         self.cursor = 0;
         true
     }
@@ -107,6 +133,8 @@ impl Race {
         self.medians = [0; 3];
         self.remaining = self.eligible & !(1 << self.incumbent);
         self.stale = 0;
+        self.confirmed = 0;
+        self.renewals = 0;
         self.failed = 0;
         self.advance();
     }
@@ -173,6 +201,13 @@ impl Race {
             return None;
         }
         if self.settled() {
+            // Retest stable programs less often. Renewal requires actual GPU
+            // confirmations, never skipped draws or failed timing tickets.
+            if self.hold == 0 && self.confirmed >= CONFIRMATIONS && self.renewals < MAX_RENEWALS {
+                self.hold = HOLD;
+                self.confirmed = 0;
+                self.renewals += 1;
+            }
             if self.hold == 0 {
                 self.retests += 1;
                 self.restart();
@@ -192,6 +227,7 @@ impl Race {
         })
     }
     pub fn invalid_sample(&mut self) -> Outcome {
+        self.confirmed = 0;
         self.invalid += 1;
         self.failed += 1;
         if self.failed >= 4 {
@@ -204,6 +240,12 @@ impl Race {
         Outcome::Invalid
     }
     pub fn accept(&mut self, sample: Sample) -> Outcome {
+        self.observe(sample, false)
+    }
+    pub fn accept_frame(&mut self, sample: Sample) -> Outcome {
+        self.observe(sample, true)
+    }
+    fn observe(&mut self, sample: Sample, whole: bool) -> Outcome {
         if !sample.valid() {
             return self.invalid_sample();
         }
@@ -213,8 +255,10 @@ impl Race {
             if let Some(old) = self.baseline {
                 if sample.drifted_from(old) {
                     self.stale += 1;
+                    self.confirmed = 0;
                 } else {
                     self.stale = 0;
+                    self.confirmed = self.confirmed.saturating_add(1);
                 }
                 if self.stale >= 3 {
                     self.retests += 1;
@@ -236,14 +280,31 @@ impl Race {
             self.samples[arm][(self.cursor - 2) / 2] = sample;
         }
         self.cursor += 1;
+        let pairs = self.cursor.saturating_sub(2) / 2;
         if self.cursor < SAMPLES {
-            return Outcome::Sampling;
+            // Whole-frame challengers require five of six strict wins.
+            // Once two pairs have been lost, even winning every remaining
+            // pair cannot change the result. Always record at least three
+            // pairs for the next drift baseline and finish a complete pair.
+            if !whole
+                || pairs < 3
+                || !self.cursor.is_multiple_of(2)
+                || self.samples[0][..pairs]
+                    .iter()
+                    .zip(&self.samples[1][..pairs])
+                    .filter(|(a, b)| b.frame >= a.frame)
+                    .count()
+                    < 2
+            {
+                return Outcome::Sampling;
+            }
+            self.saved += (SAMPLES - self.cursor) as u32;
         }
         self.failed = 0;
         let median = |row: [Sample; PAIRS]| {
             let middle = |mut v: [u64; PAIRS]| {
-                v.sort_unstable();
-                (v[2] + v[3]) / 2
+                v[..pairs].sort_unstable();
+                (v[(pairs - 1) / 2] + v[pairs / 2]) / 2
             };
             Sample {
                 kernel: middle(row.map(|v| v.kernel)),
@@ -257,6 +318,7 @@ impl Race {
         let wins = self.samples[0]
             .iter()
             .zip(&self.samples[1])
+            .take(pairs)
             .filter(|(a, b)| b.kernel < a.kernel)
             .count();
         let mut choice = Outcome::Held;
@@ -264,6 +326,7 @@ impl Race {
         let frame_wins = self.samples[0]
             .iter()
             .zip(&self.samples[1])
+            .take(pairs)
             .filter(|(a, b)| b.frame < a.frame)
             .count();
         // Accept a modest local cost only with unanimous frame wins, a
@@ -282,6 +345,7 @@ impl Race {
             let slower = self.samples[0]
                 .iter()
                 .zip(&self.samples[1])
+                .take(pairs)
                 .filter(|(a, b)| b.frame > a.frame)
                 .count();
             if prior.frame != 0
@@ -318,15 +382,63 @@ mod tests {
         }
     }
     #[test]
+    fn specialization_short_circuit_matches_every_six_pair_outcome() {
+        for wins in 0..64u32 {
+            let mut fast = Race::new(3, 0);
+            let mut reference = Race::new(3, 0);
+            for t in 0..SAMPLES {
+                let arm = reference.next().unwrap();
+                let challenger_wins = (wins >> (t.saturating_sub(2) / 2)) & 1 != 0;
+                let cost = if arm == 0 {
+                    100000
+                } else if challenger_wins {
+                    80000
+                } else {
+                    120000
+                };
+                let value = sample(cost, cost);
+                reference.accept(value);
+                if !fast.settled() {
+                    assert_eq!(fast.next(), Some(arm));
+                    fast.accept_frame(value);
+                }
+            }
+            assert_eq!(fast.incumbent, reference.incumbent);
+            assert_eq!(fast.valid + fast.saved, SAMPLES as u32);
+            if wins == 0 {
+                assert_eq!(fast.saved, 6);
+            }
+            if wins.count_ones() >= 5 {
+                assert_eq!(fast.saved, 0);
+            }
+        }
+    }
+
+    #[test]
+    fn specialization_restores_the_measured_alternatives_only() {
+        let mut r = Race::new(7, 0);
+        let baseline = sample(21000, 85000);
+        assert!(!r.restore_profile(3, baseline, [28000, 21000, 30000]));
+        assert!(!r.restore_profile(1, baseline, [28000, 22000, 30000]));
+        assert!(!r.restore_profile(1, baseline, [28000, 21000, 0]));
+        assert!(!r.restore_profile(1, baseline, [28000, 21000, 1_000_000_001]));
+        assert!(r.restore_profile(1, baseline, [28000, 21000, 30000]));
+        assert_eq!(r.recorded(), [28000, 21000, 30000]);
+        #[cfg(all(xrg_experiment, xrg_live))]
+        assert_eq!(r.runner_up(), Some(0));
+        assert!(!r.restore_profile(1, baseline, [0; 3]));
+        assert_eq!(r.recorded(), [28000, 21000, 30000]);
+    }
+    #[test]
     fn specialization_reuse_preserves_every_probe_and_drift_confirmation() {
         let mut fast = Race::new(3, 0);
         let mut slow = Race::new(3, 0);
         let baseline = sample(100_000, 500_000);
         for r in [&mut fast, &mut slow] {
-            assert!(r.restore(0, baseline));
+            assert!(r.restore_profile(0, baseline, [100000, 120000, 0]));
         }
         let mut skipped = 0;
-        for _ in 0..HOLD {
+        for _ in 1..HOLD {
             let request = if fast.reuse() {
                 skipped += 1;
                 None
@@ -342,11 +454,47 @@ mod tests {
         assert_eq!(skipped, HOLD - HOLD / PROBE_INTERVAL);
         assert!(!fast.reuse());
         assert_eq!(fast.next(), slow.next());
-        assert!(fast.restore(0, baseline));
+        assert!(fast.restore_profile(0, baseline, [100000, 120000, 0]));
+        for _ in 1..PROBE_INTERVAL {
+            assert_eq!(fast.next(), None);
+        }
         assert_eq!(fast.next(), Some(0));
         fast.accept(sample(250_000, 500_000));
         assert!(!fast.reuse());
         assert_eq!(fast.next(), Some(0));
+    }
+    #[test]
+    fn renewals_need_observations_and_still_expire() {
+        let base = sample(100000, 500000);
+        let mut r = Race::new(3, 0);
+        assert!(r.restore_profile(0, base, [100000, 120000, 0]));
+        for _ in 1..3 * HOLD {
+            if r.next().is_some() {
+                assert_eq!(r.accept(base), Outcome::Stable);
+            }
+        }
+        assert_eq!(r.renewals, 2);
+        assert_eq!(r.retests, 0);
+        r.next();
+        assert_eq!(r.retests, 1);
+        assert!(r.restore_profile(0, base, [100000, 120000, 0]));
+        for _ in 1..HOLD {
+            let _ = r.next();
+        }
+        r.next();
+        assert_eq!(r.retests, 2);
+        assert!(r.restore_profile(0, base, [100000, 120000, 0]));
+        for _ in 1..=HOLD {
+            if r.next().is_some() {
+                r.accept(base);
+            }
+        }
+        assert_eq!(r.renewals, 1);
+        for _ in 0..2 {
+            assert_eq!(r.accept(sample(250000, 500000)), Outcome::Stable);
+        }
+        assert_eq!(r.accept(sample(250000, 500000)), Outcome::Drift);
+        assert_eq!(r.retests, 3);
     }
     fn round(r: &mut Race, times: [Sample; 3]) -> Outcome {
         let mut last = Outcome::Invalid;
@@ -373,7 +521,10 @@ mod tests {
     #[test]
     fn render_feature_feedback_preference_recovers_after_drift() {
         let mut r = Race::new(7, 0);
-        assert!(r.restore(2, sample(20000, 100000)));
+        assert!(r.restore_profile(2, sample(20000, 100000), [30000, 28000, 20000]));
+        for _ in 1..PROBE_INTERVAL {
+            assert_eq!(r.next(), None);
+        }
         for i in 0..3 {
             if let Some(k) = r.next() {
                 assert_eq!(k, 2);
@@ -449,8 +600,8 @@ mod tests {
     #[test]
     fn render_feature_feedback_stale_invalid_and_missing_samples() {
         let mut r = Race::new(3, 0);
-        assert!(!r.restore(2, sample(8000, 90000)));
-        assert!(!r.restore(1, sample(0, 0)));
+        assert!(!r.restore_profile(2, sample(8000, 90000), [9000, 10000, 8000]));
+        assert!(!r.restore_profile(1, sample(0, 0), [8000, 0, 0]));
         for _ in 0..3 {
             r.accept(sample(10000, 40000));
         }

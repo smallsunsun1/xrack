@@ -2,6 +2,7 @@
 //! timestamps feed the history. Every candidate returns through place() for
 //! barrier construction, queue fences and lifetime validation.
 use super::*;
+use crate::viewport_gpu_timing::QueryPages;
 use std::sync::mpsc;
 #[cfg(test)]
 mod tests;
@@ -44,7 +45,7 @@ impl FrameGraph {
         edges: &[BTreeSet<usize>],
         times: &[u64],
     ) -> Option<Vec<usize>> {
-        if !(2..=64).contains(&live.len()) {
+        if live.len() < 2 {
             return None;
         }
         let mut rank = vec![0u64; times.len()];
@@ -54,88 +55,7 @@ impl FrameGraph {
                 rank[j] = rank[j].max(rank[i]);
             }
         }
-        let mut done = vec![false; times.len()];
-        let mut order = Vec::with_capacity(live.len());
-        let mut remaining = live;
-        while !remaining.is_empty() {
-            // Retain both sides of every externally visible side effect.
-            let n = remaining
-                .iter()
-                .position(|&i| {
-                    let p = &self.tasks[i];
-                    p.keep
-                        || p.uses
-                            .iter()
-                            .any(|u| u.access.writes() && self.resources[u.resource.0].imported)
-                })
-                .unwrap_or(remaining.len())
-                .max(1);
-            for _ in 0..n {
-                let &next = remaining[..n]
-                    .iter()
-                    .filter(|&&i| !done[i] && edges[i].iter().all(|&j| done[j]))
-                    .max_by_key(|&&i| (rank[i], std::cmp::Reverse(i)))?;
-                done[next] = true;
-                order.push(next);
-            }
-            remaining = &remaining[n..];
-        }
-        Some(order)
-    }
-}
-
-pub(super) struct Queries {
-    pub(super) set: wgpu::QuerySet,
-    resolve: wgpu::Buffer,
-    read: wgpu::Buffer,
-}
-impl Queries {
-    pub(super) fn new(d: &wgpu::Device, n: usize) -> Self {
-        let buffer = |usage| {
-            d.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("RDG profile"),
-                size: n as u64 * 16,
-                usage,
-                mapped_at_creation: false,
-            })
-        };
-        Self {
-            set: d.create_query_set(&wgpu::QuerySetDescriptor {
-                label: Some("RDG passes"),
-                ty: wgpu::QueryType::Timestamp,
-                count: 2 * n as u32,
-            }),
-            resolve: buffer(wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC),
-            read: buffer(wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ),
-        }
-    }
-    pub(super) fn finish(
-        &self,
-        encoder: &mut wgpu::CommandEncoder,
-    ) -> mpsc::Receiver<Option<Vec<u64>>> {
-        let size = self.read.size();
-        encoder.resolve_query_set(&self.set, 0..(size / 8) as u32, &self.resolve, 0);
-        encoder.copy_buffer_to_buffer(&self.resolve, 0, &self.read, 0, size);
-        let b = self.read.clone();
-        let (tx, rx) = mpsc::sync_channel(1);
-        encoder.map_buffer_on_submit(&self.read, wgpu::MapMode::Read, 0..size, move |result| {
-            let row = if result.is_ok() {
-                let v = b.slice(..).get_mapped_range().ok().map(|v| {
-                    v.as_chunks::<8>()
-                        .0
-                        .iter()
-                        .copied()
-                        .map(u64::from_ne_bytes)
-                        .collect()
-                });
-                b.unmap();
-                v
-            } else {
-                None
-            };
-            let _ = tx.try_send(row);
-        });
-        rx
+        self.ready_order(live, edges, |i| rank[i])
     }
 }
 
@@ -180,7 +100,7 @@ pub struct TimedArena {
     graph: FrameGraph,
     device: wgpu::Device,
     limit: u64,
-    queries: Option<Queries>,
+    queries: Option<QueryPages>,
     pending: Option<mpsc::Receiver<Option<Vec<u64>>>>,
     age: u8,
     invalid: u8,
@@ -210,7 +130,12 @@ impl TimedArena {
             && device.features().contains(
                 wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS | wgpu::Features::TIMESTAMP_QUERY,
             )
-            && (2..=64).contains(&arena_plan.passes.len());
+            && arena_plan.passes.len() >= 2
+            && arena_plan
+                .passes
+                .len()
+                .checked_mul(16)
+                .is_some_and(|bytes| bytes as u64 <= device.limits().max_buffer_size);
         let arena = Arena::allocate(device, graph, arena_plan)?;
         Ok(Self {
             arena,
@@ -254,8 +179,46 @@ impl TimedArena {
             staging_limit,
         )
     }
+    /// Take ownership of every live storage kernel in a catalogue. Select
+    /// one legal compute fork under both budgets and record the remaining
+    /// kernels on the primary queue, including when no fork is profitable.
+    /// The callback is only responsible for unrelated tasks.
+    pub fn into_automatic(
+        self,
+        lane: &ComputeLane,
+        kernels: &[ProducerSpec<'_>],
+        staging_limit: u64,
+    ) -> Result<OverlapArena, String> {
+        if self.device != lane.device {
+            return Err("compute lane belongs to another device".into());
+        }
+        let parallel = if staging_limit != 0 && lane.independent() {
+            self.schedule(true).ok()
+        } else {
+            None
+        };
+        let selection = super::overlap::automatic::choose(
+            &self.graph,
+            self.arena.plan(),
+            parallel.as_ref(),
+            kernels,
+            self.history.as_deref(),
+            self.limit,
+            staging_limit,
+        )?;
+        OverlapArena::prepare(
+            lane.clone(),
+            self.arena,
+            self.graph,
+            selection.plan,
+            !selection.async_kernels.is_empty(),
+            &selection.async_kernels,
+            &selection.primary,
+            staging_limit,
+        )
+    }
     /// Freeze a batch of independent compute roots. Each producer writes a
-    /// separate buffer. One rendezvous precedes the first dependent pass.
+    /// separate buffer. The first user of each buffer triggers its wait.
     pub fn into_producers(
         self,
         lane: &ComputeLane,
@@ -265,24 +228,40 @@ impl TimedArena {
         if self.device != lane.device {
             return Err("compute lane belongs to another device".into());
         }
-        let parallel = (lane.independent() && staging_limit != 0)
-            .then(|| self.schedule(true).ok())
-            .flatten()
-            .filter(|plan| {
-                programs.iter().all(|spec| {
-                    plan.passes
-                        .iter()
-                        .take(programs.len())
-                        .any(|p| p.index == spec.pass)
-                        && plan.passes.iter().any(|p| p.waits.contains(&spec.pass))
+        let parallel = if lane.independent() && staging_limit != 0 {
+            self.schedule(true)
+                .ok()
+                .and_then(|plan| {
+                    super::overlap::schedule::lift(&self.graph, &plan, programs, true, self.limit)
+                        .ok()
                 })
-            });
+                .filter(|plan| {
+                    programs
+                        .iter()
+                        .all(|spec| plan.passes.iter().any(|p| p.waits.contains(&spec.pass)))
+                })
+        } else {
+            None
+        };
+        let native = parallel.is_some();
+        let schedule = match parallel {
+            Some(plan) => plan,
+            None => super::overlap::schedule::lift(
+                &self.graph,
+                self.arena.plan(),
+                programs,
+                false,
+                self.limit,
+            )?,
+        };
         OverlapArena::prepare(
             lane.clone(),
             self.arena,
             self.graph,
-            parallel,
+            schedule,
+            native,
             programs,
+            &[],
             staging_limit,
         )
     }
@@ -433,12 +412,12 @@ impl TimedArena {
         let n = self.arena.plan().passes.len();
         let queries = self
             .queries
-            .get_or_insert_with(|| Queries::new(&self.device, n));
+            .get_or_insert_with(|| QueryPages::new(&self.device, n));
         let mut i = 0;
         self.arena.encode(encoder, |p, b, enc| {
-            enc.write_timestamp(&queries.set, i);
+            queries.stamp(enc, i);
             record(p, b, enc)?;
-            enc.write_timestamp(&queries.set, i + 1);
+            queries.stamp(enc, i + 1);
             i += 2;
             Ok(())
         })?;

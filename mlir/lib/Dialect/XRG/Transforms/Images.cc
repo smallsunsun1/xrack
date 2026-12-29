@@ -73,16 +73,30 @@ struct FuseImages : PassWrapper<FuseImages, OperationPass<ModuleOp>> {
     SmallVector<int32_t> aliases(attr.asArrayRef());
     SmallVector<int32_t> previous(aliases.size(), -1);
     Builder b(root.getContext());
+    // A pure producer may be separated from its only consumer by a
+    // different pure branch. Keep a hard boundary at opaque or external
+    // work and never extend a different allocation class across that gap.
+    unsigned begin = 0;
     for (auto image : root.getOps<ImageOp>()) {
-      if (!image.getFusible() || !image.getStorage() || !image.getKernel() ||
-          image.getInputs().size() != 1)
+      if (!image.getFusible() || !image.getStorage() || !image.getKernel()) {
+        begin = image.getId() + 1;
+        continue;
+      }
+      if (image.getInputs().size() != 1)
         continue;
       auto producer = image.getInputs().front().getDefiningOp<ImageOp>();
-      if (!producer || producer.getOperation() != image->getPrevNode() ||
-          !producer.getFusible() || !producer.getKernel() ||
-          producer.getInputs().size() > 1 || !producer.getImage().hasOneUse() ||
+      if (!producer || producer.getId() < begin || !producer.getFusible() ||
+          !producer.getKernel() || producer.getInputs().size() > 1 ||
+          !producer.getImage().hasOneUse() ||
           producer.getStorage() != image.getStorage())
         continue;
+      if (producer.getOperation() != image->getPrevNode() &&
+          !producer.getInputs().empty()) {
+        auto input = producer.getInputs().front().getDefiningOp<ImageOp>();
+        if (!input || (input.getStorage() &&
+                       input.getStorage() != producer.getStorage()))
+          continue;
+      }
       SmallVector<int32_t, 8> chain;
       if (auto stages =
               producer->getAttrOfType<DenseI32ArrayAttr>("xrg.stages"))

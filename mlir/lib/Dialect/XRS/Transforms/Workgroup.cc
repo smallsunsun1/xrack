@@ -99,8 +99,6 @@ struct Kernel {
         v = row(y.low);
         if (y.fraction)
           v = mix(v, row(y.high()), y.fraction);
-        if (x.fraction || y.fraction)
-          v = call("xrs_read_half", rgb, v);
       } else {
         auto arg = [&](unsigned k) { return values.lookup(op->getOperand(k)); };
         if (auto gain = dyn_cast<GainOp>(op)) {
@@ -155,7 +153,6 @@ struct Kernel {
     decl("xrs_width", {}, {i});
     decl("xrs_height", {}, {i});
     decl("xrs_store_half", {rgb}, {rgb});
-    decl("xrs_read_half", {rgb}, {rgb});
     decl("xrs_mix", {rgb, rgb, b.getF32Type()}, {rgb});
     decl("highlight", {rgb}, {rgb});
     decl("xrs_save_mid", {i, i, rgb}, {});

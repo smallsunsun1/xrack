@@ -161,20 +161,23 @@ impl DepthPipelines {
                 self.point_extents.push_front((size, extent.clone()));
                 extent
             };
-        device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let entries = [
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: binding,
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: extent.as_entire_binding(),
+            },
+        ];
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("XRack 3D depth camera"),
             layout: &self.camera,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: binding,
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: extent.as_entire_binding(),
-                },
-            ],
-        })
+            entries: &entries,
+        });
+        crate::rdg::uniform_group(&group, &entries);
+        group
     }
 
     pub fn draw(

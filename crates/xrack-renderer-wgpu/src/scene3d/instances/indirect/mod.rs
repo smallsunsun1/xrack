@@ -423,6 +423,19 @@ impl Compiler {
                 stats,
             )
         });
+        if crate::rdg::capturing() {
+            use crate::rdg::Access::{StorageRead, StorageReadWrite, StorageWrite, Uniform};
+            crate::rdg::compute_buffers(
+                [
+                    (&set.buffer, StorageRead),
+                    (vertices, StorageWrite),
+                    (&camera, Uniform),
+                    (&args, StorageReadWrite),
+                ]
+                .into_iter()
+                .chain(runs.iter().flatten().map(|run| (run, StorageRead))),
+            );
+        }
         let mut pass = crate::viewport_gpu_timing::compute_pass(
             encoder,
             &wgpu::ComputePassDescriptor {

@@ -12,7 +12,6 @@ struct Params {
 }
 struct Row { x:vec4f,y:vec4f,z:vec4f,tint:vec4f,span:vec4u }
 struct Face {a:vec4f,b:vec4f,c:vec4f,color:vec4f}
-struct Hit {t:f32,id:u32,tri:u32}
 @group(0) @binding(0) var<uniform> u:Params;
 @group(0) @binding(1) var<storage,read> rows:array<Row>;
 @group(0) @binding(2) var<storage,read> faces:array<Face>;
@@ -58,10 +57,6 @@ fn normal(hit:Hit,dir:vec3f)->vec3f{
     return select(v,-v,dot(v,dir)>0.);
 }
 fn albedo(hit:Hit)->vec3f{return clamp(faces[hit.tri].color.rgb*rows[hit.id].tint.rgb,vec3f(0.),vec3f(1.));}
-fn world(uv:vec2f,z:f32)->vec3f{
-    let ndc=vec4f(uv*vec2f(2.,-2.)+vec2f(-1.,1.),z,1.)*u.inv;
-    return ndc.xyz/ndc.w;
-}
 fn project(q:vec4f)->vec2f{return q.xy/q.w*vec2f(0.5,-0.5)+0.5;}
 fn on_screen(uv:vec2f)->bool{return all(uv>=vec2f(0.))&&all(uv<vec2f(1.));}
 fn hash(id:u32)->f32{
@@ -103,12 +98,6 @@ fn ray_fresnel(cosine:f32,roughness:f32)->f32{
 fn ray_attenuation(t:f32)->f32{
     return 1./(1.+t*t*0.2);
 }
-// Pixel identity drives random sampling even if the GPU reorders the queues.
-struct Receiver {
-    pixel:vec2i, seed:u32, z:f32,
-    n:vec3f, roughness:f32, origin:vec3f, view:vec3f,
-    primary:Hit, old_pixel:vec2i, accept:bool, stable:bool, change:f32, live:bool, primary_surface:bool,
-}
 struct ResultSet { sun:Hit, diffuse:Hit, mirror:Hit }
 struct Shading { delta:vec3f, shadow:f32, ao:f32, bounce:vec3f, reflected:vec3f, diffuse_weight:vec3f }
 
@@ -117,6 +106,9 @@ struct Shading { delta:vec3f, shadow:f32, ao:f32, bounce:vec3f, reflected:vec3f,
 // resolution in fp16. Encode distance from the far device-depth plane.
 fn pt_history_z(z:f32)->f32{
     return max(.000001,select(1.-z,z,u.options.y==1.));
+}
+fn pt_relative_history()->bool {
+    return u.path_options.z>0. || (u32(u.options.w)&16u)!=0u;
 }
 fn prepare_receiver(gid:vec3u)->Receiver {
     let dims=textureDimensions(output_signal);
@@ -134,8 +126,10 @@ fn prepare_receiver(gid:vec3u)->Receiver {
         textureStore(output_signal,k,vec4f(0.));return Receiver();
     }
     let uv=(vec2f(pixel)+0.5)/u.viewport.xy;
-    let near=world(uv,u.options.y);
-    let view=normalize(world(uv,0.5)-near);
+    let near_point=ray_point(uv,1.);
+    let near=near_point.xyz/near_point.w;
+    let far_point=ray_point(uv,0.);
+    let view=normalize(far_point.xyz-near*far_point.w);
     var primary=miss(0.);
     var p=world(uv,z);
     var primary_surface=false;
@@ -165,20 +159,27 @@ fn prepare_receiver(gid:vec3u)->Receiver {
             textureStore(guide,k,vec4f(0.));
             textureStore(output_signal,k,vec4f(0.));return Receiver();
         }
-        // Alpha-tested hair and other raster-only silhouettes do not exist
-        // in the opaque BLAS. Never paint the object behind them on top.
-        if z!=1.-u.options.y && distance(p,near)+max(.003,distance(p,near)*.0002)<primary.t {
-            textureStore(guide,k,vec4f(0.));
-            textureStore(output_signal,k,vec4f(0.));return Receiver();
-        }
         let raster_point=p;
         p=near+view*primary.t;
         let projected=vec4f(p,1.)*u.clip;
         z=projected.z/projected.w;
-        // Reuse the same world-space tolerance as pt_visible. Replaying
-        // a path must not repeatedly project or fetch the camera sample.
-        primary_surface=u.path_options.w!=0. && projected.w>0. && raster_z!=1.-u.options.y
-            && distance(raster_point,p)<=max(.003,2.*distance(p,adjacent));
+        let blocked=raster_occludes(raster_z,z,bound,primary.t,u.options.y==1.);
+        let delta=p-raster_point;
+        let pixel=adjacent-raster_point;
+        let pixel2=dot(pixel,pixel);
+        var aligned=dot(delta,delta)<=max(.003*.003,4.*pixel2);
+        // Avoid reading geometry again on ordinary, fully covered pixels.
+        // Only an oblique, coplanar hit may override a foreground rejection.
+        if !aligned || blocked {
+            let geometric=normal(primary,view);
+            let slanted=grazing_sample(delta,pixel2,geometric);
+            if blocked && !(slanted && abs(dot(geometric,view))<.5) {
+                textureStore(guide,k,vec4f(0.));
+                textureStore(output_signal,k,vec4f(0.));return Receiver();
+            }
+            aligned=aligned || slanted;
+        }
+        primary_surface=u.path_options.w!=0. && projected.w>0. && raster_z!=1.-u.options.y && aligned;
     }
     let opts=u32(u.options.w);
     var bias=0.;
@@ -234,7 +235,7 @@ fn prepare_receiver(gid:vec3u)->Receiver {
         if v.z< -60.{accept=false;}else if any(v.xy!=vec2f(0.)){prior=uv+v.xy;}
     }
     var old_pixel=clamp(vec2i(prior*vec2f(dims)),vec2i(0),vec2i(dims)-1);
-    if PT_PHASE==0u && u.path_frame.jittered>0. {
+    if u.path_frame.jittered>0. {
         // A half-pixel jitter delta can round to either neighbor. Repeated
         // nearest reprojection then walks along the wall. Lock to this pixel
         // only when the motion left after removing jitter is subpixel noise.
@@ -242,10 +243,12 @@ fn prepare_receiver(gid:vec3u)->Receiver {
         if all(abs(residual)<vec2f(.10)) {old_pixel=k;}
     }
     let old=textureLoad(history,old_pixel,0);
-    let cache_depth=path && u.path_options.z>0.;
-    let expected=select(prev.z/prev.w+.01,pt_history_z(prev.z/prev.w),cache_depth);
+    // Near 1.0, half precision can flatten depth differences across several
+    // nearby surfaces. Reproject in the same far-relative space as storage.
+    let relative_depth=path && pt_relative_history();
+    let expected=select(prev.z/prev.w+.01,pt_history_z(prev.z/prev.w),relative_depth);
     let dz=abs(old.w-expected);
-    accept=accept && on_screen(prior) && old.w>0. && dz<select(.001,max(.000002,.018*expected),cache_depth);
+    accept=accept && on_screen(prior) && old.w>0. && dz<select(.001,max(.000002,.018*expected),relative_depth);
     let prior_guide=textureLoad(previous_guide,old_pixel,0);
     let luminance=log2(1.+dot(base,vec3f(0.2126,0.7152,0.0722)));
     let change=select(abs(luminance-prior_guide.w),0.,(opts&128u)!=0u);
@@ -253,7 +256,7 @@ fn prepare_receiver(gid:vec3u)->Receiver {
     let movement=length((uv-prior)*vec2f(dims));
     accept=accept && similarity>select(.92,.97,pose) && change<select(.12,.065,pose) && movement<select(24.,select(96.,192.,u.path_options.z>0.),path && u.options.z!=0.);
     if path && movement>=24. {
-        accept=accept && similarity>.98 && change<.045 && dz<select(.00015,max(.000002,.012*expected),cache_depth);
+        accept=accept && similarity>.98 && change<.045 && dz<select(.00015,max(.000002,.012*expected),relative_depth);
     }
     if pose {
         // Reprojection uses the camera transform, not skeletal motion.
@@ -275,7 +278,11 @@ fn prepare_receiver(gid:vec3u)->Receiver {
         retained.old_pixel=old_pixel;
         return retained;
     }
-    return Receiver(pixel,seed,z,n,roughness,origin,view,primary,old_pixel,accept,stable,change,true,primary_surface);
+    // The stricter indirect-cache test uses the exact reprojection,
+    // depth and normal already fetched above. Spatial candidates still
+    // validate their own texels in pt_compatible.
+    let cache_match=u.path_options.z>0. && dz<max(.000002,.012*expected) && similarity>.985;
+    return Receiver(pixel,seed,z,n,roughness,origin,view,primary,old_pixel,accept,stable,change,true,primary_surface,cache_match);
 }
 
 fn needed(r:Receiver,kind:u32)->bool {
@@ -339,8 +346,18 @@ fn ray_guide(k:vec2i,r:Receiver,hit:Hit) {
     }
 }
 fn accumulate(k:vec2i,r:Receiver,base:vec3f,light:vec3f){
+    accumulate_signal(k,r,base,light,vec3f(1.));
+}
+// Only path entry points bind path_base. Hybrid wave dispatches share
+// accumulate_signal without acquiring a material texture binding.
+fn pt_accumulate(k:vec2i,r:Receiver,light:vec3f){
+    var gain=vec3f(1.);
+    if (u32(u.options.w)&16u)!=0u {gain=pt_signal_gain(pt_filter_surface(k));}
+    accumulate_signal(k,r,vec3f(0.),light,gain);
+}
+fn accumulate_signal(k:vec2i,r:Receiver,base:vec3f,light:vec3f,gain:vec3f){
     if (u32(u.options.w)&128u)!=0u {
-        // NGX needs the original noisy radiance, not the temporal filter output.
+        // Feed NGX the original noisy radiance.
         let z=select(r.z+.01,pt_history_z(r.z),u.path_options.z>0.);
         textureStore(output_signal,k,vec4f(clamp(light,-base,vec3f(65000.)),z));
         return;
@@ -349,17 +366,22 @@ fn accumulate(k:vec2i,r:Receiver,base:vec3f,light:vec3f){
     let debug=u32(u.control.z);
     let old=textureLoad(history,r.old_pixel,0);
     let accept=r.accept;let stable=r.stable;let change=r.change;let z=r.z;
-    var delta=light;
+    var delta=light/gain;
     if accept && (flags&32u)!=0u {
         let options=u32(u.options.w);
-        if PT_PHASE==0u && u.path_frame.jittered>0. {
+        let moving_filter=(options&32u)!=0u && (options&16u)!=0u && !PT_REPLAY;
+        if u.path_frame.jittered>0. || moving_filter {
             // The receiver has already passed depth, normal, reprojection
             // and raster lighting tests. Keep a longer average on stable
             // diffuse surfaces. A single noisy path is a poor clip bound.
             let travel=length(vec2f(k-r.old_pixel));
+            // A temporal upscaler accumulates the same motion again.
+            // Shorten the moving history there, while subpixel jitter on
+            // a stationary surface keeps the longer average.
+            let shifted=u.path_frame.jittered>0. && travel>0.;
             let confidence=(1.-smoothstep(.018,.075,change))*
-                (1.-smoothstep(0.,6.,travel))*smoothstep(.04,.36,r.roughness);
-            let span=min(mix(2.,14.,confidence),f32(u.viewport.w)+1.);
+                (1.-smoothstep(0.,select(5.,4.,shifted),travel))*smoothstep(.04,.36,r.roughness);
+            let span=min(mix(select(1.4,1.1,shifted),select(12.,6.,shifted),confidence),f32(u.viewport.w)+1.);
             delta=mix(old.xyz,delta,1./span);
         }else if (options&32u)!=0u {
             let bound=0.035+0.35*abs(delta);
@@ -380,7 +402,9 @@ fn accumulate(k:vec2i,r:Receiver,base:vec3f,light:vec3f){
         let trust=select(select(0.58,0.84,stable),0.48,pose)*(1.-smoothstep(0.035,0.12,change));
         delta=mix(delta,clamp(old.xyz,delta-span,delta+span),trust);
     }
-    textureStore(output_signal,k,vec4f(clamp(delta,-base,vec3f(100.)),z+0.01));
+    // Keep the same absolute radiance ceiling after restoring the albedo.
+    let depth_value=select(z+.01,pt_history_z(z),(flags&32u)!=0u && pt_relative_history());
+    textureStore(output_signal,k,vec4f(clamp(delta,-base,vec3f(100.)/gain),depth_value));
 }
 
 fn trace_lobes(r:Receiver)->ResultSet{
@@ -411,14 +435,6 @@ fn trace_column(@builtin(global_invocation_id) local:vec3u,@builtin(num_workgrou
 // The inline and hybrid entry points never bind the worklist. Only a ray
 // that survives the camera vertex writes a 96-byte record.
 override PT_PHASE:u32=0u;
-struct PathContinuation {
-    point_pdf:vec4f,             // Biased launch point and previous PDF.
-    dir_dist:vec4f,             // Bounce direction and RR mirror distance.
-    weight:vec3f, bits:u32,     // Pending, cacheable, glossy, transmitted.
-    light:vec3f, seed:u32,      // Camera lighting and original sample seed.
-    n:vec3f, z:f32,             // Primary normal and clip depth.
-    origin:vec3f, pixel:u32,    // Unbiased receiver and packed pixel coordinates.
-}
 struct DeferredRays {count:array<atomic<u32>,32>,entries:array<PathContinuation>}
 @group(2) @binding(0) var<storage,read_write> pending_rays:DeferredRays;
 var<private> continuation:PathContinuation;
@@ -432,17 +448,13 @@ fn trace_continuations(@builtin(global_invocation_id) local:vec3u,@builtin(num_w
         let pt_slot=local.y*grid.x*8u+local.x;
         if pt_slot>=atomicLoad(&pending_rays.count[trace_region.x]){return;}
         continuation=pending_rays.entries[pt_slot];
-        let packed_pixel=continuation.pixel;
-        let k=vec2i(i32(packed_pixel&65535u),i32(packed_pixel>>16u));
-        var r:Receiver;
-        r.pixel=k;
-        r.n=continuation.n;
-        r.z=continuation.z;
-        r.origin=continuation.origin;
+        let rr=(u32(u.options.w)&128u)!=0u;
+        let r=pt_resume(continuation,rr);
+        let k=r.pixel;
         let traced=path_radiance(r,continuation.seed,vec4f(0.));
         pt_store_cache(r,k,traced,vec4f(0.));
-        textureStore(guide,k,vec4f(r.n,min(traced.specular_distance,65000.)));
-        accumulate(k,r,vec3f(0.),pt_fog(traced.radiance,r.origin));
+        if rr {textureStore(guide,k,vec4f(r.n,min(traced.specular_distance,65000.)));}
+        pt_accumulate(k,r,pt_fog(traced.radiance,r.origin));
         return;
     }
     trace_pixel(id);
@@ -494,7 +506,7 @@ fn trace_one(r:Receiver,k:vec2i){
         if (u32(u.options.w)&128u)!=0u {
             textureStore(guide,k,vec4f(r.n,min(result.specular_distance,65000.)));
         }
-        accumulate(k,r,vec3f(0.),pt_fog(result.radiance,r.origin));
+        pt_accumulate(k,r,pt_fog(result.radiance,r.origin));
         return;
     }
     let base=textureLoad(source,r.pixel,0).rgb;

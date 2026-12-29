@@ -96,11 +96,16 @@ impl Entry {
         self.accept(kernel, frame, shape, cache);
     }
     fn accept(&mut self, kernel: u64, frame: u64, shape: u64, cache: &mut Option<Cache>) {
-        let outcome = self.race.accept(Sample {
+        let sample = Sample {
             kernel,
             frame,
             shape,
-        });
+        };
+        let outcome = if self.whole {
+            self.race.accept_frame(sample)
+        } else {
+            self.race.accept(sample)
+        };
         let label = match outcome {
             Outcome::FrameVeto => "whole-frame veto",
             Outcome::Drift => "workload drift",
@@ -109,6 +114,10 @@ impl Entry {
             _ => return,
         };
         crate::feature_profile::decision(self.family, label);
+        crate::rdg::event(|| {
+            serde_json::json!({"type":"decision","family":self.family,"outcome":format!("{outcome:?}"),"winner":self.labels[self.race.incumbent],
+            "medians_ns":self.race.recorded(),"candidates":self.labels,"label":label})
+        });
         if matches!(
             outcome,
             Outcome::Changed | Outcome::Held | Outcome::FrameVeto
@@ -117,7 +126,7 @@ impl Entry {
             && value.frame != 0
             && let Some(cache) = cache
         {
-            cache.store(
+            cache.store_race(
                 self.key,
                 [
                     self.race.incumbent as u64,
@@ -125,6 +134,7 @@ impl Entry {
                     value.shape,
                     value.frame,
                 ],
+                self.race.recorded(),
             );
         }
     }
@@ -244,7 +254,13 @@ impl Controller {
         }
         self.opened = true;
         let signature = (
-            "scene-aware-v3",
+            "scene-aware-v5",
+            include_str!("../occlusion.wgsl"),
+            include_str!("../shadow/fit.wgsl"),
+            include_str!("../bloom.wgsl"),
+            include_str!("../screen_indirect.wgsl"),
+            include_str!("../world/compact.wgsl"),
+            include_str!("../world/meshlet.wgsl"),
             std::env::var("XRACK_XRG_PROFILE_TAG").unwrap_or_default(),
         );
         self.cache = Some(
@@ -302,25 +318,36 @@ impl Controller {
                 return fixed;
             }
         }
+        // Identical local kernels in views with and without e.g. AO have
+        // different frame baselines. Never let one overwrite the other's
+        // measured runner-up or invalidate its shape on the next launch.
+        #[cfg(all(xrg_experiment, xrg_live))]
+        let key = match (whole, self.composition.view) {
+            (false, Some(view)) => signature((key, view)),
+            _ => key,
+        };
         let position = self.entries.iter().position(|v| v.key == key);
         let mut entry = if let Some(e) = position.and_then(|i| self.entries.remove(i)) {
             e
         } else {
             let mut race = Race::new(eligible, preferred);
-            let restored = self.cache.as_ref().and_then(|c| c.lookup(key)).is_some_and(
-                |[choice, kernel, shape, frame]| {
+            let restored = self
+                .cache
+                .as_ref()
+                .and_then(|c| c.lookup_race(key))
+                .is_some_and(|([choice, kernel, shape, frame], medians)| {
                     frame > 0
                         && choice < 3
-                        && race.restore(
+                        && race.restore_profile(
                             choice as usize,
                             Sample {
                                 kernel,
                                 shape,
                                 frame,
                             },
+                            medians,
                         )
-                },
-            );
+                });
             if restored {
                 crate::feature_profile::decision(family, "restored device profile");
             }
@@ -598,6 +625,7 @@ impl Controller {
                     vetoes: e.race.vetoes,
                     retests: e.race.retests,
                     accepted: e.race.valid,
+                    avoided: e.race.saved,
                     rejected: e.race.invalid,
                 }
             })

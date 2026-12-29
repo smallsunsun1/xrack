@@ -2,10 +2,11 @@
 //! original filters still own all arithmetic, including odd-size sampling.
 use super::*;
 use crate::rdg::{FragmentGraph, FusedFragment};
+use crate::scene3d::screen_lighting::Released;
 use crate::specialization::{Family, Stage};
 use std::sync::OnceLock;
 mod layout;
-use layout::{Key, Layout, Op};
+use layout::{Key, Layout, Mode, Op};
 
 fn generate() -> Result<FusedFragment, String> {
     let library = concat!(
@@ -26,7 +27,21 @@ fn flare_color(s: HighlightSamples) -> vec4f {
         let color = g.call(name, &[samples])?;
         g.output(enabled, color)?;
     }
-    g.compile(library, "extract_pair", 2)
+    let mut main = g.compile(library, "extract_pair", 2)?;
+    main.source
+        .push_str("\n@group(0) @binding(4) var flare_source: texture_2d<f32>;\n");
+    for op in Op::ALL {
+        let pair = FragmentGraph::pair_filter(
+            &main.source,
+            op.paired(),
+            &format!("{}_filter", op.entry()),
+            ["source", "flare_source"],
+        )?;
+        main.source = pair.source;
+        main.interface = pair.interface;
+        main.used_mlir &= pair.used_mlir;
+    }
+    Ok(main)
 }
 
 fn shader() -> Option<&'static FusedFragment> {
@@ -50,13 +65,16 @@ struct Inputs {
 }
 
 struct Image {
+    borrowed: bool,
     view: wgpu::TextureView,
     bindings: [Option<wgpu::BindGroup>; 4],
+    paired: [Option<(wgpu::TextureView, wgpu::BindGroup)>; 4],
 }
 
 #[derive(Default)]
 struct Pool {
     images: Vec<Image>,
+    idle: u8,
     // A display may still own last frame's two half-resolution images.
     spare: [Option<Image>; 2],
 }
@@ -64,20 +82,70 @@ impl Pool {
     fn prepare(
         &mut self,
         device: &wgpu::Device,
-        layout: &Layout,
+        layout: &mut Layout,
         leases: &DisplayLeases,
+        lighting: Option<Released<'_>>,
+        retained: bool,
     ) -> [u64; 2] {
         let mut allocations = [0; 2];
-        self.images.truncate(layout.slots.len());
+        // Buffered display frames retain heads; scratch levels can still
+        // reuse private storage released by the preceding screen composite.
+        let mut shared: [Option<&wgpu::TextureView>; 2 * MAX_LEVELS] = [None; 2 * MAX_LEVELS];
+        #[cfg(test)]
+        let lighting = lighting.filter(|_| !super::TEST_DISJOINT.get());
+        if let Some(previous) = &lighting {
+            let n = layout.slots.len();
+            match layout.connect(previous, retained) {
+                Ok(link) => {
+                    crate::rdg::observe("view resources", &link.plan);
+                    for (i, slot) in shared.iter_mut().enumerate().take(n) {
+                        *slot = link.previous_slot(i).and_then(|j| previous.texture(j));
+                    }
+                }
+                Err(error) => tracing::debug!(%error,"keeping separate lighting allocations"),
+            }
+        }
+        let mut changed = false;
+        // During calibration the same mips move between slots. Reorder
+        // the existing views, keeping alternatives warm for a few draws.
+        if self.images.len() > layout.slots.len() {
+            self.idle += 1;
+        } else {
+            self.idle = 0;
+        }
         for (i, &(size, branch)) in layout.slots.iter().enumerate() {
+            let head = layout.heads[branch] == i;
+            if let Some(view) = shared[i].filter(|v| !leases.contains(v) && (!head || !retained)) {
+                if self.images.get(i).is_some_and(|v| v.view == *view) {
+                    continue;
+                }
+                let image = Image {
+                    borrowed: true,
+                    view: view.clone(),
+                    bindings: Default::default(),
+                    paired: Default::default(),
+                };
+                if let Some(slot) = self.images.get_mut(i) {
+                    *slot = image;
+                } else {
+                    self.images.push(image);
+                }
+                changed = true;
+                continue;
+            }
             let available = |img: &Image| {
                 let t = img.view.texture();
-                size == [t.width(), t.height()] && !leases.contains(&img.view)
+                !img.borrowed && size == [t.width(), t.height()] && !leases.contains(&img.view)
             };
             if self.images.get(i).is_some_and(available) {
                 continue;
             }
-            let head = layout.heads[branch] == i;
+            if i < self.images.len()
+                && let Some(j) = self.images[i + 1..].iter().position(available)
+            {
+                self.images.swap(i, i + 1 + j);
+                continue;
+            }
             let image = if head && self.spare[branch].as_ref().is_some_and(available) {
                 self.spare[branch].take()
             } else {
@@ -86,6 +154,7 @@ impl Pool {
             .unwrap_or_else(|| {
                 allocations[branch] += 1;
                 Image {
+                    borrowed: false,
                     view: attachment_view(
                         device,
                         size,
@@ -96,6 +165,7 @@ impl Pool {
                         "XRack bloom graph",
                     ),
                     bindings: Default::default(),
+                    paired: Default::default(),
                 }
             });
             if let Some(current) = self.images.get_mut(i) {
@@ -107,12 +177,23 @@ impl Pool {
                 self.images.push(image);
             }
         }
+        if self.idle >= 8 || allocations != [0, 0] || changed {
+            self.images.truncate(layout.slots.len());
+            self.idle = 0;
+            for image in &mut self.images {
+                image.paired = Default::default();
+            }
+        }
         allocations
     }
 }
 
 pub(super) struct Program {
     extract: Filter,
+    module: wgpu::ShaderModule,
+    paired: [Option<Filter>; 4],
+    #[cfg(all(xrg_experiment, not(target_arch = "wasm32")))]
+    warm: [crate::scene3d::xrs_compile::Slot<Filter>; 4],
     inputs: Option<Inputs>,
     layouts: VecDeque<Layout>,
     pool: Pool,
@@ -133,10 +214,62 @@ impl Program {
                 "XRack bloom + flare extraction",
                 2,
             ),
+            module: shader,
+            paired: Default::default(),
+            #[cfg(all(xrg_experiment, not(target_arch = "wasm32")))]
+            warm: Default::default(),
             inputs: None,
             layouts: VecDeque::new(),
             pool: Pool::default(),
         }
+    }
+
+    #[cfg(all(xrg_experiment, not(target_arch = "wasm32")))]
+    fn prepare_mips(&mut self, device: &wgpu::Device, key: Key) -> bool {
+        let levels = key.max_pairs(extra_budget());
+        if levels == 0 || !crate::scene3d::xrs_compile::prewarm() {
+            return true;
+        }
+        let mut ready = true;
+        let load_mask = (1u8 << levels) - 1;
+        for op in Op::ALL {
+            let required = match op {
+                Op::Reduce => !key.high[0],
+                Op::High => key.high[0],
+                Op::Blend => key.masks[0] & load_mask != 0,
+                Op::Replace => key.masks[0] & load_mask != load_mask,
+            };
+            if !required || self.paired[op as usize].is_some() {
+                continue;
+            }
+            let slot = &self.warm[op as usize];
+            let value = slot.request(true, || {
+                let d = device.clone();
+                let module = self.module.clone();
+                move || {
+                    Ok(Filter::pipeline(
+                        &d,
+                        &module,
+                        op.paired(),
+                        op == Op::Blend,
+                        "XRack bloom + flare filter",
+                        2,
+                    ))
+                }
+            });
+            if let Some(f) = value {
+                self.paired[op as usize] = Some(f.clone());
+                crate::rdg::event(
+                    || serde_json::json!({"type":"prewarm","program":op.paired(),"state":"ready"}),
+                );
+            } else {
+                ready = false;
+                crate::rdg::event(
+                    || serde_json::json!({"type":"prewarm","program":op.paired(),"state":if slot.get().is_some(){"failed"}else{"pending"}}),
+                );
+            }
+        }
+        ready
     }
 
     fn inputs(
@@ -179,6 +312,69 @@ impl Program {
     }
 }
 
+fn extra_budget() -> u64 {
+    static BUDGET: OnceLock<u64> = OnceLock::new();
+    let extra = *BUDGET.get_or_init(|| {
+        std::env::var("XRACK_RDG_HIGHLIGHT_EXTRA_BYTES")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(8 << 20)
+    });
+    extra
+}
+
+fn choose(
+    key: Key,
+    channels: [bool; 2],
+    forced: Option<bool>,
+) -> (Mode, Option<crate::viewport_gpu_timing::profile::Probe>) {
+    let depth = key.max_pairs(extra_budget());
+    if let Some(share) = forced {
+        #[cfg(test)]
+        let depth = super::TEST_PAIRS.get().min(depth);
+        return (
+            if share {
+                Mode::paired(depth)
+            } else {
+                Mode::SPLIT
+            },
+            None,
+        );
+    }
+    let candidates = if depth == 0 {
+        [Mode::paired(0), Mode::SPLIT, Mode::SPLIT]
+    } else {
+        [Mode::paired(depth), Mode::paired(0), Mode::paired(1)]
+    };
+    let name = if depth == 0 { "one MRT" } else { "paired mips" };
+    let mut family = Family::new(
+        "HDR sample sharing",
+        3,
+        (name, candidates[0]),
+        (
+            if depth == 0 {
+                "two draws"
+            } else {
+                "extract only"
+            },
+            candidates[1],
+        ),
+    );
+    if depth > 1 {
+        family = family.with_third(("outer mip", candidates[2]));
+    }
+    let choice = family.measure_stage(
+        Stage::Highlights,
+        key.size,
+        (key, channels, depth),
+        candidates.map(|mode| key.count(mode)),
+    );
+    match choice {
+        Some(selection) => (selection.value, selection.probe),
+        None => (candidates[0], None),
+    }
+}
+
 impl Bloom {
     pub(super) fn paired(
         &mut self,
@@ -188,6 +384,8 @@ impl Bloom {
         size: [u32; 2],
         settings: [HighlightSettings; 2],
         leases: &DisplayLeases,
+        lighting: Option<Released<'_>>,
+        retained: bool,
     ) -> Option<[BloomOutput; 2]> {
         #[cfg(test)]
         if self.force_shared == Some(false) {
@@ -235,38 +433,29 @@ impl Bloom {
             &self.extract,
             settings.map(HighlightSettings::uniforms),
         );
-        let inputs = program.inputs.as_ref()?;
         #[cfg(test)]
         let forced = self.force_shared;
         #[cfg(not(test))]
         let forced: Option<bool> = None;
-        let choice = if forced.is_none() {
-            Family::new(
-                "HDR sample sharing",
-                1,
-                ("one MRT", true),
-                ("two draws", false),
-            )
-            .measure_stage(
-                Stage::Highlights,
-                size,
-                (key, settings.map(|v| v.per_channel)),
-                [1, 2, 0],
-            )
+        #[cfg(all(xrg_experiment, not(target_arch = "wasm32")))]
+        let ready = forced.is_some() || program.prepare_mips(device, key);
+        #[cfg(not(all(xrg_experiment, not(target_arch = "wasm32"))))]
+        let ready = true;
+        let inputs = program.inputs.as_ref()?;
+        let (mode, probe) = if ready {
+            choose(key, settings.map(|v| v.per_channel), forced)
         } else {
-            None
+            (Mode::paired(0), None)
         };
-        let fused = forced
-            .or_else(|| choice.as_ref().map(|v| v.value))
-            .unwrap_or(true);
+        let fused = mode.fused;
         let idx = if let Some(idx) = program
             .layouts
             .iter()
-            .position(|v| v.key == key && v.fused == fused)
+            .position(|v| v.key == key && v.mode == mode)
         {
             idx
         } else {
-            let layout = Layout::build(&module.interface, key, fused)
+            let layout = Layout::build(&module.interface, key, mode)
                 .map_err(|error| {
                     tracing::debug!(%error,"unsupported highlight graph");
                 })
@@ -275,24 +464,75 @@ impl Bloom {
             program.layouts.push_front(layout);
             0
         };
-        let layout = &program.layouts[idx];
+        let layout = &mut program.layouts[idx];
         crate::rdg::observe("bloom and flare", &layout.plan);
-        let allocations = program.pool.prepare(device, layout, leases);
+        crate::rdg::event(|| {
+            serde_json::json!({"type":"fusion","name":"HDR highlights","before":key.count(Mode::SPLIT),
+            "after":layout.plan.passes.len(),"shared_levels":mode.pairs,"mlir":module.used_mlir,"removed_expressions":module.eliminated})
+        });
+        let allocations = program
+            .pool
+            .prepare(device, layout, leases, lighting, retained);
         let images = &mut program.pool.images;
         let targets = layout.heads.map(|i| images[i].view.clone());
         if fused {
+            crate::rdg::sample_images([source]);
             program
                 .extract
                 .draw_targets(encoder, targets.each_ref(), &inputs.shared);
         } else {
             for (view, binding) in targets.iter().zip(&inputs.separate) {
+                crate::rdg::sample_images([source]);
                 self.extract.draw(encoder, view, binding);
             }
         }
-        if let Some(probe) = choice.and_then(|v| v.probe) {
-            probe.finish(encoder);
-        }
         for step in &layout.steps {
+            if let Some((b, y)) = step.second {
+                let filter = program.paired[step.op as usize].get_or_insert_with(|| {
+                    Filter::pipeline(
+                        device,
+                        &program.module,
+                        step.op.paired(),
+                        step.op == Op::Blend,
+                        "XRack bloom + flare filter",
+                        2,
+                    )
+                });
+                let Ok([left, right, first, second]) =
+                    images.get_disjoint_mut([step.input, b, step.target, y])
+                else {
+                    unreachable!("validated MRT pass has four distinct images")
+                };
+                let slot = &mut left.paired[step.op as usize];
+                if slot.as_ref().is_none_or(|(v, _)| v != &right.view) {
+                    let entries = [
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::TextureView(&left.view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::Sampler(&self.sampler),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 4,
+                            resource: wgpu::BindingResource::TextureView(&right.view),
+                        },
+                    ];
+                    let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("XRack paired mip inputs"),
+                        layout: &filter.layout,
+                        entries: &entries,
+                    });
+                    *slot = Some((right.view.clone(), group));
+                }
+                let Some((_, bg)) = slot else {
+                    unreachable!("paired input initialized above")
+                };
+                crate::rdg::sample_images([&left.view, &right.view]);
+                filter.draw_targets(encoder, [&first.view, &second.view], bg);
+                continue;
+            }
             let filter = match step.op {
                 Op::Reduce => &self.reduce,
                 Op::High => self.reduce_high.get_or_insert_with(|| {
@@ -320,12 +560,17 @@ impl Bloom {
             };
             let binding = src.bindings[step.op as usize]
                 .get_or_insert_with(|| filter.bind(device, &src.view, &self.sampler, None));
+            crate::rdg::sample_images([&src.view]);
             filter.draw(encoder, &dst.view, binding);
+        }
+        if let Some(probe) = probe {
+            probe.finish(encoder);
         }
         let output = |i: usize, view| BloomOutput {
             view,
             shared: fused,
             passes: layout.passes[i],
+            tile_savings: 0,
             pixels: layout.pixels[i],
             allocations: allocations[i],
         };

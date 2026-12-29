@@ -1361,6 +1361,11 @@ Native hosts share the result for the same URL and requested size. An HTTP respo
 
 #### Sprite animation in 2D
 
+The GPU renderer keeps contiguous pixel-aligned `Sprite2D` runs in painter
+order. Switching images splits a run. Editing a sprite refreshes its quad
+without sorting translucent neighbors. Unsupported transforms, opacity and
+clips use the general painter.
+
 Import `AnimatedSprite2D` and `SpriteClip2D` from `xrack/ui/game2d.xr`. Each clip has the only `name`, a frame list `frames`, a positive number `fps` and `looping`. The frame list allows for the rearrangement or repetition of image frames, for example, `[3, 0, 3]`. You can bind `animation` to a role state, or call `play(name)` to select a session. Empty `animation` selects the first item of the list.
 
 ```xr
@@ -1583,6 +1588,13 @@ See [Lantern Relay](../examples/beacon-relay/lantern-relay.xr) for burst timing 
 Invisible size to take the width and height of the single frame. `flip-x` and `flip-y` flip displays the contents, and layout size and child control position remain unchanged. By default, the frame of the normal bitmap can be shared with the whole texture using the nearest neighbour sample. `image-rendering: smooth` Samples along the boundary of the selected frame to avoid mixing into the border colour. Beacon Relay's 2D minivans switch frames according to a fixed step, flip images when they change direction. [Example of Elf Animation](../examples/beacon-relay/relay.xr)
 
 #### Tile maps in 2D
+
+Large `TileMap2D` layers prepare only the visible cells. The renderer
+submits pages of at most 4,096 cells and caches up to 65,536 visible cells
+across 16 layers. A change to a live integer model patches the affected
+tile and UV transform together. Structural edits, a replaced model,
+changed clipping or a long backlog of edits rebuild the affected layer.
+The cache holds no strong reference to a source model.
 
 `TileMap2D` Press the `tiles: [int]` frame number from the left to the right and from the top to the bottom. `map-columns` determines the number of grids per row, which is default `1`, and the number of rows is extrapolated based on the length of the list. The negative frame, the cross-border frame and the missing grid at the end line remain transparent. `tile-width` and `tile-height` default is `32px`. The hidden size is the number of cells multiplied by the size of the grid for the entire map, which is used to cut the display range. Select the atlas by `source` and follow `Sprite2D` the atlas line, frame spacing and source cropping properties.
 
@@ -3353,6 +3365,25 @@ export component Stride inherits Window {
 
 Run `bazel run //examples/relay-outpost:play_vector_stride` or open [Vector Stride](../examples/relay-outpost/vector-stride.xr) in Live Preview. Drag the diamond, press WASD or use the left stick. **Step 1/8** advances one sprite cel and the corresponding glTF pose. **Idle** stops contact events while the idle animation continues.
 
+#### InertialSkeleton3D
+
+Import `InertialSkeleton3D` and `RootMotionPoseOverride3D` from
+`xrack/ui/animation3d.xr`. Bind `pose` to complete joint-local transforms
+in skeleton order and bind `Model3D.animation-node-overrides` to the
+component's `overrides`. Give each skeleton a stable `rig` key.
+
+Call `step-motion(dt,0)` at positive fixed steps to record velocity.
+After choosing a new clip, supply its initial pose and call
+`step-motion(0,0.18)` once for a 180 ms transition. Continue with
+`step-motion(dt,0)`. A new cut during the handoff starts at the displayed
+pose and velocity. Translation, shortest-arc orientation and signed log
+scale converge to the incoming clip. `inertializing` marks an active
+correction. A new rig, changed joint order or scale sign starts fresh.
+Duplicate selectors, singular scales and invalid time steps return false
+and preserve the last accepted pose. Use `reset-motion()` for teleports.
+[MotionHandoff](../examples/puzzle3d/animation_cues.xr) exercises both
+execution paths.
+
 #### AnimationRootMotion3D
 
 Import `AnimationRootMotion3D` from `xrack/ui/animation3d.xr`. Set `source` to a mesh URL or bind `asset` to a loaded mesh, choose a `clip-name`, and identify its top-level glTF root with `node`. The default selector is `"#0"`. `available` reports whether the clip and root can be sampled.
@@ -3383,6 +3414,16 @@ collision sweep and apply the turn once. An obstacle can still stop
 the actor short. The sampler corrects the trajectory about its natural
 endpoint, so steps can be split, reversed or extended past either
 boundary. The ordinary in-place translation and pose fields survive.
+
+For a moving destination, initialize `reached` with
+`motion.between(goal.start,goal.start)`. Each forward tick calls
+`motion.tracked-at(previous,current,goal,reached)`. The result is an
+**absolute** pose relative to the start of the window. Use the last
+accepted displacement and turn after resolving collisions. A retarget at
+the same time preserves the pose, and later ticks consume only the remaining
+easing weight. Keep the window and clip fixed through the handoff. Restart
+tracking after a seek. A step may end past the contact time.
+
 [RootTurnProbe](../examples/relay-outpost/animation-graph-probe.xr)
 shows the call on a turning clip. Use
 `bazel run //examples/puzzle3d:play_animation_cues -- --dock` to compare
@@ -3675,6 +3716,17 @@ Open [IK Relay](../examples/relay-outpost/ik-relay.xr) in Live Preview. Drag the
 #### FootPlant2D and FootPlant3D
 
 Import `FootPlant2D` and `FootPlant3D` from `xrack/ui/foot_plant.xr`. Bind `world` to the physics world and `target` to the animated foot position. For a 2D world, use `PhysicsWorld2D.physics-world` and logical pixels. For 3D, use world units and set `up` if gravity differs from the default +Y convention.
+
+For `FootPlant3D`, set `sole-length` and `sole-width` in world units
+to test the corners of a shoe against the support under the ankle. Both
+default to zero for a single ray. `sole-forward` points along the foot
+and defaults to negative Z. `sole-tolerance` defaults to 0.02 and limits
+deviation from the local surface. All corners must land on the same body.
+A ledge can keep the foot seeking or release an existing lock. Set a positive
+`max-lock-distance` to release an unreachable target until the next swing.
+Bind `FootIK3D.planted-forward` to `foot.planted-forward` so the planted
+boot follows the heading of a rotating support. See
+[Step Deck](../examples/beacon-relay/step-deck.xr).
 
 Call `foot.step(stance)` after each physics step. With `stance` false, the contact is `Swing` and the position follows the animated target. During stance, the probe looks for a solid surface under the target and reports `Seeking` until it finds one. It then stores the contact in the support body's local coordinates and reports `Planted`. The point and normal follow the support's translation and rotation. If the support disappears, becomes too steep or falls outside the ground mask, the contact becomes `Lost` until the next swing.
 
@@ -4602,6 +4654,23 @@ ProgramStyle {
     shader-parameters: Vector3D.new(0.9, 0, 0),
 }
 ```
+
+A `scene_material` WGSL hook can select an optical response per pixel.
+Use `material_subsurface(amount, radius_mm)` for diffuse skin. Amount
+ranges from 0 to 1. A positive radius uses 0.25–8 mm with a metre as one
+world unit. Raster lighting wraps diffuse light by wavelength. A path view
+with material capture also diffuses nearby irradiance on matching surfaces.
+Use `material_hair(world_tangent, strength)` for a combed dielectric.
+A finite, nonzero tangent projected into the surface sets the strand axis.
+Strength ranges from 0 to 1. These responses are mutually exclusive and
+leave metals alone. Zero strength clears the response.
+Use the [optical study](../examples/puzzle3d/surface_profiles.xr) to
+compare a reference, skin and combed fibers under one moving light.
+Run `bazel run //examples/puzzle3d:play_material_layers -- --profiles`.
+Select **Show reference** to remove both responses without changing
+the pigment or roughness. The diffusion radius in millimeters controls
+the spatial path filter. The [material shader](../examples/puzzle3d/effects/surface_profiles.wgsl)
+converts the direction control into a world-space strand tangent.
 
 Use `fn scene_material(input: XrMaterialInput, surface: XrMaterialSurface) -> XrMaterialSurface` of a piece of metamaterial. The input provides two sets of UVs, world coordinates, observational orientation, vertex colour, positive and negative markings and three parameters. The material program can modify the linear base colour, spontaneous light, world space law line, roughness and metallicity that have been sampled. PBR material uses modified data to seek light, with non-luminous material with a background and spontaneous light output. Transparent and tailor to continue using the original material settings, and the compiler will refuse to use `discard` in a custom function.
 
@@ -5758,6 +5827,23 @@ Sets `fog-noise-amount` (0 to 1, default 0) the strength of the three-dimensiona
 `ao-sample-rate: int` 2nd, 3rd and 4th tranches submit 16, 24th, 32nd candidates for each semi-resolution pixel, default 2. `ao-dither: bool` By default closes with a fixed pixel Hash to disperse sampling angles and radiuss. `ao-softness: float` Range 0-50, default 0. A semi-resolution filter weighted by depth at a time greater than 0 to avoid mixing across background and depth edges. Re-use depth for sampling and dithering changes. Reuse the original mask result when the change is softened. Only updates synthesis when intensity changes. Rust's `occlusion_sample_slots` and `occlusion_softening_passes` can read the schedule volume. [AO Quality Example](../examples/puzzle3d/occlusion.xr)
 
 When opened, the viewport uses a depth of half the width and shade texture, and reduces the string colour of the contour by the depth difference plug. (c) The result of the dilution of the light and strength changes, the diagonal or deflection of the change in the camera depth. Crossing two channels when the strength is 0, the radius is not greater than the deviation, no environmental light or no visible reception surface. Supporting visualization, proxies, HDRs, MSAAs and weighted transparency. [Examples of environmental shades](../examples/puzzle3d/occlusion.xr)
+
+Enable `scene-auto-exposure` on `SceneView3D` to meter scene-linear
+luminance on compute-capable devices. One GPU workgroup samples up to
+64 × 64 points, removes the outer 5% at each end and feeds the display
+uniform directly. The UI and bloom are outside the meter. `scene-exposure`
+remains the manual multiplier. Automatic exposure is off by default.
+
+| Property | Default | Meaning |
+| --- | --- | --- |
+| `scene-exposure-target` | 0.18 | Desired geometric mean luminance |
+| `scene-exposure-min` | 0.5 | Minimum gain, clamped to 1/64–64 |
+| `scene-exposure-max` | 2 | Maximum gain, at least the minimum and at most 64 |
+| `scene-exposure-rate` | 3 | Exponential response in inverse seconds, 0 for immediate changes |
+
+Each submitted view owns its own exposure history. A changed history revision,
+viewport size or missing previous measurement starts from the current scene.
+A device without the required compute limits uses manual exposure.
 
 `scene-hdr: true;` You can use linear HDR rendering and color mapping when there is no environmental probe. `scene-exposure` Default 1, adjusts the exposure before the color map. The use of an environmental probe or the opening of a valid flash will also automatically pass through the HDR channel.
 
@@ -8104,6 +8190,16 @@ covers a hard edge with four subpixel samples.
 
 #### Shared tile shadows
 
+For a moving door or a polygon, supply `LitLayer2D.shadow-edges` with up to
+eight `ShadowEdge2D { a: point2d, b: point2d }` segments in layer coordinates.
+`Lights2D.polygon` closes a list of three or more `ShadowVertex2D` records
+with a `point` field. Omit a repeated closing vertex. A zero-length edge,
+non-finite point or overflow makes `valid` false and disables the edge set.
+The shader intersects each point or spot light's rays with those segments
+and combines visibility with its grid or mask. Updating the edges leaves
+the static occupancy texture intact. A light with `shadow-strength: 0`
+ignores the segments.
+
 For moving point and spot lights in a tile map, supply a `ShadowGrid2D`.
 Every lamp that names the grid texture with `Lights2D.masked` traces the
 same map from its own position. Other lamps can still sample independent
@@ -8127,8 +8223,8 @@ Canvas {
 LitLayer2D {
     width: 960px; height: 448px; albedo-map: "paint";
     shadow-grid <- ShadowGrid2D {
-        texture: "passable", origin: Point2D.new(0px,0px),
-        tile-size: Vector2D.new(32px,32px), columns: 30, rows: walls.grid-rows,
+        texture: "passable", origin: walls.grid-origin,
+        tile-size: Vector2D.new(32px,32px), columns: walls.grid-columns, rows: walls.grid-rows,
     };
     shadow-softness: 3px;
     lights <- [
@@ -8137,9 +8233,14 @@ LitLayer2D {
 }
 ```
 
-The grid must be rectangular with 1–128 rows and columns. `grid-mask`
-paints horizontal runs of open cells at four logical pixels per cell.
-An empty grid, a partial row or an oversized map gives zero `grid-rows`.
+The source map must have complete rows. Use `first-column` and `first-row`
+to move the occupancy window over a larger world. `window-columns` and
+`window-rows` default to 128 and each accept 1–128 cells. Near the far
+edge, `grid-columns` and `grid-rows` report the clipped dimensions. Bind
+`grid-origin` to the shadow grid's logical origin. Keep both the light and
+its illuminated receivers inside that window. `grid-mask` paints horizontal
+runs of open cells at four logical pixels per cell. An invalid window, an
+empty map or a partial row gives zero `grid-rows`.
 An equivalent custom texture needs at least one texel per cell and
 alpha ≥ 0.5 at open cell centers. An absent or undersized texture blocks
 all rays at the chosen shadow strength. Cells outside the grid are
@@ -9372,6 +9473,27 @@ Transparent models can use `oit-method: "sorted"` to access conventional hybrid 
 `depth-fade-distance: float` Makes the sprite and dragtails fade when they are near the non-transparent surface. Default 0, use the general depth test. The positive value is the distance from which the dilution begins along the camera ' s depth axis, in the world unit. When the distance is less than that value, the particle transparency transitions from fully visible smooth to zero at the intersection. The particles behind the surface are still shielded and the blank pixels remain transparent. This can be combined with a mix of maps, particle sorting and transparent modes.
 
 The GPS depth snapshot is prepared only when both the visible particle and the scene depth exist and is shared by the launcher of the same viewport with other effects requiring the photograph. The viewport mouths with particles are synthesized from the screen. The current depth of the scene within the pixels is diluted by MSCA to block the depth at which the sampling points are still being used. Run `bazel run //examples/puzzle3d:play_sprite_particles -- --soft`, drag the "surface distance" and "sample" observation edges. [Example of particle dilution](../examples/puzzle3d/sprite_particles.xr)
+
+Sprites and trails can also respond to the camera depth buffer. Set
+`depth-collision-radius` to a positive world-space radius and
+`depth-restitution` to 0 for contact or up to 1 for a rebound (default 0.5).
+The vertex shader reconstructs a local plane and solves the ballistic time
+of impact from particle age. It shares the opaque depth snapshot with
+`depth-fade-distance`. Cleared pixels, unavailable depth and births behind
+the surface keep their analytic paths. This screen-space effect is intended
+for visible surfaces and one rebound. Gameplay physics, event timing, sort
+keys and off-screen motion remain independent.
+
+Run `bazel run //examples/puzzle3d:play_sprite_particles -- --impact` to
+pause a shower of sparks above a metal platform. Toggle collision, trails,
+smoke and lighting independently and change rebound at the same playhead.
+
+A positive `smoke-density` on an untextured sprite enables a moving density
+pattern with extinction along a spherical chord. The range is 0–32.
+Set `light-anisotropy` in −0.85–0.85 to weight `particle-lights` by the
+scattering angle. Positive values emphasize backlighting. Zero keeps the
+isotropic response and allows uniform directional light to fold into the
+ambient term.
 
 Use `sprite: @image-url("sprites.png")` on `ParticleEmitter3D` or add a `sprite: image` field to a record in `SceneView3D.particle-emitters`. The PNG is a row-major grid. `size` sets sprite height and the cell aspect ratio determines width. Old horizontal strips only need `sprite-frames`. Invalid grids and missing sprites use a soft disc.
 

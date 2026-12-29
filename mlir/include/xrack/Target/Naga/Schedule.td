@@ -31,7 +31,6 @@ def Write     : Step<23,["array","index","value"],3>;
 def Barrier   : Step<24>;
 def Producer  : Step<25,["x","y"],2>;
 def StoreHalf : Step<26,["value"],1>;
-def ReadHalf  : Step<27,["value"],1>;
 def Highlight : Step<28,["value"],1>;
 def Mix       : Step<29,["a","b","factor"],3>;
 def SaveMid   : Step<30,["x","y","value"],3>;

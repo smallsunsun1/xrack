@@ -60,6 +60,12 @@ export component SurfaceLab inherits Window {
     in-out property <bool> traced: false;
     in-out property <bool> detailed: true;
     in property <int> samples: 64;
+    // Expose the meter to the native host and the live test camera.
+    in property <bool> metered: false;
+    in property <float> exposure-target: 0.18;
+    in property <float> exposure-min: 0.5;
+    in property <float> exposure-max: 2;
+    in property <float> exposure-rate: 3;
     private property <SampleSphere> sphere <- SampleSphere {
         shape: "sphere", radius: 1,
         segments: root.detailed ? 64 : 24, rings: root.detailed ? 40 : 12,
@@ -126,6 +132,11 @@ export component SurfaceLab inherits Window {
         x: 24px; y: 80px; width: 976px; height: 368px;
         camera-yaw: 0; camera-pitch: 9; camera-distance: 7; camera-orthographic-height: 3.28;
         scene-background: #253349; scene-hdr: true; scene-tone-map: reinhard; scene-exposure: 1;
+        scene-auto-exposure <- root.metered;
+        scene-exposure-target <- root.exposure-target;
+        scene-exposure-min <- root.exposure-min;
+        scene-exposure-max <- root.exposure-max;
+        scene-exposure-rate <- root.exposure-rate;
         ambient-intensity: 0.22; shadows: true;
         ray-tracing <- root.traced;
         path-accumulation-frames <- root.samples;

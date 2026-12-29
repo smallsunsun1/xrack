@@ -18,8 +18,37 @@ fn vertex(@builtin(vertex_index) index: u32) -> VertexOut {
     return VertexOut(vec4<f32>(uv * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0), 0.0, 1.0), uv);
 }
 
-fn radiance(uv: vec2<f32>) -> vec3<f32> {
-    return textureSampleLevel(source, source_sampler, uv, 0.0).rgb;
+fn radiance_from(input_image: texture_2d<f32>, uv: vec2f) -> vec3f {
+    return textureSampleLevel(input_image, source_sampler, uv, 0.0).rgb;
+}
+
+// A hardware sampler can round a filtered RGBA16F result back to half.
+// At an exact 2:1 reduction all taps lie on a quarter-texel grid. Gather
+// the footprint without filtering and apply the XRS shared-memory mix
+// in the same order on both paths.
+fn mix_footprint(t: vec4f, f: vec2f) -> f32 {
+    let row = mix(t.wx, t.zy, vec2f(f.x));
+    return mix(row.x, row.y, f.y);
+}
+fn quarter_radiance(input_image: texture_2d<f32>, uv: vec2f) -> vec3f {
+    let dims = vec2f(textureDimensions(input_image));
+    let q = round(uv * dims * 4.0 - 2.0) * 0.25;
+    let base = floor(q);
+    let f = q - base;
+    let center = (base + 1.0) / dims;
+    return vec3f(
+        mix_footprint(textureGather(0, input_image, source_sampler, center), f),
+        mix_footprint(textureGather(1, input_image, source_sampler, center), f),
+        mix_footprint(textureGather(2, input_image, source_sampler, center), f));
+}
+fn reduction_radiance(input_image: texture_2d<f32>, uv: vec2f) -> vec3f {
+    if all((textureDimensions(input_image) & vec2u(1)) == vec2u(0)) {
+        return quarter_radiance(input_image, uv);
+    }
+    return radiance_from(input_image, uv);
+}
+fn radiance(uv: vec2f) -> vec3f {
+    return quarter_radiance(source, uv);
 }
 
 fn highlight(color: vec3<f32>) -> vec3<f32> {
@@ -56,8 +85,8 @@ fn highlight_samples(position: vec4f, uv: vec2f) -> HighlightSamples {
             textureLoad(source, p + vec2i(0, 1), 0).rgb);
     }
     let d = 0.5 / vec2f(textureDimensions(source));
-    return HighlightSamples(radiance(uv - d), radiance(uv + d),
-        radiance(uv + vec2f(d.x, -d.y)), radiance(uv + vec2f(-d.x, d.y)));
+    return HighlightSamples(radiance_from(source, uv - d), radiance_from(source, uv + d),
+        radiance_from(source, uv + vec2f(d.x, -d.y)), radiance_from(source, uv + vec2f(-d.x, d.y)));
 }
 
 fn highlight_average(s: HighlightSamples, settings: HighlightOptions) -> vec4f {
@@ -75,44 +104,58 @@ fn extract(vertex: VertexOut) -> @location(0) vec4f {
     return bloom_color(highlight_samples(vertex.position, vertex.uv));
 }
 
-@fragment
-fn reduce(vertex: VertexOut) -> @location(0) vec4<f32> {
-    let d = 0.75 / vec2<f32>(textureDimensions(source));
-    let uv = vertex.uv;
-    let corners = radiance(uv - d) + radiance(uv + d)
-        + radiance(uv + vec2<f32>(d.x, -d.y)) + radiance(uv + vec2<f32>(-d.x, d.y));
-    return vec4<f32>(corners * 0.1875 + radiance(uv) * 0.25, 1.0);
+fn reduce_filter(input_image: texture_2d<f32>, uv: vec2f) -> vec4f {
+    let d = 0.75 / vec2<f32>(textureDimensions(input_image));
+    let corners = reduction_radiance(input_image, uv - d) + reduction_radiance(input_image, uv + d)
+        + reduction_radiance(input_image, uv + vec2<f32>(d.x, -d.y)) + reduction_radiance(input_image, uv + vec2<f32>(-d.x, d.y));
+    return vec4<f32>(corners * 0.1875 + reduction_radiance(input_image, uv) * 0.25, 1.0);
 }
 
 @fragment
-fn reduce_high(vertex: VertexOut) -> @location(0) vec4<f32> {
-    let d = 1.5 / vec2<f32>(textureDimensions(source));
-    let uv = vertex.uv;
+fn reduce(vertex: VertexOut) -> @location(0) vec4f {
+    return reduce_filter(source, vertex.uv);
+}
+
+fn reduce_high_filter(input_image: texture_2d<f32>, uv: vec2f) -> vec4f {
+    let d = 1.5 / vec2<f32>(textureDimensions(input_image));
     let x = vec2<f32>(d.x, 0.0);
     let y = vec2<f32>(0.0, d.y);
-    let corners = radiance(uv - d) + radiance(uv + d) + radiance(uv + x - y) + radiance(uv - x + y);
-    let edges = radiance(uv - x) + radiance(uv + x) + radiance(uv - y) + radiance(uv + y);
-    let inner = radiance(uv - d * 0.5) + radiance(uv + d * 0.5)
-        + radiance(uv + (x - y) * 0.5) + radiance(uv + (y - x) * 0.5);
-    return vec4<f32>(corners * 0.03125 + edges * 0.0625 + (inner + radiance(uv)) * 0.125, 1.0);
-}
-
-fn expanded(uv: vec2<f32>) -> vec3<f32> {
-    let d = 1.0 / vec2<f32>(textureDimensions(source));
-    let x = vec2<f32>(d.x, 0.0);
-    let y = vec2<f32>(0.0, d.y);
-    let corners = radiance(uv - d) + radiance(uv + d) + radiance(uv + x - y) + radiance(uv - x + y);
-    let edges = radiance(uv - x) + radiance(uv + x) + radiance(uv - y) + radiance(uv + y);
-    return (corners + edges * 2.0 + radiance(uv) * 4.0) * 0.0625;
+    let corners = reduction_radiance(input_image, uv - d) + reduction_radiance(input_image, uv + d) + reduction_radiance(input_image, uv + x - y) + reduction_radiance(input_image, uv - x + y);
+    let edges = reduction_radiance(input_image, uv - x) + reduction_radiance(input_image, uv + x) + reduction_radiance(input_image, uv - y) + reduction_radiance(input_image, uv + y);
+    let inner = reduction_radiance(input_image, uv - d * 0.5) + reduction_radiance(input_image, uv + d * 0.5)
+        + reduction_radiance(input_image, uv + (x - y) * 0.5) + reduction_radiance(input_image, uv + (y - x) * 0.5);
+    return vec4<f32>(corners * 0.03125 + edges * 0.0625 + (inner + reduction_radiance(input_image, uv)) * 0.125, 1.0);
 }
 
 @fragment
-fn expand(vertex: VertexOut) -> @location(0) vec4<f32> {
+fn reduce_high(vertex: VertexOut) -> @location(0) vec4f {
+    return reduce_high_filter(source, vertex.uv);
+}
+
+fn expanded(input_image: texture_2d<f32>, uv: vec2f) -> vec3<f32> {
+    let d = 1.0 / vec2<f32>(textureDimensions(input_image));
+    let x = vec2<f32>(d.x, 0.0);
+    let y = vec2<f32>(0.0, d.y);
+    let corners = radiance_from(input_image, uv - d) + radiance_from(input_image, uv + d) + radiance_from(input_image, uv + x - y) + radiance_from(input_image, uv - x + y);
+    let edges = radiance_from(input_image, uv - x) + radiance_from(input_image, uv + x) + radiance_from(input_image, uv - y) + radiance_from(input_image, uv + y);
+    return (corners + edges * 2.0 + radiance_from(input_image, uv) * 4.0) * 0.0625;
+}
+
+fn expand_filter(input_image: texture_2d<f32>, uv: vec2f) -> vec4f {
     // Mix with the target level at unit gain, including uniform highlights.
-    return vec4<f32>(expanded(vertex.uv) * 0.67, 0.67);
+    return vec4<f32>(expanded(input_image, uv) * 0.67, 0.67);
 }
 
 @fragment
-fn expand_only(vertex: VertexOut) -> @location(0) vec4<f32> {
-    return vec4<f32>(expanded(vertex.uv), 1.0);
+fn expand(vertex: VertexOut) -> @location(0) vec4f {
+    return expand_filter(source, vertex.uv);
+}
+
+fn expand_only_filter(input_image: texture_2d<f32>, uv: vec2f) -> vec4f {
+    return vec4<f32>(expanded(input_image, uv), 1.0);
+}
+
+@fragment
+fn expand_only(vertex: VertexOut) -> @location(0) vec4f {
+    return expand_only_filter(source, vertex.uv);
 }

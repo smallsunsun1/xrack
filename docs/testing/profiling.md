@@ -177,6 +177,15 @@ outside those intervals and waiting for display. Unsupported timestamps,
 missing or invalid intervals and truncated samples leave gaps. Use
 `.timeline.csv` to measure the compositor separately.
 
+The native window stream and render CSV include per-submission
+`ray_frames`, `ray_query_frames`, `path_frames`, `dlss_frames`,
+`dlss_rr_frames` and `ray_budget_skips`. Count actual RR evaluations with
+`dlss_rr_frames`. A successful RR evaluation is also counted in
+`dlss_frames`. `path_bounces` records the configured limit when a path
+pass ran and zero otherwise. Compare these fields on every moving submission
+to catch an unexpected fallback midway through a replay. They are renderer
+counters. Presentation requires separate receipts.
+
 Set `XRACK_GPU_PASS_INTERVAL=1` to collect every eligible viewport frame, or use a larger positive stride to sample. Read `.passes.csv` alongside `.render.csv`. The `frame` column is the submitted frame ID. `renderer_frame` counts internal render frames. Repeated `span_ns` within one frame is a single elapsed time, from the earliest start to the last end across 3D viewport passes. Do not sum pass durations to estimate the frame. GPU work can overlap and the span excludes UI composition and display. Query exhaustion, missing timestamps and samples still pending at shutdown can leave gaps. The presentation tool exports sample counts and discards truncated spans. Profiling does not require enabling draw command inspection.
 
 For screen-space lighting, group frames by the presence of

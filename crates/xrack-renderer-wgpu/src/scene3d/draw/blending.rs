@@ -119,7 +119,7 @@ impl ColorPasses<'_> {
         surfaces: &OpaqueSurfaces,
         effects: ScreenSettings,
         particles: &mut ParticlePipelines,
-    ) {
+    ) -> Result<(), String> {
         let t = &self.targets;
         let panels = !self.view.panels.is_empty();
         let resume = !panels
@@ -155,7 +155,7 @@ impl ColorPasses<'_> {
             (destination, t.depth),
             self.view.raster_size,
             (*self.view.raster_camera, effects),
-        );
+        )?;
         if let Some(m) = marker {
             m.finish(
                 if bounce > 0 {
@@ -195,6 +195,7 @@ impl ColorPasses<'_> {
             }
             self.finish_blending(gpu, &mut pass, self.globals, particles);
         }
+        Ok(())
     }
 
     pub(super) fn draw_panels(
@@ -404,7 +405,7 @@ impl ColorPasses<'_> {
         ctx: &mut GpuPaintContext<'_>,
         material: &mut depth::MaterialDepth<'_>,
         passes: Resolve<'_>,
-    ) {
+    ) -> Result<(), String> {
         for step in passes.sequence.steps.into_iter().flatten() {
             match step {
                 Step::Snapshot(snapshot) => self.capture_depth(
@@ -422,7 +423,7 @@ impl ColorPasses<'_> {
                     surfaces,
                     passes.effects,
                     passes.particles,
-                ),
+                )?,
                 Step::Panels => self.draw_panels(gpu, ctx, passes.spatial, passes.particles),
                 Step::Transmission(capture) => self.transmit(
                     gpu,
@@ -442,5 +443,6 @@ impl ColorPasses<'_> {
                 ),
             }
         }
+        Ok(())
     }
 }

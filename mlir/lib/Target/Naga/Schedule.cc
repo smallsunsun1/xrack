@@ -156,7 +156,6 @@ struct Encoder {
           auto tag = llvm::StringSwitch<std::optional<Step>>(name)
                          .Case("xrs_a", Step::Producer)
                          .Case("xrs_store_half", Step::StoreHalf)
-                         .Case("xrs_read_half", Step::ReadHalf)
                          .Case("highlight", Step::Highlight)
                          .Case("xrs_mix", Step::Mix)
                          .Case("xrs_save_mid", Step::SaveMid)

@@ -1,6 +1,7 @@
 //! Sparse material table for off-screen intersections. Keep the triangle
 //! and BLAS layouts unchanged. Offsets in the shader are in 32-bit words.
 use super::super::path::Features;
+use super::path_mips::{Chains, Map};
 use super::{Mesh, Rc, path_tangents, storage, w};
 use std::collections::HashMap;
 use xrack_runtime::scene3d::{
@@ -143,10 +144,10 @@ fn map_record(
     limit: usize,
     t: &MeshTexture,
     channel: u32,
-) -> [u32; 9] {
+) -> Map {
     let [width, height] = t.image.size();
     if width == 0 || height == 0 || width > 65535 || height > 65535 {
-        return [0; 9];
+        return Map::default();
     }
     let key = std::sync::Arc::as_ptr(&t.image);
     let pixels = *images.entry(key).or_insert_with(|| {
@@ -163,25 +164,29 @@ fn map_record(
         offset as u32
     });
     if pixels == 0 {
-        return [0; 9];
+        return Map::default();
     }
     let flags = wrap(t.sampling.wrap[0])
         | (wrap(t.sampling.wrap[1]) << 2)
         | (u32::from(t.sampling.mag_filter == TextureFilter::Linear) << 4)
         | (u32::from(t.uv_slot != 0) << 5)
-        | (channel << 6);
+        | (channel << 6)
+        | (u32::from(t.sampling.mag_filter != t.sampling.min_filter) << 9);
     let [[a, b, c], [d, e, f]] = t.transform.rows;
-    [
-        pixels,
-        width | (height << 16),
-        flags,
-        a.to_bits(),
-        b.to_bits(),
-        c.to_bits(),
-        d.to_bits(),
-        e.to_bits(),
-        f.to_bits(),
-    ]
+    Map::new(
+        [
+            pixels,
+            width | (height << 16),
+            flags,
+            a.to_bits(),
+            b.to_bits(),
+            c.to_bits(),
+            d.to_bits(),
+            e.to_bits(),
+            f.to_bits(),
+        ],
+        t,
+    )
 }
 
 fn layered(m: &MeshMaterial) -> bool {
@@ -237,6 +242,7 @@ fn encode(meshes: &[Rc<Mesh>], count: usize, limit: usize) -> Option<(Vec<u8>, F
     let mut features = Features::default();
     let mut data = vec![0; count * 4];
     let mut images = Images::new();
+    let mut chains = Chains::default();
     let mut base = 0;
     for m in meshes {
         let o = &m.source;
@@ -287,13 +293,13 @@ fn encode(meshes: &[Rc<Mesh>], count: usize, limit: usize) -> Option<(Vec<u8>, F
             let tint = mat.vertex_colors && mat.shader.is_none();
             let slots = map_slots(mat);
             let channels = channels(mat, glossy);
-            let mut maps = [[0u32; 9]; MAPS];
+            let mut maps: [Map; MAPS] = Default::default();
             for (i, slot) in slots.iter().enumerate() {
                 if let Some(tex) = slot {
                     maps[i] = map_record(&mut data, &mut images, limit - reserve, tex, channels[i]);
                 }
             }
-            let mut coat_maps = [[0u32; 9]; 3];
+            let mut coat_maps: [Map; 3] = Default::default();
             if let Some(coat) = coat {
                 let swizzles = [
                     map_channel(mat, MaterialChannel::Clearcoat),
@@ -314,15 +320,15 @@ fn encode(meshes: &[Rc<Mesh>], count: usize, limit: usize) -> Option<(Vec<u8>, F
             }
             let brush_map = brush
                 .and_then(|b| b.texture.as_ref())
-                .map_or([0u32; 9], |texture| {
+                .map_or_else(Map::default, |texture| {
                     map_record(&mut data, &mut images, limit - reserve, texture, 4)
                 });
             let mut layer_map = |tex: Option<&MeshTexture>, channel| {
-                tex.map_or([0; 9], |t| {
+                tex.map_or_else(Map::default, |t| {
                     map_record(&mut data, &mut images, limit - reserve, t, channel)
                 })
             };
-            let sheen_maps = sheen.map_or([[0; 9]; 2], |v| {
+            let sheen_maps = sheen.map_or_else(Default::default, |v| {
                 [
                     layer_map(v.color_texture.as_ref(), 4),
                     layer_map(
@@ -331,7 +337,7 @@ fn encode(meshes: &[Rc<Mesh>], count: usize, limit: usize) -> Option<(Vec<u8>, F
                     ),
                 ]
             });
-            let film_maps = film.map_or([[0; 9]; 2], |v| {
+            let film_maps = film.map_or_else(Default::default, |v| {
                 [
                     layer_map(
                         v.factor_texture.as_ref(),
@@ -343,13 +349,20 @@ fn encode(meshes: &[Rc<Mesh>], count: usize, limit: usize) -> Option<(Vec<u8>, F
                     ),
                 ]
             });
-            let textured = brush_map[0] != 0
+            let filtered = brush_map.filtered()
                 || maps
                     .iter()
                     .chain(&coat_maps)
                     .chain(&sheen_maps)
                     .chain(&film_maps)
-                    .any(|t| t[0] != 0);
+                    .any(Map::filtered);
+            let textured = brush_map.words[0] != 0
+                || maps
+                    .iter()
+                    .chain(&coat_maps)
+                    .chain(&sheen_maps)
+                    .chain(&film_maps)
+                    .any(|t| t.words[0] != 0);
             let attenuation = absorption(mat);
             if coat.is_none()
                 && brush.is_none()
@@ -364,7 +377,7 @@ fn encode(meshes: &[Rc<Mesh>], count: usize, limit: usize) -> Option<(Vec<u8>, F
             let tangents = if smooth {
                 let tex = brush
                     .and_then(|b| b.texture.as_ref())
-                    .filter(|_| brush_map[0] != 0);
+                    .filter(|_| brush_map.words[0] != 0);
                 path_tangents::prepare(&o.mesh, range.clone(), tex)
             } else {
                 Vec::new()
@@ -390,13 +403,12 @@ fn encode(meshes: &[Rc<Mesh>], count: usize, limit: usize) -> Option<(Vec<u8>, F
                     | (u32::from(!tangents.is_empty()) << 3)
                     | (u32::from(extra_tangents) << 4)
                     | (u32::from(sheen.is_some()) << 5)
-                    | (u32::from(film.is_some()) << 6),
-            ]
-            .into_iter()
-            .chain(maps.into_iter().flatten())
-            {
+                    | (u32::from(film.is_some()) << 6)
+                    | (u32::from(filtered) << 7),
+            ] {
                 put(&mut data, word);
             }
+            chains.write(&mut data, maps, 0b11);
             if let Some(coat) = coat {
                 let [power, scale, bias, _] = coat.fresnel.gpu_factors();
                 let normal_scale = coat.normal_map.as_ref().map_or(1., |n| n.scale);
@@ -408,44 +420,39 @@ fn encode(meshes: &[Rc<Mesh>], count: usize, limit: usize) -> Option<(Vec<u8>, F
                     power.to_bits(),
                     scale.to_bits(),
                     bias.to_bits(),
-                ]
-                .into_iter()
-                .chain(coat_maps.into_iter().flatten())
-                {
+                ] {
                     put(&mut data, word);
                 }
+                chains.write(&mut data, coat_maps, 0);
             }
             if let Some(brush) = brush {
                 let (sine, cosine) = brush.rotation.sin_cos();
-                for word in [brush.strength.to_bits(), cosine.to_bits(), sine.to_bits()]
-                    .into_iter()
-                    .chain(brush_map)
-                {
+                for word in [brush.strength.to_bits(), cosine.to_bits(), sine.to_bits()] {
                     put(&mut data, word);
                 }
+                chains.write(&mut data, [brush_map], 0);
             }
             let layers = [
                 sheen.map(|v| {
                     (
                         [v.color[0], v.color[1], v.color[2], v.roughness],
                         sheen_maps,
+                        1,
                     )
                 }),
                 film.map(|v| {
                     (
                         [v.factor, v.ior, v.thickness_nm[0], v.thickness_nm[1]],
                         film_maps,
+                        0,
                     )
                 }),
             ];
-            for (factors, maps) in layers.into_iter().flatten() {
-                for word in factors
-                    .map(f32::to_bits)
-                    .into_iter()
-                    .chain(maps.into_iter().flatten())
-                {
+            for (factors, maps, color_mask) in layers.into_iter().flatten() {
+                for word in factors.map(f32::to_bits) {
                     put(&mut data, word);
                 }
+                chains.write(&mut data, maps, color_mask);
             }
             // Reuse a single neutral face when no layer reads UVs,
             // tangents or painted vertices. The table is scene-budgeted.
@@ -496,6 +503,7 @@ fn encode(meshes: &[Rc<Mesh>], count: usize, limit: usize) -> Option<(Vec<u8>, F
             data[offset..offset + 4].copy_from_slice(&records[source].to_le_bytes());
         }
     }
+    chains.finish(&mut data, limit);
     (data.len() > count * 4).then_some((data, features))
 }
 
@@ -1020,6 +1028,112 @@ fn both_optical_layers_follow_the_brush_and_share_the_same_image()
             if textured {
                 assert_eq!(word(slot + 2) >> 6, channel);
             }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+fn textured_mesh_for_mips(
+    image: MeshImage,
+    mip_filter: Option<TextureFilter>,
+) -> Result<[Rc<Mesh>; 1], Box<dyn std::error::Error>> {
+    let source = object_with_material(|mat| {
+        let base = mat.base_texture.as_mut().unwrap();
+        base.image = image.into();
+        base.sampling.mip_filter = mip_filter;
+        base.sampling.min_filter = TextureFilter::Nearest;
+        let mut emission = base.clone();
+        emission.sampling.mip_filter = mip_filter.map(|_| TextureFilter::Nearest);
+        let mut pbr = sample_pbr();
+        pbr.emissive_texture = Some(emission);
+        pbr.surface_texture = Some(base.clone());
+        mat.pbr = Some(pbr);
+    })?;
+    Ok([Rc::new(Mesh {
+        source,
+        packed: None,
+        pose: None,
+        count: 2,
+        hierarchy: Default::default(),
+        blas: None,
+    })])
+}
+
+#[test]
+fn path_mips_share_pixels_and_keep_colour_and_data_separate()
+-> Result<(), Box<dyn std::error::Error>> {
+    let pixels = [[0, 0, 0, 0], [255, 255, 255, 255]].concat().repeat(8);
+    let meshes = textured_mesh_for_mips(
+        MeshImage::new([4, 4], pixels).ok_or("image")?,
+        Some(TextureFilter::Linear),
+    )?;
+    let base_size = 4 * (2 + 16 + MATERIAL_WORDS + 2 * FACE_WORDS);
+    for (extra, first) in [(0, 0), (11, 0), (24, 2), (64, 1)] {
+        let (bytes, features) = encode(&meshes, 2, base_size + extra).ok_or("maps")?;
+        assert!(features.textures);
+        assert_eq!(bytes.len(), base_size + if first == 0 { 0 } else { extra });
+        let word = |i: usize| u32::from_le_bytes(bytes[i * 4..i * 4 + 4].try_into().unwrap());
+        let map = word(word(0) as usize) as usize + 4;
+        assert_ne!(word(1), 0, "an optional level displaced a face");
+        assert_eq!(word(map), word(map + 9));
+        assert_eq!(word(map + 18), word(map + 27));
+        assert_ne!(word(map + 2) & 512, 0);
+        if first == 0 {
+            assert_eq!(word(map), 2);
+            assert_eq!(word(map + 2) >> 10, 0);
+            continue;
+        }
+        assert_ne!(word(map + 2) & 16384, 0);
+        assert_eq!(word(map + 11) & 16384, 0);
+        assert_ne!(word(map), word(map + 18));
+        for (slot, expected) in [(map, 188u8), (map + 18, 128u8)] {
+            let table = word(slot) as usize;
+            assert_eq!(word(slot + 2) >> 15, first);
+            assert_eq!(word(slot + 2) >> 10 & 15, 2);
+            assert_eq!(word(table), 2);
+            let last = word(table + 3 - first as usize) as usize;
+            assert_eq!(
+                word(last).to_le_bytes(),
+                [expected, expected, expected, 128]
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn partial_authored_odd_chain_and_base_only_sampler() -> Result<(), Box<dyn std::error::Error>> {
+    let base_size = 4 * (2 + 15 + MATERIAL_WORDS + 2 * FACE_WORDS);
+    for filter in [None, Some(TextureFilter::Nearest)] {
+        let mut rgba = vec![42; 15 * 4];
+        rgba.extend_from_slice(&[11, 12, 13, 14, 15, 16, 17, 18]);
+        let meshes = textured_mesh_for_mips(
+            MeshImage::from_rgba_levels([5, 3], 2, rgba).ok_or("authored")?,
+            filter,
+        )?;
+        let (bytes, _) = encode(&meshes, 2, base_size + 512).ok_or("maps")?;
+        assert_eq!(
+            bytes.len(),
+            base_size + if filter.is_some() { 16 } else { 0 }
+        );
+        let word = |i: usize| u32::from_le_bytes(bytes[i * 4..i * 4 + 4].try_into().unwrap());
+        let map = word(word(0) as usize) as usize + 4;
+        assert_eq!(
+            word(map),
+            word(map + 18),
+            "authored data is never regenerated"
+        );
+        if filter.is_some() {
+            let table = word(map) as usize;
+            assert_eq!(word(map + 2) >> 10 & 15, 1);
+            assert_eq!(word(table), 2);
+            assert_eq!(
+                word(word(table + 1) as usize + 1).to_le_bytes(),
+                [15, 16, 17, 18]
+            );
+        } else {
+            assert_eq!(word(map), 2);
         }
     }
     Ok(())

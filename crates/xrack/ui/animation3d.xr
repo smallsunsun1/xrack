@@ -302,6 +302,36 @@ export struct RootMotionPoseOverride3D {
     node: string, translation: vector3d, rotation: quaternion3d, scale: vector3d,
 }
 
+export struct JointPose3D { rig: string, joints: [RootMotionPoseOverride3D] }
+struct InertialPose3D { valid: bool, active: bool, pose: JointPose3D }
+
+// Supply complete local transforms in skeleton order. The outgoing
+// animation can be released immediately after the first transition call.
+export component InertialSkeleton3D inherits Rectangle {
+    visible: false;
+    in property <string> rig;
+    in property <[RootMotionPoseOverride3D]> pose;
+    out property <bool> inertializing;
+    out property <[RootMotionPoseOverride3D]> overrides;
+    private property <InertialPose3D> empty;
+
+    public function step-motion(seconds: float, transition: float) -> bool {
+        let input = JointPose3D { rig: root.rig, joints: root.pose };
+        let result = Native.step-joints-3d(input,seconds,transition,root.empty);
+        if result.valid {
+            root.inertializing = result.active;
+            root.overrides = result.active ? result.pose.joints : input.joints;
+        }
+        result.valid
+    }
+    public function reset-motion() {
+        if Native.clear-joints-3d() {
+            root.inertializing = false;
+            root.overrides = [];
+        }
+    }
+}
+
 struct RootMotionTurnFrame3D {
     valid: bool, yaw: float, orientation: quaternion3d, scale: vector3d,
 }
@@ -475,6 +505,54 @@ export component AnimationRootMotion3D inherits Rectangle {
             b.displacement.z - a.displacement.z));
         Math.is-finite(diff.x) && Math.is-finite(diff.y) && Math.is-finite(diff.z)
             ? RootMotionSample3D { displacement: diff, rotation: Quaternion3D.compose(inverse,b.rotation), ..b }
+            : root.invalid
+    }
+
+    // Evaluate a moving goal from the pose actually reached. The unconsumed
+    // quintic weight stays positive arbitrarily near the contact and avoids
+    // subtracting two eased values that both round to one.
+    private pure function remaining-weight(t: float) -> float {
+        let u = 1 - t;
+        u * u * u * (1 + 3 * t + 6 * t * t)
+    }
+
+    // Absolute trajectory in the window's start frame. Initialize reached
+    // with between(start,start), then pass the previous result at each tick.
+    public pure function tracked-at(from: float, to: float, warp: RootMotionWarp3D,
+        reached: RootMotionSample3D) -> RootMotionSample3D {
+        let span = warp.end - warp.start;
+        if !root.available || !reached.valid || !Math.is-finite(from) || !Math.is-finite(to)
+            || !Math.is-finite(span) || span <= 0 || from < warp.start || from >= warp.end || to < from
+            || !Math.is-finite(warp.yaw) || !Math.is-finite(warp.target.x)
+            || !Math.is-finite(warp.target.y) || !Math.is-finite(warp.target.z)
+            || !Math.is-finite(reached.displacement.x) || !Math.is-finite(reached.displacement.y)
+            || !Math.is-finite(reached.displacement.z)
+            || (!root.looping && (warp.start < 0 || warp.end > root.duration || to > root.duration)) {
+            return root.invalid;
+        }
+        if to == from { return reached; }
+        let before = root.interval(warp.start,from);
+        let end = root.interval(warp.start,warp.end);
+        let raw = to == warp.end ? end : root.interval(warp.start,to);
+        if !before.valid || !end.valid || !raw.valid { return root.invalid; }
+        let remaining = root.remaining-weight((from - warp.start) / span);
+        let next = root.remaining-weight(Math.min(1,(to - warp.start) / span));
+        let amount = remaining > 0 ? Math.clamp(1 - next / remaining,0,1) : 1;
+        let prior = Quaternion3D.compose(Quaternion3D.inverse(before.rotation),reached.rotation);
+        let goal = Quaternion3D.from-axis-angle(Vector3D.new(0,1,0),Math.mod(warp.yaw,360));
+        let turn = Quaternion3D.slerp(prior,Quaternion3D.compose(Quaternion3D.inverse(end.rotation),goal),amount);
+        let a = before.displacement;
+        let b = raw.displacement;
+        let anchor = end.displacement;
+        let old = Quaternion3D.rotate(prior,Vector3D.new(a.x - anchor.x,a.y - anchor.y,a.z - anchor.z));
+        let local = Quaternion3D.rotate(turn,Vector3D.new(b.x - anchor.x,b.y - anchor.y,b.z - anchor.z));
+        let point = reached.displacement;
+        let delta = Vector3D.new(
+            local.x + (point.x - old.x) * (1 - amount) + warp.target.x * amount,
+            root.horizontal-only ? 0 : local.y + (point.y - old.y) * (1 - amount) + warp.target.y * amount,
+            local.z + (point.z - old.z) * (1 - amount) + warp.target.z * amount);
+        Math.is-finite(delta.x) && Math.is-finite(delta.y) && Math.is-finite(delta.z)
+            ? RootMotionSample3D { displacement: delta, rotation: Quaternion3D.compose(raw.rotation,turn), ..raw }
             : root.invalid
     }
 

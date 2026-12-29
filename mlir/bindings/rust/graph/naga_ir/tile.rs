@@ -2,7 +2,7 @@
 //! Arguments, storage, memory accesses, branches, barriers and writes are
 //! Naga objects. The stock bloom library supplies highlight and radiance.
 use super::{Builder, Code, Inst, Val, ffi, lower, operand, validate};
-use crate::graph::tiles::{Chain, METAL_SAMPLE, Program, TRUNCATE_STORE};
+use crate::graph::tiles::{Chain, Program, TRUNCATE_STORE};
 use naga::{
     AddressSpace, BinaryOperator as Op, BuiltIn, EntryPoint, Expression as E, Function,
     FunctionResult, GlobalVariable, Handle, ImageClass, ImageDimension, MathFunction as Math,
@@ -30,7 +30,6 @@ pub(super) struct Layout {
     pub(super) highlight: FnId,
     radiance: FnId,
     pub(super) store_half: FnId,
-    pub(super) sample_half: FnId,
 }
 
 fn ty(m: &mut Module, inner: TypeInner) -> Ty {
@@ -65,50 +64,29 @@ fn function(name: &str, result: Ty) -> Builder {
     })
 }
 
-// Keep storage and filtering precision separate. This follows the same
-// measured half-float contract as the reference Metal shader.
-fn precision(m: &mut Module, float3: Ty, setting: Handle<naga::Override>, sample: bool) -> FnId {
-    let b = function(
-        if sample {
-            "xrs_sample_half"
-        } else {
-            "xrs_store_half"
-        },
-        float3,
-    );
+// The fused chain skips a real attachment write. Round only there.
+fn precision(m: &mut Module, float3: Ty, setting: Handle<naga::Override>) -> FnId {
+    let b = function("xrs_store_half", float3);
     let v = b.arg(float3, None);
     b.when(b.expr(E::Override(setting)), || {
-        b.ret(metal_half(&b, v, Tri, sample));
+        b.ret(truncate_half(&b, v, Tri));
     });
-    b.ret(if sample {
-        v
-    } else {
-        b.math(Math::QuantizeToF16, v, None, None)
-    });
+    b.ret(b.math(Math::QuantizeToF16, v, None, None));
     m.functions.append(b.finish(), SPAN)
 }
 
-pub(super) fn metal_half(b: &Builder, v: Val, size: naga::VectorSize, sample: bool) -> Val {
+pub(super) fn truncate_half(b: &Builder, v: Val, size: naga::VectorSize) -> Val {
     let f = |x| b.splat(size, b.f(x));
     let finite = b.math(Math::Clamp, v, Some(f(-65504.)), Some(f(65504.)));
-    let bias = b.splat(size, b.u(if sample { 4096 } else { 0 }));
-    let bits = b.add(b.bits(finite, Uint), bias);
+    let bits = b.bits(finite, Uint);
     let normal = b.bits(
         b.binary(Op::And, bits, b.splat(size, b.u(0xffffe000))),
         Float,
     );
     let scaled = b.mul(finite, b.f(16777216.));
-    let adjusted = if sample {
-        b.add(
-            scaled,
-            b.mul(b.math(Math::Sign, finite, None, None), b.f(0.5)),
-        )
-    } else {
-        scaled
-    };
     let tiny = b.binary(
         Op::Divide,
-        b.math(Math::Trunc, adjusted, None, None),
+        b.math(Math::Trunc, scaled, None, None),
         f(16777216.),
     );
     let small = b.binary(
@@ -168,17 +146,15 @@ impl Layout {
         let init = m
             .global_expressions
             .append(E::Literal(naga::Literal::Bool(false)), SPAN);
-        let [store, sample] = [TRUNCATE_STORE, METAL_SAMPLE].map(|name| {
-            m.overrides.append(
-                naga::Override {
-                    name: Some(name.into()),
-                    id: None,
-                    ty: boolean,
-                    init: Some(init),
-                },
-                SPAN,
-            )
-        });
+        let store = m.overrides.append(
+            naga::Override {
+                name: Some(TRUNCATE_STORE.into()),
+                id: None,
+                ty: boolean,
+                init: Some(init),
+            },
+            SPAN,
+        );
         Ok(Self {
             group: c.group,
             uint3,
@@ -192,8 +168,7 @@ impl Layout {
 
             highlight,
             radiance,
-            store_half: precision(m, float3, store, false),
-            sample_half: precision(m, float3, sample, true),
+            store_half: precision(m, float3, store),
         })
     }
     fn pair(&self, b: &Builder, x: i32, y: i32) -> Val {

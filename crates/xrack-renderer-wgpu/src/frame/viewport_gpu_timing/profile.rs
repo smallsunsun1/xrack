@@ -261,9 +261,7 @@ impl Meter {
         ticket: u64,
         count: usize,
     ) -> Option<Probe> {
-        if !(1..=16).contains(&count)
-            || !device.features().contains(wgpu::Features::TIMESTAMP_QUERY)
-        {
+        if count == 0 || !device.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
             return None;
         }
         let slot = self.slots.iter_mut().find(|s| s.pending.is_none())?;
@@ -276,7 +274,7 @@ impl Meter {
         let source = if let Some(view) = active {
             view
         } else {
-            if TARGET.with(|target| target.borrow().is_some()) {
+            if count > 16 || TARGET.with(|target| target.borrow().is_some()) {
                 return None;
             }
             let buffers = slot
@@ -336,7 +334,7 @@ impl Probe {
         let Some(watch) = passes.effect_frame.as_mut() else {
             return;
         };
-        if !(1..=16).contains(&count) || watch.region != Some((*start, self.count)) {
+        if count == 0 || watch.region != Some((*start, self.count)) {
             return;
         }
         watch.region = Some((*start, count));
@@ -351,7 +349,9 @@ impl Probe {
         match &self.source {
             Source::Viewport(passes, start) => {
                 let mut passes = passes.borrow_mut();
-                if recorded_count(&passes).is_some_and(|end| end >= start + self.count) {
+                if recorded_count(&passes)
+                    .is_some_and(|end| end.saturating_sub(*start) >= self.count)
+                {
                     passes.spans.push(Span {
                         start: *start,
                         count: self.count,

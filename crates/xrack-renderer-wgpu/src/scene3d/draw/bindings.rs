@@ -22,6 +22,31 @@ pub(super) struct Globals<'a> {
 }
 
 impl Globals<'_> {
+    fn observe(
+        &self,
+        group: &wgpu::BindGroup,
+        uniforms: &wgpu::Buffer,
+        shadow: &wgpu::TextureView,
+        background: &wgpu::TextureView,
+        captured_depth: &wgpu::Buffer,
+    ) {
+        use crate::rdg::Access::{StorageRead, Uniform};
+        if crate::rdg::capturing() {
+            crate::rdg::array_view(shadow, 0..shadow.texture().depth_or_array_layers());
+        }
+        crate::rdg::sampled_group(
+            group,
+            [shadow, background],
+            [
+                (uniforms, Uniform),
+                (self.lights, Uniform),
+                (self.matrices, Uniform),
+                (self.occlusion, StorageRead),
+                (&self.shadow.packed, StorageRead),
+                (captured_depth, StorageRead),
+            ],
+        );
+    }
     fn bind(
         &self,
         uniforms: &wgpu::Buffer,
@@ -77,13 +102,21 @@ impl Globals<'_> {
         } else {
             &entries
         };
-        self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("XRack 3D globals"),
             layout: self
                 .pipelines
                 .globals_layout(self.augment_slots, linked, self.multisampling),
             entries,
-        })
+        });
+        self.observe(
+            &group,
+            uniforms,
+            &self.shadow.depth,
+            background,
+            captured_depth,
+        );
+        group
     }
 
     pub(super) fn background_group(
@@ -126,6 +159,13 @@ impl Globals<'_> {
         });
         if let Some(cached) = previous.and_then(|index| cache.remove(index)) {
             let group = cached.group.clone();
+            self.observe(
+                &group,
+                self.uniforms,
+                &cached.shadow_depth,
+                self.background,
+                self.fallback_depth,
+            );
             cache.push_front(cached);
             return group;
         }

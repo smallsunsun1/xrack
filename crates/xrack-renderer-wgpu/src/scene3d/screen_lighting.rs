@@ -12,6 +12,7 @@ use super::{
 };
 
 mod frame;
+pub(super) use frame::Released;
 mod pso;
 
 pub(super) const REFLECTION_METADATA_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
@@ -286,7 +287,7 @@ impl ScreenLighting {
         (target, depth): (ScreenTarget<'_>, &wgpu::TextureView),
         size: [u32; 2],
         (camera, settings): (SceneCamera, ScreenSettings),
-    ) -> [u64; 3] {
+    ) -> Result<[u64; 3], String> {
         let extent = |scale: f32| size.map(|n| ((n as f32 * scale).ceil() as u32).max(1));
         let reflection_size = settings.reflection.map(|settings| extent(settings.scale));
         let indirect_size = settings.indirect.map(|settings| extent(settings.scale));
@@ -361,8 +362,11 @@ impl ScreenLighting {
         let multisampled = samples.multisampled();
         let packed = indirect_size.is_some();
         let shader_index = 2 * usize::from(packed) + usize::from(multisampled);
-        let program = self.shaders[shader_index]
-            .get_or_insert_with(|| make_shader(device, multisampled, packed));
+        let slot = &mut self.shaders[shader_index];
+        let program = match slot {
+            Some(program) => program,
+            None => slot.insert(make_shader(device, multisampled, packed)?),
+        };
         let snapshot = match &target {
             ScreenTarget::Multisampled { depth_snapshot, .. } => Some(*depth_snapshot),
             _ => None,
@@ -396,12 +400,13 @@ impl ScreenLighting {
                 // Equal receiver grids remove a full pass. Seed the shared
                 // implementation, then let measured register pressure or
                 // whole-frame regressions select the separate pipelines.
-                let family = crate::specialization::Family::new(
-                    "SSR + GI",
-                    3,
-                    ("shared receivers", true),
-                    ("separate", false),
-                );
+                let (a, b) = (("shared receivers", true), ("separate", false));
+                let (preferred, other, counts) = if program.preference {
+                    (a, b, [1, 2, 0])
+                } else {
+                    (b, a, [2, 1, 0])
+                };
+                let family = crate::specialization::Family::new("SSR + GI", 5, preferred, other);
                 #[cfg(test)]
                 let fixed = self.force_shared_trace;
                 #[cfg(not(test))]
@@ -424,15 +429,20 @@ impl ScreenLighting {
                         gi.occlusion > 0.,
                         bounce > 0.,
                     ),
-                    [1, 2, 0],
+                    counts,
                 ) {
                     combined = choice.value;
                     probe = choice.probe;
+                } else {
+                    combined = program.preference;
+                }
+                if let Some((cost, mlir)) = program.estimate {
+                    cost.report("SSR + GI", 2, if combined { 1 } else { 2 }, mlir);
                 }
             }
         }
         if reflection_size.is_none() && indirect_size.is_none() {
-            return [0; 3];
+            return Ok([0; 3]);
         }
         #[cfg(all(xrg_experiment, not(target_arch = "wasm32")))]
         if can_pair && !fixed_trace && device.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
@@ -518,29 +528,27 @@ impl ScreenLighting {
             composite,
             resolve: attachment.resolve_target.is_some(),
         };
-        self.frames
-            .encode(
-                device,
-                encoder,
-                key,
-                program,
-                params,
-                surfaces,
-                depth,
-                snapshot,
-                attachment,
-                probe,
-                projection,
-                clip,
-                &mut self.coverage,
-            )
-            .expect("verified screen-lighting frame");
-        [
+        self.frames.encode(
+            device,
+            encoder,
+            key,
+            program,
+            params,
+            surfaces,
+            depth,
+            snapshot,
+            attachment,
+            probe,
+            projection,
+            clip,
+            &mut self.coverage,
+        )?;
+        Ok([
             reflection_size,
             indirect_size,
             indirect_size.filter(|_| bounce > 0.0),
         ]
-        .map(|size| size.map_or(0, |size| size.into_iter().map(u64::from).product()))
+        .map(|size| size.map_or(0, |size| size.into_iter().map(u64::from).product())))
     }
 }
 
@@ -549,6 +557,8 @@ struct ScreenProgram {
     shader: wgpu::ShaderModule,
     reflected: crate::rdg::ShaderInterface,
     generated: bool,
+    preference: bool,
+    estimate: Option<(crate::rdg::FusionCost, bool)>,
 }
 
 fn generate_pair(source: &str) -> Result<crate::rdg::FusedFragment, String> {
@@ -576,7 +586,11 @@ fn generate_pair(source: &str) -> Result<crate::rdg::FusedFragment, String> {
     g.compile(source, "trace_shared", 4)
 }
 
-fn make_shader(device: &wgpu::Device, multisampled: bool, packed: bool) -> ScreenProgram {
+fn make_shader(
+    device: &wgpu::Device,
+    multisampled: bool,
+    packed: bool,
+) -> Result<ScreenProgram, String> {
     let (depth, texture) = if multisampled {
         (
             include_str!("screen_reflection_msaa.wgsl"),
@@ -609,23 +623,27 @@ fn make_shader(device: &wgpu::Device, multisampled: bool, packed: bool) -> Scree
     } else {
         None
     };
+    let estimate = fused.as_ref().map(|f| (f.cost, f.used_mlir));
+    let preference = estimate
+        .is_some_and(|(cost, _)| cost.prefer_fused(crate::rdg::FusionCost::budget_for(device)));
     let (source, reflected, generated) = if let Some(f) = fused {
         (f.source, f.interface, true)
     } else {
-        let interface =
-            crate::rdg::ShaderInterface::wgsl(&source).expect("valid screen shader library");
+        let interface = crate::rdg::ShaderInterface::wgsl(&source)?;
         (source, interface, false)
     };
     let shader = device.cached_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("XRack screen-space lighting"),
         source: wgpu::ShaderSource::Wgsl(source.into()),
     });
-    ScreenProgram {
+    Ok(ScreenProgram {
         pipelines: Default::default(),
         shader,
         reflected,
         generated,
-    }
+        preference,
+        estimate,
+    })
 }
 
 fn color_attachment(
@@ -785,6 +803,10 @@ impl PassPipeline {
             layout: &self.inputs,
             entries: inputs,
         });
+        crate::rdg::sample_images(inputs.iter().filter_map(|b| match b.resource {
+            wgpu::BindingResource::TextureView(v) => Some(v),
+            _ => None,
+        }));
         let mut pass = crate::viewport_gpu_timing::render_pass(
             encoder,
             &wgpu::RenderPassDescriptor {

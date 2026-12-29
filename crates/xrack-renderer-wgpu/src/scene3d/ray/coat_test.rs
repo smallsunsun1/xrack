@@ -7,7 +7,8 @@ fn sphere(coat: f64, roughness: f64, yaw: f64, transmission: f64, map: &str) -> 
     let flat = map.starts_with("plane-");
     let film = map.starts_with("film");
     let cloth = map.starts_with("cloth") || map == "film-stack";
-    let mirror = map.starts_with("cloth-mirror") || map == "film-mirror";
+    let mip = map.starts_with("mip-");
+    let mirror = map.starts_with("cloth-mirror") || map == "film-mirror" || mip;
     let brushed = map.starts_with("brush") || matches!(map, "cloth-stack" | "film-stack");
     let mut fields = vec![
         ("base-color", Value::Color(Color(0x294e58ff))),
@@ -17,7 +18,10 @@ fn sphere(coat: f64, roughness: f64, yaw: f64, transmission: f64, map: &str) -> 
         ("clearcoat", Value::Float(coat)),
         ("clearcoat-roughness", Value::Float(roughness)),
     ];
-    if brushed {
+    if mip {
+        fields.push(("emissive-color", Value::Color(Color(0xffffffff))));
+        fields.push(("emissive-map", Value::String("coat-map".into())));
+    } else if brushed {
         let strength = if map == "brush-off" { 0. } else { 0.87 };
         let degrees = if map == "brush-y" { 90. } else { 0. };
         fields.push(("anisotropy-strength", Value::Float(strength)));
@@ -169,6 +173,19 @@ fn sphere(coat: f64, roughness: f64, yaw: f64, transmission: f64, map: &str) -> 
             if key != "coat-map" {
                 return None;
             }
+            if mip {
+                // The sphere lies behind the camera. A red base and a blue
+                // authored tail distinguish a ray hit from raster sampling.
+                let red = [255, 0, 0, 255];
+                let blue = [0, 0, 255, 255];
+                let mut pixels = if map == "mip-blue" { blue } else { red }.repeat(256 * 256);
+                let levels = if map == "mip-red" { 1 } else { 9 };
+                for lod in 1..levels {
+                    pixels.extend(blue.repeat((256 >> lod) * (256 >> lod)));
+                }
+                return MeshImage::from_rgba_levels([256, 256], levels, pixels)
+                    .map(|image| TextureAsset3D::Image(image.into()));
+            }
             let texel = match map {
                 "cloth-black" => vec![0, 0, 0, 255],
                 "cloth-map" | "cloth-mirror-map" => vec![255, 0, 0, 0],
@@ -245,7 +262,8 @@ fn clearcoat_changes_highlights_and_respects_material_edits() -> Result<(), Box<
             }
             tag if tag.starts_with("brush")
                 || tag.starts_with("cloth")
-                || tag.starts_with("film") =>
+                || tag.starts_with("film")
+                || tag.starts_with("mip-") =>
             {
                 name
             }
@@ -300,6 +318,13 @@ fn clearcoat_changes_highlights_and_respects_material_edits() -> Result<(), Box<
     eprintln!("Coat pixels masked {off}, swizzle {on}, polish {remapped}, tilted {normal}");
     assert!(off <= drift + 10 && on <= drift + 10 && normal > 30);
     assert!(remapped < spread / 2);
+    let high = snap("mip-red", 0., 0.65, 113., 0.)?;
+    let filtered = snap("mip-chain", 0., 0.65, 113., 0.)?;
+    let low = snap("mip-blue", 0., 0.65, 113., 0.)?;
+    let signal = delta(&high, &low);
+    let remaining = delta(&filtered, &low);
+    eprintln!("Reflected mip pixels {signal}, high-frequency leftovers {remaining}");
+    assert!(signal > 30 && remaining * 3 < signal);
 
     // Direction changes shape, while a zero blue channel restores the
     // isotropic surface. Also exercise both extensions on a single section.
@@ -432,5 +457,126 @@ fn clearcoat_changes_highlights_and_respects_material_edits() -> Result<(), Box<
         assert!(peak <= 1, "isolated light leak on receiver: {peak}");
     }
 
+    Ok(())
+}
+
+// Thin foreground strips cover different MSAA subsamples across a flat wall.
+// Each camera ray has exactly one opaque hit, so the material decision at
+// the pixel center must agree with a single-sampled reference.
+fn sampled_ribbons(samples: i64) -> Node {
+    let rectangle = |id: usize, x, z, width, tint| {
+        let material = RecordValue::new(
+            "Finish",
+            [
+                ("base-color".into(), Value::Color(Color(tint))),
+                ("unlit".into(), Value::Bool(true)),
+            ]
+            .into(),
+        );
+        RecordValue::new(
+            "Object",
+            [
+                ("id".into(), Value::String(format!("ribbon-{id}").into())),
+                ("mesh".into(), Value::String("primitive:rectangle".into())),
+                ("x".into(), Value::Float(x)),
+                ("y".into(), Value::Float(0.)),
+                ("z".into(), Value::Float(z)),
+                ("yaw".into(), Value::Float(0.)),
+                ("pitch".into(), Value::Float(0.)),
+                ("roll".into(), Value::Float(0.)),
+                ("scale-x".into(), Value::Float(width)),
+                ("scale-y".into(), Value::Float(8.)),
+                ("scale-z".into(), Value::Float(1.)),
+                ("color".into(), Value::Color(Color(0xffffffff))),
+                ("material".into(), Value::Record(material)),
+            ]
+            .into(),
+        )
+    };
+    let mut objects = vec![rectangle(0, 0., -1., 12., 0xe0e0e0ff)];
+    for i in 0..24 {
+        let x = (i as f64 - 11.5) * 0.193;
+        objects.push(rectangle(i + 1, x, 0.5, 0.041, 0x161616ff));
+    }
+    let model = record_objects(&RecordList::new("Object", objects), |_| None, |_| None);
+    let mut view = Node::new("SceneView3D", None);
+    for (k, v) in [
+        ("width", Value::Length(Length(192.))),
+        ("height", Value::Length(Length(128.))),
+        ("model", Value::SceneObjects(model)),
+        ("ray-tracing", Value::Bool(true)),
+        ("multisample-count", Value::Int(samples)),
+        ("camera-yaw", Value::Float(0.)),
+        ("camera-pitch", Value::Float(0.)),
+        ("camera-distance", Value::Float(6.)),
+        ("camera-orthographic-height", Value::Float(4.)),
+        ("scene-background", Value::Color(Color(0x101010ff))),
+    ] {
+        view.properties.insert(k, v);
+    }
+    let mut root = Node::new("Window", None);
+    root.children.push(view);
+    root
+}
+
+#[test]
+fn path_material_depth_tracks_centers_between_msaa_samples() -> Result<(), Box<dyn Error>> {
+    if std::env::var_os("XRACK_RIBBON_CHILD").is_none() {
+        let result = std::process::Command::new(std::env::current_exe()?)
+            .args([
+                "path_material_depth_tracks_centers_between_msaa_samples",
+                "--nocapture",
+            ])
+            .env("XRACK_RIBBON_CHILD", "1")
+            .env("XRACK_RAY_TRACING", "compute")
+            .env("XRACK_RT_MODE", "path")
+            .env("XRACK_RT_STRIDE", "1")
+            .env("XRACK_RT_GBUFFER", "1")
+            .env("XRACK_RT_DEBUG", "off")
+            .env("XRACK_PT_BOUNCES", "1")
+            .env("XRACK_PT_DENOISE", "0")
+            .env("XRACK_RT_TEMPORAL", "0")
+            .env("XRACK_UPSCALER", "native")
+            .status()?;
+        assert!(result.success());
+        return Ok(());
+    }
+    let device = pollster::block_on(crate::RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let capture = |count| -> Result<_, Box<dyn Error>> {
+        let mut renderer = crate::Renderer::with_device(device.clone())?;
+        let frame =
+            renderer.snapshot(&sampled_ribbons(count), 192, 128, 1., &Default::default())?;
+        let stats = renderer.scene_draw_stats();
+        assert_eq!(stats.path_frames, 1);
+        assert_eq!(stats.custom_effect_surface_passes, 1);
+        Ok((frame.rgba, stats.last_sample_count))
+    };
+    let (reference, one) = capture(1)?;
+    let (filtered, actual) = capture(4)?;
+    assert_eq!(one, 1);
+    if actual == 1 {
+        eprintln!("Adapter exposes single-sample color and depth only");
+        return Ok(());
+    }
+    let row = |pixels: &[u8]| {
+        pixels[64 * 192 * 4..65 * 192 * 4]
+            .chunks_exact(4)
+            .map(|v| v[0])
+            .collect::<Vec<_>>()
+    };
+    let band = row(&reference);
+    let transitions = band.windows(2).filter(|v| v[0].abs_diff(v[1]) > 70).count();
+    let maximum = reference
+        .iter()
+        .zip(&filtered)
+        .map(|(a, b)| a.abs_diff(*b))
+        .max()
+        .unwrap_or_default();
+    eprintln!("Material depth samples={actual} transitions={transitions} max_delta={maximum}");
+    assert!(transitions >= 32, "missing high contrast ribbons");
+    assert!(maximum <= 1, "MSAA changed the material at a path hit");
     Ok(())
 }

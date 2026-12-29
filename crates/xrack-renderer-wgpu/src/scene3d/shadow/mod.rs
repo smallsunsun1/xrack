@@ -1136,6 +1136,7 @@ impl Shadows {
                 array_layer_count: Some(1),
                 ..Default::default()
             });
+            crate::rdg::array_view(&view, tile.layer..tile.layer + 1);
             let camera = if bindings.device_fit {
                 bindings.matrices(ctx.device)
             } else {

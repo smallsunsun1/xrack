@@ -94,6 +94,10 @@ pub struct ParticleEmitterDefinition {
     pub particle_sort_mode: String,
     pub depth_bias: f64,
     pub depth_fade_distance: f64,
+    pub depth_collision_radius: f64,
+    pub depth_restitution: f64,
+    pub smoke_density: f64,
+    pub light_anisotropy: f64,
     pub emitter_shape: String,
     pub emitter_mesh: String,
     pub emitter_point_source: String,
@@ -202,6 +206,10 @@ impl Default for ParticleEmitterDefinition {
             particle_sort_mode: String::new(),
             depth_bias: 0.0,
             depth_fade_distance: 0.0,
+            depth_collision_radius: 0.0,
+            depth_restitution: 0.5,
+            smoke_density: 0.0,
+            light_anisotropy: 0.0,
             emitter_shape: String::new(),
             emitter_mesh: String::new(),
             emitter_point_source: String::new(),
@@ -313,6 +321,10 @@ pub struct ParticleEmitter {
     pub sort: ParticleSortMode,
     pub depth_bias: f32,
     pub depth_fade_distance: f32,
+    pub depth_collision_radius: f32,
+    pub depth_restitution: f32,
+    pub smoke_density: f32,
+    pub light_anisotropy: f32,
     pub motion: Option<ParticleMotion>,
     pub emission_track: ParticleEmissionTrack,
     emission_loop: bool,
@@ -832,6 +844,26 @@ impl ParticleEmitterDefinition {
             },
             depth_fade_distance: if self.depth_fade_distance.is_finite() {
                 self.depth_fade_distance.clamp(0.0, 1e8) as f32
+            } else {
+                0.0
+            },
+            depth_collision_radius: if self.depth_collision_radius.is_finite() {
+                self.depth_collision_radius.clamp(0.0, 1000000.0) as f32
+            } else {
+                0.0
+            },
+            depth_restitution: if self.depth_restitution.is_finite() {
+                self.depth_restitution.clamp(0.0, 1.0) as f32
+            } else {
+                0.5
+            },
+            smoke_density: if self.smoke_density.is_finite() {
+                self.smoke_density.clamp(0.0, 32.0) as f32
+            } else {
+                0.0
+            },
+            light_anisotropy: if self.light_anisotropy.is_finite() {
+                self.light_anisotropy.clamp(-0.85, 0.85) as f32
             } else {
                 0.0
             },
@@ -1851,6 +1883,11 @@ fn prepare_particle_fields<'a>(
         particle_sort_mode: name("particle-sort-mode"),
         depth_bias: float("depth-bias").unwrap_or_default(),
         depth_fade_distance: float("depth-fade-distance").unwrap_or_default(),
+        depth_collision_radius: float("depth-collision-radius")
+            .unwrap_or(defaults.depth_collision_radius),
+        depth_restitution: float("depth-restitution").unwrap_or(defaults.depth_restitution),
+        smoke_density: float("smoke-density").unwrap_or(defaults.smoke_density),
+        light_anisotropy: float("light-anisotropy").unwrap_or(defaults.light_anisotropy),
         emitter_shape: name("emitter-shape"),
         emitter_mesh: name("emitter-mesh"),
         emitter_point_source: name("emitter-point-source"),

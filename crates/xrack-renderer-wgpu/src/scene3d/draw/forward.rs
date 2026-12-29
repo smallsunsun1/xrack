@@ -396,7 +396,7 @@ impl Passes<'_, '_> {
             replay,
         );
         drop(pass);
-        color.resolve(
+        if let Err(error) = color.resolve(
             &mut gpu,
             ctx,
             &mut material_depth,
@@ -413,7 +413,10 @@ impl Passes<'_, '_> {
                 linked: linked_group.as_ref(),
                 multisample: source.multisample,
             },
-        );
+        ) {
+            tracing::error!(%error, "Could not resolve screen lighting");
+            return None;
+        }
 
         if let Some(extensions) = self.frame.extensions.take() {
             extensions.render(ctx, queue, (target, output.format()), depth);

@@ -1,6 +1,7 @@
 //! World-space top-level BVH and cached mesh-space leaves. All traversal
 //! runs in the shader. Native and portable paths share instance and face IDs.
 mod path_maps;
+mod path_mips;
 mod path_tangents;
 mod reuse;
 mod sah;
@@ -398,6 +399,11 @@ pub(super) struct Scene {
     skin: skin::Pipeline,
     #[cfg(target_vendor = "apple")]
     metal: super::metal::Refits,
+    #[cfg(all(
+        target_arch = "x86_64",
+        any(target_os = "windows", target_os = "linux")
+    ))]
+    vulkan: super::vulkan::Refits,
 }
 pub(super) struct Buffers {
     pub top: Option<w::Tlas>,
@@ -405,6 +411,8 @@ pub(super) struct Buffers {
     pub faces: w::Buffer,
     pub path_maps: Option<w::Buffer>,
     pub shading: super::path::Shading,
+    pub tissue: bool,
+    pub fibers: bool,
     pub rows: w::Buffer,
     pub tree: w::Buffer,
     pub roots: u32,
@@ -847,20 +855,45 @@ impl Scene {
             }
         }
         self.idle = idle;
+        #[cfg(all(
+            target_arch = "x86_64",
+            any(target_os = "windows", target_os = "linux")
+        ))]
+        let mut vulkan_update = None;
         if !jobs.is_empty() {
             let cmd = prep.get_or_insert_with(e);
             self.skin.record(d, cmd, &jobs);
             #[cfg(not(target_vendor = "apple"))]
-            native::build_batch(
-                cmd,
-                jobs.iter().map(|j| {
-                    (
-                        &j.pose.blas,
-                        &j.pose.vertices,
-                        j.pose.input.count as u32 * 3,
-                    )
-                }),
-            );
+            {
+                #[cfg(all(
+                    target_arch = "x86_64",
+                    any(target_os = "windows", target_os = "linux")
+                ))]
+                if let Some(batch) = self.vulkan.prepare(d, cmd, &jobs)
+                    && let Some(prefix) = prep.take()
+                {
+                    self.refits = batch.count();
+                    vulkan_update = Some((batch, prefix.finish()));
+                }
+                if self.refits < jobs.len() {
+                    let remaining = jobs.iter();
+                    #[cfg(all(
+                        target_arch = "x86_64",
+                        any(target_os = "windows", target_os = "linux")
+                    ))]
+                    let remaining = remaining.filter(|j| self.refits == 0 || !j.refittable());
+                    native::build_batch(
+                        prep.get_or_insert_with(e),
+                        remaining.map(|j| {
+                            (
+                                &j.pose.blas,
+                                &j.pose.vertices,
+                                j.pose.input.count as u32 * 3,
+                            )
+                        }),
+                    );
+                }
+            }
             #[cfg(target_vendor = "apple")]
             {
                 for job in jobs.iter().filter(|j| !j.update) {
@@ -964,6 +997,16 @@ impl Scene {
             }
             old_offset += old.map_or(0, |mesh| mesh.count as u32);
         }
+        // A raw update is ordered between the tracked pose writes and
+        // the normal TLAS build. Its resources stay alive through completion.
+        #[cfg(all(
+            target_arch = "x86_64",
+            any(target_os = "windows", target_os = "linux")
+        ))]
+        if let Some((batch, prefix)) = vulkan_update {
+            let tail = prep.take().unwrap_or_else(e);
+            batch.submit(queue, prefix, tail.finish());
+        }
         if let Some(cmd) = prep {
             queue.submit([cmd.finish()]);
         }
@@ -1024,9 +1067,25 @@ impl Scene {
                 features: Default::default(),
             }
         };
+        let (tissue, fibers) = if super::path::enabled() {
+            meshes
+                .iter()
+                .flat_map(|m| m.source.mesh.materials())
+                .filter_map(|m| m.shader.as_ref())
+                .map(|shader| {
+                    xrack_runtime::material_shader::MaterialHooks::optical_profiles(&shader.source)
+                })
+                .fold((false, false), |(a, b), (skin, hair)| {
+                    (a || skin, b || hair)
+                })
+        } else {
+            (false, false)
+        };
         let path_maps = path_maps.map(|(buffer, _)| buffer);
         self.gpu = Some(Buffers {
             shading,
+            tissue,
+            fibers,
             path_maps,
             top,
             top_deps,

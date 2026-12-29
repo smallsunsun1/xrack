@@ -229,11 +229,11 @@ fn no_timestamp_queries_use_the_static_variant() -> Result<()> {
     let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
     let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))?;
     assert!(Profile::new(&device, &queue, None).is_none());
-    if std::env::var("XRACK_XRG_AO").as_deref() == Ok("tune") {
+    if crate::optimization::setting("XRACK_XRG_AO").as_deref() == Ok("tune") {
         let mut windows = Windows::selected(&device, &queue).unwrap();
         assert!(windows.profile.is_none());
         windows.background = false;
-        let (e, p) = windows.get(&device, [413, 217], 0.2).unwrap();
+        let (e, p) = windows.get(&device, [413, 217], 0.2, None).unwrap();
         assert_eq!(e.group, [8, 8]);
         assert!(p.is_none());
     }
@@ -259,7 +259,11 @@ fn tune_real_windows_and_restore_one_pipeline() -> Result<()> {
     let mut expected = g.ao(Some(Windows::fixed(WindowPass::Predicate, false)));
     g.draw(&mut expected, &input, 0.2, true)?;
     let reference = g.snapshot(&input)?;
-    let key = Key { size, radius: 1 };
+    let key = Key {
+        size,
+        radius: 1,
+        evaluation: None,
+    };
     let mut saved = None;
     for &restore in phases {
         let mut ao = g.tune(!restore, Some(dir.clone()))?;
@@ -369,7 +373,11 @@ fn benchmark_dynamic_windows() -> Result<()> {
     .enumerate()
     {
         let input = g.input(size, coverage);
-        let key = Key { size, radius };
+        let key = Key {
+            size,
+            radius,
+            evaluation: None,
+        };
         let mut decisions = profile(&programs[4])?.reports.len();
         for round in 0..120 {
             // Animated uniform, never part of the shader cache key.

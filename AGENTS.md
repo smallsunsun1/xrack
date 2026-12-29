@@ -7,6 +7,7 @@ These conventions apply throughout the repository. Start with `git status --shor
 - XRack has no backward compatibility requirement. This applies across the entire repository, including public APIs, ABI, the `.xr` language, tools, protocols, project files and saved data. Make breaking changes directly when they improve the current design.
 - Unless the user explicitly requests compatibility for a specific task, do not add or retain deprecated aliases, legacy re-exports, compatibility wrappers, dual readers or writers, fallback paths or migrations solely to support older versions. Remove superseded paths in the area being changed.
 - Update affected in-repository callers, examples, tests, tooling and documentation together. Validate the current behavior and report unsupported inputs clearly.
+- For generated artifacts, shader packages and performance caches, use one current format. Invalidate stale entries and regenerate them from their sources or new measurements. Keep hardware capability checks and correctness validation.
 
 ## Workflow
 

@@ -14,17 +14,25 @@ pub(crate) fn adaptive() -> bool {
 }
 mod common;
 mod fusion;
+mod shader_cost;
 pub use fusion::{FragmentGraph, FusedFragment};
+pub use shader_cost::FusionCost;
+mod link;
 mod reflection;
 mod region;
+pub use link::{Handoff, LinkedRegion};
 pub use reflection::{BindingKind, ShaderBinding, ShaderEntry, ShaderInterface};
 pub(crate) use region::Region;
 mod inspect;
 pub use common::{CommonGraph, CommonPlan, ValueId};
 pub(crate) use inspect::active as capturing;
+pub(crate) use inspect::frame::{
+    Recorded, array_view, compute as record_compute, compute_buffers, compute_ranges, event,
+    image_group, raster as record_raster, sample_images, sampled_group, uniform_group,
+};
 pub(crate) use inspect::observe;
 pub(crate) use inspect::record_images;
-pub use inspect::{FrameHistory, Insights, capture};
+pub use inspect::{FrameHistory, GpuSpan, Insights, capture};
 #[derive(Default, Debug, Clone, Copy)]
 pub struct PipelineCoverage {
     pub draws: u64,
@@ -34,6 +42,13 @@ pub struct PipelineCoverage {
     pub cold: u64,
     pub late: u64,
 }
+mod batch;
+mod kernels;
+pub(crate) use batch::dispatches;
+pub use batch::{BatchPlan, BatchStats, ColorTarget, Command, DepthTarget, Dispatch, Draw};
+pub(crate) use kernels::{Argument, ComputeChain, Kernel, Launch};
+mod heap;
+pub use heap::{HeapArena, HeapReport, HeapSwitch, ImageCommand, PlacedSlot};
 mod execute;
 mod feedback;
 pub use feedback::TimedArena;
@@ -51,8 +66,14 @@ pub(crate) use submit::submit;
 #[cfg(not(target_family = "wasm"))]
 mod parallel;
 #[cfg(not(target_family = "wasm"))]
+mod workers;
+#[cfg(not(target_family = "wasm"))]
 pub(crate) use parallel::start_coverage;
+#[cfg(not(target_family = "wasm"))]
+pub use workers::prepare_parallel;
 mod compute;
+#[cfg(all(target_arch = "x86_64", target_os = "windows"))]
+mod directx;
 #[cfg(all(
     target_arch = "x86_64",
     any(target_os = "windows", target_os = "linux")
@@ -61,12 +82,9 @@ mod vulkan;
 pub(crate) use compute::request;
 pub use compute::{ComputeLane, Producer};
 
-/// Compatibility name for the original image-specific feedback API.
-pub use crate::specialization::Feedback as EffectFeedback;
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {
-    /// External single-view texture, including MSAA and depth targets.
+    /// Single-view color, MSAA or depth attachment. Imported or transient.
     Attachment {
         size: [u32; 2],
         format: wgpu::TextureFormat,
@@ -133,6 +151,12 @@ pub struct Resource(usize, usize);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Access {
     Uniform,
+    Vertex,
+    Index,
+    Indirect,
+    DepthRead,
+    DepthWrite,
+    DepthLoad,
     StorageReadWrite,
     ColorLoad,
     Read,
@@ -150,6 +174,8 @@ impl Access {
             self,
             Self::StorageWrite
                 | Self::StorageReadWrite
+                | Self::DepthWrite
+                | Self::DepthLoad
                 | Self::ColorLoad
                 | Self::Color
                 | Self::CopyDst
@@ -157,7 +183,7 @@ impl Access {
         )
     }
 }
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Use {
     resource: Resource,
     range: Range<u64>,
@@ -183,6 +209,7 @@ pub enum Pipe {
 }
 #[derive(Debug, Clone)]
 struct Declaration {
+    dedicated: bool,
     sized_binding: bool,
     id: Resource,
     name: String,
@@ -196,6 +223,8 @@ struct Task {
     pipe: Pipe,
     uses: Vec<Use>,
     keep: bool,
+    discard: Vec<Resource>,
+    resolves: Vec<(Resource, Resource)>,
     dependencies: Vec<usize>,
 }
 #[derive(Clone, Default)]
@@ -220,6 +249,9 @@ pub struct Transition {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Scheduled {
+    pub uses: Vec<Use>,
+    pub discard: Vec<Resource>,
+    pub resolves: Vec<(Resource, Resource)>,
     pub index: usize,
     pub name: String,
     pub pipe: Pipe,
@@ -230,6 +262,9 @@ pub struct Scheduled {
 }
 #[derive(Debug, Clone)]
 pub struct Lifetime {
+    pub kind: Kind,
+    pub imported: bool,
+    pub exported: bool,
     id: Resource,
     pub name: String,
     pub first: usize,
@@ -239,6 +274,7 @@ pub struct Lifetime {
 }
 #[derive(Debug, Clone)]
 pub struct Plan {
+    pub culled: Vec<(usize, String)>,
     /// A necessary minimum under the current descriptor and access contract.
     /// None when no packing search was requested.
     pub lower_bound_bytes: Option<u64>,
@@ -278,6 +314,7 @@ impl FrameGraph {
             imported,
             exported: false,
             sized_binding: false,
+            dedicated: false,
         });
         id
     }
@@ -317,6 +354,8 @@ impl FrameGraph {
             uses: uses.into_iter().collect(),
             keep,
             dependencies: Vec::new(),
+            discard: Vec::new(),
+            resolves: Vec::new(),
         });
         id
     }
@@ -325,6 +364,29 @@ impl FrameGraph {
             return Err("dependency must reference an earlier pass".into());
         }
         self.tasks[pass].dependencies.push(producer);
+        Ok(())
+    }
+
+    /// Invalidate the attachment ranges written in this pass. Other
+    /// layers and mip levels retain their previous initialized contents.
+    pub fn discard_after(&mut self, pass: usize, resource: Resource) -> Result<(), String> {
+        let t = self.tasks.get_mut(pass).ok_or("unknown discard pass")?;
+        if !self
+            .resources
+            .get(resource.0)
+            .is_some_and(|d| d.id == resource)
+            || !t.uses.iter().any(|u| {
+                u.resource == resource
+                    && matches!(
+                        u.access,
+                        Access::Color | Access::ColorLoad | Access::DepthWrite | Access::DepthLoad
+                    )
+            })
+            || t.discard.contains(&resource)
+        {
+            return Err(format!("invalid discard in {}", t.name));
+        }
+        t.discard.push(resource);
         Ok(())
     }
 
@@ -347,19 +409,29 @@ impl FrameGraph {
                 format,
                 samples,
             }),
-            Some(Kind::Attachment {
-                size: other,
-                format: dst,
-                samples: 1,
-            }),
+            Some(
+                Kind::Attachment {
+                    size: other,
+                    format: dst,
+                    samples: 1,
+                }
+                | Kind::Image {
+                    size: other,
+                    format: dst,
+                    mips: 1,
+                    layers: 1,
+                },
+            ),
         ) = (desc(source), desc(dest))
         else {
-            return Err("expected imported MSAA and resolve attachments".into());
+            return Err("expected MSAA and resolve attachments".into());
         };
         let task = self.tasks.get_mut(pass).ok_or("unknown resolve pass")?;
         if samples <= 1
             || size != other
             || format != dst
+            || task.resolves.iter().any(|&(s, _)| s == source)
+            || task.uses.iter().any(|u| u.resource == dest)
             || task.pipe != Pipe::Graphics
             || !task.uses.iter().any(|u| {
                 u.resource == source && matches!(u.access, Access::Color | Access::ColorLoad)
@@ -367,6 +439,7 @@ impl FrameGraph {
         {
             return Err("invalid color resolve pair".into());
         }
+        task.resolves.push((source, dest));
         task.uses.push(dest.all(Access::Color));
         Ok(())
     }
@@ -377,7 +450,7 @@ impl FrameGraph {
         for r in &self.resources {
             if r.name.trim().is_empty()
                 || r.kind.units() == 0
-                || matches!(r.kind,Kind::Attachment{size,samples,..} if !r.imported || size.contains(&0)||!matches!(samples,1|2|4|8|16))
+                || matches!(r.kind,Kind::Attachment{size,samples,..} if size.contains(&0)||!matches!(samples,1|2|4|8|16))
                 || matches!(r.kind,Kind::Image{size,mips,..}
                 if size.contains(&0) || mips > 32-size[0].max(size[1]).leading_zeros())
             {
@@ -409,12 +482,33 @@ impl FrameGraph {
                     || end > r.kind.units()
                     || matches!(u.access, Access::Color | Access::ColorLoad | Access::Sample)
                         && !matches!(r.kind, Kind::Image { .. } | Kind::Attachment { .. })
-                    || matches!(u.access, Access::Uniform) && !matches!(r.kind, Kind::Buffer { .. })
+                    || matches!(
+                        u.access,
+                        Access::Uniform | Access::Vertex | Access::Index | Access::Indirect
+                    ) && !matches!(r.kind, Kind::Buffer { .. })
+                    || matches!(u.access, Access::Vertex | Access::Index)
+                        && pass.pipe != Pipe::Graphics
+                    || matches!(
+                        u.access,
+                        Access::DepthRead | Access::DepthWrite | Access::DepthLoad
+                    ) && (pass.pipe != Pipe::Graphics
+                        || !matches!(r.kind,Kind::Attachment{format,..}|Kind::Image{format,..} if format.is_depth_stencil_format()))
                     || matches!(r.kind, Kind::Attachment { .. })
-                        && !matches!(u.access, Access::Sample | Access::Color | Access::ColorLoad)
+                        && !matches!(u.access, Access::CopySrc | Access::CopyDst)
+                        && !matches!(
+                            u.access,
+                            Access::Sample
+                                | Access::Color
+                                | Access::ColorLoad
+                                | Access::DepthRead
+                                | Access::DepthWrite
+                                | Access::DepthLoad
+                        )
                     || matches!(u.access, Access::Color | Access::ColorLoad)
                         && (pass.pipe != Pipe::Graphics
                             || matches!(r.kind,Kind::Attachment{format,..}|Kind::Image{format,..} if format.is_depth_stencil_format()))
+                    || matches!(r.kind,Kind::Attachment{samples,..} if samples>1)
+                        && matches!(u.access, Access::CopyDst | Access::CopySrc)
                     || pass.pipe == Pipe::Copy
                         && !matches!(
                             u.access,
@@ -477,6 +571,7 @@ impl FrameGraph {
         let mut edges = Vec::new();
         let mut uses = Vec::new();
         let mut roots = vec![];
+        let mut discarded = BTreeSet::new();
         for (i, p) in self.tasks.iter().enumerate() {
             let mut access = BTreeMap::new();
             let mut deps: BTreeSet<_> = p.dependencies.iter().copied().collect();
@@ -496,7 +591,14 @@ impl FrameGraph {
                         }
                         continue;
                     }
-                    if matches!(u.access, Access::StorageReadWrite | Access::ColorLoad) {
+                    let loads = matches!(
+                        u.access,
+                        Access::StorageReadWrite | Access::ColorLoad | Access::DepthLoad
+                    );
+                    if discarded.contains(&(ri, j)) && (loads || !u.access.writes()) {
+                        return Err(format!("{}: read after discard of {}", p.name, r.name));
+                    }
+                    if loads {
                         if let Some(prior) = writes[ri][j] {
                             deps.insert(prior);
                         } else if !r.imported {
@@ -505,8 +607,21 @@ impl FrameGraph {
                     }
                     if u.access.writes() {
                         writes[ri][j] = Some(i);
-                        if r.imported {
-                            roots.push(i);
+                        let drop = p.discard.contains(&r.id)
+                            && matches!(
+                                u.access,
+                                Access::Color
+                                    | Access::ColorLoad
+                                    | Access::DepthWrite
+                                    | Access::DepthLoad
+                            );
+                        if drop {
+                            discarded.insert((ri, j));
+                        } else {
+                            discarded.remove(&(ri, j));
+                            if r.imported {
+                                roots.push(i);
+                            }
                         }
                     } else if let Some(writer) = writes[ri][j] {
                         deps.insert(writer);
@@ -520,6 +635,13 @@ impl FrameGraph {
         }
         for (r, w) in self.resources.iter().zip(&writes) {
             if r.exported {
+                if discarded
+                    .range((r.id.0, 0)..=(r.id.0, usize::MAX))
+                    .next()
+                    .is_some()
+                {
+                    return Err(format!("discarded output {}", r.name));
+                }
                 for writer in w {
                     if let Some(id) = writer {
                         roots.push(*id);
@@ -646,6 +768,9 @@ impl FrameGraph {
                 let r = &self.resources[ri];
                 let life = resources[ri].get_or_insert_with(|| Lifetime {
                     id: r.id,
+                    imported: r.imported,
+                    exported: r.exported,
+                    kind: r.kind,
                     name: r.name.clone(),
                     first: passes.len(),
                     last: passes.len(),
@@ -684,6 +809,9 @@ impl FrameGraph {
                 }
             });
             passes.push(Scheduled {
+                uses: p.uses.clone(),
+                discard: p.discard.clone(),
+                resolves: p.resolves.clone(),
                 index: i,
                 name: p.name.clone(),
                 pipe: p.pipe,
@@ -708,6 +836,9 @@ impl FrameGraph {
             .filter_map(|(i, v)| Some((v.as_ref()?.first, i)))
             .collect();
         order.sort_unstable();
+        // Tiny graphs are cheaper to scan. Index wide layouts to avoid
+        // rescanning every live owner for every new allocation.
+        let mut free = (order.len() > 64).then(packing::SlotIndex::default);
         for (first, i) in order {
             let desc = &self.resources[i];
             let life = resources[i].as_mut().ok_or("missing resource interval")?;
@@ -722,22 +853,32 @@ impl FrameGraph {
                 .ok_or("resource budget overflow")?;
             // Declaration order alone says nothing about concurrent lanes.
             // Require all previous uses to happen before all new uses.
-            let slot = owners
-                .iter()
-                .enumerate()
-                .filter(|(j, (last, old))| {
-                    *last < first
-                        && self.resources[*old].sized_binding == desc.sized_binding
-                        && (desc.sized_binding || slots[*j] == desc.kind)
-                        && clocks
-                            .as_ref()
-                            .is_none_or(|clock| clock[*old].precedes(&clock[i]))
-                })
-                .min_by_key(|(j, _)| {
-                    let bytes = slots[*j].bytes();
-                    (life.bytes.saturating_sub(bytes), bytes)
-                })
-                .map(|(j, _)| j);
+            let ready = |slot: usize| {
+                clocks
+                    .as_ref()
+                    .is_none_or(|clock| clock[owners[slot].1].precedes(&clock[i]))
+            };
+            let slot = if desc.dedicated {
+                None
+            } else if let Some(free) = &mut free {
+                free.take(first, &slots, desc.kind, desc.sized_binding, ready)
+            } else {
+                owners
+                    .iter()
+                    .enumerate()
+                    .filter(|(j, (last, old))| {
+                        *last < first
+                            && !self.resources[*old].dedicated
+                            && self.resources[*old].sized_binding == desc.sized_binding
+                            && (desc.sized_binding || slots[*j] == desc.kind)
+                            && ready(*j)
+                    })
+                    .min_by_key(|(j, _)| {
+                        let bytes = slots[*j].bytes();
+                        (life.bytes.saturating_sub(bytes), bytes)
+                    })
+                    .map(|(j, _)| j)
+            };
             let index = if let Some(index) = slot {
                 if life.bytes > slots[index].bytes() {
                     allocated_bytes = allocated_bytes
@@ -768,6 +909,12 @@ impl FrameGraph {
                 owners.push((life.last, i));
                 slots.len() - 1
             };
+            if !desc.dedicated
+                && !desc.exported
+                && let Some(pool) = &mut free
+            {
+                pool.track(life.last, index, desc.sized_binding);
+            }
             life.slot = Some(index);
         }
         // Aliasing imposes ordering even when the two logical resources have
@@ -782,7 +929,22 @@ impl FrameGraph {
                 .unwrap_or(0);
             waves[p.index] = p.wave;
         }
+        let culled = if passes.len() == self.tasks.len() {
+            Vec::new()
+        } else {
+            let mut live = vec![false; self.tasks.len()];
+            for pass in &passes {
+                live[pass.index] = true;
+            }
+            self.tasks
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| !live[*i])
+                .map(|(i, t)| (i, t.name.clone()))
+                .collect()
+        };
         Ok(Plan {
+            culled,
             lower_bound_bytes: None,
             baseline_bytes: allocated_bytes,
             schedules_tested: 1,

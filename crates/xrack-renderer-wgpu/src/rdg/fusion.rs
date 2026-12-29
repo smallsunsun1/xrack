@@ -18,6 +18,7 @@ pub struct FusedFragment {
     pub eliminated: usize,
     pub targets: usize,
     pub used_mlir: bool,
+    pub cost: super::FusionCost,
 }
 impl Default for FragmentGraph {
     fn default() -> Self {
@@ -69,6 +70,38 @@ impl FragmentGraph {
         Ok(())
     }
 
+    /// Link a pure texture filter across two input images and two outputs.
+    /// The entry points share the vertex UV, sampling convention and library.
+    /// Reuse this on an existing fused module to append other filter pairs.
+    pub fn pair_filter(
+        library: &str,
+        entry: &str,
+        filter: &str,
+        images: [&str; 2],
+    ) -> Result<FusedFragment, String> {
+        if !identifier(filter) || !identifier(entry) || images.iter().any(|s| !identifier(s)) {
+            return Err("invalid filter identifier".into());
+        }
+        use std::fmt::Write;
+        let mut source = library.to_string();
+        let mut graph = Self::default();
+        let uv = graph.uv();
+        let predicate = format!("enabled_{entry}");
+        writeln!(source, "\nfn {predicate}()->bool{{return true;}}").map_err(|e| e.to_string())?;
+        let enabled = graph.call(&predicate, &[])?;
+        for (i, texture) in images.iter().enumerate() {
+            let helper = format!("apply_{entry}_{i}");
+            writeln!(
+                source,
+                "fn {helper}(v:vec2f)->vec4f{{return {filter}({texture},v);}}"
+            )
+            .map_err(|e| e.to_string())?;
+            let value = graph.call(&helper, &[uv])?;
+            graph.output(enabled, value)?;
+        }
+        graph.compile(&source, entry, 2)
+    }
+
     pub fn compile(
         &self,
         library: &str,
@@ -117,7 +150,7 @@ impl FragmentGraph {
                 if k >= max_targets {
                     return Err("insufficient color targets".into());
                 }
-                writeln!(fields, "@location({k}) color{k}: vec4f,").unwrap();
+                writeln!(fields, "@location({k}) color{k}: vec4f,").map_err(|e| e.to_string())?;
                 result.push(expr);
                 Ok(())
             };
@@ -200,7 +233,7 @@ impl FragmentGraph {
                 if predicates.contains(&id) {
                     return Err("shading output cannot guard a pass".into());
                 }
-                writeln!(early, "var out{i}: {ty};").unwrap();
+                writeln!(early, "var out{i}: {ty};").map_err(|e| e.to_string())?;
                 branches.push((*i, *guard, call));
             } else {
                 let symbol = format!("v{index}");
@@ -209,12 +242,12 @@ impl FragmentGraph {
                 } else {
                     &mut body
                 };
-                writeln!(section, "let {symbol} = {call};").unwrap();
+                writeln!(section, "let {symbol} = {call};").map_err(|e| e.to_string())?;
                 names.insert(id, symbol);
             }
         }
         for (i, g, call) in branches {
-            writeln!(body, "if {} {{ out{i} = {call}; }}", names[&g]).unwrap();
+            writeln!(body, "if {} {{ out{i} = {call}; }}", names[&g]).map_err(|e| e.to_string())?;
         }
         let predicate = guards
             .iter()
@@ -222,7 +255,7 @@ impl FragmentGraph {
             .collect::<Vec<_>>()
             .join(" || ");
         let source = format!(
-            "{library}\nstruct XRackFused {{\n{fields}}}\n@fragment fn {entry}(@builtin(position) position: vec4f{varying}) -> XRackFused {{\n{early}if {predicate} {{\n{body}}}\nreturn XRackFused({});\n}}",
+            "{library}\nstruct XRackFused_{entry} {{\n{fields}}}\n@fragment fn {entry}(@builtin(position) position: vec4f{varying}) -> XRackFused_{entry} {{\n{early}if {predicate} {{\n{body}}}\nreturn XRackFused_{entry}({});\n}}",
             result.join(",")
         );
         let interface = ShaderInterface::wgsl(&source)?;
@@ -231,7 +264,16 @@ impl FragmentGraph {
             .keys()
             .filter(|&&id| plan.producer(id).is_some())
             .count();
+        let cost = super::shader_cost::measure(
+            &module,
+            &plan,
+            &self.calls,
+            &predicates,
+            &self.outputs,
+            result.len(),
+        )?;
         Ok(FusedFragment {
+            cost,
             source,
             interface,
             targets: result.len(),

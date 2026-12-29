@@ -270,6 +270,7 @@ impl LightSet {
         geometry: Option<&SceneGeometry>,
         layers: u64,
         node_rank: u16,
+        directional_phase: bool,
     ) -> Self {
         let model = match node.properties.get("model") {
             Some(xrack_runtime::Value::SceneObjects(model)) => Some(model.as_ref()),
@@ -278,22 +279,27 @@ impl LightSet {
         let mut lights = lights.resolve_view(model, geometry, layers);
         let mut ambient = viewport_ambient(node);
         if lights.iter().any(|light| {
-            light.ambient != [0.0; 3]
-                || matches!(light.source, SceneLightSource::Directional { .. })
+            !light.scope.contains(node_rank)
+                || light.ambient != [0.0; 3]
+                || !directional_phase
+                    && matches!(light.source, SceneLightSource::Directional { .. })
         }) {
             lights = lights
                 .iter()
                 .copied()
                 .filter_map(|mut light| {
-                    if light.scope.contains(node_rank) {
-                        for (channel, fill) in ambient.iter_mut().zip(light.ambient) {
-                            *channel += fill;
-                        }
+                    if !light.scope.contains(node_rank) {
+                        return None;
+                    }
+                    for (channel, fill) in ambient.iter_mut().zip(light.ambient) {
+                        *channel += fill;
                     }
                     light.ambient = [0.0; 3];
-                    // Directional illumination of a sprite is uniform. Only
-                    // punctual lights need evaluation along its trajectory.
-                    if matches!(light.source, SceneLightSource::Directional { .. }) {
+                    // Isotropic sprites can fold the sun into ambient. A
+                    // directional phase function still needs its axis.
+                    if !directional_phase
+                        && matches!(light.source, SceneLightSource::Directional { .. })
+                    {
                         for (channel, radiance) in ambient.iter_mut().zip(light.radiance) {
                             *channel += radiance;
                         }

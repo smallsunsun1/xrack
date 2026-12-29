@@ -2,6 +2,7 @@ import { TileCharacter2D, ParticleEmitter2D, ParticleStyle2D, ParticleKey2D } fr
 import { GameViewport2D } from "../../crates/xrack/ui/game_viewport2d.xr";
 import { Lamplighter } from "lamplighter.xr";
 import { LanternHall } from "lantern-room.xr";
+import { TileLight2D } from "../../crates/xrack/ui/tile_lighting.xr";
 
 struct Binding { action: string, key: string }
 
@@ -72,6 +73,7 @@ export component LanternRelay inherits Window {
     in-out property <bool> shadows: true;
     in property <bool> local-shadows: true;
     in property <bool> grid-shadows: true;
+    in property <float> gate-opening: 1;
     out property <bool> first: false;
     out property <bool> second: false;
     out property <bool> third: false;
@@ -254,6 +256,7 @@ export component LanternRelay inherits Window {
                 tiles <- root.grid; light <- root.lamp; left <- root.left;
                 pulse <- root.pulse; complete <- root.score == 3;
                 shadows <- root.shadows; materials <- root.materials;
+                gate-opening <- root.gate-opening;
                 local-shadows <- root.local-shadows; grid-shadows <- root.grid-shadows && root.local-shadows;
                 moonlight <- root.moonlight;
             }
@@ -334,4 +337,23 @@ export component LanternRelay inherits Window {
             tapped => { root.materials = !root.materials; keys.focus(); } }
         Pad { x: 849px; y: 526px; label: "Reset"; tapped => { root.reset(); keys.focus(); } }
     }
+}
+
+// The moving window and the shared occupancy map can be driven by a
+// camera independently of a lamp. Keep only the covered tile range live.
+export component ShadowWindowProbe inherits Window {
+    in property <[int]> cells;
+    in property <int> first-x;
+    in property <int> first-y;
+    in property <int> columns: 320;
+    windowed := TileLight2D {
+        tiles <- root.cells; map-columns <- root.columns;
+        first-column <- root.first-x; first-row <- root.first-y;
+        tile-width: 8px; tile-height: 16px;
+        window-columns: 7; window-rows: 4;
+    }
+    out property <point2d> corner <- windowed.grid-origin;
+    out property <int> spans <- Model.count(windowed.grid-mask);
+    out property <int> visible-columns <- windowed.grid-columns;
+    out property <int> visible-rows <- windowed.grid-rows;
 }

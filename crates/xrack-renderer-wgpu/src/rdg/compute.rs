@@ -1,5 +1,5 @@
-//! Independent storage producers are the only asynchronous work currently
-//! accepted. A result is private until join. No graphics input is borrowed.
+//! Compute submissions own private output and read-only input snapshots.
+//! External handles stay on the primary queue until the explicit join.
 use super::*;
 #[derive(Clone)]
 pub struct ComputeLane {
@@ -10,6 +10,8 @@ pub struct ComputeLane {
         any(target_os = "windows", target_os = "linux")
     ))]
     pub(super) native: Option<super::vulkan::Lane>,
+    #[cfg(all(target_arch = "x86_64", target_os = "windows"))]
+    pub(super) direct: Option<super::directx::Lane>,
 }
 
 pub(crate) async fn request(
@@ -26,11 +28,21 @@ pub(crate) async fn request(
             device: device.clone(),
             queue: queue.clone(),
             native: Some(lane),
+            #[cfg(target_os = "windows")]
+            direct: None,
         };
         return Ok((device, queue, Some(compute)));
     }
     let (device, queue) = crate::scene3d::ray::device(adapter, desc).await?;
-    let compute = allow.then(|| ComputeLane::serial(&device, &queue));
+    let compute = allow.then(|| {
+        let lane = ComputeLane::serial(&device, &queue);
+        #[cfg(all(target_arch = "x86_64", target_os = "windows"))]
+        let lane = ComputeLane {
+            direct: super::directx::Lane::open(&device),
+            ..lane
+        };
+        lane
+    });
     Ok((device, queue, compute))
 }
 
@@ -41,6 +53,8 @@ enum Work {
         any(target_os = "windows", target_os = "linux")
     ))]
     Async(super::vulkan::Flight),
+    #[cfg(all(target_arch = "x86_64", target_os = "windows"))]
+    Dx12(super::directx::Flight),
 }
 pub struct Producer {
     queue: wgpu::Queue,
@@ -60,6 +74,8 @@ impl Producer {
                 any(target_os = "windows", target_os = "linux")
             ))]
             Work::Async(job) => job.join(&self.queue),
+            #[cfg(all(target_arch = "x86_64", target_os = "windows"))]
+            Work::Dx12(job) => job.join(&self.queue),
         }
     }
 }
@@ -78,6 +94,8 @@ impl ComputeLane {
                 any(target_os = "windows", target_os = "linux")
             ))]
             native: None,
+            #[cfg(all(target_arch = "x86_64", target_os = "windows"))]
+            direct: None,
         }
     }
     pub fn independent(&self) -> bool {
@@ -86,6 +104,10 @@ impl ComputeLane {
             any(target_os = "windows", target_os = "linux")
         ))]
         {
+            #[cfg(target_os = "windows")]
+            if self.direct.is_some() {
+                return true;
+            }
             self.native.is_some()
         }
         #[cfg(not(all(
@@ -102,6 +124,9 @@ impl ComputeLane {
         producer: usize,
         source: &str,
         groups: [u32; 3],
+        in_place: bool,
+        inputs: &[u64],
+        offload: bool,
     ) -> Result<(u64, Vec<u32>), String> {
         use wgpu::naga::{self, AddressSpace, ShaderStage, TypeInner};
         let stage = plan
@@ -110,19 +135,40 @@ impl ComputeLane {
             .find(|p| p.index == producer)
             .ok_or("producer is not live")?;
         if stage.pipe != Pipe::Compute
-            || !stage.dependencies.is_empty()
-            || stage.barriers.len() != 1
+            || (in_place && stage.dependencies.is_empty())
+            || (offload && !in_place && inputs.is_empty() && !stage.dependencies.is_empty())
+            || stage.uses.len() != 1 + inputs.len()
         {
-            return Err("only independent one-buffer producers are eligible".into());
+            return Err("expected one storage version at the requested queue boundary".into());
         }
-        let output = &stage.barriers[0];
+        let output = stage
+            .uses
+            .iter()
+            .find(|u| u.access.writes())
+            .ok_or("missing storage output")?;
         let life = plan
             .lifetime(output.resource)
             .ok_or("missing producer output")?;
         let size = life.bytes;
         let limits = self.device.limits();
-        if output.to != Access::StorageWrite
-            || output.range != (0..size)
+        let access = if in_place {
+            Access::StorageReadWrite
+        } else {
+            Access::StorageWrite
+        };
+        if output.access != access
+            || output.range.start != 0
+            || !matches!(output.range.end,n if n==size||n==u64::MAX)
+            || inputs.len() + 1 > limits.max_storage_buffers_per_shader_stage as usize
+            || inputs.len() + 1 > limits.max_bindings_per_bind_group as usize
+            || inputs.iter().any(|&bytes| {
+                bytes < 4
+                    || !bytes.is_multiple_of(4)
+                    || bytes
+                        > limits
+                            .max_storage_buffer_binding_size
+                            .min(limits.max_buffer_size)
+            })
             || life.slot.and_then(|i| plan.slots.get(i)) != Some(&Kind::Buffer { bytes: size })
             || size < 4
             || !size.is_multiple_of(4)
@@ -158,25 +204,36 @@ impl ComputeLane {
         {
             return Err("invalid producer workgroup".into());
         }
-        let (id, var) = m.global_variables.iter().next().ok_or("missing output")?;
-        if m.global_variables.len() != 1
-            || var.binding
-                != Some(naga::ResourceBinding {
-                    group: 0,
-                    binding: 0,
-                })
-            || !matches!(var.space,AddressSpace::Storage{access} if access.contains(naga::StorageAccess::STORE))
-            || !matches!(m.types[var.ty].inner,TypeInner::Array{base,size:naga::ArraySize::Dynamic,stride:4} if m.types[base].inner==TypeInner::Scalar(naga::Scalar::U32))
-            || info.get_entry_point(0)[id].is_empty()
-        {
-            return Err("expected one writable array<u32>".into());
+        if m.global_variables.len() != 1 + inputs.len() {
+            return Err("producer shader and declared bindings differ".into());
+        }
+        let mut seen = BTreeSet::new();
+        for (id, var) in m.global_variables.iter() {
+            let b = var.binding.as_ref().ok_or("expected storage binding")?;
+            let AddressSpace::Storage { access } = var.space else {
+                return Err("expected storage binding".into());
+            };
+            if b.group != 0
+                || b.binding as usize > inputs.len()
+                || !seen.insert(b.binding)
+                || access.contains(naga::StorageAccess::STORE) != (b.binding == 0)
+                || !matches!(m.types[var.ty].inner,TypeInner::Array{base,size:naga::ArraySize::Dynamic,stride:4} if m.types[base].inner==TypeInner::Scalar(naga::Scalar::U32))
+                || info.get_entry_point(0)[id].is_empty()
+            {
+                return Err(
+                    "expected writable array<u32> at 0 followed by read-only arrays".into(),
+                );
+            }
         }
 
         #[cfg(all(
             target_arch = "x86_64",
             any(target_os = "windows", target_os = "linux")
         ))]
-        if self.native.is_some() && plan.passes.iter().any(|p| p.waits.contains(&producer)) {
+        if offload
+            && self.native.is_some()
+            && plan.passes.iter().any(|p| p.waits.contains(&producer))
+        {
             use naga::{back::spv, proc::BoundsCheckPolicy};
             let mut options = spv::Options::default();
             options.bounds_check_policies.index = BoundsCheckPolicy::ReadZeroSkipWrite;
@@ -206,7 +263,7 @@ impl ComputeLane {
         source: &str,
         groups: [u32; 3],
     ) -> Result<Producer, String> {
-        let (size, _words) = self.compile(plan, producer, source, groups)?;
+        let (size, _words) = self.compile(plan, producer, source, groups, false, &[], true)?;
         let d = &self.device;
         let buffer = d.create_buffer(&wgpu::BufferDescriptor {
             label: Some("XRG private producer"),
@@ -237,6 +294,23 @@ impl ComputeLane {
             return Ok(Producer {
                 queue: self.queue.clone(),
                 work: Work::Async(job),
+            });
+        }
+        #[cfg(all(target_arch = "x86_64", target_os = "windows"))]
+        if let Some(lane) = &self.direct
+            && plan.passes.iter().any(|p| p.waits.contains(&producer))
+        {
+            let job = super::directx::Flight::launch(
+                lane.clone(),
+                d,
+                &self.queue,
+                buffer,
+                source,
+                groups,
+            )?;
+            return Ok(Producer {
+                queue: self.queue.clone(),
+                work: Work::Dx12(job),
             });
         }
         let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {

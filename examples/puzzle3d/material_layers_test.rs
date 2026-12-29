@@ -179,6 +179,54 @@ fn fabric_film_and_brushing_change_the_layered_sample() -> TestResult {
 }
 
 #[test]
+fn exposure_meter_matches_native_and_interpreted_edits_without_leaking_gain() -> TestResult {
+    let app = SurfaceLab::new();
+    let weak = app.as_weak();
+    let live = load()?;
+    let mut native = PreviewScene::new(Box::new(app));
+    let mut interpreted = PreviewScene::new(Box::new(live.clone()));
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut a = Renderer::with_device(device.clone())?;
+    let mut b = Renderer::with_device(device)?;
+    let mut frame = |meter: bool, low: f64, high: f64, key: f64| -> TestResult<Vec<u8>> {
+        let mut ui = weak.upgrade().ok_or("detached surface demo")?;
+        ui.set_metered(meter);
+        ui.set_exposure_min(low);
+        ui.set_exposure_max(high);
+        ui.set_exposure_target(key);
+        ui.set_exposure_rate(0.);
+        for (name, v) in [
+            ("metered", Value::Bool(meter)),
+            ("exposure-min", Value::Float(low)),
+            ("exposure-max", Value::Float(high)),
+            ("exposure-target", Value::Float(key)),
+            ("exposure-rate", Value::Float(0.)),
+        ] {
+            live.set(name, v)?;
+        }
+        let png = native.render(&mut a)?;
+        assert!(png == interpreted.render(&mut b)?, "mismatched exposure");
+        assert_eq!(live.take_error(), None);
+        Ok(xrack_assets::decode_png(png)?.rgba.to_vec())
+    };
+    let manual = frame(false, 0.5, 2., 0.18)?;
+    let dark = frame(true, 0.5, 2., 0.0001)?;
+    let bright = frame(true, 0.5, 2., 16.)?;
+    // Use the measured clamps as independent references. A missing shader,
+    // stale display binding or a gain applied twice must fail here.
+    assert!(dark == frame(true, 0.5, 0.5, 1.)?);
+    assert!(bright == frame(true, 2., 2., 0.18)?);
+    assert!(delta(&dark, &manual, 0) > 500 && delta(&manual, &bright, 0) > 500);
+    let energy = |v: &[u8]| v.iter().map(|x| u64::from(*x)).sum::<u64>();
+    assert!(energy(&dark) < energy(&manual) && energy(&manual) < energy(&bright));
+    assert!(manual == frame(false, 2., 2., 16.)?);
+    Ok(())
+}
+
+#[test]
 fn a_thickness_edit_starts_a_fresh_path_history() -> TestResult {
     if std::env::var_os("XRACK_SURFACE_CHILD").is_none() {
         let result = std::process::Command::new(std::env::current_exe()?)
@@ -689,5 +737,232 @@ fn rr_quality_distinguishes_continuous_light_and_camera_motion_from_cuts() -> Te
         report["rays"]["dlss_rr_highlight_frames"],
         if enabled { 3 } else { 0 }
     );
+    Ok(())
+}
+
+#[test]
+fn optical_profiles_change_only_requested_dielectrics_on_both_backends() -> TestResult {
+    if std::env::var_os("XRACK_PROFILE_CHILD").is_none() {
+        for mode in ["off", "compute"] {
+            let result = std::process::Command::new(std::env::current_exe()?)
+                .args([
+                    "optical_profiles_change_only_requested_dielectrics_on_both_backends",
+                    "--nocapture",
+                ])
+                .env("XRACK_PROFILE_CHILD", mode)
+                .env("XRACK_RAY_TRACING", mode)
+                .env("XRACK_RT_MODE", "path")
+                .env("XRACK_RT_TEMPORAL", "0")
+                .env("XRACK_RT_SCENE_ONLY", "1")
+                .env("XRACK_PT_DENOISE", "0")
+                .env("XRACK_PT_BOUNCES", "1")
+                .env("XRACK_UPSCALER", "native")
+                .status()?;
+            assert!(result.success(), "{mode} material probe");
+        }
+        return Ok(());
+    }
+    let traced = std::env::var("XRACK_PROFILE_CHILD").as_deref() == Ok("compute");
+    const FILE: &str = "examples/puzzle3d/surface_profiles.xr";
+    let preview = xrack_compiler::prepare_preview(
+        include_str!("surface_profiles.xr"),
+        FILE,
+        Default::default(),
+    )?;
+    let (module, _) = Program::from_module_with_file_resources(&preview.module, FILE, None)?;
+    let live = module.create("SurfaceProfiles")?;
+    let app = surface_profiles_ui::SurfaceProfiles::new();
+    let weak = app.as_weak();
+    let mut native = PreviewScene::new(Box::new(app));
+    let mut interpreted = PreviewScene::new(Box::new(live.clone()));
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut a = Renderer::with_device(device.clone())?;
+    let mut b = Renderer::with_device(device)?;
+    let mut render =
+        |tissue: f64, radius: f64, strand: f64, angle: f64, metal: f64| -> TestResult<Vec<u8>> {
+            let mut ui = weak.upgrade().ok_or("detached profile")?;
+            ui.set_tissue(tissue);
+            ui.set_strand(strand);
+            ui.set_angle(angle);
+            ui.set_radius(radius);
+            ui.set_metal(metal);
+            ui.set_traced(traced);
+            live.set("traced", Value::Bool(traced))?;
+            for (k, v) in [
+                ("tissue", tissue),
+                ("radius", radius),
+                ("strand", strand),
+                ("angle", angle),
+                ("metal", metal),
+            ] {
+                live.set(k, Value::Float(v))?;
+            }
+            let before = a.scene_draw_stats().path_frames;
+            let png = native.render(&mut a)?;
+            assert!(png == interpreted.render(&mut b)?, "profile mismatch");
+            assert_eq!(a.scene_draw_stats().path_frames, before + u64::from(traced));
+            assert_eq!(live.take_error(), None);
+            Ok(xrack_assets::decode_png(png)?.rgba.to_vec())
+        };
+    let plain = render(0., 1., 0., 0., 0.)?;
+    let skin = render(0.95, 1., 0., 0., 0.)?;
+    let wide = render(0.95, 8., 0., 0., 0.)?;
+    let vertical = render(0., 1., 0.93, 0., 0.)?;
+    let turned = render(0., 1., 0.93, std::f64::consts::FRAC_PI_2, 0.)?;
+    let metal = render(0., 1., 0., 0., 1.)?;
+    let masked = render(0.8, 6., 0., 0., 1.)?;
+    let diff = |x: &[u8], y: &[u8]| {
+        x.as_chunks::<4>()
+            .0
+            .iter()
+            .zip(y.as_chunks::<4>().0)
+            .filter(|(x, y)| (0..3).any(|k| x[k].abs_diff(y[k]) > 3))
+            .count()
+    };
+    let diffuse = diff(&plain, &skin);
+    let spatial = diff(&skin, &wide);
+    let glints = diff(&vertical, &turned);
+    eprintln!("path={traced} tissue={diffuse} diffusion={spatial} rotated strands={glints}");
+    assert!(diffuse > 50 && glints > 50);
+    if traced {
+        assert!(spatial > 10);
+    }
+    assert_eq!(diff(&metal, &masked), 0);
+    Ok(())
+}
+
+#[test]
+fn optical_study_switches_and_resets_keep_the_light_rig_in_sync() -> TestResult {
+    use surface_profiles_ui::OpticalStudy;
+    const FILE: &str = "examples/puzzle3d/surface_profiles.xr";
+    let preview = xrack_compiler::prepare_preview(
+        include_str!("surface_profiles.xr"),
+        FILE,
+        Default::default(),
+    )?;
+    let (program, _) = Program::from_module_with_file_resources(&preview.module, FILE, None)?;
+    let live = program.create("OpticalStudy")?;
+    let mut app = OpticalStudy::new();
+    app.set_light_yaw(-45.);
+    app.set_radius(7.5);
+    app.set_strand_angle(105.);
+    live.set("light-yaw", Value::Float(-45.))?;
+    live.set("radius", Value::Float(7.5))?;
+    live.set("strand-angle", Value::Float(105.))?;
+    let size = Size::new(984., 548.);
+    let mut native = UiDriver::headless(app, size);
+    let mut interpreted = UiDriver::headless(live.clone(), size);
+    for (button, traced, enabled) in [
+        ("response-toggle", true, false),
+        ("ray-toggle", false, false),
+        ("reset-toggle", false, true),
+    ] {
+        native.try_click(button)?;
+        interpreted.try_click(button)?;
+        let current = native.component();
+        assert_eq!(
+            (current.get_traced(), current.get_profiles()),
+            (traced, enabled)
+        );
+        assert_eq!(live.get("traced")?, Value::Bool(traced));
+        assert_eq!(live.get("profiles")?, Value::Bool(enabled));
+        let actual = [
+            current.get_light_yaw(),
+            current.get_radius(),
+            current.get_strand_angle(),
+        ];
+        assert_eq!(
+            actual,
+            if enabled {
+                [56., 4.5, 25.]
+            } else {
+                [-45., 7.5, 105.]
+            }
+        );
+        for (k, v) in ["light-yaw", "radius", "strand-angle"]
+            .into_iter()
+            .zip(actual)
+        {
+            assert_eq!(live.get(k)?, Value::Float(v));
+        }
+        assert_eq!(live.take_error(), None);
+    }
+    Ok(())
+}
+
+#[test]
+fn optical_study_keeps_the_reference_when_turning_the_strands() -> TestResult {
+    let mut app = surface_profiles_ui::OpticalStudy::new();
+    app.set_traced(false);
+    let weak = app.as_weak();
+    let mut win = PreviewScene::new(Box::new(app));
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut renderer = Renderer::with_device(device)?;
+    let mut render = |name: &str| -> TestResult<Vec<u8>> {
+        let png = win.render(&mut renderer)?;
+        if let Some(folder) = std::env::var_os("TEST_UNDECLARED_OUTPUTS_DIR") {
+            std::fs::write(
+                std::path::PathBuf::from(folder).join(format!("optics-{name}.png")),
+                png,
+            )?;
+        }
+        let result = xrack_assets::decode_png(png)?;
+        assert_eq!(result.size, [984, 548]);
+        Ok(result.rgba.to_vec())
+    };
+    let first = render("start")?;
+    let mut ui = weak.upgrade().ok_or("missing optical study")?;
+    ui.set_strand_angle(115.);
+    let rotated = render("rotated")?;
+    ui.invoke_switch_profiles();
+    let reference = render("reference")?;
+    let differences = |x: &[u8], y: &[u8], sample: usize| {
+        let mut n = 0;
+        for row in 78..370 {
+            let base = (row * 984 + 24 + sample * 312) * 4;
+            for pixel in 4..308 {
+                let index = base + 4 * pixel;
+                if (0..3).any(|i| x[index + i].abs_diff(y[index + i]) > 3) {
+                    n += 1;
+                }
+            }
+        }
+        n
+    };
+    assert_eq!(differences(&rotated, &first, 0), 0);
+    assert_eq!(differences(&rotated, &first, 1), 0);
+    assert!(differences(&rotated, &first, 2) > 100);
+    assert_eq!(differences(&reference, &first, 0), 0);
+    assert!(differences(&reference, &first, 1) > 100);
+    assert!(differences(&reference, &first, 2) > 100);
+    // Scan the shadow boundary of the center sphere, away from both
+    // silhouette and specular highlight. Changing the skin response
+    // must not introduce a hard step on an otherwise smooth surface.
+    let peak_step = |pixels: &[u8]| {
+        let luma = |i: usize| {
+            let [r, g, b] = [0, 1, 2].map(|k| u32::from(pixels[i + k]));
+            (54 * r + 183 * g + 19 * b + 128) >> 8
+        };
+        let mut peak = 0;
+        for y in 190..260 {
+            for x in 401..=480 {
+                let i = (y * 984 + x) * 4;
+                peak = peak.max(luma(i).saturating_sub(luma(i - 4)));
+            }
+        }
+        peak
+    };
+    let plain = peak_step(&reference);
+    let wrapped = peak_step(&first);
+    eprintln!("Shadow boundary peak step reference={plain} tissue={wrapped}");
+    assert!(plain > 0 && wrapped > 0 && wrapped <= 2 * plain + 2);
+    ui.invoke_reset_study();
+    assert!(first == render("reset")?);
     Ok(())
 }

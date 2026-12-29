@@ -1116,7 +1116,7 @@ struct CanvasPatternTile {
 
 #[derive(Default)]
 pub(crate) struct Images {
-    tiles: Option<tile_map::Batch>,
+    tiles: tile_map::Cache,
     textures: HashMap<Key, Texture>,
     image_frame: u64,
     atlases: AtlasCache,
@@ -1129,7 +1129,7 @@ pub(crate) struct Images {
 
 impl Images {
     pub(crate) fn trim(&mut self, canvas: &mut Canvas<WGPURenderer>) {
-        self.tiles = None;
+        self.tiles = tile_map::Cache::default();
         for texture in self.textures.drain().map(|(_, texture)| texture) {
             if let Some(gradient) = texture.gradient {
                 canvas.delete_image(gradient.id);
@@ -1209,13 +1209,7 @@ impl Images {
     }
 
     pub(crate) fn begin_frame(&mut self) {
-        if self
-            .tiles
-            .as_ref()
-            .is_some_and(|b| b.frame != self.image_frame)
-        {
-            self.tiles = None;
-        }
+        self.tiles.begin_frame(self.image_frame);
         self.image_frame = self.image_frame.wrapping_add(1);
         for bitmap in self.canvas_bitmaps.values_mut() {
             bitmap.used = false;

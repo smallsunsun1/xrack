@@ -1,7 +1,7 @@
 //! Device-local lookahead. Workers never own a scene, a renderer, or a pass.
 //! Sizes in this file bound queued CPU work, not the driver's private memory.
 mod archive;
-pub use archive::VulkanArchive;
+pub use archive::{VulkanArchive, VulkanCheckpoint};
 use std::{collections::VecDeque, sync::mpsc};
 use xrack_assets::AssetPool;
 pub use xrack_painter::renderer::programs::{

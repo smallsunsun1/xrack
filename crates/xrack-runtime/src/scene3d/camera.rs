@@ -1642,6 +1642,19 @@ impl SceneCamera {
         }
     }
 
+    /// Clip-to-world transform for a reversed Z input, even when rasterizing
+    /// with forward depth. Convert the clip equations before inversion. The
+    /// shader can then use 1 - z without cancelling two large terms of the
+    /// inverse matrix at distant surfaces. X/Y lens jitter is preserved.
+    #[doc(hidden)]
+    pub fn inverse_reversed_clip_rows(&self) -> Option<[[f32; 4]; 4]> {
+        let mut rows = self.clip_rows();
+        if !self.reverse_depth() {
+            rows[2] = std::array::from_fn(|i| rows[3][i] - rows[2][i]);
+        }
+        inverse_rows(rows)
+    }
+
     /// Rows of the clip-to-world transform for reconstruction from depth.
     #[doc(hidden)]
     pub fn inverse_clip_rows(&self) -> Option<[[f32; 4]; 4]> {
@@ -4717,6 +4730,51 @@ mod tests {
             SceneCamera::fitted(crate::Bounds3D::default(), 0.0, 0.0, 1.0, [100.0, 100.0])
                 .is_none()
         );
+    }
+
+    #[test]
+    fn reversed_inverse_keeps_distant_receivers_still_across_subpixel_samples() {
+        let perspective = |far| SceneCameraSettings::perspective(0.62, None, 0.01, far).unwrap();
+        for lens in [
+            perspective(Some(1000.)),
+            perspective(None),
+            SceneCameraSettings::orthographic(7., 4., 0.01, 1000.).unwrap(),
+        ] {
+            for reversed in [false, true] {
+                let node = CameraNode {
+                    eye: Vector3::new(0.17, 1.57, 3.90),
+                    rotation: UnitQuaternion::from_euler_angles(-0.043, 0.031, 0.),
+                    settings: lens.with_reverse_depth(reversed),
+                    lod_bias: 1.,
+                    layers: 1,
+                };
+                let camera = SceneCamera::from_node(&node, [2560., 1440.]).unwrap();
+                let wall = camera.eye + camera.forward * 32. + camera.right * 3. + camera.up;
+                let sample = |dx: f32| {
+                    let c = camera.with_clip_offset([dx / 2560., dx / 1440.]);
+                    let forward =
+                        Matrix4::from_row_slice(c.clip_rows().as_flattened()).cast::<f64>();
+                    let p = forward * Vector4::new(wall.x, wall.y, wall.z, 1.).cast::<f64>();
+                    let ndc = (p.xyz() / p.w).cast::<f32>();
+                    let inverse = Matrix4::from_row_slice(
+                        c.inverse_reversed_clip_rows().unwrap().as_flattened(),
+                    );
+                    let at = |z| inverse * Vector4::new(ndc.x, ndc.y, z, 1.);
+                    let pos = at(if reversed { ndc.z } else { 1. - ndc.z });
+                    let near = at(1.);
+                    let far = at(0.);
+                    let direction = (far.xyz() - near.xyz() * (far.w / near.w)).normalize();
+                    (pos.xyz() / pos.w, direction)
+                };
+                let (a, d) = sample(-0.5);
+                let (b, e) = sample(0.5);
+                // Forward Z is quantized in the depth buffer, so the two
+                // world points may share a small but constant offset.
+                assert!((a - wall).norm() < 0.005, "{a:?} vs {wall:?}");
+                assert!((a - b).norm() < 0.00005, "{a:?} vs {b:?}");
+                assert!((d - e).norm() < 1e-6 && d.dot(&camera.forward) > 0.99);
+            }
+        }
     }
 
     #[test]

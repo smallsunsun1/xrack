@@ -14,6 +14,8 @@ pub struct Arena {
     desc: Vec<Declaration>,
     handles: Vec<Option<Physical>>,
     device: wgpu::Device,
+    #[cfg(not(target_family = "wasm"))]
+    costs: workers::Costs,
 }
 
 pub struct Bindings<'a> {
@@ -30,11 +32,47 @@ impl<'a> Bindings<'a> {
     }
     pub fn storage_binding(&self, id: Resource) -> Result<wgpu::BufferBinding<'a>, String> {
         self.check(id)?;
-        let buffer = self.arena.buffer(id)?;
+        let bytes = self.arena.desc[id.0].kind.bytes();
+        self.storage_range(id, 0..bytes)
+    }
+    /// Resolve one explicit storage interval. A whole binding cannot silently
+    /// expose bytes outside the declared version or the logical slice.
+    pub fn storage_range(
+        &self,
+        id: Resource,
+        range: Range<u64>,
+    ) -> Result<wgpu::BufferBinding<'a>, String> {
+        self.check(id)?;
+        let desc = &self.arena.desc[id.0];
+        let limits = self.arena.device.limits();
+        let inside = self.task.uses.iter().any(|u| {
+            u.resource == id
+                && matches!(
+                    u.access,
+                    Access::StorageRead | Access::StorageWrite | Access::StorageReadWrite
+                )
+                && u.range.start <= range.start
+                && range.end <= u.range.end
+        });
+        let size = range
+            .end
+            .checked_sub(range.start)
+            .ok_or("reversed binding interval")?;
+        if !inside
+            || range.end > desc.kind.bytes()
+            || !range
+                .start
+                .is_multiple_of(u64::from(limits.min_storage_buffer_offset_alignment).max(1))
+            || !size.is_multiple_of(4)
+            || size == 0
+            || size > u64::from(limits.max_storage_buffer_binding_size)
+        {
+            return Err(format!("invalid storage interval for {}", desc.name));
+        }
         Ok(wgpu::BufferBinding {
-            buffer,
-            offset: 0,
-            size: wgpu::BufferSize::new(self.arena.desc[id.0].kind.bytes()),
+            buffer: self.arena.buffer(id)?,
+            offset: range.start,
+            size: wgpu::BufferSize::new(size),
         })
     }
     pub fn texture(&self, id: Resource) -> Result<&'a wgpu::Texture, String> {
@@ -52,16 +90,21 @@ impl<'a> Bindings<'a> {
 fn buffer_use(a: Access) -> (B, BS) {
     match a {
         Access::Uniform => (B::UNIFORM, BS::UNIFORM),
+        Access::Vertex => (B::VERTEX, BS::VERTEX),
+        Access::Index => (B::INDEX, BS::INDEX),
+        Access::Indirect => (B::INDIRECT, BS::INDIRECT),
         Access::CopySrc => (B::COPY_SRC, BS::COPY_SRC),
         Access::CopyDst => (B::COPY_DST, BS::COPY_DST),
         a if a.writes() => (B::STORAGE, BS::STORAGE_READ_WRITE),
         _ => (B::STORAGE, BS::STORAGE_READ_ONLY),
     }
 }
-fn texture_use(a: Access) -> (T, TS) {
+pub(super) fn texture_use(a: Access) -> (T, TS) {
     match a {
         Access::CopySrc => (T::COPY_SRC, TS::COPY_SRC),
         Access::CopyDst => (T::COPY_DST, TS::COPY_DST),
+        Access::DepthRead => (T::RENDER_ATTACHMENT, TS::DEPTH_STENCIL_READ),
+        Access::DepthWrite | Access::DepthLoad => (T::RENDER_ATTACHMENT, TS::DEPTH_STENCIL_WRITE),
         Access::Color | Access::ColorLoad => (T::RENDER_ATTACHMENT, TS::COLOR_TARGET),
         Access::StorageReadWrite => (T::STORAGE_BINDING, TS::STORAGE_READ_WRITE),
         Access::StorageWrite | Access::Write => (T::STORAGE_BINDING, TS::STORAGE_WRITE_ONLY),
@@ -99,13 +142,23 @@ impl Arena {
         plan: Plan,
         copy: &[Resource],
     ) -> Result<Self, String> {
+        Self::allocate_images(device, graph, plan, copy, BTreeMap::new())
+    }
+
+    pub(super) fn allocate_images(
+        device: &wgpu::Device,
+        graph: &FrameGraph,
+        plan: Plan,
+        copy: &[Resource],
+        mut placed: BTreeMap<usize, wgpu::Texture>,
+    ) -> Result<Self, String> {
         let mut usage = vec![(B::empty(), T::empty()); plan.slots.len()];
         for &id in copy {
             let slot = plan
                 .lifetime(id)
                 .and_then(|v| v.slot)
                 .ok_or("producer needs a transient slot")?;
-            usage[slot].0 |= B::COPY_DST;
+            usage[slot].0 |= B::COPY_DST | B::COPY_SRC;
         }
         for p in &plan.passes {
             for u in &graph.tasks[p.index].uses {
@@ -118,6 +171,13 @@ impl Arena {
         let mut physical = Vec::new();
         for (&kind, (buf, tex)) in plan.slots.iter().zip(usage) {
             let limits = device.limits();
+            if let Some(texture) = placed.remove(&physical.len()) {
+                if !texture.usage().contains(tex) {
+                    return Err("missing native image usage".into());
+                }
+                physical.push(Physical::Texture(texture));
+                continue;
+            }
             physical.push(match kind {
                 Kind::Buffer { bytes } => {
                     if bytes > limits.max_buffer_size {
@@ -142,7 +202,6 @@ impl Arena {
                     if width.max(height) > limits.max_texture_dimension_2d
                         || layers > limits.max_texture_array_layers
                         || !allowed.contains(tex)
-                        || format.is_depth_stencil_format()
                         || format.is_compressed()
                     {
                         return Err(format!("unsupported transient texture {kind:?}"));
@@ -162,9 +221,35 @@ impl Arena {
                         view_formats: &[],
                     }))
                 }
-                Kind::Token | Kind::Attachment { .. } => {
-                    return Err("cannot allocate external or token slot".into());
+                Kind::Attachment {
+                    size: [width, height],
+                    format,
+                    samples,
+                } => {
+                    let features = format.guaranteed_format_features(device.features());
+                    let usage = tex | T::RENDER_ATTACHMENT;
+                    if width.max(height) > limits.max_texture_dimension_2d
+                        || !features.flags.sample_count_supported(samples)
+                        || !features.allowed_usages.contains(usage)
+                    {
+                        return Err(format!("unsupported transient attachment {kind:?}"));
+                    }
+                    Physical::Texture(device.create_texture(&wgpu::TextureDescriptor {
+                        label: Some("XRG transient attachment"),
+                        size: wgpu::Extent3d {
+                            width,
+                            height,
+                            depth_or_array_layers: 1,
+                        },
+                        mip_level_count: 1,
+                        sample_count: samples,
+                        dimension: wgpu::TextureDimension::D2,
+                        format,
+                        usage,
+                        view_formats: &[],
+                    }))
                 }
+                Kind::Token => return Err("cannot allocate a control token".into()),
             })
         }
         let handles = plan
@@ -173,6 +258,8 @@ impl Arena {
             .map(|r| r.as_ref()?.slot.map(|s| physical[s].clone()))
             .collect();
         Ok(Self {
+            #[cfg(not(target_family = "wasm"))]
+            costs: workers::Costs::new(plan.passes.len()),
             plan,
             handles,
             desc: graph.resources.clone(),
@@ -438,6 +525,12 @@ impl Arena {
         }
         Ok(())
     }
+    /// Zero selects an automatic worker count from the smoothed CPU costs.
+    /// Nonzero counts cap the number of contiguous recording ranges.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn recording_ranges(&self, workers: usize) -> Vec<std::ops::Range<usize>> {
+        self.costs.ranges(workers)
+    }
     /// CPU workers may record independent or dependent commands in parallel.
     /// Queue submission always preserves the validated serial dependency order.
     #[cfg(not(target_family = "wasm"))]
@@ -447,30 +540,37 @@ impl Arena {
         record: impl Fn(&Scheduled, Bindings<'_>, &mut wgpu::CommandEncoder) -> Result<(), String>
         + Sync,
     ) -> Result<Vec<wgpu::CommandBuffer>, String> {
-        let n = self.plan.passes.len();
-        if n == 0 {
-            return Ok(Vec::new());
-        }
-        let width = n.div_ceil(workers.clamp(1, 8));
-        std::thread::scope(|scope| {
-            let mut jobs = Vec::new();
-            for group in self.plan.passes.chunks(width) {
-                let work = &record;
-                jobs.push(
-                    std::thread::Builder::new()
-                        .name("xrack-rdg-record".into())
-                        .spawn_scoped(scope, move || {
-                            let mut encoder =
-                                self.device.create_command_encoder(&Default::default());
-                            self.record(group, &mut encoder, work)?;
-                            Ok::<_, String>(encoder.finish())
-                        })
-                        .map_err(|e| e.to_string())?,
+        let schedule = self.costs.schedule(workers);
+        let ranges = &schedule.ranges;
+        let start = std::time::Instant::now();
+        let buffers = workers::prepare_parallel(ranges.len(), |index| {
+            let range = ranges[index].clone();
+            let mut encoder = self.device.create_command_encoder(&Default::default());
+            for position in range {
+                let start = std::time::Instant::now();
+                let p = &self.plan.passes[position];
+                self.transitions(p, &mut encoder)?;
+                record(
+                    p,
+                    Bindings {
+                        arena: self,
+                        task: &self.tasks[p.index],
+                    },
+                    &mut encoder,
+                )?;
+                self.costs.observe(
+                    position,
+                    start.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64,
                 );
             }
-            jobs.into_iter()
-                .map(|j| j.join().map_err(|_| "render graph recorder panicked")?)
-                .collect()
-        })
+            Ok(encoder.finish())
+        })?;
+        let elapsed_ns = start.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64;
+        self.costs.finish(&schedule, elapsed_ns);
+        event(|| {
+            serde_json::json!({"type":"recording","workers":workers,"elapsed_ns":elapsed_ns,
+            "ranges":ranges.iter().map(|r|[r.start,r.end]).collect::<Vec<_>>() })
+        });
+        Ok(buffers)
     }
 }

@@ -181,7 +181,6 @@ pub(crate) struct CompiledRun {
     pub fingerprint: u64,
     pub shared: u32,
     pub replay: usize,
-    unit_strength: bool,
     guards: Vec<Option<[f32; 2]>>,
 }
 
@@ -195,11 +194,12 @@ impl CompiledRun {
     }
 
     pub(crate) fn matches(&self, chain: &Chain) -> bool {
-        self.guards
-            .iter()
-            .zip(&chain.passes()[self.first..self.first + self.count])
-            .all(|(xy, p)| {
-                (!self.unit_strength || p.strength == 1.)
+        let Some(passes) = chain.passes().get(self.first..self.first + self.count) else {
+            return false;
+        };
+        self.guards.len() == passes.len()
+            && self.guards.iter().zip(passes).all(|(xy, p)| {
+                p.strength == 1.
                     && xy.is_none_or(|guard| guard == [p.parameters[0], p.parameters[1]])
             })
     }
@@ -489,7 +489,6 @@ impl RenderFeature {
             shared,
             replay: 0,
             guards: Vec::new(),
-            unit_strength: false,
             first,
             count,
             wgsl: source.into(),
@@ -498,9 +497,12 @@ impl RenderFeature {
     }
 
     /// Load an offline chain. Parameters are in source order. Each optimized
-    /// range is optional and only valid for its proven sampling offsets.
+    /// range requires unit strength and its proven sampling offsets.
     pub fn from_compiled_effects(package: &str, parameters: &[[f32; 3]]) -> Result<Self, String> {
         let data: serde_json::Value = serde_json::from_str(package).map_err(|e| e.to_string())?;
+        if data["format"] != "xrack.effects.v2" {
+            return Err("expected xrack.effects.v2, rebuild with xrs-shader".into());
+        }
         let metal = data["metal"]
             .as_bool()
             .ok_or("missing target rounding mode")?;
@@ -509,84 +511,73 @@ impl RenderFeature {
             return Err("expected one parameter vector per shader".into());
         }
         let mut runs = Vec::new();
-        match data["format"].as_str() {
-            Some("xrack.point-effects.v1") => {
-                let source = data["wgsl"].as_str().ok_or("missing compiled shader")?;
-                runs.push(Self::compiled_run(source, 0, stages.len(), false)?);
+        let mut next = 0;
+        for run in data["runs"].as_array().ok_or("missing compiled ranges")? {
+            let index = |key: &str| {
+                run[key]
+                    .as_u64()
+                    .and_then(|n| usize::try_from(n).ok())
+                    .ok_or("invalid compiled range")
+            };
+            let first = index("first")?;
+            let count = index("count")?;
+            if first < next || first > stages.len() || count > stages.len() - first {
+                return Err("overlapping or out-of-bounds compiled range".into());
             }
-            Some("xrack.effects.v2") => {
-                let mut next = 0;
-                for run in data["runs"].as_array().ok_or("missing compiled ranges")? {
-                    let index = |key: &str| {
-                        run[key]
-                            .as_u64()
-                            .and_then(|n| usize::try_from(n).ok())
-                            .ok_or("invalid compiled range")
-                    };
-                    let first = index("first")?;
-                    let count = index("count")?;
-                    if first < next || first > stages.len() || count > stages.len() - first {
-                        return Err("overlapping or out-of-bounds compiled range".into());
-                    }
-                    next = first + count;
-                    let compute = match run["engine"].as_str() {
-                        Some("compute") => true,
-                        Some("raster") => false,
-                        _ => return Err("unknown compiled effect engine".into()),
-                    };
-                    let source = run["wgsl"].as_str().ok_or("missing compiled shader")?;
-                    let mut compiled = Self::compiled_run(source, first, count, compute)?;
-                    compiled.unit_strength = run
-                        .get("unit_strength")
-                        .map(|v| v.as_bool().ok_or("invalid strength guard"))
-                        .transpose()?
-                        .unwrap_or(false);
-                    let tile = |alt: &serde_json::Value| -> Result<Box<CompiledRun>, String> {
-                        if alt["engine"] != "compute" {
-                            return Err("invalid alternate engine".into());
-                        }
-                        let mut variant = Self::compiled_run(
-                            alt["wgsl"].as_str().ok_or("missing compute variant")?,
-                            first,
-                            count,
-                            true,
-                        )?;
-                        if alt["shared"].as_u64() != Some(u64::from(variant.shared)) {
-                            return Err("inconsistent tile allocation".into());
-                        }
-                        variant.replay = alt["replay"]
-                            .as_u64()
-                            .and_then(|x| usize::try_from(x).ok())
-                            .ok_or("invalid replay estimate")?;
-                        Ok(Box::new(variant))
-                    };
-                    if let Some(alt) = run.get("alternate") {
-                        if compute {
-                            return Err("unexpected second primary compute program".into());
-                        }
-                        compiled.alternate = Some(tile(alt)?);
-                    }
-                    if let Some(small) = run.get("compact") {
-                        let small = tile(small)?;
-                        let large = compiled.alternate.as_deref().unwrap_or(&compiled);
-                        if large.group.is_none()
-                            || large.group == small.group
-                            || small.shared >= large.shared
-                        {
-                            return Err("compact kernel must use a smaller shared tile".into());
-                        }
-                        compiled.compact = Some(small);
-                    }
-                    let guards: Vec<Option<[f32; 2]>> =
-                        serde_json::from_value(run["xy"].clone()).map_err(|e| e.to_string())?;
-                    if guards.len() != count {
-                        return Err("invalid effect offset guards".into());
-                    }
-                    compiled.guards = guards;
-                    runs.push(compiled);
+            next = first + count;
+            let compute = match run["engine"].as_str() {
+                Some("compute") => true,
+                Some("raster") => false,
+                _ => return Err("unknown compiled effect engine".into()),
+            };
+            if run["unit_strength"].as_bool() != Some(true) {
+                return Err("expected a unit-strength effect range".into());
+            }
+            let source = run["wgsl"].as_str().ok_or("missing compiled shader")?;
+            let mut compiled = Self::compiled_run(source, first, count, compute)?;
+            let tile = |alt: &serde_json::Value| -> Result<Box<CompiledRun>, String> {
+                if alt["engine"] != "compute" {
+                    return Err("invalid alternate engine".into());
                 }
+                let mut variant = Self::compiled_run(
+                    alt["wgsl"].as_str().ok_or("missing compute variant")?,
+                    first,
+                    count,
+                    true,
+                )?;
+                if alt["shared"].as_u64() != Some(u64::from(variant.shared)) {
+                    return Err("inconsistent tile allocation".into());
+                }
+                variant.replay = alt["replay"]
+                    .as_u64()
+                    .and_then(|x| usize::try_from(x).ok())
+                    .ok_or("invalid replay estimate")?;
+                Ok(Box::new(variant))
+            };
+            if let Some(alt) = run.get("alternate") {
+                if compute {
+                    return Err("unexpected second primary compute program".into());
+                }
+                compiled.alternate = Some(tile(alt)?);
             }
-            _ => return Err("unsupported XRack effect package".into()),
+            if let Some(small) = run.get("compact") {
+                let small = tile(small)?;
+                let large = compiled.alternate.as_deref().unwrap_or(&compiled);
+                if large.group.is_none()
+                    || large.group == small.group
+                    || small.shared >= large.shared
+                {
+                    return Err("compact kernel must use a smaller shared tile".into());
+                }
+                compiled.compact = Some(small);
+            }
+            let guards: Vec<Option<[f32; 2]>> =
+                serde_json::from_value(run["xy"].clone()).map_err(|e| e.to_string())?;
+            if guards.len() != count {
+                return Err("invalid effect offset guards".into());
+            }
+            compiled.guards = guards;
+            runs.push(compiled);
         }
         let mut passes = Vec::with_capacity(stages.len());
         for (i, (stage, &params)) in stages.iter().zip(parameters).enumerate() {
@@ -860,6 +851,23 @@ mod tests {
 
     fn gain(name: &str) -> RenderFeaturePass {
         RenderFeaturePass::new(name, GAIN).parameters([0.5, 1., 1.])
+    }
+
+    #[test]
+    fn render_feature_rejects_stale_packages_and_missing_strength_proofs() {
+        let parameters = [[1.; 3]; 2];
+        let mut package = serde_json::json!({
+            "format":"xrack.point-effects.v1", "metal":false, "stages":[GAIN, GAIN],
+            "runs":[{"first":0, "count":2, "engine":"raster"}]
+        });
+        let load = |p: &serde_json::Value| {
+            RenderFeature::from_compiled_effects(&p.to_string(), &parameters).err()
+        };
+        assert!(load(&package).is_some_and(|e| e.contains("xrack.effects.v2")));
+        package["format"] = "xrack.effects.v2".into();
+        assert!(load(&package).is_some_and(|e| e.contains("unit-strength")));
+        package["runs"][0]["unit_strength"] = false.into();
+        assert!(load(&package).is_some_and(|e| e.contains("unit-strength")));
     }
 
     #[test]
@@ -1329,11 +1337,8 @@ mod tests {
                 drop(handle);
             }
             assert!(RenderFeature::from_compiled_effects(&package, &[[0.; 3]; 2]).is_err());
-            if raw["format"] == "xrack.effects.v2" {
-                raw["runs"][0]["wgsl"] = "invalid".into();
-            } else {
-                raw["wgsl"] = "invalid".into();
-            }
+            assert_eq!(raw["format"], "xrack.effects.v2");
+            raw["runs"][0]["wgsl"] = "invalid".into();
             assert!(RenderFeature::from_compiled_effects(&raw.to_string(), &[[0.; 3]; 3]).is_err());
         }
         let mut authored = root.clone();

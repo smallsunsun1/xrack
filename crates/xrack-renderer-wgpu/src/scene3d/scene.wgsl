@@ -107,6 +107,7 @@ override CAPTURE_FULL_PRECISION_DATA: u32 = 0u;
 override CAPTURE_AUGMENT: bool = false;
 override CAPTURE_AUGMENT_COLOR: bool = false;
 override CAPTURE_MATERIAL_OCCLUSION: bool = false;
+override RAY_PROFILE_OUTPUT: bool = false;
 override USE_VERTEX_COLORS: bool = true;
 override REPLACE_INSTANCE_RGB: bool = false;
 override APPLY_VERTEX_MASKS: bool = false;
@@ -1690,6 +1691,8 @@ fn material_input(vertex: VertexOut, uv: UvDerivatives, front_facing: bool, view
 fn apply_surface_program(vertex: VertexOut, uv: UvDerivatives, front_facing: bool, surface: XrMaterialSurface) -> XrMaterialSurface {
     let input = material_input(vertex, uv, front_facing, material_view_direction(vertex.world_and_lightmap_v.xyz));
     xr_graph_occlusion = 1.0;
+    xr_tissue_profile = vec2f(0.);
+    xr_fiber_profile = vec4f(0.);
     var result = scene_material(input, surface);
     let length_squared = dot(result.normal, result.normal);
     if length_squared > 1e-12 && length_squared <= 1e20 {
@@ -1750,6 +1753,9 @@ fn capture_data_value(input: XrMaterialInput, surface: XrMaterialSurface, index:
 
 fn capture_surface(vertex: VertexOut, uv: UvDerivatives, front_facing: bool, surface: XrMaterialSurface, occlusion: f32) -> vec4<f32> {
     captured_base_color_metalness = vec4(surface.base_color, surface.metallic);
+    if RAY_PROFILE_OUTPUT && CUSTOM_MATERIAL {
+        captured_base_color_metalness.a = profile_word(surface.normal, surface.metallic, xr_tissue_profile, xr_fiber_profile);
+    }
     captured_emissive_occlusion = vec4(surface.emissive, occlusion);
     captured_effect_surface = effect_surface_sample(surface.normal, surface.roughness);
     if CAPTURE_MATERIAL_DATA != 0u || CAPTURE_AUGMENT_COLOR {
@@ -2041,6 +2047,14 @@ fn shade_pbr(
     var reflection_normal = n;
     if ANISOTROPIC_MATERIAL {
         lobe = brush_direction(vertex, n, uv, brush);
+    }
+    if CUSTOM_MATERIAL && metallic == 0. && xr_fiber_profile.w > 0. {
+        let axis = fiber_axis(n, xr_fiber_profile.xyz);
+        if dot(axis,axis) > .5 {
+            lobe = AnisotropicLobe(axis,cross(n,axis),xr_fiber_profile.w);
+        }
+    }
+    if ANISOTROPIC_MATERIAL || lobe.strength > 0. {
         reflection_normal = anisotropic_probe_normal(n, v, lobe, roughness);
     }
     let reflection = environment_specular(vertex.world_and_lightmap_v.xyz, reflect(-v, reflection_normal), probe_f0, probe_f90, nv, roughness,
@@ -2166,7 +2180,7 @@ fn shade_pbr(
             let nh = clamp(dot(n, h), 0.0, 1.0);
             var diffuse = light_energy * diffuse_factor;
             var microfacet: f32;
-            if ANISOTROPIC_MATERIAL {
+            if ANISOTROPIC_MATERIAL || lobe.strength > 0. {
                 microfacet = anisotropic_scale(lobe, l, v, h, nl, nv, nh, r2, smith_v);
             } else {
                 microfacet = ggx_scale(nl, nv, nh, alpha2, smith_v);
@@ -2179,8 +2193,13 @@ fn shade_pbr(
                 specular = specular * base_scale + sheen.color * sheen_scattering(sheen.alpha, nv, nl, nh);
             }
             response = (diffuse + specular) * nl;
+            var diffuse_light = diffuse * nl;
+            if CUSTOM_MATERIAL && metallic == 0. && xr_tissue_profile.x > 0. {
+                diffuse_light = diffuse * tissue_cosine(nl,xr_tissue_profile.x);
+                response = diffuse_light + specular * nl;
+            }
             if programmable || DEBUG_MATERIAL {
-                standard = XrLightResponse(diffuse * nl, specular * nl);
+                standard = XrLightResponse(diffuse_light, specular * nl);
             }
         }
         let shadow = shadow_visibility(light, vertex);

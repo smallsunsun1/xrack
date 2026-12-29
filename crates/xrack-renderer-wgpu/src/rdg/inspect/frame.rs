@@ -1,0 +1,398 @@
+//! Opt-in, device-handle-based frame reconstruction. The trace includes
+//! imports, attachment writes, load/store intent, declared samples and
+//! explicit geometry ranges. It never guesses bindings of opaque callbacks.
+use super::*;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+#[derive(Clone, Copy)]
+pub(crate) struct Recorded {
+    scope: usize,
+    task: usize,
+}
+
+#[derive(Hash, PartialEq, Eq)]
+enum Image {
+    Whole(wgpu::Texture),
+    View(wgpu::TextureView),
+}
+
+#[derive(Default)]
+pub(super) struct Trace {
+    id: usize,
+    graph: FrameGraph,
+    images: HashMap<Image, Resource>,
+    buffers: HashMap<wgpu::Buffer, Resource>,
+    inputs: Vec<Use>,
+    ranges: HashMap<wgpu::TextureView, Use>,
+    pending_buffers: Vec<Use>,
+    groups: HashMap<wgpu::BindGroup, Vec<Use>>,
+    pub events: Vec<serde_json::Value>,
+    pub issues: Vec<String>,
+}
+
+thread_local! {
+    static TRACE:RefCell<Option<Trace>>=const{RefCell::new(None)};
+}
+
+pub(super) struct Guard(Option<Trace>);
+impl Drop for Guard {
+    fn drop(&mut self) {
+        TRACE.set(self.0.take());
+    }
+}
+pub(super) fn enter() -> Guard {
+    static NEXT: AtomicUsize = AtomicUsize::new(1);
+    Guard(TRACE.replace(Some(Trace {
+        id: NEXT.fetch_add(1, Ordering::Relaxed),
+        ..Default::default()
+    })))
+}
+pub(super) fn finish() -> Trace {
+    let mut trace = TRACE.take().unwrap_or_default();
+    if !trace.inputs.is_empty() || !trace.pending_buffers.is_empty() {
+        trace
+            .issues
+            .push("declared frame inputs without a consuming pass".into());
+    }
+    if !trace.graph.tasks.is_empty() {
+        match trace.graph.compile(false) {
+            Ok(plan) => observe("frame attachments", &plan),
+            Err(e) => trace.issues.push(e),
+        }
+    }
+    trace
+}
+
+pub(crate) fn event(value: impl FnOnce() -> serde_json::Value) {
+    TRACE.with_borrow_mut(|t| {
+        if let Some(t) = t {
+            t.events.push(value())
+        }
+    });
+}
+impl Trace {
+    fn buffer_id(&mut self, b: &wgpu::Buffer) -> Resource {
+        let n = self.buffers.len();
+        *self.buffers.entry(b.clone()).or_insert_with(|| {
+            self.graph.resource(
+                format!("buffer {n}"),
+                Kind::Buffer { bytes: b.size() },
+                true,
+            )
+        })
+    }
+    fn sampled(&mut self) -> Vec<Use> {
+        std::mem::take(&mut self.inputs)
+    }
+    fn view_use(&mut self, v: &wgpu::TextureView, access: Access) -> Use {
+        if let Some(u) = self.ranges.get(v) {
+            u.resource.at(u.range.clone(), access)
+        } else {
+            self.image(v).all(access)
+        }
+    }
+    fn image(&mut self, view: &wgpu::TextureView) -> Resource {
+        let t = view.texture();
+        let key = if t.mip_level_count() == 1 && t.depth_or_array_layers() == 1 {
+            Image::Whole(t.clone())
+        } else {
+            // wgpu views need not cover identical layers. Keep distinct
+            // handles separate when the view range isn't part of the API.
+            Image::View(view.clone())
+        };
+        let n = self.images.len();
+        *self.images.entry(key).or_insert_with(|| {
+            self.graph.resource(
+                format!("image {n} {}x{} {:?}", t.width(), t.height(), t.format()),
+                if t.sample_count() == 1 && t.usage().contains(wgpu::TextureUsages::STORAGE_BINDING)
+                {
+                    Kind::Image {
+                        size: [t.width(), t.height()],
+                        format: t.format(),
+                        mips: 1,
+                        layers: 1,
+                    }
+                } else {
+                    Kind::Attachment {
+                        size: [t.width(), t.height()],
+                        format: t.format(),
+                        samples: t.sample_count(),
+                    }
+                },
+                true,
+            )
+        })
+    }
+
+    fn add(&mut self, label: Option<&str>, pipe: Pipe, uses: Vec<Use>) -> Recorded {
+        let task = self.graph.pass(
+            label
+                .filter(|l| !l.trim().is_empty())
+                .unwrap_or("unlabelled"),
+            pipe,
+            uses,
+            true,
+        );
+        Recorded {
+            scope: self.id,
+            task,
+        }
+    }
+}
+
+/// The owner of an array view supplies its layer range. Never infer a
+/// subresource range from the parent when the descriptor is unknown.
+pub(crate) fn array_view(view: &wgpu::TextureView, layers: Range<u32>) {
+    let mips = u64::from(view.texture().mip_level_count());
+    view_range(
+        view,
+        u64::from(layers.start) * mips..u64::from(layers.end) * mips,
+    );
+}
+
+/// Register a known view in layer-major order, with mips varying fastest.
+pub(crate) fn view_range(view: &wgpu::TextureView, range: Range<u64>) {
+    TRACE.with_borrow_mut(|trace| {
+        let Some(trace) = trace else { return };
+        let t = view.texture();
+        let units = u64::from(t.mip_level_count()) * u64::from(t.depth_or_array_layers());
+        if range.start >= range.end || range.end > units {
+            trace.issues.push("invalid registered image range".into());
+            return;
+        }
+        if units == 1 {
+            return;
+        }
+        let n = trace.images.len();
+        let id = *trace
+            .images
+            .entry(Image::Whole(t.clone()))
+            .or_insert_with(|| {
+                trace.graph.resource(
+                    format!(
+                        "array {n} {}x{}×{} ({} mips) {:?}",
+                        t.width(),
+                        t.height(),
+                        t.depth_or_array_layers(),
+                        t.mip_level_count(),
+                        t.format()
+                    ),
+                    Kind::Image {
+                        size: [t.width(), t.height()],
+                        mips: t.mip_level_count(),
+                        layers: t.depth_or_array_layers(),
+                        format: t.format(),
+                    },
+                    true,
+                )
+            });
+        trace
+            .ranges
+            .insert(view.clone(), id.at(range, Access::Sample));
+    })
+}
+
+pub(crate) fn uniform_group(group: &wgpu::BindGroup, inputs: &[wgpu::BindGroupEntry<'_>]) {
+    TRACE.with_borrow_mut(|trace| {
+        let Some(t) = trace else { return };
+        let mut uses = vec![];
+        for entry in inputs {
+            if let wgpu::BindingResource::Buffer(b) = &entry.resource {
+                let end = b
+                    .size
+                    .map_or_else(|| b.buffer.size(), |s| b.offset.saturating_add(s.get()));
+                uses.push(t.buffer_id(b.buffer).at(b.offset..end, Access::Uniform));
+            }
+        }
+        t.groups.insert(group.clone(), uses);
+    });
+}
+
+pub(crate) fn image_group<'a>(
+    group: &wgpu::BindGroup,
+    inputs: impl IntoIterator<Item = &'a wgpu::TextureView>,
+) {
+    sampled_group(group, inputs, [])
+}
+
+pub(crate) fn sampled_group<'a>(
+    group: &wgpu::BindGroup,
+    images: impl IntoIterator<Item = &'a wgpu::TextureView>,
+    buffers: impl IntoIterator<Item = (&'a wgpu::Buffer, Access)>,
+) {
+    TRACE.with_borrow_mut(|t| {
+        if let Some(t) = t {
+            let mut uses: Vec<_> = images
+                .into_iter()
+                .map(|v| t.view_use(v, Access::Sample))
+                .collect();
+            uses.extend(buffers.into_iter().map(|(b, a)| t.buffer_id(b).all(a)));
+            t.groups.insert(group.clone(), uses);
+        }
+    });
+}
+
+pub(crate) fn compute_buffers<'a>(inputs: impl IntoIterator<Item = (&'a wgpu::Buffer, Access)>) {
+    compute_ranges(
+        inputs
+            .into_iter()
+            .map(|(b, access)| (b, 0..b.size(), access)),
+    )
+}
+
+pub(crate) fn compute_ranges<'a>(
+    inputs: impl IntoIterator<Item = (&'a wgpu::Buffer, Range<u64>, Access)>,
+) {
+    TRACE.with_borrow_mut(|t| {
+        if let Some(t) = t {
+            for (b, range, a) in inputs {
+                let u = t.buffer_id(b).at(range, a);
+                if !t.pending_buffers.contains(&u) {
+                    t.pending_buffers.push(u);
+                }
+            }
+        }
+    });
+}
+
+pub(crate) fn sample_images<'a>(inputs: impl IntoIterator<Item = &'a wgpu::TextureView>) {
+    TRACE.with_borrow_mut(|t| {
+        if let Some(t) = t {
+            for view in inputs {
+                let u = t.view_use(view, Access::Sample);
+                if !t.inputs.contains(&u) {
+                    t.inputs.push(u);
+                }
+            }
+        }
+    });
+}
+
+pub(super) fn storage_result(view: &wgpu::TextureView) {
+    TRACE.with_borrow_mut(|t| {
+        if let Some(t) = t {
+            let u = t.view_use(view, Access::StorageWrite);
+            if !t.inputs.contains(&u) {
+                t.inputs.push(u);
+            }
+        }
+    });
+}
+
+pub(crate) fn raster(desc: &wgpu::RenderPassDescriptor<'_>) -> Option<Recorded> {
+    TRACE.with_borrow_mut(|t| {
+        let t = t.as_mut()?;
+        let mut uses = t.sampled();
+        let mut discard = Vec::new();
+        let mut resolves = Vec::new();
+        for color in desc.color_attachments.iter().flatten() {
+            let load = matches!(color.ops.load, wgpu::LoadOp::Load);
+            let usage = t.view_use(
+                color.view,
+                if load {
+                    Access::ColorLoad
+                } else {
+                    Access::Color
+                },
+            );
+            let r = usage.resource;
+            uses.push(usage);
+            if let Some(dst) = color.resolve_target {
+                resolves.push((r, t.image(dst)));
+            }
+            if color.ops.store == wgpu::StoreOp::Discard {
+                discard.push(r);
+            }
+        }
+        if let Some(depth) = &desc.depth_stencil_attachment {
+            let load = depth
+                .depth_ops
+                .as_ref()
+                .is_some_and(|o| matches!(o.load, wgpu::LoadOp::Load))
+                || depth
+                    .stencil_ops
+                    .as_ref()
+                    .is_some_and(|o| matches!(o.load, wgpu::LoadOp::Load));
+            let read_only = depth.depth_ops.is_none() && depth.stencil_ops.is_none();
+            let access = if read_only {
+                Access::DepthRead
+            } else if load {
+                Access::DepthLoad
+            } else {
+                Access::DepthWrite
+            };
+            let u = t.view_use(depth.view, access);
+            let r = u.resource;
+            uses.push(u);
+            if !read_only
+                && depth
+                    .depth_ops
+                    .as_ref()
+                    .is_none_or(|o| o.store == wgpu::StoreOp::Discard)
+                && depth
+                    .stencil_ops
+                    .as_ref()
+                    .is_none_or(|o| o.store == wgpu::StoreOp::Discard)
+            {
+                discard.push(r);
+            }
+        }
+        let id = t.add(desc.label, Pipe::Graphics, uses);
+        for (a, b) in resolves {
+            if let Err(e) = t.graph.resolve_color(id.task, a, b) {
+                t.issues.push(e);
+            }
+        }
+        for r in discard {
+            if let Err(e) = t.graph.discard_after(id.task, r) {
+                t.issues.push(e);
+            }
+        }
+        Some(id)
+    })
+}
+pub(crate) fn compute(label: Option<&str>) -> Option<Recorded> {
+    TRACE.with_borrow_mut(|t| {
+        let t = t.as_mut()?;
+        let mut uses = t.sampled();
+        uses.append(&mut t.pending_buffers);
+        Some(t.add(label, Pipe::Compute, uses))
+    })
+}
+impl Recorded {
+    pub(crate) fn bind(self, group: &wgpu::BindGroup) {
+        TRACE.with_borrow_mut(|t| {
+            let Some(t) = t.as_mut().filter(|t| t.id == self.scope) else {
+                return;
+            };
+            if let Some(ids) = t.groups.get(group) {
+                let task = &mut t.graph.tasks[self.task];
+                for usage in ids {
+                    if !task.uses.contains(usage) {
+                        task.uses.push(usage.clone());
+                    }
+                }
+            }
+        });
+    }
+    pub(crate) fn buffer(self, b: &wgpu::Buffer, offset: u64, bytes: u64, access: Access) {
+        TRACE.with_borrow_mut(|t| {
+            let Some(t) = t.as_mut().filter(|t| t.id == self.scope) else {
+                return;
+            };
+            if bytes == 0 {
+                return;
+            }
+            let id = t.buffer_id(b);
+            let uses = &mut t.graph.tasks[self.task].uses;
+            let range = offset..offset.saturating_add(bytes);
+            if uses
+                .last()
+                .is_none_or(|u| u.resource != id || u.range != range || u.access != access)
+            {
+                uses.push(id.at(range, access));
+            }
+        });
+    }
+}

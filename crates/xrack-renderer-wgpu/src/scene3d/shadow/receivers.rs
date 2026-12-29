@@ -189,6 +189,20 @@ impl Demand {
             entries: &entries,
         });
         encoder.clear_buffer(&self.counts, 0, None);
+        use crate::rdg::Access;
+        crate::rdg::sample_images([&receiver.view]);
+        crate::rdg::compute_buffers(
+            [
+                (&info, Access::Uniform),
+                (&self.counts, Access::StorageReadWrite),
+            ]
+            .into_iter()
+            .chain(
+                layout
+                    .is_some()
+                    .then_some((&receiver.intervals, Access::StorageRead)),
+            ),
+        );
         {
             let mut pass = crate::viewport_gpu_timing::compute_pass(
                 encoder,

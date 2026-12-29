@@ -53,8 +53,12 @@ xrack-pdf.workspace = true
 wgpu = { workspace = true, features = ["trace", "naga-ir"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+rayon-core.workspace = true
 reqwest = { version = "=0.12.28", default-features = false, features = ["rustls-tls-webpki-roots"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "net", "time"] }
+
+[target.'cfg(all(target_os = "windows", target_arch = "x86_64"))'.dependencies]
+windows = { version = "=0.62.2", features = ["Win32_Graphics_Direct3D12", "Win32_Graphics_Direct3D_Fxc", "Win32_Graphics_Dxgi_Common", "Win32_System_Performance"] }
 
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
 js-sys = "=0.3.107"

@@ -62,11 +62,11 @@ impl Mode {
         mode
     }
 
-    pub fn work_bytes(self, extent: [u32; 2], cache: bool, replay: bool) -> Option<u64> {
+    pub fn work_bytes(self, extent: [u32; 2], eligible: bool, replay: bool) -> Option<u64> {
         let columns = self.columns?;
-        // A pixel can issue at most one continuation, even when every
-        // cache entry is rejected. The packed coordinates are 16 bits each.
-        if !cache || replay || extent.contains(&0) || extent.iter().any(|&v| v > 65536) {
+        // One continuation per pixel covers both fresh paths and a full
+        // cache miss. Replay may trace several candidates per pixel.
+        if !eligible || replay || extent.contains(&0) || extent.iter().any(|&v| v > 65536) {
             return None;
         }
         let grid = grid(extent, columns);
@@ -94,6 +94,10 @@ fn bounded_worklist_covers_a_whole_column_or_uses_the_inline_path() {
     let full = [2560, 1440];
     let bytes = COUNTER_BYTES + 320 * 1440 * RAY_BYTES;
     assert_eq!(mode.work_bytes(full, true, false), Some(bytes));
+    let uhd = [3840, 2160];
+    let all_pixels = COUNTER_BYTES + 216 * 2160 * RAY_BYTES;
+    assert_eq!(mode.work_bytes(uhd, true, false), Some(all_pixels));
+    assert_eq!(mode.work_bytes(uhd, true, true), None);
     assert_eq!(mode.work_bytes(full, true, true), None);
     assert_eq!(mode.work_bytes(full, false, false), None);
     for size in [

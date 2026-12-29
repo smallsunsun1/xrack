@@ -107,6 +107,12 @@ fn morph_table(offsets: &[u32], deltas: &[u8]) -> Vec<u8> {
 #[derive(Clone)]
 pub(super) struct Pose {
     pub input: Rc<BindPose>,
+    // Bound traversal degradation on continuously deforming meshes.
+    #[cfg(all(
+        target_arch = "x86_64",
+        any(target_os = "windows", target_os = "linux")
+    ))]
+    generation: u8,
     pub vertices: w::Buffer,
     pub surface: w::Buffer,
     pub blas: w::Blas,
@@ -125,6 +131,11 @@ impl Pose {
             })
         };
         Self {
+            #[cfg(all(
+                target_arch = "x86_64",
+                any(target_os = "windows", target_os = "linux")
+            ))]
+            generation: 0,
             vertices: create(
                 "Skinned BLAS vertices",
                 count * 48,
@@ -156,6 +167,14 @@ pub(super) struct Job {
     pub update: bool,
 }
 impl Job {
+    #[cfg(all(
+        target_arch = "x86_64",
+        any(target_os = "windows", target_os = "linux")
+    ))]
+    pub fn refittable(&self) -> bool {
+        self.update && !self.pose.generation.is_multiple_of(32)
+    }
+
     pub fn new(
         d: &w::Device,
         q: &w::Queue,
@@ -193,6 +212,14 @@ impl Job {
         );
         floats(&mut bytes, morph.iter().copied());
         let pose = prior.cloned().unwrap_or_else(|| Pose::new(d, input));
+        #[cfg(all(
+            target_arch = "x86_64",
+            any(target_os = "windows", target_os = "linux")
+        ))]
+        let pose = Pose {
+            generation: prior.map_or(0, |p| p.generation.wrapping_add(1)),
+            ..pose
+        };
         // The slot planner reserves unchanged instances before assigning
         // spares. Each mutable pose has a single writer in this submission.
         q.write_buffer(&pose.palette, 0, &bytes);
