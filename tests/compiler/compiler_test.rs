@@ -13642,6 +13642,11 @@ fn typography_commands_and_selection_properties_remain_typed_in_raw_mlir() {
         out property <CheckState> bg <- body.selection-text-background-state;
         out property <length> before <- body.paragraph-space-before;
         out property <length> after <- body.paragraph-space-after;
+        out property <int> quote-depth <- body.quote-depth;
+        out property <float> adjustable <- body.paragraph-line-height-factor;
+        out property <int> colspan-value <- body.table-column-span;
+        out property <string> axes <- body.selection-font-variations;
+        out property <CheckState> toggles <- body.selection-font-features-state;
         out property <TextHorizontalAlignment> alignment <- body.paragraph-alignment;
         out property <LayoutDirection> direction <- body.paragraph-direction;
         public function choose(name:string, size:length) {
@@ -13649,6 +13654,13 @@ fn typography_commands_and_selection_properties_remain_typed_in_raw_mlir() {
             body.set-link(name); body.remove-link(); body.duplicate-selection();
             body.set-heading-level(2); body.set-paragraph-alignment(TextHorizontalAlignment.center);
             body.set-paragraph-space-before(4px); body.set-paragraph-space-after(12px);
+            body.set-paragraph-line-height-factor(1.5); body.set-first-line-indent(-8px);
+            body.set-quote-depth(2); body.insert-horizontal-rule();
+            body.set-paragraph-alignment(TextHorizontalAlignment.justify);
+            body.merge-cell-right(); body.split-cell();
+            body.set-column-width(125px); body.set-table-width-percent(100.0);
+            body.set-font-features("kern=0"); body.set-font-variations("wght=600");
+            body.set-letter-spacing(2px); body.set-font-weight(600);
             body.reset-paragraph-alignment();
             body.set-paragraph-direction(LayoutDirection.right-to-left);
             body.reset-paragraph-direction();
@@ -13709,6 +13721,21 @@ fn typography_commands_and_selection_properties_remain_typed_in_raw_mlir() {
                 "set-paragraph-space-after(false)",
             ),
             ("<length> after", "<int> after"),
+            (
+                "set-paragraph-line-height-factor(1.5)",
+                "set-paragraph-line-height-factor(4px)",
+            ),
+            ("set-quote-depth(2)", "set-quote-depth(2px)"),
+            (
+                "set-first-line-indent(-8px)",
+                "set-first-line-indent(false)",
+            ),
+            ("merge-cell-right()", "merge-cell-right(1)"),
+            ("set-column-width(125px)", "set-column-width(125)"),
+            ("<string> axes", "<bool> axes"),
+            ("set-font-weight(600)", "set-font-weight(false)"),
+            ("<float> adjustable", "<length> adjustable"),
+            ("<int> colspan-value", "<string> colspan-value"),
             (
                 "set-paragraph-alignment(TextHorizontalAlignment.center)",
                 "set-paragraph-alignment(2)",

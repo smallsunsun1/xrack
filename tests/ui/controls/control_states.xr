@@ -281,6 +281,37 @@ export component FormattedEditorDemo inherits Window {
     out property <string> target-link <- field.selection-link;
     out property <string> selected-face <- field.selection-font-family;
     out property <length> selected-size <- field.selection-font-size;
+    out property <int> face-weight <- field.selection-font-weight;
+    out property <CheckState> face-weight-state <- field.selection-font-weight-state;
+    out property <length> tracking <- field.selection-letter-spacing;
+    out property <CheckState> tracking-state <- field.selection-letter-spacing-state;
+    out property <length> words-gap <- field.selection-word-spacing;
+    out property <CheckState> words-state <- field.selection-word-spacing-state;
+    out property <string> features <- field.selection-font-features;
+    out property <CheckState> feature-state <- field.selection-font-features-state;
+    out property <string> axes <- field.selection-font-variations;
+    out property <CheckState> axis-state <- field.selection-font-variations-state;
+    public function font-options() {
+        field.set-font-weight(600);
+        field.set-word-spacing(5px);
+        field.set-letter-spacing(0.5px);
+        field.set-font-features("tnum=1, liga=0");
+        field.set-font-variations("wght=630.5");
+    }
+    public function invalid-font-options() {
+        field.set-font-weight(1200);
+        field.set-word-spacing(640px);
+        field.set-letter-spacing(-600px);
+        field.set-font-features("bad=0");
+        field.set-font-variations("wght=NaN");
+    }
+    public function reset-font-options() {
+        field.reset-font-weight();
+        field.reset-letter-spacing();
+        field.reset-word-spacing();
+        field.reset-font-features();
+        field.reset-font-variations();
+    }
     out property <color> selected-fg <- field.selection-text-color;
     out property <color> selected-bg <- field.selection-text-background;
     out property <CheckState> face-state <- field.selection-font-family-state;

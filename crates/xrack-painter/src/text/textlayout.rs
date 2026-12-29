@@ -6,10 +6,7 @@ use std::{
 use fnv::FnvHasher;
 use lru::LruCache;
 
-use crate::{
-    Align, Baseline, ErrorKind, FontId, Paint,
-    paint::{FontVariations, TextSettings},
-};
+use crate::{Align, Baseline, ErrorKind, FontId, Paint, paint::TextSettings};
 
 use unicode_bidi::BidiInfo;
 use unicode_segmentation::UnicodeSegmentation;
@@ -52,18 +49,17 @@ pub(super) struct ShapingId {
     // Letter spacing is baked into the cached advances by `shape_word`, so
     // shapings at different spacings must not share an entry.
     letter_spacing_key: u32,
+    word_spacing_key: u32,
+    features: u64,
 }
 
 impl ShapingId {
-    fn new(
-        font_size: f32,
-        font_ids: [Option<FontId>; 8],
-        word: &str,
-        max_width: Option<f32>,
-        variations: &FontVariations,
-        letter_spacing: f32,
-        rtl: Option<bool>,
-    ) -> Self {
+    fn new(settings: &TextSettings, word: &str, max_width: Option<f32>, rtl: Option<bool>) -> Self {
+        let features = settings.features.as_ref().map_or(0, |entries| {
+            let mut h = FnvHasher::default();
+            entries.hash(&mut h);
+            h.finish()
+        });
         let mut hasher = FnvHasher::default();
         word.hash(&mut hasher);
         if let Some(max_width) = max_width {
@@ -71,12 +67,14 @@ impl ShapingId {
         }
 
         Self {
-            size: font_size.to_bits(),
+            size: settings.font_size.to_bits(),
             word_hash: hasher.finish(),
-            font_ids,
-            variation_hash: variations.hash(),
+            font_ids: settings.font_ids,
+            variation_hash: settings.font_variations.hash(),
             rtl,
-            letter_spacing_key: letter_spacing.to_bits(),
+            letter_spacing_key: settings.letter_spacing.to_bits(),
+            word_spacing_key: settings.word_spacing.to_bits(),
+            features,
         }
     }
 }
@@ -261,29 +259,9 @@ pub fn shape(
     text: &str,
     max_width: Option<f32>,
 ) -> Result<TextMetrics, ErrorKind> {
-    let variations = &text_settings.font_variations;
-    let id = ShapingId::new(
-        text_settings.font_size,
-        text_settings.font_ids,
-        text,
-        max_width,
-        variations,
-        text_settings.letter_spacing,
-        // The run cache keys the whole string; per-run direction is derived
-        // from the text itself below.
-        None,
-    );
-
+    let id = ShapingId::new(text_settings, text, max_width, None);
     if !context.shaping_run_cache.contains(&id) {
-        let metrics = shape_run(
-            context,
-            text_settings.font_size,
-            text_settings.font_ids,
-            text_settings.letter_spacing,
-            text,
-            max_width,
-            variations,
-        );
+        let metrics = shape_run(context, text_settings, text, max_width);
         context.shaping_run_cache.put(id, metrics);
     }
 
@@ -298,12 +276,9 @@ pub fn shape(
 
 fn shape_run(
     context: &mut super::TextContextImpl,
-    font_size: f32,
-    font_ids: [Option<FontId>; 8],
-    letter_spacing: f32,
+    settings: &TextSettings,
     text: &str,
     max_width: Option<f32>,
-    variations: &FontVariations,
 ) -> TextMetrics {
     let mut result = TextMetrics {
         x: 0.0,
@@ -354,28 +329,10 @@ fn shape_run(
         let mut byte_index = run.start;
 
         for mut word_txt in sub_text.split_word_bounds() {
-            let id = ShapingId::new(
-                font_size,
-                font_ids,
-                word_txt,
-                // Width only affects line breaking after shape_word. A
-                // measurement and a draw can share the exact same glyphs.
-                None,
-                variations,
-                letter_spacing,
-                Some(is_rtl_run),
-            );
+            let id = ShapingId::new(settings, word_txt, None, Some(is_rtl_run));
 
             if !context.shaped_words_cache.contains(&id) {
-                let word = shape_word(
-                    word_txt,
-                    hb_direction,
-                    context,
-                    font_size,
-                    &font_ids,
-                    letter_spacing,
-                    variations,
-                );
+                let word = shape_word(word_txt, hb_direction, context, settings);
                 context.shaped_words_cache.put(id, word);
             }
 
@@ -412,7 +369,7 @@ fn shape_run(
                             for cluster in word.glyphs.chunk_by(|a, b| a.byte_index == b.byte_index)
                             {
                                 for glyph in cluster {
-                                    subword_width += glyph.advance_x + letter_spacing;
+                                    subword_width += glyph.advance_x;
                                 }
                                 let start = cluster[0].byte_index;
                                 if start != 0 && subword_width >= target_width {
@@ -422,25 +379,10 @@ fn shape_run(
                             }
 
                             let subword_txt = &word_txt[..bytes_included];
-                            let id = ShapingId::new(
-                                font_size,
-                                font_ids,
-                                subword_txt,
-                                None,
-                                variations,
-                                letter_spacing,
-                                Some(is_rtl_run),
-                            );
+                            let id = ShapingId::new(settings, subword_txt, None, Some(is_rtl_run));
                             if !context.shaped_words_cache.contains(&id) {
-                                let subword = shape_word(
-                                    subword_txt,
-                                    hb_direction,
-                                    context,
-                                    font_size,
-                                    &font_ids,
-                                    letter_spacing,
-                                    variations,
-                                );
+                                let subword =
+                                    shape_word(subword_txt, hb_direction, context, settings);
                                 context.shaped_words_cache.put(id, subword);
                             }
 
@@ -507,11 +449,11 @@ fn shape_word(
     word: &str,
     hb_direction: rustybuzz::Direction,
     context: &mut super::TextContextImpl,
-    font_size: f32,
-    font_ids: &[Option<FontId>; 8],
-    letter_spacing: f32,
-    variations: &FontVariations,
+    settings: &TextSettings,
 ) -> Result<ShapedWord, ErrorKind> {
+    let font_size = settings.font_size;
+    let font_ids = &settings.font_ids;
+    let variations = &settings.font_variations;
     // find_font will call the closure with each font matching the provided style
     // until a font capable of shaping the word is found
     context.find_font(font_ids, |(font_id, font)| {
@@ -530,7 +472,13 @@ fn shape_word(
             adjusted = rustybuzz::Face::from_face(font_face.0.clone());
             &adjusted
         };
-        let output = font.shape_word(face, word, hb_direction, default_axes);
+        let output = font.shape_word(
+            face,
+            word,
+            hb_direction,
+            default_axes,
+            settings.features.as_deref().unwrap_or_default(),
+        );
 
         let positions = output.glyph_positions();
         let infos = output.glyph_infos();
@@ -542,7 +490,13 @@ fn shape_word(
 
         let mut has_missing = false;
 
-        for (position, (info, c)) in positions.iter().zip(infos.iter().zip(word.chars())) {
+        for (index, (position, info)) in positions.iter().zip(infos).enumerate() {
+            // Single source characters can expand to several glyphs and
+            // ligatures collapse several characters into a single cluster.
+            let c = word
+                .get(info.cluster as usize..)
+                .and_then(|s| s.chars().next())
+                .unwrap_or_default();
             if info.glyph_id == 0 {
                 has_missing = true;
             }
@@ -574,7 +528,21 @@ fn shape_word(
                 g.bearing_y = glyph.metrics.bearing_y * scale;
             }
 
-            shaped_word.width += g.advance_x + letter_spacing;
+            if infos
+                .get(index + 1)
+                .is_none_or(|next| next.cluster != info.cluster)
+            {
+                let word_gap = if matches!(c, ' ' | '\u{00a0}' | '\u{3000}') {
+                    settings.word_spacing
+                } else {
+                    0.
+                };
+                let spacing = settings.letter_spacing + word_gap;
+                if spacing != 0. {
+                    g.advance_x = (g.advance_x + spacing).max(0.);
+                }
+            }
+            shaped_word.width += g.advance_x;
             shaped_word.glyphs.push(g);
         }
 
@@ -611,15 +579,24 @@ fn layout(
     let mut ascender: f32 = 0.;
     let mut descender: f32 = 0.;
 
-    for glyph in &mut res.glyphs {
+    let mut last_font = None;
+    for glyph in &res.glyphs {
+        if last_font == Some(glyph.font_id) {
+            continue;
+        }
+        last_font = Some(glyph.font_id);
         let font = context.font(glyph.font_id).ok_or(ErrorKind::NoFontFound)?;
-        let metrics = font.metrics(text_settings.font_size);
+        let metrics =
+            font.metrics_with_variations(text_settings.font_size, &text_settings.font_variations);
         ascender = ascender.max(metrics.ascender());
         descender = descender.min(metrics.descender());
     }
 
     let primary_metrics = context.find_font(&text_settings.font_ids, |(_, font)| {
-        (false, font.metrics(text_settings.font_size))
+        (
+            false,
+            font.metrics_with_variations(text_settings.font_size, &text_settings.font_variations),
+        )
     })?;
     if ascender.abs() < f32::EPSILON {
         ascender = primary_metrics.ascender();
@@ -650,7 +627,7 @@ fn layout(
         min_y = min_y.min(ink_top);
         max_y = max_y.max(ink_top + glyph.height);
 
-        cursor_x += glyph.advance_x + text_settings.letter_spacing;
+        cursor_x += glyph.advance_x;
         cursor_y += glyph.advance_y;
     }
 
@@ -658,4 +635,76 @@ fn layout(
     res.height = max_y - min_y;
 
     Ok(())
+}
+
+#[cfg(test)]
+mod opentype_tests {
+    use super::*;
+    #[test]
+    fn opentype_axes_extend_without_an_inline_limit_or_order_dependent_identity() {
+        let mut a = Paint::default();
+        let mut b = Paint::default();
+        for i in 0..10u32 {
+            let tag = |i: u32| [b't', b's', b't', b'0' + i as u8];
+            a.set_font_variation(&tag(i), i as f32);
+            b.set_font_variation(&tag(9 - i), (9 - i) as f32);
+        }
+        let key = |p: &Paint| ShapingId::new(&p.text, "AV", None, None);
+        assert!(key(&a) == key(&b));
+        let original = b.clone();
+        b.set_font_variation(b"tst3", 4.);
+        assert!(key(&a) != key(&b));
+        assert_eq!(original.font_variation(b"tst3"), Some(3.));
+        b.clear_font_variation(b"tst3");
+        assert_eq!(b.font_variation(b"tst3"), None);
+        b = original.clone();
+        b.set_font_features(&[(*b"kern", 0)]);
+        assert!(key(&a) != key(&b));
+        b.set_font_features(&[]);
+        assert!(key(&a) == key(&b));
+        b.set_word_spacing(5.);
+        assert!(key(&a) != key(&b));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn opentype_windows_typefaces_shape_kern_gaps_and_weight_on_the_same_context() {
+        let Some(windows) = std::env::var_os("WINDIR") else {
+            return;
+        };
+        let path = std::path::PathBuf::from(windows)
+            .join("Fonts")
+            .join("SegUIVar.ttf");
+        if !path.is_file() {
+            return;
+        }
+        let context = crate::TextContext::default();
+        let id = context.add_font_file(path).unwrap();
+        let mut paint = Paint::default();
+        paint.set_font(&[id]);
+        paint.set_font_size(56.);
+        let width = |p: &Paint, text: &str| {
+            let m = context.measure_text(0., 0., text, p).unwrap();
+            let sum = m.glyphs.iter().map(|g| g.advance_x).sum::<f32>();
+            assert!((m.width() - sum).abs() < 0.005, "{sum} != {}", m.width());
+            m.width()
+        };
+        let first = width(&paint, "AVATAR");
+        paint.set_font_features(&[(*b"kern", 0)]);
+        let unkerned = width(&paint, "AVATAR");
+        assert!((unkerned - first).abs() > 0.2, "{first} == {unkerned}");
+        paint.set_font_features(&[]);
+        assert_eq!(width(&paint, "AVATAR"), first);
+        let normal = width(&paint, "a b");
+        paint.set_word_spacing(7.);
+        paint.set_letter_spacing(1.);
+        assert!((width(&paint, "a b") - normal - 10.).abs() < 0.01);
+        paint.set_font_variation(b"wght", 200.);
+        let thin = width(&paint, "Width AV");
+        paint.set_font_variation(b"wght", 850.);
+        let thick = width(&paint, "Width AV");
+        assert!((thin - thick).abs() > 0.2, "{thin} == {thick}");
+        paint.set_font_variation(b"wght", 200.);
+        assert_eq!(width(&paint, "Width AV"), thin);
+    }
 }

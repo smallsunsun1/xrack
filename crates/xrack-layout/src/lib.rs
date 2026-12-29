@@ -230,13 +230,15 @@ pub trait TextMeasurer {
                 available,
                 size,
                 |text, style| {
-                    self.measure_node_at_size(
-                        node,
-                        text,
-                        InlineFontMetrics::resolve(&style, size, &scale).size,
-                        f32::MAX,
-                    )
-                    .width
+                    let width = self
+                        .measure_node_at_size(
+                            node,
+                            text,
+                            InlineFontMetrics::resolve(&style, size, &scale).size,
+                            f32::MAX,
+                        )
+                        .width;
+                    text::typography::spaced_advance(text, &style, width)
                 },
                 |style| InlineFontMetrics::resolve(style, size, &scale).estimated_line(),
             ));
@@ -320,8 +322,12 @@ pub trait TextMeasurer {
     ) -> VisualTextLine {
         let font = InlineFontMetrics::resolve(&style, self.font_size(node), &self.font_scale());
         text::observation::shape_default(value, |part| {
-            self.measure_node_at_size(node, part, font.size, f32::MAX)
-                .width
+            text::typography::spaced_advance(
+                part,
+                &style,
+                self.measure_node_at_size(node, part, font.size, f32::MAX)
+                    .width,
+            )
         })
     }
 }

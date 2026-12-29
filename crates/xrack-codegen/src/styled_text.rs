@@ -34,6 +34,33 @@ fn run_data(run: &StyledRun) -> TokenStream {
         }
         None => quote!(::core::option::Option::None),
     };
+    let weight = style.font_weight.map_or_else(
+        || quote!(::core::option::Option::None),
+        |w| {
+            let n = w.value();
+            quote!(::xrack_runtime::InlineFontWeight::new(#n))
+        },
+    );
+    let distance = |d: xrack_runtime::TextDistance| {
+        let units = d.units();
+        quote!(::xrack_runtime::TextDistance::from_units(#units))
+    };
+    let letters = optional(style.letter_spacing, distance);
+    let words = optional(style.word_spacing, distance);
+    let features = optional(style.font_features.as_ref(), |settings| {
+        let pairs = settings.settings().iter().map(|(tag, v)| {
+            let tag = proc_macro2::Literal::byte_string(tag);
+            quote!((*#tag,#v))
+        });
+        quote!({const F:&[([u8;4],u16)]=&[#(#pairs),*];::xrack_runtime::OpenTypeFeatures::from_compiled(F)})
+    });
+    let variations = optional(style.font_variations.as_ref(), |settings| {
+        let pairs = settings.fixed().iter().map(|(tag, v)| {
+            let tag = proc_macro2::Literal::byte_string(tag);
+            quote!((*#tag,#v))
+        });
+        quote!({const V:&[([u8;4],i32)]=&[#(#pairs),*];::xrack_runtime::FontVariations::from_compiled(V)})
+    });
     let baseline = style.baseline;
     let baseline = format_ident!("{baseline:?}");
     quote! {
@@ -49,6 +76,9 @@ fn run_data(run: &StyledRun) -> TokenStream {
                 color: #color,
                 background: #background,
                 font_family: #family,
+                font_weight:#weight,
+                word_spacing:#words,letter_spacing:#letters,
+                font_features:#features,font_variations:#variations,
                 font_size: #size,
                 baseline: ::xrack_runtime::TextBaseline::#baseline,
             },

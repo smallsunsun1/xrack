@@ -49,6 +49,16 @@ pub fn requirements(name: &str) -> Option<Requirements> {
         | "table-column-width"
         | "table-column-width-percent"
         | "table-cell-spacing" => PARAGRAPH,
+        "selection-font-weight"
+        | "selection-font-weight-state"
+        | "selection-letter-spacing"
+        | "selection-letter-spacing-state"
+        | "selection-word-spacing"
+        | "selection-word-spacing-state"
+        | "selection-font-features"
+        | "selection-font-features-state"
+        | "selection-font-variations"
+        | "selection-font-variations-state" => FORMATTING,
         "paragraph-direction" => PARAGRAPH | DIRECTION,
         "paragraph-alignment"
         | "table-row"

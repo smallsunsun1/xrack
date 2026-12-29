@@ -205,8 +205,13 @@ function Test-DraftNoteTable($Root, $Editor, $Language, $Original, $Undo) {
     Invoke-DraftTool $Root $select
     # An empty grid has one LF per cell plus the outer insertion point.
     # UI Automation can expose a Windows CRLF for each LF.
-    $actions = @($insert, $row, $column, $remove, $Undo, $Undo, $Undo, $Undo)
-    $expected = @(5, 7, 10, 0, 10, 7, 5, -1)
+    $cells, $join, $split = if ($Language -eq 'zh-CN') {
+        '单元格', '向右合并', '拆分'
+    } else {
+        'Cells', 'Merge right', 'Split'
+    }
+    $actions = @($insert, $cells, $join, $split, $Undo, $Undo, $table, $row, $column, $remove, $Undo, $Undo, $Undo, $Undo)
+    $expected = @(5, 5, 4, 5, 4, 5, 5, 7, 10, 0, 10, 7, 5, -1)
     for ($index = 0; $index -lt $actions.Count; $index++) {
         Invoke-DraftTool $Root $actions[$index]
         $until = [DateTime]::UtcNow.AddSeconds(8)
@@ -222,6 +227,38 @@ function Test-DraftNoteTable($Root, $Editor, $Language, $Original, $Undo) {
         if (!$verified) {
             throw "Unexpected cell count after $($actions[$index]) in $Language (step $index, $($text.Length) characters)"
         }
+    }
+}
+
+function Test-DraftTypography($Root, $Editor, $Language, $Original, $Undo) {
+    $done, $layout, $quote, $type, $weight = if ($Language -eq 'zh-CN') {
+        '完成', '排版', '引用', '高级字体', '半粗体'
+    } else {
+        'Done', 'Layout', 'Quote', 'Typography', 'Semibold'
+    }
+    Invoke-DraftTool $Root $done
+    $range = Get-DraftRange $Editor.DocumentRange 0 2
+    $base = $range.GetBoundingRectangles()[0]
+    $range.Select()
+    $attribute = [System.Windows.Automation.TextPattern]::FontWeightAttribute
+    Invoke-DraftTool $Root $layout
+    foreach ($action in @($quote, $Undo, $type, $weight, $Undo)) {
+        Invoke-DraftTool $Root $action
+        $until = [DateTime]::UtcNow.AddSeconds(8)
+        do {
+            Start-Sleep -Milliseconds 100
+            $range = Get-DraftRange $Editor.DocumentRange 0 2
+            $position = $range.GetBoundingRectangles()[0]
+            $verified = $Editor.DocumentRange.GetText(-1) -ceq $Original
+            if ($action -ceq $quote) {
+                $verified = $verified -and $position.X -gt $base.X + 5
+            } else {
+                $expectedWeight = if ($action -ceq $weight) { 600 } else { 700 }
+                $verified = $verified -and [Math]::Abs($position.X - $base.X) -lt 2 -and
+                    $range.GetAttributeValue($attribute) -eq $expectedWeight
+            }
+        } while (!$verified -and [DateTime]::UtcNow -lt $until)
+        if (!$verified) { throw "Unexpected accessible range after $action in $Language" }
     }
 }
 
@@ -282,7 +319,8 @@ function Test-DraftRichNotes($Root, $Nodes, $Language) {
     }
     Test-DraftNoteObjects $Root $editor $Language $original $prefix $undo
     Test-DraftNoteTable $Root $editor $Language $original $undo
-    Write-Output "Passed $Language UI Automation for selection, font size, lists, inline images, table editing, undo and redo."
+    Test-DraftTypography $Root $editor $Language $original $undo
+    Write-Output "Passed $Language UI Automation for selection, fonts, lists, pictures, merged cells, quote geometry, undo and redo."
 }
 
 function Test-DraftPreview($Root, $Nodes, $Language) {

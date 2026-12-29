@@ -399,6 +399,16 @@ bool verification::supportsTextQuery(ItemKind kind, llvm::StringRef name) {
       name == "table-column-width" ||
       name == "table-column-width-percent" ||
       name == "table-cell-spacing" ||
+      name == "selection-font-weight" ||
+      name == "selection-font-weight-state" ||
+      name == "selection-letter-spacing" ||
+      name == "selection-letter-spacing-state" ||
+      name == "selection-word-spacing" ||
+      name == "selection-word-spacing-state" ||
+      name == "selection-font-features" ||
+      name == "selection-font-features-state" ||
+      name == "selection-font-variations" ||
+      name == "selection-font-variations-state" ||
       name == "paragraph-space-before" || name == "paragraph-space-after" ||
       name == "list-depth" || name == "list-marker" || name == "task-checked")
     return styled || kind == ItemKind::TextArea || kind == ItemKind::TextEdit;
@@ -438,6 +448,16 @@ LogicalResult TextQueryOp::verify() {
         ((name == "table-preferred-width" ||
           name == "table-column-width" ||
           name == "table-cell-spacing") && isa<LengthType>(type)) ||
+        ((name == "selection-font-weight") && isa<IntType>(type)) ||
+        ((name == "selection-font-weight-state" ||
+          name == "selection-letter-spacing-state" ||
+          name == "selection-word-spacing-state" ||
+          name == "selection-font-features-state" ||
+          name == "selection-font-variations-state") && isa<CheckStateType>(type)) ||
+        ((name == "selection-letter-spacing" ||
+          name == "selection-word-spacing") && isa<LengthType>(type)) ||
+        ((name == "selection-font-features" ||
+          name == "selection-font-variations") && isa<StringType>(type)) ||
         (name == "paragraph-alignment" && isa<TextHorizontalAlignmentType>(type)) ||
         (name == "paragraph-direction" && isa<LayoutDirectionType>(type)) ||
         ((name == "paragraph-space-before" || name == "paragraph-space-after") &&

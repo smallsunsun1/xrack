@@ -516,6 +516,16 @@ pub enum FocusCommandMethod {
     SetHeadingLevel,
     SetParagraphSpaceBefore,
     SetParagraphSpaceAfter,
+    SetFontWeight,
+    ResetFontWeight,
+    SetLetterSpacing,
+    ResetLetterSpacing,
+    SetWordSpacing,
+    ResetWordSpacing,
+    SetFontFeatures,
+    ResetFontFeatures,
+    SetFontVariations,
+    ResetFontVariations,
     MergeCellRight,
     MergeCellDown,
     SplitCell,
@@ -608,6 +618,16 @@ impl FocusCommandMethod {
             "set-heading-level" => Self::SetHeadingLevel,
             "set-paragraph-space-before" => Self::SetParagraphSpaceBefore,
             "set-paragraph-space-after" => Self::SetParagraphSpaceAfter,
+            "set-font-weight" => Self::SetFontWeight,
+            "reset-font-weight" => Self::ResetFontWeight,
+            "set-letter-spacing" => Self::SetLetterSpacing,
+            "reset-letter-spacing" => Self::ResetLetterSpacing,
+            "set-word-spacing" => Self::SetWordSpacing,
+            "reset-word-spacing" => Self::ResetWordSpacing,
+            "set-font-features" => Self::SetFontFeatures,
+            "reset-font-features" => Self::ResetFontFeatures,
+            "set-font-variations" => Self::SetFontVariations,
+            "reset-font-variations" => Self::ResetFontVariations,
             "merge-cell-right" => Self::MergeCellRight,
             "merge-cell-down" => Self::MergeCellDown,
             "split-cell" => Self::SplitCell,
@@ -713,6 +733,16 @@ impl FocusCommandMethod {
                 | Self::SetHeadingLevel
                 | Self::SetParagraphSpaceBefore
                 | Self::SetParagraphSpaceAfter
+                | Self::SetFontWeight
+                | Self::ResetFontWeight
+                | Self::SetLetterSpacing
+                | Self::ResetLetterSpacing
+                | Self::SetWordSpacing
+                | Self::ResetWordSpacing
+                | Self::SetFontFeatures
+                | Self::ResetFontFeatures
+                | Self::SetFontVariations
+                | Self::ResetFontVariations
                 | Self::MergeCellRight
                 | Self::MergeCellDown
                 | Self::SplitCell
@@ -971,6 +1001,26 @@ impl FocusCommandMethod {
                     None,
                 )));
             }
+            (Self::SetFontWeight, Some(Value::Int(v))) => RichTextFormat::FontWeight(Some(
+                crate::InlineFontWeight::new(u16::try_from(v).ok()?)?,
+            )),
+            (Self::ResetFontWeight, None) => RichTextFormat::FontWeight(None),
+            (Self::SetLetterSpacing, Some(Value::Length(v))) => {
+                RichTextFormat::LetterSpacing(Some(crate::TextDistance::from_pixels(v.0)?))
+            }
+            (Self::ResetLetterSpacing, None) => RichTextFormat::LetterSpacing(None),
+            (Self::SetWordSpacing, Some(Value::Length(v))) => {
+                RichTextFormat::WordSpacing(Some(crate::TextDistance::from_pixels(v.0)?))
+            }
+            (Self::ResetWordSpacing, None) => RichTextFormat::WordSpacing(None),
+            (Self::SetFontFeatures, Some(Value::String(v))) => {
+                RichTextFormat::FontFeatures(Some(crate::OpenTypeFeatures::parse(&v)?))
+            }
+            (Self::ResetFontFeatures, None) => RichTextFormat::FontFeatures(None),
+            (Self::SetFontVariations, Some(Value::String(v))) => {
+                RichTextFormat::FontVariations(Some(crate::FontVariations::parse(&v)?))
+            }
+            (Self::ResetFontVariations, None) => RichTextFormat::FontVariations(None),
             (Self::SetHeadingLevel, Some(Value::Int(level))) => {
                 RichTextFormat::Paragraph(crate::ParagraphFormat::Heading(if level == 0 {
                     None

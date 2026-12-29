@@ -119,6 +119,34 @@ impl Instance {
                             Value::Float(view.table_column_width_percent())
                         }
                         ("table-cell-spacing", []) => Value::Length(view.table_cell_spacing()),
+                        ("selection-font-weight", []) => Value::Int(view.selection_font_weight()),
+                        ("selection-font-weight-state", []) => {
+                            Value::CheckState(view.selection_font_weight_state())
+                        }
+                        ("selection-letter-spacing", []) => {
+                            Value::Length(view.selection_letter_spacing())
+                        }
+                        ("selection-letter-spacing-state", []) => {
+                            Value::CheckState(view.selection_letter_spacing_state())
+                        }
+                        ("selection-word-spacing", []) => {
+                            Value::Length(view.selection_word_spacing())
+                        }
+                        ("selection-word-spacing-state", []) => {
+                            Value::CheckState(view.selection_word_spacing_state())
+                        }
+                        ("selection-font-features", []) => {
+                            Value::String(view.selection_font_features())
+                        }
+                        ("selection-font-features-state", []) => {
+                            Value::CheckState(view.selection_font_features_state())
+                        }
+                        ("selection-font-variations", []) => {
+                            Value::String(view.selection_font_variations())
+                        }
+                        ("selection-font-variations-state", []) => {
+                            Value::CheckState(view.selection_font_variations_state())
+                        }
                         ("heading-level", []) => Value::Int(view.heading_level()),
                         ("table-row", []) => Value::Int(view.table_row()),
                         ("table-column", []) => Value::Int(view.table_column()),

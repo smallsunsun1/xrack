@@ -620,6 +620,24 @@ LogicalResult TextCommandOp::verify() {
   if ((method == "set-table-border-color") &&
       args.size() == 1 && isa<ColorType>(args[0].getType()))
     return success();
+  if ((method == "set-font-weight") &&
+      args.size() == 1 && isa<IntType>(args[0].getType()))
+    return success();
+  if ((method == "reset-font-weight" ||
+       method == "reset-letter-spacing" ||
+       method == "reset-word-spacing" ||
+       method == "reset-font-features" ||
+       method == "reset-font-variations") &&
+      args.empty())
+    return success();
+  if ((method == "set-letter-spacing" ||
+       method == "set-word-spacing") &&
+      args.size() == 1 && isa<LengthType>(args[0].getType()))
+    return success();
+  if ((method == "set-font-features" ||
+       method == "set-font-variations") &&
+      args.size() == 1 && isa<StringType>(args[0].getType()))
+    return success();
   if ((method == "set-heading-level" || method == "set-numbered-list") && args.size() == 1 &&
       isa<IntType>(args[0].getType()))
     return success();

@@ -1066,3 +1066,59 @@ fn rich_table_merge_split_resize_and_undo_have_identical_typed_results() {
     undo(&mut p);
     assert_eq!(document(&p), before);
 }
+
+#[test]
+fn opentype_commands_select_and_restore_run_values_without_changing_text() {
+    use xrack_runtime::Length;
+    let mut p = make();
+    let doc = StyledText::from_plain_text("Air AV 中文");
+    p.set("note", doc.clone(), |ui| ui.set_note(doc.clone()));
+    select(&mut p, 6, 0);
+    let before = p.aot.component().get_measured_width();
+    command(&mut p, "font-options", |ui| ui.invoke_font_options());
+    p.assert_property("face-weight", Demo::get_face_weight, 600);
+    p.assert_property("tracking", Demo::get_tracking, Length(0.5));
+    p.assert_property("words-gap", Demo::get_words_gap, Length(5.));
+    p.assert_property("features", Demo::get_features, "'liga' 0, 'tnum' 1".into());
+    p.assert_property("axes", Demo::get_axes, "'wght' 630.5".into());
+    p.assert_property(
+        "face-weight-state",
+        Demo::get_face_weight_state,
+        CheckState::Checked,
+    );
+    p.assert_property("words-state", Demo::get_words_state, CheckState::Checked);
+    assert!(p.aot.component().get_measured_width().0 > before.0);
+    let styled = document(&p);
+    assert_eq!(styled.text(), doc.text());
+    command(&mut p, "invalid-font-options", |ui| {
+        ui.invoke_invalid_font_options()
+    });
+    assert_eq!(document(&p), styled);
+    undo(&mut p);
+    p.assert_property("axis-state", Demo::get_axis_state, CheckState::Unchecked);
+    redo(&mut p);
+    assert_eq!(document(&p), styled);
+    select(&mut p, 0, doc.text().len() as i64);
+    p.assert_property(
+        "feature-state",
+        Demo::get_feature_state,
+        CheckState::PartiallyChecked,
+    );
+    p.assert_property(
+        "tracking-state",
+        Demo::get_tracking_state,
+        CheckState::PartiallyChecked,
+    );
+    command(&mut p, "reset-font-options", |ui| {
+        ui.invoke_reset_font_options()
+    });
+    assert_eq!(document(&p), doc);
+    select(&mut p, 0, 0);
+    command(&mut p, "font-options", |ui| ui.invoke_font_options());
+    p.assert_property("axis-state", Demo::get_axis_state, CheckState::Checked);
+    assert!(p.aot.edit_focused(EditAction::Insert("F")));
+    assert!(p.interpreter.edit_focused(EditAction::Insert("F")));
+    let result = document(&p);
+    assert_eq!(result.text(), "FAir AV 中文");
+    assert_eq!(result.runs()[0].style, styled.runs()[0].style);
+}

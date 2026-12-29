@@ -36,6 +36,11 @@ struct SelectionMarks {
     subscript: CheckState,
     family: SelectionAttribute<Option<crate::FontFamilyName>>,
     size: SelectionAttribute<Option<crate::InlineFontSize>>,
+    weight: SelectionAttribute<Option<crate::InlineFontWeight>>,
+    tracking: SelectionAttribute<Option<crate::TextDistance>>,
+    words: SelectionAttribute<Option<crate::TextDistance>>,
+    features: SelectionAttribute<Option<crate::OpenTypeFeatures>>,
+    variations: SelectionAttribute<Option<crate::FontVariations>>,
     foreground: SelectionAttribute<Option<crate::Color>>,
     background: SelectionAttribute<Option<crate::Color>>,
 }
@@ -63,11 +68,21 @@ impl SelectionMarks {
         typing: Option<crate::TextStyle>,
     ) -> Self {
         let mut marks = [SelectionAttribute::Empty; 7];
+        let mut weight = SelectionAttribute::Empty;
+        let mut tracking = SelectionAttribute::Empty;
+        let mut words = SelectionAttribute::Empty;
+        let mut features = SelectionAttribute::Empty;
+        let mut variations = SelectionAttribute::Empty;
         let mut family = SelectionAttribute::Empty;
         let mut size = SelectionAttribute::Empty;
         let mut foreground = SelectionAttribute::Empty;
         let mut background = SelectionAttribute::Empty;
         let mut collect = |style: crate::TextStyle| {
+            weight.include(style.font_weight);
+            tracking.include(style.letter_spacing);
+            words.include(style.word_spacing);
+            features.include(style.font_features);
+            variations.include(style.font_variations);
             family.include(style.font_family);
             size.include(style.font_size);
             foreground.include(style.color);
@@ -104,6 +119,11 @@ impl SelectionMarks {
             SelectionAttribute::Mixed => CheckState::PartiallyChecked,
         });
         Self {
+            weight,
+            tracking,
+            words,
+            features,
+            variations,
             family,
             size,
             foreground,
@@ -409,6 +429,40 @@ impl TextView {
     pub fn table_cell_spacing(&self) -> crate::Length {
         let p = self.paragraph.get(Default::default);
         crate::Length(p.cell.map_or(0., |c| f64::from(c.table.spacing.pixels())))
+    }
+    pub fn selection_font_weight(&self) -> i64 {
+        uniform(self.marks.get(Default::default).weight).map_or(0, |n| i64::from(n.value()))
+    }
+    pub fn selection_font_weight_state(&self) -> crate::CheckState {
+        explicit_state(self.marks.get(Default::default).weight)
+    }
+    pub fn selection_letter_spacing(&self) -> crate::Length {
+        uniform(self.marks.get(Default::default).tracking)
+            .map_or(crate::Length(0.), |d| crate::Length(d.pixels().into()))
+    }
+    pub fn selection_letter_spacing_state(&self) -> crate::CheckState {
+        explicit_state(self.marks.get(Default::default).tracking)
+    }
+    pub fn selection_word_spacing(&self) -> crate::Length {
+        uniform(self.marks.get(Default::default).words)
+            .map_or(crate::Length(0.), |d| crate::Length(d.pixels().into()))
+    }
+    pub fn selection_word_spacing_state(&self) -> crate::CheckState {
+        explicit_state(self.marks.get(Default::default).words)
+    }
+    pub fn selection_font_features(&self) -> String {
+        uniform(self.marks.get(Default::default).features)
+            .map_or_else(String::new, |s| s.to_string())
+    }
+    pub fn selection_font_features_state(&self) -> crate::CheckState {
+        explicit_state(self.marks.get(Default::default).features)
+    }
+    pub fn selection_font_variations(&self) -> String {
+        uniform(self.marks.get(Default::default).variations)
+            .map_or_else(String::new, |s| s.to_string())
+    }
+    pub fn selection_font_variations_state(&self) -> crate::CheckState {
+        explicit_state(self.marks.get(Default::default).variations)
     }
     pub fn paragraph_space_after(&self) -> crate::Length {
         crate::Length(

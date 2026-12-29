@@ -416,6 +416,16 @@ struct Run {
     font_size: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     baseline: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    font_weight: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    word_spacing: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    letter_spacing: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    font_features: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    font_variations: Option<String>,
 }
 
 impl Formatted {
@@ -434,6 +444,42 @@ impl Formatted {
                     end: r.end,
                     style: TextStyle {
                         bold: r.bold,
+                        font_weight: r
+                            .font_weight
+                            .map(|n| {
+                                xrack::InlineFontWeight::new(n)
+                                    .filter(|w| (w.value() >= 600) == r.bold)
+                                    .ok_or_else(|| io::Error::other("Invalid font weight"))
+                            })
+                            .transpose()?,
+                        word_spacing: r
+                            .word_spacing
+                            .map(|n| {
+                                xrack::TextDistance::from_pixels(n)
+                                    .ok_or_else(|| io::Error::other("Invalid word spacing"))
+                            })
+                            .transpose()?,
+                        letter_spacing: r
+                            .letter_spacing
+                            .map(|n| {
+                                xrack::TextDistance::from_pixels(n)
+                                    .ok_or_else(|| io::Error::other("Invalid letter spacing"))
+                            })
+                            .transpose()?,
+                        font_features: r
+                            .font_features
+                            .map(|s| {
+                                xrack::OpenTypeFeatures::parse(&s)
+                                    .ok_or_else(|| io::Error::other("Invalid OpenType features"))
+                            })
+                            .transpose()?,
+                        font_variations: r
+                            .font_variations
+                            .map(|s| {
+                                xrack::FontVariations::parse(&s)
+                                    .ok_or_else(|| io::Error::other("Invalid font variation axes"))
+                            })
+                            .transpose()?,
                         italic: r.italic,
                         underline: r.underline,
                         strikethrough: r.strikethrough,
@@ -502,6 +548,11 @@ impl Formatted {
                     start: r.start,
                     end: r.end,
                     bold: r.style.bold,
+                    font_weight: r.style.font_weight.map(|n| n.value()),
+                    word_spacing: r.style.word_spacing.map(|n| n.pixels().into()),
+                    letter_spacing: r.style.letter_spacing.map(|n| n.pixels().into()),
+                    font_features: r.style.font_features.as_ref().map(ToString::to_string),
+                    font_variations: r.style.font_variations.as_ref().map(ToString::to_string),
                     italic: r.style.italic,
                     underline: r.style.underline,
                     strikethrough: r.style.strikethrough,
@@ -1191,6 +1242,28 @@ mod tests {
             invalid["blocks"][0]["style"]["list"] = entry;
             fs::write(&path, invalid.to_string()).unwrap();
             assert!(read(&path).is_err());
+        }
+    }
+
+    #[test]
+    fn opentype_font_choices_round_trip_and_malformed_settings_fail() {
+        let value=StyledText::from_html(r#"<p style="font-weight:600;word-spacing:7px;letter-spacing:-0.25px;font-feature-settings:'liga' 0, 'kern' 1;font-variation-settings:'wght' 640.5">AV 中</p>"#).unwrap();
+        let doc = RichDocument::from_styled_text(value.clone()).unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("axes.xrdoc");
+        save(&file, &doc).unwrap();
+        assert_eq!(read(&file).unwrap().styled_text().unwrap(), value);
+        let saved: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+        for (field, bad) in [
+            ("font_weight", serde_json::json!(0)),
+            ("word_spacing", serde_json::json!(900)),
+            ("font_variations", serde_json::json!("wght=nan")),
+            ("font_features", serde_json::json!("bad=1")),
+        ] {
+            let mut invalid = saved.clone();
+            invalid["blocks"][0]["runs"][0][field] = bad;
+            assert!(decode_document(&invalid.to_string()).is_err(), "{field}");
         }
     }
 

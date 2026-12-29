@@ -701,6 +701,11 @@ struct RunTypography {
     family: Option<xrack_runtime::FontFamilyName>,
     size: Option<xrack_runtime::InlineFontSize>,
     baseline: xrack_runtime::TextBaseline,
+    weight: Option<xrack_runtime::InlineFontWeight>,
+    word_spacing: Option<xrack_runtime::TextDistance>,
+    letter_spacing: Option<xrack_runtime::TextDistance>,
+    features: Option<xrack_runtime::OpenTypeFeatures>,
+    variations: Option<xrack_runtime::FontVariations>,
 }
 
 impl RunTypography {
@@ -710,6 +715,11 @@ impl RunTypography {
                 family: style.font_family.clone(),
                 size: style.font_size,
                 baseline: style.baseline,
+                weight: style.font_weight,
+                word_spacing: style.word_spacing,
+                letter_spacing: style.letter_spacing,
+                features: style.font_features.clone(),
+                variations: style.font_variations.clone(),
             })
         })
     }
@@ -1233,6 +1243,20 @@ impl StyledFragment {
                 .as_ref()
                 .and_then(|font| font.family.clone()),
             font_size: self.typography.as_ref().and_then(|font| font.size),
+            font_weight: self.typography.as_ref().and_then(|font| font.weight),
+            word_spacing: self.typography.as_ref().and_then(|font| font.word_spacing),
+            letter_spacing: self
+                .typography
+                .as_ref()
+                .and_then(|font| font.letter_spacing),
+            font_features: self
+                .typography
+                .as_ref()
+                .and_then(|font| font.features.clone()),
+            font_variations: self
+                .typography
+                .as_ref()
+                .and_then(|font| font.variations.clone()),
             baseline: self
                 .typography
                 .as_ref()

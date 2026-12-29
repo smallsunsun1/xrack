@@ -2339,6 +2339,7 @@ where
         let mut text_settings = paint.text.clone();
         text_settings.font_size *= scale;
         text_settings.letter_spacing *= scale;
+        text_settings.word_spacing *= scale;
 
         let scale = self.font_scale() * self.device_px_ratio;
         let invscale = 1.0 / scale;
@@ -2388,6 +2389,7 @@ where
         let mut text_settings = paint.text.clone();
         text_settings.font_size *= scale;
         text_settings.letter_spacing *= scale;
+        text_settings.word_spacing *= scale;
 
         let max_width = max_width * scale;
 
@@ -2408,6 +2410,7 @@ where
         let mut text_settings = paint.text.clone();
         text_settings.font_size *= scale;
         text_settings.letter_spacing *= scale;
+        text_settings.word_spacing *= scale;
 
         let max_width = max_width * scale;
 
@@ -2639,6 +2642,7 @@ where
         let mut text_settings = paint.text.clone();
         text_settings.font_size *= scale;
         text_settings.letter_spacing *= scale;
+        text_settings.word_spacing *= scale;
 
         let mut layout = text::shape(
             x * scale,

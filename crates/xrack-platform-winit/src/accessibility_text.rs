@@ -653,7 +653,15 @@ fn annotate_run(
     link: Option<&str>,
     system: Option<&TextSystem>,
 ) {
-    if style.bold {
+    if let Some(n) = style
+        .font_variations
+        .as_ref()
+        .and_then(|axes| axes.value(b"wght"))
+    {
+        run.set_font_weight(n.clamp(1., 1000.) as f32);
+    } else if let Some(n) = style.font_weight {
+        run.set_font_weight(n.value() as f32);
+    } else if style.bold {
         run.set_font_weight(700.);
     }
     if style.italic {

@@ -2885,7 +2885,7 @@ impl TextSystem {
                 .as_ref()
                 .map_or(family, |family| family.as_str())
         };
-        let weight = self.effective_weight(if style.bold { weight.max(700) } else { weight });
+        let weight = self.effective_weight(style.effective_weight(weight));
         let italic = italic || style.italic;
         if family.is_empty() && weight == 400 && !italic && !self.font_context().fallback.is_empty()
         {
@@ -3004,6 +3004,20 @@ impl TextSystem {
             self.system_bold_text || style.bold,
         );
         paint.set_text_baseline(Baseline::Alphabetic);
+        if let Some(features) = &style.font_features {
+            paint.set_font_features(features.settings());
+        }
+        if let Some(axes) = &style.font_variations {
+            for (tag, value) in axes.settings() {
+                paint.set_font_variation(&tag, value as f32);
+            }
+        }
+        if let Some(gap) = style.word_spacing {
+            paint.set_word_spacing(gap.pixels());
+        }
+        if let Some(gap) = style.letter_spacing {
+            paint.set_letter_spacing(gap.pixels());
+        }
         paint.set_text_decoration(TextDecoration {
             underline: style.underline,
             strikethrough: style.strikethrough,
@@ -3019,6 +3033,8 @@ impl TextSystem {
     ) -> Option<(f32, Option<[f32; 2]>)> {
         if cfg!(any(target_os = "ios", target_os = "android"))
             || paint.paint.letter_spacing() != 0.0
+            || paint.paint.word_spacing() != 0.
+            || paint.paint.has_font_features()
         {
             return None;
         }

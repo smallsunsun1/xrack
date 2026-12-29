@@ -41,6 +41,28 @@ impl InlineFontMetrics {
     }
 }
 
+/// Approximate shapers do not return glyph clusters. Use complete
+/// graphemes so composition marks and ZWJ sequences gain no internal gap.
+pub(crate) fn spaced_advance(s: &str, style: &TextStyle, width: f32) -> f32 {
+    use unicode_segmentation::UnicodeSegmentation;
+    if style.word_spacing.is_none() && style.letter_spacing.is_none() {
+        return width;
+    }
+    let letters = style.letter_spacing.map_or(0., |d| d.pixels());
+    let words = style.word_spacing.map_or(0., |d| d.pixels());
+    let delta = s
+        .graphemes(true)
+        .map(|g| {
+            if matches!(g, " " | "\u{a0}" | "\u{3000}") {
+                letters + words
+            } else {
+                letters
+            }
+        })
+        .sum::<f32>();
+    (width + delta).max(0.)
+}
+
 /// A line has one common baseline, even if individual runs move above or
 /// below it. Empty lines and smaller runs retain the editor's base strut.
 #[derive(Clone, Copy, Debug, PartialEq)]

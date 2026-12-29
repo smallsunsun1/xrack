@@ -1695,3 +1695,55 @@ fn rich_table_wrapped_links_merged_background_and_quote_follow_live_layout() {
         assert_same_pixels(&wide, &render(&mut retained, 420).0);
     }
 }
+
+#[test]
+fn opentype_spacing_moves_following_link_and_invalidates_retained_ink() {
+    use xrack_runtime::{Length, Node, StyledText};
+    let (mut retained, mut fresh) = renderers();
+    let original =
+        StyledText::from_html(r##"<span>AV North</span><a href="#map">map</a>"##).unwrap();
+    let spaced=StyledText::from_html(r##"<span style="letter-spacing:2px;word-spacing:5px">AV North</span><a href="#map">map</a>"##).unwrap();
+    let features=StyledText::from_html(r##"<span style="font-feature-settings:'kern' off;font-weight:600;font-variation-settings:'wght' 650">AV North</span><a href="#map">map</a>"##).unwrap();
+    for kind in ["StyledText", "TextArea", "TextEdit"] {
+        let mut root = Node::new("Window", None);
+        let mut field = Node::new(kind, Some("detail"));
+        for (k, n) in [
+            ("width", 360.),
+            ("height", 100.),
+            ("font-size", 26.),
+            ("padding", 0.),
+        ] {
+            field.set_property(k, Length(n).into());
+        }
+        if kind == "StyledText" {
+            field.set_property("selectable", true.into());
+        }
+        root.children.push(field);
+        let input = Interaction::default();
+        let mut draw = |r: &mut Renderer, v: &StyledText| {
+            if kind == "StyledText" {
+                root.children[0].set_property("text", v.clone().into());
+            } else {
+                root.children[0].set_editable_styled_text(v.clone());
+            }
+            let plan = xrack_layout::layout(&root, Size::new(360., 100.), &mut r.text);
+            let link = input
+                .visible_text_links(&root.children[0], &plan.children[0], &[0])
+                .next()
+                .unwrap()
+                .1;
+            (r.snapshot(&root, 360, 100, 1., &input).unwrap(), link)
+        };
+        let (base, left) = draw(&mut retained, &original);
+        let (next, right) = draw(&mut retained, &spaced);
+        assert!(
+            (right.x - left.x - 21.).abs() < 0.8,
+            "{kind}: {left:?}, {right:?}"
+        );
+        assert_ne!(base.rgba, next.rgba);
+        assert_same_pixels(&next, &draw(&mut fresh, &spaced).0);
+        let changed = draw(&mut retained, &features).0;
+        assert_same_pixels(&changed, &draw(&mut fresh, &features).0);
+        assert_same_pixels(&base, &draw(&mut retained, &original).0);
+    }
+}

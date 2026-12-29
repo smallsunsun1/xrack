@@ -529,6 +529,14 @@ mod tests {
     fn paragraph_quote_backspace_decreases_one_level_then_becomes_editable_body() {
         let mut note = Note(StyledText::from_markdown("> > Hello").unwrap());
         let (mut input, _) = focus(&note);
+        input.editor.as_mut().unwrap().place_caret(
+            note.0.text(),
+            TextPosition {
+                offset: 0,
+                trailing: false,
+            },
+            false,
+        );
         for depth in [1, 0] {
             let scene = note.render();
             assert!(input.edit_text(

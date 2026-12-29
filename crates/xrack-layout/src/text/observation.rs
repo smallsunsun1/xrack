@@ -58,10 +58,11 @@ impl EditorMeasure<'_> {
                     crate::InlineFontMetrics::resolve(style, size, &scale)
                 };
                 let measure = |value: &str, style: &xrack_runtime::TextStyle| {
-                    metrics
+                    let width = metrics
                         .borrow_mut()
                         .measure_node_at_size(node, value, font(style).size, f32::MAX)
-                        .width
+                        .width;
+                    super::typography::spaced_advance(value, style, width)
                 };
                 let lists = crate::ListLayout::measure(styles, size, width);
                 return TextAreaLayout::shaped_document(

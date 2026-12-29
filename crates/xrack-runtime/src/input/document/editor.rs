@@ -478,6 +478,9 @@ impl RichDocument {
     pub fn toggle_mark(&mut self, mark: DocumentMark) -> Result<(), DocumentError> {
         let all = self.selection_mark(mark)? == SelectionAttribute::Uniform(true);
         self.format_selection(|mut style| {
+            if mark == DocumentMark::Bold {
+                style.font_weight = None;
+            }
             *mark.flag(&mut style) = !all;
             style
         })

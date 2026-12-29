@@ -10,110 +10,103 @@ use crate::{
     geometry::{Position, Transform2D},
 };
 
-const MAX_FONT_VARIATIONS: usize = 4;
+const INLINE_AXES: usize = 4;
 
-/// Compact inline storage for font variation axis settings.
-///
-/// Stores up to 4 variation axis overrides (e.g. weight, italic, slant, width)
-/// without heap allocation. Each entry is a (tag, value) pair where the tag is
-/// the 4-byte OpenType axis tag stored as a `u32`.
+/// Keep common weight, italic, slant and width choices inline. Wider
+/// variation palettes share their ordered data across cloned paints.
 #[derive(Clone, Debug)]
-pub(crate) struct FontVariations {
-    entries: [(u32, f32); MAX_FONT_VARIATIONS],
-    len: u8,
+pub(crate) enum FontVariations {
+    Inline {
+        entries: [(u32, f32); INLINE_AXES],
+        len: u8,
+    },
+    Shared(Rc<Vec<(u32, f32)>>),
 }
-
 impl Default for FontVariations {
     fn default() -> Self {
-        Self {
-            entries: [(0, 0.0); MAX_FONT_VARIATIONS],
+        Self::Inline {
+            entries: [(0, 0.); INLINE_AXES],
             len: 0,
         }
     }
 }
-
 impl Hash for FontVariations {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        // Sort entries by tag before hashing to ensure order-independence.
-        let len = self.len as usize;
-        let mut sorted = self.entries;
-        sorted[..len].sort_unstable_by_key(|&(tag, _)| tag);
-        for &(tag, val) in &sorted[..len] {
+        for (tag, value) in self.iter() {
             tag.hash(state);
-            val.to_bits().hash(state);
+            value.to_bits().hash(state);
         }
     }
 }
-
 impl FontVariations {
-    /// Converts a 4-byte tag (e.g. `b"wght"`) to its `u32` representation.
     pub(crate) fn tag_to_u32(tag: &[u8; 4]) -> u32 {
         u32::from_be_bytes(*tag)
     }
-
-    /// Sets a variation axis value. If the tag already exists, updates it.
-    /// Panics if the collection is full and the tag is new.
+    fn entries(&self) -> &[(u32, f32)] {
+        match self {
+            Self::Inline { entries, len } => &entries[..usize::from(*len)],
+            Self::Shared(v) => v.as_slice(),
+        }
+    }
     pub(crate) fn set(&mut self, tag: u32, value: f32) {
-        for i in 0..self.len as usize {
-            if self.entries[i].0 == tag {
-                self.entries[i].1 = value;
-                return;
+        if !value.is_finite() {
+            return;
+        }
+        let slot = self.entries().binary_search_by_key(&tag, |p| p.0);
+        match self {
+            Self::Inline { entries, len } => match slot {
+                Ok(i) => entries[i].1 = value,
+                Err(i) if usize::from(*len) < INLINE_AXES => {
+                    entries.copy_within(i..usize::from(*len), i + 1);
+                    entries[i] = (tag, value);
+                    *len += 1;
+                }
+                Err(i) => {
+                    let mut items = entries.to_vec();
+                    items.insert(i, (tag, value));
+                    *self = Self::Shared(Rc::new(items));
+                }
+            },
+            Self::Shared(v) => {
+                let items = Rc::make_mut(v);
+                match slot {
+                    Ok(i) => items[i].1 = value,
+                    Err(i) => items.insert(i, (tag, value)),
+                }
             }
         }
-        assert!(
-            (self.len as usize) < MAX_FONT_VARIATIONS,
-            "FontVariations: too many axes (max {})",
-            MAX_FONT_VARIATIONS
-        );
-        self.entries[self.len as usize] = (tag, value);
-        self.len += 1;
     }
-
-    /// Gets the value for a variation axis, or `None` if not set.
     pub(crate) fn get(&self, tag: u32) -> Option<f32> {
-        for i in 0..self.len as usize {
-            if self.entries[i].0 == tag {
-                return Some(self.entries[i].1);
-            }
-        }
-        None
+        self.entries().iter().find(|p| p.0 == tag).map(|p| p.1)
     }
-
-    /// Removes a variation axis. Returns whether the tag was present.
     pub(crate) fn remove(&mut self, tag: u32) -> bool {
-        for i in 0..self.len as usize {
-            if self.entries[i].0 == tag {
-                // Swap-remove
-                let last = self.len as usize - 1;
-                self.entries[i] = self.entries[last];
-                self.entries[last] = (0, 0.0);
-                self.len -= 1;
-                return true;
+        let Ok(i) = self.entries().binary_search_by_key(&tag, |p| p.0) else {
+            return false;
+        };
+        match self {
+            Self::Inline { entries, len } => {
+                entries.copy_within(i + 1..usize::from(*len), i);
+                *len -= 1;
+            }
+            Self::Shared(v) => {
+                Rc::make_mut(v).remove(i);
             }
         }
-        false
+        true
     }
-
-    /// Returns true if no variation axes are set.
     pub(crate) fn is_empty(&self) -> bool {
-        self.len == 0
+        self.entries().is_empty()
     }
-
-    /// Iterates over all set (tag, value) pairs.
     pub(crate) fn iter(&self) -> impl Iterator<Item = (u32, f32)> + '_ {
-        self.entries[..self.len as usize].iter().copied()
+        self.entries().iter().copied()
     }
-
-    /// Computes a hash of the variation settings for use in cache keys.
     pub(crate) fn hash(&self) -> u64 {
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        Hash::hash(self, &mut hasher);
-        hasher.finish()
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        Hash::hash(self, &mut h);
+        h.finish()
     }
-
-    /// Removes all variation axes.
     pub(crate) fn clear(&mut self) {
-        self.len = 0;
+        *self = Self::default();
     }
 }
 
@@ -617,11 +610,11 @@ pub struct TextSettings {
     pub(crate) font_ids: [Option<FontId>; 8],
     pub(crate) font_size: f32,
     pub(crate) letter_spacing: f32,
+    pub(crate) word_spacing: f32,
+    pub(crate) features: Option<Rc<[rustybuzz::Feature]>>,
     pub(crate) text_baseline: Baseline,
     pub(crate) text_align: Align,
     pub(crate) font_variations: FontVariations,
-    // Older serialized paints predate this field; default it so they keep
-    // deserializing. `TextDecoration::default()` is all-false, i.e. no decoration.
     pub(crate) text_decoration: TextDecoration,
 }
 
@@ -631,6 +624,8 @@ impl Default for TextSettings {
             font_ids: Default::default(),
             font_size: 16.0,
             letter_spacing: 0.0,
+            word_spacing: 0.,
+            features: None,
             text_baseline: Baseline::default(),
             text_align: Align::default(),
             font_variations: FontVariations::default(),
@@ -1726,6 +1721,33 @@ impl Paint {
         self.text
             .font_variations
             .remove(FontVariations::tag_to_u32(b"slnt"));
+    }
+
+    /// Extra advance for a space glyph in logical pixels.
+    pub fn word_spacing(&self) -> f32 {
+        self.text.word_spacing
+    }
+    /// Set the extra space advance. Non-finite values leave the paint unchanged.
+    pub fn set_word_spacing(&mut self, space: f32) {
+        if space.is_finite() {
+            self.text.word_spacing = space;
+        }
+    }
+    /// Use whole-run OpenType features when shaping and measuring. An empty
+    /// list restores the face defaults. Tags are four ASCII bytes.
+    pub fn set_font_features(&mut self, settings: &[([u8; 4], u16)]) {
+        self.text.features = (!settings.is_empty()).then(|| {
+            settings
+                .iter()
+                .map(|(tag, value)| {
+                    rustybuzz::Feature::new(ttf_parser::Tag::from_bytes(tag), u32::from(*value), ..)
+                })
+                .collect()
+        });
+    }
+    /// Whether the paint requests any explicit OpenType feature values.
+    pub fn has_font_features(&self) -> bool {
+        self.text.features.is_some()
     }
 
     // --- Generic font variation API ---

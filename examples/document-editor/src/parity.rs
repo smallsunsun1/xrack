@@ -673,3 +673,82 @@ fn rich_table_note_toolbar_operates_in_chinese_and_english_with_a_shared_history
         );
     }
 }
+
+#[test]
+fn rich_note_paragraph_font_and_cell_panels_share_focus_and_undo_in_both_locales() {
+    let _guard = word_meter::register().unwrap();
+    let program = editor_program();
+    for locale in ["zh-CN", "en-US"] {
+        let lang = xrack::LocaleContext::default();
+        lang.set_locale(locale).unwrap();
+        let compiled = RichPad::new();
+        let interpreted = program.create("RichPad").unwrap();
+        xrack::Component::set_locale_context(&compiled, lang.clone());
+        xrack::Component::set_locale_context(&interpreted, lang);
+        let size = Size::new(960., 724.);
+        let mut a = UiDriver::headless(compiled, size);
+        let mut b = UiDriver::headless(interpreted, size);
+        let original = a.component().get_note();
+        let mut click = |id: &str| {
+            a.click(id);
+            b.click(id);
+            let value = a.component().get_note();
+            assert_eq!(
+                b.component().get("note").unwrap(),
+                Value::StyledText(value.clone()),
+                "{locale} {id}"
+            );
+            value
+        };
+        click("select");
+        click("show-layout");
+        assert_eq!(click("quote-tool").paragraph_style_at(0).quote_depth, 1);
+        assert_eq!(click("undo"), original);
+        assert_eq!(
+            click("indent-tool")
+                .paragraph_style_at(0)
+                .first_line_indent
+                .pixels(),
+            28.
+        );
+        assert_eq!(click("undo"), original);
+        assert_eq!(
+            click("spacing-tool")
+                .paragraph_style_at(0)
+                .line_height
+                .resolve(12.),
+            18.
+        );
+        assert_eq!(click("undo"), original);
+        click("advanced-type");
+        assert_eq!(
+            click("weight-tool").runs()[0]
+                .style
+                .font_weight
+                .unwrap()
+                .value(),
+            600
+        );
+        assert_eq!(click("undo"), original);
+        assert_eq!(
+            click("axes-tool").runs()[0]
+                .style
+                .font_variations
+                .as_ref()
+                .unwrap()
+                .value(b"wght"),
+            Some(720.)
+        );
+        assert_eq!(click("undo"), original);
+        click("type-done");
+        click("show-table");
+        let blank = click("table-insert");
+        click("show-cells");
+        let merged = click("merge-right");
+        assert_eq!(merged.table_at(1).unwrap().len(), 3);
+        assert_eq!(click("split-cell"), blank);
+        assert_eq!(click("undo"), merged);
+        assert_eq!(click("undo"), blank);
+        assert_eq!(click("undo"), original);
+    }
+}

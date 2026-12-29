@@ -377,7 +377,7 @@ fn css_color(out: &mut String, color: crate::Color) {
 
 fn write_span(out: &mut String, value: &str, style: TextStyle) {
     let marks = [
-        (style.bold, "<b>", "</b>"),
+        (style.bold && style.font_weight.is_none(), "<b>", "</b>"),
         (style.italic, "<i>", "</i>"),
         (style.underline, "<u>", "</u>"),
         (style.strikethrough, "<s>", "</s>"),
@@ -401,7 +401,12 @@ fn write_span(out: &mut String, value: &str, style: TextStyle) {
     let has_css = style.color.is_some()
         || style.background.is_some()
         || style.font_family.is_some()
-        || style.font_size.is_some();
+        || style.font_size.is_some()
+        || style.word_spacing.is_some()
+        || style.letter_spacing.is_some()
+        || style.font_weight.is_some()
+        || style.font_features.is_some()
+        || style.font_variations.is_some();
     if has_css {
         out.push_str("<span style=\"");
         if let Some(color) = style.color {
@@ -428,6 +433,33 @@ fn write_span(out: &mut String, value: &str, style: TextStyle) {
                 out.push(';');
             }
             let _ = write!(out, "font-size:{}px", size.pixels());
+        }
+        let mut write_css = |name: &str, text: String| {
+            if !out.ends_with('"') {
+                out.push(';');
+            }
+            out.push_str(name);
+            out.push(':');
+            if text.is_empty() {
+                out.push_str("normal");
+            } else {
+                escape(out, &text);
+            }
+        };
+        if let Some(v) = style.font_weight {
+            write_css("font-weight", v.value().to_string());
+        }
+        if let Some(v) = style.letter_spacing {
+            write_css("letter-spacing", format!("{}px", v.pixels()));
+        }
+        if let Some(v) = style.word_spacing {
+            write_css("word-spacing", format!("{}px", v.pixels()));
+        }
+        if let Some(settings) = style.font_features.as_ref() {
+            write_css("font-feature-settings", settings.to_string());
+        }
+        if let Some(axes) = style.font_variations.as_ref() {
+            write_css("font-variation-settings", axes.to_string());
         }
         out.push_str("\">");
     }

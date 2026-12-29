@@ -5,7 +5,9 @@ use unicode_segmentation::UnicodeSegmentation;
 mod css;
 mod editor;
 mod export;
+mod font_options;
 mod images;
+pub use font_options::{FontVariations, InlineFontWeight, OpenTypeFeatures};
 #[cfg(test)]
 mod import_tests;
 pub use images::{INLINE_OBJECT, InlineImage, StyledImage};

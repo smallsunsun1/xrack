@@ -529,6 +529,8 @@ export component TextPreview inherits Window {
 }
 
 // One two-way value, no host edit callback and no separate undo stack.
+export enum PadPanel { Paragraphs, Lists, Links, Table, Layout, Typography, Cells }
+
 export component RichPad inherits Window {
     title <- @tr("pad-window");
     width: 960px; height: 724px;
@@ -539,15 +541,14 @@ export component RichPad inherits Window {
     private property <bool> ready <- !body.input-method-composing;
     private property <bool> has-selection <- body.selection-start-offset != body.selection-end-offset;
     private property <string> family: "sans-serif";
-    private property <bool> list-tools: false;
-    private property <bool> link-tools: false;
-    private property <bool> table-tools: false;
+    private property <PadPanel> panel: PadPanel.paragraphs;
+    private property <bool> list-tools <- root.panel == PadPanel.lists;
+    private property <bool> link-tools <- root.panel == PadPanel.links;
+    private property <bool> table-tools <- root.panel == PadPanel.table;
     private property <bool> in-cell <- body.table-row >= 0;
     private property <string> link-address: "";
     private function edit-link() {
-        root.list-tools = false;
-        root.table-tools = false;
-        root.link-tools = !root.link-tools;
+        root.panel = root.link-tools ? PadPanel.paragraphs : PadPanel.links;
         root.link-address = body.selection-link;
     }
     private function apply-link() {
@@ -652,7 +653,7 @@ export component RichPad inherits Window {
                         caption <- root.list-tools ? @tr("pad-paragraph-tools") : @tr("pad-list-tools");
                         available <- root.ready;
                         mark <- root.list-tools ? CheckState.checked : CheckState.unchecked;
-                        triggered => { root.link-tools = false; root.table-tools = false; root.list-tools = !root.list-tools; }
+                        triggered => { root.panel = root.list-tools ? PadPanel.paragraphs : PadPanel.lists; }
                     }
                     show-links := Tool {
                         caption <- @tr("pad-links"); available <- root.ready;
@@ -798,9 +799,164 @@ export component RichPad inherits Window {
                         text <- root.in-cell ? @tr("pad-cell", row: body.table-row + 1, col: body.table-column + 1) : @tr("pad-table-hint");
                         font-size: 14px; horizontal-stretch: 1; vertical-alignment: center; overflow: elide; color: #145c49;
                     }
-                    table-done := Tool { caption <- @tr("pad-table-done"); triggered => { root.table-tools = false; body.focus(); } }
+                    show-cells := Tool {
+                        caption <- @tr("pad-cells"); available <- root.ready && root.in-cell;
+                        triggered => { root.panel = PadPanel.cells; }
+                    }
+                    table-done := Tool { caption <- @tr("pad-table-done"); triggered => { root.panel = PadPanel.paragraphs; body.focus(); } }
                 }
-                if !root.list-tools && !root.link-tools && !root.table-tools: HorizontalLayout {
+                if root.panel == PadPanel.layout: HorizontalLayout {
+                    height: 34px; spacing: 6px;
+                    justify-tool := Tool {
+                        caption <- @tr("pad-justify"); available <- root.ready;
+                        mark <- body.paragraph-alignment == TextHorizontalAlignment.justify ? CheckState.checked : CheckState.unchecked;
+                        triggered => { body.focus(); body.set-paragraph-alignment(TextHorizontalAlignment.justify); }
+                    }
+                    quote-tool := Tool {
+                        caption <- @tr("pad-blockquote"); available <- root.ready && !root.in-cell;
+                        mark <- body.quote-depth > 0 ? CheckState.checked : CheckState.unchecked;
+                        triggered => { body.focus(); body.set-quote-depth(body.quote-depth > 0 ? 0 : 1); }
+                    }
+                    indent-tool := Tool {
+                        caption <- @tr("pad-indent-first"); available <- root.ready;
+                        mark <- body.first-line-indent != 0px ? CheckState.checked : CheckState.unchecked;
+                        triggered => { body.focus(); body.set-first-line-indent(body.first-line-indent == 0px ? 28px : 0px); }
+                    }
+                    margin-tool := Tool {
+                        caption <- @tr("pad-insets"); available <- root.ready;
+                        mark <- body.paragraph-margin-left > 0px ? CheckState.checked : CheckState.unchecked;
+                        triggered => {
+                            body.focus();
+                            body.set-paragraph-margin-left(body.paragraph-margin-left > 0px ? 0px : 20px);
+                            body.set-paragraph-margin-right(body.paragraph-margin-right > 0px ? 0px : 20px);
+                        }
+                    }
+                    spacing-tool := Tool {
+                        caption <- @tr("pad-spacing"); available <- root.ready;
+                        mark <- body.paragraph-line-height-factor == 1.5 ? CheckState.checked : CheckState.unchecked;
+                        triggered => {
+                            body.focus();
+                            if body.paragraph-line-height-factor == 1.5 { body.reset-paragraph-line-height(); }
+                            else { body.set-paragraph-line-height-factor(1.5); }
+                        }
+                    }
+                    shade-tool := Tool {
+                        caption <- @tr("pad-shade"); available <- root.ready;
+                        mark <- body.paragraph-background == #edf4ea ? CheckState.checked : CheckState.unchecked;
+                        triggered => {
+                            body.focus();
+                            if body.paragraph-background == #edf4ea { body.reset-paragraph-background(); }
+                            else { body.set-paragraph-background(#edf4ea); }
+                        }
+                    }
+                    rule-tool := Tool {
+                        caption <- @tr("pad-rule"); available <- root.ready && !root.in-cell;
+                        triggered => { body.focus(); body.insert-horizontal-rule(); }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    advanced-type := Tool {
+                        caption <- @tr("pad-typography");
+                        triggered => { root.panel = PadPanel.typography; }
+                    }
+                    layout-done := Tool { caption <- @tr("pad-table-done"); triggered => { root.panel = PadPanel.paragraphs; body.focus(); } }
+                }
+                if root.panel == PadPanel.typography: HorizontalLayout {
+                    height: 34px; spacing: 6px;
+                    weight-tool := Tool {
+                        caption <- @tr("pad-semi"); mark <- body.selection-font-weight-state; available <- root.ready;
+                        triggered => {
+                            body.focus();
+                            if body.selection-font-weight == 600 { body.reset-font-weight(); }
+                            else { body.set-font-weight(600); }
+                        }
+                    }
+                    tracking-tool := Tool {
+                        caption <- @tr("pad-letter-gap"); mark <- body.selection-letter-spacing-state; available <- root.ready;
+                        triggered => {
+                            body.focus();
+                            if body.selection-letter-spacing == 2px { body.reset-letter-spacing(); }
+                            else { body.set-letter-spacing(2px); }
+                        }
+                    }
+                    word-gap-tool := Tool {
+                        caption <- @tr("pad-word-gap"); mark <- body.selection-word-spacing-state; available <- root.ready;
+                        triggered => {
+                            body.focus();
+                            if body.selection-word-spacing == 6px { body.reset-word-spacing(); }
+                            else { body.set-word-spacing(6px); }
+                        }
+                    }
+                    tabular-tool := Tool {
+                        caption <- @tr("pad-tabular"); available <- root.ready;
+                        mark <- body.selection-font-features == "'tnum' 1" ? CheckState.checked : CheckState.unchecked;
+                        triggered => {
+                            body.focus();
+                            if body.selection-font-features == "'tnum' 1" { body.reset-font-features(); }
+                            else { body.set-font-features("tnum=1"); }
+                        }
+                    }
+                    ligatures-tool := Tool {
+                        caption <- @tr("pad-no-ligatures"); available <- root.ready;
+                        mark <- body.selection-font-features == "'liga' 0" ? CheckState.checked : CheckState.unchecked;
+                        triggered => {
+                            body.focus();
+                            if body.selection-font-features == "'liga' 0" { body.reset-font-features(); }
+                            else { body.set-font-features("liga=0"); }
+                        }
+                    }
+                    axes-tool := Tool {
+                        caption <- @tr("pad-axes"); mark <- body.selection-font-variations-state; available <- root.ready;
+                        triggered => {
+                            body.focus();
+                            if body.selection-font-variations != "" { body.reset-font-variations(); }
+                            else { body.set-font-variations("wght=720"); }
+                        }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    type-done := Tool { caption <- @tr("pad-table-done"); triggered => { root.panel = PadPanel.paragraphs; body.focus(); } }
+                }
+                if root.panel == PadPanel.cells: HorizontalLayout {
+                    height: 34px; spacing: 6px;
+                    merge-right := Tool {
+                        caption <- @tr("pad-merge-right");
+                        available <- root.ready && root.in-cell && body.table-column + body.table-column-span < body.table-columns;
+                        triggered => { body.focus(); body.merge-cell-right(); }
+                    }
+                    merge-down := Tool {
+                        caption <- @tr("pad-merge-down");
+                        available <- root.ready && root.in-cell && body.table-row + body.table-row-span < body.table-rows;
+                        triggered => { body.focus(); body.merge-cell-down(); }
+                    }
+                    split-cell := Tool {
+                        caption <- @tr("pad-split"); available <- root.ready && root.in-cell && (body.table-row-span > 1 || body.table-column-span > 1);
+                        triggered => { body.focus(); body.split-cell(); }
+                    }
+                    Rectangle { width: 1px; background: #dfe7e2; }
+                    fit-grid := Tool {
+                        caption <- @tr("pad-fit"); available <- root.ready && root.in-cell;
+                        mark <- body.table-width-percent == 100.0 ? CheckState.checked : CheckState.unchecked;
+                        triggered => {
+                            body.focus();
+                            if body.table-width-percent == 100.0 { body.reset-table-width(); }
+                            else { body.set-table-width-percent(100.0); }
+                        }
+                    }
+                    grid-padding := Tool {
+                        caption <- @tr("pad-air"); available <- root.ready && root.in-cell;
+                        triggered => { body.focus(); body.set-cell-padding(8px); }
+                    }
+                    grid-stroke := Tool {
+                        caption <- @tr("pad-edge"); available <- root.ready && root.in-cell;
+                        triggered => { body.focus(); body.set-table-border-color(#448272); }
+                    }
+                    Label {
+                        horizontal-stretch: 1; color: #145c49; vertical-alignment: center; overflow: elide; font-size: 14px;
+                        text <- root.in-cell ? @tr("pad-span", rows: body.table-row-span, cols: body.table-column-span) : "";
+                    }
+                    cells-back := Tool { caption <- @tr("pad-table"); triggered => { root.panel = PadPanel.table; } }
+                    cells-done := Tool { caption <- @tr("pad-table-done"); triggered => { root.panel = PadPanel.paragraphs; body.focus(); } }
+                }
+                if root.panel == PadPanel.paragraphs: HorizontalLayout {
                     height: 34px; spacing: 6px;
                     normal-block := Tool {
                         caption <- @tr("pad-paragraph"); available <- root.ready;
@@ -845,9 +1001,13 @@ export component RichPad inherits Window {
                             body.set-paragraph-space-after(body.paragraph-space-after > 0px ? 0px : 12px);
                         }
                     }
+                    show-layout := Tool {
+                        caption <- @tr("pad-layout"); available <- root.ready;
+                        triggered => { root.panel = PadPanel.layout; }
+                    }
                     show-table := Tool {
                         caption <- @tr("pad-table"); available <- root.ready;
-                        triggered => { root.table-tools = true; }
+                        triggered => { root.panel = PadPanel.table; }
                     }
                     Rectangle { width: 10px; }
                     Label {
@@ -867,7 +1027,9 @@ export component RichPad inherits Window {
         }
         Label {
             height: 22px; font-size: 14px; color: #516960; overflow: elide;
-            text <- body.input-method-composing ? @tr("demo-composing", text: body.preedit-text) : @tr("pad-hint");
+            text <- body.input-method-composing ? @tr("demo-composing", text: body.preedit-text) :
+                (root.panel == PadPanel.typography ? @tr("pad-try-axis") :
+                    (root.in-cell ? @tr("pad-flow-hint") : @tr("pad-hint")));
         }
     }
 }

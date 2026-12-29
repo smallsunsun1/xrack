@@ -12,6 +12,11 @@ pub enum RichTextFormat {
     Foreground(Option<crate::Color>),
     Background(Option<crate::Color>),
     FontSize(Option<crate::InlineFontSize>),
+    FontWeight(Option<crate::InlineFontWeight>),
+    LetterSpacing(Option<crate::TextDistance>),
+    WordSpacing(Option<crate::TextDistance>),
+    FontFeatures(Option<crate::OpenTypeFeatures>),
+    FontVariations(Option<crate::FontVariations>),
     FontFamily(Option<crate::FontFamilyName>),
     ToggleBaseline(crate::TextBaseline),
     Link(Option<String>),
@@ -23,12 +28,20 @@ impl RichTextFormat {
     pub fn change_typing_style(&self, mut style: TextStyle) -> TextStyle {
         match self {
             Self::Toggle(mark) => {
+                if *mark == DocumentMark::Bold {
+                    style.font_weight = None;
+                }
                 let flag = mark.flag(&mut style);
                 *flag = !*flag;
             }
             Self::Foreground(color) => style.color = *color,
             Self::Background(color) => style.background = *color,
             Self::FontSize(size) => style.font_size = *size,
+            Self::FontWeight(value) => style.set_font_weight(*value),
+            Self::LetterSpacing(value) => style.letter_spacing = *value,
+            Self::WordSpacing(value) => style.word_spacing = *value,
+            Self::FontFeatures(value) => style.font_features = value.clone(),
+            Self::FontVariations(value) => style.font_variations = value.clone(),
             Self::FontFamily(name) => style.font_family = name.clone(),
             Self::ToggleBaseline(target) => {
                 style.baseline = if style.baseline == *target {
@@ -187,7 +200,12 @@ impl StyledText {
         for (part, style, _) in self.spans(range.clone()) {
             let mut changed = style.clone();
             match &format {
-                RichTextFormat::Toggle(mark) => *mark.flag(&mut changed) = !all,
+                RichTextFormat::Toggle(mark) => {
+                    if *mark == DocumentMark::Bold {
+                        changed.font_weight = None;
+                    }
+                    *mark.flag(&mut changed) = !all;
+                }
                 RichTextFormat::ToggleBaseline(target) => {
                     changed.baseline = if all {
                         crate::TextBaseline::Normal

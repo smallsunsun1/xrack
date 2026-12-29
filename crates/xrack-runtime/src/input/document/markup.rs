@@ -786,7 +786,10 @@ impl Import {
                 self.text.paragraph = block.style;
                 preserve_spaces |= block.preserve;
             }
-            "b" | "strong" => self.text.style.bold = true,
+            "b" | "strong" => {
+                self.text.style.bold = true;
+                self.text.style.font_weight = None;
+            }
             "i" | "em" => self.text.style.italic = true,
             "u" | "ins" => self.text.style.underline = true,
             "del" | "s" | "strike" => self.text.style.strikethrough = true,
@@ -1196,7 +1199,42 @@ fn inline_style(
                     style.background = color;
                 }
             }
-            ("font-weight", "bold" | "700") => style.bold = true,
+            ("font-weight", "bold") => {
+                style.bold = true;
+                style.font_weight = None;
+            }
+            ("font-weight", "normal") => style.set_font_weight(crate::InlineFontWeight::new(400)),
+            ("font-weight", n) => {
+                let w = n
+                    .parse()
+                    .ok()
+                    .and_then(crate::InlineFontWeight::new)
+                    .ok_or(Markup("weight outside 1..1000"))?;
+                style.set_font_weight(Some(w));
+            }
+            ("letter-spacing" | "word-spacing", v) => {
+                let gap = if v == "normal" {
+                    crate::TextDistance::default()
+                } else {
+                    css::distance(v)?
+                };
+                if name == "word-spacing" {
+                    style.word_spacing = Some(gap)
+                } else {
+                    style.letter_spacing = Some(gap)
+                }
+            }
+            ("font-feature-settings", _) => {
+                style.font_features = Some(
+                    crate::OpenTypeFeatures::parse(original)
+                        .ok_or(Markup("invalid OpenType features"))?,
+                )
+            }
+            ("font-variation-settings", _) => {
+                style.font_variations = Some(
+                    crate::FontVariations::parse(original).ok_or(Markup("invalid font axes"))?,
+                )
+            }
             ("font-style", "italic") => style.italic = true,
             ("font-family", "monospace" | "'monospace'" | "\"monospace\"") => {
                 style.monospace = true

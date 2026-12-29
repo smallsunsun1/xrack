@@ -234,10 +234,11 @@ pub use image_asset::{ImageAsset, ImageIdentity, ImagePixels, LoadedAnimation, L
 pub use input::document::{
     DocumentBlock, DocumentBlockId, DocumentBlockKind, DocumentChange, DocumentError, DocumentMark,
     DocumentModel, DocumentPosition, DocumentSection, DocumentSelection, FontFamilyName,
-    HeadingLevel, INLINE_OBJECT, InlineFontSize, InlineImage, LineScale, ListItem, ListKind,
-    ListMarker, ParagraphFormat, ParagraphLineHeight, ParagraphSpace, ParagraphStyle, RichDocument,
-    RichTextFormat, SelectionAttribute, StyledImage, StyledParagraph, TableCell, TableCellFormat,
-    TableFormat, TableOperation, TableUpdate, TableWidth, TextBaseline, TextDistance, TextDocument,
+    FontVariations, HeadingLevel, INLINE_OBJECT, InlineFontSize, InlineFontWeight, InlineImage,
+    LineScale, ListItem, ListKind, ListMarker, OpenTypeFeatures, ParagraphFormat,
+    ParagraphLineHeight, ParagraphSpace, ParagraphStyle, RichDocument, RichTextFormat,
+    SelectionAttribute, StyledImage, StyledParagraph, TableCell, TableCellFormat, TableFormat,
+    TableOperation, TableUpdate, TableWidth, TextBaseline, TextDistance, TextDocument,
 };
 pub use input::gamepad::GamepadEvent;
 pub use input_mask::{InputMask, MaskDelete, MaskEdit};

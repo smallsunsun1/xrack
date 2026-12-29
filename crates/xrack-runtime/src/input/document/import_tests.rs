@@ -21,6 +21,13 @@ fn rich_blocks_preserve_one_hard_boundary_and_authored_empty_paragraphs() {
     let code = StyledText::from_markdown("A\n\n```rust\nlet a = 3;\n  B\n```\n\nC").unwrap();
     assert_eq!(code.text(), "A\nlet a = 3;\n  B\nC");
     assert!(code.runs()[0].style.monospace);
+    assert_eq!(
+        RichDocument::from_styled_text(code.clone())
+            .unwrap()
+            .styled_text()
+            .unwrap(),
+        code
+    );
 }
 
 #[test]
@@ -246,4 +253,102 @@ fn rich_table_rejects_overlap_holes_and_out_of_range_spans_before_resolving_asse
         }
         assert!(ordinary.with_paragraphs(entries).is_err());
     }
+}
+
+#[test]
+fn opentype_settings_keep_explicit_tags_in_storage_undo_and_clipboard() {
+    let input = r##"<p style="font-weight:600;word-spacing:6px;letter-spacing:0.5px"><span style="font-feature-settings:'liga' off, 'kern' 1;font-variation-settings:'wght' 651.5, 'wdth' 93.25">AV office عربى</span></p>"##;
+    let value = StyledText::from_html(input).unwrap();
+    let style = &value.runs()[0].style;
+    assert_eq!(style.effective_weight(400), 600);
+    assert_eq!(style.word_spacing.unwrap().pixels(), 6.);
+    assert_eq!(style.letter_spacing.unwrap().pixels(), 0.5);
+    assert_eq!(
+        style.font_features.as_ref().unwrap().settings(),
+        &[(*b"kern", 1), (*b"liga", 0)]
+    );
+    assert_eq!(
+        style.font_variations.as_ref().unwrap().value(b"wght"),
+        Some(651.5)
+    );
+    let html = value.to_html();
+    assert_eq!(StyledText::from_html(&html).unwrap(), value, "{html}");
+    assert_eq!(
+        StyledText::from_clipboard_html(value.text(), &html),
+        Some(value.clone())
+    );
+    let mut doc = RichDocument::from_styled_text(value.clone()).unwrap();
+    doc.select_offsets(0, value.text().len()).unwrap();
+    doc.toggle_mark(DocumentMark::Bold).unwrap();
+    assert_eq!(
+        doc.styled_text().unwrap().runs()[0]
+            .style
+            .effective_weight(400),
+        400
+    );
+    assert!(doc.undo());
+    assert_eq!(doc.styled_text().unwrap(), value);
+    let other = OpenTypeFeatures::parse("liga=1,kern=1,liga=0").unwrap();
+    assert_eq!(style.font_features.as_ref(), Some(&other));
+    const TAGS: &[([u8; 4], u16)] = &[(*b"kern", 1), (*b"liga", 0)];
+    let literal = OpenTypeFeatures::from_compiled(TAGS);
+    assert_eq!(other, literal);
+    assert_eq!(
+        style.font_variations.as_ref(),
+        FontVariations::parse("wdth=93.25, wght=651.5").as_ref()
+    );
+    let plain = value
+        .with_format(0..value.text().len(), RichTextFormat::Clear)
+        .unwrap();
+    assert!(plain.runs().is_empty());
+}
+
+#[test]
+fn opentype_input_checks_tags_limits_and_numeric_domains() {
+    for item in [
+        "kern=-1",
+        "ker=1",
+        "abcd=",
+        "abcde=0",
+        "'kern' 999999",
+        "éé=1",
+        "'liga 1",
+        "kern=1,",
+    ] {
+        assert!(OpenTypeFeatures::parse(item).is_none(), "{item}");
+    }
+    for item in [
+        "wght=NaN",
+        "wdth=inf",
+        "xtra=-40000",
+        "bad=1",
+        "wght",
+        "wdth=2.5px",
+        "opsz=1.0;",
+    ] {
+        assert!(FontVariations::parse(item).is_none(), "{item}");
+    }
+    for css in [
+        "font-weight:0",
+        "font-weight:1001",
+        "word-spacing:NaNpx",
+        "letter-spacing:600px",
+        "font-feature-settings:bad",
+        "font-variation-settings:wght=1e20",
+    ] {
+        let html = format!(r#"<span style="{css}">x</span>"#);
+        assert!(StyledText::from_html(&html).is_err(), "{html}");
+    }
+    let many = (0..33)
+        .map(|i| format!("t{i:03}=1"))
+        .collect::<Vec<_>>()
+        .join(",");
+    assert!(OpenTypeFeatures::parse(&many).is_none());
+    assert!(FontVariations::parse(&many).is_none());
+    assert_eq!(
+        FontVariations::parse("wght=0,GRAD=-2.25")
+            .unwrap()
+            .to_string(),
+        "'GRAD' -2.25, 'wght' 0"
+    );
 }

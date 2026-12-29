@@ -416,6 +416,66 @@ pub(crate) const RICH_TEXT_EDITING: &[BuiltinSignature] = &[
         "Use the text control tint for table borders."
     ),
     method!(
+        "set-font-weight",
+        ["weight: int"],
+        None,
+        "Set the numeric face weight from 1 through 1000."
+    ),
+    method!(
+        "reset-font-weight",
+        [],
+        None,
+        "Restore inherited weight on the selection or on subsequent text."
+    ),
+    method!(
+        "set-letter-spacing",
+        ["spacing: length"],
+        None,
+        "Add logical spacing after each shaped cluster, including during composition."
+    ),
+    method!(
+        "reset-letter-spacing",
+        [],
+        None,
+        "Restore automatic letter spacing."
+    ),
+    method!(
+        "set-word-spacing",
+        ["spacing: length"],
+        None,
+        "Adjust the advance of spaces in the selected text."
+    ),
+    method!(
+        "reset-word-spacing",
+        [],
+        None,
+        "Restore the natural width of spaces."
+    ),
+    method!(
+        "set-font-features",
+        ["features: string"],
+        None,
+        "Apply OpenType features such as liga=0, tnum=1. Invalid input leaves the selection unchanged."
+    ),
+    method!(
+        "reset-font-features",
+        [],
+        None,
+        "Remove explicit OpenType features."
+    ),
+    method!(
+        "set-font-variations",
+        ["axes: string"],
+        None,
+        "Apply variable font coordinates such as wght=620, wdth=95 in design units."
+    ),
+    method!(
+        "reset-font-variations",
+        [],
+        None,
+        "Restore the default variation coordinates of the chosen face."
+    ),
+    method!(
         "insert-table-row",
         [],
         None,

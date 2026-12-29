@@ -504,12 +504,13 @@ impl Font {
         word: &str,
         direction: rustybuzz::Direction,
         default_axes: bool,
+        features: &[rustybuzz::Feature],
     ) -> rustybuzz::GlyphBuffer {
         let mut buffer = self.word_buffer.take();
         buffer.push_str(word);
         buffer.set_direction(direction);
-        if !default_axes {
-            return rustybuzz::shape(face, &[], buffer);
+        if !default_axes || !features.is_empty() {
+            return rustybuzz::shape(face, features, buffer);
         }
         buffer.guess_segment_properties();
         let script = (buffer.script() != rustybuzz::script::UNKNOWN).then(|| buffer.script());
@@ -584,7 +585,7 @@ impl Font {
     }
 
     pub fn metrics_with_variations(&self, size: f32, variations: &FontVariations) -> FontMetrics {
-        if variations.is_empty() {
+        if variations.is_empty() || !self.default_face().is_variable() {
             return self.metrics(size);
         }
 

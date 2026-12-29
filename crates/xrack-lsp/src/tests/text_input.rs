@@ -656,6 +656,11 @@ fn rich_text_marks_and_clipboard_are_scoped_to_rich_surfaces() {
             "selection-font-size-state",
             "selection-text-color-state",
             "selection-text-background-state",
+            "selection-font-weight-state",
+            "selection-word-spacing-state",
+            "selection-letter-spacing-state",
+            "selection-font-variations-state",
+            "selection-font-features-state",
         ] {
             assert_eq!(
                 reads.iter().any(|i| i["label"] == name
@@ -852,6 +857,16 @@ fn formatted_commands_require_a_writable_styled_owner_and_typed_arguments() {
                 "duplicate-selection",
                 "set-paragraph-space-before",
                 "set-paragraph-space-after",
+                "set-font-weight",
+                "reset-font-weight",
+                "set-letter-spacing",
+                "reset-letter-spacing",
+                "set-word-spacing",
+                "reset-word-spacing",
+                "set-font-features",
+                "reset-font-features",
+                "set-font-variations",
+                "reset-font-variations",
                 "merge-cell-right",
                 "merge-cell-down",
                 "split-cell",

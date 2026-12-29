@@ -37,12 +37,38 @@ pub struct TextStyle {
     pub font_family: Option<crate::FontFamilyName>,
     pub font_size: Option<crate::InlineFontSize>,
     pub baseline: crate::TextBaseline,
+    pub font_weight: Option<crate::InlineFontWeight>,
+    pub letter_spacing: Option<crate::TextDistance>,
+    pub word_spacing: Option<crate::TextDistance>,
+    pub font_features: Option<crate::OpenTypeFeatures>,
+    pub font_variations: Option<crate::FontVariations>,
 }
 
 impl TextStyle {
+    pub fn set_font_weight(&mut self, weight: Option<crate::InlineFontWeight>) {
+        self.font_weight = weight;
+        self.bold = weight.is_some_and(|w| w.value() >= 600);
+    }
+
+    pub fn effective_weight(&self, inherited: u16) -> u16 {
+        if let Some(weight) = self.font_weight {
+            return weight.value();
+        }
+        if self.bold {
+            inherited.max(700)
+        } else {
+            inherited
+        }
+    }
+
     #[doc(hidden)]
     pub fn has_typography(&self) -> bool {
         self.font_size.is_some()
+            || self.font_weight.is_some()
+            || self.word_spacing.is_some()
+            || self.letter_spacing.is_some()
+            || self.font_features.is_some()
+            || self.font_variations.is_some()
             || self.font_family.is_some()
             || self.baseline != crate::TextBaseline::Normal
     }
@@ -1197,7 +1223,22 @@ impl Markdown {
             }
             link.end = self.text.len();
         }
-        push_run(&mut self.runs, start, self.text.len(), style);
+        if self.code_start.is_some() && text.contains(['\r', '\n']) {
+            // Match the block editor: marks belong to the code on each
+            // line, never to the delimiters separating editable paragraphs.
+            for range in super::document::paragraph_ranges(text) {
+                if !range.is_empty() {
+                    push_run(
+                        &mut self.runs,
+                        start + range.start,
+                        start + range.end,
+                        style.clone(),
+                    );
+                }
+            }
+        } else {
+            push_run(&mut self.runs, start, self.text.len(), style);
+        }
     }
 
     fn finish(self) -> StyledText {
