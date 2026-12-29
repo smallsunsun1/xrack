@@ -59,7 +59,7 @@ fn setup(desktop: &Desktop) -> Result<(), String> {
                 Ok(Update::Opened(document, text, message)) => {
                     ui.set_document_name(document.name().into());
                     ui.set_writable(document.is_writable());
-                    ui.set_draft(text);
+                    ui.invoke_replace_draft(text);
                     ui.set_opened(true);
                     ui.set_status(message);
                     editor.document.replace(Some(document));
@@ -69,7 +69,7 @@ fn setup(desktop: &Desktop) -> Result<(), String> {
                 Ok(Update::Forgotten) => {
                     ui.set_opened(false);
                     ui.set_writable(false);
-                    ui.set_draft(String::new());
+                    ui.invoke_replace_draft(String::new());
                     ui.set_document_name("No document open".into());
                     ui.set_status("Document forgotten".into());
                     editor.document.replace(None);

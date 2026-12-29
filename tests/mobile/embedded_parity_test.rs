@@ -368,30 +368,20 @@ fn anchored_web_view_layout_and_popup_match_between_backends()
         offscreen_view(web_view_aot::AnchoredWebConsumer::new(), [390, 520], 1.0)?,
         offscreen_view(program.create("AnchoredWebConsumer")?, [390, 520], 1.0)?,
     ];
-    fn bounds(
-        node: &xrack_runtime::Node,
-        layout: &xrack_layout::LayoutNode,
-        name: &str,
-    ) -> Option<EmbeddedRect> {
-        if node.element_id() == Some(name) {
-            return Some(layout.bounds);
-        }
-        node.materialized_children()
-            .find_map(|(index, child)| bounds(child, layout.children.get(index)?, name))
-    }
     let mut previous = None;
     for view in &mut views {
         view.snapshot()?;
         let (frame, input, _) = view.frame_context().ok_or("missing initial frame")?;
-        let portal = bounds(frame.scene(), frame.layout(), "portal").ok_or("missing portal")?;
+        let portal =
+            element_bounds(frame.scene(), frame.layout(), "portal").ok_or("missing portal")?;
         if let Some(previous) = previous {
             assert_eq!(portal, previous);
         }
         previous = Some(portal);
         assert!(portal.width > 0.0 && portal.height > 0.0);
         assert!(input.overlay_layers(frame.layout()).next().is_none());
-        let button =
-            bounds(frame.scene(), frame.layout(), "actions").ok_or("missing popup button")?;
+        let button = element_bounds(frame.scene(), frame.layout(), "actions")
+            .ok_or("missing popup button")?;
         let tap = EmbeddedPoint {
             x: button.x + button.width / 2.0,
             y: button.y + button.height / 2.0,
@@ -406,7 +396,7 @@ fn anchored_web_view_layout_and_popup_match_between_backends()
         let (frame, input, _) = view.frame_context().ok_or("missing dismissed frame")?;
         assert!(input.overlay_layers(frame.layout()).next().is_none());
         assert_eq!(
-            bounds(frame.scene(), frame.layout(), "portal"),
+            element_bounds(frame.scene(), frame.layout(), "portal"),
             Some(portal)
         );
     }
@@ -1144,6 +1134,115 @@ fn host_record_edits_keep_row_identity_in_both_execution_modes()
             .is_err()
     );
     assert_eq!(model.len(), 2);
+    Ok(())
+}
+
+fn element_bounds(
+    node: &xrack_runtime::Node,
+    layout: &xrack_layout::LayoutNode,
+    name: &str,
+) -> Option<EmbeddedRect> {
+    if node.element_id() == Some(name) {
+        return Some(layout.bounds);
+    }
+    node.materialized_children()
+        .find_map(|(index, child)| element_bounds(child, layout.children.get(index)?, name))
+}
+
+#[test]
+fn replacing_an_identical_mobile_document_retires_the_native_keyboard_session()
+-> Result<(), Box<dyn std::error::Error>> {
+    use document_ui::OpenDocumentDemo;
+
+    let original = "ab👩‍💻 中文 العربية";
+    let mut generated = OpenDocumentDemo::new();
+    generated.set_opened(true);
+    generated.set_writable(true);
+    generated.invoke_replace_draft(original.into());
+    let handle = generated.as_weak();
+    let live =
+        load_mlir_file("tests/mobile/assets/open-document.mlir")?.create("OpenDocumentDemo")?;
+    live.set("opened", Value::Bool(true))?;
+    live.set("writable", Value::Bool(true))?;
+    let reload = || live.invoke("replace-draft", &[Value::String(original.into())]);
+    reload()?;
+    let mut views = [
+        offscreen_view(generated, [392, 520], 1.0)?,
+        offscreen_view(live.clone(), [392, 520], 1.0)?,
+    ];
+    for (backend, view) in views.iter_mut().enumerate() {
+        view.snapshot()?;
+        let (frame, _, _) = view.frame_context().ok_or("missing document frame")?;
+        let rect = element_bounds(frame.scene(), frame.layout(), "draft").ok_or("missing draft")?;
+        let point = EmbeddedPoint {
+            x: rect.x + 12.,
+            y: rect.y + rect.height / 2.,
+        };
+        view.touch(1, EmbeddedTouchPhase::Begin, point);
+        view.touch(1, EmbeddedTouchPhase::End, point);
+        view.snapshot()?;
+        let before = view.editor().ok_or("missing document editor")?;
+        let marked = format!("ni{original}");
+        let commit = format!("你{original}");
+        assert!(view.native_text_edit(EmbeddedTextEdit {
+            session: before.session,
+            expected: original,
+            text: &marked,
+            selection: [2, 2],
+            marked: Some([0, 2]),
+        }));
+        assert_eq!(view.editor().unwrap().text, original);
+        let replace = || {
+            if backend == 0 {
+                handle
+                    .upgrade()
+                    .unwrap()
+                    .invoke_replace_draft(original.into());
+            } else {
+                reload().unwrap();
+            }
+        };
+        replace();
+        // Send the delayed keyboard update before the next painted frame.
+        let edit = |session| EmbeddedTextEdit {
+            session,
+            expected: original,
+            text: &commit,
+            selection: [1, 1],
+            marked: None,
+        };
+        assert!(!view.native_text_edit(edit(before.session)));
+        assert!(!view.native_editor_action(before.session, EmbeddedEditorAction::Submit));
+        let next = view.editor().ok_or("lost focus on replacement")?;
+        assert_ne!(next.session, before.session);
+        assert_eq!(next.text, original);
+        assert!(
+            view.frame_context()
+                .and_then(|(_, input, _)| input.editor.as_ref())
+                .is_some_and(|edit| edit.preedit.is_empty())
+        );
+        assert!(view.begin_composition(731));
+        assert!(view.update_composition(731, "zhong".into()));
+        replace();
+        assert!(!view.commit_composition(731, "中"));
+        assert_eq!(view.editor().unwrap().text, original);
+
+        view.touch(2, EmbeddedTouchPhase::Begin, point);
+        let menu = view.begin_text_menu(point).ok_or("missing draft menu")?;
+        view.touch(2, EmbeddedTouchPhase::End, point);
+        assert!(view.text_menu_command(menu.session, EmbeddedTextCommand::Paste));
+        let pending = view.take_clipboard_request().ok_or("missing draft paste")?;
+        replace();
+        assert!(!view.finish_clipboard(pending.id, true, "late paste"));
+        let fresh = view.editor().ok_or("missing replacement editor")?;
+        assert_eq!(fresh.text, original);
+        assert!(view.native_text_edit(edit(fresh.session)));
+        assert_eq!(view.editor().unwrap().text, commit);
+    }
+    assert_eq!(
+        live.get("draft")?,
+        Value::String(handle.upgrade().unwrap().get_draft())
+    );
     Ok(())
 }
 

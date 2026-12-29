@@ -4,6 +4,7 @@ export component OpenDocumentDemo inherits Window {
     height: 520px;
     in property <string> document-name: "No document open";
     in-out property <string> draft: "";
+    private property <int> document-revision: 0;
     in property <bool> opened: false;
     in property <bool> writable: false;
     in property <bool> busy: false;
@@ -14,6 +15,11 @@ export component OpenDocumentDemo inherits Window {
     callback restore-document();
     callback save-document();
     callback forget-document();
+
+    public function replace-draft(value: string) {
+        root.document-revision += 1;
+        root.draft = value;
+    }
 
     VerticalLayout {
         padding: 20px;
@@ -33,12 +39,14 @@ export component OpenDocumentDemo inherits Window {
             accessible-name: "Document text";
             placeholder-text: "Document text";
             text <-> root.draft;
-            enabled <- root.opened && root.writable && !root.busy;
+            document-revision <- root.document-revision;
+            read-only <- !root.writable;
+            enabled <- root.opened && !root.busy;
         }
         clear-button := Button {
             text: "Clear draft";
             enabled <- root.opened && root.writable && !root.busy;
-            clicked => { root.draft = ""; }
+            clicked => { root.replace-draft(""); }
         }
         save-button := Button {
             text: "Save original";

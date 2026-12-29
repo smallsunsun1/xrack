@@ -84,7 +84,7 @@ class OpenDocumentActivity : Activity() {
     private fun bind(open: XRackOpenDocument?, text: String) {
         document = open
         view.setValue("document-name", XRackValue.String(open?.name ?: "No document open"))
-        view.setValue("draft", XRackValue.String(text))
+        view.invoke("replace-draft", XRackValue.String(text))
         view.setValue("opened", XRackValue.Bool(open != null))
         view.setValue("writable", XRackValue.Bool(open?.isWritable == true))
     }

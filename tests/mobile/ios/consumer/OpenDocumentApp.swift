@@ -104,7 +104,7 @@ final class ConsumerSceneDelegate: UIResponder, UIWindowSceneDelegate {
 
     private func bind(_ open: XRackOpenDocument?, _ text: String, to component: XRackComponent) throws {
         try component.set("document-name", to: .string(open?.name ?? "No document open"))
-        try component.set("draft", to: .string(text))
+        _ = try component.invoke("replace-draft", [.string(text)])
         try component.set("opened", to: .bool(open != nil))
         try component.set("writable", to: .bool(open?.isWritable == true))
         document = open

@@ -11,6 +11,7 @@ exports_files(
 xr_ui_library(
     name = "document_ui",
     src = "document.xr",
+    visibility = ["//tests/mobile:__pkg__"],
 )
 
 xr_mobile_application(

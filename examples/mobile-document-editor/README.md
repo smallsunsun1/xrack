@@ -4,6 +4,10 @@ The Rust app and the Kotlin and Swift SDK fixtures use the same [editor interfac
 
 Open a fixture file if you want to try saving without editing a document you use elsewhere.
 
+The Rust, Kotlin and Swift hosts call `replace-draft` when opening, restoring or forgetting a file. The same operation clears the draft. It advances `document-revision` even if both documents contain identical text, retiring pending keyboard edits and the previous selection. Normal typing retains the revision. A canceled picker leaves it alone. Read-only files remain selectable for copying.
+
+Run `bazel test --config=fast-ui //examples/mobile-document-editor:parity_test //tests/mobile:embedded_parity_test` for the host-side checks. See [document input and accessibility](../../docs/testing/document-input.md) for real keyboards and device scenarios.
+
 ## Android
 
 ```sh
